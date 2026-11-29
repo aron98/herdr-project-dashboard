@@ -1,0 +1,357 @@
+# Herdr Project Dashboard: Implementation plan
+
+| | |
+|---|---|
+| Status | Draft for review |
+| Date | 2026-11-29 |
+| Specification | [spec.md](spec.md) |
+
+The plan delivers the at-a-glance views early (read-only), then adds
+automation step by step. Every milestone ends with something usable.
+
+---
+
+## 1. Technology
+
+| Area | Choice | Why |
+|---|---|---|
+| Engine and CLI | TypeScript on **Bun** | Runs TypeScript directly; `bun build --compile` gives one binary to copy to the engine host; built-in HTTP server and test runner |
+| HTTP | `Bun.serve` with a small router | No framework needed for about 30 endpoints |
+| Validation | `zod` | One schema per type, used for files, API bodies and the reviewer's JSON |
+| Files | `yaml` (front matter), `smol-toml` (config) | Small, well-maintained |
+| Scheduling | `croner` | Cron expressions with time zones |
+| Lint and format | Biome | One fast tool |
+| Tests | `bun test` | Built in |
+| Mods | gpui-kit JavaScript for the Herdr app | Required by the app |
+| Shared types | `packages/core` exports types; a build step generates a JSDoc `contract.js` that is copied into each mod | Mods can't import from outside their folder at run time |
+
+Third-party dependencies stay minimal; every new one is noted in the pull
+request that adds it.
+
+## 2. Repository layout
+
+```
+herdr-project-dashboard/
+├── docs/                     spec, plan, decisions, spike notes
+├── packages/
+│   ├── core/                 pure domain logic, no I/O
+│   │   ├── model/            types and zod schemas
+│   │   ├── workflow/         loading, validation, guards, transitions
+│   │   ├── graph/            dependencies: cycles, order, unblock counts
+│   │   ├── metrics/          pulse rows, progress
+│   │   └── inbox/            deriving and ranking inbox items
+│   ├── engine/               I/O around the core
+│   │   ├── store/            data folder, atomic writes, git auto-commit, file watching
+│   │   ├── api/              HTTP routes, auth, change feed
+│   │   ├── hc/               herdr-core adapter (exec, run, ls, events)
+│   │   ├── dispatch/         eligibility, capacity, machines, checkouts, runs
+│   │   ├── review/           review runs and policy
+│   │   ├── schedule/         recurring, deferred, due
+│   │   └── sandbox/          none, omac
+│   └── cli/                  the `board` command
+├── mods/
+│   ├── board-pulse/
+│   ├── board-inbox/
+│   ├── board-view/
+│   ├── board-ticket/
+│   └── board-workflow/
+├── prompts/                  built-in prompt templates
+├── test/
+│   ├── fixtures/             sample data folders
+│   └── fake-hc/              a fake `hc` binary for integration tests
+└── .github/
+    ├── workflows/ci.yml
+    └── rulesets/             branch and tag rules as JSON
+```
+
+Mod folders are prefixed with `board-` so they don't clash with Herdr's own
+or personal mods (the app's manual uses `board` as an example name).
+
+## 3. Milestones
+
+```mermaid
+flowchart LR
+    M0["M0<br/>Foundations<br/>+ spikes"] --> M1["M1<br/>Core domain"]
+    M1 --> M2["M2<br/>Engine: read/write,<br/>API, CLI"]
+    M2 --> M3["M3<br/>Pulse + inbox<br/>mods"]
+    M2 --> M4["M4<br/>Board + ticket<br/>mods"]
+    M2 --> M5["M5<br/>Dispatch"]
+    M5 --> M6["M6<br/>Review loop"]
+    M3 --> M6
+    M4 --> M6
+    M2 --> M7["M7<br/>Scheduling"]
+    M5 --> M8["M8<br/>Ticket creation<br/>by agents"]
+    M4 --> M9["M9<br/>Workflow editor"]
+    M6 --> M10["M10<br/>Remote host<br/>+ web board"]
+
+    classDef glance fill:#d8ecff,stroke:#2b6cb0,color:#1a365d
+    classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
+    class M3,M4 glance
+    class M5,M6,M8 auto
+```
+
+Blue: what you see. Green: agent automation. M3 is the first milestone that
+gives a daily-usable at-a-glance view.
+
+Each milestone is delivered as a sequence of small pull requests and ends
+with a tag (§6).
+
+---
+
+### M0: Foundations and spikes
+
+**Goal:** a working toolchain and answers to the open technical questions
+before they shape the code.
+
+Tasks:
+- Bun workspace, TypeScript strict mode, Biome, `bun test`.
+- CI (`.github/workflows/ci.yml`): install, lint, type check, test. Once it is
+  green on `main`, add it as a required status check to the `main` ruleset.
+- `docs/decisions.md` kept up to date; spike notes in `docs/spikes/`.
+
+Spikes (each ends with a short note and a yes/no):
+
+| Spike | Question | Answers |
+|---|---|---|
+| S1 | Can a mod `fetch` a local HTTP server, long-poll it, and does streaming (SSE) work? | Q4 |
+| S2 | Does `hc run --label herdr.space=… --label herdr.tab=…` with unknown ids create a space and tab in the app? On a remote machine too? | Q3 |
+| S3 | What does `hc events` emit (shape, agent status, reconnection), and how does `hc ls --json --all` look across machines? | §7.8 |
+| S4 | Can omac-herdr start an agent non-interactively with a working directory, model and task, and can the sandboxed agent reach the engine through an omac skill? | Q2 |
+| S5 | Floating drawer with `peek` plus `setBadge`: does a minimal pulse feel right? | §3.1 |
+
+**Done when:** CI is green and required; all five spike notes are merged.
+
+---
+
+### M1: Core domain
+
+**Goal:** all rules as pure, tested functions.
+
+- Model and zod schemas: Ticket, Project, Workflow, Run, Review, Schedule,
+  Draft.
+- Front-matter parse and serialise, keeping unknown fields and the body
+  unchanged.
+- Workflow: built-in default, loading, the section-replace override rule,
+  validation (§6.4), transition checks with actors and guards, with reasons
+  for rejections.
+- Dependency graph: cycle detection, unblock counts, dispatch order (§7.2).
+- Pulse rows and progress (§3.1), inbox derivation and ranking (§11).
+
+**Done when:** at least 90 % line coverage in `packages/core`; property tests
+for serialise(parse(x)) = x and for the dependency order.
+
+---
+
+### M2: Engine (read/write), API and CLI
+
+**Goal:** tickets can be managed from the command line; the API serves
+everything the views need.
+
+- Store: data folder layout (§5.1), lock, atomic writes, ticket key counter,
+  batched git auto-commit, watching for manual edits.
+- API: auth (human token), all read endpoints, ticket create, update and
+  transition (human actor only for now), change feed (long poll; SSE if S1
+  says yes), `/v1/health`.
+- CLI: `init`, `engine start | status`, `project add`, `ticket new | show |
+  list | edit | move`, `inbox`, `workflow show | validate`.
+- Start-up as a kept herdr-core terminal: `board engine start` runs
+  `hc run --keep --bg --name board-engine …`.
+
+**Done when:** a test project can be created and its tickets moved through the
+default workflow with the CLI; editing a ticket file by hand is picked up and
+committed; API p95 under 50 ms with a 5,000-ticket fixture.
+
+---
+
+### M3: Pulse and inbox mods
+
+**Goal:** the at-a-glance views, read-only.
+
+- `board-pulse`: floating drawer (edge, `peek`), one row per project, Dock
+  badge, colours from the theme, click opens the project or the inbox.
+- `board-inbox`: ranked list; opening an item shows a read-only ticket view;
+  "Go to agent" for blocked runs.
+- Toasts for new inbox items (§3.2).
+- `board mods install`: symlinks the mod folders into
+  `~/.config/herdr-app/mods/`, merges suggested keys and palette entries
+  (asking before replacing keys), and runs `herdr-app check` on each mod.
+
+**Done when:** `herdr-app check` passes for both mods; changing a ticket with
+the CLI updates pulse and inbox within 2 s; the drawer looks right in light
+and dark themes (checked with `herdr-app shot`).
+
+---
+
+### M4: Board and ticket mods
+
+**Goal:** the board is usable for planning and manual work.
+
+- `board-view` (opened as a tab with `props: {project}`): columns from the
+  effective workflow, swimlanes per parent, dependency order inside cells,
+  dimmed blocked cards, collapsible lanes, filter, project switcher.
+- Drag and drop with allowed targets from
+  `GET /v1/tickets/:key/transitions`; a rejected move springs back with a
+  toast.
+- `board-ticket` dialog: Details (editable), Dependencies, History; Review and
+  Runs tabs show placeholders until M5 and M6.
+- Virtual lists for large columns.
+
+**Done when:** a 300-ticket project scrolls smoothly; every card move is
+validated by the engine; editing in the dialog round-trips to the file.
+
+---
+
+### M5: Agent dispatch
+
+**Goal:** agents pick up refined tickets by themselves.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant E as Engine
+    participant H as hc
+    participant A as Agent
+    P->>E: move DASH-42 to Refined (board)
+    E->>E: ready? deps done, capacity, machine
+    E->>H: prepare clone + worktree (hc exec --on)
+    E->>H: hc run --on machine (labels, run token)
+    H-->>E: terminal address
+    A->>E: board submit DASH-42
+    E->>E: in_progress → agent_review
+```
+
+- Agent profiles, prompt templates, task delivery (`argv`, `send`).
+- Machine choice (§7.3), capacity (§7.4), checkout preparation (§7.5).
+- Runs: start, labels, run tokens, tracking via `hc events`, stop grace,
+  reconciliation, restart and cancel.
+- `board submit`; actor `agent` for transitions.
+- Sandbox `none`; sandbox `omac` if S4 succeeded, otherwise rejected at
+  validation with a message.
+- Board and ticket mods: `●` and `⛔` from runs; Runs tab; double-click
+  focuses the agent.
+
+Integration tests use `test/fake-hc`, a script that records calls and
+simulates terminals and agent status events.
+
+**Done when:** with the fake hc, a ticket goes from Refined to Agent review
+end to end; with real hc, an agent on the local machine and one on a remote
+machine each complete a small ticket; killing the engine during a run and
+starting it again recovers the run.
+
+---
+
+### M6: Review loop
+
+**Goal:** adversarial review and the human review policy.
+
+```mermaid
+flowchart TD
+    S[Agent submits] --> R[Review run<br/>separate worktree]
+    R --> V{Verdict}
+    V -- reject, rounds left --> W[Rework run<br/>with findings] --> S
+    V -- reject, no rounds left --> H[Human review<br/>review_exhausted]
+    V -- pass --> K{Risk low and<br/>policy = risk?}
+    K -- yes --> D[Done<br/>auto_done in inbox]
+    K -- no --> H
+    H -- approve --> D2[Done → integrate]
+    H -- request changes --> W
+```
+
+- Review run in a separate worktree; `board review submit`; schema
+  validation; `pass` with blockers becomes `reject`.
+- Rounds and `max_review_rounds`.
+- Human review policy (`risk`, `always`, `never`).
+- Integration modes (`none`, `merge`, `push`) per Q1's answer.
+- Ticket dialog Review tab: findings, criteria, diff (opens Herdr's Changes
+  panel on the worktree, or a diff view), Approve / Request changes / Cancel.
+- Inbox kinds `human_review`, `review_exhausted`, `auto_done`.
+
+**Done when:** a seeded faulty change is rejected and fixed in a second round;
+a low-risk change closes by itself under policy `risk`; approving merges as
+configured.
+
+---
+
+### M7: Scheduling
+
+- Recurring schedules with cron and time zones, `skip_if_open`, at most one
+  catch-up run after downtime.
+- `not_before` guard and `⏲` badge; `due` warnings and `⏰` badge.
+- Pulse shows the next scheduled run; inbox kinds `due`, `schedule_skipped`.
+- CLI `board schedule …`.
+
+**Done when:** tests with a fake clock cover each rule; a weekly schedule runs
+end to end with a real agent.
+
+---
+
+### M8: Ticket creation by agents
+
+- Planning runs and drafts (§9.1); the draft view in the ticket mod with a
+  checkbox tree; accept and discard.
+- Discovered tickets to triage, duplicate check, per-run limit (§9.2).
+- Inbox kinds `draft` and `triage`.
+
+**Done when:** a prompt produces an accepted epic with stories and tasks and
+correct dependencies; an agent's discovery lands in triage and a duplicate
+becomes a comment.
+
+---
+
+### M9: Workflow editor
+
+- `board-workflow` mod: nodes and edges, dragging, side panel for actor,
+  guards and effects, validation messages, save to `workflow.toml`.
+- Read-only view of the default workflow; "Customise for this project"
+  copies it into the project.
+
+**Done when:** a custom workflow made in the editor validates, saves, and
+drives the board and dispatcher.
+
+---
+
+### M10: Remote host and web board
+
+- Engine host deployment: compiled binary, `board engine install --on
+  <machine>` copies it and starts it as a kept terminal there.
+- Bind to a private address (Tailscale); mods read `client.toml`.
+- Web board: inbox and approvals first (works on a phone), then the board.
+  Served by the engine at `/ui`, using the same API.
+
+**Done when:** with the engine on an always-on machine and the laptop closed,
+a scheduled ticket runs, is reviewed, and waits for approval, which can be
+given from a phone over the private network.
+
+---
+
+## 4. Testing strategy
+
+| Level | What | Where |
+|---|---|---|
+| Unit | All rules in `packages/core` | `bun test`, in CI |
+| Property | Round-trips of files; dependency order invariants | `bun test`, in CI |
+| Integration | Engine with a temporary data folder and `fake-hc` | `bun test`, in CI |
+| Mods | `herdr-app check` for every mod | Locally and in `board mods install`; CI can't run the app |
+| End to end | Real herdr-core, real agents, a scratch project | Manual checklist per milestone in `docs/e2e.md` |
+| Visual | `herdr-app shot` in light and dark themes | Manual, screenshots attached to the pull request |
+
+## 5. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| gpui-kit limits (streaming, complex drag and drop, graph drawing) | M3, M4, M9 harder | Spikes S1 and S5 first; long poll as the safe default; the workflow editor is last |
+| The Herdr app or hc changes their APIs | Mods or the hc adapter break | All hc calls in one adapter; the app's `.d.ts` checked on upgrade; `min` versions documented |
+| omac can't be used non-interactively | No sandboxed runs | Spike S4 early; `sandbox = "none"` works without it |
+| Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
+| Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item |
+
+## 6. Process
+
+- **Branches:** `main` is protected (see the repository rulesets). All changes
+  go through pull requests with squash merge and linear history.
+- **Pull requests:** small, one topic each; a milestone is several of them.
+- **Versions:** SemVer tags `v0.<milestone>.<patch>` until the first stable
+  release; `v1.0.0` after M6, when the core loop works end to end. Release
+  tags (`v*`) are protected from being moved or deleted.
+- **Decisions** that change the spec are recorded in `docs/decisions.md` and
+  the spec is updated in the same pull request.
