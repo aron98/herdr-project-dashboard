@@ -1,9 +1,34 @@
 # Herdr Project Dashboard
 
 See the status of every project at a glance, and manage its tickets with a
-kanban board, inside the [Herdr](https://herdr.dev) desktop app.
+kanban board, inside the [Herdr](https://herdr.dev) desktop app. Coding agents
+pick up refined tickets in dependency order, an adversarial agent reviews
+their work, and you review based on risk.
 
-> **Status:** the specification is in review. No code yet.
+> **Status:** specification phase. No code yet.
+
+## Documents
+
+- [Specification](docs/spec.md): what it does and how it behaves
+- [Implementation plan](docs/implementation-plan.md): milestones, technology, testing
+- [Decision log](docs/decisions.md): what was decided, and why
+
+## In one picture
+
+```mermaid
+flowchart LR
+    subgraph Herdr app
+        pulse[Pulse drawer<br/>+ Dock badge] --> inbox[Inbox] --> board[Board]
+    end
+    pulse & inbox & board -- HTTP --> engine[board-engine]
+    engine -- "hc run --on machine" --> agents[Agents in worktrees]
+    agents -- "board submit" --> engine
+```
+
+## Contributing
+
+`main` is protected: changes go through pull requests, which are squash-merged
+to keep a linear history. Release tags (`v*`) can't be moved or deleted.
 
 ## License
 

@@ -1,0 +1,24 @@
+# Decision log
+
+Decisions made while brainstorming (2026-11-29). New decisions are added at
+the bottom, and the spec is updated in the same pull request.
+
+| Id | Decision | Why |
+|---|---|---|
+| D1 | Three levels of detail: pulse, inbox, board. The inbox is the core. | The person wants to see status at a glance, not read summaries. |
+| D2 | Built as **Herdr desktop app mods** (gpui-kit JavaScript), not as a terminal plugin for the `herdr` TUI. | The target is the Herdr app; native UI makes drag and drop and a graph editor realistic. |
+| D3 | A separate **engine** (TypeScript) owns all state and serves one HTTP API; mods are views. | Mods run only while the window is open and can write only under `~/.config/herdr-app`; the engine must keep dispatching. |
+| D4 | The engine may run on an always-on machine and starts agents on any machine with `hc run --on`. | Agents keep working while the laptop sleeps; agents on several machines. |
+| D5 | A web board comes later, as a second client of the same API, **reachable only over a private network**. | The engine can start shells on every machine; it must not be public. |
+| D6 | **Local tickets only** for now; the format stays compatible with GitHub's issue model. No Jira or other adapters. | The person's projects use Jira or nothing; keep the scope small. |
+| D7 | Tickets are stored in the engine's data folder (default `~/.local/share/herdr-board`), **not in the code repositories** and not under `~/.config/herdr-app`. The folder is a git repo committed automatically. | Keeps repos clean, avoids merge conflicts with agent worktrees, and the engine may run elsewhere. |
+| D8 | The workflow is a graph; each transition names its actors (`human`, `agent`, `system`) and guards. A default workflow exists; projects override it. | Where agents may act is a property of the workflow, set once. |
+| D9 | Agent review is always adversarial. Human review is **risk-based** by default (`risk`), configurable to `always` or `never`. | Mandatory human review leads to rubber-stamping. |
+| D10 | Tickets that agents discover go to **Triage** only. Breakdowns become drafts a human accepts. | Agents must not fill their own backlog. |
+| D11 | Machine choice: `machine:<name>` label on the ticket, otherwise a configurable default per project. | Explicit when needed, simple otherwise. |
+| D12 | The engine prepares clones and worktrees; agents never set up their own checkout. | Predictable environments; reviewers get separate worktrees. |
+| D13 | Scheduled tickets: recurring (cron, skipped while the previous one is open), deferred (`not_before`), due dates. | Recurring maintenance and timed work. |
+| D14 | Parallel agents: configurable, default **3** per project. | A reasonable default that doesn't overload machines. |
+| D15 | Sandboxing is configurable per agent profile, **compatible with omac**. | The person uses omac; not every project needs it. |
+| D16 | Agents and models are configurable per profile (implementer, reviewer, planner) and per project. | Different models for implementation and adversarial review. |
+| D17 | Public repository `aron98/herdr-project-dashboard`, MIT license, protected `main` and release tags. | Requested; sober protection rules. |

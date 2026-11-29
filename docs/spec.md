@@ -1,0 +1,1153 @@
+# Herdr Project Dashboard: Specification
+
+| | |
+|---|---|
+| Status | Draft for review |
+| Version | 0.1 |
+| Date | 2026-11-29 |
+| Companion documents | [Implementation plan](implementation-plan.md), [Decision log](decisions.md) |
+
+Keywords **must**, **should** and **may** follow RFC 2119.
+
+---
+
+## 1. Purpose
+
+Show the status of every project at a glance and manage its work items (epics,
+stories, tasks, bugs and their dependencies) inside the
+[Herdr desktop app](https://herdr.dev). Coding agents pick up work where the
+workflow allows it, an adversarial agent reviews their output, and a human
+reviews based on risk.
+
+The guiding rule: **the person sees the state of a project instead of reading
+about it.** Nothing in the default views requires reading a summary longer
+than one line.
+
+A ticket describes a piece of work. It is not an agent. Many tickets are never
+touched by an agent.
+
+### 1.1 Goals
+
+- G1. One glance tells, for every project: progress, what waits on the person,
+  what agents are doing, and what is blocked.
+- G2. A kanban board with configurable columns (workflow states) and swimlanes
+  per parent story.
+- G3. A configurable workflow graph. Each transition says who may take it
+  (human, agent, system) and under which conditions.
+- G4. Agents are dispatched automatically and in dependency order, on the
+  machine the ticket asks for, optionally sandboxed (omac).
+- G5. Agent review is always adversarial. Human review is based on risk.
+- G6. Agents can create tickets: breakdowns that a human accepts, and
+  discoveries that go to Triage.
+- G7. Scheduled tickets: recurring, deferred and due.
+- G8. Works across several machines. The engine may run on an always-on host.
+
+### 1.2 Non-goals (for now)
+
+- Syncing with external trackers (Jira, GitLab, Bitbucket). The ticket format
+  stays **compatible with GitHub's issue model** (§14), so a GitHub adapter can
+  be added later.
+- Multiple users, permissions per person, or team features.
+- Being reachable from the public internet.
+- Time tracking, story points or sprint planning.
+
+---
+
+## 2. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Project** | A code repository plus its tickets, workflow and settings. Identified by a slug (`dash`) and a ticket key prefix (`DASH`). |
+| **Ticket** | A work item: `epic`, `story`, `task` or `bug`. Key: `DASH-42`. |
+| **Leaf ticket** | A ticket without children. Only leaf tickets count towards progress and only they are dispatched to agents. |
+| **Workflow** | A directed graph of **states** (board columns) and **transitions**. |
+| **Actor** | Who may take a transition: `human`, `agent` or `system` (the engine itself). |
+| **Guard** | A condition that must hold for a transition, such as `deps_done`. |
+| **Effect** | Something the engine does when a ticket enters a state, such as `dispatch` or `review`. |
+| **Run** | One agent execution for one ticket: an implementation run, a review run or a planning run. |
+| **Agent profile** | Named configuration of how to start an agent: command, model, sandbox, prompt template. |
+| **Machine** | A computer that herdr-core reaches (`hc machine ls`). The local computer has no name. |
+| **Engine** | The `board-engine` process: owns all state, serves the API, dispatches runs. |
+| **Inbox item** | Something that waits on the person. |
+| **Pulse** | The always-visible, at-a-glance status (edge drawer and Dock badge). |
+
+---
+
+## 3. User experience
+
+### 3.1 Three levels of detail
+
+```mermaid
+flowchart LR
+    P["Level 0: Pulse<br/>Dock badge + edge drawer<br/>(always visible)"] --> I["Level 1: Inbox<br/>everything that waits on you,<br/>across projects"]
+    I --> B["Level 2: Board<br/>one project:<br/>columns × story swimlanes"]
+    B --> T["Ticket dialog<br/>body, dependencies,<br/>review findings, runs"]
+```
+
+#### Level 0: Pulse
+
+- The **Dock badge** shows the number of open inbox items (`setBadge`). It is
+  cleared when there are none.
+- The **pulse drawer** floats at the edge of the window (a floating block with
+  `peek`). The peeking part shows, per project, a colored dot and the `⚑`
+  count. When hovered, it slides out and shows one row per project:
+
+```
+dash      ▓▓▓▓▓▓░░░░  58%   ⚑ 3   ● 2   ⛔ 1   ⏲ Mon 06:00
+gateway   ▓▓▓▓▓▓▓▓▓░  91%   ⚑ 0   ● 0          ✓ idle
+infra     ▓▓░░░░░░░░  20%   ⚑ 5   ● 1   ⛔ 3
+```
+
+| Column | Meaning |
+|---|---|
+| Progress bar and percentage | `done leaf tickets ÷ (all leaf tickets − cancelled)` |
+| `⚑ n` | Open inbox items of this project |
+| `● n` | Agent runs in progress |
+| `⛔ n` | Tickets in an active state whose dependencies aren't done, or whose run is blocked |
+| `⏲` | Next scheduled run (§10), if any |
+
+- Clicking a row opens that project's board. Clicking `⚑` opens the inbox
+  filtered to the project.
+- The drawer's row colour is the project's most urgent state:
+  blocked > needs you > working > idle, using the theme's `blocked`, `done`,
+  `working` and `idle` colours.
+
+#### Level 1: Inbox
+
+A list of items, newest-relevant first (ranking in §11). Each item is one
+line: glyph, ticket key, title, why it is here, and age.
+
+| Kind | Glyph | When |
+|---|---|---|
+| `human_review` | `◐` | A ticket entered the human review state |
+| `agent_blocked` | `⛔` | An agent run reports `blocked` (it is asking something) |
+| `agent_stopped` | `✕` | A run ended without submitting, or failed |
+| `review_exhausted` | `↻` | The review loop reached its round limit |
+| `triage` | `＋` | An agent discovered a new ticket |
+| `draft` | `✎` | A breakdown proposal is ready for acceptance |
+| `due` | `⏰` | A due date is close and the ticket isn't done |
+| `schedule_skipped` | `⏲` | A recurring run was skipped because the previous ticket is open |
+| `auto_done` | `✓` | A low-risk ticket was closed without human review (informational; can be reopened) |
+
+Actions per item:
+- **Open**: opens the ticket dialog on the right tab.
+- **Go to agent**: focuses the agent's terminal (`agent.focus`), for
+  `agent_blocked`.
+- **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`).
+  The other kinds disappear when their cause is resolved.
+
+The inbox is shown as a sidebar block (personal layout) or as a popup opened
+from the palette or a key.
+
+#### Level 2: Board
+
+```
+              │ To do      │ Refined    │ In progress │ Agent review │ Human review │ Done
+──────────────┼────────────┼────────────┼─────────────┼──────────────┼──────────────┼──────
+DASH-7  Pulse │ ◌ DASH-44  │ ◌ DASH-43  │ ● DASH-42   │              │ ◐ DASH-41    │ ✓ 40
+  ▓▓▓░ 3/7    │            │ ⛔ DASH-45 │             │              │              │
+──────────────┼────────────┼────────────┼─────────────┼──────────────┼──────────────┼──────
+DASH-8  Inbox │ ...
+──────────────┼────────────┼────────────┼─────────────┼──────────────┼──────────────┼──────
+No parent     │ ...
+```
+
+- **Columns** are the workflow's states in their configured order. States
+  marked `hidden_on_board` (such as `cancelled`) are left out, and `triage` is
+  collapsed by default.
+- **Swimlanes** are the parents of leaf tickets (stories, or epics for tickets
+  directly under an epic). A lane header shows the parent's key, title and a
+  small progress bar. Leaf tickets without a parent go to the **No parent**
+  lane. Lanes can be collapsed; collapsed lanes show counts per column.
+- **Inside a cell**, cards are ordered by dispatch order (§7.2), so the top
+  card in *Refined* is the next one an agent picks up.
+- **Card**: glyph, key, title (one line, truncated), and badges for
+  `machine:<name>`, `risk`, `⏲ notBefore` and `⏰ due`. Blocked cards are
+  dimmed.
+
+| Glyph | Card state |
+|---|---|
+| `◌` | Ready: an agent may pick it up |
+| `●` | An agent run is working (animated natively with `.frames`) |
+| `⛔` | Blocked: dependencies not done, or the run is blocked |
+| `◐` | Waiting for human review |
+| `⏲` | Deferred: `notBefore` is in the future |
+| `✓` | Done |
+
+Interactions:
+- **Drag a card** to another column to request that transition. The engine
+  validates it (actor and guards). Invalid drop targets are shown dimmed while
+  dragging. If the engine rejects the move, the card springs back and a toast
+  says why.
+- **Click** opens the ticket dialog. **Double-click on a `●` card** focuses the
+  agent's terminal.
+- **Hovering a card** highlights its dependencies and dependents.
+- Toolbar: project switcher, filter (text, label, type), "New ticket",
+  "New from prompt" (§9.1), and "Workflow" (opens the editor).
+
+#### Ticket dialog
+
+Tabs:
+1. **Details**: title, type, status, parent, labels, risk, agent policy,
+   `notBefore`, `due`, and the markdown body (rendered with
+   `TextView.markdown`, editable).
+2. **Dependencies**: a small graph of what this ticket depends on and what
+   depends on it, with their states.
+3. **Review**: the review rounds. The latest round is shown first: verdict,
+   risk, findings grouped by severity, the acceptance-criteria checklist, then
+   a button that opens the diff. **Approve**, **Request changes** (with a
+   comment) and **Cancel** are here.
+4. **Runs**: the agent runs for this ticket (profile, machine, state, start
+   and end time) with a button to focus or peek the terminal.
+5. **History**: status changes, with who made them and when.
+
+#### Workflow editor (later milestone)
+
+A graph editor: states are nodes, transitions are edges. You can add, rename
+and reorder states, draw transitions by dragging between nodes, and set actor,
+guards and effects in a side panel. Saving writes the project's
+`workflow.toml` (§6.4) after validation.
+
+### 3.2 Notifications
+
+- The engine's events are shown as Herdr toasts with an action. For example,
+  "DASH-41 is ready for your review", clicking opens the ticket dialog on the
+  Review tab.
+- Notifications are sent for new inbox items of kinds `human_review`,
+  `agent_blocked`, `agent_stopped`, `review_exhausted` and `due`. The other
+  kinds are only counted.
+- Herdr's own sounds for blocked and done agents keep working unchanged.
+
+### 3.3 Palette entries and keys
+
+The mods register palette entries ("Board: open project…", "Board: inbox",
+"Board: new ticket", "Board: new from prompt"). Default keys are suggested in
+a `keys.json` that ships with the mods. The installer merges it and asks
+before taking a key the person already uses.
+
+---
+
+## 4. Architecture
+
+### 4.1 Components
+
+```mermaid
+flowchart TB
+    subgraph App["Herdr app (window)"]
+        pulse["pulse mod<br/>drawer + badge"]
+        inbox["inbox mod"]
+        board["board mod"]
+        ticket["ticket mod<br/>(dialog)"]
+        wf["workflow mod<br/>(editor)"]
+    end
+    web["web board<br/>(later)"]
+    cli["board CLI<br/>(person and agents)"]
+
+    subgraph Host["Engine host (laptop or always-on machine)"]
+        engine["board-engine<br/>HTTP API · workflow · scheduler · dispatcher"]
+        data[("data folder<br/>git repo of tickets")]
+        core["herdr-core (hc)"]
+    end
+
+    subgraph Machines["Machines reached by hc over ssh"]
+        a1["agent run<br/>(worktree, maybe omac sandbox)"]
+        a2["review run"]
+    end
+
+    pulse & inbox & board & ticket & wf -- "fetch (HTTP)" --> engine
+    web -- HTTP --> engine
+    cli -- HTTP --> engine
+    engine --- data
+    engine -- "hc run / exec / events" --> core
+    core -- "--on machine" --> a1 & a2
+    a1 & a2 -- "board CLI (run-scoped token)" --> engine
+```
+
+| Component | Language | Responsibility |
+|---|---|---|
+| `board-engine` | TypeScript | The single owner of all state. API, workflow rules, scheduler, dispatcher, review loop, git auto-commit, reconciliation with herdr-core. |
+| `board` CLI | TypeScript (same package) | A thin HTTP client for the person and for agents. |
+| Mods: `pulse`, `inbox`, `board`, `ticket`, `workflow` | gpui-kit JavaScript | Views only. They don't write state; they call the API. |
+| Web board | Later | A second client of the same API. |
+
+### 4.2 Why the engine is separate from the mods
+
+- Mods run only while the window is open, and they can write files only under
+  `~/.config/herdr-app`.
+- herdr-core keeps the engine running when the window closes (`hc run --keep`).
+- The engine can run on another, always-on machine, so dispatch and reviews
+  continue while the laptop sleeps.
+
+### 4.3 Deployments
+
+| Topology | Engine runs on | Reached by mods at | When |
+|---|---|---|---|
+| **Local** (default) | The laptop, as a kept hc terminal | `http://127.0.0.1:<port>` | Getting started; single machine |
+| **Host** | An always-on machine (such as `patika`) | A private address: Tailscale or an SSH tunnel | Agents should keep working while the laptop sleeps |
+
+In both cases the engine's herdr-core must know the target machines
+(`hc machine add`).
+
+---
+
+## 5. Data model and storage
+
+### 5.1 Data folder
+
+The engine owns one data folder, `~/.local/share/herdr-board/` by default
+(configurable, §12). **Tickets are never stored in the code repositories.**
+
+```
+~/.local/share/herdr-board/
+├── .git/                         auto-committed history (§5.6)
+├── .gitignore                    ignores runtime/
+├── projects/
+│   └── dash/
+│       ├── project.toml          project settings (§12.2)
+│       ├── workflow.toml         optional per-project workflow (§6.4)
+│       ├── tickets/
+│       │   ├── DASH-7.md
+│       │   └── DASH-42.md
+│       ├── reviews/
+│       │   └── DASH-42/
+│       │       ├── round-1.json
+│       │       └── round-2.json
+│       ├── schedules/
+│       │   └── weekly-deps.md
+│       └── drafts/
+│           └── 2026-11-29-pulse.json
+└── runtime/                      not committed
+    ├── runs.jsonl                run records (§7)
+    ├── inbox.json                dismissals
+    └── engine.lock
+```
+
+Global configuration lives separately, in `~/.config/herdr-board/` (§12.1).
+
+### 5.2 Ticket file
+
+A ticket is a markdown file. The YAML front matter holds the fields, and the
+body holds the description and acceptance criteria.
+
+```markdown
+---
+key: DASH-42
+type: story            # epic | story | task | bug
+title: Pulse drawer shows per-project progress
+status: refined        # a state id from the project's workflow
+parent: DASH-7
+depends_on: [DASH-40, DASH-41]
+labels: [machine:patika, area:mods]
+priority: 2            # 1 (highest) … 4 (lowest); default 3
+risk: low              # low | med | high; set by a human or by review
+agent: auto            # auto | never; default: the workflow decides
+not_before: 2026-12-05 # optional
+due: 2026-12-20        # optional
+schedule: weekly-deps  # set when a schedule created it
+discovered_from: DASH-39  # set when an agent discovered it
+external: null         # later: { adapter: github, id: 123, url: … }
+created: 2026-11-29T16:40:00Z
+updated: 2026-11-29T17:02:11Z
+---
+
+## Description
+
+The pulse drawer shows one row per project…
+
+## Acceptance criteria
+
+- [ ] One row per project with progress, ⚑, ●, ⛔
+- [ ] Rows update within 2 s of a change
+```
+
+Rules:
+- `key`, `type`, `title`, `status`, `created` and `updated` are required.
+- `key` is `<PREFIX>-<n>`. The engine assigns `n` from a counter per project
+  and never reuses it.
+- `parent` must refer to a ticket of a higher type: task or bug → story or
+  epic; story → epic. Epics have no parent.
+- `depends_on` must not create a cycle. The engine rejects a change that would.
+- Labels are free text. The prefix `machine:` is reserved (§7.3).
+- The section `## Acceptance criteria` is what the reviewer checks against
+  (§8). A ticket without it is accepted, but its card shows a warning badge
+  and the review runs without a checklist.
+- Unknown front-matter fields are kept unchanged.
+
+### 5.3 Model (TypeScript)
+
+```mermaid
+classDiagram
+    class Project {
+        slug
+        keyPrefix
+        repo
+        defaultMachine
+        workflow
+    }
+    class Ticket {
+        key
+        type
+        title
+        status
+        parent
+        dependsOn[]
+        labels[]
+        priority
+        risk
+        agentPolicy
+        notBefore
+        due
+        body
+    }
+    class Run {
+        id
+        kind
+        ticket
+        profile
+        machine
+        terminal
+        worktree
+        branch
+        state
+        startedAt
+        endedAt
+    }
+    class Review {
+        ticket
+        round
+        verdict
+        risk
+        findings[]
+        criteria[]
+    }
+    class Schedule {
+        id
+        cron
+        timezone
+        spawnInto
+        template
+    }
+    class InboxItem {
+        kind
+        ticket
+        since
+        rank
+    }
+    Project "1" --> "*" Ticket
+    Project "1" --> "*" Schedule
+    Ticket "1" --> "*" Run
+    Ticket "1" --> "*" Review
+    Ticket "0..1" --> "*" Ticket : parent
+    Ticket "*" --> "*" Ticket : depends_on
+    Schedule "1" --> "*" Ticket : spawns
+```
+
+`Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
+
+`InboxItem`s are not stored. The engine derives them from tickets, runs and
+reviews whenever something changes, and stores only dismissals.
+
+### 5.4 Review file
+
+`reviews/<KEY>/round-<n>.json`, as produced by the reviewer (§8.2) and
+completed by the engine:
+
+```json
+{
+  "ticket": "DASH-42",
+  "round": 2,
+  "run": "r_01JDX…",
+  "profile": "reviewer",
+  "base": "main@3f2c1a0",
+  "head": "board/DASH-42@9e8d7b6",
+  "verdict": "reject",
+  "risk": "med",
+  "criteria": [
+    { "text": "One row per project with progress, ⚑, ●, ⛔", "met": true },
+    { "text": "Rows update within 2 s of a change", "met": false,
+      "evidence": "The refresh only runs on a 10 s timer." }
+  ],
+  "findings": [
+    { "severity": "major", "file": "mods/pulse/main.js", "line": 88,
+      "title": "Polling instead of the event feed",
+      "detail": "…" }
+  ],
+  "submitted": "2026-11-29T17:40:00Z"
+}
+```
+
+### 5.5 Schedule file
+
+`schedules/<id>.md`: front matter for the schedule, and the ticket template as
+the rest (same fields and body as a ticket, without `key` or `status`).
+
+```markdown
+---
+id: weekly-deps
+cron: "0 6 * * 1"
+timezone: Europe/Berlin
+spawn_into: refined
+enabled: true
+skip_if_open: true      # default true
+template:
+  type: task
+  title: "Update dependencies ({{date}})"
+  labels: [machine:patika]
+  risk: low
+---
+## Description
+Update all direct dependencies to their latest minor versions…
+
+## Acceptance criteria
+- [ ] Lockfile updated, tests pass
+```
+
+### 5.6 Git history and consistency
+
+- The engine is the **only writer** of the data folder. It takes
+  `runtime/engine.lock` at start-up and refuses to start if another engine
+  holds it.
+- Writes are atomic (write to a temporary file, then rename).
+- Changes are committed automatically, batched: at most one commit per 30 s
+  (configurable). The commit message lists the tickets that changed and who
+  changed them (`human`, `agent:<run>`, `system`).
+- The person **may** edit files by hand while the engine runs. The engine
+  watches the folder, reloads changed files, validates them, and commits them
+  with the author `manual`. An invalid file is kept as it is, its ticket is
+  shown with an error badge, and the problem goes to the engine's status.
+- `runtime/` is not committed.
+
+---
+
+## 6. Workflow
+
+### 6.1 States
+
+```toml
+[[states]]
+id = "refined"
+name = "Refined"
+category = "todo"          # todo | active | review | done | cancelled
+hidden_on_board = false
+collapsed = false
+```
+
+The `category` gives states a meaning the engine relies on:
+
+| Category | Meaning | Used for |
+|---|---|---|
+| `todo` | Not started | Progress (not done) |
+| `active` | Being worked on | `●` and `⛔` counts |
+| `review` | Waiting for a review | Inbox |
+| `done` | Finished | Progress (done); `deps_done` |
+| `cancelled` | Dropped | Left out of progress |
+
+### 6.2 Transitions
+
+```toml
+[[transitions]]
+from = "refined"
+to = "in_progress"
+actor = ["agent", "human"]  # any of: human, agent, system
+guards = ["deps_done", "not_before_passed", "capacity"]
+```
+
+- `from = "*"` means any state.
+- A transition is allowed only if the requester's actor type is listed and
+  every guard holds.
+- The person's moves come from mods, the CLI or the web board with the human
+  token (§13.2). Agents act with run-scoped tokens and can only take
+  transitions whose actor includes `agent`, and only for their own ticket.
+- `system` transitions are taken by the engine itself, such as after a review
+  verdict.
+
+### 6.3 Guards and effects
+
+Guards:
+
+| Guard | Holds when |
+|---|---|
+| `deps_done` | Every ticket in `depends_on` is in a `done` state |
+| `not_before_passed` | `not_before` is empty or in the past |
+| `capacity` | The project and machine limits allow another run (§7.4) |
+| `has_submission` | The current run submitted a branch with at least one commit beyond the base |
+| `review_passed` | The latest review's verdict is `pass` |
+| `review_failed` | The latest review's verdict is `reject` and rounds are left |
+| `review_exhausted` | The latest verdict is `reject` and no rounds are left |
+| `low_risk` | The latest review's risk is `low` and the ticket's own `risk` isn't higher |
+| `not_low_risk` | Negation of `low_risk` |
+| `auto_done_allowed` | The project's review policy allows closing low-risk tickets without a human (§8.4) |
+| `agent_allowed` | The ticket's `agent` isn't `never` |
+
+Effects, attached to states:
+
+```toml
+[[states]]
+id = "in_progress"
+on_enter = [{ effect = "dispatch", profile = "implementer" }]
+```
+
+| Effect | What the engine does |
+|---|---|
+| `dispatch` | Starts an implementation run with the given profile (§7) |
+| `review` | Starts a review run with the given profile (§8) |
+| `notify` | Raises an inbox item and a toast |
+| `integrate` | Integrates the ticket branch into the base branch (§8.5) |
+| `cleanup` | Removes the ticket's worktree, after `keep_worktrees` (§12.2) |
+
+### 6.4 Default workflow and overrides
+
+```mermaid
+stateDiagram-v2
+    [*] --> triage : agent discovers
+    [*] --> todo : human creates
+    triage --> todo : human accepts
+    todo --> refined : human (approval)
+    refined --> in_progress : agent or human<br/>deps_done, not_before_passed, capacity
+    in_progress --> agent_review : agent submits<br/>has_submission
+    agent_review --> in_progress : system<br/>review_failed
+    agent_review --> human_review : system<br/>review_passed + not_low_risk,<br/>or review_exhausted
+    agent_review --> done : system<br/>review_passed + low_risk + auto_done_allowed
+    human_review --> done : human approves
+    human_review --> in_progress : human requests changes
+    done --> in_progress : human reopens
+    triage --> cancelled : human
+    todo --> cancelled : human
+    refined --> cancelled : human
+    done --> [*]
+    cancelled --> [*]
+```
+
+| State | Category | `on_enter` |
+|---|---|---|
+| `triage` | todo | `notify` |
+| `todo` | todo | |
+| `refined` | todo | (the dispatcher watches this state, §7.1) |
+| `in_progress` | active | `dispatch: implementer` (only when entered by an agent or the dispatcher) |
+| `agent_review` | review | `review: reviewer` |
+| `human_review` | review | `notify` |
+| `done` | done | `integrate`, `cleanup` |
+| `cancelled` | cancelled | `cleanup` |
+
+**Overrides:** the default workflow is built in. The global config can replace
+it, and `projects/<slug>/workflow.toml` can replace it per project. The rule
+is **replace whole sections, not merge**: a project file that defines
+`[[states]]` replaces all states, and one that only defines `[[transitions]]`
+keeps the default states. This keeps the effective workflow easy to predict.
+`board workflow show <project>` prints the effective workflow.
+
+**Validation**, at start-up and on every change, rejecting invalid workflows:
+- Every state referenced by a transition exists.
+- At least one `done` state can be reached from every `todo` state.
+- Every effect's profile exists.
+- No two transitions with the same `from`, `to` and actor.
+
+**Existing tickets after a workflow change:** if a ticket's state no longer
+exists, it moves to the first `todo` state and an inbox item explains why.
+
+---
+
+## 7. Agent dispatch
+
+### 7.1 Eligibility
+
+A ticket is **ready** for an implementation run when all of these hold:
+1. It is a leaf ticket.
+2. Its state has a transition to an `active` state that allows the `agent`
+   actor, and that transition's guards hold, except `capacity`.
+3. `agent` isn't `never`.
+4. It has no unfinished run.
+
+The dispatcher runs whenever something relevant changes (a ticket, a run, a
+schedule) and at least every 30 seconds.
+
+### 7.2 Order
+
+Among ready tickets of a project, the dispatcher picks in this order:
+1. `priority` (1 first);
+2. **unblock count**, highest first: the number of tickets that, directly or
+   through other tickets, depend on this one and aren't done;
+3. `due` (earliest first, empty last);
+4. `created` (oldest first).
+
+The board uses the same order inside a cell.
+
+### 7.3 Choosing the machine
+
+1. A `machine:<name>` label on the ticket wins. With several, the first one is
+   used.
+2. Otherwise the project's `default_machine` (§12.2).
+3. Otherwise the engine's global `default_machine`, which by default is the
+   engine's own computer.
+
+If the chosen machine is unreachable, the ticket stays ready, its card shows a
+warning, and an inbox item `agent_stopped` with reason "machine unreachable"
+is raised once.
+
+### 7.4 Capacity
+
+| Limit | Default | Where |
+|---|---|---|
+| Implementation runs per project | **3** | `max_agents` in the global config; per project in `project.toml` |
+| Review runs per project | 2 | `max_reviewers` |
+| Runs per machine (all projects) | none | `[machines.<name>] max_agents` |
+
+A planning run (§9.1) counts against `max_agents`.
+
+### 7.5 Preparing the code
+
+Before starting a run, the engine prepares the checkout on the target machine
+with `hc exec --on <machine>`:
+
+1. Make sure the project's clone exists at the configured path
+   (`[machines.<name>] clone = "~/src/dash"` in `project.toml`). If missing,
+   clone it from `repo`.
+2. Fetch, then create a worktree for the ticket:
+   `<worktree_root>/<project>/<KEY>` on branch `board/<KEY>`, from the
+   project's `base_branch`. A rework run (after a rejected review) reuses the
+   ticket's existing worktree and branch.
+3. Write `.board/ticket.md` into the worktree (the ticket, its dependencies'
+   titles and the latest review findings, if any). This file is never
+   committed: the engine adds it to the worktree's `info/exclude`.
+
+Agents never set up their own checkout.
+
+### 7.6 Starting a run
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant D as Dispatcher
+    participant S as Store
+    participant H as hc (engine host)
+    participant M as Target machine
+    participant A as Agent
+
+    D->>S: pick next ready ticket (§7.2), check capacity
+    D->>S: create Run (starting), mint run token
+    D->>S: transition ticket refined → in_progress (actor: agent)
+    D->>H: hc exec --on M (clone, fetch, worktree add)
+    D->>H: hc run --on M --bg --keep --cwd worktree<br/>--label board.run=… --label board.ticket=…<br/>--label herdr.space=… --label herdr.tab=…<br/>-- <profile argv>
+    H->>M: start terminal
+    H-->>D: address (machine/t7)
+    D->>S: Run.terminal = machine/t7, state working
+    D->>H: deliver task (argv or hc send)
+    A->>A: works in the worktree
+    A->>D: board submit DASH-42 (run token)
+    D->>S: Run submitted; transition in_progress → agent_review
+```
+
+- **Labels:** every run terminal carries `board.run=<id>`,
+  `board.ticket=<KEY>` and `board.project=<slug>`. With `herdr.space` and
+  `herdr.tab` labels, the terminal shows up in the Herdr app in a space per
+  project and a tab per ticket (to be confirmed in spike S2 of the plan).
+- **Task delivery:** the profile decides how the agent gets its task: `argv`
+  (appended as the last argument) or `send` (typed in with `hc send` once the
+  agent reports `idle`).
+- **Environment:** the run gets `BOARD_URL`, `BOARD_TOKEN` (run-scoped),
+  `BOARD_TICKET` and `BOARD_RUN`.
+
+### 7.7 Task prompt
+
+Prompt templates are markdown files with placeholders. The built-in
+implementer template tells the agent to:
+- read `.board/ticket.md`;
+- work only in the current worktree and commit on `board/<KEY>`;
+- when finished, run `board submit <KEY> --summary "<one line>"`;
+- report newly found, unrelated problems with
+  `board ticket new --discovered-from <KEY> …` instead of fixing them;
+- when stuck on a decision only the person can make, ask in the terminal (the
+  run then shows as blocked).
+
+Profiles can point to their own template (§12.3).
+
+### 7.8 Tracking runs
+
+- The engine follows `hc events` and maps agent status changes of labelled
+  terminals onto runs:
+
+| hc agent status | Run state | Inbox |
+|---|---|---|
+| `working` | `working` | |
+| `blocked` | `blocked` | `agent_blocked` |
+| `idle` / `done` after a submission | `submitted` | |
+| `idle` / `done` without a submission, for longer than `stop_grace` (default 2 min) | `stopped` | `agent_stopped` |
+| terminal exited without a submission | `failed` | `agent_stopped` |
+
+- A stopped or failed run leaves the ticket in `in_progress`. From the inbox,
+  the person can **restart** the run, **take over** (move the ticket back to
+  `refined` with `agent: never`) or **cancel**.
+- **Reconciliation:** at start-up and after an `events` connection loss, the
+  engine lists terminals (`hc ls --json --all`) on every known machine and
+  matches them to runs by the `board.run` label. Runs without a terminal
+  become `failed`.
+- Finished run terminals are left alone, so the person can read them. They
+  are removed by `cleanup`.
+
+### 7.9 Sandboxing
+
+Each agent profile has `sandbox = "none" | "omac"`:
+
+- `none`: the agent runs directly in the worktree.
+- `omac`: the agent is started through omac-herdr, which runs it in an omac
+  sandbox.
+
+omac compatibility needs three things, to be confirmed in spike S4 of the plan:
+1. omac-herdr can be started non-interactively with a working directory, an
+   agent, a model and a task.
+2. The sandboxed agent can reach the engine (API or `board` CLI). The expected
+   route is an omac skill with a sidecar that forwards requests to the engine
+   and holds the run token outside the sandbox.
+3. The terminal can still carry the `board.*` labels, or the engine can match
+   it to the run otherwise.
+
+Until these are confirmed, `sandbox = "omac"` profiles are rejected at
+validation with a clear message.
+
+---
+
+## 8. Review
+
+### 8.1 Principles
+
+- **Agent review is always adversarial.** The reviewer is a different agent
+  run, with its own profile, ideally a different model. It is told to look for
+  reasons to reject.
+- The reviewer **does not see** the implementer's transcript or summary. It
+  sees the ticket (with acceptance criteria), the diff between the base and the
+  ticket branch, and read access to the worktree to run tests.
+- An agent can never approve its own ticket: run tokens can't take human
+  transitions, and a reviewer token can only submit a review.
+
+### 8.2 Review run
+
+1. On entering `agent_review`, the engine starts a review run (profile from the
+   effect). It runs in a **separate worktree** of the same branch, at the
+   submitted commit, so the reviewer can't change the implementer's work.
+2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
+   `board review submit <KEY> --file review.json`.
+3. The engine validates it:
+   - `verdict` is `pass` or `reject`;
+   - `pass` is invalid if any finding is `blocker` or `major`, or any
+     criterion is `met: false`. The engine turns such a result into `reject`
+     and notes it;
+   - `risk` is `low`, `med` or `high`.
+4. The engine stores the review as `round-<n>.json` and takes the `system`
+   transition its guards allow (§6.4).
+
+Finding severities: `blocker`, `major`, `minor`, `nit`.
+
+### 8.3 Rounds
+
+- On `reject`, the ticket goes back to `in_progress`, and a rework run starts
+  with the same profile, in the same worktree. `.board/ticket.md` then includes
+  the findings.
+- `max_review_rounds` (default 3) limits the loop. After the last rejected
+  round, the ticket goes to `human_review` with an inbox item
+  `review_exhausted`.
+
+### 8.4 Human review policy
+
+Configured per project (§12.2), `[review] human = …`:
+
+| Value | Behaviour |
+|---|---|
+| `risk` (default) | Human review unless the review passed **and** the risk is `low`. Low-risk tickets are closed with an informational `auto_done` inbox item and can be reopened. |
+| `always` | Every ticket goes to human review after a passing agent review. |
+| `never` | A passing agent review closes the ticket. Not recommended; shown with a warning in the project's settings. |
+
+In human review, the person sees, in this order: the reviewer's findings, the
+acceptance criteria checklist, then the diff. **Approve** moves the ticket to
+`done`. **Request changes** takes a comment, moves the ticket to
+`in_progress`, and starts a rework run whose task includes the comment.
+
+### 8.5 Integration
+
+What happens to the branch when a ticket reaches `done` is configured per
+project, `[integrate] mode = …`:
+
+| Mode | Behaviour |
+|---|---|
+| `none` | The branch is left as it is. |
+| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's machine, with the ticket key and title as the commit message. If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item. |
+| `push` | Push `board/<KEY>` to the clone's remote, and open a pull request when the remote is GitHub and `gh` is available. |
+
+Whether the default should be `merge` or `none` is open question Q1.
+
+---
+
+## 9. Ticket creation
+
+### 9.1 Breakdown from a prompt
+
+1. The person writes a prompt ("New from prompt" or
+   `board plan <project> "…"`).
+2. The engine starts a planning run (profile `planner`) with read access to the
+   project clone. Its output is a **draft**: a tree of proposed tickets with
+   types, titles, bodies, acceptance criteria and dependencies, submitted with
+   `board draft submit`.
+3. The draft shows up as an inbox item `draft`. The draft view shows it as a
+   tree with a checkbox per ticket. Titles and bodies can be edited, and
+   dependencies can be added or removed.
+4. **Accept** creates the checked tickets in `todo`, keeping their structure.
+   **Discard** deletes the draft.
+
+### 9.2 Discovered tickets
+
+- An agent run may create tickets with
+  `board ticket new --discovered-from <KEY>`. They are always created in
+  `triage`, whatever the request says, and linked with `discovered_from`.
+- Before creating one, the engine compares the title with open tickets of the
+  project. A probable duplicate (same normalised title) is added as a comment
+  to the existing ticket instead.
+- A run may create at most `max_discovered_per_run` (default 5) tickets.
+
+---
+
+## 10. Scheduling
+
+- **Recurring:** for each enabled schedule, at each cron time (in the
+  schedule's time zone, default the host's), the engine creates a ticket from
+  the template in `spawn_into`, with `schedule` set and `{{date}}` filled in.
+  If `skip_if_open` holds and a ticket from this schedule isn't done or
+  cancelled, the run is skipped and an inbox item `schedule_skipped` is raised.
+- **Missed runs:** if the engine was not running at a scheduled time, it
+  creates at most **one** ticket for the missed runs when it starts again.
+- **Deferred:** `not_before` makes the guard `not_before_passed` fail until
+  that date. The card shows `⏲ <date>`.
+- **Due:** `due_warning` (default 2 days) before `due`, a ticket that isn't
+  done raises an inbox item `due`. After `due`, the card's `⏰` badge turns
+  red.
+- The pulse shows each project's next scheduled run.
+
+---
+
+## 11. Inbox ranking
+
+Items are sorted by:
+1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
+   `agent_stopped` 70, `due` 60, `draft` 50, `triage` 40,
+   `schedule_skipped` 10, `auto_done` 5;
+2. the ticket's unblock count (§7.2), highest first;
+3. age, oldest first.
+
+The weights are configurable (`[inbox.weights]`).
+
+---
+
+## 12. Configuration
+
+### 12.1 Global: `~/.config/herdr-board/config.toml`
+
+```toml
+data_dir = "~/.local/share/herdr-board"
+bind = "127.0.0.1:7317"         # see §13.1
+default_machine = ""            # "" = the engine's own computer
+max_agents = 3
+max_reviewers = 2
+commit_interval = "30s"
+worktree_root = "~/.herdr-board/worktrees"
+
+[review]
+human = "risk"                  # risk | always | never
+max_rounds = 3
+
+[agents.implementer]
+argv = ["claude", "--model", "claude-opus-5-5"]
+task = "argv"                   # argv | send
+sandbox = "none"                # none | omac
+prompt = "builtin:implement"
+
+[agents.reviewer]
+argv = ["claude", "--model", "claude-sonnet-5-5"]
+task = "argv"
+sandbox = "none"
+prompt = "builtin:review"
+
+[agents.planner]
+argv = ["claude", "--model", "claude-opus-5-5"]
+task = "argv"
+sandbox = "none"
+prompt = "builtin:plan"
+
+[machines.patika]
+max_agents = 4
+
+[inbox.weights]
+agent_blocked = 100
+```
+
+The agent and model values above are examples. Every profile is configurable,
+and projects can override them.
+
+### 12.2 Per project: `projects/<slug>/project.toml`
+
+```toml
+name = "Herdr dashboard"
+key_prefix = "DASH"
+repo = "git@github.com:aron98/herdr-project-dashboard.git"
+base_branch = "main"
+default_machine = "patika"
+max_agents = 2                  # overrides the global value
+keep_worktrees = "7d"
+
+[machines.patika]
+clone = "~/src/herdr-project-dashboard"
+
+[machines.""]                   # the engine's own computer
+clone = "~/Projects/herdr-project-dashboard"
+
+[review]
+human = "always"
+
+[integrate]
+mode = "merge"
+
+[agents.reviewer]               # overrides the global profile for this project
+argv = ["opencode", "--model", "…"]
+sandbox = "omac"
+```
+
+**Precedence:** built-in defaults < global config < project config. Agent
+profiles are replaced as a whole, not merged field by field.
+
+### 12.3 Prompt templates
+
+`prompt` is `builtin:<name>` or a path relative to `~/.config/herdr-board/`.
+Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
+`{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
+`{{board.submit}}` (the exact submit command).
+
+### 12.4 Mods
+
+The mods read `~/.config/herdr-board/client.toml`:
+
+```toml
+url = "http://127.0.0.1:7317"
+token_file = "~/.config/herdr-board/token"
+```
+
+---
+
+## 13. API
+
+### 13.1 Transport
+
+- HTTP/1.1 with JSON, under `/v1`.
+- The engine binds to `127.0.0.1` by default. Other addresses are allowed only
+  if they are loopback, private (RFC 1918, CGNAT `100.64.0.0/10` as used by
+  Tailscale) or link-local. Anything else is refused at start-up, unless
+  `allow_public_bind = true`, which also logs a warning on every start.
+- **Change feed:** `GET /v1/events?since=<cursor>` is a long poll. It returns
+  at once if there are changes after `cursor`, otherwise after up to 25 s with
+  no changes. Each response has a new cursor. `GET /v1/events/stream` offers
+  the same as Server-Sent Events for clients that support streaming.
+
+### 13.2 Authentication
+
+| Token | Who | Can |
+|---|---|---|
+| **Human token** | The person: mods, CLI, web board | Everything |
+| **Run token** | One agent run | Read its ticket and project; for implementation runs: `submit`, create discovered tickets, comment on its ticket; for review runs: submit a review; for planning runs: submit a draft. Valid until the run ends. |
+
+- The human token is generated at first start and written to
+  `~/.config/herdr-board/token` with mode `0600`.
+- Tokens are sent as `Authorization: Bearer <token>`.
+- Run tokens are random, stored only in memory and `runtime/runs.jsonl` (with
+  restrictive permissions), and revoked when the run ends.
+
+### 13.3 Endpoints
+
+| Method and path | Purpose |
+|---|---|
+| `GET /v1/health` | Engine status, version, problems (invalid files, unreachable machines) |
+| `GET /v1/pulse` | One summary row per project (§3.1) |
+| `GET /v1/inbox?project=` | Ranked inbox items |
+| `POST /v1/inbox/:id/dismiss` | Dismiss an informational item |
+| `GET /v1/projects` / `POST /v1/projects` | List / create projects |
+| `GET /v1/projects/:slug` / `PATCH` | Project settings |
+| `GET /v1/projects/:slug/workflow` / `PUT` | Effective workflow / replace the project's workflow (validated) |
+| `GET /v1/projects/:slug/board` | Columns, lanes and cards in display order |
+| `GET /v1/projects/:slug/tickets?status=&type=&q=` | Search tickets |
+| `POST /v1/projects/:slug/tickets` | Create a ticket |
+| `GET /v1/tickets/:key` / `PATCH` | Read / update fields and body |
+| `POST /v1/tickets/:key/transition` | `{ "to": "refined" }`; validated against actor and guards |
+| `GET /v1/tickets/:key/transitions` | Which transitions are allowed now, and why not for the others (used while dragging) |
+| `POST /v1/tickets/:key/submit` | Run token: implementation finished |
+| `POST /v1/tickets/:key/reviews` | Run token: review result |
+| `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
+| `GET /v1/tickets/:key/runs` | Runs of a ticket |
+| `POST /v1/runs/:id/restart` / `cancel` | Act on a stopped or running run |
+| `GET /v1/projects/:slug/schedules` / `POST` / `PATCH` / `DELETE` | Schedules |
+| `POST /v1/projects/:slug/plan` | Start a planning run |
+| `GET /v1/drafts/:id` / `POST /v1/drafts/:id/accept` / `DELETE` | Drafts |
+| `GET /v1/events?since=` / `GET /v1/events/stream` | Change feed |
+
+Errors: `{ "error": { "code": "guard_failed", "message": "…", "details": {…} } }`
+with suitable HTTP status codes.
+
+### 13.4 CLI
+
+`board` mirrors the API: `board init`, `board project add`, `board ticket new
+| show | list | edit | move`, `board submit`, `board review submit`,
+`board draft submit`, `board plan`, `board schedule …`, `board inbox`,
+`board workflow show | validate`, `board engine start | status`. All commands
+support `--json`.
+
+---
+
+## 14. GitHub compatibility
+
+The local format maps onto GitHub without loss, so a later adapter is a
+mapping:
+
+| Local | GitHub |
+|---|---|
+| `type` | Issue type (Epic, Story, Task, Bug) |
+| `parent` | Sub-issue relationship |
+| `depends_on` | "Blocked by" relationship |
+| `labels` | Labels |
+| `status` | A Projects (v2) single-select field, or a `status:<id>` label |
+| `body` | Issue body |
+| `key` | Kept locally; `external.id` / `external.url` point to the issue |
+| Reviews | Comments on the issue or pull request |
+
+---
+
+## 15. Security
+
+| Threat | Mitigation |
+|---|---|
+| Someone on the network starts agents (shell access to all machines) | Loopback or private bind only (§13.1), bearer token, no public bind without explicit opt-in |
+| An agent approves its own work or skips review | Run tokens can't take human transitions; reviewers can only submit reviews; `pass` with blockers is turned into `reject` |
+| An agent floods the backlog | Discovered tickets go to triage only, with a per-run limit and duplicate check |
+| An agent changes code outside its ticket | One worktree per ticket; the reviewer works on a separate worktree; optional omac sandbox |
+| Prompt injection via ticket text | Ticket bodies are passed to agents as data in a file, not mixed into the instructions; the reviewer is told that ticket text is untrusted |
+| Token leaks | `0600` token file; run tokens are short-lived and revoked when the run ends; tokens are never written to tickets or logs |
+| Corrupted state | Single writer with a lock; atomic writes; git history |
+
+---
+
+## 16. Non-functional requirements
+
+| Id | Requirement |
+|---|---|
+| N1 | Handles at least 50 projects and 5,000 tickets with API responses under 50 ms (p95) on the local host. |
+| N2 | The pulse and inbox reflect a change within 2 s. |
+| N3 | Mods follow Herdr's theme (light and dark) and use native animation (`.frames`, `.loop`), never redraw timers. |
+| N4 | The engine survives restarts without losing runs (reconciliation, §7.8) or schedules (§10). |
+| N5 | The engine's memory use stays under 200 MB at N1's size. |
+| N6 | All state is plain files a person can read, edit and back up. |
+| N7 | macOS and Linux are supported for the engine host. |
+
+---
+
+## 17. Open questions
+
+| Id | Question | Proposal |
+|---|---|---|
+| Q1 | Default integration mode when a ticket is done | `merge` (squash into the base branch in the project clone) |
+| Q2 | omac details: non-interactive start with task and model; route from the sandbox to the engine | A small omac skill with a sidecar that forwards to the engine; spike S4 |
+| Q3 | Do `herdr.space`/`herdr.tab` labels create a space and tab per project and ticket in the app, as the app's manual suggests? | Verify in spike S2; fall back to opening tabs from the board mod |
+| Q4 | Can mods use streaming `fetch` for SSE? | Long poll is the default (§13.1); verify in spike S1 |
+| Q5 | Should review runs count against a machine's `max_agents`? | Yes |
