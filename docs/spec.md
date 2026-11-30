@@ -361,7 +361,7 @@ flowchart TB
 | Component | Language | Responsibility |
 |---|---|---|
 | `board-engine` | TypeScript | The single owner of all state. API, workflow rules, scheduler, dispatcher, review loop, git auto-commit, reconciliation with the node runtime. |
-| `board` CLI | TypeScript (same package) | A thin HTTP client for the person and for agents. Also `board attach` (§7.10). |
+| `board` CLI | TypeScript (`packages/cli`; compiled into the same binary as the engine) | A thin HTTP client for the person and for agents. Also `board attach` (§7.10). |
 | Mods: `pulse`, `inbox`, `board`, `ticket`, `workflow` | gpui-kit JavaScript | Views only. They don't write state; they call the API. |
 | Web board | TypeScript (Preact), served by the engine | The same views in a browser (§3.4); a second client of the same API. |
 | `board-bridge` | omac skill with a sidecar | Lets agents in an omac sandbox reach the engine (§7.9). |

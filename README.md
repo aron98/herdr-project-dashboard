@@ -9,6 +9,7 @@ their work, and you review based on risk.
 
 ## Documents
 
+- [AGENTS.md](AGENTS.md): how to work in this repository (agents and people)
 - [Specification](docs/spec.md): what it does and how it behaves
 - [Implementation plan](docs/implementation-plan.md): milestones, technology, testing
 - [Decision log](docs/decisions.md): what was decided, and why
@@ -40,6 +41,9 @@ bun test
 The layout follows the [implementation plan, §2](docs/implementation-plan.md#2-repository-layout).
 
 ## Contributing
+
+Read [AGENTS.md](AGENTS.md) first: documents, commands, branch and pull
+request rules, testing, decisions, and working with Herdr.
 
 `main` is protected: changes go through pull requests, which are squash-merged
 to keep a linear history. Release tags (`v*`) can't be moved or deleted.

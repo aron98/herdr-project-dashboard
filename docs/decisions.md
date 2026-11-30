@@ -35,3 +35,4 @@ the bottom, and the spec is updated in the same pull request.
 | D28 | The web board has the same views as the mods, phone-friendly; the workflow is edited only in the Herdr app and shown read-only on the web. Web sign-in uses the human token once, then a `SameSite=Strict` session cookie. | Parity where it helps on a phone; the canvas editor needs a pointer and a large screen. |
 | D29 | On non-loopback addresses the engine requires encryption: HTTPS, or a Tailscale address. | The API can start shells on every node. |
 | D30 | Docs use neutral example host names (`homelab`, `gpu-box`, `server`). | No private host names in a public repository. |
+| D31 | The `board` CLI is its own workspace package, `packages/cli`, compiled into the same binary as the engine. | Matches the repository layout (plan §2); keeps the CLI a thin client while deploying one binary. |
