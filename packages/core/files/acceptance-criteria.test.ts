@@ -133,4 +133,15 @@ not a continuation
 `;
     expect(extractAcceptanceCriteria(body)?.map((c) => c.text)).toEqual(["a", "b"]);
   });
+
+  test("<!-- inside inline code is text, not a comment (review 3 of #90)", () => {
+    const body =
+      "## Acceptance criteria\n- [ ] Escape `<!--` in output\n- [ ] second ``a ` <!-- b``\n";
+    expect(extractAcceptanceCriteria(body)?.map((c) => c.text)).toEqual([
+      "Escape `<!--` in output",
+      "second ``a ` <!-- b``",
+    ]);
+    const unclosed = "## Acceptance criteria\n- [ ] a `<!-- <!-- x -->\n- [ ] b\n";
+    expect(extractAcceptanceCriteria(unclosed)?.map((c) => c.text)).toEqual(["a `", "b"]);
+  });
 });

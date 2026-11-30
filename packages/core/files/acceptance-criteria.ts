@@ -51,11 +51,18 @@ export function extractAcceptanceCriteria(body: string): AcceptanceCriterion[] |
       line = line.slice(end + 3);
       inComment = false;
     }
-    line = line.replace(/<!--.*?-->/g, "");
-    const commentStart = line.indexOf("<!--");
-    if (commentStart !== -1) {
-      line = line.slice(0, commentStart);
-      inComment = true;
+    for (;;) {
+      // `<!--` inside an inline code span is text, not a comment.
+      const masked = maskCodeSpans(line);
+      const start = masked.indexOf("<!--");
+      if (start === -1) break;
+      const end = masked.indexOf("-->", start + 4);
+      if (end === -1) {
+        line = line.slice(0, start);
+        inComment = true;
+        break;
+      }
+      line = line.slice(0, start) + line.slice(end + 3);
     }
     const opening = FENCE.exec(line)?.[1];
     if (opening) {
@@ -121,4 +128,46 @@ export function extractAcceptanceCriteria(body: string): AcceptanceCriterion[] |
     }
   }
   return found ? criteria : null;
+}
+
+/** Blanks out the text inside inline code spans (`` `like this` ``), keeping positions. */
+function maskCodeSpans(line: string): string {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      out += line[i];
+      i++;
+      continue;
+    }
+    const runEnd = backtickRunEnd(line, i);
+    const run = runEnd - i;
+    let close = -1;
+    for (let k = runEnd; k < line.length; ) {
+      if (line[k] !== "`") {
+        k++;
+        continue;
+      }
+      const end = backtickRunEnd(line, k);
+      if (end - k === run) {
+        close = k;
+        break;
+      }
+      k = end;
+    }
+    if (close === -1) {
+      out += line.slice(i, runEnd);
+      i = runEnd;
+      continue;
+    }
+    out += line.slice(i, runEnd) + " ".repeat(close - runEnd) + line.slice(close, close + run);
+    i = close + run;
+  }
+  return out;
+}
+
+function backtickRunEnd(line: string, start: number): number {
+  let end = start;
+  while (line[end] === "`") end++;
+  return end;
 }
