@@ -1,2 +1,4 @@
-/** Pure domain logic, no I/O. Domain code arrives in M1. */
+/** Pure domain logic, no I/O. */
 export const PACKAGE_NAME = "@herdr-board/core";
+
+export * from "./model/index.ts";

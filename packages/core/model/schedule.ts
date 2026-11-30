@@ -1,0 +1,73 @@
+/** Schedule files (§5.5, §10): `schedules/<id>.md`. */
+import { z } from "zod";
+import { IdSchema } from "./common.ts";
+import { checkTicketFields, ticketFieldShape } from "./ticket.ts";
+
+/** Ticket fields a template can't set: the engine assigns them when it creates the ticket. */
+export const TEMPLATE_FORBIDDEN_FIELDS = [
+  "key",
+  "status",
+  "created",
+  "updated",
+  "schedule",
+  "discovered_from",
+] as const;
+
+/** The ticket template: a ticket's fields without `key` or `status` (§5.5). */
+export const ScheduleTemplateSchema = z
+  .looseObject(ticketFieldShape)
+  .superRefine((template, ctx) => {
+    checkTicketFields(template, ctx);
+    for (const field of TEMPLATE_FORBIDDEN_FIELDS) {
+      if (field in template) {
+        ctx.addIssue({ code: "custom", message: `a template can't set ${field}`, path: [field] });
+      }
+    }
+  });
+export type ScheduleTemplate = z.infer<typeof ScheduleTemplateSchema>;
+
+const CRON_FIELD = /^[0-9A-Za-z*/,?LW#-]+$/;
+
+/** Five fields, or six with seconds; nicknames like `@daily`. Full parsing happens in the scheduler. */
+export const CronSchema = z.string().refine(
+  (raw) => {
+    const cron = raw.trim();
+    if (/^@(yearly|annually|monthly|weekly|daily|hourly)$/.test(cron)) return true;
+    const fields = cron.split(/\s+/);
+    return (fields.length === 5 || fields.length === 6) && fields.every((f) => CRON_FIELD.test(f));
+  },
+  { message: "must be a cron expression with 5 or 6 fields" },
+);
+
+export const TimeZoneSchema = z.string().refine(
+  (tz) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: "must be an IANA time zone, like Europe/Berlin" },
+);
+
+export const DEFAULT_SKIP_IF_OPEN = true;
+
+const scheduleFrontMatterObject = z.looseObject({
+  id: IdSchema,
+  cron: CronSchema,
+  /** Default: the host's time zone. */
+  timezone: TimeZoneSchema.optional(),
+  /** The state new tickets are created in; must exist in the project's workflow. */
+  spawn_into: IdSchema,
+  enabled: z.boolean().optional(),
+  skip_if_open: z.boolean().optional(),
+  template: ScheduleTemplateSchema,
+});
+
+export const ScheduleFrontMatterSchema = scheduleFrontMatterObject;
+export type ScheduleFrontMatter = z.infer<typeof ScheduleFrontMatterSchema>;
+
+/** A schedule: its front matter and the template ticket's body. */
+export const ScheduleSchema = scheduleFrontMatterObject.extend({ body: z.string() });
+export type Schedule = z.infer<typeof ScheduleSchema>;

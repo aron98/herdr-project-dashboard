@@ -1,0 +1,129 @@
+/** Ticket file (§5.2) and its model (§5.3). */
+import { z } from "zod";
+import {
+  DateOrDateTimeSchema,
+  DateTimeSchema,
+  IdSchema,
+  NonBlankStringSchema,
+  PrioritySchema,
+  RiskSchema,
+  TicketKeySchema,
+  type TicketType,
+  TicketTypeSchema,
+  uniqueItems,
+} from "./common.ts";
+
+export const AGENT_POLICIES = ["auto", "never"] as const;
+export const AgentPolicySchema = z.enum(AGENT_POLICIES);
+export type AgentPolicy = z.infer<typeof AgentPolicySchema>;
+
+/** The label prefix reserved for choosing a node (§7.3). */
+export const NODE_LABEL_PREFIX = "node:";
+
+export const LabelSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (label) =>
+      !label.startsWith(NODE_LABEL_PREFIX) ||
+      IdSchema.safeParse(label.slice(NODE_LABEL_PREFIX.length)).success,
+    {
+      message: "a node: label must name a node, like node:gpu-box",
+    },
+  );
+
+/** Reserved for a later adapter (§14); `null` for local tickets. */
+export const ExternalRefSchema = z.looseObject({
+  adapter: z.string().min(1),
+  id: z.union([z.string().min(1), z.int()]),
+  url: z.url().optional(),
+});
+export type ExternalRef = z.infer<typeof ExternalRefSchema>;
+
+/** Which ticket types may be the parent of each type (§5.2). */
+export const PARENT_TYPES: Readonly<Record<TicketType, readonly TicketType[]>> = {
+  epic: [],
+  story: ["epic"],
+  task: ["story", "epic"],
+  bug: ["story", "epic"],
+};
+
+export function isValidParentType(child: TicketType, parent: TicketType): boolean {
+  return PARENT_TYPES[child].includes(parent);
+}
+
+/** The ticket fields that a schedule template (§5.5) and a ticket share. */
+export const ticketFieldShape = {
+  type: TicketTypeSchema,
+  title: NonBlankStringSchema,
+  parent: TicketKeySchema.nullish(),
+  depends_on: z.array(TicketKeySchema).optional(),
+  labels: z.array(LabelSchema).optional(),
+  priority: PrioritySchema.optional(),
+  risk: RiskSchema.nullish(),
+  agent: AgentPolicySchema.optional(),
+  not_before: DateOrDateTimeSchema.nullish(),
+  due: DateOrDateTimeSchema.nullish(),
+  external: ExternalRefSchema.nullish(),
+};
+
+/** Rules shared by tickets and schedule templates. */
+export function checkTicketFields(
+  ticket: {
+    type: TicketType;
+    parent?: string | null | undefined;
+    depends_on?: readonly string[] | undefined;
+    labels?: readonly string[] | undefined;
+  },
+  ctx: z.RefinementCtx,
+) {
+  if (ticket.type === "epic" && ticket.parent != null) {
+    ctx.addIssue({ code: "custom", message: "an epic has no parent", path: ["parent"] });
+  }
+  if (ticket.depends_on) uniqueItems(ticket.depends_on, ctx, ["depends_on"]);
+  if (ticket.labels) uniqueItems(ticket.labels, ctx, ["labels"]);
+}
+
+/**
+ * The front matter of a ticket file. Unknown fields are kept (§5.2).
+ *
+ * Rules that need other tickets are not checked here: the parent's type
+ * ({@link isValidParentType}) and cycles in `depends_on` (the dependency graph).
+ */
+const ticketFrontMatterObject = z.looseObject({
+  key: TicketKeySchema,
+  status: IdSchema,
+  ...ticketFieldShape,
+  schedule: IdSchema.nullish(),
+  discovered_from: TicketKeySchema.nullish(),
+  created: DateTimeSchema,
+  updated: DateTimeSchema,
+});
+
+function checkTicket(ticket: z.infer<typeof ticketFrontMatterObject>, ctx: z.RefinementCtx) {
+  checkTicketFields(ticket, ctx);
+  if (ticket.parent === ticket.key) {
+    ctx.addIssue({ code: "custom", message: "a ticket can't be its own parent", path: ["parent"] });
+  }
+  for (const [i, dep] of (ticket.depends_on ?? []).entries()) {
+    if (dep === ticket.key) {
+      ctx.addIssue({
+        code: "custom",
+        message: "a ticket can't depend on itself",
+        path: ["depends_on", i],
+      });
+    }
+  }
+}
+
+export const TicketFrontMatterSchema = ticketFrontMatterObject.superRefine(checkTicket);
+export type TicketFrontMatter = z.infer<typeof TicketFrontMatterSchema>;
+
+/** The heading the reviewer checks against (§5.2, §8). */
+export const ACCEPTANCE_CRITERIA_HEADING = "## Acceptance criteria";
+
+/** A ticket: its front matter and its markdown body. */
+export const TicketSchema = ticketFrontMatterObject
+  .extend({ body: z.string() })
+  .superRefine(checkTicket);
+export type Ticket = z.infer<typeof TicketSchema>;

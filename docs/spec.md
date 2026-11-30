@@ -133,6 +133,8 @@ line: glyph, ticket key, title, why it is here, and age.
 | `human_review` | `◐` | A ticket entered the human review state |
 | `agent_blocked` | `⛔` | An agent run reports `blocked` (it is asking something) |
 | `agent_stopped` | `✕` | A run ended without submitting, or failed |
+| `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state (§6.4; informational) |
+| `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, so it stays in `human_review` (§8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
 | `draft` | `✎` | A breakdown proposal is ready for acceptance |
@@ -144,7 +146,8 @@ Actions per item:
 - **Open**: opens the ticket dialog on the right tab.
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
-- **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`).
+- **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`,
+  `state_removed`).
   The other kinds disappear when their cause is resolved.
 
 The inbox is shown as a sidebar block (personal layout) or as a popup opened
@@ -508,7 +511,9 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     └── engine.lock
 ```
 
-Global configuration lives separately, in `~/.config/herdr-board/` (§12.1).
+Global configuration lives separately, in `~/.config/herdr-board/`:
+`config.toml` (§12.1) and an optional `workflow.toml` that replaces the
+built-in workflow for every project (§6.4).
 
 ### 5.2 Ticket file
 
@@ -565,9 +570,9 @@ Rules:
 classDiagram
     class Project {
         slug
-        keyPrefix
+        key_prefix
         repo
-        defaultNode
+        default_node
         workflow
     }
     class Ticket {
@@ -576,12 +581,12 @@ classDiagram
         title
         status
         parent
-        dependsOn[]
+        depends_on[]
         labels[]
         priority
         risk
-        agentPolicy
-        notBefore
+        agent
+        not_before
         due
         body
     }
@@ -595,8 +600,8 @@ classDiagram
         worktree
         branch
         state
-        startedAt
-        endedAt
+        started_at
+        ended_at
     }
     class Review {
         ticket
@@ -610,7 +615,7 @@ classDiagram
         id
         cron
         timezone
-        spawnInto
+        spawn_into
         template
     }
     class InboxItem {
@@ -628,6 +633,15 @@ classDiagram
     Schedule "1" --> "*" Ticket : spawns
 ```
 
+The types and their zod schemas live in `packages/core/model/`. They use the
+same field names as the files and the API (snake_case where a file has it), so
+nothing maps names between the data folder, the API and the mods. Schemas
+validate but don't fill in defaults: defaults are layered (built-in < global <
+project, §12.2) where the values are used.
+
+`Project.workflow` is the project's effective workflow (§6.4).
+`Run.kind`: `implement | review | plan`; runs also record their `project` and,
+once submitted, the one-line `summary` from `board submit`.
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs and
@@ -816,11 +830,22 @@ stateDiagram-v2
 | `cancelled` | cancelled | `cleanup` |
 
 **Editor layout:** a workflow file may have a `[layout]` section with the
-positions of its states in the workflow editor (§3.1). It has no effect on
-behaviour and is ignored by validation.
+positions of its states in the workflow editor (§3.1), one table per state:
 
-**Overrides:** the default workflow is built in. The global config can replace
-it, and `projects/<slug>/workflow.toml` can replace it per project. The rule
+```toml
+[layout.refined]
+x = 240
+y = 80
+```
+
+It has no effect on behaviour and is ignored by validation (a position for a
+state that doesn't exist is allowed).
+
+**Overrides:** the default workflow is built in.
+`~/.config/herdr-board/workflow.toml` can replace it for every project, and
+`projects/<slug>/workflow.toml` can replace it per project; both files have
+the same format. Each level replaces sections of the level below it
+(built-in < global < project). The rule
 is **replace whole sections, not merge**: a project file that defines
 `[[states]]` replaces all states, and one that only defines `[[transitions]]`
 keeps the default states. This keeps the effective workflow easy to predict.
@@ -830,10 +855,13 @@ keeps the default states. This keeps the effective workflow easy to predict.
 - Every state referenced by a transition exists.
 - At least one `done` state can be reached from every `todo` state.
 - Every effect's profile exists.
-- No two transitions with the same `from`, `to` and actor.
+- No two transitions with the same `from`, `to`, actor and guards. Guards
+  only combine with "and", so an "or" takes two transitions with different
+  guards, like `agent_review → human_review` above.
 
 **Existing tickets after a workflow change:** if a ticket's state no longer
-exists, it moves to the first `todo` state and an inbox item explains why.
+exists, it moves to the first `todo` state and an inbox item
+`state_removed` explains why.
 
 ---
 
@@ -974,7 +1002,7 @@ Profiles can point to their own template (§12.3).
 | `working` | `working` | |
 | `blocked` | `blocked` | `agent_blocked` |
 | `idle` / `done` after a submission | `submitted` | |
-| `idle` / `done` without a submission, for longer than `stop_grace` (default 2 min) | `stopped` | `agent_stopped` |
+| `idle` / `done` without a submission, for longer than `stop_grace` (default 2 min, §12) | `stopped` | `agent_stopped` |
 | terminal exited without a submission | `failed` | `agent_stopped` |
 
 - A stopped or failed run leaves the ticket in `in_progress`. From the inbox,
@@ -1148,7 +1176,7 @@ terminal address is among the app's agents, it uses the native path.
    - `verdict` is `pass` or `reject`;
    - `pass` is invalid if any finding is `blocker` or `major`, or any
      criterion is `met: false`. The engine turns such a result into `reject`
-     and notes it;
+     and notes why in `verdict_note`;
    - `risk` is `low`, `med` or `high`.
 4. The engine stores the review as `round-<n>.json` and takes the `system`
    transition its guards allow (§6.4).
@@ -1160,7 +1188,7 @@ Finding severities: `blocker`, `major`, `minor`, `nit`.
 - On `reject`, the ticket goes back to `in_progress`, and a rework run starts
   with the same profile, in the same worktree. `.board/ticket.md` then includes
   the findings.
-- `max_review_rounds` (default 3) limits the loop. After the last rejected
+- `[review] max_rounds` (default 3, §12) limits the loop. After the last rejected
   round, the ticket goes to `human_review` with an inbox item
   `review_exhausted`.
 
@@ -1187,7 +1215,7 @@ project, `[integrate] mode = …`:
 | Mode | Behaviour |
 |---|---|
 | `none` | The branch is left as it is. |
-| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with the ticket key and title as the commit message. If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item. |
+| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with the ticket key and title as the commit message. If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item `integration_failed`. |
 | `push` | Push `board/<KEY>` to the clone's remote, and open a pull request when the remote is GitHub and `gh` is available. |
 
 Whether the default should be `merge` or `none` is open question Q1.
@@ -1218,7 +1246,7 @@ Whether the default should be `merge` or `none` is open question Q1.
 - Before creating one, the engine compares the title with open tickets of the
   project. A probable duplicate (same normalised title) is added as a comment
   to the existing ticket instead.
-- A run may create at most `max_discovered_per_run` (default 5) tickets.
+- A run may create at most `max_discovered_per_run` (default 5, §12) tickets.
 
 ---
 
@@ -1233,7 +1261,7 @@ Whether the default should be `merge` or `none` is open question Q1.
   creates at most **one** ticket for the missed runs when it starts again.
 - **Deferred:** `not_before` makes the guard `not_before_passed` fail until
   that date. The card shows `⏲ <date>`.
-- **Due:** `due_warning` (default 2 days) before `due`, a ticket that isn't
+- **Due:** `due_warning` (default 2 days, §12) before `due`, a ticket that isn't
   done raises an inbox item `due`. After `due`, the card's `⏰` badge turns
   red.
 - The pulse shows each project's next scheduled run.
@@ -1244,7 +1272,7 @@ Whether the default should be `merge` or `none` is open question Q1.
 
 Items are sorted by:
 1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
-   `agent_stopped` 70, `due` 60, `draft` 50, `triage` 40,
+   `agent_stopped` 70, `state_removed` 70, `integration_failed` 70, `due` 60, `draft` 50, `triage` 40,
    `schedule_skipped` 10, `auto_done` 5;
 2. the ticket's unblock count (§7.2), highest first;
 3. age, oldest first.
@@ -1267,6 +1295,9 @@ max_agents = 3
 max_reviewers = 2
 commit_interval = "30s"
 worktree_root = "~/.herdr-board/worktrees"
+stop_grace = "2m"               # idle without a submission → stopped (§7.8)
+due_warning = "2d"              # inbox item before a due date (§10)
+max_discovered_per_run = 5      # tickets one run may discover (§9.2)
 
 [review]
 human = "risk"                  # risk | always | never
@@ -1290,7 +1321,7 @@ task = "argv"
 sandbox = "none"
 prompt = "builtin:plan"
 
-[nodes.self]                    # the control node (§4.3)
+[nodes.self]                    # the control node (§4.3); must have the control role
 roles = ["control", "worker"]
 
 [nodes.gpu-box]
@@ -1315,6 +1346,7 @@ base_branch = "main"
 default_node = "gpu-box"
 max_agents = 2                  # overrides the global value
 keep_worktrees = "7d"
+due_warning = "5d"              # also overridable: max_reviewers, stop_grace, max_discovered_per_run
 
 [nodes.gpu-box]
 clone = "~/src/herdr-project-dashboard"
@@ -1334,11 +1366,13 @@ sandbox = "omac"
 ```
 
 **Precedence:** built-in defaults < global config < project config. Agent
-profiles are replaced as a whole, not merged field by field.
+profiles are replaced as a whole, not merged field by field. The workflow
+follows the same order with its own files (§6.4).
 
 ### 12.3 Prompt templates
 
-`prompt` is `builtin:<name>` or a path relative to `~/.config/herdr-board/`.
+`prompt` is `builtin:<name>` or a path relative to `~/.config/herdr-board/`
+that stays inside it (no absolute paths, `~` or `..`).
 Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 `{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
 `{{board.submit}}` (the exact submit command).
