@@ -3,10 +3,12 @@ import fc from "fast-check";
 import {
   checkDependsOn,
   compareForDispatch,
+  dependenciesDone,
   dispatchOrder,
   findCycle,
   type OrderTicket,
   unblockCounts,
+  unfinishedDependencies,
 } from "./index.ts";
 
 type T = OrderTicket & { done?: boolean };
@@ -234,6 +236,43 @@ describe("checkDependsOn", () => {
           }
         },
       ),
+    );
+  });
+});
+
+// --- Dependencies done.
+
+describe("unfinishedDependencies and dependenciesDone", () => {
+  const tickets = [ticket("A-1", { done: true }), ticket("A-2"), ticket("A-3", { done: true })];
+
+  test("a ticket with no dependencies, or only done ones, is not blocked", () => {
+    expect(dependenciesDone(ticket("A-9"), tickets, isDone)).toBe(true);
+    const t = ticket("A-9", { depends_on: ["A-1", "A-3"] });
+    expect(unfinishedDependencies(t, tickets, isDone)).toEqual([]);
+    expect(dependenciesDone(t, tickets, isDone)).toBe(true);
+  });
+
+  test("a dependency that isn't done blocks", () => {
+    const t = ticket("A-9", { depends_on: ["A-1", "A-2"] });
+    expect(unfinishedDependencies(t, tickets, isDone)).toEqual(["A-2"]);
+    expect(dependenciesDone(t, tickets, isDone)).toBe(false);
+  });
+
+  test("a key that names no ticket counts as not done, so it blocks", () => {
+    const t = ticket("A-9", { depends_on: ["A-1", "B-7"] });
+    expect(unfinishedDependencies(t, tickets, isDone)).toEqual(["B-7"]);
+    expect(dependenciesDone(t, tickets, isDone)).toBe(false);
+  });
+
+  test("property: done exactly when every key names a done ticket", () => {
+    fc.assert(
+      fc.property(graphArb, (tickets) => {
+        const byKey = new Map(tickets.map((t) => [t.key, t]));
+        for (const t of tickets) {
+          const expected = (t.depends_on ?? []).every((k) => byKey.get(k)?.done === true);
+          expect(dependenciesDone(t, tickets, isDone)).toBe(expected);
+        }
+      }),
     );
   });
 });

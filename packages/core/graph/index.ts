@@ -2,8 +2,9 @@
  * The dependency graph of a project's tickets (§5.2, §7.2): cycle detection,
  * unblock counts and dispatch order. Pure functions over ticket front matter.
  *
- * An edge goes from a ticket to each key in its `depends_on`. Keys that name
- * no known ticket are ignored: they don't block, and they can't close a cycle.
+ * An edge goes from a ticket to each key in its `depends_on`. A key that
+ * names no known ticket counts as not done, so it blocks (D37); it has no
+ * edges of its own, so it can't close a cycle or change the order.
  */
 import { DEFAULT_PRIORITY, type Priority, TICKET_KEY_PATTERN } from "../model/common.ts";
 
@@ -22,6 +23,32 @@ export interface OrderTicket extends GraphTicket {
 
 /** Tells whether a ticket is in a `done` state of its project's workflow. */
 export type IsDone<T> = (ticket: T) => boolean;
+
+/**
+ * The keys in `ticket.depends_on` that aren't done, in their order: tickets
+ * not in a `done` state, and keys that name no ticket in `tickets` (D37).
+ */
+export function unfinishedDependencies<T extends GraphTicket>(
+  ticket: GraphTicket,
+  tickets: Iterable<T>,
+  isDone: IsDone<T>,
+): string[] {
+  const byKey = new Map<string, T>();
+  for (const t of tickets) byKey.set(t.key, t);
+  return [...new Set(ticket.depends_on ?? [])].filter((key) => {
+    const dep = byKey.get(key);
+    return dep === undefined || !isDone(dep);
+  });
+}
+
+/** The `deps_done` rule (§6.3): every key in `depends_on` names a done ticket. */
+export function dependenciesDone<T extends GraphTicket>(
+  ticket: GraphTicket,
+  tickets: Iterable<T>,
+  isDone: IsDone<T>,
+): boolean {
+  return unfinishedDependencies(ticket, tickets, isDone).length === 0;
+}
 
 /** Adjacency: key → the keys it depends on that are known tickets. */
 function dependencies(tickets: Iterable<GraphTicket>): Map<string, string[]> {
