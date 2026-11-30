@@ -6,5 +6,9 @@
     "ref_name": { "include": ["refs/tags/v*"], "exclude": [] }
   },
   "bypass_actors": [],
-  "rules": [{ "type": "deletion" }, { "type": "update" }, { "type": "non_fast_forward" }]
+  "rules": [
+    { "type": "deletion" },
+    { "type": "update" },
+    { "type": "non_fast_forward" }
+  ]
 }

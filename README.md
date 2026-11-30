@@ -5,7 +5,7 @@ kanban board, inside the [Herdr](https://herdr.dev) desktop app. Coding agents
 pick up refined tickets in dependency order, an adversarial agent reviews
 their work, and you review based on risk.
 
-> **Status:** specification phase. No code yet.
+> **Status:** implementation has started; see the [roadmap](https://github.com/aron98/herdr-project-dashboard/issues/82).
 
 ## Documents
 
