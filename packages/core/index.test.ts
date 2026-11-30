@@ -25,6 +25,9 @@ test("core exports the model schemas", () => {
     "DraftSchema",
     "DraftSubmissionSchema",
     "InboxItemSchema",
+    "InboxFileSchema",
+    "InboxNoticeSchema",
+    "deriveInbox",
   ]) {
     expect(core).toHaveProperty(name);
   }

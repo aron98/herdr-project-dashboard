@@ -523,7 +523,7 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 │           └── 2026-11-29-pulse.json
 └── runtime/                      not committed
     ├── runs.jsonl                run records (§7)
-    ├── inbox.json                dismissals
+    ├── inbox.json                inbox notices and dismissals (§11)
     └── engine.lock
 ```
 
@@ -672,8 +672,10 @@ project, §12.2) where the values are used.
 once submitted, the one-line `summary` from `board submit`.
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
-`InboxItem`s are not stored. The engine derives them from tickets, runs and
-reviews whenever something changes, and stores only dismissals.
+`InboxItem`s are not stored. The engine derives them from tickets, runs,
+reviews and drafts whenever something changes (§11). It stores only
+dismissals and **notices**: records of events the files can't show
+afterwards, such as a merge that failed (§11).
 
 ### 5.4 Review file
 
@@ -1307,14 +1309,47 @@ Whether the default should be `merge` or `none` is open question Q1.
 
 ## 11. Inbox ranking
 
+**Where items come from.** Items are derived, and an item goes away when its
+cause is resolved:
+
+| Kind | Raised by | Open while |
+|---|---|---|
+| `human_review` | A ticket in a `review` state whose `on_enter` has `notify` (D32) | The ticket stays in that state, unless an `integration_failed` item explains it |
+| `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
+| `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
+| `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
+| `agent_stopped` | A `stopped` or `failed` run | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
+| `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
+| `draft` | A draft (§9.1) | It is accepted or discarded |
+
+The other kinds come from events the files can't show afterwards: a
+workflow change moved a ticket (`state_removed`), a merge failed
+(`integration_failed`), a schedule run was skipped (`schedule_skipped`), a
+ticket was closed without human review (`auto_done`), a node was unreachable
+(`agent_stopped`, §7.3). For these the engine records a **notice** in
+`runtime/inbox.json` with the ticket, the state it was in and when it was
+raised (D40). Its item is open while the ticket has stayed in that state
+since then, judged by when the ticket entered its current state (from its
+history, or its `updated` time), so leaving the state and coming back later
+doesn't revive it. A `schedule_skipped` item is open while the schedule's
+open ticket isn't done or cancelled. Each notice is its own item, so
+dismissing one doesn't hide a later one of the same kind. The engine drops a
+notice only once it is resolved; one whose project or ticket it can't see
+is kept.
+
+Toasts (§3.2) go only to new items of the kinds listed there (D32).
+
 Items are sorted by:
 1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
    `agent_stopped` 70, `state_removed` 70, `integration_failed` 70, `due` 60, `draft` 50, `triage` 40,
    `schedule_skipped` 10, `auto_done` 5;
 2. the ticket's unblock count (§7.2), highest first;
-3. age, oldest first.
+3. age, oldest first;
+4. the item's id, so the order is total.
 
-The weights are configurable (`[inbox.weights]`).
+The weights are configurable (`[inbox.weights]`). An item's `rank` is its
+kind's weight; items without a ticket (drafts, planning runs) have an unblock
+count of 0.
 
 ---
 

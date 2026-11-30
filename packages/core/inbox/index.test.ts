@@ -1,0 +1,649 @@
+import { describe, expect, test } from "bun:test";
+import { durationMs } from "../model/common.ts";
+import type { InboxNotice } from "../model/inbox.ts";
+import { DEFAULT_INBOX_WEIGHTS, type InboxItem, InboxItemSchema } from "../model/inbox.ts";
+import type { Workflow } from "../model/workflow.ts";
+import { DEFAULT_WORKFLOW } from "../workflow/default.ts";
+import {
+  deriveInbox,
+  dismissInboxItem,
+  dueTime,
+  type InboxInput,
+  type InboxProject,
+  type InboxRun,
+  type InboxTicket,
+  inboxWeights,
+  newToastItems,
+  noticeItemId,
+  pruneInbox,
+} from "./index.ts";
+
+const NOW = new Date("2026-12-01T12:00:00Z");
+const T0 = "2026-11-29T10:00:00Z";
+
+function ticket(key: string, status: string, extra: Partial<InboxTicket> = {}): InboxTicket {
+  return { key, status, created: T0, updated: T0, ...extra };
+}
+
+function run(id: string, ticketKey: string | null, extra: Partial<InboxRun> = {}): InboxRun {
+  return {
+    id,
+    ticket: ticketKey,
+    state: "working",
+    started_at: "2026-11-30T10:00:00Z",
+    ended_at: null,
+    ...extra,
+  };
+}
+
+function project(extra: Partial<InboxProject> = {}): InboxProject {
+  return {
+    slug: "dash",
+    workflow: DEFAULT_WORKFLOW,
+    tickets: [],
+    maxRounds: 3,
+    dueWarning: "2d",
+    timezone: "UTC",
+    ...extra,
+  };
+}
+
+function inbox(projects: InboxProject[], extra: Partial<InboxInput> = {}): InboxItem[] {
+  const items = deriveInbox({ projects, now: NOW, ...extra });
+  for (const item of items) expect(InboxItemSchema.safeParse(item).success).toBe(true);
+  return items;
+}
+
+const kinds = (items: InboxItem[]) => items.map((i) => `${i.kind} ${i.ticket ?? i.draft ?? i.run}`);
+
+describe("inbox kinds", () => {
+  test("human_review: a ticket in a review state with notify (D32)", () => {
+    const items = inbox([
+      project({
+        tickets: [
+          ticket("DASH-1", "human_review", { updated: "2026-11-30T09:00:00Z" }),
+          ticket("DASH-2", "agent_review"),
+          ticket("DASH-3", "in_progress"),
+        ],
+      }),
+    ]);
+    expect(items).toEqual([
+      {
+        id: "human_review:dash/DASH-1",
+        kind: "human_review",
+        project: "dash",
+        ticket: "DASH-1",
+        since: "2026-11-30T09:00:00Z",
+        rank: 80,
+      },
+    ]);
+  });
+
+  test("human_review is as old as the latest review that sent the ticket there", () => {
+    const items = inbox([
+      project({
+        tickets: [ticket("DASH-1", "human_review", { updated: "2026-11-30T12:00:00Z" })],
+        reviews: [
+          { ticket: "DASH-1", round: 2, verdict: "pass", submitted: "2026-11-30T11:00:00Z" },
+          { ticket: "DASH-1", round: 1, verdict: "reject", submitted: "2026-11-30T08:00:00Z" },
+        ],
+      }),
+    ]);
+    expect(kinds(items)).toEqual(["human_review DASH-1"]);
+    expect(items[0]?.since).toBe("2026-11-30T11:00:00Z");
+  });
+
+  test("review_exhausted: the latest review rejected and no rounds are left", () => {
+    const reviews = [1, 2, 3].map((round) => ({
+      ticket: "DASH-1",
+      round,
+      verdict: "reject" as const,
+      submitted: `2026-11-30T0${round}:00:00Z`,
+    }));
+    const items = inbox([
+      project({ tickets: [ticket("DASH-1", "human_review")], reviews: [...reviews].reverse() }),
+    ]);
+    expect(items).toEqual([
+      {
+        id: "review_exhausted:dash/DASH-1",
+        kind: "review_exhausted",
+        project: "dash",
+        ticket: "DASH-1",
+        reason: "review rejected 3 times",
+        since: "2026-11-30T03:00:00Z",
+        rank: 80,
+      },
+    ]);
+    // With rounds left, the same rejection isn't exhausted (a human moved it there).
+    const more = inbox([
+      project({ tickets: [ticket("DASH-1", "human_review")], reviews, maxRounds: 4 }),
+    ]);
+    expect(kinds(more)).toEqual(["human_review DASH-1"]);
+  });
+
+  test("triage: a ticket in any other state with notify (D32)", () => {
+    const items = inbox([
+      project({ tickets: [ticket("DASH-5", "triage", { created: "2026-11-30T07:00:00Z" })] }),
+    ]);
+    expect(items).toEqual([
+      {
+        id: "triage:dash/DASH-5",
+        kind: "triage",
+        project: "dash",
+        ticket: "DASH-5",
+        since: "2026-11-30T07:00:00Z",
+        rank: 40,
+      },
+    ]);
+  });
+
+  test("notify follows the project's workflow, not state names", () => {
+    const workflow: Pick<Workflow, "states"> = {
+      states: [
+        { id: "inbox", name: "Inbox", category: "todo", on_enter: [{ effect: "notify" }] },
+        { id: "qa", name: "QA", category: "review", on_enter: [{ effect: "notify" }] },
+        { id: "human_review", name: "Human review", category: "review" },
+        { id: "done", name: "Done", category: "done" },
+      ],
+    };
+    const items = inbox([
+      project({
+        workflow,
+        tickets: [
+          ticket("DASH-1", "inbox"),
+          ticket("DASH-2", "qa"),
+          ticket("DASH-3", "human_review"),
+          ticket("DASH-4", "gone"),
+        ],
+      }),
+    ]);
+    expect(kinds(items)).toEqual(["human_review DASH-2", "triage DASH-1"]);
+  });
+
+  test("agent_blocked: a blocked run, also of a planning run", () => {
+    const items = inbox([
+      project({
+        tickets: [ticket("DASH-1", "in_progress")],
+        runs: [
+          run("r1", "DASH-1", { state: "blocked" }),
+          run("r2", null, { state: "blocked" }),
+          run("r3", "DASH-1", { state: "working" }),
+          run("r4", "DASH-99", { state: "blocked" }),
+        ],
+      }),
+    ]);
+    expect(items.map((i) => [i.id, i.kind, i.ticket, i.run])).toEqual([
+      ["agent_blocked:dash/r1", "agent_blocked", "DASH-1", "r1"],
+      ["agent_blocked:dash/r2", "agent_blocked", null, "r2"],
+    ]);
+    expect(items[0]?.since).toBe("2026-11-30T10:00:00Z");
+  });
+
+  test("agent_stopped: a stopped or failed run, while it is the ticket's latest", () => {
+    const ended = "2026-11-30T11:00:00Z";
+    const stopped = run("r1", "DASH-1", { state: "stopped", ended_at: ended });
+    const failed = run("r2", "DASH-2", { state: "failed", ended_at: ended });
+    const items = inbox([
+      project({
+        tickets: [ticket("DASH-1", "in_progress"), ticket("DASH-2", "agent_review")],
+        runs: [stopped, failed],
+      }),
+    ]);
+    expect(items.map((i) => [i.kind, i.ticket, i.run, i.reason, i.since])).toEqual([
+      ["agent_stopped", "DASH-1", "r1", "the run stopped without submitting", ended],
+      ["agent_stopped", "DASH-2", "r2", "the run failed", ended],
+    ]);
+  });
+
+  test("agent_stopped is resolved by a restart, a take-over or a cancel (§7.8)", () => {
+    const stopped = run("r1", "DASH-1", { state: "stopped", ended_at: "2026-11-30T11:00:00Z" });
+    // Restarted: a newer run.
+    const restarted = run("r2", "DASH-1", { started_at: "2026-11-30T12:00:00Z" });
+    expect(
+      inbox([project({ tickets: [ticket("DASH-1", "in_progress")], runs: [stopped, restarted] })]),
+    ).toEqual([]);
+    // Taken over: the ticket went back to refined.
+    expect(inbox([project({ tickets: [ticket("DASH-1", "refined")], runs: [stopped] })])).toEqual(
+      [],
+    );
+    // Cancelled.
+    expect(inbox([project({ tickets: [ticket("DASH-1", "cancelled")], runs: [stopped] })])).toEqual(
+      [],
+    );
+    // A stopped planning run stays until a later planning run starts or it is cancelled.
+    const plan = run("p1", null, { state: "failed", ended_at: "2026-11-30T11:00:00Z" });
+    expect(kinds(inbox([project({ runs: [plan] })]))).toEqual(["agent_stopped p1"]);
+  });
+
+  test("due: within due_warning of the due date, until done or cancelled (§10)", () => {
+    const items = inbox([
+      project({
+        tickets: [
+          ticket("DASH-1", "refined", { due: "2026-12-03" }),
+          ticket("DASH-2", "in_progress", { due: "2026-12-04" }),
+          ticket("DASH-3", "done", { due: "2026-11-30" }),
+          ticket("DASH-4", "cancelled", { due: "2026-11-30" }),
+          ticket("DASH-5", "todo", { due: "2026-11-30T09:00:00Z" }),
+        ],
+      }),
+    ]);
+    expect(items.map((i) => [i.kind, i.ticket, i.reason, i.since])).toEqual([
+      ["due", "DASH-5", "was due 2026-11-30T09:00:00Z", "2026-11-28T09:00:00.000Z"],
+      ["due", "DASH-1", "due 2026-12-03", "2026-12-01T00:00:00.000Z"],
+    ]);
+    // A longer warning catches DASH-2 too.
+    expect(
+      kinds(
+        inbox([
+          project({
+            dueWarning: "3d",
+            tickets: [ticket("DASH-2", "in_progress", { due: "2026-12-04" })],
+          }),
+        ]),
+      ),
+    ).toEqual(["due DASH-2"]);
+  });
+
+  test("draft: a breakdown proposal waiting for acceptance (§9.1)", () => {
+    const items = inbox([project({ drafts: [{ id: "2026-11-29-pulse", created: T0 }] })]);
+    expect(items).toEqual([
+      {
+        id: "draft:dash/2026-11-29-pulse",
+        kind: "draft",
+        project: "dash",
+        ticket: null,
+        draft: "2026-11-29-pulse",
+        since: T0,
+        rank: 50,
+      },
+    ]);
+  });
+
+  describe("notices", () => {
+    const notice = (extra: Partial<InboxNotice>): InboxNotice => ({
+      kind: "state_removed",
+      project: "dash",
+      ticket: "DASH-1",
+      status: "triage",
+      since: "2026-11-30T10:00:00Z",
+      ...extra,
+    });
+
+    test("state_removed: while the ticket is in the state it was moved to", () => {
+      const n = notice({ reason: "state qa no longer exists in the workflow; moved to todo" });
+      const n2 = { ...n, status: "todo" };
+      const items = inbox([project({ tickets: [ticket("DASH-1", "todo")] })], {
+        notices: [n2],
+      });
+      expect(items).toEqual([
+        {
+          id: "state_removed:dash/DASH-1@2026-11-30T10:00:00Z",
+          kind: "state_removed",
+          project: "dash",
+          ticket: "DASH-1",
+          reason: n.reason,
+          since: n.since,
+          rank: 70,
+        },
+      ]);
+      expect(
+        inbox([project({ tickets: [ticket("DASH-1", "refined")] })], { notices: [n2] }),
+      ).toEqual([]);
+      expect(inbox([project()], { notices: [n2] })).toEqual([]);
+    });
+
+    test("integration_failed: replaces human_review while the ticket waits there (§8.5)", () => {
+      const n = notice({ kind: "integration_failed", status: "human_review", reason: "conflict" });
+      const tickets = [ticket("DASH-1", "human_review")];
+      expect(kinds(inbox([project({ tickets })], { notices: [n] }))).toEqual([
+        "integration_failed DASH-1",
+      ]);
+      expect(
+        kinds(inbox([project({ tickets: [ticket("DASH-1", "done")] })], { notices: [n] })),
+      ).toEqual([]);
+    });
+
+    test("auto_done: while the ticket stays done; reopening resolves it (§8.4)", () => {
+      const n = notice({ kind: "auto_done", status: "done" });
+      expect(
+        kinds(inbox([project({ tickets: [ticket("DASH-1", "done")] })], { notices: [n] })),
+      ).toEqual(["auto_done DASH-1"]);
+      expect(
+        inbox([project({ tickets: [ticket("DASH-1", "in_progress")] })], { notices: [n] }),
+      ).toEqual([]);
+    });
+
+    test("schedule_skipped: while the schedule's open ticket isn't done or cancelled (§10)", () => {
+      const n = notice({ kind: "schedule_skipped", status: "todo", schedule: "weekly-deps" });
+      const items = inbox([project({ tickets: [ticket("DASH-1", "refined")] })], { notices: [n] });
+      expect(items.map((i) => [i.kind, i.ticket, i.schedule])).toEqual([
+        ["schedule_skipped", "DASH-1", "weekly-deps"],
+      ]);
+      for (const status of ["done", "cancelled"]) {
+        expect(inbox([project({ tickets: [ticket("DASH-1", status)] })], { notices: [n] })).toEqual(
+          [],
+        );
+      }
+    });
+
+    test("agent_stopped: node unreachable, raised once while the ticket stays ready (§7.3)", () => {
+      const n = notice({ kind: "agent_stopped", status: "refined", reason: "node unreachable" });
+      const items = inbox([project({ tickets: [ticket("DASH-1", "refined")] })], { notices: [n] });
+      expect(items.map((i) => [i.kind, i.reason])).toEqual([["agent_stopped", "node unreachable"]]);
+      expect(
+        inbox([project({ tickets: [ticket("DASH-1", "in_progress")] })], { notices: [n] }),
+      ).toEqual([]);
+    });
+
+    test("only the notices of their own project, each occurrence once", () => {
+      const n = notice({ status: "todo" });
+      const items = inbox(
+        [
+          project({ tickets: [ticket("DASH-1", "todo")] }),
+          project({ slug: "infra", tickets: [ticket("DASH-1", "todo")] }),
+        ],
+        { notices: [n, n, { ...n, since: "2026-11-30T11:00:00Z" }] },
+      );
+      expect(items.map((i) => i.id)).toEqual([
+        "state_removed:dash/DASH-1@2026-11-30T10:00:00Z",
+        "state_removed:dash/DASH-1@2026-11-30T11:00:00Z",
+      ]);
+    });
+  });
+});
+
+describe("ranking (§11)", () => {
+  test("kind weight first, then unblock count, then age", () => {
+    // DASH-1 blocks DASH-2 and DASH-3, DASH-4 blocks DASH-5.
+    const tickets = [
+      ticket("DASH-1", "human_review", { updated: "2026-11-30T12:00:00Z" }),
+      ticket("DASH-2", "refined", { depends_on: ["DASH-1"] }),
+      ticket("DASH-3", "refined", { depends_on: ["DASH-2"] }),
+      ticket("DASH-4", "human_review", { updated: "2026-11-30T08:00:00Z" }),
+      ticket("DASH-5", "refined", { depends_on: ["DASH-4"] }),
+      ticket("DASH-6", "human_review", { updated: "2026-11-30T09:00:00Z" }),
+      ticket("DASH-7", "human_review", { updated: "2026-11-30T07:00:00Z" }),
+      ticket("DASH-8", "triage"),
+      ticket("DASH-9", "in_progress"),
+    ];
+    const runs = [run("r1", "DASH-9", { state: "blocked" })];
+    const drafts = [{ id: "d1", created: "2026-11-01T00:00:00Z" }];
+    const items = inbox([project({ tickets, runs, drafts })]);
+    expect(kinds(items)).toEqual([
+      "agent_blocked DASH-9",
+      "human_review DASH-1", // unblocks 2
+      "human_review DASH-4", // unblocks 1
+      "human_review DASH-7", // unblocks 0, oldest
+      "human_review DASH-6",
+      "draft d1",
+      "triage DASH-8",
+    ]);
+    expect(items.map((i) => i.rank)).toEqual([100, 80, 80, 80, 80, 50, 40]);
+  });
+
+  test("done dependents don't count, and a missing dependency changes nothing", () => {
+    const tickets = [
+      ticket("DASH-1", "human_review", { updated: "2026-11-30T12:00:00Z" }),
+      ticket("DASH-2", "done", { depends_on: ["DASH-1"] }),
+      ticket("DASH-3", "human_review", { updated: "2026-11-30T11:00:00Z", depends_on: ["X-1"] }),
+    ];
+    expect(kinds(inbox([project({ tickets })]))).toEqual([
+      "human_review DASH-3",
+      "human_review DASH-1",
+    ]);
+  });
+
+  test("items without a ticket rank with an unblock count of 0; ties go by id", () => {
+    const drafts = [
+      { id: "b", created: T0 },
+      { id: "a", created: T0 },
+    ];
+    expect(kinds(inbox([project({ drafts })]))).toEqual(["draft a", "draft b"]);
+  });
+
+  test("across projects", () => {
+    const items = inbox([
+      project({ tickets: [ticket("DASH-1", "triage")] }),
+      project({ slug: "infra", tickets: [ticket("INFRA-1", "human_review")] }),
+    ]);
+    expect(items.map((i) => [i.project, i.kind])).toEqual([
+      ["infra", "human_review"],
+      ["dash", "triage"],
+    ]);
+  });
+
+  test("weights are configurable with [inbox.weights]", () => {
+    expect(inboxWeights()).toEqual({ ...DEFAULT_INBOX_WEIGHTS });
+    expect(inboxWeights({ triage: 90, due: undefined })).toEqual({
+      ...DEFAULT_INBOX_WEIGHTS,
+      triage: 90,
+    });
+    const items = inbox(
+      [project({ tickets: [ticket("DASH-1", "triage"), ticket("DASH-2", "human_review")] })],
+      { weights: { triage: 90 } },
+    );
+    expect(items.map((i) => [i.kind, i.rank])).toEqual([
+      ["triage", 90],
+      ["human_review", 80],
+    ]);
+  });
+});
+
+describe("regressions (PR #94 review)", () => {
+  test("a restarted planning run clears its agent_stopped item", () => {
+    const p0 = run("p0", null, {
+      state: "submitted",
+      started_at: "2026-11-30T08:00:00Z",
+      ended_at: "2026-11-30T09:00:00Z",
+    });
+    const p1 = run("p1", null, { state: "failed", ended_at: "2026-11-30T11:00:00Z" });
+    const p2 = run("p2", null, {
+      state: "submitted",
+      started_at: "2026-11-30T12:00:00Z",
+      ended_at: "2026-11-30T13:00:00Z",
+    });
+    // An earlier planning run doesn't hide a later failure.
+    expect(kinds(inbox([project({ runs: [p0, p1] })]))).toEqual(["agent_stopped p1"]);
+    // A later one (the restart) clears it.
+    expect(inbox([project({ runs: [p0, p1, p2] })])).toEqual([]);
+    // Another project's planning runs don't.
+    expect(kinds(inbox([project({ runs: [p1] }), project({ slug: "infra", runs: [p2] })]))).toEqual(
+      ["agent_stopped p1"],
+    );
+  });
+
+  test("due is raised for a ticket in a state the workflow doesn't have (D38)", () => {
+    const items = inbox([project({ tickets: [ticket("DASH-1", "ghost", { due: "2026-11-30" })] })]);
+    expect(kinds(items)).toEqual(["due DASH-1"]);
+  });
+
+  describe("a notice counts only while the ticket has stayed in its state", () => {
+    const raised = "2026-11-30T10:00:00Z";
+    const autoDone: InboxNotice = {
+      kind: "auto_done",
+      project: "dash",
+      ticket: "DASH-1",
+      status: "done",
+      since: raised,
+    };
+    const removed: InboxNotice = { ...autoDone, kind: "state_removed", status: "todo" };
+
+    test("from the ticket's history", () => {
+      const stayed = ticket("DASH-1", "done", {
+        entered_at: raised,
+        updated: "2026-12-01T09:00:00Z",
+      });
+      expect(kinds(inbox([project({ tickets: [stayed] })], { notices: [autoDone] }))).toEqual([
+        "auto_done DASH-1",
+      ]);
+      // Reopened, then approved by a human: done again, but not auto-done.
+      const back = ticket("DASH-1", "done", { entered_at: "2026-12-01T09:00:00Z" });
+      expect(inbox([project({ tickets: [back] })], { notices: [autoDone] })).toEqual([]);
+      // Left todo and came back.
+      const again = ticket("DASH-1", "todo", { entered_at: "2026-12-01T09:00:00Z" });
+      expect(inbox([project({ tickets: [again] })], { notices: [removed] })).toEqual([]);
+    });
+
+    test("from `updated` when the history isn't given", () => {
+      const same = ticket("DASH-1", "done", { updated: raised });
+      expect(kinds(inbox([project({ tickets: [same] })], { notices: [autoDone] }))).toEqual([
+        "auto_done DASH-1",
+      ]);
+      const later = ticket("DASH-1", "done", { updated: "2026-12-01T09:00:00Z" });
+      expect(inbox([project({ tickets: [later] })], { notices: [autoDone] })).toEqual([]);
+      expect(
+        pruneInbox({ projects: [project({ tickets: [later] })], notices: [autoDone], now: NOW }),
+      ).toEqual({ notices: [], dismissed: [] });
+    });
+  });
+
+  test("pruning keeps notices whose project or ticket isn't in its input", () => {
+    const at = "2026-12-01T13:00:00Z";
+    const missingTicket: InboxNotice = {
+      kind: "state_removed",
+      project: "dash",
+      ticket: "DASH-7",
+      status: "todo",
+      since: T0,
+    };
+    const missingProject: InboxNotice = { ...missingTicket, project: "infra", ticket: "INFRA-1" };
+    const skipped: InboxNotice = {
+      kind: "schedule_skipped",
+      project: "dash",
+      ticket: "DASH-8",
+      schedule: "weekly-deps",
+      since: T0,
+    };
+    const dismissed = [
+      { id: noticeItemId(missingTicket), at },
+      { id: noticeItemId(missingProject), at },
+      { id: "auto_done:dash/DASH-9@2026-11-01T00:00:00Z", at },
+    ];
+    const pruned = pruneInbox({
+      projects: [project({ tickets: [ticket("DASH-8", "done")] })],
+      notices: [missingTicket, missingProject, skipped],
+      dismissed,
+      now: NOW,
+    });
+    expect(pruned).toEqual({
+      notices: [missingTicket, missingProject],
+      dismissed: dismissed.slice(0, 2),
+    });
+  });
+
+  test("an unknown time zone falls back to the host's instead of throwing", () => {
+    expect(dueTime("2026-12-20", "Not/AZone")).toBe(dueTime("2026-12-20"));
+    const items = inbox([
+      project({
+        timezone: "Not/AZone",
+        tickets: [ticket("DASH-1", "todo", { due: "2026-11-30" })],
+      }),
+      project({ slug: "infra", tickets: [ticket("INFRA-1", "triage")] }),
+    ]);
+    expect(kinds(items)).toEqual(["due DASH-1", "triage INFRA-1"]);
+  });
+});
+
+describe("dismissals", () => {
+  const notice: InboxNotice = {
+    kind: "auto_done",
+    project: "dash",
+    ticket: "DASH-1",
+    status: "done",
+    since: "2026-11-30T10:00:00Z",
+  };
+  const tickets = [ticket("DASH-1", "done"), ticket("DASH-2", "human_review")];
+  const at = new Date("2026-12-01T13:00:00Z");
+
+  test("only informational kinds can be dismissed (§3.1)", () => {
+    const items = inbox([project({ tickets })], { notices: [notice] });
+    const id = noticeItemId(notice);
+    expect(items.map((i) => i.id)).toEqual(["human_review:dash/DASH-2", id]);
+
+    const ok = dismissInboxItem(items, [], id, at);
+    expect(ok).toEqual({ ok: true, dismissed: [{ id, at: "2026-12-01T13:00:00.000Z" }] });
+    if (!ok.ok) throw new Error("unreachable");
+    expect(
+      kinds(inbox([project({ tickets })], { notices: [notice], dismissed: ok.dismissed })),
+    ).toEqual(["human_review DASH-2"]);
+
+    expect(dismissInboxItem(items, [], "human_review:dash/DASH-2", at)).toMatchObject({
+      ok: false,
+      code: "not_dismissible",
+    });
+    expect(dismissInboxItem(items, [], "nope", at)).toMatchObject({ ok: false, code: "not_found" });
+  });
+
+  test("a dismissal of a kind that can't be dismissed is ignored", () => {
+    const dismissed = [{ id: "human_review:dash/DASH-2", at: at.toISOString() }];
+    expect(kinds(inbox([project({ tickets })], { dismissed }))).toEqual(["human_review DASH-2"]);
+  });
+
+  test("a new occurrence of a dismissed kind shows again", () => {
+    const dismissed = [{ id: noticeItemId(notice), at: at.toISOString() }];
+    const again = { ...notice, since: "2026-12-01T12:00:00Z" };
+    const items = inbox([project({ tickets })], { notices: [notice, again], dismissed });
+    expect(items.map((i) => i.id)).toEqual([
+      "human_review:dash/DASH-2",
+      "auto_done:dash/DASH-1@2026-12-01T12:00:00Z",
+    ]);
+  });
+
+  test("pruning drops resolved notices and dismissals of items that are gone", () => {
+    const resolved: InboxNotice = { ...notice, ticket: "DASH-2", status: "done" };
+    const dismissed = [
+      { id: noticeItemId(notice), at: at.toISOString() },
+      { id: noticeItemId(resolved), at: at.toISOString() },
+    ];
+    expect(
+      pruneInbox({
+        projects: [project({ tickets })],
+        notices: [notice, resolved],
+        dismissed,
+        now: NOW,
+      }),
+    ).toEqual({ notices: [notice], dismissed: dismissed.slice(0, 1) });
+    expect(pruneInbox({ projects: [], now: NOW })).toEqual({ notices: [], dismissed: [] });
+  });
+});
+
+describe("toasts (§3.2, D32)", () => {
+  test("only new items of the toast kinds", () => {
+    const before = inbox([project({ tickets: [ticket("DASH-1", "human_review")] })]);
+    const after = inbox([
+      project({
+        tickets: [
+          ticket("DASH-1", "human_review"),
+          ticket("DASH-2", "human_review"),
+          ticket("DASH-3", "triage"),
+          ticket("DASH-4", "todo", { due: "2026-12-02" }),
+        ],
+        drafts: [{ id: "d1", created: T0 }],
+      }),
+    ]);
+    expect(kinds(newToastItems(before, after))).toEqual(["human_review DASH-2", "due DASH-4"]);
+  });
+});
+
+describe("helpers", () => {
+  test("durationMs", () => {
+    expect(durationMs("2d")).toBe(2 * 86_400_000);
+    expect(durationMs("30s")).toBe(30_000);
+    expect(durationMs("15ms")).toBe(15);
+    expect(durationMs("1w")).toBe(604_800_000);
+    expect(durationMs("3h")).toBe(10_800_000);
+    expect(durationMs("2m")).toBe(120_000);
+    expect(() => durationMs("2 days")).toThrow();
+  });
+
+  test("dueTime: a date alone starts at midnight in the time zone (D39)", () => {
+    expect(dueTime("2026-12-20", "UTC")).toBe(Date.parse("2026-12-20T00:00:00Z"));
+    expect(dueTime("2026-12-20", "Europe/Berlin")).toBe(Date.parse("2026-12-19T23:00:00Z"));
+    expect(dueTime("2026-07-20", "Europe/Berlin")).toBe(Date.parse("2026-07-19T22:00:00Z"));
+    expect(dueTime("2026-12-20", "America/New_York")).toBe(Date.parse("2026-12-20T05:00:00Z"));
+    // Lord Howe Island is still on its summer time (+11) at that midnight.
+    expect(dueTime("2026-04-05", "Australia/Lord_Howe")).toBe(Date.parse("2026-04-04T13:00:00Z"));
+    expect(dueTime("2026-12-20T08:00:00+01:00")).toBe(Date.parse("2026-12-20T07:00:00Z"));
+    expect(dueTime("garbage")).toBeNull();
+  });
+});

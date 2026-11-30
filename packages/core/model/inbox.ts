@@ -1,4 +1,8 @@
-/** Inbox items (§3.1 Level 1, §11). They are derived, not stored; only dismissals are. */
+/**
+ * Inbox items (§3.1 Level 1, §11). They are derived, not stored. What is
+ * stored, in `runtime/inbox.json`, are dismissals and the notices of events
+ * that the files can't show afterwards (D40).
+ */
 import { z } from "zod";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
 
@@ -40,12 +44,24 @@ export const DISMISSIBLE_INBOX_KINDS: readonly InboxKind[] = [
   "state_removed",
 ];
 
+/** New items of these kinds are also shown as a toast; the others are only counted (§3.2, D32). */
+export const TOAST_INBOX_KINDS: readonly InboxKind[] = [
+  "human_review",
+  "agent_blocked",
+  "agent_stopped",
+  "review_exhausted",
+  "due",
+];
+
 export const InboxItemSchema = z
   .strictObject({
     id: z.string().min(1),
     kind: InboxKindSchema,
     project: IdSchema,
-    /** Absent for items about a project rather than a ticket, such as a draft. */
+    /**
+     * Absent for items about a project rather than a ticket: a draft, or a
+     * planning run that is blocked or stopped (it names its run).
+     */
     ticket: TicketKeySchema.nullable(),
     run: z.string().min(1).nullish(),
     draft: z.string().min(1).nullish(),
@@ -59,18 +75,74 @@ export const InboxItemSchema = z
     if (item.kind === "draft" && item.draft == null) {
       ctx.addIssue({ code: "custom", message: "a draft item names its draft", path: ["draft"] });
     }
-    if (item.kind !== "draft" && item.ticket === null) {
+    if (item.kind !== "draft" && item.ticket === null && item.run == null) {
       ctx.addIssue({
         code: "custom",
-        message: `a ${item.kind} item names its ticket`,
+        message: `a ${item.kind} item names its ticket or its run`,
         path: ["ticket"],
       });
     }
   });
 export type InboxItem = z.infer<typeof InboxItemSchema>;
 
-/** `runtime/inbox.json` (§5.1). */
-export const InboxDismissalsSchema = z.strictObject({
-  dismissed: z.array(z.strictObject({ id: z.string().min(1), at: DateTimeSchema })),
+/**
+ * Kinds raised by an event the files can't show afterwards: a workflow change
+ * moved the ticket, a merge failed, a schedule run was skipped, a ticket was
+ * closed without human review, a node was unreachable. The engine records
+ * them as notices (D40).
+ */
+export const NOTICE_INBOX_KINDS = [
+  "state_removed",
+  "integration_failed",
+  "schedule_skipped",
+  "auto_done",
+  "agent_stopped",
+] as const;
+export const InboxNoticeKindSchema = z.enum(NOTICE_INBOX_KINDS);
+export type InboxNoticeKind = z.infer<typeof InboxNoticeKindSchema>;
+
+/**
+ * An event the engine raised, at `since`. Its inbox item stays while the
+ * cause holds: `schedule_skipped` while its ticket (the schedule's open one)
+ * isn't done or cancelled; every other kind while its ticket has stayed in
+ * `status` since the notice was raised, so a later return to that state
+ * doesn't bring it back. The engine raises a notice at or after the change
+ * it reports.
+ */
+export const InboxNoticeSchema = z
+  .strictObject({
+    kind: InboxNoticeKindSchema,
+    project: IdSchema,
+    ticket: TicketKeySchema,
+    /**
+     * The ticket's state when the event happened (for `state_removed`, the
+     * state it moved to). Not used for `schedule_skipped`.
+     */
+    status: IdSchema.optional(),
+    /** For `schedule_skipped`: the schedule whose run was skipped. */
+    schedule: IdSchema.optional(),
+    /** Why the item is here, such as "node unreachable" (§7.3). */
+    reason: z.string().optional(),
+    /** When the notice was raised. */
+    since: DateTimeSchema,
+  })
+  .superRefine((notice, ctx) => {
+    if (notice.kind !== "schedule_skipped" && notice.status === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: `a ${notice.kind} notice names the ticket's state`,
+        path: ["status"],
+      });
+    }
+  });
+export type InboxNotice = z.infer<typeof InboxNoticeSchema>;
+
+export const InboxDismissalSchema = z.strictObject({ id: z.string().min(1), at: DateTimeSchema });
+export type InboxDismissal = z.infer<typeof InboxDismissalSchema>;
+
+/** `runtime/inbox.json` (§5.1): notices and dismissals. */
+export const InboxFileSchema = z.strictObject({
+  notices: z.array(InboxNoticeSchema).optional(),
+  dismissed: z.array(InboxDismissalSchema),
 });
-export type InboxDismissals = z.infer<typeof InboxDismissalsSchema>;
+export type InboxFile = z.infer<typeof InboxFileSchema>;

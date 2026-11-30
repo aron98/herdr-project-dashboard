@@ -3,8 +3,11 @@ import {
   DEFAULT_INBOX_WEIGHTS,
   DISMISSIBLE_INBOX_KINDS,
   INBOX_KINDS,
-  InboxDismissalsSchema,
+  InboxFileSchema,
   InboxItemSchema,
+  InboxNoticeSchema,
+  NOTICE_INBOX_KINDS,
+  TOAST_INBOX_KINDS,
 } from "./inbox.ts";
 
 const item = {
@@ -47,9 +50,47 @@ describe("inbox", () => {
     expect(InboxItemSchema.safeParse({ ...item, [field]: value }).success).toBe(false);
   });
 
-  test("dismissals", () => {
-    const value = { dismissed: [{ id: "auto_done:DASH-1", at: "2026-11-29T18:00:00Z" }] };
-    expect(InboxDismissalsSchema.parse(value)).toEqual(value);
-    expect(InboxDismissalsSchema.safeParse({ dismissed: [{ id: "x" }] }).success).toBe(false);
+  test("an item about a planning run names its run instead of a ticket", () => {
+    const plan = { ...item, kind: "agent_blocked", ticket: null };
+    expect(InboxItemSchema.safeParse(plan).success).toBe(false);
+    expect(InboxItemSchema.safeParse({ ...plan, run: "run-7" }).success).toBe(true);
+  });
+
+  test("toasts only for the kinds of §3.2 (D32)", () => {
+    expect([...TOAST_INBOX_KINDS].sort() as string[]).toEqual(
+      ["agent_blocked", "agent_stopped", "due", "human_review", "review_exhausted"].sort(),
+    );
+    for (const kind of TOAST_INBOX_KINDS) expect(INBOX_KINDS.includes(kind)).toBe(true);
+  });
+
+  const notice = {
+    kind: "state_removed" as const,
+    project: "dash",
+    ticket: "DASH-42",
+    status: "todo",
+    reason: "state qa no longer exists",
+    since: "2026-11-29T18:00:00Z",
+  };
+
+  test("notices", () => {
+    expect(InboxNoticeSchema.parse(notice)).toEqual(notice);
+    for (const kind of NOTICE_INBOX_KINDS) expect(INBOX_KINDS.includes(kind)).toBe(true);
+    expect(InboxNoticeSchema.safeParse({ ...notice, kind: "human_review" }).success).toBe(false);
+    expect(InboxNoticeSchema.safeParse({ ...notice, status: undefined }).success).toBe(false);
+    expect(InboxNoticeSchema.safeParse({ ...notice, schedule: "weekly-deps" }).success).toBe(true);
+    // schedule_skipped doesn't need the ticket's state.
+    const skipped = { ...notice, kind: "schedule_skipped" as const, schedule: "weekly-deps" };
+    const { status: _, ...withoutStatus } = skipped;
+    expect(InboxNoticeSchema.safeParse(withoutStatus).success).toBe(true);
+  });
+
+  test("runtime/inbox.json: notices and dismissals", () => {
+    const value = {
+      notices: [notice],
+      dismissed: [{ id: "auto_done:dash/DASH-1@2026-11-29T18:00:00Z", at: "2026-11-29T18:00:00Z" }],
+    };
+    expect(InboxFileSchema.parse(value)).toEqual(value);
+    expect(InboxFileSchema.parse({ dismissed: [] })).toEqual({ dismissed: [] });
+    expect(InboxFileSchema.safeParse({ dismissed: [{ id: "x" }] }).success).toBe(false);
   });
 });

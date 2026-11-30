@@ -46,6 +46,16 @@ export const DurationSchema = z
   .string()
   .regex(DURATION_PATTERN, "must be a duration like 30s or 7d");
 
+const DURATION_UNIT_MS = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+
+/** A duration such as `2d` in milliseconds; throws if it doesn't match {@link DURATION_PATTERN}. */
+export function durationMs(duration: string): number {
+  const match = DURATION_PATTERN.exec(duration);
+  if (!match) throw new Error(`not a duration: ${duration}`);
+  const unit = match[1] as keyof typeof DURATION_UNIT_MS;
+  return Number(duration.slice(0, -unit.length)) * DURATION_UNIT_MS[unit];
+}
+
 /** An ISO 8601 date-time with an offset (`2026-11-29T16:40:00Z`). */
 export const DateTimeSchema = z.iso.datetime({ offset: true });
 /** A calendar date (`2026-12-05`) or a date-time. */
