@@ -112,8 +112,7 @@ Tasks:
 - `docs/decisions.md` kept up to date; spike notes in `docs/spikes/`.
 
 Spikes (each ends with a short note and a yes/no). **Done on 2026-11-30**;
-results in [`docs/spikes/`](spikes/README.md). Open: the `ProxyJump` part of
-S6.
+results in [`docs/spikes/`](spikes/README.md).
 
 | Spike | Question | Answers |
 |---|---|---|

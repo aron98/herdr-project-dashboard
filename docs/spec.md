@@ -1348,4 +1348,4 @@ mapping:
 | Q3 | Do `herdr.space`/`herdr.tab` labels create spaces and tabs in the app? | **Yes** (spike S2); the board mod renames them (§7.6) |
 | Q4 | Can mods stream? | **No** streaming `fetch`; long poll ≤ 20 s and WebSocket instead (spike S1, §13.1) |
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
-| Q6 | Can a laptop's core reach a worker through the control node's core? | **Partly** (spike S6): read, send and attach on known addresses, but no listing, events or Herdr app integration, so the native path uses `ProxyJump`. The `ProxyJump` test itself is still open (needs key login to the control node). |
+| Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |

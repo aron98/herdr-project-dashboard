@@ -36,10 +36,22 @@ deep.
 
 ## Laptop → worker with SSH `ProxyJump` (native path)
 
-**Pending.** The laptop logs in to `patika` with a password, not a key. A jump
-through `patika` would need the password typed for every connection, and
-herdr-core refuses connections that need typed input (`needs_login`). To be
-re-run once the laptop has key-based login to `patika`.
+**Setup:** key-based login from the laptop to `patika` (the laptop first used a
+password; herdr-core refuses connections that need typed input). Then on the
+laptop:
+`hc machine add --name spike-worker --via 'ssh -J erdelyia@patika -i <key> -p 2223 dev@127.0.0.1'`.
+
+- ✓ The laptop's herdr-core connects to the worker through `patika`
+  (`spike-worker connected`).
+- ✓ A terminal **started by `patika`'s core** on the worker (as the engine
+  would, with `--no-parent` and `herdr.space`/`herdr.tab` labels) appears in
+  the laptop's `hc ls` and **in the Herdr app**, in its own space, with live
+  status (`blocked`, app `fake-agent`).
+- ✓ Typing from the laptop goes straight to the worker (`hc send
+  spike-worker/t3`).
+
+Both herdr-cores (control node and laptop) see the same terminal on the
+worker, so the engine's view and the native view stay consistent.
 
 ## Consequences for the spec
 
@@ -48,5 +60,6 @@ re-run once the laptop has key-based login to `patika`.
   laptop client could use `hc attach patika/<worker>/<t>` without the engine.
 - The **native path** in the Herdr app still needs the laptop's core to know
   the worker (ProxyJump), because relayed terminals don't appear in the app.
-- `board nodes connect` should check for key-based SSH to the control node
-  first, and explain how to set it up.
+- The **native path works** with `ProxyJump` and needs key-based login to the
+  control node. `board nodes connect` checks that first and explains how to
+  set it up (`ssh-copy-id` needs an interactive terminal for the password).
