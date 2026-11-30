@@ -117,11 +117,26 @@ infra     ▓▓░░░░░░░░  20%   ⚑ 5   ● 1   ⛔ 3
 | `⛔ n` | Tickets in an active state whose dependencies aren't done, or whose run is blocked |
 | `⏲` | Next scheduled run (§10), if any |
 
+The columns in detail (D?):
+- A leaf ticket is one that no ticket names as its `parent`, whatever its
+  type: an epic without children counts, a story with tasks doesn't. A
+  cancelled child still makes its parent not a leaf. The percentage is
+  rounded down, so 100% means every counted ticket is done; with no counted
+  tickets there is none. A ticket in a state the workflow doesn't have counts
+  as not done.
+- `●` counts the project's unfinished runs (`starting`, `working`, `blocked`)
+  of every kind: implementation, review and planning.
+- `⛔` counts each ticket once. A dependency is done only in a `done` state, so
+  a cancelled dependency still blocks, as for `deps_done`; a dependency on a
+  key that names no ticket doesn't block. A ticket with a `blocked` run counts
+  whatever its state, such as a review run that is blocked.
+- `⏲` is the earliest next run of the project's enabled schedules.
+
 - Clicking a row opens that project's board. Clicking `⚑` opens the inbox
   filtered to the project.
 - The drawer's row colour is the project's most urgent state:
-  blocked > needs you > working > idle, using the theme's `blocked`, `done`,
-  `working` and `idle` colours.
+  blocked (`⛔` > 0) > needs you (`⚑` > 0) > working (`●` > 0) > idle, using
+  the theme's `blocked`, `done`, `working` and `idle` colours.
 
 #### Level 1: Inbox
 
