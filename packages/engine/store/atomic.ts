@@ -1,0 +1,66 @@
+/**
+ * Atomic writes (§5.6): a file is written to a temporary file in the same
+ * folder, flushed to disk, then renamed over the target. Readers, and the
+ * engine after a crash, see either the old file or the new one, never a part.
+ */
+import { randomBytes } from "node:crypto";
+import { open, readdir, rename, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+
+/** Suffix of temporary files; a crash can leave them behind, so start-up removes them. */
+export const TEMP_SUFFIX = ".board-tmp";
+
+/** Whether a file name is one of {@link writeFileAtomic}'s temporary files. */
+export function isTempFile(name: string): boolean {
+  return name.startsWith(".") && name.endsWith(TEMP_SUFFIX);
+}
+
+/** Writes `data` to `path` atomically. The folder must exist. */
+export async function writeFileAtomic(path: string, data: string | Uint8Array): Promise<void> {
+  const dir = dirname(path);
+  const temp = join(dir, `.${basename(path)}.${randomBytes(6).toString("hex")}${TEMP_SUFFIX}`);
+  try {
+    const file = await open(temp, "wx", 0o644);
+    try {
+      await file.writeFile(data);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temp, path);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+  await syncDir(dir);
+}
+
+/** Flushes a folder's entries, so a rename survives a power cut. Not every system allows it. */
+async function syncDir(dir: string): Promise<void> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(dir, "r");
+    await handle.sync();
+  } catch {
+    // Some systems can't open or flush a folder; the rename is still atomic.
+  } finally {
+    await handle?.close();
+  }
+}
+
+/**
+ * Removes temporary files left by an interrupted write anywhere under `root`,
+ * skipping `.git`. Returns the paths removed.
+ */
+export async function removeTempFiles(root: string): Promise<string[]> {
+  const removed: string[] = [];
+  const entries = await readdir(root, { withFileTypes: true, recursive: true });
+  for (const entry of entries) {
+    if (!entry.isFile() || !isTempFile(entry.name)) continue;
+    const path = join(entry.parentPath, entry.name);
+    if (path.slice(root.length).split(/[\\/]/).includes(".git")) continue;
+    await rm(path, { force: true });
+    removed.push(path);
+  }
+  return removed;
+}
