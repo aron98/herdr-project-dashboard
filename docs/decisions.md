@@ -1,6 +1,6 @@
 # Decision log
 
-Decisions made while brainstorming (2026-11-29). New decisions are added at
+Decisions made while brainstorming (2026-11-29 and 2026-11-30). New decisions are added at
 the bottom, and the spec is updated in the same pull request.
 
 | Id | Decision | Why |
@@ -15,10 +15,14 @@ the bottom, and the spec is updated in the same pull request.
 | D8 | The workflow is a graph; each transition names its actors (`human`, `agent`, `system`) and guards. A default workflow exists; projects override it. | Where agents may act is a property of the workflow, set once. |
 | D9 | Agent review is always adversarial. Human review is **risk-based** by default (`risk`), configurable to `always` or `never`. | Mandatory human review leads to rubber-stamping. |
 | D10 | Tickets that agents discover go to **Triage** only. Breakdowns become drafts a human accepts. | Agents must not fill their own backlog. |
-| D11 | Machine choice: `machine:<name>` label on the ticket, otherwise a configurable default per project. | Explicit when needed, simple otherwise. |
+| D11 | Node choice: `node:<name>` label on the ticket, otherwise a configurable default per project. | Explicit when needed, simple otherwise. |
 | D12 | The engine prepares clones and worktrees; agents never set up their own checkout. | Predictable environments; reviewers get separate worktrees. |
 | D13 | Scheduled tickets: recurring (cron, skipped while the previous one is open), deferred (`not_before`), due dates. | Recurring maintenance and timed work. |
 | D14 | Parallel agents: configurable, default **3** per project. | A reasonable default that doesn't overload machines. |
 | D15 | Sandboxing is configurable per agent profile, **compatible with omac**. | The person uses omac; not every project needs it. |
 | D16 | Agents and models are configurable per profile (implementer, reviewer, planner) and per project. | Different models for implementation and adversarial review. |
 | D17 | Public repository `aron98/herdr-project-dashboard`, MIT license, protected `main` and release tags. | Requested; sober protection rules. |
+| D18 | The topology is a **graph of nodes with roles**: one `control` node (the engine), any number of `worker` nodes (agents) and `client` nodes (Herdr app, browser). One node can hold several roles. | Describes laptop-only and remote setups with one model; clients only need to reach the control node. |
+| D19 | herdr-core is the **node runtime** behind a small interface, not the model the spec is written in. | Keeps the engine's logic independent of `hc` command lines and testable with a fake runtime. |
+| D20 | **Two ways to reach an agent:** the Herdr app uses SSH (with `ProxyJump` through the control node) for native terminals; the board and web board attach through the engine over a WebSocket. | Native experience where SSH exists; the engine path works everywhere, including phones. |
+| D21 | **One engine per person.** Others run their own engine; sharing an engine stays out of scope. | Keeps auth simple (one human token) without blocking sharing later. |

@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Status | Draft for review |
-| Version | 0.1 |
-| Date | 2026-11-29 |
+| Version | 0.2 |
+| Date | 2026-11-30 |
 | Companion documents | [Implementation plan](implementation-plan.md), [Decision log](decisions.md) |
 
 Keywords **must**, **should** and **may** follow RFC 2119.
@@ -35,19 +35,25 @@ touched by an agent.
 - G3. A configurable workflow graph. Each transition says who may take it
   (human, agent, system) and under which conditions.
 - G4. Agents are dispatched automatically and in dependency order, on the
-  machine the ticket asks for, optionally sandboxed (omac).
+  node the ticket asks for, optionally sandboxed (omac).
 - G5. Agent review is always adversarial. Human review is based on risk.
 - G6. Agents can create tickets: breakdowns that a human accepts, and
   discoveries that go to Triage.
 - G7. Scheduled tickets: recurring, deferred and due.
-- G8. Works across several machines. The engine may run on an always-on host.
+- G8. Works across a graph of nodes (§4.3): one control node runs the engine,
+  worker nodes run agents, and clients only need to reach the control node.
+- G9. Agents can be reached natively from the Herdr app, and from the board
+  through the engine (§7.10).
 
 ### 1.2 Non-goals (for now)
 
 - Syncing with external trackers (Jira, GitLab, Bitbucket). The ticket format
   stays **compatible with GitHub's issue model** (§14), so a GitHub adapter can
   be added later.
-- Multiple users, permissions per person, or team features.
+- Several people sharing one engine, permissions per person, or team
+  features. **One engine serves one person.** Anyone who wants the dashboard
+  runs their own engine on their own nodes. Nothing in the design should make
+  sharing impossible later, but nothing is built for it now.
 - Being reachable from the public internet.
 - Time tracking, story points or sprint planning.
 
@@ -66,7 +72,9 @@ touched by an agent.
 | **Effect** | Something the engine does when a ticket enters a state, such as `dispatch` or `review`. |
 | **Run** | One agent execution for one ticket: an implementation run, a review run or a planning run. |
 | **Agent profile** | Named configuration of how to start an agent: command, model, sandbox, prompt template. |
-| **Machine** | A computer that herdr-core reaches (`hc machine ls`). The local computer has no name. |
+| **Node** | A computer in the dashboard's topology, with one or more roles (§4.3). Named; `self` is the control node itself. |
+| **Role** | What a node does: `control` (runs the engine), `worker` (runs agents), `client` (where the person looks). |
+| **Node runtime** | The interface the engine uses to run commands and terminals on nodes. herdr-core (`hc`) is its implementation (§4.4). |
 | **Engine** | The `board-engine` process: owns all state, serves the API, dispatches runs. |
 | **Inbox item** | Something that waits on the person. |
 | **Pulse** | The always-visible, at-a-glance status (edge drawer and Dock badge). |
@@ -131,8 +139,8 @@ line: glyph, ticket key, title, why it is here, and age.
 
 Actions per item:
 - **Open**: opens the ticket dialog on the right tab.
-- **Go to agent**: focuses the agent's terminal (`agent.focus`), for
-  `agent_blocked`.
+- **Go to agent**: opens the agent's terminal, natively or attached through
+  the engine (§7.10), for `agent_blocked`.
 - **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`).
   The other kinds disappear when their cause is resolved.
 
@@ -162,7 +170,7 @@ No parent     │ ...
 - **Inside a cell**, cards are ordered by dispatch order (§7.2), so the top
   card in *Refined* is the next one an agent picks up.
 - **Card**: glyph, key, title (one line, truncated), and badges for
-  `machine:<name>`, `risk`, `⏲ notBefore` and `⏰ due`. Blocked cards are
+  `node:<name>`, `risk`, `⏲ notBefore` and `⏰ due`. Blocked cards are
   dimmed.
 
 | Glyph | Card state |
@@ -179,8 +187,8 @@ Interactions:
   validates it (actor and guards). Invalid drop targets are shown dimmed while
   dragging. If the engine rejects the move, the card springs back and a toast
   says why.
-- **Click** opens the ticket dialog. **Double-click on a `●` card** focuses the
-  agent's terminal.
+- **Click** opens the ticket dialog. **Double-click on a `●` card** goes to the
+  agent (§7.10).
 - **Hovering a card** highlights its dependencies and dependents.
 - Toolbar: project switcher, filter (text, label, type), "New ticket",
   "New from prompt" (§9.1), and "Workflow" (opens the editor).
@@ -197,7 +205,7 @@ Tabs:
    risk, findings grouped by severity, the acceptance-criteria checklist, then
    a button that opens the diff. **Approve**, **Request changes** (with a
    comment) and **Cancel** are here.
-4. **Runs**: the agent runs for this ticket (profile, machine, state, start
+4. **Runs**: the agent runs for this ticket (profile, node, state, start
    and end time) with a button to focus or peek the terminal.
 5. **History**: status changes, with who made them and when.
 
@@ -243,13 +251,13 @@ flowchart TB
     web["web board<br/>(later)"]
     cli["board CLI<br/>(person and agents)"]
 
-    subgraph Host["Engine host (laptop or always-on machine)"]
+    subgraph Control["Control node"]
         engine["board-engine<br/>HTTP API · workflow · scheduler · dispatcher"]
         data[("data folder<br/>git repo of tickets")]
-        core["herdr-core (hc)"]
+        runtime["node runtime<br/>(herdr-core)"]
     end
 
-    subgraph Machines["Machines reached by hc over ssh"]
+    subgraph Workers["Worker nodes"]
         a1["agent run<br/>(worktree, maybe omac sandbox)"]
         a2["review run"]
     end
@@ -258,15 +266,15 @@ flowchart TB
     web -- HTTP --> engine
     cli -- HTTP --> engine
     engine --- data
-    engine -- "hc run / exec / events" --> core
-    core -- "--on machine" --> a1 & a2
+    engine --> runtime
+    runtime -- "hc over ssh" --> a1 & a2
     a1 & a2 -- "board CLI (run-scoped token)" --> engine
 ```
 
 | Component | Language | Responsibility |
 |---|---|---|
-| `board-engine` | TypeScript | The single owner of all state. API, workflow rules, scheduler, dispatcher, review loop, git auto-commit, reconciliation with herdr-core. |
-| `board` CLI | TypeScript (same package) | A thin HTTP client for the person and for agents. |
+| `board-engine` | TypeScript | The single owner of all state. API, workflow rules, scheduler, dispatcher, review loop, git auto-commit, reconciliation with the node runtime. |
+| `board` CLI | TypeScript (same package) | A thin HTTP client for the person and for agents. Also `board attach` (§7.10). |
 | Mods: `pulse`, `inbox`, `board`, `ticket`, `workflow` | gpui-kit JavaScript | Views only. They don't write state; they call the API. |
 | Web board | Later | A second client of the same API. |
 
@@ -275,18 +283,80 @@ flowchart TB
 - Mods run only while the window is open, and they can write files only under
   `~/.config/herdr-app`.
 - herdr-core keeps the engine running when the window closes (`hc run --keep`).
-- The engine can run on another, always-on machine, so dispatch and reviews
-  continue while the laptop sleeps.
+- The engine can run on an always-on node, so dispatch and reviews continue
+  while the laptop sleeps.
 
-### 4.3 Deployments
+### 4.3 Nodes and topology
 
-| Topology | Engine runs on | Reached by mods at | When |
+The dashboard sees the world as a **graph of nodes**. Each node has one or
+more roles, and the edges are the connections that actually exist.
+
+| Role | Count | Runs | Needs to reach |
 |---|---|---|---|
-| **Local** (default) | The laptop, as a kept hc terminal | `http://127.0.0.1:<port>` | Getting started; single machine |
-| **Host** | An always-on machine (such as `patika`) | A private address: Tailscale or an SSH tunnel | Agents should keep working while the laptop sleeps |
+| `control` | Exactly one | The engine, its data folder, a herdr-core | Every worker (node runtime, over SSH) |
+| `worker` | Any number | Agent runs, in worktrees of project clones | The control node's API (for `board submit`) |
+| `client` | Any number | The Herdr app with the mods, or a browser | The control node's API; optionally workers over SSH (§7.10) |
 
-In both cases the engine's herdr-core must know the target machines
-(`hc machine add`).
+```mermaid
+flowchart LR
+    subgraph Clients
+        L["laptop<br/>client"]
+        P["phone<br/>client"]
+    end
+    E["patika<br/>control + worker"]
+    W1["gpu-box<br/>worker"]
+    W2["build-vm<br/>worker"]
+    L -- "HTTP API (private)" --> E
+    P -- "HTTP API (private)" --> E
+    E -- "node runtime (ssh)" --> W1 & W2
+    L -. "ssh via ProxyJump patika<br/>(optional, §7.10)" .-> W1 & W2
+```
+
+A node may hold several roles. Typical topologies:
+
+| Topology | Nodes | When |
+|---|---|---|
+| **Single node** (default) | The laptop is control, worker and client. The engine listens on `127.0.0.1`. | Getting started |
+| **Control and workers** | The laptop is control and client; other machines are workers. | Agents on stronger machines |
+| **Remote control** | An always-on machine (such as `patika`) is control (and maybe worker); the laptop and phone are clients only. | Agents keep working while the laptop sleeps |
+
+Nodes are declared in the global config (§12.1):
+
+```toml
+[nodes.self]                     # the control node
+roles = ["control", "worker"]
+
+[nodes.gpu-box]
+roles = ["worker"]
+runtime = "gpu-box"              # the name in `hc machine ls` on the control node
+max_agents = 4
+```
+
+- The control node's herdr-core must know every worker (`hc machine add`).
+- The engine checks every worker's reachability and shows unreachable ones in
+  `/v1/health`, in the pulse and on affected cards.
+- Workers need to reach the control node's API. In the remote-control
+  topology, that is the same private network the clients use.
+
+### 4.4 Node runtime
+
+The engine never calls `hc` directly outside one adapter. It uses this
+interface:
+
+| Operation | Purpose | herdr-core implementation |
+|---|---|---|
+| `exec(node, argv, cwd)` | Run a command and get its output | `hc exec --on <node>` |
+| `start(node, argv, cwd, labels, env)` | Start a kept terminal | `hc run --on <node> --bg --keep --label …` |
+| `list(node, labels)` | List terminals, finished ones too | `hc ls --json --all` |
+| `events()` | Status and lifecycle changes of terminals | `hc events` |
+| `send(terminal, text)` | Type a message into a terminal | `hc send` |
+| `read(terminal, lines)` | Screen and history as text | `hc read` |
+| `attach(terminal)` | A raw, bidirectional terminal stream | `hc connect` (framed stream) |
+| `kill(terminal)` | End a terminal | `hc kill` |
+
+herdr-core is the only planned implementation. The interface exists so the
+rest of the engine is written against nodes and terminals, not against `hc`
+command lines, and so tests can use a fake runtime.
 
 ---
 
@@ -337,7 +407,7 @@ title: Pulse drawer shows per-project progress
 status: refined        # a state id from the project's workflow
 parent: DASH-7
 depends_on: [DASH-40, DASH-41]
-labels: [machine:patika, area:mods]
+labels: [node:patika, area:mods]
 priority: 2            # 1 (highest) … 4 (lowest); default 3
 risk: low              # low | med | high; set by a human or by review
 agent: auto            # auto | never; default: the workflow decides
@@ -367,7 +437,7 @@ Rules:
 - `parent` must refer to a ticket of a higher type: task or bug → story or
   epic; story → epic. Epics have no parent.
 - `depends_on` must not create a cycle. The engine rejects a change that would.
-- Labels are free text. The prefix `machine:` is reserved (§7.3).
+- Labels are free text. The prefix `node:` is reserved (§7.3).
 - The section `## Acceptance criteria` is what the reviewer checks against
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
@@ -381,7 +451,7 @@ classDiagram
         slug
         keyPrefix
         repo
-        defaultMachine
+        defaultNode
         workflow
     }
     class Ticket {
@@ -404,7 +474,7 @@ classDiagram
         kind
         ticket
         profile
-        machine
+        node
         terminal
         worktree
         branch
@@ -492,7 +562,7 @@ skip_if_open: true      # default true
 template:
   type: task
   title: "Update dependencies ({{date}})"
-  labels: [machine:patika]
+  labels: [node:patika]
   risk: low
 ---
 ## Description
@@ -569,7 +639,7 @@ Guards:
 |---|---|
 | `deps_done` | Every ticket in `depends_on` is in a `done` state |
 | `not_before_passed` | `not_before` is empty or in the past |
-| `capacity` | The project and machine limits allow another run (§7.4) |
+| `capacity` | The project and node limits allow another run (§7.4) |
 | `has_submission` | The current run submitted a branch with at least one commit beyond the base |
 | `review_passed` | The latest review's verdict is `pass` |
 | `review_failed` | The latest review's verdict is `reject` and rounds are left |
@@ -672,16 +742,16 @@ Among ready tickets of a project, the dispatcher picks in this order:
 
 The board uses the same order inside a cell.
 
-### 7.3 Choosing the machine
+### 7.3 Choosing the node
 
-1. A `machine:<name>` label on the ticket wins. With several, the first one is
+1. A `node:<name>` label on the ticket wins. With several, the first one is
    used.
-2. Otherwise the project's `default_machine` (§12.2).
-3. Otherwise the engine's global `default_machine`, which by default is the
-   engine's own computer.
+2. Otherwise the project's `default_node` (§12.2).
+3. Otherwise the engine's global `default_node`, which by default is `self`
+   (the control node; it must have the `worker` role).
 
-If the chosen machine is unreachable, the ticket stays ready, its card shows a
-warning, and an inbox item `agent_stopped` with reason "machine unreachable"
+If the chosen node is unreachable or not a worker, the ticket stays ready, its card shows a
+warning, and an inbox item `agent_stopped` with reason "node unreachable"
 is raised once.
 
 ### 7.4 Capacity
@@ -690,17 +760,17 @@ is raised once.
 |---|---|---|
 | Implementation runs per project | **3** | `max_agents` in the global config; per project in `project.toml` |
 | Review runs per project | 2 | `max_reviewers` |
-| Runs per machine (all projects) | none | `[machines.<name>] max_agents` |
+| Runs per node (all projects) | none | `[nodes.<name>] max_agents` |
 
 A planning run (§9.1) counts against `max_agents`.
 
 ### 7.5 Preparing the code
 
-Before starting a run, the engine prepares the checkout on the target machine
-with `hc exec --on <machine>`:
+Before starting a run, the engine prepares the checkout on the target node
+through the node runtime (`hc exec --on <node>`):
 
 1. Make sure the project's clone exists at the configured path
-   (`[machines.<name>] clone = "~/src/dash"` in `project.toml`). If missing,
+   (`[nodes.<name>] clone = "~/src/dash"` in `project.toml`). If missing,
    clone it from `repo`.
 2. Fetch, then create a worktree for the ticket:
    `<worktree_root>/<project>/<KEY>` on branch `board/<KEY>`, from the
@@ -719,8 +789,8 @@ sequenceDiagram
     autonumber
     participant D as Dispatcher
     participant S as Store
-    participant H as hc (engine host)
-    participant M as Target machine
+    participant H as Node runtime (hc on control node)
+    participant M as Worker node
     participant A as Agent
 
     D->>S: pick next ready ticket (§7.2), check capacity
@@ -729,8 +799,8 @@ sequenceDiagram
     D->>H: hc exec --on M (clone, fetch, worktree add)
     D->>H: hc run --on M --bg --keep --cwd worktree<br/>--label board.run=… --label board.ticket=…<br/>--label herdr.space=… --label herdr.tab=…<br/>-- <profile argv>
     H->>M: start terminal
-    H-->>D: address (machine/t7)
-    D->>S: Run.terminal = machine/t7, state working
+    H-->>D: address (node/t7)
+    D->>S: Run.terminal = node/t7, state working
     D->>H: deliver task (argv or hc send)
     A->>A: works in the worktree
     A->>D: board submit DASH-42 (run token)
@@ -738,9 +808,10 @@ sequenceDiagram
 ```
 
 - **Labels:** every run terminal carries `board.run=<id>`,
-  `board.ticket=<KEY>` and `board.project=<slug>`. With `herdr.space` and
-  `herdr.tab` labels, the terminal shows up in the Herdr app in a space per
-  project and a tab per ticket (to be confirmed in spike S2 of the plan).
+  `board.ticket=<KEY>` and `board.project=<slug>`. It also carries
+  `herdr.space` and `herdr.tab` labels, so that a Herdr app connected to that
+  worker (§7.10) shows it in a space per project and a tab per ticket (to be
+  confirmed in spike S2 of the plan).
 - **Task delivery:** the profile decides how the agent gets its task: `argv`
   (appended as the last argument) or `send` (typed in with `hc send` once the
   agent reports `idle`).
@@ -778,7 +849,7 @@ Profiles can point to their own template (§12.3).
   the person can **restart** the run, **take over** (move the ticket back to
   `refined` with `agent: never`) or **cancel**.
 - **Reconciliation:** at start-up and after an `events` connection loss, the
-  engine lists terminals (`hc ls --json --all`) on every known machine and
+  engine lists terminals (`hc ls --json --all`) on every worker node and
   matches them to runs by the `board.run` label. Runs without a terminal
   become `failed`.
 - Finished run terminals are left alone, so the person can read them. They
@@ -803,6 +874,87 @@ omac compatibility needs three things, to be confirmed in spike S4 of the plan:
 
 Until these are confirmed, `sandbox = "omac"` profiles are rejected at
 validation with a clear message.
+
+### 7.10 Reaching an agent
+
+The person often needs to talk to an agent directly: answer its question,
+steer it, or watch it. There are two paths, one per kind of client.
+
+```mermaid
+flowchart LR
+    subgraph Laptop["Laptop (client)"]
+        app["Herdr app"]
+        lcore["herdr-core"]
+    end
+    browser["Browser<br/>(web board)"]
+    subgraph Control["Control node"]
+        engine["engine"]
+        ccore["herdr-core"]
+    end
+    subgraph Worker["Worker node"]
+        wcore["herdr-core"]
+        agent["agent terminal"]
+    end
+    app --> lcore
+    lcore -- "1. native: ssh, ProxyJump via control" --> wcore
+    browser -- "2. attach: WebSocket" --> engine
+    engine --> ccore -- ssh --> wcore
+    wcore --- agent
+```
+
+**1. Herdr app: native, over SSH.**
+- The laptop's herdr-core adds each worker as a machine. When the laptop
+  can't reach a worker directly, it jumps through the control node with
+  standard SSH:
+
+  ```sshconfig
+  # ~/.ssh/config on the laptop
+  Host gpu-box
+    ProxyJump patika
+  ```
+
+  ```sh
+  hc machine add gpu-box
+  ```
+
+- Agent terminals then appear in the Herdr app like any local agent: in the
+  sidebar and agents list, with live status, sounds, notifications, peek, and
+  full keyboard and mouse input.
+- `board nodes connect` sets this up: it prints the SSH config entries for
+  every worker (with `ProxyJump` through the control node where needed) and
+  runs `hc machine add` for each after confirmation. It never edits
+  `~/.ssh/config` without asking.
+- This needs the person's SSH key to be accepted on the workers, which is
+  normal, because they are the person's own nodes.
+
+**2. Board and web board: attach through the engine.**
+- `GET /v1/runs/:id/attach` upgrades to a WebSocket that carries the agent's
+  raw terminal stream in both directions, plus resize messages. The engine
+  opens the stream with the node runtime's `attach`.
+- On connect, the engine first sends the recent history (`read`, default 2,000
+  lines), then the live stream.
+- The web board shows it in a terminal view in the browser, so an agent can be
+  answered from a phone.
+- `board attach <KEY>` does the same in any terminal (detach with `ctrl+\`).
+
+**Which path "Go to agent" takes:**
+
+| Client | Herdr app knows the worker's machine? | "Go to agent" does |
+|---|---|---|
+| Herdr app | Yes | `agent.focus` on the terminal: the native path |
+| Herdr app | No | Opens a pane running `board attach <KEY>`, and suggests `board nodes connect` |
+| Web board | n/a | Opens the attach view |
+
+The board mod finds out with `machines()` and `agents()`: if the run's
+terminal address is among the app's agents, it uses the native path.
+
+**Security:**
+- Attaching is a **human-only** action: run tokens can never attach, because
+  typing into an agent's terminal is equivalent to shell access on its node.
+- The attach endpoint has the same bind rules as the rest of the API
+  (§13.1).
+- Every attach session is logged by the engine (which client, which run,
+  when, how long). The content isn't logged.
 
 ---
 
@@ -869,7 +1021,7 @@ project, `[integrate] mode = …`:
 | Mode | Behaviour |
 |---|---|
 | `none` | The branch is left as it is. |
-| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's machine, with the ticket key and title as the commit message. If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item. |
+| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with the ticket key and title as the commit message. If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item. |
 | `push` | Push `board/<KEY>` to the clone's remote, and open a pull request when the remote is GitHub and `gh` is available. |
 
 Whether the default should be `merge` or `none` is open question Q1.
@@ -942,7 +1094,7 @@ The weights are configurable (`[inbox.weights]`).
 ```toml
 data_dir = "~/.local/share/herdr-board"
 bind = "127.0.0.1:7317"         # see §13.1
-default_machine = ""            # "" = the engine's own computer
+default_node = "self"           # "self" = the control node itself
 max_agents = 3
 max_reviewers = 2
 commit_interval = "30s"
@@ -970,7 +1122,12 @@ task = "argv"
 sandbox = "none"
 prompt = "builtin:plan"
 
-[machines.patika]
+[nodes.self]                    # the control node (§4.3)
+roles = ["control", "worker"]
+
+[nodes.patika]
+roles = ["worker"]
+runtime = "patika"              # name in `hc machine ls` on the control node
 max_agents = 4
 
 [inbox.weights]
@@ -987,14 +1144,14 @@ name = "Herdr dashboard"
 key_prefix = "DASH"
 repo = "git@github.com:aron98/herdr-project-dashboard.git"
 base_branch = "main"
-default_machine = "patika"
+default_node = "patika"
 max_agents = 2                  # overrides the global value
 keep_worktrees = "7d"
 
-[machines.patika]
+[nodes.patika]
 clone = "~/src/herdr-project-dashboard"
 
-[machines.""]                   # the engine's own computer
+[nodes.self]                    # the control node itself
 clone = "~/Projects/herdr-project-dashboard"
 
 [review]
@@ -1060,7 +1217,7 @@ token_file = "~/.config/herdr-board/token"
 
 | Method and path | Purpose |
 |---|---|
-| `GET /v1/health` | Engine status, version, problems (invalid files, unreachable machines) |
+| `GET /v1/health` | Engine status, version, problems (invalid files, unreachable nodes) |
 | `GET /v1/pulse` | One summary row per project (§3.1) |
 | `GET /v1/inbox?project=` | Ranked inbox items |
 | `POST /v1/inbox/:id/dismiss` | Dismiss an informational item |
@@ -1078,6 +1235,8 @@ token_file = "~/.config/herdr-board/token"
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
 | `POST /v1/runs/:id/restart` / `cancel` | Act on a stopped or running run |
+| `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
+| `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `GET /v1/projects/:slug/schedules` / `POST` / `PATCH` / `DELETE` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `GET /v1/drafts/:id` / `POST /v1/drafts/:id/accept` / `DELETE` | Drafts |
@@ -1118,13 +1277,15 @@ mapping:
 
 | Threat | Mitigation |
 |---|---|
-| Someone on the network starts agents (shell access to all machines) | Loopback or private bind only (§13.1), bearer token, no public bind without explicit opt-in |
+| Someone on the network starts agents (shell access to all worker nodes) | Loopback or private bind only (§13.1), bearer token, no public bind without explicit opt-in |
 | An agent approves its own work or skips review | Run tokens can't take human transitions; reviewers can only submit reviews; `pass` with blockers is turned into `reject` |
 | An agent floods the backlog | Discovered tickets go to triage only, with a per-run limit and duplicate check |
 | An agent changes code outside its ticket | One worktree per ticket; the reviewer works on a separate worktree; optional omac sandbox |
 | Prompt injection via ticket text | Ticket bodies are passed to agents as data in a file, not mixed into the instructions; the reviewer is told that ticket text is untrusted |
 | Token leaks | `0600` token file; run tokens are short-lived and revoked when the run ends; tokens are never written to tickets or logs |
 | Corrupted state | Single writer with a lock; atomic writes; git history |
+| Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
+| A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
 ---
 
@@ -1138,7 +1299,7 @@ mapping:
 | N4 | The engine survives restarts without losing runs (reconciliation, §7.8) or schedules (§10). |
 | N5 | The engine's memory use stays under 200 MB at N1's size. |
 | N6 | All state is plain files a person can read, edit and back up. |
-| N7 | macOS and Linux are supported for the engine host. |
+| N7 | macOS and Linux are supported for the control and worker nodes. |
 
 ---
 
@@ -1148,6 +1309,7 @@ mapping:
 |---|---|---|
 | Q1 | Default integration mode when a ticket is done | `merge` (squash into the base branch in the project clone) |
 | Q2 | omac details: non-interactive start with task and model; route from the sandbox to the engine | A small omac skill with a sidecar that forwards to the engine; spike S4 |
-| Q3 | Do `herdr.space`/`herdr.tab` labels create a space and tab per project and ticket in the app, as the app's manual suggests? | Verify in spike S2; fall back to opening tabs from the board mod |
+| Q3 | Do `herdr.space`/`herdr.tab` labels on a worker's terminal create a space and tab per project and ticket in a Herdr app connected to that worker? | Verify in spike S2; fall back to opening tabs from the board mod |
 | Q4 | Can mods use streaming `fetch` for SSE? | Long poll is the default (§13.1); verify in spike S1 |
-| Q5 | Should review runs count against a machine's `max_agents`? | Yes |
+| Q5 | Should review runs count against a node's `max_agents`? | Yes |
+| Q6 | herdr-core mentions relays and multi-hop routes. Can a laptop's core reach a worker *through* the control node's core, without SSH access to the worker? | Verify in spike S6; if yes, `board nodes connect` can use it instead of `ProxyJump` |

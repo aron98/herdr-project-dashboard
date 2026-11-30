@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Draft for review |
-| Date | 2026-11-29 |
+| Date | 2026-11-30 |
 | Specification | [spec.md](spec.md) |
 
 The plan delivers the at-a-glance views early (read-only), then adds
@@ -43,7 +43,9 @@ herdr-project-dashboard/
 │   ├── engine/               I/O around the core
 │   │   ├── store/            data folder, atomic writes, git auto-commit, file watching
 │   │   ├── api/              HTTP routes, auth, change feed
-│   │   ├── hc/               herdr-core adapter (exec, run, ls, events)
+│   │   ├── runtime/          node runtime interface + herdr-core implementation
+│   │   ├── nodes/            topology, reachability, `board nodes connect`
+│   │   ├── attach/           terminal streams over WebSocket
 │   │   ├── dispatch/         eligibility, capacity, machines, checkouts, runs
 │   │   ├── review/           review runs and policy
 │   │   ├── schedule/         recurring, deferred, due
@@ -58,7 +60,7 @@ herdr-project-dashboard/
 ├── prompts/                  built-in prompt templates
 ├── test/
 │   ├── fixtures/             sample data folders
-│   └── fake-hc/              a fake `hc` binary for integration tests
+│   └── fake-runtime/         a fake node runtime (and `hc` binary) for integration tests
 └── .github/
     ├── workflows/ci.yml
     └── rulesets/             branch and tag rules as JSON
@@ -114,12 +116,13 @@ Spikes (each ends with a short note and a yes/no):
 | Spike | Question | Answers |
 |---|---|---|
 | S1 | Can a mod `fetch` a local HTTP server, long-poll it, and does streaming (SSE) work? | Q4 |
-| S2 | Does `hc run --label herdr.space=… --label herdr.tab=…` with unknown ids create a space and tab in the app? On a remote machine too? | Q3 |
+| S2 | Does `hc run --label herdr.space=… --label herdr.tab=…` with unknown ids create a space and tab in the app, also when the terminal runs on a worker the app reaches over SSH (`ProxyJump`)? | Q3 |
 | S3 | What does `hc events` emit (shape, agent status, reconnection), and how does `hc ls --json --all` look across machines? | §7.8 |
 | S4 | Can omac-herdr start an agent non-interactively with a working directory, model and task, and can the sandboxed agent reach the engine through an omac skill? | Q2 |
 | S5 | Floating drawer with `peek` plus `setBadge`: does a minimal pulse feel right? | §3.1 |
+| S6 | Can a laptop's herdr-core reach a worker through the control node's herdr-core (relay, multi-hop), without SSH access to the worker? And does the framed `attach` stream of `hc connect` work through the control node for `board attach`? | Q6, §7.10 |
 
-**Done when:** CI is green and required; all five spike notes are merged.
+**Done when:** CI is green and required; all six spike notes are merged.
 
 ---
 
@@ -220,23 +223,29 @@ sequenceDiagram
     E->>E: in_progress → agent_review
 ```
 
+- Nodes and roles (§4.3), the node runtime interface with its herdr-core
+  implementation (§4.4), reachability checks, `GET /v1/nodes`.
 - Agent profiles, prompt templates, task delivery (`argv`, `send`).
-- Machine choice (§7.3), capacity (§7.4), checkout preparation (§7.5).
+- Node choice (§7.3), capacity (§7.4), checkout preparation (§7.5).
 - Runs: start, labels, run tokens, tracking via `hc events`, stop grace,
   reconciliation, restart and cancel.
 - `board submit`; actor `agent` for transitions.
 - Sandbox `none`; sandbox `omac` if S4 succeeded, otherwise rejected at
   validation with a message.
-- Board and ticket mods: `●` and `⛔` from runs; Runs tab; double-click
-  focuses the agent.
+- Reaching an agent (§7.10): `board nodes connect` for the native path;
+  the attach WebSocket and `board attach` for the fallback; "Go to agent"
+  in the mods picks the path.
+- Board and ticket mods: `●` and `⛔` from runs; Runs tab.
 
-Integration tests use `test/fake-hc`, a script that records calls and
-simulates terminals and agent status events.
+Integration tests use `test/fake-runtime`, which records calls and simulates
+nodes, terminals and agent status events.
 
 **Done when:** with the fake hc, a ticket goes from Refined to Agent review
-end to end; with real hc, an agent on the local machine and one on a remote
-machine each complete a small ticket; killing the engine during a run and
-starting it again recovers the run.
+end to end; with real hc, an agent on the control node and one on a worker
+node each complete a small ticket; from the laptop, "Go to agent" reaches the
+worker's agent natively after `board nodes connect`, and through
+`board attach` without it; killing the engine during a run and starting it
+again recovers the run.
 
 ---
 
@@ -312,15 +321,17 @@ drives the board and dispatcher.
 
 ### M10: Remote host and web board
 
-- Engine host deployment: compiled binary, `board engine install --on
-  <machine>` copies it and starts it as a kept terminal there.
+- Remote control node: compiled binary, `board engine install --on <node>`
+  copies it and starts it as a kept terminal there.
 - Bind to a private address (Tailscale); mods read `client.toml`.
-- Web board: inbox and approvals first (works on a phone), then the board.
+- Web board: inbox, approvals and the attach view (a terminal in the
+  browser) first, so agents can be answered from a phone; then the board.
   Served by the engine at `/ui`, using the same API.
 
-**Done when:** with the engine on an always-on machine and the laptop closed,
-a scheduled ticket runs, is reviewed, and waits for approval, which can be
-given from a phone over the private network.
+**Done when:** with the engine on an always-on control node and the laptop
+closed, a scheduled ticket runs on a worker, is reviewed, and waits for
+approval, which can be given from a phone over the private network; a blocked
+agent can be answered from the phone through the attach view.
 
 ---
 
@@ -330,7 +341,7 @@ given from a phone over the private network.
 |---|---|---|
 | Unit | All rules in `packages/core` | `bun test`, in CI |
 | Property | Round-trips of files; dependency order invariants | `bun test`, in CI |
-| Integration | Engine with a temporary data folder and `fake-hc` | `bun test`, in CI |
+| Integration | Engine with a temporary data folder and `fake-runtime` | `bun test`, in CI |
 | Mods | `herdr-app check` for every mod | Locally and in `board mods install`; CI can't run the app |
 | End to end | Real herdr-core, real agents, a scratch project | Manual checklist per milestone in `docs/e2e.md` |
 | Visual | `herdr-app shot` in light and dark themes | Manual, screenshots attached to the pull request |
@@ -342,6 +353,7 @@ given from a phone over the private network.
 | gpui-kit limits (streaming, complex drag and drop, graph drawing) | M3, M4, M9 harder | Spikes S1 and S5 first; long poll as the safe default; the workflow editor is last |
 | The Herdr app or hc changes their APIs | Mods or the hc adapter break | All hc calls in one adapter; the app's `.d.ts` checked on upgrade; `min` versions documented |
 | omac can't be used non-interactively | No sandboxed runs | Spike S4 early; `sandbox = "none"` works without it |
+| Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
 | Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item |
 
