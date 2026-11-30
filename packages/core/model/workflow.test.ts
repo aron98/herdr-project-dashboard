@@ -216,6 +216,14 @@ describe("workflow", () => {
     expect(WorkflowSchema.safeParse({ ...defaultWorkflow, ...override }).success).toBe(false);
   });
 
+  test.each([
+    ["a layout without y", { layout: { todo: { x: 1 } } }],
+    ["a layout with a non-numeric x", { layout: { todo: { x: "1", y: 2 } } }],
+    ["a layout with an unknown field", { layout: { todo: { x: 1, y: 2, w: 3 } } }],
+  ])("rejects %s", (_, override) => {
+    expect(WorkflowFileSchema.safeParse(override).success).toBe(false);
+  });
+
   test("ignores the layout in validation", () => {
     const wf = { ...defaultWorkflow, layout: { ghost: { x: 1, y: 2 } } };
     expect(messages(wf)).toEqual([]);

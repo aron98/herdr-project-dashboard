@@ -18,6 +18,9 @@ const globalExample = {
   max_reviewers: 2,
   commit_interval: "30s",
   worktree_root: "~/.herdr-board/worktrees",
+  stop_grace: "2m",
+  due_warning: "2d",
+  max_discovered_per_run: 5,
   review: { human: "risk", max_rounds: 3 },
   agents: {
     implementer: {
@@ -55,6 +58,7 @@ const projectExample = {
   default_node: "gpu-box",
   max_agents: 2,
   keep_worktrees: "7d",
+  due_warning: "5d",
   nodes: {
     "gpu-box": { clone: "~/src/herdr-project-dashboard" },
     self: { clone: "~/Projects/herdr-project-dashboard" },
@@ -83,6 +87,10 @@ describe("global config", () => {
     ["an unknown key", { max_agent: 3 }],
     ["a bad bind address", { bind: "localhost" }],
     ["a bad duration", { commit_interval: "30" }],
+    ["a bad stop_grace", { stop_grace: "2 minutes" }],
+    ["a bad due_warning", { due_warning: "-2d" }],
+    ["a negative max_discovered_per_run", { max_discovered_per_run: -1 }],
+    ["a fractional max_discovered_per_run", { max_discovered_per_run: 1.5 }],
     ["zero agents", { max_agents: 0 }],
     ["an unknown review policy", { review: { human: "sometimes" } }],
     ["an unknown inbox kind", { inbox: { weights: { urgent: 1 } } }],
@@ -170,9 +178,22 @@ describe("project config", () => {
     ["an unknown integration mode", { integrate: { mode: "rebase" } }],
     ["a node without a clone", { nodes: { self: {} } }],
     ["a bad keep_worktrees", { keep_worktrees: "a week" }],
+    ["a bad stop_grace", { stop_grace: "soon" }],
+    ["a bad due_warning", { due_warning: "2" }],
+    ["a negative max_discovered_per_run", { max_discovered_per_run: -1 }],
     ["an unknown key", { colour: "blue" }],
   ])("rejects %s", (_, override) => {
     expect(ProjectConfigSchema.safeParse({ ...projectExample, ...override }).success).toBe(false);
+  });
+
+  test("overrides the global settings", () => {
+    const overrides = {
+      max_reviewers: 1,
+      stop_grace: "5m",
+      due_warning: "1w",
+      max_discovered_per_run: 0,
+    };
+    expect(messages(ProjectConfigSchema, { ...projectExample, ...overrides })).toEqual([]);
   });
 
   test("a project has a slug", () => {

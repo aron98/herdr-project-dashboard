@@ -508,7 +508,9 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     └── engine.lock
 ```
 
-Global configuration lives separately, in `~/.config/herdr-board/` (§12.1).
+Global configuration lives separately, in `~/.config/herdr-board/`:
+`config.toml` (§12.1) and an optional `workflow.toml` that replaces the
+built-in workflow for every project (§6.4).
 
 ### 5.2 Ticket file
 
@@ -823,11 +825,22 @@ stateDiagram-v2
 | `cancelled` | cancelled | `cleanup` |
 
 **Editor layout:** a workflow file may have a `[layout]` section with the
-positions of its states in the workflow editor (§3.1). It has no effect on
-behaviour and is ignored by validation.
+positions of its states in the workflow editor (§3.1), one table per state:
 
-**Overrides:** the default workflow is built in. The global config can replace
-it, and `projects/<slug>/workflow.toml` can replace it per project. The rule
+```toml
+[layout.refined]
+x = 240
+y = 80
+```
+
+It has no effect on behaviour and is ignored by validation (a position for a
+state that doesn't exist is allowed).
+
+**Overrides:** the default workflow is built in.
+`~/.config/herdr-board/workflow.toml` can replace it for every project, and
+`projects/<slug>/workflow.toml` can replace it per project; both files have
+the same format. Each level replaces sections of the level below it
+(built-in < global < project). The rule
 is **replace whole sections, not merge**: a project file that defines
 `[[states]]` replaces all states, and one that only defines `[[transitions]]`
 keeps the default states. This keeps the effective workflow easy to predict.
@@ -983,7 +996,7 @@ Profiles can point to their own template (§12.3).
 | `working` | `working` | |
 | `blocked` | `blocked` | `agent_blocked` |
 | `idle` / `done` after a submission | `submitted` | |
-| `idle` / `done` without a submission, for longer than `stop_grace` (default 2 min) | `stopped` | `agent_stopped` |
+| `idle` / `done` without a submission, for longer than `stop_grace` (default 2 min, §12) | `stopped` | `agent_stopped` |
 | terminal exited without a submission | `failed` | `agent_stopped` |
 
 - A stopped or failed run leaves the ticket in `in_progress`. From the inbox,
@@ -1227,7 +1240,7 @@ Whether the default should be `merge` or `none` is open question Q1.
 - Before creating one, the engine compares the title with open tickets of the
   project. A probable duplicate (same normalised title) is added as a comment
   to the existing ticket instead.
-- A run may create at most `max_discovered_per_run` (default 5) tickets.
+- A run may create at most `max_discovered_per_run` (default 5, §12) tickets.
 
 ---
 
@@ -1242,7 +1255,7 @@ Whether the default should be `merge` or `none` is open question Q1.
   creates at most **one** ticket for the missed runs when it starts again.
 - **Deferred:** `not_before` makes the guard `not_before_passed` fail until
   that date. The card shows `⏲ <date>`.
-- **Due:** `due_warning` (default 2 days) before `due`, a ticket that isn't
+- **Due:** `due_warning` (default 2 days, §12) before `due`, a ticket that isn't
   done raises an inbox item `due`. After `due`, the card's `⏰` badge turns
   red.
 - The pulse shows each project's next scheduled run.
@@ -1276,6 +1289,9 @@ max_agents = 3
 max_reviewers = 2
 commit_interval = "30s"
 worktree_root = "~/.herdr-board/worktrees"
+stop_grace = "2m"               # idle without a submission → stopped (§7.8)
+due_warning = "2d"              # inbox item before a due date (§10)
+max_discovered_per_run = 5      # tickets one run may discover (§9.2)
 
 [review]
 human = "risk"                  # risk | always | never
@@ -1324,6 +1340,7 @@ base_branch = "main"
 default_node = "gpu-box"
 max_agents = 2                  # overrides the global value
 keep_worktrees = "7d"
+due_warning = "5d"              # also overridable: max_reviewers, stop_grace, max_discovered_per_run
 
 [nodes.gpu-box]
 clone = "~/src/herdr-project-dashboard"
@@ -1343,7 +1360,8 @@ sandbox = "omac"
 ```
 
 **Precedence:** built-in defaults < global config < project config. Agent
-profiles are replaced as a whole, not merged field by field.
+profiles are replaced as a whole, not merged field by field. The workflow
+follows the same order with its own files (§6.4).
 
 ### 12.3 Prompt templates
 

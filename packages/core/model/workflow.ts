@@ -60,12 +60,16 @@ export const TransitionSchema = z.strictObject({
 });
 export type Transition = z.infer<typeof TransitionSchema>;
 
-/** Editor positions of states; no effect on behaviour and ignored by validation (§6.4). */
-export const LayoutSchema = z.record(z.string(), z.looseObject({ x: z.number(), y: z.number() }));
+/**
+ * Editor positions of states, `[layout.<state>]` with `x` and `y` (§6.4). No
+ * effect on behaviour and ignored by validation, so unknown states are allowed.
+ */
+export const LayoutSchema = z.record(z.string(), z.strictObject({ x: z.number(), y: z.number() }));
 export type Layout = z.infer<typeof LayoutSchema>;
 
 /**
- * A workflow file as written: the global override or `projects/<slug>/workflow.toml`.
+ * A workflow file as written: the global override `~/.config/herdr-board/workflow.toml`
+ * or a project's `projects/<slug>/workflow.toml`, which share this format.
  * Each section present replaces the same section of the workflow below it (§6.4),
  * so the cross-section rules are checked on the effective workflow, not here.
  */

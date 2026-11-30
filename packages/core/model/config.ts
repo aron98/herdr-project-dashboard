@@ -101,9 +101,26 @@ export const CONFIG_DEFAULTS = {
   max_reviewers: 2,
   commit_interval: "30s",
   worktree_root: "~/.herdr-board/worktrees",
+  stop_grace: "2m",
+  due_warning: "2d",
+  max_discovered_per_run: 5,
   review: { human: "risk", max_rounds: 3 },
   integrate: { mode: "merge" },
 } as const;
+
+/** Settings the global config sets and each project may override (§12). */
+const overridableShape = {
+  max_agents: z.int().positive().optional(),
+  max_reviewers: z.int().positive().optional(),
+  /** How long a run may sit idle without a submission before it is stopped (§7.8). */
+  stop_grace: DurationSchema.optional(),
+  /** How long before `due` a ticket that isn't done raises an inbox item (§10). */
+  due_warning: DurationSchema.optional(),
+  /** Tickets one run may discover (§9.2); 0 allows none. */
+  max_discovered_per_run: z.int().nonnegative().optional(),
+  review: ReviewConfigSchema.optional(),
+  agents: AgentProfilesSchema.optional(),
+};
 
 // ── Global config: ~/.config/herdr-board/config.toml (§12.1) ──────────────────
 
@@ -117,12 +134,9 @@ export const GlobalConfigSchema = z
     tls_cert: z.string().optional(),
     tls_key: z.string().optional(),
     default_node: IdSchema.optional(),
-    max_agents: z.int().positive().optional(),
-    max_reviewers: z.int().positive().optional(),
     commit_interval: DurationSchema.optional(),
     worktree_root: z.string().min(1).optional(),
-    review: ReviewConfigSchema.optional(),
-    agents: AgentProfilesSchema.optional(),
+    ...overridableShape,
     nodes: z.record(IdSchema, NodeSchema).optional(),
     inbox: z
       .strictObject({ weights: z.partialRecord(InboxKindSchema, z.number()).optional() })
@@ -179,13 +193,10 @@ export const ProjectConfigSchema = z.strictObject({
   repo: z.string().min(1),
   base_branch: z.string().min(1).optional(),
   default_node: IdSchema.optional(),
-  max_agents: z.int().positive().optional(),
-  max_reviewers: z.int().positive().optional(),
   keep_worktrees: DurationSchema.optional(),
   nodes: z.record(IdSchema, ProjectNodeSchema).optional(),
-  review: ReviewConfigSchema.optional(),
   integrate: z.strictObject({ mode: IntegrateModeSchema.optional() }).optional(),
-  agents: AgentProfilesSchema.optional(),
+  ...overridableShape,
 });
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
 
