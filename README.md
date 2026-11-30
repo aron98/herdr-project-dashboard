@@ -25,6 +25,20 @@ flowchart LR
     agents -- "board submit" --> engine
 ```
 
+## Development
+
+Requires [Bun](https://bun.sh) 1.4.5 (pinned in `.bun-version` and
+`packageManager`).
+
+```sh
+bun install
+bun run lint        # Biome: lint and format check (`bun run format` fixes)
+bun run typecheck   # TypeScript, strict
+bun test
+```
+
+The layout follows the [implementation plan, §2](docs/implementation-plan.md#2-repository-layout).
+
 ## Contributing
 
 `main` is protected: changes go through pull requests, which are squash-merged
