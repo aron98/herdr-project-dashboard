@@ -16,6 +16,8 @@ Every item comes from the milestone's **Done when** in the plan and checks
 behaviour the spec defines. The reference in brackets after an item (for
 example `[M5-c]`) names the clause it checks; the [coverage
 table](#coverage) at the end maps every clause to its items.
+[`test/docs/e2e.test.ts`](../test/docs/e2e.test.ts) checks that mapping
+against plan §3.
 
 ---
 
@@ -237,8 +239,9 @@ has two rows.
 - [ ] `herdr-app check` passes on the `board-pulse` and `board-inbox` mod
       folders. `[M3-a]`
 - [ ] The pulse drawer peeks from the tab area with one row per project;
-      clicking a row opens that project, clicking `⚑` opens the inbox
-      filtered to the project (spec §3.1). `[M3-b]`
+      clicking `⚑` opens the inbox filtered to the project (spec §3.1).
+      Clicking a row opens the project's board, which arrives in M4, so
+      that click is checked there. `[M3-b]`
 - [ ] The inbox shows `SCR-91` (`human_review`) above `SCR-90` (`triage`);
       the Dock badge and the scratch project's `⚑` show 2. `[M3-b]`
 - [ ] With a stopwatch: `board ticket move SCR-91 done` with the CLI
@@ -274,6 +277,8 @@ request adds; the spec doesn't name one.
 
 - [ ] `herdr-app check` passes on the `board-view` and `board-ticket` mod
       folders. `[M4-a]`
+- [ ] Clicking the 300-ticket project's row in the pulse drawer opens its
+      board (spec §3.1). `[M4-a]`
 - [ ] The board for the 300-ticket project opens as a tab, shows columns
       from the effective workflow (`triage` collapsed, `cancelled` left out)
       and a swimlane per parent, and scrolls columns and lanes without
@@ -458,8 +463,9 @@ template:
 > and a duplicate becomes a comment.
 
 **Setup:** A, with planner and implementer profiles. `max_discovered_per_run`
-left at its default of 5. An open ticket titled "Fix typo in README"
-exists in the scratch project.
+left at its default of 5. An open ticket titled "Fix typo in README", in
+`todo` with `agent: never`, exists in the scratch project, so no run picks
+it up and it stays open for the duplicate check (spec §7.1, §9.2).
 
 - [ ] `board plan scratch "…"` starts a planning run; its draft appears as a
       `draft` inbox item, without a toast (spec §3.2, D32). `[M8-a]`
@@ -534,13 +540,16 @@ profiles configured on `homelab`. `project.toml` as in §3
       the global config, starts the engine as a kept terminal, adds the
       startup entry, prints the human token once and writes `client.toml`
       on the laptop (spec §4.5). `[M10-a]`
-- [ ] Stop the engine just installed on `homelab` and remove the data folder
-      it created there, so the move can bring the laptop's (spec §5.6: one
-      engine per data folder). `[M10-a]`
-- [ ] `board engine move --to homelab` stops the local engine, copies the
-      data folder to `homelab` (git history intact), starts the engine there
-      and updates `client.toml`; `board ticket list` on the laptop shows the
-      same tickets as before. `[M10-a]`
+- [ ] Right after that, as spec §4.5 describes, `board engine move --to
+      homelab` stops the local engine, copies the data folder to `homelab`
+      (git history intact), starts the engine there and updates
+      `client.toml`; `board ticket list` on the laptop shows the same
+      tickets as before. The spec doesn't say what `move` does when the
+      target already runs an engine (the one `install` started, with its
+      own data folder and lock, spec §5.6). Record what happens in the pull
+      request; if `move` fails or the laptop's tickets don't arrive, the
+      item fails and an issue is opened to settle it in the spec.
+      `[M10-a]`
 - [ ] The engine refuses to start on a public bind address (without
       `allow_public_bind`) and with plain HTTP on a private address outside
       `100.64.0.0/10`, and serves HTTPS with `tls_cert` and `tls_key`
@@ -624,9 +633,11 @@ it to ask the person a question before starting (status `blocked`,
       `board ticket new`, `board draft submit` and `board ticket show` work
       through `board-bridge` (each with a run of the matching kind). `[M12-d]`
 - [ ] A call through `board-bridge` to any other operation (for example a
-      transition or `GET /v1/inbox`) is refused by the sidecar, and a
-      direct request to the engine's API without the bridge fails.
-      `[M12-d]`
+      transition or `GET /v1/inbox`) is refused by the sidecar. `[M12-d]`
+- [ ] A direct request from the sandbox to the engine's API (not through
+      `board-bridge`) raises omac's approval prompt (spec §7.9). Denied, the
+      request never reaches the engine. Approved, the engine refuses it as
+      unauthenticated, because the sandbox has no token (M12-c). `[M12-d]`
 
 ---
 
