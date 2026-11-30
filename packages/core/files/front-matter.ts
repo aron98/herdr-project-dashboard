@@ -17,6 +17,7 @@ import {
   isScalar,
   LineCounter,
   type Node,
+  type Pair,
   parseDocument,
   Scalar,
   visit,
@@ -128,6 +129,27 @@ export function parseFrontMatterFile<S extends z.ZodType>(
     return fail("body", "'body' is reserved for the text after the front matter", keyLine("body"));
   }
 
+  // Plain objects can't hold a `__proto__` field (JavaScript and zod drop it),
+  // so it would be lost; reject it instead.
+  let proto: Node | undefined;
+  visit(doc, {
+    Pair(_, pair) {
+      if (keyName(pair.key) === "__proto__") {
+        proto = pair.key as Node;
+        return visit.BREAK;
+      }
+      return undefined;
+    },
+  });
+  if (proto) {
+    const range = proto.range;
+    return fail(
+      "__proto__",
+      "'__proto__' can't be used as a field name",
+      range ? line(range[0]) : undefined,
+    );
+  }
+
   const fields = doc.toJS() as Record<string, unknown>;
   const result = schema.safeParse({ ...fields, body });
   if (result.success) return { ok: true, value: result.data };
@@ -220,7 +242,7 @@ function patchMap(
   order: FieldOrder | undefined,
 ): boolean {
   const before = map.items.length;
-  map.items = map.items.filter((pair) => keyName(pair.key) in value);
+  map.items = map.items.filter((pair) => Object.hasOwn(value, keyName(pair.key)));
   let changed = map.items.length !== before;
 
   for (const [key, next] of Object.entries(value)) {
@@ -229,7 +251,7 @@ function patchMap(
     if (!pair) {
       const created = doc.createNode(sortFields(next, order?.nested?.[key]));
       styleNodes(created);
-      map.add(doc.createPair(key, created));
+      insertPair(map, doc.createPair(key, created), order);
       changed = true;
       continue;
     }
@@ -258,6 +280,25 @@ function patchMap(
     pair.value = created;
   }
   return changed;
+}
+
+/**
+ * Adds a new field where a fresh write would put it: a known field goes
+ * before the first field that comes after it in `order` and before any
+ * unknown field; an unknown field goes at the end.
+ */
+function insertPair(map: YAMLMap, pair: Pair, order: FieldOrder | undefined) {
+  const known = order?.fields ?? [];
+  const rank = known.indexOf(keyName(pair.key));
+  if (rank === -1) {
+    map.items.push(pair);
+    return;
+  }
+  const at = map.items.findIndex((item) => {
+    const itemRank = known.indexOf(keyName(item.key));
+    return itemRank === -1 || itemRank > rank;
+  });
+  map.items.splice(at === -1 ? map.items.length : at, 0, pair);
 }
 
 function isCollectionValue(value: unknown): boolean {
@@ -291,14 +332,20 @@ function styleNodes(node: Document | Node) {
   });
 }
 
+/**
+ * Orders an object's fields for writing: known fields first, then unknown
+ * ones. Returns a `Map`, because a plain object would put integer-like keys
+ * such as `"1"` before all others.
+ */
 function sortFields(value: unknown, order: FieldOrder | undefined): unknown {
+  if (Array.isArray(value)) return value.map((item) => sortFields(item, undefined));
   if (!isPlainObject(value)) return value;
   const known = order?.fields ?? [];
   const keys = [
-    ...known.filter((k) => k in value),
+    ...known.filter((k) => Object.hasOwn(value, k)),
     ...Object.keys(value).filter((k) => !known.includes(k)),
   ];
-  return Object.fromEntries(keys.map((k) => [k, sortFields(value[k], order?.nested?.[k])]));
+  return new Map(keys.map((k) => [k, sortFields(value[k], order?.nested?.[k])]));
 }
 
 function withoutUndefined(fields: Record<string, unknown>): Record<string, unknown> {
@@ -317,7 +364,8 @@ function deepEqual(a: unknown, b: unknown): boolean {
   if (isPlainObject(a) && isPlainObject(b)) {
     const keys = Object.keys(a);
     return (
-      keys.length === Object.keys(b).length && keys.every((k) => k in b && deepEqual(a[k], b[k]))
+      keys.length === Object.keys(b).length &&
+      keys.every((k) => Object.hasOwn(b, k) && deepEqual(a[k], b[k]))
     );
   }
   return false;

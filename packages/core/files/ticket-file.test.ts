@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { isValidParentType, TICKET_TYPES, type Ticket } from "../model/index.ts";
+import { isValidParentType, TICKET_TYPES, type Ticket, TicketSchema } from "../model/index.ts";
 import { Random, ticket } from "./arbitrary.test-helpers.ts";
-import { parseTicket, serialiseTicket } from "./ticket-file.ts";
+import { parseTicket, serialiseTicket, TICKET_FRONT_MATTER_ORDER } from "./ticket-file.ts";
 
 /** The example from §5.2, comments and all. */
 const EXAMPLE = `---
@@ -340,6 +340,37 @@ ${t.body}`,
       true,
     );
   });
+
+  test("a new known field goes in its §5.2 place, before unknown fields (review 2 of #90)", () => {
+    const previous = minimalWith({ constructor: "constructor: 5" });
+    const t = { ...parsed(previous), parent: "DASH-7", risk: "low", estimate: 3 } as Ticket;
+    const text = serialiseTicket(t, previous);
+    expect(text).toBe(serialiseTicket(t));
+    expect(text).toContain("status: todo\nparent: DASH-7\nrisk: low\ncreated:");
+    expect(text).toEndWith("constructor: 5\nestimate: 3\n---\n");
+  });
+
+  test("fields named like Object.prototype members are kept and removable (review 2 of #90)", () => {
+    const previous = minimalWith({ odd: "constructor: 5\ntoString: x\nhasOwnProperty: true" });
+    const t = parsed(previous);
+    expect(t).toMatchObject({ constructor: 5, toString: "x", hasOwnProperty: true });
+    expect(serialiseTicket(t, previous)).toBe(previous);
+    const { constructor: _, ...rest } = t;
+    const changed = { ...rest, toString: "y" } as unknown as Ticket;
+    const text = serialiseTicket(changed, previous);
+    expect(text).not.toContain("constructor");
+    expect(text).toContain("toString: y\n");
+    expect(parsed(text)).toEqual(changed);
+  });
+
+  test("a __proto__ field is rejected, not dropped (review 2 of #90)", () => {
+    expect(issues(minimalWith({ odd: "__proto__: 5" }))).toEqual([
+      expect.objectContaining({ path: "__proto__", line: 8 }),
+    ]);
+    expect(issues(minimalWith({ odd: "extra:\n  __proto__: { a: 1 }" }))).toEqual([
+      expect.objectContaining({ path: "__proto__", line: 9 }),
+    ]);
+  });
 });
 
 describe("round trip (property)", () => {
@@ -367,5 +398,31 @@ describe("round trip (property)", () => {
       if (!result.ok) throw new Error(`seed ${seed}: ${JSON.stringify(result.issues)}\n${text}`);
       expect(result.value, `seed ${seed}`).toEqual(after);
     }
+  });
+
+  test(`editing a file the engine wrote gives the same text as a fresh write (${RUNS} runs)`, () => {
+    const optional = TICKET_FRONT_MATTER_ORDER.fields.filter(
+      (f) => !["key", "type", "title", "status", "created", "updated"].includes(f),
+    );
+    let checked = 0;
+    for (let seed = 1; seed <= RUNS; seed++) {
+      const r = new Random(seed);
+      const before = ticket(r);
+      const other = ticket(r) as Record<string, unknown>;
+      const after: Record<string, unknown> = { ...before };
+      for (const field of optional) {
+        if (!r.bool(0.4)) continue;
+        if (other[field] === undefined) delete after[field];
+        else after[field] = other[field];
+      }
+      for (const field of ["title", "status", "updated", "body"]) {
+        if (r.bool(0.3)) after[field] = other[field];
+      }
+      if (!TicketSchema.safeParse(after).success) continue;
+      checked++;
+      const fresh = serialiseTicket(after as Ticket);
+      expect(serialiseTicket(after as Ticket, serialiseTicket(before)), `seed ${seed}`).toBe(fresh);
+    }
+    expect(checked).toBeGreaterThan(RUNS / 2);
   });
 });

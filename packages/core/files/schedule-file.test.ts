@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { Schedule } from "../model/index.ts";
+import { type Schedule, ScheduleSchema } from "../model/index.ts";
 import { Random, schedule } from "./arbitrary.test-helpers.ts";
-import { parseSchedule, serialiseSchedule } from "./schedule-file.ts";
+import { parseSchedule, SCHEDULE_FRONT_MATTER_ORDER, serialiseSchedule } from "./schedule-file.ts";
 
 /** The example from §5.5. */
 const EXAMPLE = `---
@@ -113,6 +113,16 @@ ${s.body}`,
     expect(text).toContain("  risk: med\n");
     expect(parsed(text)).toEqual(changed);
   });
+
+  test("a new template field goes in its place, before unknown fields", () => {
+    const previous = EXAMPLE.replace("  risk: low\n", "  risk: low\n  owner: ana\n");
+    const s = parsed(previous);
+    const changed = { ...s, template: { ...s.template, agent: "never", priority: 1 } } as Schedule;
+    const text = serialiseSchedule(changed, previous);
+    expect(text).toContain(
+      "  labels: [node:gpu-box]\n  priority: 1\n  risk: low\n  agent: never\n  owner: ana\n",
+    );
+  });
 });
 
 describe("round trip (property)", () => {
@@ -140,5 +150,36 @@ describe("round trip (property)", () => {
       if (!result.ok) throw new Error(`seed ${seed}: ${JSON.stringify(result.issues)}\n${text}`);
       expect(result.value, `seed ${seed}`).toEqual(after);
     }
+  });
+
+  test(`editing a file the engine wrote gives the same text as a fresh write (${RUNS} runs)`, () => {
+    const templateFields = SCHEDULE_FRONT_MATTER_ORDER.nested?.template?.fields ?? [];
+    let checked = 0;
+    for (let seed = 1; seed <= RUNS; seed++) {
+      const r = new Random(seed);
+      const before = schedule(r);
+      const other = schedule(r) as Record<string, unknown>;
+      const after: Record<string, unknown> = { ...before };
+      for (const field of ["timezone", "enabled", "skip_if_open", "cron", "spawn_into", "body"]) {
+        if (!r.bool(0.4)) continue;
+        if (other[field] === undefined) delete after[field];
+        else after[field] = other[field];
+      }
+      const template: Record<string, unknown> = { ...before.template };
+      const otherTemplate = other.template as Record<string, unknown>;
+      for (const field of templateFields) {
+        if (field === "type" || !r.bool(0.4)) continue;
+        if (otherTemplate[field] === undefined) delete template[field];
+        else template[field] = otherTemplate[field];
+      }
+      after.template = template;
+      if (!ScheduleSchema.safeParse(after).success) continue;
+      checked++;
+      const fresh = serialiseSchedule(after as Schedule);
+      expect(serialiseSchedule(after as Schedule, serialiseSchedule(before)), `seed ${seed}`).toBe(
+        fresh,
+      );
+    }
+    expect(checked).toBeGreaterThan(RUNS / 2);
   });
 });
