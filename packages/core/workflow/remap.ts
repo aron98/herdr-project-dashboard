@@ -1,4 +1,5 @@
 /** Tickets whose state was removed by a workflow change (§6.4). */
+import type { InboxKind } from "../model/inbox.ts";
 import type { State, Workflow } from "../model/workflow.ts";
 
 /** A ticket's key and current state, as in its front matter. */
@@ -8,6 +9,8 @@ export interface TicketStatus {
 }
 
 export interface StateMove {
+  /** The inbox item that explains the move (§3.1). */
+  kind: Extract<InboxKind, "state_removed">;
   key: string;
   from: string;
   to: string;
@@ -35,6 +38,7 @@ export function remapTickets(
   const target = firstTodoState(workflow);
   if (!target) throw new Error("the workflow has no todo state");
   return orphans.map((ticket) => ({
+    kind: "state_removed" as const,
     key: ticket.key,
     from: ticket.status,
     to: target.id,

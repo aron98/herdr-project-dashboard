@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { DISMISSIBLE_INBOX_KINDS, INBOX_KINDS } from "../model/inbox.ts";
 import type { Workflow } from "../model/workflow.ts";
 import { DEFAULT_WORKFLOW } from "./default.ts";
 import { firstTodoState, remapTickets } from "./remap.ts";
@@ -17,18 +18,27 @@ describe("remapTickets", () => {
     ];
     expect(remapTickets(tickets, DEFAULT_WORKFLOW)).toEqual([
       {
+        kind: "state_removed",
         key: "DASH-2",
         from: "blocked",
         to: "triage",
         reason: "state blocked no longer exists in the workflow; moved to triage",
       },
       {
+        kind: "state_removed",
         key: "DASH-3",
         from: "qa",
         to: "triage",
         reason: "state qa no longer exists in the workflow; moved to triage",
       },
     ]);
+  });
+
+  test("the move's kind is a dismissible inbox kind", () => {
+    const [move] = remapTickets([{ key: "A-1", status: "gone" }], DEFAULT_WORKFLOW);
+    if (!move) throw new Error("expected a move");
+    expect(INBOX_KINDS).toContain(move.kind);
+    expect(DISMISSIBLE_INBOX_KINDS).toContain(move.kind);
   });
 
   test("the first todo state is the first in workflow order, not the first state", () => {
