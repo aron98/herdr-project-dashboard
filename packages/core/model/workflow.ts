@@ -100,6 +100,12 @@ export function createWorkflowSchema(options: WorkflowSchemaOptions = {}) {
 /** An effective workflow; doesn't check effect profiles, see {@link createWorkflowSchema}. */
 export const WorkflowSchema = createWorkflowSchema();
 
+/**
+ * Marks a validation issue that depends on both `states` and `transitions`, so
+ * a loader can name the file that supplied either (see `loadWorkflow`).
+ */
+export const CROSS_SECTION = { sections: ["states", "transitions"] } as const;
+
 function checkWorkflow(workflow: Workflow, ctx: z.RefinementCtx, options: WorkflowSchemaOptions) {
   const ids = new Set<string>();
   for (const [i, state] of workflow.states.entries()) {
@@ -119,6 +125,7 @@ function checkWorkflow(workflow: Workflow, ctx: z.RefinementCtx, options: Workfl
       ctx.addIssue({
         code: "custom",
         message: `unknown state ${t.from}`,
+        params: CROSS_SECTION,
         path: ["transitions", i, "from"],
       });
     }
@@ -126,7 +133,20 @@ function checkWorkflow(workflow: Workflow, ctx: z.RefinementCtx, options: Workfl
       ctx.addIssue({
         code: "custom",
         message: `unknown state ${t.to}`,
+        params: CROSS_SECTION,
         path: ["transitions", i, "to"],
+      });
+    }
+  }
+
+  // No transition from a state to itself: a ticket never moves to the state it
+  // is in, and `from = "*"` never matches it (decision D39).
+  for (const [i, t] of workflow.transitions.entries()) {
+    if (t.from === t.to) {
+      ctx.addIssue({
+        code: "custom",
+        message: `transition from ${t.from} to itself`,
+        path: ["transitions", i],
       });
     }
   }
@@ -180,6 +200,7 @@ function checkWorkflow(workflow: Workflow, ctx: z.RefinementCtx, options: Workfl
       ctx.addIssue({
         code: "custom",
         message: `no done state can be reached from ${state.id}`,
+        params: CROSS_SECTION,
         path: ["states", i],
       });
     }

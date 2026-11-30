@@ -752,7 +752,8 @@ actor = ["agent", "human"]  # any of: human, agent, system
 guards = ["deps_done", "not_before_passed", "capacity"]
 ```
 
-- `from = "*"` means any state.
+- `from = "*"` means any state other than `to`. A ticket never transitions
+  to the state it is already in.
 - A transition is allowed only if the requester's actor type is listed and
   every guard holds.
 - The person's moves come from mods, the CLI or the web board with the human
@@ -856,6 +857,7 @@ keeps the default states. This keeps the effective workflow easy to predict.
 - There is at least one `todo` state.
 - At least one `done` state can be reached from every `todo` state.
 - Every effect's profile exists.
+- No transition has the same state as `from` and `to`.
 - No two transitions with the same `from`, `to`, actor and guards. Guards
   only combine with "and", so an "or" takes two transitions with different
   guards, like `agent_review → human_review` above.
@@ -1261,7 +1263,8 @@ Whether the default should be `merge` or `none` is open question Q1.
 - **Missed runs:** if the engine was not running at a scheduled time, it
   creates at most **one** ticket for the missed runs when it starts again.
 - **Deferred:** `not_before` makes the guard `not_before_passed` fail until
-  that date. The card shows `⏲ <date>`.
+  that date. A date without a time starts at midnight in the host's time
+  zone, as schedules default to. The card shows `⏲ <date>`.
 - **Due:** `due_warning` (default 2 days, §12) before `due`, a ticket that isn't
   done raises an inbox item `due`. After `due`, the card's `⏰` badge turns
   red.

@@ -9,8 +9,16 @@ import {
 } from "../model/workflow.ts";
 import { DEFAULT_WORKFLOW } from "./default.ts";
 
-/** Where a problem was found: a workflow file, or the effective workflow built from them. */
-export type WorkflowSource = "global" | "project" | "effective";
+/**
+ * Where a problem was found: a workflow file (`global` or `project`), the
+ * built-in default, or an effective workflow validated on its own. Problems in
+ * an effective workflow built by {@link loadWorkflow} name the level that
+ * supplied the offending section.
+ */
+export type WorkflowSource = "builtin" | "global" | "project" | "effective";
+
+/** The levels a workflow file can come from. */
+export type WorkflowFileSource = "global" | "project";
 
 export interface WorkflowProblem {
   source: WorkflowSource;
@@ -23,6 +31,7 @@ export type WorkflowResult<T> = { ok: true; value: T } | { ok: false; problems: 
 
 /** The sections an override can replace, each as a whole (§6.4). */
 export const WORKFLOW_SECTIONS = ["states", "transitions", "layout"] as const;
+export type WorkflowSection = (typeof WORKFLOW_SECTIONS)[number];
 
 /**
  * Applies override files on top of `base`, lowest first (built-in < global <
@@ -48,7 +57,7 @@ export function applyOverrides(
 /** Parses the text of a `workflow.toml` file into its sections. */
 export function parseWorkflowFile(
   text: string,
-  source: Exclude<WorkflowSource, "effective">,
+  source: WorkflowFileSource,
 ): WorkflowResult<WorkflowFile> {
   let data: unknown;
   try {
@@ -63,14 +72,17 @@ export function parseWorkflowFile(
 }
 
 export interface ValidateOptions {
-  /** The effective agent profile names; every effect's profile must be one of them. */
-  profiles?: readonly string[];
+  /**
+   * The effective agent profile names; every effect's profile must be one of
+   * them. Required, so the rule can't be skipped by leaving it out.
+   */
+  profiles: readonly string[];
 }
 
 /** Checks an effective workflow against the rules of §6.4. The layout isn't checked. */
 export function validateWorkflow(
   workflow: unknown,
-  options: ValidateOptions = {},
+  options: ValidateOptions,
 ): WorkflowResult<Workflow> {
   const parsed = createWorkflowSchema(options).safeParse(workflow);
   if (!parsed.success) return { ok: false, problems: problems("effective", parsed.error) };
@@ -88,19 +100,62 @@ export interface LoadWorkflowOptions extends ValidateOptions {
  * Builds and validates a project's effective workflow: the built-in default,
  * then the global file, then the project file (§6.4). Problems in either file
  * are reported together; the effective workflow is checked only when both parse.
+ * A problem in the effective workflow names the level (`builtin`, `global` or
+ * `project`) that supplied the section it was found in; one that involves both
+ * states and transitions names the higher level that supplied either.
  */
-export function loadWorkflow(options: LoadWorkflowOptions = {}): WorkflowResult<Workflow> {
+export function loadWorkflow(options: LoadWorkflowOptions): WorkflowResult<Workflow> {
   const files: WorkflowFile[] = [];
   const found: WorkflowProblem[] = [];
+  const sectionSource: Record<WorkflowSection, WorkflowSource> = {
+    states: "builtin",
+    transitions: "builtin",
+    layout: "builtin",
+  };
   for (const source of ["global", "project"] as const) {
     const text = options[source];
     if (text == null) continue;
     const file = parseWorkflowFile(text, source);
-    if (file.ok) files.push(file.value);
-    else found.push(...file.problems);
+    if (!file.ok) {
+      found.push(...file.problems);
+      continue;
+    }
+    files.push(file.value);
+    for (const section of WORKFLOW_SECTIONS) {
+      if (file.value[section] !== undefined) sectionSource[section] = source;
+    }
   }
   if (found.length > 0) return { ok: false, problems: found };
-  return validateWorkflow(applyOverrides(DEFAULT_WORKFLOW, ...files), options);
+  const effective = applyOverrides(DEFAULT_WORKFLOW, ...files);
+  const parsed = createWorkflowSchema(options).safeParse(effective);
+  if (parsed.success) return { ok: true, value: parsed.data };
+  return {
+    ok: false,
+    problems: parsed.error.issues.map((issue) => ({
+      source: sourceOf(issue, sectionSource),
+      path: issue.path.map(String).join("."),
+      message: issue.message,
+    })),
+  };
+}
+
+const LEVELS: readonly WorkflowSource[] = ["builtin", "global", "project"];
+
+/**
+ * The level to blame for a problem in the effective workflow: the one that
+ * supplied the section it is in or, for a problem that involves both states and
+ * transitions (such as a transition to a state that doesn't exist), the higher
+ * level that supplied either.
+ */
+function sourceOf(
+  issue: z.core.$ZodIssue,
+  sectionSource: Record<WorkflowSection, WorkflowSource>,
+): WorkflowSource {
+  const params = "params" in issue ? (issue.params as { sections?: WorkflowSection[] }) : {};
+  const sections = params?.sections ?? [issue.path[0] as WorkflowSection];
+  const sources = sections.map((section) => sectionSource[section]).filter((s) => s !== undefined);
+  if (sources.length === 0) return "effective";
+  return sources.reduce((a, b) => (LEVELS.indexOf(b) > LEVELS.indexOf(a) ? b : a));
 }
 
 function problems(source: WorkflowSource, error: z.ZodError): WorkflowProblem[] {
