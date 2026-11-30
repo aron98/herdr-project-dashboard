@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Draft for review |
-| Version | 0.3 |
+| Version | 0.4 |
 | Date | 2026-11-30 |
 | Companion documents | [Implementation plan](implementation-plan.md), [Decision log](decisions.md) |
 
@@ -44,17 +44,19 @@ touched by an agent.
   worker nodes run agents, and clients only need to reach the control node.
 - G9. Agents can be reached natively from the Herdr app, and from the board
   through the engine (§7.10).
+- G10. A web board offers the same views in a browser, including on a phone
+  (§3.4).
 
-### 1.2 Non-goals (for now)
+### 1.2 Non-goals
 
-- Syncing with external trackers (Jira, GitLab, Bitbucket). The ticket format
-  stays **compatible with GitHub's issue model** (§14), so a GitHub adapter can
-  be added later.
+- Syncing with external trackers (GitHub, Jira, GitLab, Bitbucket). Tickets are
+  local. Their format is **compatible with GitHub's issue model** (§14), so
+  they can be exported without loss, but no sync is built.
 - Several people sharing one engine, permissions per person, or team
   features. **One engine serves one person.** Anyone who wants the dashboard
-  runs their own engine on their own nodes. Nothing in the design should make
-  sharing impossible later, but nothing is built for it now.
+  runs their own engine on their own nodes.
 - Being reachable from the public internet.
+- Push notifications to phones when the web board isn't open.
 - Time tracking, story points or sprint planning.
 
 ---
@@ -210,12 +212,42 @@ Tabs:
    and end time) with a button to focus or peek the terminal.
 5. **History**: status changes, with who made them and when.
 
-#### Workflow editor (later milestone)
+#### Workflow editor
 
-A graph editor: states are nodes, transitions are edges. You can add, rename
-and reorder states, draw transitions by dragging between nodes, and set actor,
-guards and effects in a side panel. Saving writes the project's
-`workflow.toml` (§6.4) after validation.
+A graph editor for the project's workflow, opened from the board's toolbar as
+a tab (`props: {project}`).
+
+- **Canvas:** states are boxes, transitions are arrows labelled with their
+  actors (`H`, `A`, `S` for human, agent, system) and a guard count. Boxes are
+  coloured by category. The board's column order is shown as numbers on the
+  boxes.
+- **Layout:** the first time, states are placed automatically in columns by
+  category (`todo`, `active`, `review`, `done`, `cancelled`), in board order.
+  Moved boxes keep their position, stored in the workflow file's `[layout]`
+  section; the layout has no effect on behaviour.
+- **Editing:**
+  - Add a state with the toolbar or a double-click on empty canvas; rename it
+    in place. Its id is derived from the name and can't change once tickets
+    use it.
+  - Draw a transition by dragging from one box's edge to another. Dragging to
+    the same box isn't allowed.
+  - Select a state or transition to edit it in the side panel: name,
+    category, board order, `hidden_on_board`, `collapsed`, `on_enter` effects
+    (state); actors, guards (transition).
+  - Delete with the Delete key or the side panel. A state that tickets are in
+    can only be deleted after choosing where those tickets go.
+- **Validation:** runs on every change with the rules of §6.4. Problems are
+  listed under the canvas and marked on the boxes and arrows they concern.
+  Saving is disabled while there are problems.
+- **Saving** writes `projects/<slug>/workflow.toml` through the API
+  (`PUT /v1/projects/:slug/workflow`), which validates again. Unsaved changes
+  are kept while the tab is open and discarded on close after a confirmation
+  in the tab itself.
+- **Default and overrides:** a project without its own workflow shows the
+  effective workflow read-only, with a button **Customise for this project**
+  that copies it into the project's file.
+- Every save is a normal commit in the data folder, so earlier versions can be
+  restored from its git history.
 
 ### 3.2 Notifications
 
@@ -239,6 +271,55 @@ layouts are read-only, so the installer adds it to a personal layout. If the
 person uses the shipped `main` layout, it offers to clone it first
 (`layout.clone`) and asks before switching.
 
+### 3.4 Web board
+
+The web board offers the same information in a browser, for when the Herdr app
+isn't at hand, mainly on a phone. The engine serves it at `/` (§13.3), over
+the same private network as the API (§13.1).
+
+**Pages:**
+
+| Page | Content | Matches |
+|---|---|---|
+| **Home** | The pulse rows (§3.1) above the inbox (§3.1, level 1) | Pulse drawer + inbox mod |
+| **Board** | One project's board: columns, swimlanes, cards, glyphs, filter | Board mod |
+| **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs, History | Ticket mod |
+| **Draft** | A breakdown proposal as a checkbox tree, with Accept and Discard (§9.1) | Draft view |
+| **Agent** | The agent's terminal through the attach WebSocket (§7.10), full screen, with a key bar on phones (Esc, Tab, Ctrl, arrows, Enter) | "Go to agent" |
+| **Workflow** | The project's workflow graph, read-only | Workflow editor |
+| **Settings** | Engine status (`/v1/health`), nodes and their reachability, sign out | — |
+
+The workflow is edited only in the Herdr app. Its canvas needs a pointer and a
+large screen; the web shows the same graph to look at.
+
+**Behaviour:**
+- **Live:** every page follows the change feed (`/v1/events/ws`) and updates
+  in place. When the connection drops, a thin bar says so and the page
+  reconnects with backoff.
+- **Moving cards:** by dragging on large screens. On phones, the card's menu
+  offers **Move to…** with only the allowed target states
+  (`GET /v1/tickets/:key/transitions`).
+- **Phone layout** (narrower than 640 px): Home is the start page. The board
+  shows one column at a time, with the columns as tabs and swipes between
+  them; swimlanes become collapsible sections.
+- **Notifications:** while a page is open, new inbox items of the kinds in
+  §3.2 show as an in-page toast and update the tab title (`(3) Board`). When
+  served over HTTPS and the person allows it, the browser's notifications are
+  used too. Nothing is sent while no page is open.
+- **Look:** follows the system's light or dark setting, with the same glyphs
+  and status colours as the mods.
+- **Installable:** a web app manifest lets the person add it to a phone's home
+  screen. There is no offline mode; without a connection the page says so.
+
+**Sign-in:** the first visit asks for the human token (§13.2). The engine then
+sets a session cookie (§13.2) so the token isn't stored in the browser.
+
+**Implementation constraints:** TypeScript with Preact, built with Bun into
+static files that are embedded in the engine binary; the terminal view uses
+xterm.js. No other runtime dependencies, no external requests (fonts and
+scripts are bundled), and a page weight under 300 kB compressed without the
+terminal view.
+
 ---
 
 ## 4. Architecture
@@ -254,7 +335,7 @@ flowchart TB
         ticket["ticket mod<br/>(dialog)"]
         wf["workflow mod<br/>(editor)"]
     end
-    web["web board<br/>(later)"]
+    web["web board<br/>(browser, phone)"]
     cli["board CLI<br/>(person and agents)"]
 
     subgraph Control["Control node"]
@@ -264,7 +345,7 @@ flowchart TB
     end
 
     subgraph Workers["Worker nodes"]
-        a1["agent run<br/>(worktree, maybe omac sandbox)"]
+        a1["agent run<br/>(worktree, optionally in an omac sandbox)"]
         a2["review run"]
     end
 
@@ -282,7 +363,8 @@ flowchart TB
 | `board-engine` | TypeScript | The single owner of all state. API, workflow rules, scheduler, dispatcher, review loop, git auto-commit, reconciliation with the node runtime. |
 | `board` CLI | TypeScript (same package) | A thin HTTP client for the person and for agents. Also `board attach` (§7.10). |
 | Mods: `pulse`, `inbox`, `board`, `ticket`, `workflow` | gpui-kit JavaScript | Views only. They don't write state; they call the API. |
-| Web board | Later | A second client of the same API. |
+| Web board | TypeScript (Preact), served by the engine | The same views in a browser (§3.4); a second client of the same API. |
+| `board-bridge` | omac skill with a sidecar | Lets agents in an omac sandbox reach the engine (§7.9). |
 
 ### 4.2 Why the engine is separate from the mods
 
@@ -309,13 +391,13 @@ flowchart LR
         L["laptop<br/>client"]
         P["phone<br/>client"]
     end
-    E["patika<br/>control + worker"]
+    E["homelab<br/>control + worker"]
     W1["gpu-box<br/>worker"]
     W2["build-vm<br/>worker"]
     L -- "HTTP API (private)" --> E
     P -- "HTTP API (private)" --> E
     E -- "node runtime (ssh)" --> W1 & W2
-    L -. "ssh via ProxyJump patika<br/>(optional, §7.10)" .-> W1 & W2
+    L -. "ssh via ProxyJump homelab<br/>(optional, §7.10)" .-> W1 & W2
 ```
 
 A node may hold several roles. Typical topologies:
@@ -324,7 +406,7 @@ A node may hold several roles. Typical topologies:
 |---|---|---|
 | **Single node** (default) | The laptop is control, worker and client. The engine listens on `127.0.0.1`. | Getting started |
 | **Control and workers** | The laptop is control and client; other machines are workers. | Agents on stronger machines |
-| **Remote control** | An always-on machine (such as `patika`) is control (and maybe worker); the laptop and phone are clients only. | Agents keep working while the laptop sleeps |
+| **Remote control** | An always-on machine (such as `homelab`) is control (and possibly also a worker); the laptop and phone are clients only. | Agents keep working while the laptop sleeps |
 
 Nodes are declared in the global config (§12.1):
 
@@ -363,6 +445,34 @@ interface:
 herdr-core is the only planned implementation. The interface exists so the
 rest of the engine is written against nodes and terminals, not against `hc`
 command lines, and so tests can use a fake runtime.
+
+### 4.5 Running the engine
+
+**On the person's own computer** (single node, or control and workers):
+`board engine start` starts the engine as a kept herdr-core terminal
+(`hc run --keep --bg --no-parent --name board-engine -- board-engine`). The
+Herdr app shows it like any terminal; `board engine status` reports on it.
+
+**On an always-on node** (remote control):
+1. `board engine install --on <node>` copies the compiled engine binary to the
+   node (`~/.local/bin/board-engine`), checks that herdr-core is installed and
+   that the node keeps programs running after logout (lingering on Linux), and
+   creates the global config there if missing.
+2. It starts the engine there as a kept herdr-core terminal, as above. The
+   terminal survives SSH disconnects and is restarted as a shell after a crash
+   or reboot, so `install` also adds a startup entry (a systemd user unit on
+   Linux, a launchd agent on macOS) that runs `board engine start` at boot.
+3. It prints the human token once and writes the client config on the
+   person's computer (`~/.config/herdr-board/client.toml`, §12.4) with the
+   node's private address.
+4. Moving from single node to remote control: `board engine move --to <node>`
+   stops the local engine, copies the data folder to the node (it is a git
+   repo, so this is a push), starts the engine there, and updates the client
+   config.
+
+**Upgrades:** `board engine install --on <node>` with a newer binary replaces
+it and restarts the engine. Runs are not affected: they are separate
+terminals, and the engine reconciles them at start-up (§7.8).
 
 ---
 
@@ -413,7 +523,7 @@ title: Pulse drawer shows per-project progress
 status: refined        # a state id from the project's workflow
 parent: DASH-7
 depends_on: [DASH-40, DASH-41]
-labels: [node:patika, area:mods]
+labels: [node:gpu-box, area:mods]
 priority: 2            # 1 (highest) … 4 (lowest); default 3
 risk: low              # low | med | high; set by a human or by review
 agent: auto            # auto | never; default: the workflow decides
@@ -421,7 +531,7 @@ not_before: 2026-12-05 # optional
 due: 2026-12-20        # optional
 schedule: weekly-deps  # set when a schedule created it
 discovered_from: DASH-39  # set when an agent discovered it
-external: null         # later: { adapter: github, id: 123, url: … }
+external: null         # reserved: { adapter: github, id: 123, url: … } (§14)
 created: 2026-11-29T16:40:00Z
 updated: 2026-11-29T17:02:11Z
 ---
@@ -568,7 +678,7 @@ skip_if_open: true      # default true
 template:
   type: task
   title: "Update dependencies ({{date}})"
-  labels: [node:patika]
+  labels: [node:gpu-box]
   risk: low
 ---
 ## Description
@@ -704,6 +814,10 @@ stateDiagram-v2
 | `human_review` | review | `notify` |
 | `done` | done | `integrate`, `cleanup` |
 | `cancelled` | cancelled | `cleanup` |
+
+**Editor layout:** a workflow file may have a `[layout]` section with the
+positions of its states in the workflow editor (§3.1). It has no effect on
+behaviour and is ignored by validation.
 
 **Overrides:** the default workflow is built in. The global config can replace
 it, and `projects/<slug>/workflow.toml` can replace it per project. The rule
@@ -888,11 +1002,35 @@ Spike S4 found what omac compatibility needs:
 | Non-interactive start in the worktree | ✓ `omac-herdr start <harness> --workdir <dir> [--profile <p>]` | None |
 | Task | omac-herdr has no task option for its own agents | Omac profiles must use `task = "send"` |
 | Model | Not selectable per launch | Add an option to omac-herdr that passes extra harness arguments (`--model …`) |
-| Reaching the engine | Network access from the sandbox goes through omac's approval prompts | A small omac skill with a sidecar, **`board-bridge`**: it forwards `board submit`, `board review submit`, `board ticket new` and `board draft submit` to the engine through omac's facade, and holds the run token outside the sandbox. Same pattern as omac-herdr's herdr-bridge. |
+| Reaching the engine | Network access from the sandbox goes through omac's approval prompts | The `board-bridge` omac skill (below) |
 | Labels on the run's terminal | ✓ omac-herdr runs inside the terminal herdr-core started, so `board.*` labels stay | None |
 
-Until the model option and `board-bridge` exist, `sandbox = "omac"` profiles
-are rejected at validation with a clear message.
+**Starting an omac run:** the engine starts
+`omac-herdr start <harness> --workdir <worktree> --profile <omac profile> --harness-arg --model --harness-arg <model>`
+in the run's terminal, with the same labels and `--no-parent` as any run
+(§7.6). The task is then typed in (`task = "send"`, required for omac
+profiles). `--harness-arg` is the new omac-herdr option, contributed to
+omac-herdr as part of this work.
+
+**`board-bridge`:** an omac skill, built and published from this repository,
+following omac's skill contract (`SKILL.md` plus `omac.yaml`):
+- Inside the sandbox it provides the `board` commands an agent needs:
+  `board submit`, `board review submit`, `board ticket new`,
+  `board draft submit` and `board ticket show`. They call the skill's sidecar
+  through omac's facade, the only network route out of the sandbox that needs
+  no approval prompt.
+- The **sidecar** runs outside the sandbox. It knows the engine's URL and holds
+  the run token, which the engine hands to it when the run starts
+  (`POST /v1/runs/:id/bridge`, a one-time code passed in the run's
+  environment). The sandbox never sees the run token.
+- The sidecar forwards only those five operations, adds the run token, and
+  refuses everything else.
+- When the run ends, the engine revokes the run token, so the sidecar can no
+  longer act for it.
+
+**Validation:** `sandbox = "omac"` profiles are rejected with a clear message
+if omac-herdr is missing or too old (no `--harness-arg`), or `board-bridge`
+isn't installed on the run's node. `board doctor` checks all three.
 
 ### 7.10 Reaching an agent
 
@@ -929,7 +1067,7 @@ flowchart LR
   ```sshconfig
   # ~/.ssh/config on the laptop
   Host gpu-box
-    ProxyJump patika
+    ProxyJump homelab
   ```
 
   ```sh
@@ -947,7 +1085,7 @@ flowchart LR
   a password (spike S6).
 - herdr-core can relay some operations on a known terminal address through
   the control node (`hc read`, `get`, `send` and `attach` on
-  `patika/<worker>/<t>`), but not listing, events or starting terminals, and
+  `homelab/<worker>/<t>`), but not listing, events or starting terminals, and
   the Herdr app doesn't show relayed terminals (spike S6). So the native path
   needs the client's herdr-core to know each worker directly.
 - This needs the person's SSH key to be accepted on the workers, which is
@@ -1122,6 +1260,8 @@ The weights are configurable (`[inbox.weights]`).
 ```toml
 data_dir = "~/.local/share/herdr-board"
 bind = "127.0.0.1:7317"         # see §13.1
+tls_cert = ""                   # HTTPS certificate and key (§13.1); empty = plain HTTP
+tls_key = ""
 default_node = "self"           # "self" = the control node itself
 max_agents = 3
 max_reviewers = 2
@@ -1153,9 +1293,9 @@ prompt = "builtin:plan"
 [nodes.self]                    # the control node (§4.3)
 roles = ["control", "worker"]
 
-[nodes.patika]
+[nodes.gpu-box]
 roles = ["worker"]
-runtime = "patika"              # name in `hc machine ls` on the control node
+runtime = "gpu-box"             # name in `hc machine ls` on the control node
 max_agents = 4
 
 [inbox.weights]
@@ -1172,11 +1312,11 @@ name = "Herdr dashboard"
 key_prefix = "DASH"
 repo = "git@github.com:aron98/herdr-project-dashboard.git"
 base_branch = "main"
-default_node = "patika"
+default_node = "gpu-box"
 max_agents = 2                  # overrides the global value
 keep_worktrees = "7d"
 
-[nodes.patika]
+[nodes.gpu-box]
 clone = "~/src/herdr-project-dashboard"
 
 [nodes.self]                    # the control node itself
@@ -1218,11 +1358,17 @@ token_file = "~/.config/herdr-board/token"
 
 ### 13.1 Transport
 
-- HTTP/1.1 with JSON, under `/v1`.
+- HTTP/1.1 with JSON, under `/v1`. The web board is served at `/`.
 - The engine binds to `127.0.0.1` by default. Other addresses are allowed only
   if they are loopback, private (RFC 1918, CGNAT `100.64.0.0/10` as used by
   Tailscale) or link-local. Anything else is refused at start-up, unless
   `allow_public_bind = true`, which also logs a warning on every start.
+- **Encryption:** on a non-loopback address, traffic must be encrypted. The
+  engine serves HTTPS when `tls_cert` and `tls_key` are set (for example a
+  certificate from `tailscale cert`). Plain HTTP on a non-loopback address is
+  allowed only on Tailscale addresses (`100.64.0.0/10`), whose traffic
+  WireGuard already encrypts. Otherwise the engine refuses to start. An SSH
+  tunnel to `127.0.0.1` is always possible.
 - **Change feed**, two forms with the same content:
   - `GET /v1/events?since=<cursor>` is a long poll. It returns at once if there
     are changes after `cursor`, otherwise after **20 s** with no changes. Each
@@ -1248,11 +1394,21 @@ token_file = "~/.config/herdr-board/token"
   within 5 s. Tokens are never put in URLs, which end up in logs.
 - Run tokens are random, stored only in memory and `runtime/runs.jsonl` (with
   restrictive permissions), and revoked when the run ends.
+- **Web sessions:** the web board's sign-in page posts the human token to
+  `POST /v1/session`. The engine answers with a session cookie (`HttpOnly`,
+  `SameSite=Strict`, `Secure` over HTTPS, valid 30 days) and the browser never
+  stores the token. Requests with the cookie are treated like the human token.
+  Changing requests also need the `Origin` header to match the engine's own
+  origin, and WebSocket upgrades with a cookie are accepted only from that
+  origin. `DELETE /v1/session` signs out; `board token rotate` replaces the
+  human token and ends all sessions.
 
 ### 13.3 Endpoints
 
 | Method and path | Purpose |
 |---|---|
+| `GET /` and static files | The web board (§3.4) |
+| `POST /v1/session` / `DELETE /v1/session` | Web sign-in with the human token / sign-out (§13.2) |
 | `GET /v1/health` | Engine status, version, problems (invalid files, unreachable nodes) |
 | `GET /v1/pulse` | One summary row per project (§3.1) |
 | `GET /v1/inbox?project=` | Ranked inbox items |
@@ -1269,6 +1425,7 @@ token_file = "~/.config/herdr-board/token"
 | `POST /v1/tickets/:key/submit` | Run token: implementation finished |
 | `POST /v1/tickets/:key/reviews` | Run token: review result |
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
+| `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
 | `POST /v1/runs/:id/restart` / `cancel` | Act on a stopped or running run |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
@@ -1286,15 +1443,17 @@ with suitable HTTP status codes.
 `board` mirrors the API: `board init`, `board project add`, `board ticket new
 | show | list | edit | move`, `board submit`, `board review submit`,
 `board draft submit`, `board plan`, `board schedule …`, `board inbox`,
-`board workflow show | validate`, `board engine start | status`. All commands
-support `--json`.
+`board workflow show | validate`, `board engine start | status | install`,
+`board nodes connect`, `board attach`, `board token rotate`, `board doctor`.
+All commands support `--json`.
 
 ---
 
 ## 14. GitHub compatibility
 
-The local format maps onto GitHub without loss, so a later adapter is a
-mapping:
+No sync with GitHub is built (§1.2). The local format still maps onto GitHub
+without loss, so tickets can be exported or moved there by hand or with a
+script. The mapping:
 
 | Local | GitHub |
 |---|---|
@@ -1320,6 +1479,10 @@ mapping:
 | Prompt injection via ticket text | Ticket bodies are passed to agents as data in a file, not mixed into the instructions; the reviewer is told that ticket text is untrusted |
 | Token leaks | `0600` token file; run tokens are short-lived and revoked when the run ends; tokens are never written to tickets or logs |
 | Corrupted state | Single writer with a lock; atomic writes; git history |
+| Cross-site requests against the web board | Session cookie is `SameSite=Strict`; changing requests and WebSocket upgrades must come from the engine's own origin (§13.2) |
+| Script injection through ticket text in the web board | Markdown is rendered without raw HTML; a strict Content-Security-Policy allows only the board's own scripts and styles |
+| Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback (§13.1) |
+| A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
@@ -1336,6 +1499,8 @@ mapping:
 | N5 | The engine's memory use stays under 200 MB at N1's size. |
 | N6 | All state is plain files a person can read, edit and back up. |
 | N7 | macOS and Linux are supported for the control and worker nodes. |
+| N8 | The web board works in current Safari, Chrome and Firefox, on desktop and on phones from 360 px wide. |
+| N9 | Web board pages show live data within 2 s of a change, like the mods (N2). |
 
 ---
 

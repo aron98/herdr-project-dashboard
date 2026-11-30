@@ -2,8 +2,8 @@
 
 Short experiments that answer open technical questions before the code depends
 on them (implementation plan, milestone M0). Run on 2026-11-30 with Herdr app
-on macOS, herdr-core 0.1.22 on the laptop, on `patika` (Ubuntu 22.04) and in a
-throwaway worker container on `patika`.
+on macOS, herdr-core 0.1.22 on the laptop, on a Linux server (`server`, Ubuntu 22.04) and in a
+throwaway worker container on `server`.
 
 | Spike | Question | Answer | Note |
 |---|---|---|---|

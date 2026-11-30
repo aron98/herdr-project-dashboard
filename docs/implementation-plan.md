@@ -23,6 +23,9 @@ automation step by step. Every milestone ends with something usable.
 | Lint and format | Biome | One fast tool |
 | Tests | `bun test` | Built in |
 | Mods | gpui-kit JavaScript for the Herdr app | Required by the app |
+| Web board | TypeScript with **Preact**, bundled by `bun build`, embedded in the engine binary; **xterm.js** for the agent terminal | Small, no build server; one binary to deploy |
+| Web tests | **Playwright** (Chromium, WebKit, Firefox; desktop and phone viewports) | Runs headless in CI |
+| omac skill | `board-bridge`: a `SKILL.md`, an `omac.yaml` and a sidecar in TypeScript compiled with Bun | omac's skill contract |
 | Shared types | `packages/core` exports types; a build step generates a JSDoc `contract.js` that is copied into each mod | Mods can't import from outside their folder at run time |
 
 Third-party dependencies stay minimal; every new one is noted in the pull
@@ -50,13 +53,16 @@ herdr-project-dashboard/
 │   │   ├── review/           review runs and policy
 │   │   ├── schedule/         recurring, deferred, due
 │   │   └── sandbox/          none, omac
-│   └── cli/                  the `board` command
+│   ├── cli/                  the `board` command
+│   └── web/                  the web board (Preact), built into the engine binary
 ├── mods/
 │   ├── board-pulse/
 │   ├── board-inbox/
 │   ├── board-view/
 │   ├── board-ticket/
 │   └── board-workflow/
+├── omac/
+│   └── board-bridge/         omac skill and sidecar for sandboxed agents
 ├── prompts/                  built-in prompt templates
 ├── test/
 │   ├── fixtures/             sample data folders
@@ -84,16 +90,19 @@ flowchart LR
     M2 --> M7["M7<br/>Scheduling"]
     M5 --> M8["M8<br/>Ticket creation<br/>by agents"]
     M4 --> M9["M9<br/>Workflow editor"]
-    M6 --> M10["M10<br/>Remote host<br/>+ web board"]
+    M6 --> M10["M10<br/>Remote<br/>control node"]
+    M10 --> M11["M11<br/>Web board"]
+    M5 --> M12["M12<br/>omac sandbox"]
 
     classDef glance fill:#d8ecff,stroke:#2b6cb0,color:#1a365d
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
-    class M3,M4 glance
-    class M5,M6,M8 auto
+    class M3,M4,M9,M11 glance
+    class M5,M6,M8,M12 auto
 ```
 
 Blue: what you see. Green: agent automation. M3 is the first milestone that
-gives a daily-usable at-a-glance view.
+gives a daily-usable at-a-glance view. Every milestone is part of the scope;
+the numbers are identifiers, and the arrows give the order that matters.
 
 Each milestone is delivered as a sequence of small pull requests and ends
 with a tag (§6).
@@ -154,8 +163,8 @@ everything the views need.
 - Store: data folder layout (§5.1), lock, atomic writes, ticket key counter,
   batched git auto-commit, watching for manual edits.
 - API: auth (human token), all read endpoints, ticket create, update and
-  transition (human actor only for now), change feed (long poll and
-  WebSocket, §13.1), `/v1/health`.
+  transition (the human actor; agent and system actors come with M5 and M6),
+  change feed (long poll and WebSocket, §13.1), `/v1/health`.
 - CLI: `init`, `engine start | status`, `project add`, `ticket new | show |
   list | edit | move`, `inbox`, `workflow show | validate`.
 - Start-up as a kept herdr-core terminal: `board engine start` runs
@@ -231,10 +240,8 @@ sequenceDiagram
 - Runs: start, labels, run tokens, tracking via `hc events`, stop grace,
   reconciliation, restart and cancel.
 - `board submit`; actor `agent` for transitions.
-- Sandbox `none`. Sandbox `omac` (§7.9) needs two pieces of work found in
-  spike S4: an option in omac-herdr to pass extra harness arguments (for the
-  model), and the `board-bridge` omac skill with its sidecar. Until both
-  exist, omac profiles are rejected at validation.
+- Sandbox `none`. Sandbox `omac` is milestone M12; until it is done, omac
+  profiles are rejected at validation (§7.9).
 - Reaching an agent (§7.10): `board nodes connect` for the native path;
   the attach WebSocket and `board attach` for the fallback; "Go to agent"
   in the mods picks the path.
@@ -312,29 +319,88 @@ becomes a comment.
 
 ### M9: Workflow editor
 
-- `board-workflow` mod: nodes and edges, dragging, side panel for actor,
-  guards and effects, validation messages, save to `workflow.toml`.
-- Read-only view of the default workflow; "Customise for this project"
-  copies it into the project.
+**Goal:** workflows are edited visually (spec §3.1, Workflow editor).
+
+- `board-workflow` mod as a tab: canvas with state boxes and transition
+  arrows, automatic first layout by category, positions saved in `[layout]`.
+- Editing: add, rename, delete states (with a target for tickets in a deleted
+  state); draw transitions by dragging; side panel for categories, board
+  order, flags, effects, actors and guards.
+- Live validation (§6.4) with problems listed and marked; saving through
+  `PUT /v1/projects/:slug/workflow`.
+- Read-only view of the default workflow with **Customise for this project**.
+- The core's graph layout and validation are shared with the web board's
+  read-only workflow page (M11).
 
 **Done when:** a custom workflow made in the editor validates, saves, and
-drives the board and dispatcher.
+drives the board and dispatcher; deleting a state with tickets moves them as
+chosen; invalid edits can't be saved.
 
 ---
 
-### M10: Remote host and web board
+### M10: Remote control node
 
-- Remote control node: compiled binary, `board engine install --on <node>`
-  copies it and starts it as a kept terminal there.
-- Bind to a private address (Tailscale); mods read `client.toml`.
-- Web board: inbox, approvals and the attach view (a terminal in the
-  browser) first, so agents can be answered from a phone; then the board.
-  Served by the engine at `/ui`, using the same API.
+**Goal:** the engine runs on an always-on node (spec §4.5).
 
-**Done when:** with the engine on an always-on control node and the laptop
-closed, a scheduled ticket runs on a worker, is reviewed, and waits for
-approval, which can be given from a phone over the private network; a blocked
-agent can be answered from the phone through the attach view.
+- Compiled engine binary (`bun build --compile`) for Linux x64, Linux arm64
+  and macOS arm64, attached to releases.
+- `board engine install --on <node>`: copy the binary, check herdr-core and
+  lingering, create the config, start the engine as a kept terminal, add the
+  startup entry (systemd user unit or launchd agent), write the client config.
+- `board engine move --to <node>`: move a running single-node setup.
+- Bind rules and encryption (§13.1): private addresses only, HTTPS with
+  `tls_cert`/`tls_key`, plain HTTP only on loopback and Tailscale addresses.
+- Mods and CLI read `client.toml`; a clear error in the pulse when the engine
+  is unreachable.
+
+**Done when:** a single-node setup is moved to another node with
+`board engine move`; with the laptop closed, a scheduled ticket runs on a
+worker, is reviewed, and waits for approval; after rebooting the control node
+the engine comes back and reconciles its runs.
+
+---
+
+### M11: Web board
+
+**Goal:** the same views in a browser, including on a phone (spec §3.4).
+
+- Static build embedded in the engine, served at `/`; Content-Security-Policy.
+- Sign-in with the human token, session cookie, origin checks, sign-out,
+  `board token rotate` (§13.2).
+- Pages: Home (pulse and inbox), Board (drag on desktop, **Move to…** on
+  phones, one column at a time below 640 px), Ticket (all tabs, review
+  decisions), Draft, Agent (xterm.js over the attach WebSocket, key bar on
+  phones), Workflow (read-only graph), Settings.
+- Live updates from `/v1/events/ws` with reconnect; in-page notifications and
+  browser notifications over HTTPS; tab title count.
+- Light and dark from the system; web app manifest.
+- Playwright tests for every page in desktop and phone viewports, in CI.
+
+**Done when:** from a phone on the private network, the person signs in, sees
+the pulse and inbox, approves a review, moves a card, and answers a blocked
+agent in the Agent page; the page weight stays under 300 kB compressed
+without the terminal view.
+
+---
+
+### M12: omac sandbox
+
+**Goal:** agents can run in an omac sandbox (spec §7.9).
+
+- omac-herdr: contribute a `--harness-arg` option to `omac-herdr start` (in
+  the omac-herdr repository), so the engine can pass `--model`.
+- `board-bridge` omac skill in `omac/board-bridge/`: `SKILL.md`, `omac.yaml`,
+  the in-sandbox `board` commands, and the sidecar that forwards the five
+  allowed operations with the run token.
+- Engine: start omac runs through `omac-herdr start`, `task = "send"` for omac
+  profiles, one-time bridge codes and `POST /v1/runs/:id/bridge`.
+- Validation and `board doctor`: omac-herdr version, `board-bridge` installed
+  on the run's node.
+
+**Done when:** a ticket is implemented and reviewed by agents running in omac
+sandboxes, with the model chosen per profile; the sandbox never contains the
+run token; a sandboxed agent can't call any engine operation other than the
+five allowed ones.
 
 ---
 
@@ -346,6 +412,7 @@ agent can be answered from the phone through the attach view.
 | Property | Round-trips of files; dependency order invariants | `bun test`, in CI |
 | Integration | Engine with a temporary data folder and `fake-runtime` | `bun test`, in CI |
 | Mods | `herdr-app check` for every mod | Locally and in `board mods install`; CI can't run the app |
+| Web | Playwright: every page, desktop and phone viewports, three browser engines | In CI |
 | End to end | Real herdr-core, real agents, a scratch project | Manual checklist per milestone in `docs/e2e.md` |
 | Visual | `herdr-app shot` in light and dark themes | Manual, screenshots attached to the pull request |
 
@@ -355,7 +422,8 @@ agent can be answered from the phone through the attach view.
 |---|---|---|
 | gpui-kit limits (complex drag and drop, graph drawing) | M4, M9 harder | Streaming was settled by S1 (long poll and WebSocket); the workflow editor is last |
 | The Herdr app or hc changes their APIs | Mods or the hc adapter break | All hc calls in one adapter; the app's `.d.ts` checked on upgrade; `min` versions documented |
-| omac can't be used non-interactively | No sandboxed runs | Spike S4 early; `sandbox = "none"` works without it |
+| The omac-herdr change isn't accepted upstream | M12 blocked | The change is small and in a repository the person maintains; `sandbox = "none"` works without it |
+| Phone browsers handle the terminal view poorly (keyboard, resizing) | Answering agents from a phone is awkward | xterm.js with a key bar; Playwright phone viewports; tested on a real phone in M11 |
 | Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
 | Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item |
@@ -365,8 +433,8 @@ agent can be answered from the phone through the attach view.
 - **Branches:** `main` is protected (see the repository rulesets). All changes
   go through pull requests with squash merge and linear history.
 - **Pull requests:** small, one topic each; a milestone is several of them.
-- **Versions:** SemVer tags `v0.<milestone>.<patch>` until the first stable
-  release; `v1.0.0` after M6, when the core loop works end to end. Release
+- **Versions:** SemVer tags `v0.<milestone>.<patch>` while milestones are
+  being delivered; `v1.0.0` when every milestone in this plan is done. Release
   tags (`v*`) are protected from being moved or deleted.
 - **Decisions** that change the spec are recorded in `docs/decisions.md` and
   the spec is updated in the same pull request.
