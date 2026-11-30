@@ -113,4 +113,24 @@ not a continuation
     const tildes = "## Acceptance criteria\n~~~~\n~~~\n- [ ] fake\n```\n~~~~\n- [ ] real\n";
     expect(extractAcceptanceCriteria(tildes)?.map((c) => c.text)).toEqual(["real"]);
   });
+
+  test("a fence nested under a list item is a code block (review 2 of #90)", () => {
+    const body = "## Acceptance criteria\n- [ ] a\n  ```sh\n  - [ ] inside code\n  ```\n- [ ] b\n";
+    expect(extractAcceptanceCriteria(body)).toEqual([
+      { text: "a", checked: false },
+      { text: "b", checked: false },
+    ]);
+  });
+
+  test("items inside HTML comments are ignored", () => {
+    const body = `## Acceptance criteria
+<!-- - [ ] example on one line -->
+- [ ] a <!-- note -->
+<!--
+- [ ] example
+-->
+- [ ] b
+`;
+    expect(extractAcceptanceCriteria(body)?.map((c) => c.text)).toEqual(["a", "b"]);
+  });
 });

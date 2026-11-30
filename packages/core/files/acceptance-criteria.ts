@@ -6,9 +6,10 @@ export interface AcceptanceCriterion {
 }
 
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+/** Any indent, so a fence nested under a list item counts too. */
+const FENCE = /^[ \t]*(`{3,}|~{3,})/;
 /** A closing fence carries no info string (CommonMark). */
-const CLOSING_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const CLOSING_FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
 const SETEXT_UNDERLINE = /^ {0,3}(=+|-+)[ \t]*$/;
 const LIST_ITEM = /^[ \t]*([-*+]|[0-9]{1,9}[.)])([ \t]|$)/;
 const ITEM = /^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/;
@@ -20,8 +21,10 @@ const ITEM = /^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/;
  * no checklist. The heading's case doesn't matter, and it may be written in
  * either style (`## Title`, or `Title` underlined with `---`); setext headings
  * (`===` or `---` under a paragraph) end the section too. Headings and items
- * inside fenced code blocks are ignored. Indented lines under an item
- * continue it.
+ * inside fenced code blocks (also when nested under a list item) and inside
+ * `<!-- … -->` comments are ignored. Indented lines under an item continue
+ * it. Indented code blocks are not recognised: a line indented under an item
+ * is read as part of that item.
  */
 export function extractAcceptanceCriteria(body: string): AcceptanceCriterion[] | null {
   let inSection = false;
@@ -31,15 +34,28 @@ export function extractAcceptanceCriteria(body: string): AcceptanceCriterion[] |
   /** The lines of the paragraph just read, which an underline would make a heading. */
   let paragraph: string[] = [];
   let inList = false;
+  let inComment = false;
   const criteria: AcceptanceCriterion[] = [];
 
   for (const rawLine of body.split("\n")) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    let line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
 
     if (fence !== undefined) {
       const closing = CLOSING_FENCE.exec(line)?.[1];
       if (closing && closing[0] === fence[0] && closing.length >= fence.length) fence = undefined;
       continue;
+    }
+    if (inComment) {
+      const end = line.indexOf("-->");
+      if (end === -1) continue;
+      line = line.slice(end + 3);
+      inComment = false;
+    }
+    line = line.replace(/<!--.*?-->/g, "");
+    const commentStart = line.indexOf("<!--");
+    if (commentStart !== -1) {
+      line = line.slice(0, commentStart);
+      inComment = true;
     }
     const opening = FENCE.exec(line)?.[1];
     if (opening) {
