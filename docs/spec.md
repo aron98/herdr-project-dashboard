@@ -768,7 +768,7 @@ Guards:
 
 | Guard | Holds when |
 |---|---|
-| `deps_done` | Every ticket in `depends_on` is in a `done` state |
+| `deps_done` | Every ticket in `depends_on` is in a `done` state; a key that names no ticket counts as not done (D37) |
 | `not_before_passed` | `not_before` is empty or in the past |
 | `capacity` | The project and node limits allow another run (§7.4) |
 | `has_submission` | The current run submitted a branch with at least one commit beyond the base |
@@ -890,6 +890,11 @@ Among ready tickets of a project, the dispatcher picks in this order:
    through other tickets, depend on this one and aren't done;
 3. `due` (earliest first, empty last);
 4. `created` (oldest first).
+
+A ticket never comes before a ticket it depends on, directly or through
+other tickets, even if the rules above would put it first. A `depends_on`
+key that names no ticket counts as not done: the ticket is blocked, for
+`deps_done`, the pulse's ⛔ and readiness alike (D37).
 
 The board uses the same order inside a cell.
 
