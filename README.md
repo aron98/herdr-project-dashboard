@@ -13,6 +13,7 @@ their work, and you review based on risk.
 - [Specification](docs/spec.md): what it does and how it behaves
 - [Implementation plan](docs/implementation-plan.md): milestones, technology, testing
 - [Decision log](docs/decisions.md): what was decided, and why
+- [End-to-end checklist](docs/e2e.md): manual checks per milestone, with the setup each needs
 
 ## In one picture
 

@@ -1,0 +1,685 @@
+# Herdr Project Dashboard: End-to-end checklist
+
+| | |
+|---|---|
+| Status | Draft |
+| Date | 2026-11-30 |
+| Specification | [spec.md](spec.md) |
+| Plan | [implementation-plan.md](implementation-plan.md) §3, §4 |
+
+Automated tests (`bun test`, Playwright) cover the rules. This checklist
+covers what they can't: real herdr-core, real agents, the Herdr app, other
+nodes and a real phone. It is run by hand before a milestone's tag
+(plan §6), on a scratch project, never on a real one.
+
+Every item comes from the milestone's **Done when** in the plan and checks
+behaviour the spec defines. The reference in brackets after an item (for
+example `[M5-c]`) names the clause it checks; the [coverage
+table](#coverage) at the end maps every clause to its items.
+[`test/docs/e2e.test.ts`](../test/docs/e2e.test.ts) checks that mapping
+against plan §3.
+
+---
+
+## 1. How to run it
+
+1. Build the commit to be tagged and install it on every node the milestone
+   needs (§2).
+2. Set up a fresh scratch data folder and project (§3). Don't reuse one from
+   an earlier run.
+3. Copy the milestone's section into the pull request that closes the
+   milestone and tick the items as they pass. Note the date, the commit, the
+   nodes and the agents used.
+4. A failed item blocks the tag. Open an issue, link it in that pull
+   request, and run the whole section again after the fix.
+5. Visual items (`herdr-app shot`, phone screenshots) attach the pictures to
+   that pull request.
+
+Milestones are cumulative: a later milestone's run doesn't repeat earlier
+sections, but a change that touches an earlier area runs that section too.
+Every section sets the configuration its items depend on, so it gives the
+same result when re-run after later milestones.
+
+## 2. Setups
+
+The checklists use these setups. Host names are neutral examples (D30);
+use your own nodes.
+
+| Setup | Nodes and roles | Needs |
+|---|---|---|
+| **S: single node** | `laptop`: control, worker, client. Engine on `127.0.0.1:7317`. | herdr-core, `git`, the `board` CLI |
+| **A: single node with the app** | As S | plus the Herdr app with the mods installed (`board mods install`, plan M3) |
+| **W: control and worker** | `laptop`: control and client. `gpu-box`: worker, added on the laptop with `hc machine add gpu-box`. The engine binds to the laptop's Tailscale address, so `gpu-box` reaches the API for `board submit` (spec §4.3, §13.1). | As A, plus herdr-core on `gpu-box`, SSH with a key from `laptop` to `gpu-box`, and Tailscale on both |
+| **C: separate control** | `homelab`: control and worker; the engine started there by hand with `board engine start`, bound to `homelab`'s Tailscale address (spec §13.1). `gpu-box`: worker, added on `homelab` with `hc machine add gpu-box`; it reaches the API for `board submit`. `laptop`: client only, with the Herdr app and the mods; its `client.toml` points at the engine (spec §12.4), and it has a copy of the human token. At the start, `laptop` knows neither `gpu-box` as a herdr-core machine nor an SSH entry for it. | herdr-core on all three; SSH with a key from `laptop` to `homelab` and from `homelab` to `gpu-box`; the person's key accepted on `gpu-box` (for the native path, spec §7.10); Tailscale on all three |
+| **R: remote control** | `homelab`: control and worker, always on. `gpu-box`: worker, reachable from `homelab` only. `laptop`: client only. `phone`: client only (M11). | herdr-core on `homelab` and `gpu-box`; SSH with a key from `laptop` to `homelab` and from `homelab` to `gpu-box`; lingering on `homelab` (Linux); a private network between all of them (Tailscale, or a LAN with a TLS certificate, spec §13.1) |
+| **O: omac** | As W, with omac and omac-herdr on the worker | `board-bridge` installed on the worker; an omac model for each profile |
+
+**Agents:** a real coding agent CLI (for example `claude`) for each profile
+the milestone uses (implementer, reviewer, planner), configured in
+`~/.config/herdr-board/config.toml` (spec §12.1). Where the checklist asks
+for two different models, the implementer and reviewer profiles use
+different ones. M6 also uses a scripted implementer (§5).
+
+**Phone:** a phone on the same private network as the control node, with a
+current mobile browser (M11 only).
+
+## 3. Scratch project
+
+Unless a section says otherwise, each run starts with:
+
+```sh
+board init                        # fresh data folder
+board engine start                # first start: writes the human token
+board project add scratch --name "Scratch" --key-prefix SCR \
+  --repo <a throwaway git repository> --base-branch main
+```
+
+The throwaway repository has a small program and a test command, so agents
+have something to change and reviewers something to run. Keep a tag of its
+initial state to reset it between runs.
+
+Then set in `projects/scratch/project.toml` (spec §12.2), so that no step
+depends on a default:
+
+```toml
+[integrate]
+mode = "none"                     # sections that test integration change it
+
+[review]
+human = "always"                  # sections that test the policy change it
+max_rounds = 3
+```
+
+Each section's **Setup** line lists any other setting its items depend on.
+
+The spec names the commands (§13.4) but not all their options; the options
+above and in the checklists are illustrative. Use the ones the CLI has when
+the milestone is run.
+
+## 4. Seeded data
+
+Some states can't be reached by a person alone. A person creates tickets in
+`todo` only; `triage` is entered when an agent discovers a ticket, and
+`agent_review`, `human_review` and `done` (from review) through agent and
+system transitions (spec §6.4). Before agents exist (M5), items that need
+tickets in those states use a **seeded data folder**: ticket files written
+in advance with the wanted `status`, and so the matching inbox items, which
+the engine derives from ticket state (plan M1, `core/inbox`).
+
+A seed is put in place in one of two ways, both allowed by the spec:
+- **Before start:** copy the seeded `projects/scratch/` into a fresh data
+  folder, then `board engine start`.
+- **While running:** copy a seeded ticket file into
+  `projects/scratch/tickets/`. That is a hand edit (spec §5.6): the engine
+  picks it up, validates it and commits it with the author `manual`.
+
+The seed used by M2 and M3 holds four tickets of the scratch project. All
+of them have `agent: never`, so no run starts for them when the section is
+re-run after M5 (spec §7.1):
+
+| Ticket | `status` | Gives | M2 | M3 |
+|---|---|---|---|---|
+| `SCR-90` | `triage` | a `triage` inbox item | copied in while running | in place before start |
+| `SCR-91` | `human_review` | a `human_review` inbox item | copied in while running | in place before start |
+| `SCR-92` | `human_review` | a `human_review` inbox item | copied in while running | copied in while running |
+| `SCR-93` | `triage` | a `triage` inbox item | copied in while running | copied in while running |
+
+Where the seed files live (for example under `test/fixtures/`) is up to the
+pull request that needs them first; the names here are illustrative.
+
+**Inbox items and toasts.** Entering a state with the `notify` effect
+(`triage`, `human_review` in the default workflow) always raises an inbox
+item. A toast is shown only for new items of the kinds listed in spec §3.2
+(`human_review`, `agent_blocked`, `agent_stopped`, `review_exhausted`,
+`due`); the others, such as `triage` and `draft`, are only counted (D32).
+
+## 5. Scripted implementer
+
+A real agent may not make the mistake a check needs. Where a section needs a
+**seeded faulty change**, it uses a scripted implementer: a small script set
+as the implementer profile's `argv` in `project.toml` (spec §12.1, §12.2),
+with `task = "argv"`. It ignores the task argument and uses the run's
+environment (`BOARD_TICKET`, `BOARD_TOKEN`, `BOARD_URL`, spec §7.6):
+
+- **First run** (the branch `board/<KEY>` has no commit beyond the base):
+  apply a prepared patch that breaks the repository's test, commit it, and
+  run `board submit "$BOARD_TICKET" --summary "seeded fault"`.
+- **Rework run** (the branch already has that commit; a rework run reuses
+  the worktree and branch, spec §7.5): apply the fixing patch, commit, and
+  submit again.
+- With `FAULT_ONLY=1` set through its `argv` (for example
+  `["env", "FAULT_ONLY=1", "seeded-implementer"]`), it applies the breaking
+  patch every time.
+
+Where the script lives is up to the M6 pull request; the name
+`seeded-implementer` is illustrative.
+
+---
+
+## M2: Engine (read/write), API and CLI
+
+> **Done when:** (a) a test project can be created and its tickets moved
+> through the default workflow with the CLI; (b) editing a ticket file by
+> hand is picked up and committed; (c) API p95 under 50 ms with a
+> 5,000-ticket fixture.
+
+**Setup:** S. No agents. Every ticket created here gets `agent: never`, so
+no run starts when the section is re-run after M5 (spec §7.1). For the items
+marked *seed*, `SCR-90` to `SCR-93` from §4 are copied into the running
+engine's tickets folder after `SCR-1` to `SCR-5` exist (a hand edit, §4), so
+the seed doesn't disturb the key counter.
+
+- [ ] `board init` creates the data folder as a git repository (spec §5.1).
+      `[M2-a]`
+- [ ] `board engine start` runs the engine as a kept herdr-core terminal
+      named `board-engine` (visible in `hc ls`) and, on this first start,
+      writes `~/.config/herdr-board/token` with mode `0600` (spec §13.2);
+      `board engine status` reports it running; `GET /v1/health` answers
+      with the version and no problems. `[M2-a]`
+- [ ] `board project add` creates `projects/scratch/` with `project.toml`;
+      `board workflow show scratch` prints the default workflow and
+      `board workflow validate scratch` passes. `[M2-a]`
+- [ ] `board ticket new` creates `SCR-1`, `SCR-2` and `SCR-3` in `todo`
+      with consecutive keys; `board ticket list` and `board ticket show SCR-1`
+      show them, also with `--json`. `[M2-a]`
+- [ ] `board ticket move` takes `SCR-1` along the human path of the default
+      workflow: `todo` → `refined` → `in_progress`. No run starts (the
+      `dispatch` effect applies only when an agent or the dispatcher enters
+      `in_progress`, spec §6.4). `[M2-a]`
+- [ ] `board ticket move SCR-2 cancelled` from `todo` works; `SCR-3` is moved
+      to `refined` and then to `cancelled`. `[M2-a]`
+- [ ] With a new `SCR-4` that depends on the open `SCR-5`, moving `SCR-4`
+      from `refined` to `in_progress` is refused with `guard_failed` naming
+      `deps_done` (spec §13.3). `[M2-a]`
+- [ ] Moves the default workflow forbids for a person are refused with the
+      reason, and the ticket file is unchanged: `SCR-5` `todo` → `done` (no
+      such transition), `SCR-1` `in_progress` → `agent_review` (agent only,
+      `has_submission`), and `SCR-1` `in_progress` → `cancelled` (no such
+      transition). `[M2-a]`
+- [ ] *Seed:* right after the copy, `board inbox` lists `human_review`
+      items for `SCR-91` and `SCR-92` above `triage` items for `SCR-90` and
+      `SCR-93` (spec §11). `[M2-a]`
+- [ ] *Seed:* these human moves work: `SCR-90` `triage` → `todo` (accept),
+      `SCR-93` `triage` → `cancelled`, `SCR-91` `human_review` → `done`
+      (approve; with `mode = "none"` the integration leaves everything as
+      it is), `SCR-92` `human_review` → `in_progress` (request changes), and
+      `SCR-91` `done` → `in_progress` (reopen). Together with the items
+      above, every human transition of the default workflow has been taken,
+      and `board inbox` is empty. `[M2-a]`
+- [ ] `board ticket edit` changes the title and body of `SCR-5`;
+      `board ticket show SCR-5` and the file show the new values. `[M2-a]`
+- [ ] The data folder's `git log` has the changes above, at most one commit
+      per `commit_interval`, each message listing the tickets and who
+      changed them (`human`, spec §5.6). `[M2-a]` `[M2-b]`
+- [ ] Editing `SCR-2`'s file in a text editor (title and body) is picked up:
+      `board ticket show SCR-2` shows the new values without restarting the
+      engine, and a commit with the author `manual` follows within
+      `commit_interval` (spec §5.6). `[M2-b]`
+- [ ] A hand edit that breaks the front matter is reported in
+      `GET /v1/health` as an invalid file, the engine keeps running, and
+      fixing the file clears the problem. `[M2-b]`
+- [ ] With a data folder of 5,000 tickets, a load run against the API
+      reports p95 under 50 ms for the read endpoints the views use (pulse,
+      inbox, board, ticket, transitions) and for a transition. Note the
+      machine, the tool and the numbers in the pull request. The fixture and
+      the load tool are whatever the M2 pull request for this clause adds;
+      none is specified yet, so their names are left open here. `[M2-c]`
+
+## M3: Pulse and inbox mods
+
+> **Done when:** (a) `herdr-app check` passes for both mods; (b) changing a
+> ticket with the CLI updates pulse and inbox within 2 s; (c) the drawer
+> looks right in light and dark themes (checked with `herdr-app shot`).
+
+**Setup:** A. No agents. The seed from §4 in place before start
+(`SCR-90` and `SCR-91`; `SCR-92` and `SCR-93` kept back), and a second
+scratch project with a few `todo` tickets with `agent: never`, so the pulse
+has two rows.
+
+- [ ] `herdr-app check` passes on the `board-pulse` and `board-inbox` mod
+      folders. `[M3-a]`
+- [ ] The pulse drawer peeks from the tab area with one row per project;
+      clicking `⚑` opens the inbox filtered to the project (spec §3.1).
+      Clicking a row opens the project's board, which arrives in M4, so
+      that click is checked there. `[M3-b]`
+- [ ] The inbox shows `SCR-91` (`human_review`) above `SCR-90` (`triage`);
+      the Dock badge and the scratch project's `⚑` show 2. `[M3-b]`
+- [ ] With a stopwatch: `board ticket move SCR-91 done` with the CLI
+      removes its inbox item and updates the pulse row (progress, `⚑`) and
+      the Dock badge within 2 s. `[M3-b]`
+- [ ] With a stopwatch: `board ticket move SCR-90 todo` removes its inbox
+      item within 2 s; `board ticket move` of a `todo` ticket to `refined`
+      and then to `cancelled` updates its pulse row within 2 s each time.
+      `[M3-b]`
+- [ ] *Seed, while running:* copying `SCR-92` (`human_review`) into the
+      tickets folder adds a `human_review` inbox item within 2 s, at the top,
+      **with** a toast; clicking the toast opens the ticket (spec §3.2).
+      `[M3-b]`
+- [ ] *Seed, while running:* copying `SCR-93` (`triage`) adds a `triage`
+      inbox item within 2 s and raises the counts, **without** a toast
+      (spec §3.2, D32). `[M3-b]`
+- [ ] **Open** on an inbox item opens the ticket (read-only until M4,
+      plan M3). `[M3-b]`
+- [ ] `herdr-app shot` of the open and the peeking drawer in the light theme
+      and in the dark theme: text readable, colours from the theme, nothing
+      clipped. Screenshots attached. `[M3-c]`
+
+## M4: Board and ticket mods
+
+> **Done when:** (a) a 300-ticket project scrolls smoothly; (b) every card
+> move is validated by the engine; (c) editing in the dialog round-trips to
+> the file.
+
+**Setup:** A. No agents. A project of 300 tickets (epics with child tickets
+and dependencies, all with `agent: never`) plus the small scratch project.
+Like the M2 fixture, the 300-ticket data folder is whatever the M4 pull
+request adds; the spec doesn't name one.
+
+- [ ] `herdr-app check` passes on the `board-view` and `board-ticket` mod
+      folders. `[M4-a]`
+- [ ] Clicking the 300-ticket project's row in the pulse drawer opens its
+      board (spec §3.1). `[M4-a]`
+- [ ] The board for the 300-ticket project opens as a tab, shows columns
+      from the effective workflow (`triage` collapsed, `cancelled` left out)
+      and a swimlane per parent, and scrolls columns and lanes without
+      visible stutter; collapsing lanes and the filter work. `[M4-a]`
+- [ ] While dragging a card, the drop targets the engine doesn't allow
+      (`GET /v1/tickets/:key/transitions`) are dimmed (spec §3.1). `[M4-b]`
+- [ ] Dropping a card on an allowed column moves it; `board ticket show`
+      confirms the new status. `[M4-b]`
+- [ ] Adding an open dependency to a `refined` ticket with
+      `board ticket edit` while the board is open, then dropping that card
+      on In progress, makes the card spring back with a toast giving the
+      engine's reason (`deps_done`). `[M4-b]`
+- [ ] Blocked cards are dimmed and the cards inside a cell are in dispatch
+      order (spec §7.2). `[M4-b]`
+- [ ] In the ticket dialog's Details tab, editing the title, labels, risk
+      and `due` and, in the markdown body, a line under `## Acceptance
+      criteria`, then saving, changes the ticket file to exactly those
+      values; a commit follows. `[M4-c]`
+- [ ] After `board ticket edit` adds a dependency to the ticket, the
+      Dependencies tab shows it in the graph with its state (the tab only
+      shows dependencies, spec §3.1). `[M4-c]`
+- [ ] After moving the card twice, the History tab lists both status
+      changes with who made them and when. `[M4-c]`
+
+## M5: Agent dispatch
+
+> **Done when:** (a) with the fake hc, a ticket goes from Refined to Agent
+> review end to end; (b) with real hc, an agent on the control node and one
+> on a worker node each complete a small ticket; (c) from the laptop, "Go to
+> agent" reaches the worker's agent natively after `board nodes connect`,
+> and through `board attach` without it; (d) killing the engine during a run
+> and starting it again recovers the run.
+
+**Setup:** C for the real-hc items: control and worker `homelab`, worker
+`gpu-box`, client `laptop`, with an implementer profile on `homelab`. The
+scratch project has a clone on both workers (`[nodes.self]` and
+`[nodes.gpu-box]` in `project.toml`), no `default_node`, and
+`max_agents = 3`. M5-c is about a client that is not the control node
+(spec §7.10). Before the `[M5-c]` items, check that `laptop` doesn't know
+`gpu-box` (`hc machine ls`, `~/.ssh/config`); remove it if it does.
+
+- [ ] The integration test for (a) passes in CI on the commit being tagged
+      (link the run). `[M5-a]`
+- [ ] `GET /v1/nodes` and the pulse show both nodes reachable; stopping
+      `gpu-box`'s SSH makes it unreachable in `/v1/health`, the pulse and on
+      affected cards (spec §4.3), and it is reachable again when SSH is
+      back. `[M5-b]`
+- [ ] A small ticket without a `node:` label, moved to Refined, starts an
+      agent on the control node `homelab` (the global `default_node` is
+      `self`, spec §7.3): a worktree on `board/SCR-n` is prepared, the
+      terminal carries the `board.*` and `herdr.*` labels (spec §7.6), and
+      the board on `laptop` shows `●`. `[M5-b]`
+- [ ] The agent finishes and calls `board submit`; the ticket moves from
+      `in_progress` to `agent_review` with actor `agent`. `[M5-b]`
+- [ ] A second small ticket with `node:gpu-box` runs on the worker and
+      reaches `agent_review` the same way. `[M5-b]`
+- [ ] With `max_agents = 1` in `project.toml`, a refined ticket stays in
+      Refined while another implementation run of the project is working,
+      and starts once that run has ended (spec §7.4). `[M5-b]`
+- [ ] While the worker's agent runs, double-clicking its `●` card ("Go to
+      agent") opens a pane with `board attach SCR-n` and suggests
+      `board nodes connect`; typing into the pane reaches the agent,
+      `ctrl+\` detaches. `[M5-c]`
+- [ ] `board attach SCR-n` in a plain terminal on the laptop shows the
+      recent history, then the live screen, and accepts input. `[M5-c]`
+- [ ] On `laptop`, `board nodes connect` checks key login to `homelab`,
+      prints the SSH entry for `gpu-box` with `ProxyJump homelab`, asks
+      before changing anything, and runs `hc machine add gpu-box` after
+      confirmation. `[M5-c]`
+- [ ] After that, "Go to agent" focuses the agent's terminal natively in the
+      Herdr app (`agent.focus`: sidebar, live status, keyboard input).
+      `[M5-c]`
+- [ ] Each attach session appears in the engine's log (client, run, when,
+      how long), without terminal content. `[M5-c]`
+- [ ] During a run, kill the engine's terminal (`hc kill`). The agent keeps
+      running. `board engine start` again: the run is reconciled, the card
+      still shows `●`, and the agent's later `board submit` is accepted.
+      `[M5-d]`
+- [ ] Kill the engine, end the agent's terminal while it is down, start the
+      engine: the run becomes `failed`, the ticket stays in `in_progress`,
+      and an `agent_stopped` inbox item offers **restart**, which starts a
+      new run (spec §7.8). `[M5-d]`
+
+## M6: Review loop
+
+> **Done when:** (a) a seeded faulty change is rejected and fixed in a second
+> round; (b) a low-risk change closes by itself under policy `risk`; (c)
+> approving merges as configured.
+
+**Setup:** A, with a real reviewer profile. The scratch repository has a
+test, and every ticket here has the acceptance criterion "the test command
+passes". Settings per part, in `project.toml`:
+
+| Items | `[agents.implementer]` | `[review]` | `[integrate] mode` |
+|---|---|---|---|
+| M6-a | scripted (§5), `task = "argv"` | `human = "always"`, `max_rounds = 3`, then `max_rounds = 1` | `"none"` |
+| M6-b | real agent, on a different model from the reviewer | `human = "risk"`, `max_rounds = 3` | `"none"` |
+| M6-c | real agent, on a different model from the reviewer | `human = "always"`, `max_rounds = 3` | `"merge"`, then `"push"`, then `"none"` |
+
+- [ ] A ticket implemented by the scripted implementer is submitted with
+      the seeded fault; a review run starts in a separate worktree at the
+      submitted commit. `[M6-a]`
+- [ ] The reviewer rejects with findings (or passes with the criterion
+      unmet, which the engine turns into `reject`, spec §8.2);
+      `round-1.json` is stored; the ticket goes back to `in_progress` and a
+      rework run starts in the same worktree, its `.board/ticket.md`
+      containing the findings. `[M6-a]`
+- [ ] The rework run applies the fix and submits; round 2 passes;
+      `round-2.json` is stored and the ticket goes to `human_review`.
+      `[M6-a]`
+- [ ] With `max_rounds = 1` and the scripted implementer with
+      `FAULT_ONLY=1`, a second ticket is rejected in round 1 and goes to
+      `human_review` with a `review_exhausted` inbox item and a toast.
+      `[M6-a]`
+- [ ] Under `human = "risk"`, a ticket with `risk: low` that fixes a typo in
+      a comment passes review with risk `low` and goes to `done` with an
+      `auto_done` inbox item; moving it back to `in_progress` (reopen)
+      works. `[M6-b]`
+- [ ] Under `human = "risk"`, a ticket with `risk: high` that passes review
+      goes to `human_review` (`low_risk` needs the ticket's own risk to be
+      no higher than `low`, spec §6.3). `[M6-b]`
+- [ ] For a ticket in `human_review`, the Review tab shows the latest round
+      first: verdict, risk, findings by severity, the criteria checklist,
+      then a button that opens the diff (spec §3.1). `[M6-c]`
+- [ ] **Request changes** with a comment moves the ticket to `in_progress`
+      and starts a rework run whose task includes the comment. `[M6-c]`
+- [ ] With `mode = "merge"`, **Approve** squash-merges `board/SCR-n` into
+      `main` in the project clone on the run's node, with the ticket key and
+      title as the commit message. `[M6-c]`
+- [ ] With `mode = "merge"`, a ticket whose change conflicts with a commit
+      made on `main` in that clone while it waited stays in `human_review`
+      after **Approve**, with an inbox item. `[M6-c]`
+- [ ] With `mode = "push"`, a GitHub remote and `gh` signed in,
+      **Approve** pushes `board/SCR-n` and opens a pull request. With
+      `mode = "none"`, **Approve** leaves the branch as it is. `[M6-c]`
+
+## M7: Scheduling
+
+> **Done when:** (a) tests with a fake clock cover each rule; (b) a weekly
+> schedule runs end to end with a real agent.
+
+**Setup:** A, with implementer and reviewer profiles. `project.toml` as in
+§3 (`human = "always"`, `mode = "none"`). `due_warning` left at its default
+of 2 days. The schedule file's front matter (spec §5.5) for the
+end-to-end items:
+
+```yaml
+cron: "<minute> <hour> * * <today>"   # a few minutes from now
+timezone: <a zone other than the host's>
+spawn_into: refined
+enabled: true
+skip_if_open: true
+template:
+  type: task
+  title: "Scheduled check ({{date}})"   # body: a small change
+```
+
+- [ ] The fake-clock tests (cron with time zones, `skip_if_open`, one
+      catch-up run, `not_before`, `due` warning) pass in CI on the commit
+      being tagged (link the run). `[M7-a]`
+- [ ] `board schedule` creates the schedule above; the pulse shows it as the
+      project's next scheduled run, at the right local time. `[M7-b]`
+- [ ] At that time a ticket is created in `refined` from the template, with
+      `{{date}}` filled in and `schedule` set; an agent implements it, it is
+      reviewed, and it waits in `human_review`. `[M7-b]`
+- [ ] While that ticket is still in `human_review`, changing `cron` to the
+      next minute skips the run and raises `schedule_skipped`. `[M7-b]`
+- [ ] Missed runs: approve the open ticket (so none is open), set
+      `cron = "* * * * *"` and `spawn_into = "todo"` (no agent run), stop the
+      engine for at least three minutes, and start it. Exactly one ticket is
+      created for the missed times; at the following minutes, the runs are
+      skipped with `schedule_skipped`, because that ticket is open. `[M7-b]`
+- [ ] A `refined` ticket with `not_before` tomorrow shows `⏲ <date>` and
+      isn't dispatched. `[M7-b]`
+- [ ] A ticket with `due` tomorrow raises a `due` inbox item with a toast and
+      shows `⏰`; with `due` yesterday the `⏰` badge is red. `[M7-b]`
+
+## M8: Ticket creation by agents
+
+> **Done when:** (a) a prompt produces an accepted epic with stories and
+> tasks and correct dependencies; (b) an agent's discovery lands in triage
+> and a duplicate becomes a comment.
+
+**Setup:** A, with planner and implementer profiles. `max_discovered_per_run`
+left at its default of 5. An open ticket titled "Fix typo in README", in
+`todo` with `agent: never`, exists in the scratch project, so no run picks
+it up and it stays open for the duplicate check (spec §7.1, §9.2).
+
+- [ ] `board plan scratch "…"` starts a planning run; its draft appears as a
+      `draft` inbox item, without a toast (spec §3.2, D32). `[M8-a]`
+- [ ] The draft view shows a tree (epic, stories, tasks) with a checkbox
+      per ticket; editing a title and a body, unchecking one ticket and
+      removing a dependency work. `[M8-a]`
+- [ ] **Accept** creates the checked tickets in `todo`, keeping the
+      structure and the dependencies as edited; the board shows the epic's
+      lanes and the dependency order. **Discard** on a second draft deletes
+      it. `[M8-a]`
+- [ ] A ticket whose body asks the implementer to report one named problem
+      with `board ticket new --discovered-from <KEY>` (and nothing else)
+      gives a new ticket in `triage`, with `discovered_from` set and a
+      `triage` inbox item, without a toast (D32). `[M8-b]`
+- [ ] A discovery titled "fix typo in readme" becomes a comment on the open
+      "Fix typo in README" instead of a new ticket. `[M8-b]`
+- [ ] A run asked to report six distinct problems creates five tickets; the
+      sixth `board ticket new` is refused. `[M8-b]`
+
+## M9: Workflow editor
+
+> **Done when:** (a) a custom workflow made in the editor validates, saves,
+> and drives the board and dispatcher; (b) deleting a state with tickets
+> moves them as chosen; (c) invalid edits can't be saved.
+
+**Setup:** A, with an implementer profile. The scratch project uses the
+default workflow and has tickets in several states, one of them a leaf in
+`refined` with `agent: never` and one leaf in `todo` with `agent: auto`.
+
+- [ ] `herdr-app check` passes on the `board-workflow` mod folder. `[M9-a]`
+- [ ] The editor shows the default workflow read-only; **Customise for this
+      project** copies it into `projects/scratch/workflow.toml` and makes it
+      editable, laid out in columns by category. `[M9-a]`
+- [ ] In the editor: remove `agent` from the actors of
+      `refined` → `in_progress`; add a state `ready` (category `todo`) with
+      transitions `refined` → `ready` (human) and `ready` → `in_progress`
+      (agent and human, guards `deps_done`, `not_before_passed`,
+      `capacity`). It validates and saves; moved boxes keep their positions
+      in `[layout]` after reopening. `[M9-a]`
+- [ ] The board shows a Ready column. Moving the `todo` ticket to `refined`
+      starts no run (no agent transition leaves `refined`, spec §7.1);
+      moving it on to `ready` starts one. `[M9-a]`
+- [ ] Move the `refined` ticket with `agent: never` to `ready` (no run
+      starts for it). Deleting the `ready` state then asks where that
+      ticket goes; after choosing `refined` and saving, the ticket is in
+      `refined` and its History says so. `[M9-b]`
+- [ ] Adding a state `parked` (category `todo`) with a transition into it
+      and none out of it is listed as a problem (no `done` state reachable,
+      spec §6.4) and marked on the canvas, and Save is disabled. `[M9-c]`
+- [ ] Setting a `dispatch` effect with the profile `nobody` (not defined) is
+      listed and marked the same way, and Save stays disabled. `[M9-c]`
+- [ ] A `PUT /v1/projects/scratch/workflow` with a transition to a state
+      that doesn't exist is refused by the engine, and `workflow.toml` is
+      unchanged. `[M9-c]`
+
+## M10: Remote control node
+
+> **Done when:** (a) a single-node setup is moved to another node with
+> `board engine move`; (b) with the laptop closed, a scheduled ticket runs
+> on a worker, is reviewed, and waits for approval; (c) after rebooting the
+> control node the engine comes back and reconciles its runs.
+
+**Setup:** start from S on `laptop` with some tickets and history, then R
+(`homelab` control and worker, `gpu-box` worker). Implementer and reviewer
+profiles configured on `homelab`. `project.toml` as in §3
+(`human = "always"`, `mode = "none"`) with a clone on `gpu-box`.
+
+- [ ] The release build has engine binaries for Linux x64, Linux arm64 and
+      macOS arm64 (plan M10); the one for `homelab` runs there. `[M10-a]`
+- [ ] `board engine install --on homelab` copies the binary to
+      `~/.local/bin/board-engine`, checks herdr-core and lingering, creates
+      the global config, starts the engine as a kept terminal, adds the
+      startup entry, prints the human token once and writes `client.toml`
+      on the laptop (spec §4.5). `[M10-a]`
+- [ ] Right after that, as spec §4.5 describes, `board engine move --to
+      homelab` stops the local engine, copies the data folder to `homelab`
+      (git history intact), starts the engine there and updates
+      `client.toml`; `board ticket list` on the laptop shows the same
+      tickets as before. The spec doesn't say what `move` does when the
+      target already runs an engine (the one `install` started, with its
+      own data folder and lock, spec §5.6). Record what happens in the pull
+      request; if `move` fails or the laptop's tickets don't arrive, the
+      item fails and an issue is opened to settle it in the spec.
+      `[M10-a]`
+- [ ] The engine refuses to start on a public bind address (without
+      `allow_public_bind`) and with plain HTTP on a private address outside
+      `100.64.0.0/10`, and serves HTTPS with `tls_cert` and `tls_key`
+      (spec §13.1). `[M10-a]`
+- [ ] Create a schedule due in a few minutes with `spawn_into = "refined"`
+      and a template with the label `node:gpu-box`, then close the laptop.
+      `[M10-b]`
+- [ ] On reopening: the ticket was created, implemented on `gpu-box`,
+      reviewed, and waits in `human_review` with an inbox item. `[M10-b]`
+- [ ] With a run in progress on `gpu-box`, reboot `homelab`. The engine
+      comes back from the startup entry and reconciles the run: still
+      `working` if its terminal runs, `failed` with an `agent_stopped` item
+      if it ended (spec §7.8); `board ticket show` on the laptop shows it.
+      `[M10-c]`
+
+## M11: Web board
+
+> **Done when:** (a) from a phone on the private network, the person signs
+> in, (b) sees the pulse and inbox, (c) approves a review, (d) moves a card,
+> and (e) answers a blocked agent in the Agent page; (f) the page weight
+> stays under 300 kB compressed without the terminal view.
+
+**Setup:** R plus `phone`. The engine served over HTTPS or on a Tailscale
+address. `project.toml` as in §3 (`human = "always"`, `mode = "none"`).
+Prepared: one ticket in `human_review`, and an agent run whose ticket asks
+it to ask the person a question before starting (status `blocked`,
+`agent_blocked` in the inbox, spec §7.8).
+
+- [ ] The Playwright suite passes in CI on the commit being tagged (link the
+      run). `[M11-a]`
+- [ ] On the phone, the engine's address shows the sign-in page; the human
+      token signs in; the browser holds a session cookie (`HttpOnly`,
+      `SameSite=Strict`, `Secure` over HTTPS) and doesn't store the token
+      (spec §13.2). `[M11-a]`
+- [ ] Home shows the pulse rows above the ranked inbox, matching the mods on
+      the laptop. A CLI change on the laptop appears on the phone without
+      reloading. `[M11-b]`
+- [ ] Switching the phone to flight mode and back shows the
+      "disconnected" bar, then reconnects. `[M11-b]`
+- [ ] Opening the `human_review` ticket shows the Review tab; **Approve**
+      moves it to `done` (with `mode = "none"` the branch stays as it is).
+      `[M11-c]`
+- [ ] On the Board page (one column at a time), a card's **Move to…** offers
+      only the allowed states; choosing one moves the card, and the laptop's
+      board follows. `[M11-d]`
+- [ ] From the `agent_blocked` item, the Agent page shows the agent's
+      terminal; with the on-screen keyboard and key bar, the question is
+      answered and the agent continues. `[M11-e]`
+- [ ] Adding the board to the home screen opens it from there; light and
+      dark follow the phone's setting. Screenshots attached. `[M11-a]`
+- [ ] **Sign out** ends the session; `board token rotate` on the laptop ends
+      a second signed-in session. `[M11-a]`
+- [ ] The build's weight report (or the browser's network panel with
+      compression) shows Home, Board and Ticket under 300 kB compressed,
+      without the terminal view. `[M11-f]`
+
+## M12: omac sandbox
+
+> **Done when:** (a) a ticket is implemented and reviewed by agents running
+> in omac sandboxes, (b) with the model chosen per profile; (c) the sandbox
+> never contains the run token; (d) a sandboxed agent can't call any engine
+> operation other than the five allowed ones.
+
+**Setup:** O. The implementer and reviewer profiles use `sandbox = "omac"`,
+`task = "send"` and different models. `project.toml` as in §3.
+
+- [ ] `board doctor` reports the omac-herdr version and `board-bridge`
+      installed on the worker. With `board-bridge` removed, `board doctor`
+      reports it and the omac profiles are rejected with a clear message
+      (spec §7.9). `[M12-a]`
+- [ ] A refined ticket starts an implementer through `omac-herdr start` in a
+      sandbox; it submits through `board-bridge`, and the review run starts
+      in its own sandbox and submits a review. `[M12-a]`
+- [ ] Each agent runs with its profile's model: the run's command line has
+      `--harness-arg --model --harness-arg <model>` (spec §7.9), and the
+      agent shows that model. `[M12-b]`
+- [ ] Inside a running sandbox, searching the environment, files and process
+      arguments finds no run token; the bridge code is already used and
+      `POST /v1/runs/:id/bridge` with it again is refused. `[M12-c]`
+- [ ] From inside the sandbox, `board submit`, `board review submit`,
+      `board ticket new`, `board draft submit` and `board ticket show` work
+      through `board-bridge` (each with a run of the matching kind). `[M12-d]`
+- [ ] A call through `board-bridge` to any other operation (for example a
+      transition or `GET /v1/inbox`) is refused by the sidecar. `[M12-d]`
+- [ ] A direct request from the sandbox to the engine's API (not through
+      `board-bridge`) raises omac's approval prompt (spec §7.9). Denied, the
+      request never reaches the engine. Approved, the engine refuses it as
+      unauthenticated, because the sandbox has no token (M12-c). `[M12-d]`
+
+---
+
+## Coverage
+
+Every **Done when** clause and the items that check it.
+
+| Clause | Text (short) | Checked in |
+|---|---|---|
+| M2-a | Create a project, move tickets through the default workflow with the CLI | M2 |
+| M2-b | Hand edits picked up and committed | M2 |
+| M2-c | API p95 under 50 ms with 5,000 tickets | M2 |
+| M3-a | `herdr-app check` passes for both mods | M3 |
+| M3-b | CLI change updates pulse and inbox within 2 s | M3 |
+| M3-c | Drawer right in light and dark (`herdr-app shot`) | M3 |
+| M4-a | 300-ticket project scrolls smoothly | M4 |
+| M4-b | Every card move validated by the engine | M4 |
+| M4-c | Dialog edits round-trip to the file | M4 |
+| M5-a | Fake hc: Refined to Agent review | M5 (CI link) |
+| M5-b | Real hc: agents on control and worker complete tickets | M5 |
+| M5-c | "Go to agent": native after `board nodes connect`, `board attach` without | M5 |
+| M5-d | Engine killed during a run recovers it | M5 |
+| M6-a | Seeded fault rejected, fixed in round 2 | M6 |
+| M6-b | Low-risk change closes itself under `risk` | M6 |
+| M6-c | Approving merges as configured | M6 |
+| M7-a | Fake-clock tests cover each rule | M7 (CI link) |
+| M7-b | Weekly schedule end to end with a real agent | M7 |
+| M8-a | Prompt gives an accepted epic with correct dependencies | M8 |
+| M8-b | Discovery lands in triage; duplicate becomes a comment | M8 |
+| M9-a | Custom workflow validates, saves, drives board and dispatcher | M9 |
+| M9-b | Deleting a state moves its tickets as chosen | M9 |
+| M9-c | Invalid edits can't be saved | M9 |
+| M10-a | Single node moved with `board engine move` | M10 |
+| M10-b | Laptop closed: scheduled ticket runs on a worker, reviewed, waits | M10 |
+| M10-c | Control node reboot: engine back, runs reconciled | M10 |
+| M11-a | Sign in from a phone | M11 |
+| M11-b | Pulse and inbox on the phone | M11 |
+| M11-c | Approve a review on the phone | M11 |
+| M11-d | Move a card on the phone | M11 |
+| M11-e | Answer a blocked agent on the phone | M11 |
+| M11-f | Page weight under 300 kB compressed | M11 |
+| M12-a | Implemented and reviewed in omac sandboxes | M12 |
+| M12-b | Model chosen per profile | M12 |
+| M12-c | Run token never in the sandbox | M12 |
+| M12-d | Only the five allowed operations | M12 |

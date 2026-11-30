@@ -791,7 +791,7 @@ on_enter = [{ effect = "dispatch", profile = "implementer" }]
 |---|---|
 | `dispatch` | Starts an implementation run with the given profile (§7) |
 | `review` | Starts a review run with the given profile (§8) |
-| `notify` | Raises an inbox item and a toast |
+| `notify` | Always raises an inbox item; a toast is shown only for the kinds listed in §3.2 |
 | `integrate` | Integrates the ticket branch into the base branch (§8.5) |
 | `cleanup` | Removes the ticket's worktree, after `keep_worktrees` (§12.2) |
 
