@@ -5,7 +5,7 @@ kanban board, inside the [Herdr](https://herdr.dev) desktop app. Coding agents
 pick up refined tickets in dependency order, an adversarial agent reviews
 their work, and you review based on risk.
 
-> **Status:** specification phase. No code yet.
+> **Status:** implementation has started; see the [roadmap](https://github.com/aron98/herdr-project-dashboard/issues/82).
 
 ## Documents
 
@@ -24,6 +24,20 @@ flowchart LR
     engine -- "hc run --on machine" --> agents[Agents in worktrees]
     agents -- "board submit" --> engine
 ```
+
+## Development
+
+Requires [Bun](https://bun.sh) 1.4.5 (pinned in `.bun-version` and
+`packageManager`).
+
+```sh
+bun install
+bun run lint        # Biome: lint and format check (`bun run format` fixes)
+bun run typecheck   # TypeScript, strict
+bun test
+```
+
+The layout follows the [implementation plan, §2](docs/implementation-plan.md#2-repository-layout).
 
 ## Contributing
 
