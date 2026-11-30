@@ -495,6 +495,15 @@ describe("canTransition: the default workflow after a review", () => {
     expect(after("pass", "low", 1, "always")).toEqual([]);
   });
 
+  test("with human = never, a higher-risk pass still goes to human review", () => {
+    // TODO(#54): §8.4 says a passing review closes the ticket under `never`, but
+    // the default workflow's agent_review → done needs low_risk as well. This
+    // documents the current behaviour until M6.2 settles it.
+    expect(after("pass", "low", 1, "never")).toEqual(["done"]);
+    expect(after("pass", "med", 1, "never")).toEqual(["human_review"]);
+    expect(after("pass", "high", 1, "never")).toEqual(["human_review"]);
+  });
+
   test("a reject goes back to in_progress until the rounds run out", () => {
     expect(after("reject", "low", 1)).toEqual(["in_progress"]);
     expect(after("reject", "low", 3)).toEqual(["human_review"]);
