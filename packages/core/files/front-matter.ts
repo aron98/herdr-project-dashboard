@@ -1,0 +1,286 @@
+/**
+ * Markdown files with YAML front matter (§5.2, §5.5): parse and serialise.
+ *
+ * A file is `---`, the YAML front matter, `---`, then the markdown body. The
+ * body is kept byte for byte. Front matter is read with the YAML 1.2 core
+ * schema, so dates stay strings (`2026-12-05`), as the model expects.
+ *
+ * Serialising writes the fields in a fixed order, then any unknown fields in
+ * the order they came. Given the file's previous text, it edits that file's
+ * front matter instead, keeping comments, field order and unknown fields;
+ * if no field changed, the previous front matter is kept exactly.
+ */
+import {
+  Document,
+  isCollection,
+  isMap,
+  isScalar,
+  LineCounter,
+  type Node,
+  parseDocument,
+  Scalar,
+  visit,
+  type YAMLMap,
+} from "yaml";
+import type { z } from "zod";
+
+/** A problem with a file. `line` is 1-based, counted from the top of the file. */
+export interface FileIssue {
+  /** Dotted path of the field, such as `depends_on.1`; empty for the whole file. */
+  path: string;
+  message: string;
+  line?: number;
+}
+
+export type FileResult<T> = { ok: true; value: T } | { ok: false; issues: FileIssue[] };
+
+const DELIMITER = "---";
+
+/** How objects and their nested fields are ordered when written. */
+export interface FieldOrder {
+  /** Known fields, in the order they are written. Unknown fields follow. */
+  fields: readonly string[];
+  /** Orders for nested objects, by field name. */
+  nested?: Readonly<Record<string, FieldOrder>>;
+}
+
+const STRINGIFY_OPTIONS = { lineWidth: 0, flowCollectionPadding: false } as const;
+
+interface SplitFile {
+  frontMatter: string;
+  body: string;
+}
+
+/** Splits a file into its front matter and body. */
+export function splitFrontMatter(text: string): FileResult<SplitFile> {
+  const firstLineEnd = lineEnd(text, 0);
+  if (stripCr(text.slice(0, firstLineEnd)) !== DELIMITER) {
+    return fail("", "the file must start with a '---' line", 1);
+  }
+  let start = nextLine(text, firstLineEnd);
+  while (start < text.length) {
+    const end = lineEnd(text, start);
+    if (stripCr(text.slice(start, end)) === DELIMITER) {
+      return {
+        ok: true,
+        value: {
+          frontMatter: text.slice(nextLine(text, firstLineEnd), start),
+          body: text.slice(nextLine(text, end)),
+        },
+      };
+    }
+    start = nextLine(text, end);
+  }
+  return fail("", "the front matter has no closing '---' line", lineOf(text, text.length));
+}
+
+/**
+ * Parses a front-matter file and validates it with `schema`. The body is
+ * returned as the field `body`, which the front matter can't use.
+ */
+export function parseFrontMatterFile<S extends z.ZodType>(
+  text: string,
+  schema: S,
+): FileResult<z.infer<S>> {
+  const split = splitFrontMatter(text);
+  if (!split.ok) return split;
+  const { frontMatter, body } = split.value;
+
+  const lineCounter = new LineCounter();
+  const doc = parseDocument(frontMatter, { schema: "core", lineCounter, prettyErrors: false });
+  /** File line of an offset in the front matter: +1 for the opening `---`. */
+  const line = (offset: number) => lineCounter.linePos(offset).line + 1;
+
+  if (doc.errors.length > 0) {
+    return {
+      ok: false,
+      issues: doc.errors.map((e) => ({ path: "", message: e.message, line: line(e.pos[0]) })),
+    };
+  }
+  if (!isMap(doc.contents)) {
+    return fail("", "the front matter must be a set of fields", 2);
+  }
+  if (doc.has("body")) {
+    return fail("body", "'body' is reserved for the text after the front matter", keyLine("body"));
+  }
+
+  const fields = doc.toJS() as Record<string, unknown>;
+  const result = schema.safeParse({ ...fields, body });
+  if (result.success) return { ok: true, value: result.data };
+  return {
+    ok: false,
+    issues: result.error.issues.map((issue) => {
+      const path = issue.path.map(String);
+      return withLine({ path: path.join("."), message: issue.message }, nodeLine(path));
+    }),
+  };
+
+  function keyLine(key: string) {
+    const pair = (doc.contents as YAMLMap).items.find(
+      (p) => isScalar(p.key) && p.key.value === key,
+    );
+    const range = (pair?.key as Node | undefined)?.range;
+    return range ? line(range[0]) : undefined;
+  }
+
+  /** The line of the deepest node on `path` that exists. */
+  function nodeLine(path: string[]): number | undefined {
+    for (let n = path.length; n > 0; n--) {
+      const node = doc.getIn(path.slice(0, n), true) as Node | undefined;
+      if (node?.range) return line(node.range[0]);
+    }
+    return undefined;
+  }
+}
+
+/**
+ * Writes a front-matter file. `fields` must not contain `body`; fields whose
+ * value is `undefined` are left out. With `previous` (the file's current
+ * text), its front matter is edited in place rather than written afresh.
+ */
+export function serialiseFrontMatterFile(
+  fields: Record<string, unknown>,
+  body: string,
+  order: FieldOrder,
+  previous?: string,
+): string {
+  const clean = withoutUndefined(fields);
+  const old = previous === undefined ? undefined : previousDocument(previous);
+
+  let frontMatter: string;
+  if (old) {
+    const changed = patchMap(old.doc, old.doc.contents as YAMLMap, clean, order);
+    frontMatter = changed ? old.doc.toString(STRINGIFY_OPTIONS) : old.text;
+  } else {
+    const doc = new Document(sortFields(clean, order));
+    styleNodes(doc);
+    frontMatter = doc.toString(STRINGIFY_OPTIONS);
+  }
+  return `${DELIMITER}\n${frontMatter}${DELIMITER}\n${body}`;
+}
+
+function previousDocument(text: string) {
+  const split = splitFrontMatter(text);
+  if (!split.ok) return undefined;
+  const doc = parseDocument(split.value.frontMatter, { schema: "core" });
+  if (doc.errors.length > 0 || !isMap(doc.contents)) return undefined;
+  return { doc, text: split.value.frontMatter };
+}
+
+/** Brings `map` in line with `value`. Returns whether anything changed. */
+function patchMap(
+  doc: Document,
+  map: YAMLMap,
+  value: Record<string, unknown>,
+  order: FieldOrder | undefined,
+): boolean {
+  let changed = false;
+  for (const pair of [...map.items]) {
+    const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
+    if (!(key in value)) {
+      map.delete(pair.key);
+      changed = true;
+    }
+  }
+  for (const [key, next] of Object.entries(value)) {
+    const node = map.get(key, true) as Node | undefined;
+    if (node !== undefined && isMap(node) && isPlainObject(next)) {
+      changed = patchMap(doc, node, next, order?.nested?.[key]) || changed;
+      continue;
+    }
+    const current = node === undefined ? undefined : toJS(doc, node);
+    if (node !== undefined && deepEqual(current, next)) continue;
+    const created = doc.createNode(sortFields(next, order?.nested?.[key]));
+    styleNodes(created);
+    map.set(key, created);
+    changed = true;
+  }
+  return changed;
+}
+
+function toJS(doc: Document, node: Node): unknown {
+  return isScalar(node) || isCollection(node) ? node.toJS(doc) : undefined;
+}
+
+/**
+ * Styles new nodes. Lists of single-line values are written as `[a, b]`, as
+ * in the spec's examples. Multi-line strings with trailing whitespace on a
+ * line, or with a carriage return, are double-quoted: the yaml library writes
+ * them as block scalars (`|+`) that don't read back the same, and it can write
+ * a multi-line string inside a flow list that it can't read back at all.
+ */
+function styleNodes(node: Document | Node) {
+  visit(node, {
+    Scalar(_, scalar) {
+      const value = scalar.value;
+      if (typeof value === "string" && /[ \t]\n|\n.*[ \t]$|\r/.test(value)) {
+        scalar.type = Scalar.QUOTE_DOUBLE;
+      }
+    },
+    Seq(_, seq) {
+      const singleLine = (item: unknown) =>
+        isScalar(item) && !(typeof item.value === "string" && /[\r\n]/.test(item.value));
+      if (seq.items.every(singleLine)) seq.flow = true;
+    },
+  });
+}
+
+function sortFields(value: unknown, order: FieldOrder | undefined): unknown {
+  if (!isPlainObject(value)) return value;
+  const known = order?.fields ?? [];
+  const keys = [
+    ...known.filter((k) => k in value),
+    ...Object.keys(value).filter((k) => !known.includes(k)),
+  ];
+  return Object.fromEntries(keys.map((k) => [k, sortFields(value[k], order?.nested?.[k])]));
+}
+
+function withoutUndefined(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((x, i) => deepEqual(x, b[i]));
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length && keys.every((k) => k in b && deepEqual(a[k], b[k]))
+    );
+  }
+  return false;
+}
+
+function fail(path: string, message: string, line?: number): { ok: false; issues: FileIssue[] } {
+  return { ok: false, issues: [withLine({ path, message }, line)] };
+}
+
+function withLine(issue: FileIssue, line: number | undefined): FileIssue {
+  return line === undefined ? issue : { ...issue, line };
+}
+
+/** Index of the `\n` ending the line at `start`, or the text's length. */
+function lineEnd(text: string, start: number) {
+  const i = text.indexOf("\n", start);
+  return i === -1 ? text.length : i;
+}
+
+function nextLine(text: string, end: number) {
+  return Math.min(end + 1, text.length + 1);
+}
+
+function stripCr(line: string) {
+  return line.endsWith("\r") ? line.slice(0, -1) : line;
+}
+
+function lineOf(text: string, offset: number) {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) if (text[i] === "\n") line++;
+  return line;
+}
