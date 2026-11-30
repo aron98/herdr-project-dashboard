@@ -2,3 +2,4 @@
 export * from "./default.ts";
 export * from "./load.ts";
 export * from "./remap.ts";
+export * from "./transitions.ts";
