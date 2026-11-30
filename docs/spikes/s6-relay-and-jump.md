@@ -4,22 +4,22 @@
 control node can reach? Through herdr-core's relaying, or through SSH
 `ProxyJump`? (Spec Q6, §7.10.)
 
-**Setup:** a throwaway container `board-spike-worker` on `patika` (Ubuntu
-22.04, sshd, herdr-core 0.1.22), published only on `patika`'s
-`127.0.0.1:2223`. `patika`'s herdr-core added it as machine `spike-worker`
+**Setup:** a throwaway container `board-spike-worker` on `server` (Ubuntu
+22.04, sshd, herdr-core 0.1.22), published only on `server`'s
+`127.0.0.1:2223`. `server`'s herdr-core added it as machine `spike-worker`
 (`hc machine add --via 'ssh -i … -p 2223 dev@127.0.0.1'`). The laptop can't
 reach it directly.
 
 ## Control node → worker (what the engine needs)
 
-- ✓ `patika`'s core starts terminals on the worker (`hc run --on spike-worker`).
-- ✓ `patika`'s `hc events --label …` delivers the worker's `created`,
+- ✓ `server`'s core starts terminals on the worker (`hc run --on spike-worker`).
+- ✓ `server`'s `hc events --label …` delivers the worker's `created`,
   `status`, `turn` and `finished` events live.
-- ✓ `patika`'s `hc ls --all` lists the worker's terminals.
+- ✓ `server`'s `hc ls --all` lists the worker's terminals.
 
-## Laptop → worker through `patika`'s core (relay)
+## Laptop → worker through `server`'s core (relay)
 
-| Operation from the laptop | Address `patika/spike-worker/<t>` |
+| Operation from the laptop | Address `server/spike-worker/<t>` |
 |---|---|
 | `hc read` | ✓ works |
 | `hc get` | ✓ works (status, labels) |
@@ -27,7 +27,7 @@ reach it directly.
 | `hc attach` | ✓ **works**: live, interactive stream over two hops |
 | `hc ls` | ✗ worker terminals aren't listed |
 | `hc events --terminal` | ✗ no events arrived |
-| `hc run --on patika/spike-worker` | ✗ `machine_unknown` |
+| `hc run --on server/spike-worker` | ✗ `machine_unknown` |
 | Herdr app | ✗ doesn't show the worker's spaces or agents |
 
 So herdr-core relays operations on a **known address** through the control
@@ -36,14 +36,14 @@ deep.
 
 ## Laptop → worker with SSH `ProxyJump` (native path)
 
-**Setup:** key-based login from the laptop to `patika` (the laptop first used a
+**Setup:** key-based login from the laptop to `server` (the laptop first used a
 password; herdr-core refuses connections that need typed input). Then on the
 laptop:
-`hc machine add --name spike-worker --via 'ssh -J erdelyia@patika -i <key> -p 2223 dev@127.0.0.1'`.
+`hc machine add --name spike-worker --via 'ssh -J user@server -i <key> -p 2223 dev@127.0.0.1'`.
 
-- ✓ The laptop's herdr-core connects to the worker through `patika`
+- ✓ The laptop's herdr-core connects to the worker through `server`
   (`spike-worker connected`).
-- ✓ A terminal **started by `patika`'s core** on the worker (as the engine
+- ✓ A terminal **started by `server`'s core** on the worker (as the engine
   would, with `--no-parent` and `herdr.space`/`herdr.tab` labels) appears in
   the laptop's `hc ls` and **in the Herdr app**, in its own space, with live
   status (`blocked`, app `fake-agent`).
@@ -57,7 +57,7 @@ worker, so the engine's view and the native view stay consistent.
 
 - §7.10's **attach through the engine** can be built directly on herdr-core:
   the engine (on the control node) attaches to the worker's terminal; even a
-  laptop client could use `hc attach patika/<worker>/<t>` without the engine.
+  laptop client could use `hc attach server/<worker>/<t>` without the engine.
 - The **native path** in the Herdr app still needs the laptop's core to know
   the worker (ProxyJump), because relayed terminals don't appear in the app.
 - The **native path works** with `ProxyJump` and needs key-based login to the

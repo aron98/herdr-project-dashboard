@@ -5,17 +5,17 @@
 and tab? (Spec Q3, §7.6.)
 
 **Setup:** from the laptop,
-`hc run --on patika --bg --no-parent --keep --label herdr.space=board-spike --label herdr.tab=SPIKE-2 -- <fake agent>`.
+`hc run --on server --bg --no-parent --keep --label herdr.space=board-spike --label herdr.tab=SPIKE-2 -- <fake agent>`.
 The fake agent reports status with OSC 7501
 (`ESC ]7501;state=working:app=fake-agent ESC \`), then blocks on a question.
 
 ## Results
 
-- ✓ A new space `patika/board-spike` with tab `patika/SPIKE-2` appeared under
-  `patika` in the sidebar within seconds.
+- ✓ A new space `server/board-spike` with tab `server/SPIKE-2` appeared under
+  `server` in the sidebar within seconds.
 - ✓ The agent showed under **Needs you** with status `blocked` and app
   `fake-agent`, and the app posted its own "s2agent needs you" toast.
-- The space is named after the folder (`erdelyia`) and the tab after its
+- The space is named after the folder (the user's home folder name) and the tab after its
   number (`1`). `herdr-app do space.rename` and `tab.rename` work on these ids
   (`dash (board)`, `SPIKE-2 fake`).
 - Answering: `hc send` refuses while the agent is blocked unless `--force`,

@@ -4,14 +4,14 @@
 machines? (Spec §7.8.)
 
 **Setup:** `hc events --json --label board.run=s3` on the laptop, while a fake
-agent on `patika` went through `working → blocked → working → idle` and
+agent on `server` went through `working → blocked → working → idle` and
 exited.
 
 ## Results
 
 - `hc events` streams JSON-RPC notifications. The first line is a snapshot
   (`{"seq", "terminals": [...]}`), then one `event` per change, **including
-  terminals on other machines** (`patika/t7c`), filtered by label.
+  terminals on other machines** (`server/t7c`), filtered by label.
 - Event types seen: `created` (full terminal record with labels, argv, cwd,
   pid, parent), `status` (`{"status": {"app", "state"}}`, `null` when cleared),
   `turn` (each time the status leaves `working`), `labels`, `foreground`
@@ -28,7 +28,7 @@ exited.
 The terminal was started from another terminal, so herdr-core made that
 terminal its **parent**: `die_with_parent: true`, and herdr-core **typed
 notes into the parent** when the child blocked and exited
-(`<hc>patika/t7c s3agent is blocked …</hc>`).
+(`<hc>server/t7c s3agent is blocked …</hc>`).
 
 The engine itself runs in a kept herdr-core terminal. Without care, every run
 would be its child: runs would end when the engine restarts, and notes would
