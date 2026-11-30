@@ -117,7 +117,7 @@ infra     ▓▓░░░░░░░░  20%   ⚑ 5   ● 1   ⛔ 3
 | `⛔ n` | Tickets in an active state whose dependencies aren't done, or whose run is blocked |
 | `⏲` | Next scheduled run (§10), if any |
 
-The columns in detail (D?):
+The columns in detail (D38):
 - A leaf ticket is one that no ticket names as its `parent`, whatever its
   type: an epic without children counts, a story with tasks doesn't. A
   cancelled child still makes its parent not a leaf. The percentage is
