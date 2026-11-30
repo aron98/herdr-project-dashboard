@@ -61,6 +61,7 @@ The full layout is in the
 | `prompts/` | Built-in prompt templates |
 | `test/fixtures/` | Sample data folders |
 | `test/fake-runtime/` | A fake node runtime (and `hc` binary) for integration tests |
+| `test/docs/` | Tests of the repository's documents (links, commands, paths) |
 | `docs/` | Spec, plan, decisions, spike notes |
 | `.github/` | CI workflow and rulesets |
 
@@ -73,11 +74,11 @@ Packages are Bun workspaces named `@herdr-board/<name>`. Keep pure logic in
 Requires [Bun](https://bun.sh) 1.4.5 (pinned in `.bun-version`).
 
 ```sh
-bun install          # install dependencies
+bun install          # install dependencies (heavy: use load-lock, below)
 bun run lint         # Biome: lint and format check
 bun run format       # Biome: fix formatting and safe lint issues
 bun run typecheck    # TypeScript, strict
-bun test             # all tests
+bun test             # all tests (heavy: use load-lock, below)
 bun test <path>      # one test file
 ```
 
@@ -105,15 +106,20 @@ Work is done by agents in parallel, each on its own issue:
 ### Heavy commands
 
 Several agents share one machine. Run heavy commands (the full test suite,
-builds, dependency installs, benchmarks) through `load-lock` so they don't
-starve each other:
+builds, dependency installs, benchmarks) through
+[`load-lock`](https://github.com/aron98/load-lock), a machine-wide budget for
+heavy work, so they don't starve each other:
 
 ```sh
-load-lock run --reason "full test suite" -- bun test
+npm install -g @aron98/load-lock     # once per machine
+
 load-lock run --reason "install dependencies" -- bun install
+load-lock run --reason "full test suite" -- bun test
 ```
 
-Single quick test files and lint runs don't need it.
+If `load-lock` isn't installed (for example, a person working alone), run the
+command directly: `bun install`, `bun test`. Single quick test files, lint and
+typecheck don't need it.
 
 ### Scope and finishing
 
@@ -138,7 +144,9 @@ The strategy is in the
 [implementation plan, §4](docs/implementation-plan.md#4-testing-strategy).
 
 - Cover each acceptance criterion of the issue with tests.
-- Tests sit next to the code as `*.test.ts` and run with `bun test`.
+- Tests sit next to the code as `*.test.ts` and run with `bun test`. Tests
+  of the repository itself (for example, that this file's links resolve) are
+  in `test/docs/`.
 - `packages/core`: unit tests for every rule; property tests for file
   round-trips and dependency-order invariants.
 - `packages/engine`: integration tests with a temporary data folder and
@@ -165,15 +173,26 @@ Never change the spec silently, and never leave a spec item described as
 
 The Herdr app reads everything from `~/.config/herdr-app` and redraws itself
 from those files while it runs. herdr-core (`hc`) runs every terminal and
-agent. `herdr-app --help`, `herdr-app --skill` and `hc --help` describe both;
-the type files `~/.config/herdr-app/gpui-kit.d.ts` and `herdr.d.ts` are the
-truth for the mod API.
+agent.
+
+**The app's own manual is the source of truth for Herdr**, not this file.
+The app writes it on every start, matching the installed version:
+
+- `~/.config/herdr-app/AGENTS.md`: how the app works, layouts, mods, keys,
+  and how to change them safely.
+- `~/.config/herdr-app/herdr.d.ts`: the app's data and commands.
+- `~/.config/herdr-app/gpui-kit.d.ts`: the elements mods are built from.
+- `herdr-app --help`, `herdr-app --skill` and `hc --help`.
+
+Read them before writing or checking a mod. The rules below are taken from
+them and from the spikes (`docs/spikes/`); if they disagree, the app's manual
+wins.
 
 - **Check every mod** after each change:
   `herdr-app check mods/<board-name>`. It loads the mod once and reports what's
   wrong. Fix every error before you finish.
 - **Never edit shipped mods or layouts.** The mods and layouts that come with
-  Herdr (for example `layouts/main.json`, `mods/agents`, `mods/tabs`) are
+  Herdr (for example `~/.config/herdr-app/layouts/main.json`, `~/.config/herdr-app/mods/agents`) are
   Herdr's. Shipped layouts are read-only: to change one, clone it
   (`layout.clone`) into a personal layout, and ask the person before switching
   to it.

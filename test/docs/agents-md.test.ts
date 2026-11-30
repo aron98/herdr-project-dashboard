@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..", "..");
@@ -30,21 +30,26 @@ describe("AGENTS.md", () => {
     for (const name of named) expect(scripts).toContain(name);
   });
 
-  test("names every documented layout path that exists", () => {
-    for (const dir of [
-      "packages/core",
-      "packages/engine",
-      "packages/cli",
-      "packages/web",
-      "mods",
-      "omac",
-      "prompts",
-      "test/fixtures",
-      "test/fake-runtime",
-    ]) {
-      expect(agents).toContain(`\`${dir}/\``);
-      expect(existsSync(join(root, dir))).toBe(true);
-    }
+  test("every repository path it mentions exists", () => {
+    const repoPath = /`((?:packages|mods|omac|prompts|test|docs|\.github)(?:\/[\w.-]+)*\/?)`/g;
+    const paths = [...new Set([...agents.matchAll(repoPath)].map((m) => m[1] ?? ""))];
+    expect(paths).toContain("packages/core/");
+    for (const path of paths)
+      expect({ path, exists: existsSync(join(root, path)) }).toEqual({ path, exists: true });
+  });
+
+  test("its layout table covers every top-level package and folder", () => {
+    const layout = agents.slice(
+      agents.indexOf("## Repository layout"),
+      agents.indexOf("## Commands"),
+    );
+    const rows = [...layout.matchAll(/^\| `([^`]+)` \|/gm)].map((m) => m[1] ?? "");
+    const packages = readdirSync(join(root, "packages")).map((name) => `packages/${name}/`);
+    const testDirs = readdirSync(join(root, "test"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => `test/${entry.name}/`);
+    for (const dir of [...packages, ...testDirs, "mods/", "omac/", "prompts/", "docs/"])
+      expect(rows).toContain(dir);
   });
 
   test("is linked from README.md", () => {
