@@ -1,7 +1,7 @@
 /**
  * Inbox items (§3.1 Level 1, §11). They are derived, not stored. What is
  * stored, in `runtime/inbox.json`, are dismissals and the notices of events
- * that the files can't show afterwards (D?).
+ * that the files can't show afterwards (D40).
  */
 import { z } from "zod";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
@@ -89,7 +89,7 @@ export type InboxItem = z.infer<typeof InboxItemSchema>;
  * Kinds raised by an event the files can't show afterwards: a workflow change
  * moved the ticket, a merge failed, a schedule run was skipped, a ticket was
  * closed without human review, a node was unreachable. The engine records
- * them as notices (D?).
+ * them as notices (D40).
  */
 export const NOTICE_INBOX_KINDS = [
   "state_removed",

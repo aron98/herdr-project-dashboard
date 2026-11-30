@@ -1327,7 +1327,7 @@ workflow change moved a ticket (`state_removed`), a merge failed
 (`integration_failed`), a schedule run was skipped (`schedule_skipped`), a
 ticket was closed without human review (`auto_done`), a node was unreachable
 (`agent_stopped`, §7.3). For these the engine records a **notice** in
-`runtime/inbox.json` with the ticket and the state it was in. Its item is
+`runtime/inbox.json` with the ticket and the state it was in (D40). Its item is
 open while the ticket is still in that state; a `schedule_skipped` item while
 the schedule's open ticket isn't done or cancelled. Each notice is its own
 item, so dismissing one doesn't hide a later one of the same kind.

@@ -1,7 +1,7 @@
 /**
  * The inbox (§3.1 Level 1, §11): deriving items from tickets, runs, reviews,
  * drafts and the engine's notices, and ranking them. Pure functions; the
- * engine gathers the inputs and stores only notices and dismissals (D?).
+ * engine gathers the inputs and stores only notices and dismissals (D40).
  *
  * Where each kind comes from:
  *
