@@ -413,7 +413,7 @@ five allowed ones.
 | Integration | Engine with a temporary data folder and `fake-runtime` | `bun test`, in CI |
 | Mods | `herdr-app check` for every mod | Locally and in `board mods install`; CI can't run the app |
 | Web | Playwright: every page, desktop and phone viewports, three browser engines | In CI |
-| End to end | Real herdr-core, real agents, a scratch project | Manual checklist per milestone in `docs/e2e.md` |
+| End to end | Real herdr-core, real agents, a scratch project | Manual checklist per milestone in [`docs/e2e.md`](e2e.md) |
 | Visual | `herdr-app shot` in light and dark themes | Manual, screenshots attached to the pull request |
 
 ## 5. Risks
