@@ -89,4 +89,28 @@ not a continuation
   test("a level-3 heading of the same name is not the section", () => {
     expect(extractAcceptanceCriteria("### Acceptance criteria\n- [ ] a\n")).toBeNull();
   });
+
+  test("a setext heading ends the section (review of #90)", () => {
+    const body = "## Acceptance criteria\n- [ ] a\n\nNotes\n---\n- [ ] not a criterion\n";
+    expect(extractAcceptanceCriteria(body)?.map((c) => c.text)).toEqual(["a"]);
+    const level1 = "## Acceptance criteria\n- [ ] a\n\nPart two\n===\n- [ ] not a criterion\n";
+    expect(extractAcceptanceCriteria(level1)?.map((c) => c.text)).toEqual(["a"]);
+  });
+
+  test("a setext heading can start the section", () => {
+    const body = "Acceptance Criteria\n-------------------\n- [ ] a\n";
+    expect(extractAcceptanceCriteria(body)?.map((c) => c.text)).toEqual(["a"]);
+  });
+
+  test("a thematic break after a list is not a heading", () => {
+    const body = "## Acceptance criteria\n- [ ] a\n---\n- [ ] b\n\n---\n- [ ] c\n";
+    expect(extractAcceptanceCriteria(body)?.map((c) => c.text)).toEqual(["a", "b", "c"]);
+  });
+
+  test("a fence line with an info string doesn't close a code block", () => {
+    const body = "## Acceptance criteria\n```md\n```js\n- [ ] fake\n```\n- [ ] real\n";
+    expect(extractAcceptanceCriteria(body)?.map((c) => c.text)).toEqual(["real"]);
+    const tildes = "## Acceptance criteria\n~~~~\n~~~\n- [ ] fake\n```\n~~~~\n- [ ] real\n";
+    expect(extractAcceptanceCriteria(tildes)?.map((c) => c.text)).toEqual(["real"]);
+  });
 });
