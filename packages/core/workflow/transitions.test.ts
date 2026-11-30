@@ -25,6 +25,7 @@ function context(overrides: Partial<TransitionContext> = {}): TransitionContext 
   return {
     workflow: DEFAULT_WORKFLOW,
     now: NOW,
+    timezone: "UTC",
     statusOf: (key) => statuses[key],
     capacity: true,
     maxRounds: 3,
@@ -312,11 +313,24 @@ describe("canTransition: guards", () => {
 
   test("not_before_passed reads a date in the given time zone", () => {
     const late = new Date("2026-12-05T23:30:00Z");
-    expect(notBeforePassed("2026-12-06", late)).toBe(false);
+    expect(notBeforePassed("2026-12-06", late, "UTC")).toBe(false);
     expect(notBeforePassed("2026-12-06", late, "Europe/Berlin")).toBe(true);
     expect(
       notBeforePassed("2026-12-05", new Date("2026-12-05T03:00:00Z"), "America/New_York"),
     ).toBe(false);
+  });
+
+  test("not_before_passed reads a date in the host's time zone by default", () => {
+    const host = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    // Around every date boundary of the day, the default agrees with the host zone.
+    for (let hour = 0; hour < 48; hour++) {
+      const now = new Date(Date.UTC(2026, 11, 4, hour, 30));
+      expect(notBeforePassed("2026-12-05", now)).toBe(notBeforePassed("2026-12-05", now, host));
+    }
+    const ctx = context({ timezone: undefined });
+    expect(checkGuard("not_before_passed", ticket({ not_before: "2026-12-05" }), ctx)).toBe(
+      notBeforePassed("2026-12-05", NOW, host) || "not before 2026-12-05",
+    );
   });
 
   test("capacity", () => {

@@ -139,6 +139,18 @@ function checkWorkflow(workflow: Workflow, ctx: z.RefinementCtx, options: Workfl
     }
   }
 
+  // No transition from a state to itself: a ticket never moves to the state it
+  // is in, and `from = "*"` never matches it (decision D39).
+  for (const [i, t] of workflow.transitions.entries()) {
+    if (t.from === t.to) {
+      ctx.addIssue({
+        code: "custom",
+        message: `transition from ${t.from} to itself`,
+        path: ["transitions", i],
+      });
+    }
+  }
+
   // No two transitions with the same from, to, actor and guards. Different guards
   // are allowed: guards only combine with "and", so "or" takes two transitions,
   // as agent_review → human_review does in the default workflow (decision D34).

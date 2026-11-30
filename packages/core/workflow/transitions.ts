@@ -29,8 +29,9 @@ export interface TransitionContext {
   /** The current time, for `not_before_passed`. */
   now: Date;
   /**
-   * The time zone a date-only `not_before` is read in (an IANA name); UTC when
-   * left out. A date-only `not_before` has passed from midnight of that day.
+   * The time zone a date-only `not_before` is read in (an IANA name); the
+   * host's when left out, as for schedules (§10, decision D39). A date-only
+   * `not_before` has passed from midnight of that day.
    */
   timezone?: string | undefined;
   /** The state of another ticket of the project, or `undefined` if there is none. */
@@ -56,7 +57,10 @@ export interface TransitionContext {
 export type TransitionProblemCode =
   /** The ticket's state, or the target, isn't a state of the workflow. */
   | "unknown_state"
-  /** The ticket is already in the target state. */
+  /**
+   * The ticket is already in the target state. Validation rejects transitions
+   * from a state to itself, and `from = "*"` never matches it (decision D39).
+   */
   | "same_state"
   /** No transition leads from the ticket's state to the target. */
   | "no_transition"
@@ -80,7 +84,8 @@ export type TransitionCheck =
 
 /**
  * Whether `requester` may move `ticket` to the state `to` now (§6.2). Allowed if
- * some transition from the ticket's state (or from `*`) to `to` lists the
+ * some transition from the ticket's state (or from `*`, which means any state
+ * but `to`) to `to` lists the
  * requester's actor type and all its guards hold; that transition is returned.
  * Otherwise returns why not, without duplicates: for each candidate transition,
  * the actor problem or the guards that fail.
@@ -111,7 +116,8 @@ export function canTransition(
   if (reasons.size > 0) return { allowed: false, reasons: reasons.list() };
 
   const candidates = workflow.transitions.filter(
-    (t) => (t.from === ticket.status || t.from === ANY_STATE) && t.to === to,
+    (t) =>
+      t.to === to && (t.from === ticket.status || (t.from === ANY_STATE && to !== ticket.status)),
   );
   if (candidates.length === 0) {
     return {
@@ -233,20 +239,20 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * Whether `notBefore` is empty or in the past. A date-only value has passed
- * from the start of that day in `timezone` (UTC by default).
+ * from the start of that day in `timezone`, by default the host's (decision D39).
  */
 export function notBeforePassed(
   notBefore: string | null | undefined,
   now: Date,
-  timezone = "UTC",
+  timezone?: string,
 ): boolean {
   if (notBefore == null) return true;
   if (DATE_ONLY.test(notBefore)) return calendarDate(now, timezone) >= notBefore;
   return Date.parse(notBefore) <= now.getTime();
 }
 
-/** `YYYY-MM-DD` of `date` in `timezone`. */
-function calendarDate(date: Date, timezone: string): string {
+/** `YYYY-MM-DD` of `date` in `timezone`, or in the host's time zone. */
+function calendarDate(date: Date, timezone: string | undefined): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
     year: "numeric",

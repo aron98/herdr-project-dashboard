@@ -78,6 +78,14 @@ describe("workflow", () => {
     ]);
   });
 
+  test("rejects a transition from a state to itself", () => {
+    const wf = {
+      ...defaultWorkflow,
+      transitions: [...defaultWorkflow.transitions, { from: "todo", to: "todo", actor: ["human"] }],
+    };
+    expect(messages(wf)).toEqual(["transition from todo to itself"]);
+  });
+
   test("rejects two transitions with the same from, to, actor and guards", () => {
     const wf = {
       ...defaultWorkflow,
