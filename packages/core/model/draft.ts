@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   DateTimeSchema,
   IdSchema,
+  NonBlankStringSchema,
   PrioritySchema,
   TicketKeySchema,
   TicketTypeSchema,
@@ -30,7 +31,7 @@ export interface DraftTicket {
 export const DraftTicketSchema: z.ZodType<DraftTicket> = z.strictObject({
   ref: DraftRefSchema,
   type: TicketTypeSchema,
-  title: z.string().trim().min(1),
+  title: NonBlankStringSchema,
   body: z.string(),
   depends_on: z.array(z.union([TicketKeySchema, DraftRefSchema])).optional(),
   labels: z.array(z.string().min(1)).optional(),

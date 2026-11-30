@@ -1,6 +1,12 @@
 /** Review results (§5.4, §8.2), stored as `reviews/<KEY>/round-<n>.json`. */
 import { z } from "zod";
-import { DateTimeSchema, IdSchema, RiskSchema, TicketKeySchema } from "./common.ts";
+import {
+  DateTimeSchema,
+  IdSchema,
+  NonBlankStringSchema,
+  RiskSchema,
+  TicketKeySchema,
+} from "./common.ts";
 
 export const VERDICTS = ["pass", "reject"] as const;
 export const VerdictSchema = z.enum(VERDICTS);
@@ -14,7 +20,7 @@ export type Severity = z.infer<typeof SeveritySchema>;
 export const BLOCKING_SEVERITIES: readonly Severity[] = ["blocker", "major"];
 
 export const CriterionResultSchema = z.looseObject({
-  text: z.string().trim().min(1),
+  text: NonBlankStringSchema,
   met: z.boolean(),
   evidence: z.string().optional(),
 });
@@ -24,7 +30,7 @@ export const FindingSchema = z.looseObject({
   severity: SeveritySchema,
   file: z.string().min(1).optional(),
   line: z.int().positive().optional(),
-  title: z.string().trim().min(1),
+  title: NonBlankStringSchema,
   detail: z.string().optional(),
 });
 export type Finding = z.infer<typeof FindingSchema>;

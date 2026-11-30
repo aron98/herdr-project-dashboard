@@ -65,6 +65,9 @@ export const RunSchema = z
         path: ["ended_at"],
       });
     }
+    if (finished && run.ended_at === null) {
+      ctx.addIssue({ code: "custom", message: `a ${run.state} run has ended`, path: ["ended_at"] });
+    }
     if (TERMINAL_STATES.includes(run.state) && run.terminal === null) {
       ctx.addIssue({ code: "custom", message: "a started run has a terminal", path: ["terminal"] });
     }

@@ -86,6 +86,8 @@ describe("global config", () => {
   test.each([
     ["an unknown key", { max_agent: 3 }],
     ["a bad bind address", { bind: "localhost" }],
+    ["a port above 65535", { bind: "0.0.0.0:99999" }],
+    ["port 0", { bind: "127.0.0.1:0" }],
     ["a bad duration", { commit_interval: "30" }],
     ["a bad stop_grace", { stop_grace: "2 minutes" }],
     ["a bad due_warning", { due_warning: "-2d" }],
@@ -128,6 +130,17 @@ describe("global config", () => {
     ]);
   });
 
+  test("accepts IPv6 and the highest port", () => {
+    expect(messages(GlobalConfigSchema, { bind: "[::1]:65535" })).toEqual([]);
+  });
+
+  test("a node named self is the control node", () => {
+    const nodes = { self: { roles: ["worker"] }, homelab: { roles: ["control"] } };
+    expect(messages(GlobalConfigSchema, { nodes, default_node: "self" })).toContain(
+      "self is the control node and must have the control role",
+    );
+  });
+
   test("TLS certificate and key come together", () => {
     expect(messages(GlobalConfigSchema, { tls_cert: "/c.pem" })).toEqual([
       "tls_cert and tls_key are set together",
@@ -144,6 +157,10 @@ describe("agent profiles", () => {
     ["an unknown sandbox", { argv: ["x"], sandbox: "docker" }],
     ["an empty builtin prompt", { argv: ["x"], prompt: "builtin:" }],
     ["an absolute prompt path", { argv: ["x"], prompt: "/etc/prompt.md" }],
+    ["a prompt path in the home folder", { argv: ["x"], prompt: "~/x.md" }],
+    ["a prompt path that climbs out", { argv: ["x"], prompt: "../../etc/passwd" }],
+    ["a prompt path that climbs out midway", { argv: ["x"], prompt: "prompts/../../x.md" }],
+    ["a Windows prompt path", { argv: ["x"], prompt: "C:\\x.md" }],
     ["an omac profile with task = argv", { argv: ["x"], sandbox: "omac", task: "argv" }],
   ])("rejects %s", (_, value) => {
     expect(AgentProfileSchema.safeParse(value).success).toBe(false);
@@ -196,8 +213,24 @@ describe("project config", () => {
     expect(messages(ProjectConfigSchema, { ...projectExample, ...overrides })).toEqual([]);
   });
 
-  test("a project has a slug", () => {
-    expect(ProjectSchema.safeParse({ ...projectExample, slug: "dash" }).success).toBe(true);
-    expect(ProjectSchema.safeParse({ ...projectExample, slug: "Dash Board" }).success).toBe(false);
+  test("a project has a slug and an effective workflow", () => {
+    const workflow = {
+      states: [
+        { id: "todo", name: "To do", category: "todo" },
+        { id: "done", name: "Done", category: "done" },
+      ],
+      transitions: [{ from: "todo", to: "done", actor: ["human"] }],
+    };
+    const project = { ...projectExample, slug: "dash", workflow };
+    expect(messages(ProjectSchema, project)).toEqual([]);
+    expect(ProjectSchema.safeParse({ ...project, slug: "Dash Board" }).success).toBe(false);
+    expect(ProjectSchema.safeParse({ ...projectExample, slug: "dash" }).success).toBe(false);
+    const stuck = { ...project, workflow: { ...workflow, transitions: [] } };
+    expect(messages(ProjectSchema, stuck)).toEqual(["no done state can be reached from todo"]);
+  });
+
+  test("keeps the name as written", () => {
+    expect(ProjectConfigSchema.parse({ ...projectExample, name: " Dash " }).name).toBe(" Dash ");
+    expect(ProjectConfigSchema.safeParse({ ...projectExample, name: "  " }).success).toBe(false);
   });
 });

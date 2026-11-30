@@ -44,6 +44,8 @@ describe("review", () => {
     ["findings", [{ severity: "nit", title: "x", line: 0 }]],
     ["findings", [{ severity: "nit" }]],
     ["criteria", [{ text: "x" }]],
+    ["criteria", [{ text: "  ", met: true }]],
+    ["findings", [{ severity: "nit", title: " " }]],
     ["submitted", "today"],
   ])("rejects %s = %j", (field, value) => {
     expect(ReviewSchema.safeParse({ ...example, [field]: value }).success).toBe(false);

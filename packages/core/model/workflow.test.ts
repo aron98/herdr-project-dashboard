@@ -212,6 +212,7 @@ describe("workflow", () => {
       { states: [{ id: "x", name: "X", category: "done", colour: "red" }] },
     ],
     ["no states", { states: [] }],
+    ["a blank state name", { states: [{ id: "x", name: " ", category: "done" }] }],
   ])("rejects %s", (_, override) => {
     expect(WorkflowSchema.safeParse({ ...defaultWorkflow, ...override }).success).toBe(false);
   });

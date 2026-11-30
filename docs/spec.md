@@ -133,6 +133,8 @@ line: glyph, ticket key, title, why it is here, and age.
 | `human_review` | `◐` | A ticket entered the human review state |
 | `agent_blocked` | `⛔` | An agent run reports `blocked` (it is asking something) |
 | `agent_stopped` | `✕` | A run ended without submitting, or failed |
+| `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state (§6.4; informational) |
+| `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, so it stays in `human_review` (§8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
 | `draft` | `✎` | A breakdown proposal is ready for acceptance |
@@ -144,7 +146,8 @@ Actions per item:
 - **Open**: opens the ticket dialog on the right tab.
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
-- **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`).
+- **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`,
+  `state_removed`).
   The other kinds disappear when their cause is resolved.
 
 The inbox is shown as a sidebar block (personal layout) or as a popup opened
@@ -636,7 +639,9 @@ nothing maps names between the data folder, the API and the mods. Schemas
 validate but don't fill in defaults: defaults are layered (built-in < global <
 project, §12.2) where the values are used.
 
-`Run.kind`: `implement | review | plan`.
+`Project.workflow` is the project's effective workflow (§6.4).
+`Run.kind`: `implement | review | plan`; runs also record their `project` and,
+once submitted, the one-line `summary` from `board submit`.
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs and
@@ -855,7 +860,8 @@ keeps the default states. This keeps the effective workflow easy to predict.
   guards, like `agent_review → human_review` above.
 
 **Existing tickets after a workflow change:** if a ticket's state no longer
-exists, it moves to the first `todo` state and an inbox item explains why.
+exists, it moves to the first `todo` state and an inbox item
+`state_removed` explains why.
 
 ---
 
@@ -1209,7 +1215,7 @@ project, `[integrate] mode = …`:
 | Mode | Behaviour |
 |---|---|
 | `none` | The branch is left as it is. |
-| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with the ticket key and title as the commit message. If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item. |
+| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with the ticket key and title as the commit message. If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item `integration_failed`. |
 | `push` | Push `board/<KEY>` to the clone's remote, and open a pull request when the remote is GitHub and `gh` is available. |
 
 Whether the default should be `merge` or `none` is open question Q1.
@@ -1266,7 +1272,7 @@ Whether the default should be `merge` or `none` is open question Q1.
 
 Items are sorted by:
 1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
-   `agent_stopped` 70, `due` 60, `draft` 50, `triage` 40,
+   `agent_stopped` 70, `state_removed` 70, `integration_failed` 70, `due` 60, `draft` 50, `triage` 40,
    `schedule_skipped` 10, `auto_done` 5;
 2. the ticket's unblock count (§7.2), highest first;
 3. age, oldest first.
@@ -1315,7 +1321,7 @@ task = "argv"
 sandbox = "none"
 prompt = "builtin:plan"
 
-[nodes.self]                    # the control node (§4.3)
+[nodes.self]                    # the control node (§4.3); must have the control role
 roles = ["control", "worker"]
 
 [nodes.gpu-box]
@@ -1365,7 +1371,8 @@ follows the same order with its own files (§6.4).
 
 ### 12.3 Prompt templates
 
-`prompt` is `builtin:<name>` or a path relative to `~/.config/herdr-board/`.
+`prompt` is `builtin:<name>` or a path relative to `~/.config/herdr-board/`
+that stays inside it (no absolute paths, `~` or `..`).
 Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 `{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
 `{{board.submit}}` (the exact submit command).

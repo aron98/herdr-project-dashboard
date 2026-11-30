@@ -34,8 +34,15 @@ describe("schedule", () => {
     expect(paths({ ...example, cron: "0 0 6 * * MON-FRI" })).toEqual([]);
   });
 
+  test("keeps the cron as written", () => {
+    expect(ScheduleFrontMatterSchema.parse({ ...example, cron: " 0 6 * * 1 " }).cron).toBe(
+      " 0 6 * * 1 ",
+    );
+  });
+
   test.each([
     ["cron", "every monday"],
+    ["cron", "   "],
     ["cron", "0 6 * *"],
     ["timezone", "Mars/Olympus_Mons"],
     ["id", "Weekly Deps"],

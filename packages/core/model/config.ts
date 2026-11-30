@@ -1,7 +1,14 @@
 /** Global and project configuration, agent profiles and nodes (§4.3, §12). */
 import { z } from "zod";
-import { DurationSchema, IdSchema, KeyPrefixSchema, uniqueItems } from "./common.ts";
+import {
+  DurationSchema,
+  IdSchema,
+  KeyPrefixSchema,
+  NonBlankStringSchema,
+  uniqueItems,
+} from "./common.ts";
 import { InboxKindSchema } from "./inbox.ts";
+import { WorkflowSchema } from "./workflow.ts";
 
 // ── Agent profiles (§7.6, §7.9, §12.1) ────────────────────────────────────────
 
@@ -23,9 +30,15 @@ export const PromptRefSchema = z
   .refine((ref) => !ref.startsWith("builtin:") || IdSchema.safeParse(ref.slice(8)).success, {
     message: "builtin: must be followed by a template name",
   })
-  .refine((ref) => ref.startsWith("builtin:") || !ref.startsWith("/"), {
-    message: "a prompt path is relative to ~/.config/herdr-board/",
+  .refine((ref) => ref.startsWith("builtin:") || isInsideConfigDir(ref), {
+    message: "a prompt path is relative to ~/.config/herdr-board/ and stays inside it",
   });
+
+/** A relative path that can't leave the folder it is relative to. */
+function isInsideConfigDir(path: string): boolean {
+  if (path.startsWith("/") || path.startsWith("~") || /^[A-Za-z]:/.test(path)) return false;
+  return path.split(/[\\/]/).every((segment) => segment !== "..");
+}
 
 /**
  * An agent profile. Profiles are replaced as a whole (§12.2), so only `argv`
@@ -122,6 +135,10 @@ const overridableShape = {
   agents: AgentProfilesSchema.optional(),
 };
 
+function isPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
 // ── Global config: ~/.config/herdr-board/config.toml (§12.1) ──────────────────
 
 export const GlobalConfigSchema = z
@@ -130,6 +147,9 @@ export const GlobalConfigSchema = z
     bind: z
       .string()
       .regex(/^(\[[0-9a-fA-F:.]+\]|[^:\s]+):[0-9]{1,5}$/, "must be host:port")
+      .refine((bind) => isPort(Number(bind.slice(bind.lastIndexOf(":") + 1))), {
+        message: "the port must be between 1 and 65535",
+      })
       .optional(),
     tls_cert: z.string().optional(),
     tls_key: z.string().optional(),
@@ -151,6 +171,14 @@ export const GlobalConfigSchema = z
       });
     }
     if (!config.nodes) return;
+    const self = config.nodes[SELF_NODE];
+    if (self && !self.roles.includes("control")) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${SELF_NODE} is the control node and must have the control role`,
+        path: ["nodes", SELF_NODE, "roles"],
+      });
+    }
     const control = Object.entries(config.nodes).filter(([, n]) => n.roles.includes("control"));
     if (control.length !== 1) {
       ctx.addIssue({
@@ -188,7 +216,7 @@ export const ProjectNodeSchema = z.strictObject({
 export type ProjectNode = z.infer<typeof ProjectNodeSchema>;
 
 export const ProjectConfigSchema = z.strictObject({
-  name: z.string().trim().min(1),
+  name: NonBlankStringSchema,
   key_prefix: KeyPrefixSchema,
   repo: z.string().min(1),
   base_branch: z.string().min(1).optional(),
@@ -200,6 +228,12 @@ export const ProjectConfigSchema = z.strictObject({
 });
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
 
-/** A project: its settings and its slug, the name of its folder (§5.1). */
-export const ProjectSchema = ProjectConfigSchema.extend({ slug: IdSchema });
+/**
+ * A loaded project (§5.3): its settings, its slug (the name of its folder,
+ * §5.1) and its effective workflow (§6.4).
+ */
+export const ProjectSchema = ProjectConfigSchema.extend({
+  slug: IdSchema,
+  workflow: WorkflowSchema,
+});
 export type Project = z.infer<typeof ProjectSchema>;

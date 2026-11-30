@@ -11,6 +11,14 @@
  */
 import { z } from "zod";
 
+/**
+ * A string that isn't empty or only whitespace. It checks without trimming,
+ * so the parsed value is exactly the input (round trips, D33).
+ */
+export const NonBlankStringSchema = z
+  .string()
+  .refine((s) => s.trim().length > 0, { message: "must not be blank" });
+
 /** `<PREFIX>-<n>` (§5.2), such as `DASH-42`. */
 export const TICKET_KEY_PATTERN = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
 /** The `<PREFIX>` part of a ticket key (§12.2 `key_prefix`). */

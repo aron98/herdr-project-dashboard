@@ -7,6 +7,8 @@ export const INBOX_KINDS = [
   "human_review",
   "review_exhausted",
   "agent_stopped",
+  "state_removed",
+  "integration_failed",
   "due",
   "draft",
   "triage",
@@ -22,6 +24,8 @@ export const DEFAULT_INBOX_WEIGHTS: Readonly<Record<InboxKind, number>> = {
   human_review: 80,
   review_exhausted: 80,
   agent_stopped: 70,
+  state_removed: 70,
+  integration_failed: 70,
   due: 60,
   draft: 50,
   triage: 40,
@@ -30,7 +34,11 @@ export const DEFAULT_INBOX_WEIGHTS: Readonly<Record<InboxKind, number>> = {
 };
 
 /** Only informational kinds can be dismissed (§3.1). */
-export const DISMISSIBLE_INBOX_KINDS: readonly InboxKind[] = ["auto_done", "schedule_skipped"];
+export const DISMISSIBLE_INBOX_KINDS: readonly InboxKind[] = [
+  "auto_done",
+  "schedule_skipped",
+  "state_removed",
+];
 
 export const InboxItemSchema = z
   .strictObject({

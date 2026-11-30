@@ -19,7 +19,9 @@ const item = {
 describe("inbox", () => {
   test("every kind has a default weight (§11)", () => {
     expect(Object.keys(DEFAULT_INBOX_WEIGHTS).sort()).toEqual([...INBOX_KINDS].sort());
-    expect(DISMISSIBLE_INBOX_KINDS).toEqual(["auto_done", "schedule_skipped"]);
+    expect(DISMISSIBLE_INBOX_KINDS).toEqual(["auto_done", "schedule_skipped", "state_removed"]);
+    expect(DEFAULT_INBOX_WEIGHTS.state_removed).toBe(70);
+    expect(DEFAULT_INBOX_WEIGHTS.integration_failed).toBe(70);
   });
 
   test("accepts an item", () => {

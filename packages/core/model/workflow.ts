@@ -1,6 +1,6 @@
 /** Workflow: states, transitions, guards, effects and editor layout (§6). */
 import { z } from "zod";
-import { ActorSchema, IdSchema, uniqueItems } from "./common.ts";
+import { ActorSchema, IdSchema, NonBlankStringSchema, uniqueItems } from "./common.ts";
 
 export const STATE_CATEGORIES = ["todo", "active", "review", "done", "cancelled"] as const;
 export const StateCategorySchema = z.enum(STATE_CATEGORIES);
@@ -35,7 +35,7 @@ export const EFFECTS = ["dispatch", "review", "notify", "integrate", "cleanup"] 
 
 export const StateSchema = z.strictObject({
   id: IdSchema,
-  name: z.string().trim().min(1),
+  name: NonBlankStringSchema,
   category: StateCategorySchema,
   hidden_on_board: z.boolean().optional(),
   collapsed: z.boolean().optional(),

@@ -29,19 +29,15 @@ export type ScheduleTemplate = z.infer<typeof ScheduleTemplateSchema>;
 const CRON_FIELD = /^[0-9A-Za-z*/,?LW#-]+$/;
 
 /** Five fields, or six with seconds; nicknames like `@daily`. Full parsing happens in the scheduler. */
-export const CronSchema = z
-  .string()
-  .trim()
-  .refine(
-    (cron) => {
-      if (/^@(yearly|annually|monthly|weekly|daily|hourly)$/.test(cron)) return true;
-      const fields = cron.split(/\s+/);
-      return (
-        (fields.length === 5 || fields.length === 6) && fields.every((f) => CRON_FIELD.test(f))
-      );
-    },
-    { message: "must be a cron expression with 5 or 6 fields" },
-  );
+export const CronSchema = z.string().refine(
+  (raw) => {
+    const cron = raw.trim();
+    if (/^@(yearly|annually|monthly|weekly|daily|hourly)$/.test(cron)) return true;
+    const fields = cron.split(/\s+/);
+    return (fields.length === 5 || fields.length === 6) && fields.every((f) => CRON_FIELD.test(f));
+  },
+  { message: "must be a cron expression with 5 or 6 fields" },
+);
 
 export const TimeZoneSchema = z.string().refine(
   (tz) => {

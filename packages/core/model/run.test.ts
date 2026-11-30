@@ -37,6 +37,10 @@ describe("run", () => {
     ).toEqual([]);
   });
 
+  test.each(["submitted", "failed", "stopped", "cancelled"])("a %s run has ended", (state) => {
+    expect(messages({ ...working, state })).toEqual([`a ${state} run has ended`]);
+  });
+
   test("accepts a finished run", () => {
     const ended = { ...working, state: "submitted", ended_at: "2026-11-29T17:40:00Z" };
     expect(messages(ended)).toEqual([]);

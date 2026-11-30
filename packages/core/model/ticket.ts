@@ -4,6 +4,7 @@ import {
   DateOrDateTimeSchema,
   DateTimeSchema,
   IdSchema,
+  NonBlankStringSchema,
   PrioritySchema,
   RiskSchema,
   TicketKeySchema,
@@ -54,7 +55,7 @@ export function isValidParentType(child: TicketType, parent: TicketType): boolea
 /** The ticket fields that a schedule template (§5.5) and a ticket share. */
 export const ticketFieldShape = {
   type: TicketTypeSchema,
-  title: z.string().trim().min(1),
+  title: NonBlankStringSchema,
   parent: TicketKeySchema.nullish(),
   depends_on: z.array(TicketKeySchema).optional(),
   labels: z.array(LabelSchema).optional(),

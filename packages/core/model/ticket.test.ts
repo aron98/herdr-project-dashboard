@@ -52,6 +52,11 @@ describe("ticket front matter", () => {
     expect(parsed).toMatchObject({ estimate: 5, "x-team": "a" });
   });
 
+  test("keeps values as written, whitespace included", () => {
+    const parsed = TicketFrontMatterSchema.parse({ ...minimal, title: "  Hello  " });
+    expect(parsed.title).toBe("  Hello  ");
+  });
+
   test("does not fill in defaults", () => {
     const parsed = TicketFrontMatterSchema.parse(minimal);
     expect("priority" in parsed).toBe(false);
