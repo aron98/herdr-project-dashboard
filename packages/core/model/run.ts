@@ -1,0 +1,75 @@
+/** Agent runs (§5.3, §7.6, §7.8), recorded in `runtime/runs.jsonl`. */
+import { z } from "zod";
+import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
+
+/** Implementation (§7), review (§8) and planning (§9.1) runs. */
+export const RUN_KINDS = ["implement", "review", "plan"] as const;
+export const RunKindSchema = z.enum(RUN_KINDS);
+export type RunKind = z.infer<typeof RunKindSchema>;
+
+export const RUN_STATES = [
+  "starting",
+  "working",
+  "blocked",
+  "submitted",
+  "failed",
+  "stopped",
+  "cancelled",
+] as const;
+export const RunStateSchema = z.enum(RUN_STATES);
+export type RunState = z.infer<typeof RunStateSchema>;
+
+/** States in which a run is over; any other state is an unfinished run (§7.1). */
+export const FINISHED_RUN_STATES: readonly RunState[] = [
+  "submitted",
+  "failed",
+  "stopped",
+  "cancelled",
+];
+
+/** States only a run with a terminal can reach (§7.8); a run can fail or be cancelled before. */
+const TERMINAL_STATES: readonly RunState[] = ["working", "blocked", "submitted", "stopped"];
+
+export const RunSchema = z
+  .looseObject({
+    id: z.string().min(1),
+    kind: RunKindSchema,
+    project: IdSchema,
+    /** Null for planning runs, which belong to a project. */
+    ticket: TicketKeySchema.nullable(),
+    profile: IdSchema,
+    node: IdSchema,
+    /** The terminal's address, such as `gpu-box/t7`, once it has started. */
+    terminal: z.string().min(1).nullable(),
+    worktree: z.string().min(1).nullable(),
+    branch: z.string().min(1).nullable(),
+    state: RunStateSchema,
+    /** The one-line summary from `board submit`. */
+    summary: z.string().optional(),
+    started_at: DateTimeSchema,
+    ended_at: DateTimeSchema.nullable(),
+  })
+  .superRefine((run, ctx) => {
+    if (run.kind !== "plan" && run.ticket === null) {
+      ctx.addIssue({
+        code: "custom",
+        message: `a ${run.kind} run belongs to a ticket`,
+        path: ["ticket"],
+      });
+    }
+    const finished = FINISHED_RUN_STATES.includes(run.state);
+    if (!finished && run.ended_at !== null) {
+      ctx.addIssue({
+        code: "custom",
+        message: `a ${run.state} run hasn't ended`,
+        path: ["ended_at"],
+      });
+    }
+    if (TERMINAL_STATES.includes(run.state) && run.terminal === null) {
+      ctx.addIssue({ code: "custom", message: "a started run has a terminal", path: ["terminal"] });
+    }
+    if (run.ended_at !== null && Date.parse(run.ended_at) < Date.parse(run.started_at)) {
+      ctx.addIssue({ code: "custom", message: "a run ends after it starts", path: ["ended_at"] });
+    }
+  });
+export type Run = z.infer<typeof RunSchema>;

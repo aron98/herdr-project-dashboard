@@ -565,9 +565,9 @@ Rules:
 classDiagram
     class Project {
         slug
-        keyPrefix
+        key_prefix
         repo
-        defaultNode
+        default_node
         workflow
     }
     class Ticket {
@@ -576,12 +576,12 @@ classDiagram
         title
         status
         parent
-        dependsOn[]
+        depends_on[]
         labels[]
         priority
         risk
-        agentPolicy
-        notBefore
+        agent
+        not_before
         due
         body
     }
@@ -595,8 +595,8 @@ classDiagram
         worktree
         branch
         state
-        startedAt
-        endedAt
+        started_at
+        ended_at
     }
     class Review {
         ticket
@@ -610,7 +610,7 @@ classDiagram
         id
         cron
         timezone
-        spawnInto
+        spawn_into
         template
     }
     class InboxItem {
@@ -628,6 +628,13 @@ classDiagram
     Schedule "1" --> "*" Ticket : spawns
 ```
 
+The types and their zod schemas live in `packages/core/model/`. They use the
+same field names as the files and the API (snake_case where a file has it), so
+nothing maps names between the data folder, the API and the mods. Schemas
+validate but don't fill in defaults: defaults are layered (built-in < global <
+project, §12.2) where the values are used.
+
+`Run.kind`: `implement | review | plan`.
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs and
@@ -830,7 +837,9 @@ keeps the default states. This keeps the effective workflow easy to predict.
 - Every state referenced by a transition exists.
 - At least one `done` state can be reached from every `todo` state.
 - Every effect's profile exists.
-- No two transitions with the same `from`, `to` and actor.
+- No two transitions with the same `from`, `to`, actor and guards. Guards
+  only combine with "and", so an "or" takes two transitions with different
+  guards, like `agent_review → human_review` above.
 
 **Existing tickets after a workflow change:** if a ticket's state no longer
 exists, it moves to the first `todo` state and an inbox item explains why.
@@ -1148,7 +1157,7 @@ terminal address is among the app's agents, it uses the native path.
    - `verdict` is `pass` or `reject`;
    - `pass` is invalid if any finding is `blocker` or `major`, or any
      criterion is `met: false`. The engine turns such a result into `reject`
-     and notes it;
+     and notes why in `verdict_note`;
    - `risk` is `low`, `med` or `high`.
 4. The engine stores the review as `round-<n>.json` and takes the `system`
    transition its guards allow (§6.4).
@@ -1160,7 +1169,7 @@ Finding severities: `blocker`, `major`, `minor`, `nit`.
 - On `reject`, the ticket goes back to `in_progress`, and a rework run starts
   with the same profile, in the same worktree. `.board/ticket.md` then includes
   the findings.
-- `max_review_rounds` (default 3) limits the loop. After the last rejected
+- `[review] max_rounds` (default 3, §12) limits the loop. After the last rejected
   round, the ticket goes to `human_review` with an inbox item
   `review_exhausted`.
 

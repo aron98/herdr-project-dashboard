@@ -1,0 +1,89 @@
+/** Review results (§5.4, §8.2), stored as `reviews/<KEY>/round-<n>.json`. */
+import { z } from "zod";
+import { DateTimeSchema, IdSchema, RiskSchema, TicketKeySchema } from "./common.ts";
+
+export const VERDICTS = ["pass", "reject"] as const;
+export const VerdictSchema = z.enum(VERDICTS);
+export type Verdict = z.infer<typeof VerdictSchema>;
+
+export const SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
+export const SeveritySchema = z.enum(SEVERITIES);
+export type Severity = z.infer<typeof SeveritySchema>;
+
+/** Findings of these severities make a `pass` invalid (§8.2). */
+export const BLOCKING_SEVERITIES: readonly Severity[] = ["blocker", "major"];
+
+export const CriterionResultSchema = z.looseObject({
+  text: z.string().trim().min(1),
+  met: z.boolean(),
+  evidence: z.string().optional(),
+});
+export type CriterionResult = z.infer<typeof CriterionResultSchema>;
+
+export const FindingSchema = z.looseObject({
+  severity: SeveritySchema,
+  file: z.string().min(1).optional(),
+  line: z.int().positive().optional(),
+  title: z.string().trim().min(1),
+  detail: z.string().optional(),
+});
+export type Finding = z.infer<typeof FindingSchema>;
+
+const submissionShape = {
+  verdict: VerdictSchema,
+  risk: RiskSchema,
+  criteria: z.array(CriterionResultSchema),
+  findings: z.array(FindingSchema),
+};
+
+/** What the reviewer submits with `board review submit` (§8.2). */
+export const ReviewSubmissionSchema = z.looseObject({
+  ticket: TicketKeySchema.optional(),
+  ...submissionShape,
+});
+export type ReviewSubmission = z.infer<typeof ReviewSubmissionSchema>;
+
+/** A stored review round: the submission completed by the engine (§5.4). */
+export const ReviewSchema = z.looseObject({
+  ticket: TicketKeySchema,
+  round: z.int().positive(),
+  run: z.string().min(1),
+  profile: IdSchema,
+  /** `<branch>@<commit>`, such as `main@3f2c1a0`. */
+  base: z.string().min(1),
+  head: z.string().min(1),
+  ...submissionShape,
+  submitted: DateTimeSchema,
+  /** Set when the engine turned a `pass` into a `reject` (§8.2). */
+  verdict_note: z.string().optional(),
+});
+export type Review = z.infer<typeof ReviewSchema>;
+
+/**
+ * Reasons a `pass` is invalid: a blocker or major finding, or an unmet
+ * criterion (§8.2). The engine turns such a pass into a `reject`.
+ */
+export function passViolations(review: Pick<ReviewSubmission, "criteria" | "findings">): string[] {
+  const reasons: string[] = [];
+  for (const f of review.findings) {
+    if (BLOCKING_SEVERITIES.includes(f.severity)) reasons.push(`${f.severity} finding: ${f.title}`);
+  }
+  for (const c of review.criteria) {
+    if (!c.met) reasons.push(`criterion not met: ${c.text}`);
+  }
+  return reasons;
+}
+
+/** Applies the rule of §8.2: an invalid `pass` becomes a `reject`, with a note why. */
+export function enforceVerdict<T extends ReviewSubmission>(
+  review: T,
+): Omit<T, "verdict"> & { verdict: Verdict; verdict_note?: string | undefined } {
+  if (review.verdict !== "pass") return review;
+  const reasons = passViolations(review);
+  if (reasons.length === 0) return review;
+  return {
+    ...review,
+    verdict: "reject",
+    verdict_note: `pass turned into reject: ${reasons.join("; ")}`,
+  };
+}

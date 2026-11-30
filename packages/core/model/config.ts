@@ -1,0 +1,194 @@
+/** Global and project configuration, agent profiles and nodes (§4.3, §12). */
+import { z } from "zod";
+import { DurationSchema, IdSchema, KeyPrefixSchema, uniqueItems } from "./common.ts";
+import { InboxKindSchema } from "./inbox.ts";
+
+// ── Agent profiles (§7.6, §7.9, §12.1) ────────────────────────────────────────
+
+export const TASK_DELIVERIES = ["argv", "send"] as const;
+export const TaskDeliverySchema = z.enum(TASK_DELIVERIES);
+export type TaskDelivery = z.infer<typeof TaskDeliverySchema>;
+
+export const SANDBOXES = ["none", "omac"] as const;
+export const SandboxSchema = z.enum(SANDBOXES);
+export type Sandbox = z.infer<typeof SandboxSchema>;
+
+/** The profiles the default workflow and the planner use. */
+export const BUILTIN_PROFILES = ["implementer", "reviewer", "planner"] as const;
+
+/** `builtin:<name>` or a path relative to `~/.config/herdr-board/` (§12.3). */
+export const PromptRefSchema = z
+  .string()
+  .min(1)
+  .refine((ref) => !ref.startsWith("builtin:") || IdSchema.safeParse(ref.slice(8)).success, {
+    message: "builtin: must be followed by a template name",
+  })
+  .refine((ref) => ref.startsWith("builtin:") || !ref.startsWith("/"), {
+    message: "a prompt path is relative to ~/.config/herdr-board/",
+  });
+
+/**
+ * An agent profile. Profiles are replaced as a whole (§12.2), so only `argv`
+ * is required; `task` defaults to `send` for omac profiles and to `argv`
+ * otherwise, `sandbox` to `none`.
+ */
+export const AgentProfileSchema = z
+  .strictObject({
+    argv: z.array(z.string().min(1)).min(1),
+    task: TaskDeliverySchema.optional(),
+    sandbox: SandboxSchema.optional(),
+    prompt: PromptRefSchema.optional(),
+  })
+  .superRefine((profile, ctx) => {
+    if (profile.sandbox === "omac" && profile.task === "argv") {
+      ctx.addIssue({
+        code: "custom",
+        message: 'omac profiles must use task = "send" (§7.9)',
+        path: ["task"],
+      });
+    }
+  });
+export type AgentProfile = z.infer<typeof AgentProfileSchema>;
+
+export function effectiveTaskDelivery(profile: AgentProfile): TaskDelivery {
+  return profile.task ?? (profile.sandbox === "omac" ? "send" : "argv");
+}
+
+const AgentProfilesSchema = z.record(IdSchema, AgentProfileSchema);
+
+// ── Nodes (§4.3) ──────────────────────────────────────────────────────────────
+
+export const NODE_ROLES = ["control", "worker", "client"] as const;
+export const NodeRoleSchema = z.enum(NODE_ROLES);
+export type NodeRole = z.infer<typeof NodeRoleSchema>;
+
+/** The control node's name when the engine runs on it (§12.1). */
+export const SELF_NODE = "self";
+
+export const NodeSchema = z.strictObject({
+  roles: z
+    .array(NodeRoleSchema)
+    .min(1)
+    .superRefine((roles, ctx) => uniqueItems(roles, ctx)),
+  /** The machine's name in `hc machine ls` on the control node. */
+  runtime: z.string().min(1).optional(),
+  max_agents: z.int().positive().optional(),
+});
+export type Node = z.infer<typeof NodeSchema>;
+
+// ── Shared sections ───────────────────────────────────────────────────────────
+
+export const HUMAN_REVIEW_POLICIES = ["risk", "always", "never"] as const;
+export const HumanReviewPolicySchema = z.enum(HUMAN_REVIEW_POLICIES);
+export type HumanReviewPolicy = z.infer<typeof HumanReviewPolicySchema>;
+
+export const ReviewConfigSchema = z.strictObject({
+  human: HumanReviewPolicySchema.optional(),
+  max_rounds: z.int().positive().optional(),
+});
+export type ReviewConfig = z.infer<typeof ReviewConfigSchema>;
+
+export const INTEGRATE_MODES = ["none", "merge", "push"] as const;
+export const IntegrateModeSchema = z.enum(INTEGRATE_MODES);
+export type IntegrateMode = z.infer<typeof IntegrateModeSchema>;
+
+/** Built-in defaults for values the configs may leave out. */
+export const CONFIG_DEFAULTS = {
+  data_dir: "~/.local/share/herdr-board",
+  bind: "127.0.0.1:7317",
+  default_node: SELF_NODE,
+  max_agents: 3,
+  max_reviewers: 2,
+  commit_interval: "30s",
+  worktree_root: "~/.herdr-board/worktrees",
+  review: { human: "risk", max_rounds: 3 },
+  integrate: { mode: "merge" },
+} as const;
+
+// ── Global config: ~/.config/herdr-board/config.toml (§12.1) ──────────────────
+
+export const GlobalConfigSchema = z
+  .strictObject({
+    data_dir: z.string().min(1).optional(),
+    bind: z
+      .string()
+      .regex(/^(\[[0-9a-fA-F:.]+\]|[^:\s]+):[0-9]{1,5}$/, "must be host:port")
+      .optional(),
+    tls_cert: z.string().optional(),
+    tls_key: z.string().optional(),
+    default_node: IdSchema.optional(),
+    max_agents: z.int().positive().optional(),
+    max_reviewers: z.int().positive().optional(),
+    commit_interval: DurationSchema.optional(),
+    worktree_root: z.string().min(1).optional(),
+    review: ReviewConfigSchema.optional(),
+    agents: AgentProfilesSchema.optional(),
+    nodes: z.record(IdSchema, NodeSchema).optional(),
+    inbox: z
+      .strictObject({ weights: z.partialRecord(InboxKindSchema, z.number()).optional() })
+      .optional(),
+  })
+  .superRefine((config, ctx) => {
+    if (Boolean(config.tls_cert) !== Boolean(config.tls_key)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "tls_cert and tls_key are set together",
+        path: [config.tls_cert ? "tls_key" : "tls_cert"],
+      });
+    }
+    if (!config.nodes) return;
+    const control = Object.entries(config.nodes).filter(([, n]) => n.roles.includes("control"));
+    if (control.length !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        message: `exactly one node has the control role, found ${control.length}`,
+        path: ["nodes"],
+      });
+    }
+    // `self` names the control node even when it is declared under another name.
+    const defaultNode = config.default_node ?? SELF_NODE;
+    const node =
+      config.nodes[defaultNode] ?? (defaultNode === SELF_NODE ? control[0]?.[1] : undefined);
+    if (!node && defaultNode !== SELF_NODE) {
+      ctx.addIssue({
+        code: "custom",
+        message: `unknown node ${defaultNode}`,
+        path: ["default_node"],
+      });
+    } else if (node && !node.roles.includes("worker")) {
+      ctx.addIssue({
+        code: "custom",
+        message: `default node ${defaultNode} must have the worker role`,
+        path: ["default_node"],
+      });
+    }
+  });
+export type GlobalConfig = z.infer<typeof GlobalConfigSchema>;
+
+// ── Project config: projects/<slug>/project.toml (§12.2) ──────────────────────
+
+export const ProjectNodeSchema = z.strictObject({
+  /** Path of the project's clone on that node (§7.5). */
+  clone: z.string().min(1),
+});
+export type ProjectNode = z.infer<typeof ProjectNodeSchema>;
+
+export const ProjectConfigSchema = z.strictObject({
+  name: z.string().trim().min(1),
+  key_prefix: KeyPrefixSchema,
+  repo: z.string().min(1),
+  base_branch: z.string().min(1).optional(),
+  default_node: IdSchema.optional(),
+  max_agents: z.int().positive().optional(),
+  max_reviewers: z.int().positive().optional(),
+  keep_worktrees: DurationSchema.optional(),
+  nodes: z.record(IdSchema, ProjectNodeSchema).optional(),
+  review: ReviewConfigSchema.optional(),
+  integrate: z.strictObject({ mode: IntegrateModeSchema.optional() }).optional(),
+  agents: AgentProfilesSchema.optional(),
+});
+export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
+
+/** A project: its settings and its slug, the name of its folder (§5.1). */
+export const ProjectSchema = ProjectConfigSchema.extend({ slug: IdSchema });
+export type Project = z.infer<typeof ProjectSchema>;
