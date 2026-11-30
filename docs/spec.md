@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Draft for review |
-| Version | 0.2 |
+| Version | 0.3 |
 | Date | 2026-11-30 |
 | Companion documents | [Implementation plan](implementation-plan.md), [Decision log](decisions.md) |
 
@@ -96,9 +96,10 @@ flowchart LR
 
 - The **Dock badge** shows the number of open inbox items (`setBadge`). It is
   cleared when there are none.
-- The **pulse drawer** floats at the edge of the window (a floating block with
-  `peek`). The peeking part shows, per project, a colored dot and the `⚑`
-  count. When hovered, it slides out and shows one row per project:
+- The **pulse drawer** floats on the right edge of the tab area (a floating
+  block with `peek` on the layout's `main` block, so it doesn't cover the tab
+  bar; spike S5). About 66 px peek out: per project, the `⚑` count and a
+  coloured dot. When hovered, it slides out and shows one row per project:
 
 ```
 dash      ▓▓▓▓▓▓░░░░  58%   ⚑ 3   ● 2   ⛔ 1   ⏲ Mon 06:00
@@ -232,6 +233,11 @@ The mods register palette entries ("Board: open project…", "Board: inbox",
 "Board: new ticket", "Board: new from prompt"). Default keys are suggested in
 a `keys.json` that ships with the mods. The installer merges it and asks
 before taking a key the person already uses.
+
+The pulse drawer needs a floating block in the person's layout. Herdr's own
+layouts are read-only, so the installer adds it to a personal layout. If the
+person uses the shipped `main` layout, it offers to clone it first
+(`layout.clone`) and asks before switching.
 
 ---
 
@@ -797,7 +803,7 @@ sequenceDiagram
     D->>S: create Run (starting), mint run token
     D->>S: transition ticket refined → in_progress (actor: agent)
     D->>H: hc exec --on M (clone, fetch, worktree add)
-    D->>H: hc run --on M --bg --keep --cwd worktree<br/>--label board.run=… --label board.ticket=…<br/>--label herdr.space=… --label herdr.tab=…<br/>-- <profile argv>
+    D->>H: hc run --on M --bg --keep --no-parent --cwd worktree<br/>--label board.run=… --label board.ticket=…<br/>--label herdr.space=… --label herdr.tab=…<br/>-- <profile argv>
     H->>M: start terminal
     H-->>D: address (node/t7)
     D->>S: Run.terminal = node/t7, state working
@@ -807,14 +813,23 @@ sequenceDiagram
     D->>S: Run submitted; transition in_progress → agent_review
 ```
 
+- **No parent:** runs are always started with `--no-parent`. The engine runs
+  in a herdr-core terminal itself; without the flag every run would be its
+  child, end when the engine restarts (`die_with_parent`), and herdr-core would
+  type status notes into the engine's input (spike S3).
 - **Labels:** every run terminal carries `board.run=<id>`,
   `board.ticket=<KEY>` and `board.project=<slug>`. It also carries
-  `herdr.space` and `herdr.tab` labels, so that a Herdr app connected to that
-  worker (§7.10) shows it in a space per project and a tab per ticket (to be
-  confirmed in spike S2 of the plan).
+  `herdr.space=board-<project>` and `herdr.tab=<KEY>`, so that a Herdr app
+  connected to that worker (§7.10) shows it in a space per project and a tab
+  per ticket (confirmed in spike S2). The app names such spaces after the
+  folder and tabs by number; the board mod renames the ones it finds
+  (`space.rename`, `tab.rename`) to the project name and ticket key, because
+  the engine can't control the app (it may run on another node).
 - **Task delivery:** the profile decides how the agent gets its task: `argv`
   (appended as the last argument) or `send` (typed in with `hc send` once the
-  agent reports `idle`).
+  agent reports `idle`). `hc send` wraps the text in `<hc from="…">` tags,
+  which agents read fine. Where text must arrive verbatim, the engine uses
+  `hc keys`.
 - **Environment:** the run gets `BOARD_URL`, `BOARD_TOKEN` (run-scoped),
   `BOARD_TICKET` and `BOARD_RUN`.
 
@@ -834,8 +849,11 @@ Profiles can point to their own template (§12.3).
 
 ### 7.8 Tracking runs
 
-- The engine follows `hc events` and maps agent status changes of labelled
-  terminals onto runs:
+- The engine follows `hc events --label board.project=…` on the control node.
+  It receives `created`, `status`, `turn`, `labels`, `foreground` and
+  `finished` events for terminals on every worker, each with a `seq` it keeps
+  as a resume cursor (spike S3). A `turn` event (the status left `working`)
+  starts the stop-grace timer. Status changes map onto runs:
 
 | hc agent status | Run state | Inbox |
 |---|---|---|
@@ -863,17 +881,18 @@ Each agent profile has `sandbox = "none" | "omac"`:
 - `omac`: the agent is started through omac-herdr, which runs it in an omac
   sandbox.
 
-omac compatibility needs three things, to be confirmed in spike S4 of the plan:
-1. omac-herdr can be started non-interactively with a working directory, an
-   agent, a model and a task.
-2. The sandboxed agent can reach the engine (API or `board` CLI). The expected
-   route is an omac skill with a sidecar that forwards requests to the engine
-   and holds the run token outside the sandbox.
-3. The terminal can still carry the `board.*` labels, or the engine can match
-   it to the run otherwise.
+Spike S4 found what omac compatibility needs:
 
-Until these are confirmed, `sandbox = "omac"` profiles are rejected at
-validation with a clear message.
+| Need | State | Work |
+|---|---|---|
+| Non-interactive start in the worktree | ✓ `omac-herdr start <harness> --workdir <dir> [--profile <p>]` | None |
+| Task | omac-herdr has no task option for its own agents | Omac profiles must use `task = "send"` |
+| Model | Not selectable per launch | Add an option to omac-herdr that passes extra harness arguments (`--model …`) |
+| Reaching the engine | Network access from the sandbox goes through omac's approval prompts | A small omac skill with a sidecar, **`board-bridge`**: it forwards `board submit`, `board review submit`, `board ticket new` and `board draft submit` to the engine through omac's facade, and holds the run token outside the sandbox. Same pattern as omac-herdr's herdr-bridge. |
+| Labels on the run's terminal | ✓ omac-herdr runs inside the terminal herdr-core started, so `board.*` labels stay | None |
+
+Until the model option and `board-bridge` exist, `sandbox = "omac"` profiles
+are rejected at validation with a clear message.
 
 ### 7.10 Reaching an agent
 
@@ -923,14 +942,23 @@ flowchart LR
 - `board nodes connect` sets this up: it prints the SSH config entries for
   every worker (with `ProxyJump` through the control node where needed) and
   runs `hc machine add` for each after confirmation. It never edits
-  `~/.ssh/config` without asking.
+  `~/.ssh/config` without asking. It first checks that the client logs in to
+  the control node with a key: herdr-core can't use connections that ask for
+  a password (spike S6).
+- herdr-core can relay some operations on a known terminal address through
+  the control node (`hc read`, `get`, `send` and `attach` on
+  `patika/<worker>/<t>`), but not listing, events or starting terminals, and
+  the Herdr app doesn't show relayed terminals (spike S6). So the native path
+  needs the client's herdr-core to know each worker directly.
 - This needs the person's SSH key to be accepted on the workers, which is
   normal, because they are the person's own nodes.
 
 **2. Board and web board: attach through the engine.**
 - `GET /v1/runs/:id/attach` upgrades to a WebSocket that carries the agent's
   raw terminal stream in both directions, plus resize messages. The engine
-  opens the stream with the node runtime's `attach`.
+  opens the stream with the node runtime's `attach`; herdr-core's attach works
+  across the control node to a worker (spike S6). Authentication as for all
+  WebSockets (§13.2).
 - On connect, the engine first sends the recent history (`read`, default 2,000
   lines), then the live stream.
 - The web board shows it in a terminal view in the browser, so an agent can be
@@ -1195,10 +1223,14 @@ token_file = "~/.config/herdr-board/token"
   if they are loopback, private (RFC 1918, CGNAT `100.64.0.0/10` as used by
   Tailscale) or link-local. Anything else is refused at start-up, unless
   `allow_public_bind = true`, which also logs a warning on every start.
-- **Change feed:** `GET /v1/events?since=<cursor>` is a long poll. It returns
-  at once if there are changes after `cursor`, otherwise after up to 25 s with
-  no changes. Each response has a new cursor. `GET /v1/events/stream` offers
-  the same as Server-Sent Events for clients that support streaming.
+- **Change feed**, two forms with the same content:
+  - `GET /v1/events?since=<cursor>` is a long poll. It returns at once if there
+    are changes after `cursor`, otherwise after **20 s** with no changes. Each
+    response has a new cursor. (Mods' `fetch` gives up after about 30 s, spike
+    S1.)
+  - `GET /v1/events/ws` is a WebSocket that pushes the same changes as they
+    happen. The mods use it when available and fall back to the long poll.
+- Server-Sent Events are not offered: mods' `fetch` can't stream (spike S1).
 
 ### 13.2 Authentication
 
@@ -1209,7 +1241,11 @@ token_file = "~/.config/herdr-board/token"
 
 - The human token is generated at first start and written to
   `~/.config/herdr-board/token` with mode `0600`.
-- Tokens are sent as `Authorization: Bearer <token>`.
+- HTTP requests send tokens as `Authorization: Bearer <token>`.
+- WebSockets can't: the Herdr app refuses credential headers on WebSocket
+  connections (spike S1). The client sends the token as its **first message**
+  (`{"token": "…"}`); the engine closes the socket if no valid token arrives
+  within 5 s. Tokens are never put in URLs, which end up in logs.
 - Run tokens are random, stored only in memory and `runtime/runs.jsonl` (with
   restrictive permissions), and revoked when the run ends.
 
@@ -1240,7 +1276,7 @@ token_file = "~/.config/herdr-board/token"
 | `GET /v1/projects/:slug/schedules` / `POST` / `PATCH` / `DELETE` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `GET /v1/drafts/:id` / `POST /v1/drafts/:id/accept` / `DELETE` | Drafts |
-| `GET /v1/events?since=` / `GET /v1/events/stream` | Change feed |
+| `GET /v1/events?since=` / `GET /v1/events/ws` | Change feed: long poll / WebSocket |
 
 Errors: `{ "error": { "code": "guard_failed", "message": "…", "details": {…} } }`
 with suitable HTTP status codes.
@@ -1308,8 +1344,8 @@ mapping:
 | Id | Question | Proposal |
 |---|---|---|
 | Q1 | Default integration mode when a ticket is done | `merge` (squash into the base branch in the project clone) |
-| Q2 | omac details: non-interactive start with task and model; route from the sandbox to the engine | A small omac skill with a sidecar that forwards to the engine; spike S4 |
-| Q3 | Do `herdr.space`/`herdr.tab` labels on a worker's terminal create a space and tab per project and ticket in a Herdr app connected to that worker? | Verify in spike S2; fall back to opening tabs from the board mod |
-| Q4 | Can mods use streaming `fetch` for SSE? | Long poll is the default (§13.1); verify in spike S1 |
+| Q2 | omac details | **Answered** by spike S4: task via `send`; a model option in omac-herdr and a `board-bridge` omac skill are needed (§7.9) |
+| Q3 | Do `herdr.space`/`herdr.tab` labels create spaces and tabs in the app? | **Yes** (spike S2); the board mod renames them (§7.6) |
+| Q4 | Can mods stream? | **No** streaming `fetch`; long poll ≤ 20 s and WebSocket instead (spike S1, §13.1) |
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
-| Q6 | herdr-core mentions relays and multi-hop routes. Can a laptop's core reach a worker *through* the control node's core, without SSH access to the worker? | Verify in spike S6; if yes, `board nodes connect` can use it instead of `ProxyJump` |
+| Q6 | Can a laptop's core reach a worker through the control node's core? | **Partly** (spike S6): read, send and attach on known addresses, but no listing, events or Herdr app integration, so the native path uses `ProxyJump`. The `ProxyJump` test itself is still open (needs key login to the control node). |

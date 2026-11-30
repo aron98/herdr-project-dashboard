@@ -1,6 +1,6 @@
 # Decision log
 
-Decisions made while brainstorming (2026-11-29 and 2026-11-30). New decisions are added at
+Decisions made while brainstorming and from the spikes (2026-11-29 and 2026-11-30). New decisions are added at
 the bottom, and the spec is updated in the same pull request.
 
 | Id | Decision | Why |
@@ -26,3 +26,8 @@ the bottom, and the spec is updated in the same pull request.
 | D19 | herdr-core is the **node runtime** behind a small interface, not the model the spec is written in. | Keeps the engine's logic independent of `hc` command lines and testable with a fake runtime. |
 | D20 | **Two ways to reach an agent:** the Herdr app uses SSH (with `ProxyJump` through the control node) for native terminals; the board and web board attach through the engine over a WebSocket. | Native experience where SSH exists; the engine path works everywhere, including phones. |
 | D21 | **One engine per person.** Others run their own engine; sharing an engine stays out of scope. | Keeps auth simple (one human token) without blocking sharing later. |
+| D22 | Agent runs are started with `--no-parent`. | Otherwise they are children of the engine's terminal: they end when it restarts and herdr-core types notes into the engine's input (spike S3). |
+| D23 | Change feed: long poll (≤ 20 s) and a WebSocket; no Server-Sent Events. WebSocket tokens go in the first message. | Mods' `fetch` can't stream and gives up after ~30 s; the app refuses credential headers on WebSockets (spike S1). |
+| D24 | The board mod names the spaces and tabs that agent runs create in the Herdr app. | Labels create them (spike S2), but the engine can't control the app from another node. |
+| D25 | omac support needs a model option in omac-herdr and a `board-bridge` omac skill; until then omac profiles are rejected. | Found in spike S4; keeps sandboxed agents' engine access behind omac's facade. |
+| D26 | The pulse drawer floats on the tab area (`main` block), peeking about 66 px; the installer uses a personal layout. | Spike S5: on the root it covers the tab bar; shipped layouts are read-only. |

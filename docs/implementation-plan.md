@@ -111,7 +111,9 @@ Tasks:
   green on `main`, add it as a required status check to the `main` ruleset.
 - `docs/decisions.md` kept up to date; spike notes in `docs/spikes/`.
 
-Spikes (each ends with a short note and a yes/no):
+Spikes (each ends with a short note and a yes/no). **Done on 2026-11-30**;
+results in [`docs/spikes/`](spikes/README.md). Open: the `ProxyJump` part of
+S6.
 
 | Spike | Question | Answers |
 |---|---|---|
@@ -153,8 +155,8 @@ everything the views need.
 - Store: data folder layout (§5.1), lock, atomic writes, ticket key counter,
   batched git auto-commit, watching for manual edits.
 - API: auth (human token), all read endpoints, ticket create, update and
-  transition (human actor only for now), change feed (long poll; SSE if S1
-  says yes), `/v1/health`.
+  transition (human actor only for now), change feed (long poll and
+  WebSocket, §13.1), `/v1/health`.
 - CLI: `init`, `engine start | status`, `project add`, `ticket new | show |
   list | edit | move`, `inbox`, `workflow show | validate`.
 - Start-up as a kept herdr-core terminal: `board engine start` runs
@@ -230,8 +232,10 @@ sequenceDiagram
 - Runs: start, labels, run tokens, tracking via `hc events`, stop grace,
   reconciliation, restart and cancel.
 - `board submit`; actor `agent` for transitions.
-- Sandbox `none`; sandbox `omac` if S4 succeeded, otherwise rejected at
-  validation with a message.
+- Sandbox `none`. Sandbox `omac` (§7.9) needs two pieces of work found in
+  spike S4: an option in omac-herdr to pass extra harness arguments (for the
+  model), and the `board-bridge` omac skill with its sidecar. Until both
+  exist, omac profiles are rejected at validation.
 - Reaching an agent (§7.10): `board nodes connect` for the native path;
   the attach WebSocket and `board attach` for the fallback; "Go to agent"
   in the mods picks the path.
@@ -350,7 +354,7 @@ agent can be answered from the phone through the attach view.
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| gpui-kit limits (streaming, complex drag and drop, graph drawing) | M3, M4, M9 harder | Spikes S1 and S5 first; long poll as the safe default; the workflow editor is last |
+| gpui-kit limits (complex drag and drop, graph drawing) | M4, M9 harder | Streaming was settled by S1 (long poll and WebSocket); the workflow editor is last |
 | The Herdr app or hc changes their APIs | Mods or the hc adapter break | All hc calls in one adapter; the app's `.d.ts` checked on upgrade; `min` versions documented |
 | omac can't be used non-interactively | No sandboxed runs | Spike S4 early; `sandbox = "none"` works without it |
 | Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
