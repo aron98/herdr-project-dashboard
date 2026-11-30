@@ -353,6 +353,41 @@ describe("dispatchOrder", () => {
     expect(keys(dispatchOrder(tickets, tickets, isDone))).toEqual(["A-2", "A-1"]);
   });
 
+  test("with a cycle, a ticket off the cycle still waits for it", () => {
+    const tickets = [
+      ticket("A-1", { depends_on: ["A-2"] }),
+      ticket("A-2", { depends_on: ["A-1"] }),
+      ticket("A-3", { depends_on: ["A-1"], priority: 1 }),
+    ];
+    expect(keys(dispatchOrder(tickets, tickets, isDone))).toEqual(["A-1", "A-2", "A-3"]);
+  });
+
+  test("property: with cycles, a ticket comes after every dependency not on its cycle", () => {
+    fc.assert(
+      fc.property(
+        graphArb,
+        fc.array(fc.boolean(), { minLength: 9, maxLength: 9 }),
+        (tickets, pick) => {
+          const ready = tickets.filter((_, i) => pick[i]);
+          const order = dispatchOrder(ready, tickets, isDone);
+          expect(keys(order).toSorted()).toEqual(keys(ready).toSorted());
+
+          const reach = closure(tickets);
+          const index = new Map(tickets.map((t, i) => [t.key, i]));
+          const position = new Map(order.map((t, p) => [t.key, p]));
+          for (const a of ready) {
+            for (const b of ready) {
+              const [i, j] = [index.get(a.key) as number, index.get(b.key) as number];
+              if (reach[i]?.[j] && !reach[j]?.[i]) {
+                expect(position.get(b.key) as number).toBeLessThan(position.get(a.key) as number);
+              }
+            }
+          }
+        },
+      ),
+    );
+  });
+
   test("property: the order is a topological order of the ready tickets", () => {
     fc.assert(
       fc.property(
@@ -411,5 +446,45 @@ describe("dispatchOrder", () => {
         }
       }),
     );
+  });
+});
+
+describe("performance", () => {
+  const SIZE = 5000;
+  const LIMIT_MS = 50;
+
+  function timed(tickets: T[]): number {
+    const start = performance.now();
+    const order = dispatchOrder(tickets, tickets, isDone);
+    const elapsed = performance.now() - start;
+    expect(order).toHaveLength(tickets.length);
+    return elapsed;
+  }
+
+  test(`orders a ${SIZE}-ticket chain in under ${LIMIT_MS} ms`, () => {
+    const tickets = Array.from({ length: SIZE }, (_, i) =>
+      ticket(`T-${i + 1}`, { depends_on: i === 0 ? [] : [`T-${i}`] }),
+    );
+    expect(timed(tickets)).toBeLessThan(LIMIT_MS);
+  });
+
+  test(`orders a ${SIZE}-ticket random DAG in under ${LIMIT_MS} ms`, () => {
+    // A fixed seed (LCG) so the graph is the same on every run.
+    let seed = 42;
+    const random = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const tickets = Array.from({ length: SIZE }, (_, i) =>
+      ticket(`T-${i + 1}`, {
+        priority: (1 + Math.floor(random() * 4)) as 1 | 2 | 3 | 4,
+        done: random() < 0.2,
+        depends_on:
+          i === 0
+            ? []
+            : [...new Set(Array.from({ length: 3 }, () => `T-${1 + Math.floor(random() * i)}`))],
+      }),
+    );
+    expect(timed(tickets)).toBeLessThan(LIMIT_MS);
   });
 });
