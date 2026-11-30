@@ -206,7 +206,7 @@ describe("validateWorkflow", () => {
 describe("loadWorkflow", () => {
   test("without files, the effective workflow is the default", () => {
     expect(ok(loadWorkflow({ profiles }))).toEqual(DEFAULT_WORKFLOW);
-    expect(ok(loadWorkflow({ global: null, project: null }))).toEqual(DEFAULT_WORKFLOW);
+    expect(ok(loadWorkflow({ global: null, project: null, profiles }))).toEqual(DEFAULT_WORKFLOW);
   });
 
   test("a global file replaces the default for every project", () => {
@@ -256,8 +256,62 @@ category = "done"
     const result = loadWorkflow({ project, profiles });
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.problems.every((p) => p.source === "effective")).toBe(true);
+    // The offending transitions are the built-in ones the project file kept.
+    expect(result.problems.every((p) => p.source === "builtin")).toBe(true);
     expect(result.problems.map((p) => p.message)).toContain("unknown state triage");
+  });
+
+  test("names the file that supplied the offending section", () => {
+    const global = `
+[[transitions]]
+from = "todo"
+to = "nowhere"
+actor = ["human"]
+`;
+    const project = `
+[[states]]
+id = "todo"
+name = "To do"
+category = "todo"
+on_enter = [{ effect = "dispatch", profile = "ghost" }]
+
+[[states]]
+id = "done"
+name = "Done"
+category = "done"
+`;
+    const result = loadWorkflow({ global, project, profiles });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems).toEqual([
+      { source: "global", path: "transitions.0.to", message: "unknown state nowhere" },
+      {
+        source: "project",
+        path: "states.0.on_enter.0.profile",
+        message: "unknown agent profile ghost",
+      },
+      { source: "project", path: "states.0", message: "no done state can be reached from todo" },
+    ]);
+  });
+
+  test("a rule broken by the built-in default names it", () => {
+    const result = loadWorkflow({ profiles: ["implementer"] });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems).toEqual([
+      {
+        source: "builtin",
+        path: "states.4.on_enter.0.profile",
+        message: "unknown agent profile reviewer",
+      },
+    ]);
+  });
+
+  test("validateWorkflow on its own reports the effective workflow", () => {
+    const result = validateWorkflow({ ...DEFAULT_WORKFLOW, transitions: [] }, { profiles });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.every((p) => p.source === "effective")).toBe(true);
   });
 
   test("checks effect profiles against the given profiles", () => {
@@ -268,7 +322,7 @@ category = "done"
   });
 
   test("reports problems in both files together, before building the workflow", () => {
-    const result = loadWorkflow({ global: "states = 1", project: "not toml =" });
+    const result = loadWorkflow({ global: "states = 1", project: "not toml =", profiles });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.problems.map((p) => p.source)).toEqual(["global", "project"]);
