@@ -1318,8 +1318,8 @@ cause is resolved:
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
-| `agent_stopped` | A `stopped` or `failed` run | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); a planning run's until it is restarted or cancelled |
-| `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled |
+| `agent_stopped` | A `stopped` or `failed` run | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
+| `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 
 The other kinds come from events the files can't show afterwards: a
@@ -1327,10 +1327,15 @@ workflow change moved a ticket (`state_removed`), a merge failed
 (`integration_failed`), a schedule run was skipped (`schedule_skipped`), a
 ticket was closed without human review (`auto_done`), a node was unreachable
 (`agent_stopped`, §7.3). For these the engine records a **notice** in
-`runtime/inbox.json` with the ticket and the state it was in (D40). Its item is
-open while the ticket is still in that state; a `schedule_skipped` item while
-the schedule's open ticket isn't done or cancelled. Each notice is its own
-item, so dismissing one doesn't hide a later one of the same kind.
+`runtime/inbox.json` with the ticket, the state it was in and when it was
+raised (D40). Its item is open while the ticket has stayed in that state
+since then, judged by when the ticket entered its current state (from its
+history, or its `updated` time), so leaving the state and coming back later
+doesn't revive it. A `schedule_skipped` item is open while the schedule's
+open ticket isn't done or cancelled. Each notice is its own item, so
+dismissing one doesn't hide a later one of the same kind. The engine drops a
+notice only once it is resolved; one whose project or ticket it can't see
+is kept.
 
 Toasts (§3.2) go only to new items of the kinds listed there (D32).
 

@@ -78,6 +78,10 @@ describe("inbox", () => {
     expect(InboxNoticeSchema.safeParse({ ...notice, kind: "human_review" }).success).toBe(false);
     expect(InboxNoticeSchema.safeParse({ ...notice, status: undefined }).success).toBe(false);
     expect(InboxNoticeSchema.safeParse({ ...notice, schedule: "weekly-deps" }).success).toBe(true);
+    // schedule_skipped doesn't need the ticket's state.
+    const skipped = { ...notice, kind: "schedule_skipped" as const, schedule: "weekly-deps" };
+    const { status: _, ...withoutStatus } = skipped;
+    expect(InboxNoticeSchema.safeParse(withoutStatus).success).toBe(true);
   });
 
   test("runtime/inbox.json: notices and dismissals", () => {

@@ -14,13 +14,14 @@
  * | `agent_stopped` | a `stopped` or `failed` run, or a notice ("node unreachable", §7.3) | see below |
  * | `due` | a ticket with `due` within `due_warning` (§10) | it isn't done or cancelled |
  * | `draft` | a draft (§9.1) | it is accepted or discarded |
- * | `state_removed`, `integration_failed`, `auto_done` | a notice | the ticket is still in the notice's state |
+ * | `state_removed`, `integration_failed`, `auto_done` | a notice | the ticket has stayed in the notice's state since it was raised |
  * | `schedule_skipped` | a notice | the schedule's open ticket isn't done or cancelled |
  *
  * A stopped or failed run of a ticket stays in the inbox while it is the
  * ticket's latest run and the ticket is still in an `active` or `review`
  * state, so restarting, taking over or cancelling resolves it (§7.8). A
- * planning run stays until it is restarted or cancelled.
+ * stopped or failed planning run stays while no later planning run of the
+ * project has started, so restarting or cancelling resolves it.
  */
 
 import { unblockCounts } from "../graph/index.ts";
@@ -43,7 +44,14 @@ import type { State, StateCategory, Workflow } from "../model/workflow.ts";
 
 /** The ticket fields the inbox reads; a full `Ticket` fits. */
 export type InboxTicket = Pick<Ticket, "key" | "status" | "created" | "updated"> &
-  Partial<Pick<Ticket, "depends_on" | "due">>;
+  Partial<Pick<Ticket, "depends_on" | "due">> & {
+    /**
+     * When the ticket entered its current state, from its history. When left
+     * out, `updated` stands in: any later change then counts as leaving the
+     * state, so a notice can end early but never comes back.
+     */
+    entered_at?: string | undefined;
+  };
 
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "ticket" | "state" | "started_at" | "ended_at">;
@@ -167,7 +175,7 @@ function projectCandidates(
 
   // Notices whose cause still holds.
   const notices = allNotices.filter(
-    (n) => n.project === project.slug && noticeOpen(n, tickets.get(n.ticket), category),
+    (n) => n.project === project.slug && noticeState(n, tickets.get(n.ticket), category) === "open",
   );
   for (const n of notices) {
     add(
@@ -190,9 +198,9 @@ function projectCandidates(
   const latestReview = latestReviews(project.reviews ?? []);
   const warning = durationMs(project.dueWarning);
   for (const ticket of project.tickets) {
+    // A ticket in a state the workflow doesn't have counts as not done (D38).
     const state = states.get(ticket.status);
-    if (!state) continue;
-    if (notifies(state)) {
+    if (state && notifies(state)) {
       const review = latestReview.get(ticket.key);
       if (state.category === "review") {
         if (review?.verdict === "reject" && review.round >= project.maxRounds) {
@@ -222,7 +230,7 @@ function projectCandidates(
         );
       }
     }
-    if (ticket.due != null && state.category !== "done" && state.category !== "cancelled") {
+    if (ticket.due != null && state?.category !== "done" && state?.category !== "cancelled") {
       const due = dueTime(ticket.due, project.timezone);
       if (due !== null && now.getTime() >= due - warning) {
         add(
@@ -241,6 +249,9 @@ function projectCandidates(
   // Runs (§7.8).
   const runs = project.runs ?? [];
   const latestRun = latestRuns(runs);
+  const latestPlan = runs
+    .filter((r) => r.ticket === null)
+    .reduce((max, r) => Math.max(max, Date.parse(r.started_at)), Number.NEGATIVE_INFINITY);
   for (const run of runs) {
     const ticket = run.ticket === null ? undefined : tickets.get(run.ticket);
     if (run.ticket !== null && !ticket) continue;
@@ -259,6 +270,9 @@ function projectCandidates(
         if (latestRun.get(ticket.key) !== run) continue;
         const c = category(ticket);
         if (c !== "active" && c !== "review") continue;
+      } else if (Date.parse(run.started_at) < latestPlan) {
+        // A later planning run started: this one was restarted or replaced.
+        continue;
       }
       add(
         {
@@ -291,18 +305,25 @@ function notifies(state: State): boolean {
   return (state.on_enter ?? []).some((e) => e.effect === "notify");
 }
 
-/** Whether a notice's cause still holds (see {@link InboxNoticeSchema}). */
-function noticeOpen(
+/**
+ * Whether a notice's cause still holds (see {@link InboxNoticeSchema}):
+ * `unknown` when its ticket is missing from the input, so nothing can be
+ * proven either way.
+ */
+function noticeState(
   notice: InboxNotice,
   ticket: InboxTicket | undefined,
   category: (ticket: InboxTicket) => StateCategory | undefined,
-): boolean {
-  if (!ticket) return false;
+): "open" | "resolved" | "unknown" {
+  if (!ticket) return "unknown";
   if (notice.kind === "schedule_skipped") {
     const c = category(ticket);
-    return c !== "done" && c !== "cancelled";
+    return c !== "done" && c !== "cancelled" ? "open" : "resolved";
   }
-  return ticket.status === notice.status;
+  if (ticket.status !== notice.status) return "resolved";
+  // Still in that state, but did it leave and come back after the notice?
+  const entered = Date.parse(ticket.entered_at ?? ticket.updated);
+  return entered <= Date.parse(notice.since) ? "open" : "resolved";
 }
 
 /** Each ticket's review with the highest round. */
@@ -348,18 +369,37 @@ export function dueTime(due: string, timezone?: string): number | null {
   return ms;
 }
 
+const formats = new Map<string | undefined, Intl.DateTimeFormat>();
+
+/**
+ * A formatter for `timezone`, made once per zone. An unknown zone falls back
+ * to the host's, so one bad project setting can't break the whole inbox.
+ */
+function zoneFormat(timezone: string | undefined): Intl.DateTimeFormat {
+  let format = formats.get(timezone);
+  if (!format) {
+    const options: Intl.DateTimeFormatOptions = {
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    };
+    try {
+      format = new Intl.DateTimeFormat("en-US", { ...options, timeZone: timezone });
+    } catch {
+      format = zoneFormat(undefined);
+    }
+    formats.set(timezone, format);
+  }
+  return format;
+}
+
 /** The time zone's offset from UTC at `ms`, in milliseconds. */
 function zoneOffset(ms: number, timezone: string | undefined): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).formatToParts(new Date(ms));
+  const parts = zoneFormat(timezone).formatToParts(new Date(ms));
   const part = (type: string) => Number(parts.find((p) => p.type === type)?.value);
   const asUtc = Date.UTC(
     part("year"),
@@ -401,14 +441,21 @@ export function dismissInboxItem(
 
 /**
  * `runtime/inbox.json` without what no longer matters: notices whose cause
- * is resolved, and dismissals of items that are gone.
+ * is provably resolved, and dismissals that match no remaining notice. A
+ * notice whose project or ticket is missing from `input` is kept, so a
+ * partial view never loses notices.
  */
 export function pruneInbox(input: InboxInput): InboxFile {
-  const open = new Set(candidates(input).map((c) => c.item.id));
-  return {
-    notices: (input.notices ?? []).filter((n) => open.has(noticeItemId(n))),
-    dismissed: (input.dismissed ?? []).filter((d) => open.has(d.id)),
-  };
+  const projects = new Map(input.projects.map((p) => [p.slug, p]));
+  const notices = (input.notices ?? []).filter((n) => {
+    const project = projects.get(n.project);
+    if (!project) return true;
+    const states = new Map(project.workflow.states.map((s) => [s.id, s.category]));
+    const ticket = project.tickets.find((t) => t.key === n.ticket);
+    return noticeState(n, ticket, (t) => states.get(t.status)) !== "resolved";
+  });
+  const kept = new Set(notices.map(noticeItemId));
+  return { notices, dismissed: (input.dismissed ?? []).filter((d) => kept.has(d.id)) };
 }
 
 /**

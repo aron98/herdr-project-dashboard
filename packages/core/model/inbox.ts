@@ -102,22 +102,39 @@ export const InboxNoticeKindSchema = z.enum(NOTICE_INBOX_KINDS);
 export type InboxNoticeKind = z.infer<typeof InboxNoticeKindSchema>;
 
 /**
- * An event the engine raised. Its inbox item stays while the cause holds:
- * `schedule_skipped` while its ticket (the schedule's open one) isn't done or
- * cancelled, every other kind while its ticket is still in `status`.
+ * An event the engine raised, at `since`. Its inbox item stays while the
+ * cause holds: `schedule_skipped` while its ticket (the schedule's open one)
+ * isn't done or cancelled; every other kind while its ticket has stayed in
+ * `status` since the notice was raised, so a later return to that state
+ * doesn't bring it back. The engine raises a notice at or after the change
+ * it reports.
  */
-export const InboxNoticeSchema = z.strictObject({
-  kind: InboxNoticeKindSchema,
-  project: IdSchema,
-  ticket: TicketKeySchema,
-  /** The ticket's state when the event happened (for `state_removed`, the state it moved to). */
-  status: IdSchema,
-  /** For `schedule_skipped`: the schedule whose run was skipped. */
-  schedule: IdSchema.optional(),
-  /** Why the item is here, such as "node unreachable" (§7.3). */
-  reason: z.string().optional(),
-  since: DateTimeSchema,
-});
+export const InboxNoticeSchema = z
+  .strictObject({
+    kind: InboxNoticeKindSchema,
+    project: IdSchema,
+    ticket: TicketKeySchema,
+    /**
+     * The ticket's state when the event happened (for `state_removed`, the
+     * state it moved to). Not used for `schedule_skipped`.
+     */
+    status: IdSchema.optional(),
+    /** For `schedule_skipped`: the schedule whose run was skipped. */
+    schedule: IdSchema.optional(),
+    /** Why the item is here, such as "node unreachable" (§7.3). */
+    reason: z.string().optional(),
+    /** When the notice was raised. */
+    since: DateTimeSchema,
+  })
+  .superRefine((notice, ctx) => {
+    if (notice.kind !== "schedule_skipped" && notice.status === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: `a ${notice.kind} notice names the ticket's state`,
+        path: ["status"],
+      });
+    }
+  });
 export type InboxNotice = z.infer<typeof InboxNoticeSchema>;
 
 export const InboxDismissalSchema = z.strictObject({ id: z.string().min(1), at: DateTimeSchema });

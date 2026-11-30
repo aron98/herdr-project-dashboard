@@ -210,7 +210,7 @@ describe("inbox kinds", () => {
     expect(inbox([project({ tickets: [ticket("DASH-1", "cancelled")], runs: [stopped] })])).toEqual(
       [],
     );
-    // A stopped planning run stays until it is restarted or cancelled.
+    // A stopped planning run stays until a later planning run starts or it is cancelled.
     const plan = run("p1", null, { state: "failed", ended_at: "2026-11-30T11:00:00Z" });
     expect(kinds(inbox([project({ runs: [plan] })]))).toEqual(["agent_stopped p1"]);
   });
@@ -426,6 +426,121 @@ describe("ranking (§11)", () => {
       ["triage", 90],
       ["human_review", 80],
     ]);
+  });
+});
+
+describe("regressions (PR #94 review)", () => {
+  test("a restarted planning run clears its agent_stopped item", () => {
+    const p0 = run("p0", null, {
+      state: "submitted",
+      started_at: "2026-11-30T08:00:00Z",
+      ended_at: "2026-11-30T09:00:00Z",
+    });
+    const p1 = run("p1", null, { state: "failed", ended_at: "2026-11-30T11:00:00Z" });
+    const p2 = run("p2", null, {
+      state: "submitted",
+      started_at: "2026-11-30T12:00:00Z",
+      ended_at: "2026-11-30T13:00:00Z",
+    });
+    // An earlier planning run doesn't hide a later failure.
+    expect(kinds(inbox([project({ runs: [p0, p1] })]))).toEqual(["agent_stopped p1"]);
+    // A later one (the restart) clears it.
+    expect(inbox([project({ runs: [p0, p1, p2] })])).toEqual([]);
+    // Another project's planning runs don't.
+    expect(kinds(inbox([project({ runs: [p1] }), project({ slug: "infra", runs: [p2] })]))).toEqual(
+      ["agent_stopped p1"],
+    );
+  });
+
+  test("due is raised for a ticket in a state the workflow doesn't have (D38)", () => {
+    const items = inbox([project({ tickets: [ticket("DASH-1", "ghost", { due: "2026-11-30" })] })]);
+    expect(kinds(items)).toEqual(["due DASH-1"]);
+  });
+
+  describe("a notice counts only while the ticket has stayed in its state", () => {
+    const raised = "2026-11-30T10:00:00Z";
+    const autoDone: InboxNotice = {
+      kind: "auto_done",
+      project: "dash",
+      ticket: "DASH-1",
+      status: "done",
+      since: raised,
+    };
+    const removed: InboxNotice = { ...autoDone, kind: "state_removed", status: "todo" };
+
+    test("from the ticket's history", () => {
+      const stayed = ticket("DASH-1", "done", {
+        entered_at: raised,
+        updated: "2026-12-01T09:00:00Z",
+      });
+      expect(kinds(inbox([project({ tickets: [stayed] })], { notices: [autoDone] }))).toEqual([
+        "auto_done DASH-1",
+      ]);
+      // Reopened, then approved by a human: done again, but not auto-done.
+      const back = ticket("DASH-1", "done", { entered_at: "2026-12-01T09:00:00Z" });
+      expect(inbox([project({ tickets: [back] })], { notices: [autoDone] })).toEqual([]);
+      // Left todo and came back.
+      const again = ticket("DASH-1", "todo", { entered_at: "2026-12-01T09:00:00Z" });
+      expect(inbox([project({ tickets: [again] })], { notices: [removed] })).toEqual([]);
+    });
+
+    test("from `updated` when the history isn't given", () => {
+      const same = ticket("DASH-1", "done", { updated: raised });
+      expect(kinds(inbox([project({ tickets: [same] })], { notices: [autoDone] }))).toEqual([
+        "auto_done DASH-1",
+      ]);
+      const later = ticket("DASH-1", "done", { updated: "2026-12-01T09:00:00Z" });
+      expect(inbox([project({ tickets: [later] })], { notices: [autoDone] })).toEqual([]);
+      expect(
+        pruneInbox({ projects: [project({ tickets: [later] })], notices: [autoDone], now: NOW }),
+      ).toEqual({ notices: [], dismissed: [] });
+    });
+  });
+
+  test("pruning keeps notices whose project or ticket isn't in its input", () => {
+    const at = "2026-12-01T13:00:00Z";
+    const missingTicket: InboxNotice = {
+      kind: "state_removed",
+      project: "dash",
+      ticket: "DASH-7",
+      status: "todo",
+      since: T0,
+    };
+    const missingProject: InboxNotice = { ...missingTicket, project: "infra", ticket: "INFRA-1" };
+    const skipped: InboxNotice = {
+      kind: "schedule_skipped",
+      project: "dash",
+      ticket: "DASH-8",
+      schedule: "weekly-deps",
+      since: T0,
+    };
+    const dismissed = [
+      { id: noticeItemId(missingTicket), at },
+      { id: noticeItemId(missingProject), at },
+      { id: "auto_done:dash/DASH-9@2026-11-01T00:00:00Z", at },
+    ];
+    const pruned = pruneInbox({
+      projects: [project({ tickets: [ticket("DASH-8", "done")] })],
+      notices: [missingTicket, missingProject, skipped],
+      dismissed,
+      now: NOW,
+    });
+    expect(pruned).toEqual({
+      notices: [missingTicket, missingProject],
+      dismissed: dismissed.slice(0, 2),
+    });
+  });
+
+  test("an unknown time zone falls back to the host's instead of throwing", () => {
+    expect(dueTime("2026-12-20", "Not/AZone")).toBe(dueTime("2026-12-20"));
+    const items = inbox([
+      project({
+        timezone: "Not/AZone",
+        tickets: [ticket("DASH-1", "todo", { due: "2026-11-30" })],
+      }),
+      project({ slug: "infra", tickets: [ticket("INFRA-1", "triage")] }),
+    ]);
+    expect(kinds(items)).toEqual(["due DASH-1", "triage INFRA-1"]);
   });
 });
 
