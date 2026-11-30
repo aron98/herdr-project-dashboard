@@ -1,0 +1,54 @@
+import { describe, expect, test } from "bun:test";
+import type { Workflow } from "../model/workflow.ts";
+import { DEFAULT_WORKFLOW } from "./default.ts";
+import { firstTodoState, remapTickets } from "./remap.ts";
+
+describe("remapTickets", () => {
+  test("leaves tickets in existing states alone", () => {
+    const tickets = DEFAULT_WORKFLOW.states.map((s, i) => ({ key: `DASH-${i}`, status: s.id }));
+    expect(remapTickets(tickets, DEFAULT_WORKFLOW)).toEqual([]);
+  });
+
+  test("moves tickets in removed states to the first todo state, with a reason", () => {
+    const tickets = [
+      { key: "DASH-1", status: "todo" },
+      { key: "DASH-2", status: "blocked" },
+      { key: "DASH-3", status: "qa" },
+    ];
+    expect(remapTickets(tickets, DEFAULT_WORKFLOW)).toEqual([
+      {
+        key: "DASH-2",
+        from: "blocked",
+        to: "triage",
+        reason: "state blocked no longer exists in the workflow; moved to triage",
+      },
+      {
+        key: "DASH-3",
+        from: "qa",
+        to: "triage",
+        reason: "state qa no longer exists in the workflow; moved to triage",
+      },
+    ]);
+  });
+
+  test("the first todo state is the first in workflow order, not the first state", () => {
+    const wf: Pick<Workflow, "states"> = {
+      states: [
+        { id: "doing", name: "Doing", category: "active" },
+        { id: "backlog", name: "Backlog", category: "todo" },
+        { id: "ready", name: "Ready", category: "todo" },
+      ],
+    };
+    expect(firstTodoState(wf)?.id).toBe("backlog");
+    expect(remapTickets([{ key: "A-1", status: "gone" }], wf)[0]?.to).toBe("backlog");
+  });
+
+  test("throws without a todo state, which validation rules out", () => {
+    const wf: Pick<Workflow, "states"> = {
+      states: [{ id: "done", name: "Done", category: "done" }],
+    };
+    expect(firstTodoState(wf)).toBeUndefined();
+    expect(remapTickets([], wf)).toEqual([]);
+    expect(() => remapTickets([{ key: "A-1", status: "gone" }], wf)).toThrow("no todo state");
+  });
+});
