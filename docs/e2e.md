@@ -45,7 +45,8 @@ use your own nodes.
 |---|---|---|
 | **S: single node** | `laptop`: control, worker, client. Engine on `127.0.0.1:7317`. | herdr-core, `git`, the `board` CLI |
 | **A: single node with the app** | As S | plus the Herdr app with the mods installed (`board mods install`) |
-| **W: control and worker** | `laptop`: control and client. `gpu-box`: worker, added on the laptop with `hc machine add gpu-box`. | As A, plus herdr-core on `gpu-box` and SSH with a key from `laptop` to `gpu-box` |
+| **W: control and worker** | `laptop`: control and client. `gpu-box`: worker, added on the laptop with `hc machine add gpu-box`. The engine binds to the laptop's Tailscale address, so `gpu-box` reaches the API for `board submit` (spec §4.3, §13.1). | As A, plus herdr-core on `gpu-box`, SSH with a key from `laptop` to `gpu-box`, and Tailscale on both |
+| **C: separate control** | `homelab`: control and worker; the engine started there by hand with `board engine start`, bound to `homelab`'s Tailscale address (spec §13.1). `gpu-box`: worker, added on `homelab` with `hc machine add gpu-box`; it reaches the API for `board submit`. `laptop`: client only, with the Herdr app and the mods; its `client.toml` points at the engine (spec §12.4), and it has a copy of the human token. At the start, `laptop` knows neither `gpu-box` as a herdr-core machine nor an SSH entry for it. | herdr-core on all three; SSH with a key from `laptop` to `homelab` and from `homelab` to `gpu-box`; the person's key accepted on `gpu-box` (for the native path, spec §7.10); Tailscale on all three |
 | **R: remote control** | `homelab`: control and worker, always on. `gpu-box`: worker, reachable from `homelab` only. `laptop`: client only. `phone`: client only (M11). | herdr-core on `homelab` and `gpu-box`; SSH with a key from `laptop` to `homelab` and from `homelab` to `gpu-box`; lingering on `homelab` (Linux); a private network between all of them (Tailscale, or a LAN with a TLS certificate, spec §13.1) |
 | **O: omac** | As W, with omac and omac-herdr on the worker | `board-bridge` installed on the worker; an omac model for each profile |
 
@@ -77,6 +78,41 @@ The spec names the commands (§13.4) but not all their options; the options
 above and in the checklists are illustrative. Use the ones the CLI has when
 the milestone is run.
 
+## 4. Seeded data
+
+Some states can't be reached by a person alone. A person creates tickets in
+`todo` only; `triage` is entered when an agent discovers a ticket, and
+`agent_review`, `human_review` and `done` (from review) through agent and
+system transitions (spec §6.4). Before agents exist (M5), items that need
+tickets in those states use a **seeded data folder**: ticket files written
+in advance with the wanted `status`, and so the matching inbox items, which
+the engine derives from ticket state (plan M1, `core/inbox`).
+
+A seed is put in place in one of two ways, both allowed by the spec:
+- **Before start:** copy the seeded `projects/scratch/` into a fresh data
+  folder, then `board engine start`.
+- **While running:** copy a seeded ticket file into
+  `projects/scratch/tickets/`. That is a hand edit (spec §5.6): the engine
+  picks it up, validates it and commits it with the author `manual`.
+
+The seed used by M2 and M3 holds four tickets of the scratch project:
+
+| Ticket | `status` | Gives | M2 | M3 |
+|---|---|---|---|---|
+| `SCR-90` | `triage` | a `triage` inbox item | copied in while running | in place before start |
+| `SCR-91` | `human_review` | a `human_review` inbox item | copied in while running | in place before start |
+| `SCR-92` | `human_review` | a `human_review` inbox item | copied in while running | copied in while running |
+| `SCR-93` | `triage` | a `triage` inbox item | copied in while running | copied in while running |
+
+Where the seed files live (for example under `test/fixtures/`) is up to the
+pull request that needs them first; the names here are illustrative.
+
+**Inbox items and toasts.** Entering a state with the `notify` effect
+(`triage`, `human_review` in the default workflow) always raises an inbox
+item. A toast is shown only for the kinds listed in spec §3.2
+(`human_review`, `agent_blocked`, `agent_stopped`, `review_exhausted`,
+`due`); the others, such as `triage`, are only counted (D31).
+
 ---
 
 ## M2: Engine (read/write), API and CLI
@@ -86,7 +122,10 @@ the milestone is run.
 > hand is picked up and committed; (c) API p95 under 50 ms with a
 > 5,000-ticket fixture.
 
-**Setup:** S. No agents.
+**Setup:** S. No agents. For the items marked *seed*, `SCR-90` to
+`SCR-93` from §4 are copied into the running engine's tickets folder after
+`SCR-1` to `SCR-5` exist (a hand edit, §4), so the seed doesn't disturb the
+key counter.
 
 - [ ] `board init` creates the data folder as a git repository and writes
       `~/.config/herdr-board/token` with mode `0600`. `[M2-a]`
@@ -97,33 +136,50 @@ the milestone is run.
 - [ ] `board project add` creates `projects/scratch/` with `project.toml`;
       `board workflow show scratch` prints the default workflow and
       `board workflow validate scratch` passes. `[M2-a]`
-- [ ] `board ticket new` creates `SCR-1` and `SCR-2` with consecutive keys;
-      `board ticket list` and `board ticket show SCR-1` show them, also with
-      `--json`. `[M2-a]`
-- [ ] `board ticket move` takes `SCR-1` through every human transition of
-      the default workflow to `done`; `board ticket show` lists each step in
-      the history. `[M2-a]`
-- [ ] A move the workflow forbids (for example straight from `triage` to
-      `done`) is refused with the reason, and the ticket file is unchanged.
-      `[M2-a]`
+- [ ] `board ticket new` creates `SCR-1`, `SCR-2` and `SCR-3` in `todo`
+      with consecutive keys; `board ticket list` and `board ticket show SCR-1`
+      show them, also with `--json`. `[M2-a]`
+- [ ] `board ticket move` takes `SCR-1` along the human path of the default
+      workflow: `todo` → `refined` → `in_progress`. No run starts (the
+      `dispatch` effect applies only when an agent or the dispatcher enters
+      `in_progress`). `board ticket show` lists each step in the history,
+      with actor `human`. `[M2-a]`
+- [ ] `board ticket move SCR-2 cancelled` from `todo` works; `SCR-3` is moved
+      to `refined` and then to `cancelled`. `[M2-a]`
+- [ ] With a new `SCR-4` that depends on the open `SCR-5`, moving `SCR-4`
+      from `refined` to `in_progress` is refused with `guard_failed` naming
+      `deps_done`. `[M2-a]`
+- [ ] Moves the default workflow forbids for a person are refused with the
+      reason, and the ticket file is unchanged: `SCR-5` `todo` → `done` (no
+      such transition), `SCR-1` `in_progress` → `agent_review` (agent only,
+      `has_submission`), and `SCR-1` `in_progress` → `cancelled` (no such
+      transition). `[M2-a]`
+- [ ] *Seed:* right after the copy, `board inbox` lists `human_review`
+      items for `SCR-91` and `SCR-92` above `triage` items for `SCR-90` and
+      `SCR-93` (spec §11). `[M2-a]`
+- [ ] *Seed:* these human moves work: `SCR-90` `triage` → `todo` (accept),
+      `SCR-93` `triage` → `cancelled`, `SCR-91` `human_review` → `done`
+      (approve), `SCR-92` `human_review` → `in_progress` (request changes),
+      and `SCR-91` `done` → `in_progress` (reopen). Together with the items
+      above, every human transition of the default workflow has been taken,
+      and `board inbox` is empty. `[M2-a]`
 - [ ] `board ticket edit` changes the title and body; the file keeps unknown
       front-matter fields and the rest of the body unchanged. `[M2-a]`
-- [ ] `board inbox` lists the items the moves raised (for example triage).
-      `[M2-a]`
 - [ ] Each change above appears in `git log` of the data folder, batched
       within `commit_interval`. `[M2-a]` `[M2-b]`
-- [ ] Editing `SCR-2`'s file in a text editor (title and status) is picked up:
+- [ ] Editing `SCR-2`'s file in a text editor (title and body) is picked up:
       `board ticket show SCR-2` shows the new values without restarting the
       engine, and a commit for the edit follows within `commit_interval`.
       `[M2-b]`
 - [ ] A hand edit that breaks the front matter is reported in
       `GET /v1/health` as an invalid file, the engine keeps running, and
       fixing the file clears the problem. `[M2-b]`
-- [ ] With the 5,000-ticket fixture from `test/fixtures/` loaded, the
-      benchmark script reports p95 under 50 ms for the read endpoints the
-      views use (pulse, inbox, board, ticket, transitions) and for a
-      transition. Note the machine and the numbers in the pull request.
-      `[M2-c]`
+- [ ] With a data folder of 5,000 tickets, a load run against the API
+      reports p95 under 50 ms for the read endpoints the views use (pulse,
+      inbox, board, ticket, transitions) and for a transition. Note the
+      machine, the tool and the numbers in the pull request. The fixture and
+      the load tool are whatever the M2 pull request for this clause adds;
+      none is specified yet, so their names are left open here. `[M2-c]`
 
 ## M3: Pulse and inbox mods
 
@@ -131,8 +187,9 @@ the milestone is run.
 > ticket with the CLI updates pulse and inbox within 2 s; (c) the drawer
 > looks right in light and dark themes (checked with `herdr-app shot`).
 
-**Setup:** A. No agents. A second scratch project with a few tickets, so the
-pulse has two rows.
+**Setup:** A. No agents. The seed from §4 in place before start
+(`SCR-90` and `SCR-91`; `SCR-92` and `SCR-93` kept back), and a second
+scratch project with a few `todo` tickets, so the pulse has two rows.
 
 - [ ] `board mods install` symlinks `board-pulse` and `board-inbox` into
       `~/.config/herdr-app/mods/`, asks before replacing an existing key,
@@ -141,11 +198,21 @@ pulse has two rows.
 - [ ] The pulse drawer peeks from the tab area with one row per project;
       clicking a row opens the project, clicking the inbox count opens the
       inbox; the Dock badge shows the inbox count. `[M3-b]`
-- [ ] With a stopwatch: `board ticket move` on a ticket updates its pulse row
-      within 2 s. Repeat three times. `[M3-b]`
-- [ ] Creating a ticket in triage with the CLI makes a new
-      item appear in the inbox mod within 2 s, in ranked order, with a toast.
+- [ ] The inbox mod shows `SCR-91` (`human_review`) above `SCR-90`
+      (`triage`); the Dock badge and the `⚑` count show 2. `[M3-b]`
+- [ ] With a stopwatch: `board ticket move SCR-91 done` with the CLI
+      removes its inbox item and updates the pulse row (progress, `⚑`) and
+      the Dock badge within 2 s. `[M3-b]`
+- [ ] With a stopwatch: `board ticket move SCR-90 todo` removes its inbox
+      item within 2 s; `board ticket move` of a `todo` ticket to `refined`
+      and then to `cancelled` updates its pulse row within 2 s each time.
       `[M3-b]`
+- [ ] *Seed, while running:* copying `SCR-92` (`human_review`) into the
+      tickets folder adds a `human_review` inbox item within 2 s, at the top,
+      **with** a toast that opens the ticket. `[M3-b]`
+- [ ] *Seed, while running:* copying `SCR-93` (`triage`) adds a `triage`
+      inbox item within 2 s and raises the counts, **without** a toast
+      (spec §3.2, D31). `[M3-b]`
 - [ ] Stopping the engine shows a clear "engine unreachable" state in the
       pulse; starting it again recovers without reopening the window.
       `[M3-b]`
@@ -178,13 +245,17 @@ tickets and dependencies) plus the small scratch project.
       spring back with a toast giving the engine's reason. `[M4-b]`
 - [ ] Blocked cards are dimmed and the order inside a cell follows the
       dependencies. `[M4-b]`
-- [ ] In the ticket dialog, editing title, body, labels and acceptance
-      criteria and saving changes the ticket file exactly as edited, with
-      unknown fields kept; a commit follows. `[M4-c]`
+- [ ] In the ticket dialog's Details tab, editing the title, labels, risk
+      and `due` and, in the markdown body, a line under `## Acceptance
+      criteria`, then saving, changes the ticket file exactly as edited,
+      with unknown front-matter fields kept; a commit follows. `[M4-c]`
 - [ ] Editing the same ticket's file by hand while the dialog is open shows
       the new content in the dialog. `[M4-c]`
-- [ ] Adding and removing a dependency in the Dependencies tab changes
-      `depends_on` in the file; History lists the changes. `[M4-c]`
+- [ ] After `board ticket edit` adds a dependency to the ticket, the
+      Dependencies tab shows it in the graph with its state (the tab only
+      shows dependencies, spec §3.1). `[M4-c]`
+- [ ] After moving the card twice, the History tab lists both status
+      changes with who made them and when. `[M4-c]`
 
 ## M5: Agent dispatch
 
@@ -195,11 +266,13 @@ tickets and dependencies) plus the small scratch project.
 > and through `board attach` without it; (d) killing the engine during a run
 > and starting it again recovers the run.
 
-**Setup:** W for the real-hc items (control `laptop`, worker `gpu-box`), with
-an implementer profile. The scratch project has a clone on both nodes
-(`[nodes.self]` and `[nodes.gpu-box]` in `project.toml`). For the native-path
-item, `laptop` must *not* yet know `gpu-box` as a machine in its own
-herdr-core or SSH config; if it does, remove it first.
+**Setup:** C for the real-hc items: control and worker `homelab`, worker
+`gpu-box`, client `laptop`, with an implementer profile on `homelab`. The
+scratch project has a clone on both workers (`[nodes.self]` and
+`[nodes.gpu-box]` in `project.toml`). M5-c is about a client that is not
+the control node (spec §7.10), so the laptop must not be the control node.
+Before the `[M5-c]` items, check that `laptop` doesn't know `gpu-box`
+(`hc machine ls`, `~/.ssh/config`); remove it if it does.
 
 - [ ] The integration test for (a) passes in CI on the commit being tagged
       (link the run). `[M5-a]`
@@ -207,8 +280,9 @@ herdr-core or SSH config; if it does, remove it first.
       `gpu-box`'s SSH makes it unreachable in `/v1/health`, the pulse and on
       affected cards, and it recovers when SSH is back. `[M5-b]`
 - [ ] A small ticket without a `node:` label, moved to Refined, starts an
-      agent on the control node: a worktree on `board/SCR-n` is prepared,
-      the terminal carries the run labels, and the board shows `●`. `[M5-b]`
+      agent on the control node `homelab`: a worktree on `board/SCR-n` is
+      prepared, the terminal carries the run labels, and the board on
+      `laptop` shows `●`. `[M5-b]`
 - [ ] The agent finishes and calls `board submit`; the ticket moves from
       `in_progress` to `agent_review` with actor `agent`. `[M5-b]`
 - [ ] A second small ticket with `node:gpu-box` runs on the worker and
@@ -220,9 +294,10 @@ herdr-core or SSH config; if it does, remove it first.
       typing into the pane reaches the agent, `ctrl+\` detaches. `[M5-c]`
 - [ ] `board attach SCR-n` in a plain terminal on the laptop shows the
       recent history, then the live screen, and accepts input. `[M5-c]`
-- [ ] `board nodes connect` checks key login to the control node, prints the
-      SSH entries for `gpu-box`, asks before changing anything, and runs
-      `hc machine add gpu-box` after confirmation. `[M5-c]`
+- [ ] On `laptop`, `board nodes connect` checks key login to `homelab`,
+      prints the SSH entry for `gpu-box` with `ProxyJump homelab`, asks
+      before changing anything, and runs `hc machine add gpu-box` after
+      confirmation. `[M5-c]`
 - [ ] After that, "Go to agent" focuses the agent's terminal natively in the
       Herdr app (sidebar, live status, keyboard input). `[M5-c]`
 - [ ] Each attach session appears in the engine's log (client, run, start,
@@ -315,7 +390,8 @@ Integration mode `merge` unless an item says otherwise.
       dependency order. **Discard** on a second draft deletes it. `[M8-a]`
 - [ ] An implementer told (in its ticket) to report a found problem creates
       it with `board ticket new --discovered-from`; it lands in `triage` with
-      `discovered_from` set and a `triage` inbox item. `[M8-b]`
+      `discovered_from` set and a `triage` inbox item, without a toast
+      (D31). `[M8-b]`
 - [ ] A second discovery with the same normalised title as an open ticket
       becomes a comment on that ticket instead. `[M8-b]`
 - [ ] A run that tries more than `max_discovered_per_run` discoveries is
@@ -446,8 +522,9 @@ question and waits (status blocked, `agent_blocked` in the inbox).
       `board ticket new`, `board draft submit` and `board ticket show` work
       through `board-bridge` (each with a run of the matching kind). `[M12-d]`
 - [ ] A call through `board-bridge` to any other operation (for example a
-      transition or `GET /v1/inbox`) is refused by the sidecar, and a direct request to the engine's API
-      without the bridge fails. `[M12-d]`
+      transition or `GET /v1/inbox`) is refused by the sidecar, and a
+      direct request to the engine's API without the bridge fails.
+      `[M12-d]`
 
 ---
 
