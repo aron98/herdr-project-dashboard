@@ -51,21 +51,45 @@ interface SplitFile {
   body: string;
 }
 
-/** Splits a file into its front matter and body. */
+const BOM = "\uFEFF";
+
+/** Splits a file into its front matter and body. A byte-order mark is skipped. */
 export function splitFrontMatter(text: string): FileResult<SplitFile> {
-  const firstLineEnd = lineEnd(text, 0);
-  if (stripCr(text.slice(0, firstLineEnd)) !== DELIMITER) {
+  const split = splitFile(text);
+  if (!split.ok) return split;
+  const { frontMatter, body } = split.value;
+  return { ok: true, value: { frontMatter, body } };
+}
+
+interface SplitFileDetail extends SplitFile {
+  /** Everything before the body: optional BOM, delimiters and front matter, as written. */
+  head: string;
+  /** The file's line ending, taken from the opening `---` line. */
+  eol: "\n" | "\r\n";
+  bom: boolean;
+}
+
+function splitFile(text: string): FileResult<SplitFileDetail> {
+  const bom = text.startsWith(BOM);
+  const from = bom ? BOM.length : 0;
+  const firstLineEnd = lineEnd(text, from);
+  if (stripCr(text.slice(from, firstLineEnd)) !== DELIMITER) {
     return fail("", "the file must start with a '---' line", 1);
   }
+  const eol = text.slice(from, firstLineEnd).endsWith("\r") ? "\r\n" : "\n";
   let start = nextLine(text, firstLineEnd);
   while (start < text.length) {
     const end = lineEnd(text, start);
     if (stripCr(text.slice(start, end)) === DELIMITER) {
+      const bodyStart = Math.min(nextLine(text, end), text.length);
       return {
         ok: true,
         value: {
           frontMatter: text.slice(nextLine(text, firstLineEnd), start),
-          body: text.slice(nextLine(text, end)),
+          body: text.slice(bodyStart),
+          head: text.slice(0, bodyStart),
+          eol,
+          bom,
         },
       };
     }
@@ -136,7 +160,10 @@ export function parseFrontMatterFile<S extends z.ZodType>(
 /**
  * Writes a front-matter file. `fields` must not contain `body`; fields whose
  * value is `undefined` are left out. With `previous` (the file's current
- * text), its front matter is edited in place rather than written afresh.
+ * text), its front matter is edited in place rather than written afresh: a
+ * changed field keeps its comments, and the file keeps its line endings and
+ * byte-order mark. If no field changed, everything before the body is kept
+ * byte for byte.
  */
 export function serialiseFrontMatterFile(
   fields: Record<string, unknown>,
@@ -147,24 +174,42 @@ export function serialiseFrontMatterFile(
   const clean = withoutUndefined(fields);
   const old = previous === undefined ? undefined : previousDocument(previous);
 
-  let frontMatter: string;
   if (old) {
-    const changed = patchMap(old.doc, old.doc.contents as YAMLMap, clean, order);
-    frontMatter = changed ? old.doc.toString(STRINGIFY_OPTIONS) : old.text;
-  } else {
-    const doc = new Document(sortFields(clean, order));
-    styleNodes(doc);
-    frontMatter = doc.toString(STRINGIFY_OPTIONS);
+    const { doc, split } = old;
+    const changed = patchMap(doc, doc.contents as YAMLMap, clean, order);
+    if (!changed) {
+      // A previous file may end right after its closing `---`.
+      const gap = body !== "" && !split.head.endsWith("\n") ? split.eol : "";
+      return `${split.head}${gap}${body}`;
+    }
+    const frontMatter = doc.toString(STRINGIFY_OPTIONS).replaceAll("\n", split.eol);
+    const { eol } = split;
+    return `${split.bom ? BOM : ""}${DELIMITER}${eol}${frontMatter}${DELIMITER}${eol}${body}`;
   }
-  return `${DELIMITER}\n${frontMatter}${DELIMITER}\n${body}`;
+  const doc = new Document(sortFields(clean, order));
+  styleNodes(doc);
+  return `${DELIMITER}\n${doc.toString(STRINGIFY_OPTIONS)}${DELIMITER}\n${body}`;
 }
 
 function previousDocument(text: string) {
-  const split = splitFrontMatter(text);
+  const split = splitFile(text);
   if (!split.ok) return undefined;
   const doc = parseDocument(split.value.frontMatter, { schema: "core" });
   if (doc.errors.length > 0 || !isMap(doc.contents)) return undefined;
-  return { doc, text: split.value.frontMatter };
+  return { doc, split: split.value };
+}
+
+/**
+ * The key of a pair as the yaml library's `toJS` names it: `1:` and `"1":`
+ * are both `"1"`, and `null:` is `""`.
+ */
+function keyName(key: unknown): string {
+  const value = isScalar(key) ? key.value : key;
+  return value === null ? "" : String(value);
+}
+
+function findPair(map: YAMLMap, key: string) {
+  return map.items.find((pair) => keyName(pair.key) === key);
 }
 
 /** Brings `map` in line with `value`. Returns whether anything changed. */
@@ -174,28 +219,49 @@ function patchMap(
   value: Record<string, unknown>,
   order: FieldOrder | undefined,
 ): boolean {
-  let changed = false;
-  for (const pair of [...map.items]) {
-    const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
-    if (!(key in value)) {
-      map.delete(pair.key);
-      changed = true;
-    }
-  }
+  const before = map.items.length;
+  map.items = map.items.filter((pair) => keyName(pair.key) in value);
+  let changed = map.items.length !== before;
+
   for (const [key, next] of Object.entries(value)) {
-    const node = map.get(key, true) as Node | undefined;
-    if (node !== undefined && isMap(node) && isPlainObject(next)) {
+    const pair = findPair(map, key);
+    const node = pair?.value as Node | null | undefined;
+    if (!pair) {
+      const created = doc.createNode(sortFields(next, order?.nested?.[key]));
+      styleNodes(created);
+      map.add(doc.createPair(key, created));
+      changed = true;
+      continue;
+    }
+    if (isMap(node) && isPlainObject(next)) {
       changed = patchMap(doc, node, next, order?.nested?.[key]) || changed;
       continue;
     }
-    const current = node === undefined ? undefined : toJS(doc, node);
-    if (node !== undefined && deepEqual(current, next)) continue;
-    const created = doc.createNode(sortFields(next, order?.nested?.[key]));
-    styleNodes(created);
-    map.set(key, created);
+    if (node && deepEqual(toJS(doc, node), next)) continue;
     changed = true;
+    if (isScalar(node) && !isCollectionValue(next)) {
+      // Change the value in place, so the comments on it stay.
+      node.value = next;
+      // The old style may not suit the new value (a block scalar, a hex number).
+      delete node.type;
+      delete node.format;
+      styleNodes(node);
+      continue;
+    }
+    const created = doc.createNode(sortFields(next, order?.nested?.[key])) as Node;
+    styleNodes(created);
+    if (node) {
+      if (node.comment != null) created.comment = node.comment;
+      if (node.commentBefore != null) created.commentBefore = node.commentBefore;
+      if (node.spaceBefore) created.spaceBefore = true;
+    }
+    pair.value = created;
   }
   return changed;
+}
+
+function isCollectionValue(value: unknown): boolean {
+  return typeof value === "object" && value !== null;
 }
 
 function toJS(doc: Document, node: Node): unknown {

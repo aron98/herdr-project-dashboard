@@ -274,6 +274,72 @@ ${t.body}`,
     expect(serialiseTicket(t, "not a ticket")).toBe(MINIMAL);
     expect(serialiseTicket(t, "---\n[unclosed\n---\n")).toBe(MINIMAL);
   });
+
+  test("a changed field keeps its comment (review of #90)", () => {
+    const previous = EXAMPLE.replace(
+      "labels: [node:gpu-box, area:mods]",
+      "labels: [area:mods] # who",
+    );
+    const t = {
+      ...parsed(previous),
+      status: "done",
+      priority: 1,
+      due: "2027-01-10",
+      labels: ["area:web", "area:mods"],
+    };
+    const text = serialiseTicket(t, previous);
+    expect(text).toContain("status: done # a state id from the project's workflow\n");
+    expect(text).toContain("priority: 1 # 1 (highest) … 4 (lowest); default 3\n");
+    expect(text).toContain("due: 2027-01-10 # optional\n");
+    expect(text).toContain("labels: [area:web, area:mods] # who\n");
+    expect(parsed(text)).toEqual(t);
+  });
+
+  test("a changed field gets a style that suits its new value", () => {
+    const previous = minimalWith({ notes: "notes: |\n  two\n  lines", size: "size: 0x10 # hex" });
+    const t = { ...parsed(previous), notes: "one line", size: 17, title: "true" } as Ticket;
+    const text = serialiseTicket(t, previous);
+    expect(text).toContain("notes: one line\n");
+    expect(text).toContain("size: 17 # hex\n");
+    expect(parsed(text)).toEqual(t);
+  });
+
+  test("a CRLF file is kept byte for byte, and a change keeps CRLF (review of #90)", () => {
+    const crlf = EXAMPLE.replaceAll("\n", "\r\n");
+    expect(serialiseTicket(parsed(crlf), crlf)).toBe(crlf);
+    const t = { ...parsed(crlf), status: "done" };
+    const text = serialiseTicket(t, crlf);
+    expect(text).not.toMatch(/[^\r]\n/);
+    expect(parsed(text)).toEqual(t);
+  });
+
+  test("fields with keys that aren't strings are not duplicated (review of #90)", () => {
+    const previous = minimalWith({ odd: "1: a\ntrue: b\nnull: c\n2.5: d" });
+    const t = parsed(previous);
+    expect(t).toMatchObject({ "1": "a", true: "b", "": "c", "2.5": "d" });
+    expect(serialiseTicket(t, previous)).toBe(previous);
+    const changed = { ...t, status: "done", true: "x" };
+    const text = serialiseTicket(changed, previous);
+    expect(text.match(/^(1|"1"):/gm)).toEqual(["1:"]);
+    expect(text.match(/^(true|"true"):/gm)).toEqual(["true:"]);
+    expect(parsed(text)).toEqual(changed);
+  });
+
+  test("a file without a newline after the closing '---' is kept as it is", () => {
+    const previous = MINIMAL.slice(0, -1);
+    const t = parsed(previous);
+    expect(serialiseTicket(t, previous)).toBe(previous);
+    expect(serialiseTicket({ ...t, body: "Body\n" }, previous)).toBe(`${MINIMAL}Body\n`);
+  });
+
+  test("a file with a byte-order mark is read, and the mark is kept", () => {
+    const previous = `\uFEFF${MINIMAL}`;
+    const t = parsed(previous);
+    expect(serialiseTicket(t, previous)).toBe(previous);
+    expect(serialiseTicket({ ...t, status: "done" }, previous).startsWith("\uFEFF---\n")).toBe(
+      true,
+    );
+  });
 });
 
 describe("round trip (property)", () => {
