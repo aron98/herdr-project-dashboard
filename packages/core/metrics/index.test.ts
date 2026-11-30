@@ -9,6 +9,7 @@ import {
   type MetricsSchedule,
   type MetricsTicket,
   nextScheduledRun,
+  PULSE_STATE_COLOURS,
   progress,
   pulseRow,
   pulseState,
@@ -170,9 +171,12 @@ describe("⛔ blockedTickets", () => {
     expect(keys(blockedTickets("dash", tickets, workflow, []))).toEqual(["D-1"]);
   });
 
-  test("a dependency on an unknown ticket doesn't block", () => {
-    const tickets = [ticket("D-1", "in_progress", { depends_on: ["D-99"] })];
-    expect(blockedTickets("dash", tickets, workflow, [])).toEqual([]);
+  test("a dependency on an unknown ticket isn't done, so it blocks", () => {
+    const tickets = [
+      ticket("D-1", "in_progress", { depends_on: ["D-99"] }),
+      ticket("D-2", "refined", { depends_on: ["D-99"] }),
+    ];
+    expect(keys(blockedTickets("dash", tickets, workflow, []))).toEqual(["D-1"]);
   });
 
   test("a ticket whose run is blocked, in any state", () => {
@@ -254,6 +258,15 @@ describe("pulseState", () => {
     expect(pulseState({ blocked: 0, inbox: 3, running: 2 })).toBe("needs_you");
     expect(pulseState({ blocked: 0, inbox: 0, running: 2 })).toBe("working");
     expect(pulseState({ blocked: 0, inbox: 0, running: 0 })).toBe("idle");
+  });
+
+  test("each state has the theme colour the spec names", () => {
+    expect(PULSE_STATE_COLOURS).toEqual({
+      blocked: "blocked",
+      needs_you: "done",
+      working: "working",
+      idle: "idle",
+    });
   });
 });
 

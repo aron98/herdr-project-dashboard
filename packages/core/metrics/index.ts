@@ -105,8 +105,8 @@ export function inboxCount(project: string, inbox: Iterable<MetricsInboxItem>): 
 /**
  * The tickets counted by `⛔` (§3.1): tickets in an `active` state with a
  * dependency that isn't in a `done` state, and tickets with a `blocked` run.
- * Dependencies that name no known ticket are ignored, as in the dependency
- * graph. Each ticket counts once.
+ * A dependency that names no known ticket isn't done, so it blocks, as for
+ * `deps_done` (D38). Each ticket counts once.
  */
 export function blockedTickets<T extends MetricsTicket>(
   project: string,
@@ -124,7 +124,7 @@ export function blockedTickets<T extends MetricsTicket>(
   }
   const isDone = (key: string) => {
     const dep = byKey.get(key);
-    return dep === undefined || categoryOf(workflow, dep.status) === "done";
+    return dep !== undefined && categoryOf(workflow, dep.status) === "done";
   };
   return list.filter(
     (t) =>

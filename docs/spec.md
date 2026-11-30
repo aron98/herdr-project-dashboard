@@ -127,9 +127,10 @@ The columns in detail (D38):
 - `●` counts the project's unfinished runs (`starting`, `working`, `blocked`)
   of every kind: implementation, review and planning.
 - `⛔` counts each ticket once. A dependency is done only in a `done` state, so
-  a cancelled dependency still blocks, as for `deps_done`; a dependency on a
-  key that names no ticket doesn't block. A ticket with a `blocked` run counts
-  whatever its state, such as a review run that is blocked.
+  a cancelled dependency still blocks, and so does a dependency on a key that
+  names no ticket; the same rule holds everywhere, for `deps_done` and the
+  dependency graph too. A ticket with a `blocked` run counts whatever its
+  state, such as a review run that is blocked.
 - `⏲` is the earliest next run of the project's enabled schedules.
 
 - Clicking a row opens that project's board. Clicking `⚑` opens the inbox
@@ -752,7 +753,7 @@ The `category` gives states a meaning the engine relies on:
 | Category | Meaning | Used for |
 |---|---|---|
 | `todo` | Not started | Progress (not done) |
-| `active` | Being worked on | `●` and `⛔` counts |
+| `active` | Being worked on | `⛔` count for unmet dependencies (§3.1, D38) |
 | `review` | Waiting for a review | Inbox |
 | `done` | Finished | Progress (done); `deps_done` |
 | `cancelled` | Dropped | Left out of progress |
