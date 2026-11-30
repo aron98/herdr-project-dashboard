@@ -891,6 +891,9 @@ Among ready tickets of a project, the dispatcher picks in this order:
 3. `due` (earliest first, empty last);
 4. `created` (oldest first).
 
+A ticket never comes before a ticket it depends on, directly or through
+other tickets, even if the rules above would put it first (D37).
+
 The board uses the same order inside a cell.
 
 ### 7.3 Choosing the node
