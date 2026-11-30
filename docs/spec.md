@@ -853,6 +853,7 @@ keeps the default states. This keeps the effective workflow easy to predict.
 
 **Validation**, at start-up and on every change, rejecting invalid workflows:
 - Every state referenced by a transition exists.
+- There is at least one `todo` state.
 - At least one `done` state can be reached from every `todo` state.
 - Every effect's profile exists.
 - No two transitions with the same `from`, `to`, actor and guards. Guards

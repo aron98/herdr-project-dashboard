@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { DEFAULT_WORKFLOW } from "../workflow/default.ts";
 import {
   createWorkflowSchema,
   reachableFrom,
@@ -7,76 +8,7 @@ import {
   WorkflowSchema,
 } from "./workflow.ts";
 
-/** The default workflow of §6.4. */
-const defaultWorkflow: Workflow = {
-  states: [
-    { id: "triage", name: "Triage", category: "todo", on_enter: [{ effect: "notify" }] },
-    { id: "todo", name: "To do", category: "todo" },
-    { id: "refined", name: "Refined", category: "todo" },
-    {
-      id: "in_progress",
-      name: "In progress",
-      category: "active",
-      on_enter: [{ effect: "dispatch", profile: "implementer" }],
-    },
-    {
-      id: "agent_review",
-      name: "Agent review",
-      category: "review",
-      on_enter: [{ effect: "review", profile: "reviewer" }],
-    },
-    {
-      id: "human_review",
-      name: "Human review",
-      category: "review",
-      on_enter: [{ effect: "notify" }],
-    },
-    {
-      id: "done",
-      name: "Done",
-      category: "done",
-      on_enter: [{ effect: "integrate" }, { effect: "cleanup" }],
-    },
-    {
-      id: "cancelled",
-      name: "Cancelled",
-      category: "cancelled",
-      on_enter: [{ effect: "cleanup" }],
-    },
-  ],
-  transitions: [
-    { from: "triage", to: "todo", actor: ["human"] },
-    { from: "todo", to: "refined", actor: ["human"] },
-    {
-      from: "refined",
-      to: "in_progress",
-      actor: ["agent", "human"],
-      guards: ["deps_done", "not_before_passed", "capacity"],
-    },
-    { from: "in_progress", to: "agent_review", actor: ["agent"], guards: ["has_submission"] },
-    { from: "agent_review", to: "in_progress", actor: ["system"], guards: ["review_failed"] },
-    {
-      from: "agent_review",
-      to: "human_review",
-      actor: ["system"],
-      guards: ["review_passed", "not_low_risk"],
-    },
-    { from: "agent_review", to: "human_review", actor: ["system"], guards: ["review_exhausted"] },
-    {
-      from: "agent_review",
-      to: "done",
-      actor: ["system"],
-      guards: ["review_passed", "low_risk", "auto_done_allowed"],
-    },
-    { from: "human_review", to: "done", actor: ["human"] },
-    { from: "human_review", to: "in_progress", actor: ["human"] },
-    { from: "done", to: "in_progress", actor: ["human"] },
-    { from: "triage", to: "cancelled", actor: ["human"] },
-    { from: "todo", to: "cancelled", actor: ["human"] },
-    { from: "refined", to: "cancelled", actor: ["human"] },
-  ],
-  layout: { triage: { x: 0, y: 0 } },
-};
+const defaultWorkflow: Workflow = DEFAULT_WORKFLOW;
 
 const profiles = ["implementer", "reviewer", "planner"];
 
@@ -130,6 +62,14 @@ describe("workflow", () => {
       transitions: [],
     };
     expect(messages(wf)).toEqual(["no done state can be reached from todo"]);
+  });
+
+  test("rejects a workflow without a todo state", () => {
+    const wf = {
+      states: [{ id: "done", name: "Done", category: "done" }],
+      transitions: [],
+    };
+    expect(messages(wf)).toEqual(["no todo state"]);
   });
 
   test("rejects an effect whose profile doesn't exist", () => {

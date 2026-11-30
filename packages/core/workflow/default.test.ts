@@ -1,0 +1,75 @@
+import { describe, expect, test } from "bun:test";
+import { BUILTIN_PROFILES } from "../model/config.ts";
+import { DEFAULT_WORKFLOW } from "./default.ts";
+import { validateWorkflow } from "./load.ts";
+
+describe("default workflow", () => {
+  test("validates, with the built-in agent profiles", () => {
+    expect(validateWorkflow(DEFAULT_WORKFLOW, { profiles: BUILTIN_PROFILES })).toEqual({
+      ok: true,
+      value: DEFAULT_WORKFLOW,
+    });
+  });
+
+  test("has the states and categories of §6.4, in order", () => {
+    expect(DEFAULT_WORKFLOW.states.map((s) => [s.id, s.category])).toEqual([
+      ["triage", "todo"],
+      ["todo", "todo"],
+      ["refined", "todo"],
+      ["in_progress", "active"],
+      ["agent_review", "review"],
+      ["human_review", "review"],
+      ["done", "done"],
+      ["cancelled", "cancelled"],
+    ]);
+  });
+
+  test("has the on_enter effects of §6.4", () => {
+    const effects = Object.fromEntries(
+      DEFAULT_WORKFLOW.states.map((s) => [
+        s.id,
+        (s.on_enter ?? []).map((e) => ("profile" in e ? `${e.effect}:${e.profile}` : e.effect)),
+      ]),
+    );
+    expect(effects).toEqual({
+      triage: ["notify"],
+      todo: [],
+      refined: [],
+      in_progress: ["dispatch:implementer"],
+      agent_review: ["review:reviewer"],
+      human_review: ["notify"],
+      done: ["integrate", "cleanup"],
+      cancelled: ["cleanup"],
+    });
+  });
+
+  test("has the transitions of the §6.4 diagram", () => {
+    const edges = DEFAULT_WORKFLOW.transitions.map((t) =>
+      `${t.from}>${t.to} ${t.actor.join("|")} ${(t.guards ?? []).join("+")}`.trim(),
+    );
+    expect(edges).toEqual([
+      "triage>todo human",
+      "todo>refined human",
+      "refined>in_progress agent|human deps_done+not_before_passed+capacity",
+      "in_progress>agent_review agent has_submission",
+      "agent_review>in_progress system review_failed",
+      "agent_review>human_review system review_passed+not_low_risk",
+      "agent_review>human_review system review_exhausted",
+      "agent_review>done system review_passed+low_risk+auto_done_allowed",
+      "human_review>done human",
+      "human_review>in_progress human",
+      "done>in_progress human",
+      "triage>cancelled human",
+      "todo>cancelled human",
+      "refined>cancelled human",
+    ]);
+  });
+
+  test("can't be changed by accident", () => {
+    expect(Object.isFrozen(DEFAULT_WORKFLOW.states)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_WORKFLOW.states[0])).toBe(true);
+    expect(() => {
+      (DEFAULT_WORKFLOW.states as unknown[]).push({});
+    }).toThrow();
+  });
+});

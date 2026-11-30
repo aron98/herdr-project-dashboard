@@ -166,6 +166,12 @@ function checkWorkflow(workflow: Workflow, ctx: z.RefinementCtx, options: Workfl
     }
   }
 
+  // At least one todo state: tickets in removed states move to the first one
+  // (§6.4), so it must exist (decision D35).
+  if (!workflow.states.some((s) => s.category === "todo")) {
+    ctx.addIssue({ code: "custom", message: "no todo state", path: ["states"] });
+  }
+
   // At least one done state can be reached from every todo state.
   const done = new Set(workflow.states.filter((s) => s.category === "done").map((s) => s.id));
   for (const [i, state] of workflow.states.entries()) {
