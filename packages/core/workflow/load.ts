@@ -101,7 +101,8 @@ export interface LoadWorkflowOptions extends ValidateOptions {
  * then the global file, then the project file (§6.4). Problems in either file
  * are reported together; the effective workflow is checked only when both parse.
  * A problem in the effective workflow names the level (`builtin`, `global` or
- * `project`) that supplied the section it was found in.
+ * `project`) that supplied the section it was found in; one that involves both
+ * states and transitions names the higher level that supplied either.
  */
 export function loadWorkflow(options: LoadWorkflowOptions): WorkflowResult<Workflow> {
   const files: WorkflowFile[] = [];
@@ -125,17 +126,36 @@ export function loadWorkflow(options: LoadWorkflowOptions): WorkflowResult<Workf
     }
   }
   if (found.length > 0) return { ok: false, problems: found };
-  const result = validateWorkflow(applyOverrides(DEFAULT_WORKFLOW, ...files), options);
-  if (result.ok) return result;
-  // Name the level that supplied the section each problem is in.
+  const effective = applyOverrides(DEFAULT_WORKFLOW, ...files);
+  const parsed = createWorkflowSchema(options).safeParse(effective);
+  if (parsed.success) return { ok: true, value: parsed.data };
   return {
     ok: false,
-    problems: result.problems.map((problem) => {
-      const section = problem.path.split(".")[0] as WorkflowSection;
-      const source = sectionSource[section];
-      return source ? { ...problem, source } : problem;
-    }),
+    problems: parsed.error.issues.map((issue) => ({
+      source: sourceOf(issue, sectionSource),
+      path: issue.path.map(String).join("."),
+      message: issue.message,
+    })),
   };
+}
+
+const LEVELS: readonly WorkflowSource[] = ["builtin", "global", "project"];
+
+/**
+ * The level to blame for a problem in the effective workflow: the one that
+ * supplied the section it is in or, for a problem that involves both states and
+ * transitions (such as a transition to a state that doesn't exist), the higher
+ * level that supplied either.
+ */
+function sourceOf(
+  issue: z.core.$ZodIssue,
+  sectionSource: Record<WorkflowSection, WorkflowSource>,
+): WorkflowSource {
+  const params = "params" in issue ? (issue.params as { sections?: WorkflowSection[] }) : {};
+  const sections = params?.sections ?? [issue.path[0] as WorkflowSection];
+  const sources = sections.map((section) => sectionSource[section]).filter((s) => s !== undefined);
+  if (sources.length === 0) return "effective";
+  return sources.reduce((a, b) => (LEVELS.indexOf(b) > LEVELS.indexOf(a) ? b : a));
 }
 
 function problems(source: WorkflowSource, error: z.ZodError): WorkflowProblem[] {
