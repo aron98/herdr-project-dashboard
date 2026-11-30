@@ -52,6 +52,8 @@ export const TimeZoneSchema = z.string().refine(
 );
 
 export const DEFAULT_SKIP_IF_OPEN = true;
+/** A schedule without `enabled` runs (§5.5). */
+export const DEFAULT_SCHEDULE_ENABLED = true;
 
 const scheduleFrontMatterObject = z.looseObject({
   id: IdSchema,

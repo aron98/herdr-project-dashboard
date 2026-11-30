@@ -2,5 +2,6 @@
 export const PACKAGE_NAME = "@herdr-board/core";
 
 export * from "./graph/index.ts";
+export * from "./metrics/index.ts";
 export * from "./model/index.ts";
 export * from "./workflow/index.ts";
