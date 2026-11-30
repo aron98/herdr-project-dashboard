@@ -39,6 +39,7 @@ herdr-project-dashboard/
 ├── packages/
 │   ├── core/                 pure domain logic, no I/O
 │   │   ├── model/            types and zod schemas
+│   │   ├── files/            ticket and schedule files: parse, serialise, checklist
 │   │   ├── workflow/         loading, validation, guards, transitions
 │   │   ├── graph/            dependencies: cycles, order, unblock counts
 │   │   ├── metrics/          pulse rows, progress

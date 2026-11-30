@@ -579,6 +579,18 @@ Rules:
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
 - Unknown front-matter fields are kept unchanged.
+- Front matter is YAML 1.2 (core schema), so dates stay text. The engine
+  writes the fields in the order above, unknown fields after them, and lists
+  of single-line values as `[a, b]`; a new file has LF line endings and no
+  byte-order mark. When it changes a file that already exists, it edits that
+  file's front matter in place, keeping comments (also on changed fields),
+  field order, line endings and a byte-order mark; a field it adds goes in
+  its place in the order above. The body is always kept byte for byte. A
+  field named `__proto__`, or two keys that read the same (`1` and `"1"`),
+  is rejected, since one of them couldn't be kept.
+- The checklist is the `- [ ]` and `- [x]` items under
+  `## Acceptance criteria` (any case, either heading style), up to the next
+  heading of level 1 or 2, including `---` or `===` underlined headings.
 
 ### 5.3 Model (TypeScript)
 

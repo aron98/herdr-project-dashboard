@@ -1,6 +1,7 @@
 /** Pure domain logic, no I/O. */
 export const PACKAGE_NAME = "@herdr-board/core";
 
+export * from "./files/index.ts";
 export * from "./graph/index.ts";
 export * from "./metrics/index.ts";
 export * from "./model/index.ts";
