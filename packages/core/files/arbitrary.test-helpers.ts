@@ -92,10 +92,10 @@ export function trickyString(r: Random, min = 0, max = 8): string {
   return r.many(min, max, () => r.pick(TRICKY)).join("");
 }
 
-/** A non-empty string without leading or trailing whitespace (titles are trimmed). */
+/** A string that isn't blank; it may start or end with whitespace (the schemas don't trim). */
 export function title(r: Random): string {
-  const s = trickyString(r, 1, 8).trim();
-  return s === "" ? "Title" : s;
+  const s = trickyString(r, 1, 8);
+  return s.trim() === "" ? `${s}Title` : s;
 }
 
 const PREFIXES = ["DASH", "A", "X9", "WEB"];
