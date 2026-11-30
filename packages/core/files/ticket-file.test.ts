@@ -363,6 +363,18 @@ ${t.body}`,
     expect(parsed(text)).toEqual(changed);
   });
 
+  test("keys that read the same after conversion are reported (review 3 of #90)", () => {
+    expect(issues(minimalWith({ odd: '1: a\n"1": b' }))).toEqual([
+      expect.objectContaining({ path: "1", line: 9 }),
+    ]);
+    expect(issues(minimalWith({ odd: 'null: a\n"": b' }))).toEqual([
+      expect.objectContaining({ path: "", line: 9 }),
+    ]);
+    expect(issues(minimalWith({ odd: 'extra:\n  true: a\n  "true": b' }))).toEqual([
+      expect.objectContaining({ path: "extra.true", line: 10 }),
+    ]);
+  });
+
   test("a __proto__ field is rejected, not dropped (review 2 of #90)", () => {
     expect(issues(minimalWith({ odd: "__proto__: 5" }))).toEqual([
       expect.objectContaining({ path: "__proto__", line: 8 }),

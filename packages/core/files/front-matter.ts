@@ -14,6 +14,7 @@ import {
   Document,
   isCollection,
   isMap,
+  isPair,
   isScalar,
   LineCounter,
   type Node,
@@ -149,6 +150,32 @@ export function parseFrontMatterFile<S extends z.ZodType>(
       range ? line(range[0]) : undefined,
     );
   }
+
+  // YAML keeps `1:` and `"1":` apart, but they become one field; one would be lost.
+  const collisions: FileIssue[] = [];
+  visit(doc, {
+    Map(_, map, ancestors) {
+      const seen = new Set<string>();
+      for (const pair of map.items) {
+        const name = keyName(pair.key);
+        if (seen.has(name)) {
+          const parents = ancestors.filter(isPair).map((p) => keyName(p.key));
+          const range = (pair.key as Node | null)?.range;
+          collisions.push(
+            withLine(
+              {
+                path: [...parents, name].join("."),
+                message: `the field '${name}' is given twice, under keys that read the same`,
+              },
+              range ? line(range[0]) : undefined,
+            ),
+          );
+        }
+        seen.add(name);
+      }
+    },
+  });
+  if (collisions.length > 0) return { ok: false, issues: collisions };
 
   const fields = doc.toJS() as Record<string, unknown>;
   const result = schema.safeParse({ ...fields, body });

@@ -586,7 +586,8 @@ Rules:
   file's front matter in place, keeping comments (also on changed fields),
   field order, line endings and a byte-order mark; a field it adds goes in
   its place in the order above. The body is always kept byte for byte. A
-  field named `__proto__` is rejected, since it can't be kept.
+  field named `__proto__`, or two keys that read the same (`1` and `"1"`),
+  is rejected, since one of them couldn't be kept.
 - The checklist is the `- [ ]` and `- [x]` items under
   `## Acceptance criteria` (any case, either heading style), up to the next
   heading of level 1 or 2, including `---` or `===` underlined headings.
