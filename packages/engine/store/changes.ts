@@ -6,27 +6,9 @@
  * engine, is told to reload (`reset`).
  */
 import { randomBytes } from "node:crypto";
+import type { Change, ChangeBatch, ChangeSubject } from "@herdr-board/core";
 
-/** What changed. Views reload the thing named; more kinds come with later milestones. */
-export type ChangeSubject = { kind: "ticket"; project: string; key: string };
-
-export type Change = ChangeSubject & {
-  /** Position in the log, from 1. */
-  seq: number;
-  /** When the change was recorded, ISO 8601. */
-  at: string;
-};
-
-/** One answer of the feed: the changes after a cursor, and the cursor to ask with next. */
-export interface ChangeBatch {
-  cursor: string;
-  changes: Change[];
-  /**
-   * The changes after the given cursor are no longer known (the engine
-   * restarted, or the client fell too far behind): reload everything.
-   */
-  reset: boolean;
-}
+export type { Change, ChangeBatch, ChangeSubject } from "@herdr-board/core";
 
 export class InvalidCursorError extends Error {
   constructor(readonly cursor: string) {

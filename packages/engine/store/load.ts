@@ -10,6 +10,7 @@ import {
   type FileIssue,
   type GlobalConfig,
   ID_PATTERN,
+  type InvalidFile,
   loadWorkflow,
   type Project,
   parseProjectConfig,
@@ -27,13 +28,7 @@ import type { DataFolder } from "./layout.ts";
  * folder; for the global `workflow.toml`, which lives outside it, it is that
  * file's path as given in {@link LoadOptions.globalWorkflowPath}.
  */
-export interface StoreProblem {
-  path: string;
-  message: string;
-  /** The field, as a dotted path, if the problem is in one. */
-  field?: string;
-  line?: number;
-}
+export type StoreProblem = InvalidFile;
 
 export interface LoadedProject {
   project: Project;

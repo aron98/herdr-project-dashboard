@@ -3,8 +3,9 @@
  * files come from the store (§5.6); unreachable nodes are added with the node
  * runtime (M5).
  */
+
+import type { Health } from "@herdr-board/core";
 import packageJson from "../package.json" with { type: "json" };
-import type { StoreProblem } from "../store/load.ts";
 import { json } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
@@ -12,19 +13,7 @@ import type { ApiContext } from "./server.ts";
 /** The engine's version. */
 export const ENGINE_VERSION: string = packageJson.version;
 
-export interface Health {
-  /** `ok` with no problems, `degraded` otherwise. The engine runs either way. */
-  status: "ok" | "degraded";
-  version: string;
-  /** When the server started, ISO 8601. */
-  started_at: string;
-  problems: {
-    /** Files that couldn't be loaded: paths are relative to the data folder, except the global `workflow.toml`'s. */
-    invalid_files: StoreProblem[];
-    /** Nodes the engine can't reach (§4.3). */
-    unreachable_nodes: { node: string; message: string }[];
-  };
-}
+export type { Health } from "@herdr-board/core";
 
 export function health(context: ApiContext): Health {
   const invalidFiles = [...context.store.problems()];

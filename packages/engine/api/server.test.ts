@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { ApiErrorBodySchema, HealthSchema } from "@herdr-board/core";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { BindError } from "./bind.ts";
@@ -51,6 +52,7 @@ describe("authentication", () => {
     expect(response.status).toBe(401);
     expect(response.headers.get("www-authenticate")).toStartWith("Bearer");
     const body = (await response.json()) as ErrorBody;
+    expect(ApiErrorBodySchema.parse(body)).toEqual(body);
     expect(body.error.code).toBe("unauthorized");
     expect(body.error.message).toBeString();
   });
@@ -92,6 +94,7 @@ describe("GET /v1/health", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
     const health = (await response.json()) as Health;
+    expect(HealthSchema.parse(health)).toEqual(health);
     expect(health.status).toBe("ok");
     expect(health.version).toBe(ENGINE_VERSION);
     expect(Date.parse(health.started_at)).not.toBeNaN();
@@ -104,6 +107,7 @@ describe("GET /v1/health", () => {
     await put("projects/broken/project.toml", "name = \n");
     await start();
     const health = (await (await get("/v1/health", auth)).json()) as Health;
+    expect(HealthSchema.parse(health)).toEqual(health);
     expect(health.status).toBe("degraded");
     const paths = health.problems.invalid_files.map((p) => p.path);
     expect(paths).toContain("projects/dash/tickets/DASH-1.md");
