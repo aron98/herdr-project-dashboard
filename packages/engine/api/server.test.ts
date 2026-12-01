@@ -7,7 +7,7 @@ import { BindError } from "./bind.ts";
 import { ApiError, type ErrorBody, json } from "./errors.ts";
 import { ENGINE_VERSION, type Health } from "./health.ts";
 import { Router } from "./router.ts";
-import { createHandler, type EngineServer, startServer } from "./server.ts";
+import { createHandler, type EngineServer, serverErrorHook, startServer } from "./server.ts";
 
 const TOKEN = "test-token-0123456789";
 const PROJECT = 'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:a/b.git"\n';
@@ -211,6 +211,15 @@ describe("routing and errors", () => {
       error: { code: "not_found", details: { project: "nope" } },
     });
   });
+});
+
+test("errors Bun raises outside a handler are reported and answered as a 500", async () => {
+  const errors: unknown[] = [];
+  const hook = serverErrorHook((error) => errors.push(error));
+  const response = hook(new Error("socket trouble"));
+  expect(response.status).toBe(500);
+  expect(((await response.json()) as ErrorBody).error.code).toBe("internal");
+  expect(errors).toHaveLength(1);
 });
 
 describe("bind", () => {

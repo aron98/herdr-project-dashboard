@@ -21,8 +21,11 @@ export interface ServerOptions {
   humanToken: string;
   /** `host:port` (§12.1); loopback only for now. Port 0 picks a free port. */
   bind: string;
-  /** Called with errors that aren't API errors; they answer 500. */
-  onError?: (error: unknown, request: Request) => void;
+  /**
+   * Called with errors that aren't API errors; they answer 500. `request` is
+   * missing for errors Bun raises outside a handler. Logs to stderr by default.
+   */
+  onError?: ErrorReporter;
 }
 
 export interface EngineServer {
@@ -31,6 +34,8 @@ export interface EngineServer {
   port: number;
   stop(): Promise<void>;
 }
+
+export type ErrorReporter = (error: unknown, request?: Request) => void;
 
 /** Everything the route handlers need. */
 export interface ApiContext {
@@ -52,7 +57,7 @@ export function apiRouter(context: ApiContext): Router {
 export function createHandler(
   router: Router,
   humanToken: string,
-  onError: (error: unknown, request: Request) => void = logError,
+  onError: ErrorReporter = logError,
 ): (request: Request) => Promise<Response> {
   return async (request) => {
     try {
@@ -84,7 +89,7 @@ export function startServer(options: ServerOptions): EngineServer {
     hostname: address.hostname,
     port: address.port,
     fetch: handle,
-    error: (error) => errorResponse(error),
+    error: serverErrorHook(options.onError),
   });
   const port = server.port ?? address.port;
   return {
@@ -94,6 +99,18 @@ export function startServer(options: ServerOptions): EngineServer {
   };
 }
 
-function logError(error: unknown, request: Request): void {
-  console.error(`${request.method} ${new URL(request.url).pathname}:`, error);
+/**
+ * `Bun.serve`'s `error` hook, for errors Bun raises itself: reports them, then
+ * answers in the error format.
+ */
+export function serverErrorHook(onError: ErrorReporter = logError): (error: Error) => Response {
+  return (error) => {
+    if (!(error instanceof ApiError)) onError(error);
+    return errorResponse(error);
+  };
+}
+
+function logError(error: unknown, request?: Request): void {
+  const where = request ? `${request.method} ${new URL(request.url).pathname}` : "engine server";
+  console.error(`${where}:`, error);
 }
