@@ -1,0 +1,82 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { type NodesResponse, NodesService } from "../nodes/service.ts";
+import { Topology } from "../nodes/topology.ts";
+import { FakeTransport } from "../runtime/fixtures.test-helpers.ts";
+import { HcRuntime } from "../runtime/hc-runtime.ts";
+import { Store } from "../store/store.ts";
+import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { DEFAULT_FEED_OPTIONS } from "./events.ts";
+import type { Health } from "./health.ts";
+import { apiRouter, createHandler } from "./server.ts";
+
+const TOKEN = "test-token-0123456789";
+const auth = { Authorization: `Bearer ${TOKEN}` };
+const topology = Topology.fromConfig({
+  nodes: { self: { roles: ["control", "worker"] }, "gpu-box": { roles: ["worker"] } },
+});
+
+let dir: string;
+let store: Store;
+
+beforeEach(async () => {
+  dir = await tempDir();
+  store = await Store.open({ dataDir: dir });
+});
+afterEach(async () => {
+  store.close();
+  await removeDir(dir);
+});
+
+function handler(nodes?: NodesService) {
+  return createHandler(
+    apiRouter({ store, startedAt: new Date(), feed: DEFAULT_FEED_OPTIONS, nodes }),
+    TOKEN,
+  );
+}
+
+function nodesService(): NodesService {
+  return new NodesService(topology, new HcRuntime(topology, { transport: new FakeTransport() }));
+}
+
+test("GET /v1/nodes checks the nodes and answers the view", async () => {
+  const response = await handler(nodesService())(
+    new Request("http://127.0.0.1/v1/nodes", { headers: auth }),
+  );
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as NodesResponse;
+  expect(body.nodes.map((n) => [n.node, n.reachable, n.state])).toEqual([
+    ["self", true, "connected"],
+    ["gpu-box", false, "unreachable"],
+  ]);
+});
+
+test("GET /v1/nodes needs the token", async () => {
+  const response = await handler(nodesService())(new Request("http://127.0.0.1/v1/nodes"));
+  expect(response.status).toBe(401);
+});
+
+test("/v1/health lists the unreachable nodes of the last check", async () => {
+  const nodes = nodesService();
+  const handle = handler(nodes);
+  const before = (await (
+    await handle(new Request("http://127.0.0.1/v1/health", { headers: auth }))
+  ).json()) as Health;
+  expect(before.problems.unreachable_nodes).toEqual([]);
+  await nodes.check();
+  const after = (await (
+    await handle(new Request("http://127.0.0.1/v1/health", { headers: auth }))
+  ).json()) as Health;
+  expect(after.status).toBe("degraded");
+  expect(after.problems.unreachable_nodes).toEqual([
+    {
+      node: "gpu-box",
+      message:
+        "machine gpu-box is unreachable: ssh: connect to host gpu-box port 22: No route to host",
+    },
+  ]);
+});
+
+test("without a nodes service there is no /v1/nodes", async () => {
+  const response = await handler()(new Request("http://127.0.0.1/v1/nodes", { headers: auth }));
+  expect(response.status).toBe(404);
+});

@@ -5,6 +5,7 @@
  */
 import type { NextRunOf, Project, Schedule } from "@herdr-board/core";
 import type { Server } from "bun";
+import type { NodesService } from "../nodes/service.ts";
 import type { Store } from "../store/store.ts";
 import { UnknownProjectError } from "../store/store.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
@@ -19,6 +20,7 @@ import {
   newFeedSocket,
 } from "./events.ts";
 import { healthRoutes } from "./health.ts";
+import { nodesRoutes } from "./nodes.ts";
 import { readRoutes } from "./read.ts";
 import { Router } from "./router.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
@@ -39,6 +41,8 @@ export interface ServerOptions {
   tls?: TlsPaths;
   /** Called with start-up warnings (a public bind). Logs to stderr by default. */
   onWarning?: (message: string) => void;
+  /** The nodes and their reachability (§4.3); without it there is no `/v1/nodes`. */
+  nodes?: NodesService;
   /**
    * Called with errors that aren't API errors; they answer 500. `request` is
    * missing for errors Bun raises outside a handler. Logs to stderr by default.
@@ -79,6 +83,7 @@ export interface ApiContext {
    * runtime (M5).
    */
   capacity?: ((project: Project) => true | string) | undefined;
+  nodes?: NodesService | undefined;
 }
 
 /** The API's routes. */
@@ -87,6 +92,7 @@ export function apiRouter(context: ApiContext): Router {
   healthRoutes(router, context);
   eventRoutes(router, context);
   readRoutes(router, context);
+  nodesRoutes(router, context);
   return router;
 }
 
@@ -141,6 +147,7 @@ export function startServer(options: ServerOptions): EngineServer {
     now: options.now,
     nextRunOf: options.nextRunOf,
     capacity: options.capacity,
+    nodes: options.nodes,
   });
   const handle = createHandler(router, options.humanToken, options.onError);
   const server: Server<FeedSocket> = serve({
