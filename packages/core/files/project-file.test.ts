@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseProjectConfig } from "./project-file.ts";
+import { parseProjectConfig, serialiseProjectConfig } from "./project-file.ts";
 
 describe("parseProjectConfig", () => {
   test("reads a valid project.toml without filling in defaults", () => {
@@ -26,5 +26,22 @@ describe("parseProjectConfig", () => {
       expect(paths).toContain("key_prefix");
       expect(paths).toContain("");
     }
+  });
+});
+
+describe("serialiseProjectConfig", () => {
+  test("writes TOML that reads back the same", () => {
+    const config = {
+      name: "Dashboard",
+      key_prefix: "DASH",
+      repo: "git@example.com:example/dash.git",
+      max_agents: 2,
+      nodes: { "gpu-box": { clone: "~/src/dash" } },
+      review: { human: "always" as const },
+      agents: { reviewer: { argv: ["opencode", "--model", "x"], sandbox: "omac" as const } },
+    };
+    const text = serialiseProjectConfig(config);
+    expect(text.endsWith("\n")).toBe(true);
+    expect(parseProjectConfig(text)).toEqual({ ok: true, value: config });
   });
 });
