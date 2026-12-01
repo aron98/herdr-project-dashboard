@@ -23,7 +23,7 @@ beforeEach(async () => {
   store = await Store.open({ dataDir: dir });
 });
 afterEach(async () => {
-  store.close();
+  await store.close();
   await removeDir(dir);
 });
 
