@@ -63,4 +63,4 @@ for await (const chunk of Bun.stdin.stream()) {
 }
 
 await server.stop();
-store.close();
+await store.close();

@@ -240,7 +240,7 @@ describe("BoardClient against the engine", () => {
     let loads = 0;
     const other = c.resource("/v1/health", {
       affects: (change) => {
-        if (change.key === "DASH-2") return true;
+        if (change.kind === "ticket" && change.key === "DASH-2") return true;
         loads++;
         return false;
       },
@@ -257,13 +257,13 @@ describe("BoardClient against the engine", () => {
     await Bun.sleep(2);
     store.changes.record(ticketChange("DASH-1"));
     await until(() => health.loadedAt !== loadedAt, "a reload");
-    expect(c.state.recentChanges.map((change) => change.key)).toEqual(["DASH-1"]);
+    expect(c.state.recentChanges).toMatchObject([{ key: "DASH-1" }]);
     expect(other.loadedAt).toBe(otherAt); // its filter said no
     expect(loads).toBe(1);
 
     store.changes.record(ticketChange("DASH-2"));
     await until(() => other.loadedAt !== otherAt, "the filtered reload");
-    expect(c.state.recentChanges.map((change) => change.key)).toEqual(["DASH-1", "DASH-2"]);
+    expect(c.state.recentChanges).toMatchObject([{ key: "DASH-1" }, { key: "DASH-2" }]);
   });
 
   test("falls back to the long poll when the WebSocket isn't available", async () => {
@@ -282,7 +282,7 @@ describe("BoardClient against the engine", () => {
 
     store.changes.record(ticketChange("DASH-3"));
     await until(() => c.state.recentChanges.length === 1, "the change");
-    expect(c.state.recentChanges[0]?.key).toBe("DASH-3");
+    expect(c.state.recentChanges[0]).toMatchObject({ kind: "ticket", key: "DASH-3" });
     // It tries the WebSocket again now and then.
     await until(() => attempts >= 2, "another WebSocket attempt");
   });

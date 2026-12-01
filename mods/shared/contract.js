@@ -25,12 +25,7 @@
  */
 
 /**
- * @typedef {object} Change
- * @property {"ticket"} kind
- * @property {Id} project
- * @property {TicketKey} key
- * @property {number} seq
- * @property {DateTime} at
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime }} Change
  */
 
 /**
@@ -41,10 +36,7 @@
  */
 
 /**
- * @typedef {object} ChangeSubject
- * @property {"ticket"} kind
- * @property {Id} project
- * @property {TicketKey} key
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id }} ChangeSubject
  */
 
 /**

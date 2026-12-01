@@ -5,7 +5,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { open, readdir, rename, rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 /** Suffix of temporary files; a crash can leave them behind, so start-up removes them. */
 export const TEMP_SUFFIX = ".board-tmp";
@@ -49,18 +49,22 @@ async function syncDir(dir: string): Promise<void> {
 }
 
 /**
- * Removes temporary files left by an interrupted write anywhere under `root`,
- * skipping `.git`. Returns the paths removed.
+ * Removes temporary files left by an interrupted write anywhere under `root`.
+ * `.git` folders aren't entered. Returns the paths removed.
  */
 export async function removeTempFiles(root: string): Promise<string[]> {
   const removed: string[] = [];
-  const entries = await readdir(root, { withFileTypes: true, recursive: true });
-  for (const entry of entries) {
-    if (!entry.isFile() || !isTempFile(entry.name)) continue;
-    const path = join(entry.parentPath, entry.name);
-    if (path.slice(root.length).split(/[\\/]/).includes(".git")) continue;
-    await rm(path, { force: true });
-    removed.push(path);
-  }
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== ".git") await walk(path);
+      } else if (entry.isFile() && isTempFile(entry.name)) {
+        await rm(path, { force: true });
+        removed.push(path);
+      }
+    }
+  };
+  await walk(resolve(root));
   return removed;
 }

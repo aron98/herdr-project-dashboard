@@ -42,7 +42,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const ws of sockets.splice(0)) ws.close();
   await server.stop();
-  store.close();
+  await store.close();
   await removeDir(dir);
 });
 
@@ -58,7 +58,8 @@ async function pollBatch(since?: string): Promise<ChangeBatch> {
   return (await response.json()) as ChangeBatch;
 }
 
-const keys = (batch: ChangeBatch) => batch.changes.map((c) => `${c.kind}:${c.project}/${c.key}`);
+const keys = (batch: ChangeBatch) =>
+  batch.changes.map((c) => `${c.kind}:${c.project}/${c.kind === "ticket" ? c.key : ""}`);
 
 test("the defaults follow the spec: 20 s long poll, 5 s to send the token", () => {
   expect(DEFAULT_FEED_OPTIONS).toEqual({ pollTimeoutMs: 20_000, wsAuthTimeoutMs: 5_000 });
@@ -71,14 +72,14 @@ describe("GET /v1/events (long poll)", () => {
   });
 
   test("without since, answers at once with the current cursor", async () => {
-    await store.writeTicket("dash", TICKET);
+    await store.writeTicket("dash", TICKET, "human");
     const batch = await pollBatch();
     expect(batch).toEqual({ cursor: store.changes.cursor(), changes: [], reset: false });
   });
 
   test("answers at once with the changes after the cursor", async () => {
     const { cursor } = await pollBatch();
-    await store.writeTicket("dash", TICKET);
+    await store.writeTicket("dash", TICKET, "human");
     const batch = await pollBatch(cursor);
     expect(keys(batch)).toEqual(["ticket:dash/DASH-1"]);
     expect(ChangeBatchSchema.parse(batch)).toEqual(batch); // what the contract says
@@ -91,7 +92,7 @@ describe("GET /v1/events (long poll)", () => {
     const started = performance.now();
     const waiting = pollBatch(cursor);
     await Bun.sleep(50);
-    await store.writeTicket("dash", TICKET);
+    await store.writeTicket("dash", TICKET, "human");
     const batch = await waiting;
     expect(keys(batch)).toEqual(["ticket:dash/DASH-1"]);
     expect(performance.now() - started).toBeLessThan(300);
@@ -165,18 +166,18 @@ describe("GET /v1/events/ws (WebSocket)", () => {
     const hello = await client.message(1);
     expect(hello).toEqual({ cursor: store.changes.cursor(), changes: [], reset: false });
 
-    await store.writeTicket("dash", TICKET);
+    await store.writeTicket("dash", TICKET, "human");
     const pushed = await client.message(2);
     expect(keys(pushed)).toEqual(["ticket:dash/DASH-1"]);
     expect(pushed.cursor).toBe(store.changes.cursor());
 
-    await store.writeTicket("dash", { ...TICKET, key: "DASH-2" });
+    await store.writeTicket("dash", { ...TICKET, key: "DASH-2" }, "human");
     expect(keys(await client.message(3))).toEqual(["ticket:dash/DASH-2"]);
   });
 
   test("resumes from a cursor sent with the token", async () => {
     const start = store.changes.cursor();
-    await store.writeTicket("dash", TICKET);
+    await store.writeTicket("dash", TICKET, "human");
     const client = await connect();
     client.ws.send(JSON.stringify({ token: TOKEN, since: start }));
     expect(keys(await client.message(1))).toEqual(["ticket:dash/DASH-1"]);
@@ -187,7 +188,7 @@ describe("GET /v1/events/ws (WebSocket)", () => {
     const client = await connect();
     client.ws.send(JSON.stringify({ token: TOKEN }));
     await client.message(1);
-    await store.writeTicket("dash", TICKET);
+    await store.writeTicket("dash", TICKET, "human");
     expect((await client.message(2)).changes).toEqual((await pollBatch(cursor)).changes);
   });
 

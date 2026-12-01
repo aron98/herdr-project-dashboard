@@ -14,7 +14,7 @@ beforeEach(async () => {
   await put("projects/dash/project.toml", PROJECT);
 });
 afterEach(async () => {
-  store?.close();
+  await store?.close();
   store = undefined;
   await removeDir(dir);
 });
@@ -127,7 +127,7 @@ test("inbox.json: missing is empty; invalid is reported and never overwritten", 
   store = await Store.open({ dataDir: dir });
   expect(store.inbox()).toEqual({ notices: [], dismissed: [] });
   await store.writeInbox({ notices: [], dismissed: [] });
-  store.close();
+  await store.close();
 
   await put("runtime/inbox.json", '{"dismissed": "no"}');
   store = await Store.open({ dataDir: dir });

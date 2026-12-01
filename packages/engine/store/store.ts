@@ -3,9 +3,12 @@
  * out the folder, takes the engine lock, removes what an interrupted write left
  * behind and loads every project. All writes go through it and are atomic.
  */
-import { access, mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { join, relative, resolve, sep } from "node:path";
 import {
   type Draft,
+  durationMs,
+  type FileIssue,
   type GlobalConfig,
   type InboxFile,
   type InboxNotice,
@@ -17,14 +20,33 @@ import {
   type Ticket,
   type TicketKey,
 } from "@herdr-board/core";
-import { removeTempFiles, writeFileAtomic } from "./atomic.ts";
+import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
+import { type Author, History } from "./commits.ts";
 import { enteredTimes } from "./history.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
-import { DataFolder, GITIGNORE_RUNTIME } from "./layout.ts";
-import { type LoadedProject, type LoadOptions, loadProjects, type StoreProblem } from "./load.ts";
+import {
+  DataFolder,
+  DRAFTS_DIR,
+  GITIGNORE_LINES,
+  isEditorFile,
+  KEY_COUNTER_FILE,
+  PROJECTS_DIR,
+  REVIEWS_DIR,
+} from "./layout.ts";
+import {
+  type LoadedProject,
+  type LoadOptions,
+  loadProject,
+  loadProjects,
+  loadScheduleFile,
+  loadTicketFile,
+  problem,
+  type StoreProblem,
+} from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
 import { loadDrafts, loadInboxFile, loadReviews, loadRuns } from "./records.ts";
+import { FolderWatcher, slashPath } from "./watch.ts";
 
 /** What the store keeps per project besides {@link LoadedProject}. */
 interface ProjectRecords {
@@ -37,7 +59,22 @@ interface ProjectRecords {
 export interface StoreOptions extends LoadOptions {
   /** The data folder (§5.1); created if it doesn't exist. `~` is not expanded here. */
   dataDir: string;
+  /**
+   * Milliseconds between auto-commits (§5.6). Defaults to the global config's
+   * `commit_interval`, else 30 s.
+   */
+  commitInterval?: number | undefined;
+  /** Watch the folder for edits by hand (§5.6); on by default. */
+  watch?: boolean | undefined;
+  /** Milliseconds without file events before a hand edit is reloaded. */
+  watchDebounce?: number | undefined;
+  /** Milliseconds before a failed watcher is started again. */
+  watchRetry?: number | undefined;
 }
+
+const DEFAULT_COMMIT_INTERVAL = "30s";
+const DEFAULT_WATCH_DEBOUNCE = 100;
+const DEFAULT_WATCH_RETRY = 5_000;
 
 export class UnknownProjectError extends Error {
   constructor(readonly slug: string) {
@@ -46,21 +83,61 @@ export class UnknownProjectError extends Error {
   }
 }
 
+/**
+ * A write to a ticket whose file was deleted by hand while the engine ran; the
+ * deletion stands (§5.6).
+ */
+export class DeletedTicketError extends Error {
+  constructor(readonly path: string) {
+    super(`${path} was deleted by hand; the engine doesn't bring it back`);
+    this.name = "DeletedTicketError";
+  }
+}
+
+/** A write to a file that is invalid on disk; it is kept as the person left it (§5.6). */
+export class InvalidFileError extends Error {
+  constructor(readonly path: string) {
+    super(`${path} is invalid; fix it by hand before the engine changes it`);
+    this.name = "InvalidFileError";
+  }
+}
+
 export class Store {
   private closed = false;
   /** Every change made through the store (§13.1), for the change feed. */
   readonly changes = new ChangeLog();
+  private watcher: FolderWatcher | undefined;
+  /**
+   * The text of each file as the store last read or wrote it, by absolute
+   * path. A file on disk that differs was edited by hand (§5.6).
+   */
+  private readonly known = new Map<string, string>();
+  /** Problems by file, relative to the data folder. */
+  private readonly found = new Map<string, StoreProblem[]>();
+  /** Why handling hand edits last failed, until it next succeeds. */
+  private editError: unknown;
+  /** Why the folder watcher failed, until it is started again (§5.6). */
+  private watchError: unknown;
+  private watchRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Ticket files (absolute paths) deleted by hand while the engine ran. */
+  private readonly deletedByHand = new Set<string>();
+  /**
+   * Every mutation of the store runs here, one at a time: engine writes, hand
+   * edits and reloads. Each reads what it needs from disk inside its turn, so
+   * no mutation acts on a snapshot another one has made stale.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
 
   private constructor(
     readonly folder: DataFolder,
     private readonly lock: EngineLock,
+    private readonly history: History,
     private readonly loaded: Map<string, LoadedProject>,
     private readonly records: Map<string, ProjectRecords>,
     private readonly runList: Run[],
     /** `undefined` when `runtime/inbox.json` is invalid: it is then never written. */
     private inboxFile: InboxFile | undefined,
-    private readonly found: StoreProblem[],
-    private readonly options: LoadOptions,
+    private readonly loadOptions: StoreOptions,
   ) {}
 
   /**
@@ -68,37 +145,65 @@ export class Store {
    * `runtime/engine.lock`.
    */
   static async open(options: StoreOptions): Promise<Store> {
-    const folder = new DataFolder(options.dataDir);
+    const folder = new DataFolder(resolve(options.dataDir));
     await mkdir(folder.runtime, { recursive: true });
     const lock = acquireEngineLock(folder.lock);
+    let store: Store | undefined;
+    let historyOpened: History | undefined;
     try {
       await mkdir(folder.projects, { recursive: true });
-      await ensureGitignore(folder);
       await removeTempFiles(folder.root);
+      const interval =
+        options.commitInterval ??
+        durationMs(options.global?.commit_interval ?? DEFAULT_COMMIT_INTERVAL);
+      const history = await History.open({
+        root: folder.root,
+        interval,
+        // Changes git found that nobody recorded: hand edits the watcher missed.
+        onManual: (paths) =>
+          store?.processEdits(paths.map((p) => resolve(folder.root, p))).catch(() => {}),
+      });
+      historyOpened = history;
+      if (await ensureGitignore(folder)) {
+        history.record({ path: ".gitignore", author: "system" });
+      }
       const { projects, problems } = await loadProjects(folder, options);
       const report = (p: StoreProblem) => problems.push(p);
       const records = new Map<string, ProjectRecords>();
       for (const [slug, loaded] of projects) {
-        records.set(slug, {
-          reviews: await loadReviews(folder, slug, report),
-          drafts: await loadDrafts(folder, slug, report),
-          entered: await enteredTimes(folder, slug, loaded.tickets.values()),
-        });
+        records.set(slug, await loadRecords(folder, slug, loaded, report));
       }
       const runs = await loadRuns(folder, report);
       const inbox = await loadInboxFile(folder, report);
-      return new Store(folder, lock, projects, records, runs, inbox, problems, options);
+      store = new Store(folder, lock, history, projects, records, runs, inbox, options);
+      for (const p of problems) store.addProblem(p);
+      for (const loaded of projects.values()) store.learn(loaded.texts);
+      // Commit whatever changed while the engine wasn't running, as `manual`.
+      history.schedule();
+      if (options.watch ?? true) store.watcher = store.startWatcher();
+      return store;
     } catch (error) {
+      // Nothing may commit in a folder this process no longer holds.
+      historyOpened?.stop();
       lock.release();
       throw error;
     }
   }
 
-  /** Releases the engine lock. The store can't be used afterwards. */
-  close(): void {
+  /**
+   * Stops watching, commits what is pending and releases the engine lock. The
+   * store can't be used afterwards.
+   */
+  async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.lock.release();
+    if (this.watchRetryTimer) clearTimeout(this.watchRetryTimer);
+    try {
+      await this.watcher?.close();
+      await this.history.close();
+    } finally {
+      this.lock.release();
+    }
   }
 
   get dataDir(): string {
@@ -107,12 +212,12 @@ export class Store {
 
   /** The global config (§12.1) the store was opened with, if any. */
   get global(): GlobalConfig | undefined {
-    return this.options.global;
+    return this.loadOptions.global;
   }
 
   /** Whether the global `workflow.toml` (§6.4) replaces parts of the built-in workflow. */
   get hasGlobalWorkflow(): boolean {
-    return this.options.globalWorkflow != null;
+    return this.loadOptions.globalWorkflow != null;
   }
 
   /** Whether a project has its own `workflow.toml` (§6.4). */
@@ -120,9 +225,36 @@ export class Store {
     return this.get(slug).hasWorkflowFile;
   }
 
-  /** Files that couldn't be loaded, and why. */
-  problems(): readonly StoreProblem[] {
-    return this.found;
+  /** Files that couldn't be loaded, and why, and a failing auto-commit. */
+  problems(): StoreProblem[] {
+    const all = [...this.found.values()].flat();
+    const error = this.history.lastError;
+    if (error !== undefined) {
+      all.push({ path: ".git", message: `auto-commit failed: ${messageOf(error)}` });
+    }
+    if (this.editError !== undefined) {
+      all.push({
+        path: PROJECTS_DIR,
+        message: `reloading hand edits failed: ${messageOf(this.editError)}`,
+      });
+    }
+    if (this.watchError !== undefined) {
+      all.push({
+        path: PROJECTS_DIR,
+        message: `watching for hand edits failed: ${messageOf(this.watchError)}`,
+      });
+    }
+    return all;
+  }
+
+  /** Problems with one file, by its path relative to the data folder (the error badge, §5.6). */
+  problemsWith(path: string): readonly StoreProblem[] {
+    return this.found.get(path) ?? [];
+  }
+
+  /** Commits pending changes now instead of at the end of the interval. */
+  async commit(): Promise<void> {
+    await this.history.flush();
   }
 
   projects(): Project[] {
@@ -193,11 +325,13 @@ export class Store {
    */
   async writeInbox(inbox: InboxFile): Promise<void> {
     this.check();
-    if (this.inboxFile === undefined) {
-      throw new Error("runtime/inbox.json is invalid; fix or remove it first");
-    }
-    await writeFileAtomic(this.folder.inbox, `${JSON.stringify(inbox, null, 2)}\n`);
-    this.inboxFile = inbox;
+    await this.serial(async () => {
+      if (this.inboxFile === undefined) {
+        throw new Error("runtime/inbox.json is invalid; fix or remove it first");
+      }
+      await writeFileAtomic(this.folder.inbox, `${JSON.stringify(inbox, null, 2)}\n`);
+      this.inboxFile = inbox;
+    });
   }
 
   /**
@@ -216,35 +350,467 @@ export class Store {
   }
 
   /** Assigns the project's next ticket key; it is never handed out again. */
-  async nextKey(slug: string): Promise<TicketKey> {
+  async nextKey(slug: string, author: Author): Promise<TicketKey> {
     this.check();
-    return this.get(slug).counter.next();
+    this.get(slug);
+    return this.serial(async () => {
+      const project = this.get(slug);
+      const key = await project.counter.next();
+      this.counterWritten(project, key, author);
+      return key;
+    });
   }
 
   /**
    * Writes a ticket's file atomically. An existing file's comments and layout
    * are kept (§5.2): its current text on disk is the base for the new one.
+   *
+   * A hand edit of the file that hasn't been handled yet is handled first
+   * (§5.6). Throws {@link InvalidFileError} if the file on disk is invalid,
+   * and {@link DeletedTicketError} if it was deleted by hand.
    */
-  async writeTicket(slug: string, ticket: Ticket): Promise<void> {
+  async writeTicket(slug: string, ticket: Ticket, author: Author): Promise<void> {
     this.check();
-    const project = this.get(slug);
-    const prefix = project.project.key_prefix;
+    const prefix = this.get(slug).project.key_prefix;
     if (keyNumber(prefix, ticket.key) === undefined) {
       throw new Error(`ticket ${ticket.key} doesn't belong to project ${slug} (prefix ${prefix})`);
     }
     const path = this.folder.ticket(slug, ticket.key);
-    const previous = await readText(path);
-    if (previous === undefined) await mkdir(this.folder.tickets(slug), { recursive: true });
-    await writeFileAtomic(path, serialiseTicket(ticket, previous));
-    const before = project.tickets.get(ticket.key);
-    project.tickets.set(ticket.key, ticket);
-    const records = this.records.get(slug);
-    if (records && before?.status !== ticket.status) {
-      // The engine sets `updated` with every change, so it is when the state changed.
-      records.entered.set(ticket.key, ticket.updated);
+    await this.serial(async () => {
+      await this.applyEdits([path]);
+      if (this.found.has(this.rel(path))) throw new InvalidFileError(this.rel(path));
+      const project = this.get(slug);
+      const previous = await readText(path);
+      if (previous === undefined && this.deletedByHand.has(path)) {
+        throw new DeletedTicketError(this.rel(path));
+      }
+      if (previous === undefined) await mkdir(this.folder.tickets(slug), { recursive: true });
+      const text = serialiseTicket(ticket, previous);
+      await writeFileAtomic(path, text);
+      this.known.set(path, text);
+      this.history.record({ path: this.rel(path), author });
+      const previousTicket = project.tickets.get(ticket.key);
+      project.tickets.set(ticket.key, ticket);
+      const records = this.records.get(slug);
+      if (records && previousTicket?.status !== ticket.status) {
+        // The engine sets `updated` with every change, so it is when the state changed.
+        records.entered.set(ticket.key, ticket.updated);
+      }
+      await this.observeKey(project, ticket.key, author);
+      this.changes.record({ kind: "ticket", project: slug, key: ticket.key });
+    });
+  }
+
+  /**
+   * Handles files that may have been edited by hand (absolute paths): each
+   * whose text on disk isn't what the store last read or wrote is recorded as
+   * `manual` and reloaded (§5.6). The watcher calls this; it is public so a
+   * caller can have a path looked at now.
+   */
+  async processEdits(paths: readonly string[]): Promise<void> {
+    try {
+      await this.serial(() => this.applyEdits(paths));
+      this.editError = undefined;
+    } catch (error) {
+      this.editFailed(error);
+      throw error;
     }
-    await project.counter.observe(ticket.key);
-    this.changes.record({ kind: "ticket", project: slug, key: ticket.key });
+  }
+
+  private editFailed(error: unknown): void {
+    this.editError = error;
+  }
+
+  /**
+   * Starts watching `projects/` for hand edits. If watching fails, the failure
+   * is a problem until a new watcher starts, which is tried every
+   * `watchRetry` milliseconds; then git is asked for what changed meanwhile.
+   */
+  private startWatcher(): FolderWatcher {
+    const watcher = new FolderWatcher({
+      dir: this.folder.projects,
+      debounce: this.loadOptions.watchDebounce ?? DEFAULT_WATCH_DEBOUNCE,
+      onChange: async (paths) => {
+        await this.processEdits(paths).catch(() => {});
+      },
+      onError: (error) => this.watcherFailed(watcher, error),
+    });
+    return watcher;
+  }
+
+  private watcherFailed(watcher: FolderWatcher, error: unknown): void {
+    if (this.closed || this.watcher !== watcher) return;
+    this.watchError = error;
+    this.watcher = undefined;
+    watcher.close().catch(() => {});
+    this.retryWatcher();
+  }
+
+  private retryWatcher(): void {
+    if (this.closed || this.watchRetryTimer) return;
+    this.watchRetryTimer = setTimeout(() => {
+      this.watchRetryTimer = undefined;
+      if (this.closed) return;
+      try {
+        this.watcher = this.startWatcher();
+      } catch (error) {
+        this.watchError = error;
+        this.retryWatcher();
+        return;
+      }
+      this.watchError = undefined;
+      // Edits made while nothing watched are found by git and reloaded as `manual`.
+      this.history.schedule();
+    }, this.loadOptions.watchRetry ?? DEFAULT_WATCH_RETRY);
+  }
+
+  /**
+   * Runs `fn` after every mutation queued before it, as one write of the
+   * history, so a commit never stages a mutation half done.
+   */
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(() => this.history.write(() => [], fn));
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Remembers file texts the store has read. */
+  private learn(texts: ReadonlyMap<string, string>): void {
+    for (const [path, text] of texts) this.known.set(path, text);
+  }
+
+  /** Inside the queue: finds the hand edits among `paths` and reloads them. */
+  private async applyEdits(paths: readonly string[]): Promise<void> {
+    const edited: string[] = [];
+    const queue = [...paths];
+    const seen = new Set<string>();
+    for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      const text = await readFileOrDir(path);
+      if (text === DIRECTORY) {
+        const where = this.locate(path);
+        if (where?.kind === "project") {
+          // A new project folder is loaded whole.
+          if (!this.loaded.has(where.slug)) edited.push(path);
+        } else if (this.rel(path).split("/").length > 2) {
+          // A folder inside a project: its files may have been written before
+          // the watcher saw the folder, so look at each now.
+          queue.push(...(await filesIn(path)));
+        }
+        continue;
+      }
+      if (text !== undefined && text === this.known.get(path)) continue;
+      if (text === undefined && !this.known.has(path)) {
+        // Every ticket and schedule file is known, so one that is unknown and
+        // missing never existed: nothing changed (a ticket about to be created).
+        const kind = this.locate(path)?.kind;
+        if (kind === undefined || kind === "ticket" || kind === "schedule") continue;
+      }
+      this.history.record({ path: this.rel(path), author: "manual" });
+      edited.push(path);
+    }
+    await this.reloadPaths(edited);
+  }
+
+  /** The counter moved to `key` because of a change by `author`; recorded with that ticket. */
+  private counterWritten(project: LoadedProject, key: string, author: Author): void {
+    const path = this.folder.keyCounter(project.project.slug);
+    this.known.set(path, `${project.counter.current}\n`);
+    this.history.record({ path: this.rel(path), author, ticket: key });
+  }
+
+  /** Raises the counter to `key` if it is behind (§5.2), as a change by `author`. */
+  private async observeKey(project: LoadedProject, key: string, author: Author): Promise<void> {
+    const before = project.counter.current;
+    await project.counter.observe(key);
+    if (project.counter.current !== before) this.counterWritten(project, key, author);
+  }
+
+  /** Reloads changed files (absolute paths), validating each (§5.6). */
+  private async reloadPaths(paths: readonly string[]): Promise<void> {
+    if (this.closed) return;
+    const projects = new Set<string>();
+    const files: { slug: string; kind: string; path: string }[] = [];
+    for (const path of paths) {
+      const where = this.locate(path);
+      if (!where) continue;
+      if (where.kind === "project") projects.add(where.slug);
+      else files.push({ ...where, path });
+    }
+    for (const slug of projects) await this.reloadProject(slug);
+    const reviews = new Set<string>();
+    const drafts = new Set<string>();
+    for (const file of files) {
+      if (projects.has(file.slug)) continue;
+      const project = this.loaded.get(file.slug);
+      if (!project) {
+        // A file in a project that isn't loaded: maybe now it can be.
+        await this.reloadProject(file.slug);
+        projects.add(file.slug);
+        continue;
+      }
+      if (file.kind === "ticket") await this.reloadTicket(project, file.path);
+      else if (file.kind === "schedule") await this.reloadSchedule(project, file.path);
+      else if (file.kind === "counter") await this.reloadCounter(project, file.path);
+      else if (file.kind === "review") reviews.add(file.slug);
+      else if (file.kind === "draft") drafts.add(file.slug);
+    }
+    for (const slug of reviews) if (!projects.has(slug)) await this.reloadReviews(slug);
+    for (const slug of drafts) if (!projects.has(slug)) await this.reloadDrafts(slug);
+  }
+
+  /** Reads a project's review rounds again; each ticket whose rounds changed goes to the feed. */
+  private async reloadReviews(slug: string): Promise<void> {
+    const records = this.records.get(slug);
+    if (!records) return;
+    this.clearProblems(`${PROJECTS_DIR}/${slug}/${REVIEWS_DIR}/`);
+    const before = new Map<string, string>();
+    for (const r of records.reviews) {
+      before.set(r.ticket, `${before.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
+    }
+    records.reviews = await loadReviews(this.folder, slug, (p) => this.addProblem(p));
+    const after = new Map<string, string>();
+    for (const r of records.reviews) {
+      after.set(r.ticket, `${after.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
+    }
+    const keys = new Set([...before.keys(), ...after.keys()]);
+    for (const key of [...keys].sort()) {
+      if (before.get(key) !== after.get(key)) {
+        this.changes.record({ kind: "ticket", project: slug, key });
+      }
+    }
+  }
+
+  /** Reads a project's drafts again. */
+  private async reloadDrafts(slug: string): Promise<void> {
+    const records = this.records.get(slug);
+    if (!records) return;
+    this.clearProblems(`${PROJECTS_DIR}/${slug}/${DRAFTS_DIR}/`);
+    records.drafts = await loadDrafts(this.folder, slug, (p) => this.addProblem(p));
+    this.changes.record({ kind: "project", project: slug });
+  }
+
+  private clearProblems(prefix: string): void {
+    for (const path of [...this.found.keys()]) if (path.startsWith(prefix)) this.found.delete(path);
+  }
+
+  /** Where a path is in the data folder, if it is something the store loads. */
+  private locate(path: string): { slug: string; kind: string } | undefined {
+    const parts = this.rel(path).split("/");
+    if (parts[0] !== PROJECTS_DIR || parts.length < 2) return undefined;
+    const slug = parts[1] as string;
+    const rest = parts.slice(2).join("/");
+    if (rest === "" || rest === "project.toml" || rest === "workflow.toml") {
+      return { slug, kind: "project" };
+    }
+    if (rest === KEY_COUNTER_FILE) return { slug, kind: "counter" };
+    if (/^tickets\/[^/]+\.md$/.test(rest)) return { slug, kind: "ticket" };
+    if (/^schedules\/[^/]+\.md$/.test(rest)) return { slug, kind: "schedule" };
+    if (rest.startsWith(`${REVIEWS_DIR}/`)) return { slug, kind: "review" };
+    if (rest.startsWith(`${DRAFTS_DIR}/`)) return { slug, kind: "draft" };
+    return undefined;
+  }
+
+  private async reloadTicket(project: LoadedProject, path: string): Promise<void> {
+    const rel = this.rel(path);
+    const key = rel.slice(rel.lastIndexOf("/") + 1, -".md".length);
+    this.found.delete(rel);
+    const slug = project.project.slug;
+    const entered = this.records.get(slug)?.entered;
+    if (!(await isFile(path))) {
+      if (project.tickets.delete(key) || this.known.has(path)) this.deletedByHand.add(path);
+      entered?.delete(key);
+      this.known.delete(path);
+    } else {
+      this.deletedByHand.delete(path);
+      const loaded = await loadTicketFile(path, project.project.key_prefix);
+      this.known.set(path, loaded.text);
+      if (loaded.ok) {
+        // A state changed by hand has no known entry time until it is committed;
+        // its `updated` time stands in (§11).
+        if (project.tickets.get(key)?.status !== loaded.value.status) entered?.delete(key);
+        project.tickets.set(key, loaded.value);
+        await this.observeKey(project, key, "manual");
+      } else {
+        // The last valid version stays, shown with an error badge.
+        this.report(path, loaded.issues);
+      }
+    }
+    this.changes.record({ kind: "ticket", project: slug, key });
+  }
+
+  private async reloadSchedule(project: LoadedProject, path: string): Promise<void> {
+    const rel = this.rel(path);
+    const id = rel.slice(rel.lastIndexOf("/") + 1, -".md".length);
+    this.found.delete(rel);
+    if (!(await isFile(path))) {
+      project.schedules.delete(id);
+      this.known.delete(path);
+    } else {
+      const loaded = await loadScheduleFile(path);
+      this.known.set(path, loaded.text);
+      if (loaded.ok) project.schedules.set(id, loaded.value);
+      else this.report(path, loaded.issues);
+    }
+    this.changes.record({ kind: "schedule", project: project.project.slug, id });
+  }
+
+  /** A hand-raised counter is taken; a lowered or broken one can't lower it. */
+  private async reloadCounter(project: LoadedProject, path: string): Promise<void> {
+    const rel = this.rel(path);
+    this.found.delete(rel);
+    const raw = await readText(path);
+    if (raw === undefined) {
+      this.known.delete(path);
+      return;
+    }
+    this.known.set(path, raw);
+    const text = raw.trim();
+    if (!/^(0|[1-9][0-9]*)$/.test(text) || !Number.isSafeInteger(Number(text))) {
+      this.report(path, [
+        {
+          path: "",
+          message: "the key counter must be a whole number; using the highest key in use",
+        },
+      ]);
+      return;
+    }
+    await this.observeKey(project, `${project.project.key_prefix}-${Number(text)}`, "manual");
+  }
+
+  /**
+   * Reloads a whole project after its settings or workflow changed. If they
+   * are now invalid, the version already loaded stays and the problems are
+   * reported.
+   */
+  private async reloadProject(slug: string): Promise<void> {
+    const projectDir = `${PROJECTS_DIR}/${slug}`;
+    const inProject = (path: string) => path === projectDir || path.startsWith(`${projectDir}/`);
+    if (!(await isDirectory(this.folder.project(slug)))) {
+      // Deleted by hand: unloaded, and reported until it comes back (§5.6).
+      const wasLoaded = this.loaded.delete(slug);
+      this.records.delete(slug);
+      const dir = `${this.folder.project(slug)}${sep}`;
+      for (const path of [...this.known.keys()]) if (path.startsWith(dir)) this.known.delete(path);
+      const wasReported = this.found.has(projectDir);
+      for (const path of [...this.found.keys()]) if (inProject(path)) this.found.delete(path);
+      if (wasLoaded || wasReported) {
+        this.addProblem({
+          path: projectDir,
+          message: "the project folder was deleted; the project is unloaded",
+        });
+        this.changes.record({ kind: "project", project: slug });
+      }
+      return;
+    }
+    const reported: StoreProblem[] = [];
+    const loaded = await loadProject(
+      this.folder,
+      slug,
+      this.loadOptions,
+      (path, issues, outside) => {
+        for (const issue of issues) reported.push(problem(this.folder, path, issue, outside));
+      },
+    );
+    const prefix = loaded?.project.key_prefix;
+    const other = [...this.loaded.entries()].find(
+      ([s, p]) => s !== slug && p.project.key_prefix === prefix,
+    );
+    const ok = loaded !== undefined && other === undefined;
+    if (loaded && other) {
+      reported.push(
+        problem(this.folder, this.folder.projectFile(slug), {
+          path: "key_prefix",
+          message: `key prefix ${prefix} is already used by project ${other[0]}; this project is not loaded`,
+        }),
+      );
+    }
+    if (ok) {
+      // Everything in the project was read again, so its old problems go.
+      for (const path of [...this.found.keys()]) if (inProject(path)) this.found.delete(path);
+      const previous = this.loaded.get(slug);
+      if (previous) this.keepLastValid(slug, previous, loaded, reported);
+      for (const key of previous?.tickets.keys() ?? []) {
+        const path = this.folder.ticket(slug, key);
+        if (!loaded.tickets.has(key) && !(await isFile(path))) this.deletedByHand.add(path);
+      }
+      for (const key of loaded.tickets.keys())
+        this.deletedByHand.delete(this.folder.ticket(slug, key));
+      // Everything is read before anything is swapped in, so readers never see
+      // a half-reloaded project.
+      const records = await loadRecords(this.folder, slug, loaded, (p) => reported.push(p));
+      if (previous && previous.project.key_prefix === loaded.project.key_prefix) {
+        // An entry time already known stays while its ticket is still in that
+        // state: git only learns it at the next commit.
+        for (const [key, at] of this.records.get(slug)?.entered ?? []) {
+          const status = loaded.tickets.get(key)?.status;
+          if (status !== undefined && status === previous.tickets.get(key)?.status) {
+            if (!records.entered.has(key)) records.entered.set(key, at);
+          }
+        }
+        // Updated in place, so a write holding the project keeps a live one; the
+        // counter in use stays, raised to what is on disk.
+        await this.observeKey(previous, `${prefix}-${loaded.counter.current}`, "manual");
+        previous.project = loaded.project;
+        previous.tickets = loaded.tickets;
+        previous.schedules = loaded.schedules;
+      } else {
+        this.loaded.set(slug, loaded);
+      }
+      this.records.set(slug, records);
+      this.learn(loaded.texts);
+    } else {
+      // The loaded version (if any) stays; the files read again report afresh.
+      this.found.delete(this.rel(this.folder.projectFile(slug)));
+      this.found.delete(this.rel(this.folder.workflowFile(slug)));
+      for (const p of reported) this.found.delete(slashPath(p.path));
+    }
+    for (const p of reported) this.addProblem(p);
+    this.changes.record({ kind: "project", project: slug });
+  }
+
+  private report(path: string, issues: readonly FileIssue[]): void {
+    for (const issue of issues) this.addProblem(problem(this.folder, path, issue));
+  }
+
+  private addProblem(p: StoreProblem): void {
+    const path = slashPath(p.path);
+    const list = this.found.get(path) ?? [];
+    const entry = { ...p, path };
+    if (list.some((q) => JSON.stringify(q) === JSON.stringify(entry))) return;
+    list.push(entry);
+    this.found.set(path, list);
+  }
+
+  private rel(path: string): string {
+    return slashPath(relative(this.folder.root, path));
+  }
+
+  /**
+   * A ticket or schedule whose file is invalid on disk keeps its last valid
+   * version through a reload, as it does when that file alone changes (§5.6).
+   */
+  private keepLastValid(
+    slug: string,
+    previous: LoadedProject,
+    loaded: LoadedProject,
+    reported: readonly StoreProblem[],
+  ): void {
+    const tickets = `${PROJECTS_DIR}/${slug}/tickets/`;
+    const schedules = `${PROJECTS_DIR}/${slug}/schedules/`;
+    for (const { path } of reported) {
+      const p = slashPath(path);
+      if (!p.endsWith(".md")) continue;
+      const name = p.slice(p.lastIndexOf("/") + 1, -".md".length);
+      if (p === `${tickets}${name}.md`) {
+        const ticket = previous.tickets.get(name);
+        if (ticket && !loaded.tickets.has(name)) loaded.tickets.set(name, ticket);
+      } else if (p === `${schedules}${name}.md`) {
+        const schedule = previous.schedules.get(name);
+        if (schedule && !loaded.schedules.has(name)) loaded.schedules.set(name, schedule);
+      }
+    }
   }
 
   private get(slug: string): LoadedProject {
@@ -258,13 +824,20 @@ export class Store {
   }
 }
 
-/** Makes sure `.gitignore` ignores `runtime/`, keeping whatever else it says. */
-async function ensureGitignore(folder: DataFolder): Promise<void> {
+/**
+ * Makes sure `.gitignore` ignores `runtime/` and temporary files, keeping
+ * whatever else it says.
+ */
+async function ensureGitignore(folder: DataFolder): Promise<boolean> {
   const text = (await readText(folder.gitignore)) ?? "";
-  const lines = text.split(/\r?\n/).map((l) => l.trim());
-  if (lines.includes(GITIGNORE_RUNTIME) || lines.includes("/runtime/")) return;
+  const lines = new Set(text.split(/\r?\n/).map((l) => l.trim()));
+  const missing = GITIGNORE_LINES.filter((g) => !g.same.some((s) => lines.has(s))).map(
+    (g) => g.line,
+  );
+  if (missing.length === 0) return false;
   const separator = text === "" || text.endsWith("\n") ? "" : "\n";
-  await writeFileAtomic(folder.gitignore, `${text}${separator}${GITIGNORE_RUNTIME}\n`);
+  await writeFileAtomic(folder.gitignore, `${text}${separator}${missing.join("\n")}\n`);
+  return true;
 }
 
 async function readText(path: string): Promise<string | undefined> {
@@ -274,4 +847,71 @@ async function readText(path: string): Promise<string | undefined> {
     if (isNotFound(error)) return undefined;
     throw error;
   }
+}
+
+const DIRECTORY = Symbol("directory");
+
+/** Every file under `dir` (absolute paths), without temporary and editor files. */
+async function filesIn(dir: string): Promise<string[]> {
+  const files: string[] = [];
+  let entries: { name: string; isDirectory(): boolean }[];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (isNotFound(error)) return files;
+    throw error;
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...(await filesIn(path)));
+    else if (!isTempFile(entry.name) && !isEditorFile(entry.name)) files.push(path);
+  }
+  return files;
+}
+
+/** A file's text, {@link DIRECTORY} for a folder, `undefined` if it is gone. */
+async function readFileOrDir(path: string): Promise<string | typeof DIRECTORY | undefined> {
+  try {
+    if ((await stat(path)).isDirectory()) return DIRECTORY;
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
+  }
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch (error) {
+    if (isNotFound(error)) return false;
+    throw error;
+  }
+}
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch (error) {
+    if (isNotFound(error)) return false;
+    throw error;
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A project's reviews, drafts and state-entry times. */
+async function loadRecords(
+  folder: DataFolder,
+  slug: string,
+  loaded: LoadedProject,
+  report: (p: StoreProblem) => void,
+): Promise<ProjectRecords> {
+  return {
+    reviews: await loadReviews(folder, slug, report),
+    drafts: await loadDrafts(folder, slug, report),
+    entered: await enteredTimes(folder, slug, loaded.tickets.values()),
+  };
 }

@@ -535,7 +535,7 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 ```
 ~/.local/share/herdr-board/
 ├── .git/                         auto-committed history (§5.6)
-├── .gitignore                    ignores runtime/
+├── .gitignore                    ignores runtime/ and temporary files
 ├── projects/
 │   └── dash/
 │       ├── project.toml          project settings (§12.2)
@@ -784,12 +784,47 @@ Update all direct dependencies to their latest minor versions…
   project it keeps from loading says so.
 - Changes are committed automatically, batched: at most one commit per 30 s
   (configurable). The commit message lists the tickets that changed and who
-  changed them (`human`, `agent:<run>`, `system`).
+  changed them (`human`, `agent:<run>`, `system`), for example
+  `Update DASH-7, DASH-42` followed by lines such as `DASH-42: agent:r-12,
+  manual`; a change to another file (settings, workflow) is listed by its
+  path. A review or key-counter change counts as its ticket's. The engine
+  commits as `herdr-board`, ignoring the person's git configuration (hooks,
+  signing). A failed commit is reported in the engine's status and retried
+  with the next batch; pending changes are also committed when the engine
+  stops.
 - The person **may** edit files by hand while the engine runs. The engine
   watches the folder, reloads changed files, validates them, and commits them
-  with the author `manual`. An invalid file is kept as it is, its ticket is
-  shown with an error badge, and the problem goes to the engine's status.
-- `runtime/` is not committed.
+  with the author `manual`. Anything git finds changed that the engine didn't
+  write counts as `manual` too, including edits made while the engine was
+  stopped. An invalid file is kept as it is and committed as it is; its ticket
+  keeps its last valid version, shown with an error badge, and the problem
+  goes to the engine's status. The engine refuses to write a ticket whose file
+  is invalid until the person fixes it; reloading the project (after a
+  settings or workflow edit) keeps that last valid version too. Invalid
+  settings or workflow edits likewise keep the project as it was loaded. A
+  project folder deleted by hand is unloaded and reported as a problem in the
+  engine's status until it comes back. Review rounds and drafts edited by
+  hand are reloaded the same way. A ticket whose state was changed by hand has
+  no known entry time (§11) until that change is committed.
+- The engine's writes and its handling of hand edits run one at a time, in
+  order, so a reload never undoes a write and a write never acts on a file it
+  hasn't seen. An engine write to a ticket whose file was edited by hand but
+  not yet handled handles that edit first: an invalid edit refuses the write;
+  a valid one is overwritten by the write (both appear as authors in the
+  commit), since the write was based on the ticket as the engine knew it. A
+  ticket whose file was deleted by hand while the engine runs is not brought
+  back: a write to it is refused, whether the deletion was already handled or
+  is still pending, until the person makes the file again.
+- When a folder appears inside a project (for example a first `tickets/` or
+  `schedules/`), the files already in it are read at once.
+- Editors' swap and backup files (`.*.sw?`, `*~`, `.#*`, `#*#`) are neither
+  reloaded nor committed. A failure while handling hand edits goes to the
+  engine's status until handling succeeds again. If watching the folder
+  fails (for example, the system's limit on watches is reached), that goes
+  to the engine's status as a problem of its own, which stays until the
+  engine has started watching again (it retries every few seconds); edits
+  made meanwhile are found by git at the next commit and reloaded.
+- `runtime/` and the temporary files of atomic writes are not committed.
 
 ---
 
@@ -1556,9 +1591,13 @@ they say so and keep retrying.
   - `GET /v1/events/ws` is a WebSocket that pushes the same changes as they
     happen. The mods use it when available and fall back to the long poll.
   - Both answer with batches `{ cursor, changes, reset }`. A change names what
-    changed (`{ seq, at, kind: "ticket", project, key }`; more kinds come with
-    later milestones) and the view reloads it. Without `since`, the long poll
-    answers at once with the current cursor and no changes. The engine keeps
+    changed (`{ seq, at, kind: "ticket", project, key }`,
+    `{ seq, at, kind: "schedule", project, id }` or `{ seq, at, kind:
+    "project", project }` when a project is reloaded, loaded or unloaded;
+    more kinds come with later milestones) and the view reloads it. Edits
+    made by hand (§5.6) reach the feed like the engine's own changes.
+    Without `since`, the long poll answers at once with the current cursor
+    and no changes. The engine keeps
     the latest 1,000 changes in memory: a cursor from an earlier start of the
     engine, or older than the changes kept, gets `reset: true` (reload
     everything) and a current cursor. A malformed cursor is a 400

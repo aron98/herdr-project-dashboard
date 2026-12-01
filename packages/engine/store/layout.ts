@@ -12,6 +12,27 @@ export const RUNS_FILE = "runs.jsonl";
 export const INBOX_FILE = "inbox.json";
 /** The line `.gitignore` must contain so `runtime/` is never committed. */
 export const GITIGNORE_RUNTIME = "runtime/";
+/** The line that keeps half-written temporary files (`atomic.ts`) out of commits. */
+export const GITIGNORE_TEMP = ".*.board-tmp";
+/** Editors' swap and backup files (Vim, Emacs and others): never committed nor reloaded. */
+export const EDITOR_FILES: readonly string[] = [".*.sw?", "*~", ".#*", "#*#"];
+
+/** Whether a file name is an editor's swap or backup file ({@link EDITOR_FILES}). */
+export function isEditorFile(name: string): boolean {
+  return (
+    /^\..*\.sw.$/.test(name) || name.endsWith("~") || name.startsWith(".#") || /^#.*#$/.test(name)
+  );
+}
+
+/**
+ * The lines the engine keeps in `.gitignore`, each with the spellings that
+ * already mean the same and so aren't added again.
+ */
+export const GITIGNORE_LINES: readonly { line: string; same: readonly string[] }[] = [
+  { line: GITIGNORE_RUNTIME, same: ["runtime/", "/runtime/", "runtime", "/runtime"] },
+  { line: GITIGNORE_TEMP, same: [GITIGNORE_TEMP] },
+  ...EDITOR_FILES.map((line) => ({ line, same: [line] })),
+];
 
 /** Files inside a project's folder. */
 export const PROJECT_FILE = "project.toml";

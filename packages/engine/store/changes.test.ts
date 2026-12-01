@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { ChangeLog, InvalidCursorError } from "./changes.ts";
+import { type Change, ChangeLog, InvalidCursorError } from "./changes.ts";
 
 const ticket = (key: string) => ({ kind: "ticket", project: "dash", key }) as const;
+const keyOf = (c: Change) => (c.kind === "ticket" ? c.key : c.kind);
 
 describe("ChangeLog", () => {
   test("numbers changes and answers the ones after a cursor", () => {
@@ -13,10 +14,10 @@ describe("ChangeLog", () => {
 
     const all = log.since(start);
     expect(all.reset).toBe(false);
-    expect(all.changes.map((c) => c.key)).toEqual(["DASH-1", "DASH-2"]);
+    expect(all.changes.map(keyOf)).toEqual(["DASH-1", "DASH-2"]);
     expect(all.cursor).toBe(log.cursor());
 
-    expect(log.since(log.cursorAfter(first)).changes.map((c) => c.key)).toEqual(["DASH-2"]);
+    expect(log.since(log.cursorAfter(first)).changes.map(keyOf)).toEqual(["DASH-2"]);
     expect(log.since(all.cursor)).toEqual({ cursor: all.cursor, changes: [], reset: false });
   });
 
@@ -54,7 +55,7 @@ describe("ChangeLog", () => {
     expect(log.since(start).reset).toBe(true);
     const fromOne = log.since(log.cursorAfter(one));
     expect(fromOne.reset).toBe(false);
-    expect(fromOne.changes.map((c) => c.key)).toEqual(["DASH-2", "DASH-3"]);
+    expect(fromOne.changes.map(keyOf)).toEqual(["DASH-2", "DASH-3"]);
   });
 
   test("wait answers at once when there are changes", async () => {
@@ -72,7 +73,7 @@ describe("ChangeLog", () => {
     expect(log.listenerCount).toBe(1);
     log.record(ticket("DASH-7"));
     const batch = await waiting;
-    expect(batch.changes.map((c) => c.key)).toEqual(["DASH-7"]);
+    expect(batch.changes).toMatchObject([{ kind: "ticket", key: "DASH-7" }]);
     expect(log.listenerCount).toBe(0);
   });
 
@@ -102,7 +103,7 @@ describe("ChangeLog", () => {
       log.subscribe(() => {
         throw new Error("boom");
       });
-      log.subscribe((c) => seen.push(c.key));
+      log.subscribe((c) => seen.push(c.kind === "ticket" ? c.key : c.kind));
       log.record(ticket("DASH-1"));
     } finally {
       console.error = error;
