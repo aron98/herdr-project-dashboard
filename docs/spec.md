@@ -1736,7 +1736,7 @@ and wait a second before reconnecting.
 | `GET /v1/drafts/:id` / `POST /v1/drafts/:id/accept` / `DELETE` | Drafts |
 | `GET /v1/events?since=` / `GET /v1/events/ws` | Change feed: long poll / WebSocket |
 
-Write requests (D?), with the human token; every write is committed (§5.6)
+Write requests (D50), with the human token; every write is committed (§5.6)
 with the author `human`:
 - `POST /v1/projects` takes the settings of `project.toml` (§12.2) and the
   `slug`, and answers `201 { project }`. A slug that isn't an id is a 400
