@@ -205,7 +205,7 @@ No parent     │ ...
 | `⏲` | Deferred: `notBefore` is in the future |
 | `✓` | Done |
 
-A card shows the first that applies (D?): done (a `done` state) or
+A card shows the first that applies (D45): done (a `done` state) or
 cancelled (a `cancelled` state the workflow doesn't hide); blocked (a
 `blocked` run, or in a `todo` or `active` state with dependencies that
 aren't done); working (a run in progress); deferred (a `todo` state with
@@ -1354,7 +1354,7 @@ since then, judged by when the ticket entered its current state, so leaving
 the state and coming back later doesn't revive it. That time comes from the
 data folder's git history: the `updated` time of the oldest committed version
 in an unbroken run of versions in the current state, since commits are
-batched and come after the change (D?). Without one (a state change not yet
+batched and come after the change (D45). Without one (a state change not yet
 committed, no history), the ticket's `updated` time stands in. A `schedule_skipped` item is open while the schedule's
 open ticket isn't done or cancelled. Each notice is its own item, so
 dismissing one doesn't hide a later one of the same kind. The engine drops a
@@ -1619,7 +1619,7 @@ the cause.
 either way. An invalid file's `path` is relative to the data folder, except
 the global `workflow.toml`'s (§5.6); `field` and `line` are given when known.
 
-Read responses (D?), all JSON objects:
+Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the
   number of open inbox items (the Dock badge).
 - `/v1/inbox`: `{ items }`, ranked (§11), each with the ticket's `title` (a
