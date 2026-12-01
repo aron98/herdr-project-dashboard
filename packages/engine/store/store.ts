@@ -111,6 +111,7 @@ export class Store {
     await mkdir(folder.runtime, { recursive: true });
     const lock = acquireEngineLock(folder.lock);
     let store: Store | undefined;
+    let historyOpened: History | undefined;
     try {
       await mkdir(folder.projects, { recursive: true });
       await removeTempFiles(folder.root);
@@ -122,6 +123,7 @@ export class Store {
         interval,
         onManual: (paths) => store?.reloadPaths(paths.map((p) => resolve(folder.root, p))),
       });
+      historyOpened = history;
       if (await ensureGitignore(folder)) {
         history.record({ path: ".gitignore", author: "system" });
       }
@@ -146,6 +148,8 @@ export class Store {
       }
       return store;
     } catch (error) {
+      // Nothing may commit in a folder this process no longer holds.
+      historyOpened?.stop();
       lock.release();
       throw error;
     }
@@ -358,6 +362,13 @@ export class Store {
    * wrote were edited by hand: they are recorded as `manual` and reloaded.
    */
   private async handleEdits(paths: readonly string[]): Promise<void> {
+    // Looked at while no engine write is under way, so a file is either what the
+    // engine last wrote or a hand edit, never an engine write caught half done.
+    const edited = await this.history.exclusive(() => this.findHandEdits(paths));
+    await this.reloadPaths(edited);
+  }
+
+  private async findHandEdits(paths: readonly string[]): Promise<string[]> {
     const edited: string[] = [];
     for (const path of paths) {
       const text = await readFileOrDir(path);
@@ -373,7 +384,7 @@ export class Store {
       this.history.record({ path: this.rel(path), author: "manual" });
       edited.push(path);
     }
-    await this.reloadPaths(edited);
+    return edited;
   }
 
   /**
@@ -492,10 +503,30 @@ export class Store {
    * reported.
    */
   private async reloadProject(slug: string): Promise<void> {
+    const projectDir = `${PROJECTS_DIR}/${slug}`;
+    const inProject = (path: string) => path === projectDir || path.startsWith(`${projectDir}/`);
+    if (!(await isDirectory(this.folder.project(slug)))) {
+      // Deleted by hand: unloaded, and reported until it comes back (§5.6).
+      const wasLoaded = this.loaded.delete(slug);
+      const wasReported = this.found.has(projectDir);
+      for (const path of [...this.found.keys()]) if (inProject(path)) this.found.delete(path);
+      if (wasLoaded || wasReported) {
+        this.addProblem({
+          path: projectDir,
+          message: "the project folder was deleted; the project is unloaded",
+        });
+      }
+      return;
+    }
     const reported: StoreProblem[] = [];
-    const loaded = await loadProject(this.folder, slug, this.loadOptions, (path, issues) => {
-      for (const issue of issues) reported.push(problem(this.folder, path, issue));
-    });
+    const loaded = await loadProject(
+      this.folder,
+      slug,
+      this.loadOptions,
+      (path, issues, outside) => {
+        for (const issue of issues) reported.push(problem(this.folder, path, issue, outside));
+      },
+    );
     const prefix = loaded?.project.key_prefix;
     const other = [...this.loaded.entries()].find(
       ([s, p]) => s !== slug && p.project.key_prefix === prefix,
@@ -511,11 +542,9 @@ export class Store {
     }
     if (ok) {
       // Everything in the project was read again, so its old problems go.
-      const projectDir = `${PROJECTS_DIR}/${slug}/`;
-      for (const path of [...this.found.keys()]) {
-        if (path.startsWith(projectDir)) this.found.delete(path);
-      }
+      for (const path of [...this.found.keys()]) if (inProject(path)) this.found.delete(path);
       const previous = this.loaded.get(slug);
+      if (previous) this.keepLastValid(slug, previous, loaded, reported);
       if (previous && previous.project.key_prefix === loaded.project.key_prefix) {
         // Updated in place, so a write holding the project keeps a live one; the
         // counter in use stays, raised to what is on disk.
@@ -542,12 +571,40 @@ export class Store {
   private addProblem(p: StoreProblem): void {
     const path = slashPath(p.path);
     const list = this.found.get(path) ?? [];
-    list.push({ ...p, path });
+    const entry = { ...p, path };
+    if (list.some((q) => JSON.stringify(q) === JSON.stringify(entry))) return;
+    list.push(entry);
     this.found.set(path, list);
   }
 
   private rel(path: string): string {
     return slashPath(relative(this.folder.root, path));
+  }
+
+  /**
+   * A ticket or schedule whose file is invalid on disk keeps its last valid
+   * version through a reload, as it does when that file alone changes (§5.6).
+   */
+  private keepLastValid(
+    slug: string,
+    previous: LoadedProject,
+    loaded: LoadedProject,
+    reported: readonly StoreProblem[],
+  ): void {
+    const tickets = `${PROJECTS_DIR}/${slug}/tickets/`;
+    const schedules = `${PROJECTS_DIR}/${slug}/schedules/`;
+    for (const { path } of reported) {
+      const p = slashPath(path);
+      if (!p.endsWith(".md")) continue;
+      const name = p.slice(p.lastIndexOf("/") + 1, -".md".length);
+      if (p === `${tickets}${name}.md`) {
+        const ticket = previous.tickets.get(name);
+        if (ticket && !loaded.tickets.has(name)) loaded.tickets.set(name, ticket);
+      } else if (p === `${schedules}${name}.md`) {
+        const schedule = previous.schedules.get(name);
+        if (schedule && !loaded.schedules.has(name)) loaded.schedules.set(name, schedule);
+      }
+    }
   }
 
   private get(slug: string): LoadedProject {
@@ -595,6 +652,15 @@ async function readFileOrDir(path: string): Promise<string | typeof DIRECTORY | 
     return await readFile(path, "utf8");
   } catch (error) {
     if (isNotFound(error)) return undefined;
+    throw error;
+  }
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch (error) {
+    if (isNotFound(error)) return false;
     throw error;
   }
 }

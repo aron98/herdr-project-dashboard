@@ -1,6 +1,6 @@
 /** The store's git history and hand edits (§5.6), with a temporary git repository. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseTicket, type Ticket } from "@herdr-board/core";
 import { git } from "./git.ts";
@@ -66,6 +66,18 @@ async function waitFor(check: () => boolean | Promise<boolean>, what: string): P
 /** Gives the watcher time to see (and ignore) the engine's own writes. */
 const settle = () => Bun.sleep(200);
 
+const SCHEDULE = `---
+id: weekly
+cron: "0 6 * * 1"
+timezone: Europe/Berlin
+spawn_into: refined
+template:
+  type: task
+  title: Update dependencies
+---
+Body.
+`;
+
 const ticketPath = (key: string) => `projects/dash/tickets/${key}.md`;
 
 /** A ticket parsed from {@link ticketText}. */
@@ -126,6 +138,23 @@ describe("auto-commit", () => {
     await s.close();
     store = undefined;
     expect((await messages())[0]).toBe("Update DASH-1\n\nDASH-1: human");
+  });
+});
+
+describe("opening fails", () => {
+  test("nothing is committed after a failed open, and the lock is free", async () => {
+    // Loading fails after the history has opened: settings it can't read.
+    await chmod(join(dir, "projects/dash/project.toml"), 0o000);
+    try {
+      await expect(open({ commitInterval: 30 })).rejects.toThrow();
+      store = undefined;
+    } finally {
+      await chmod(join(dir, "projects/dash/project.toml"), 0o644);
+    }
+    // A timer left armed would now be able to commit.
+    await Bun.sleep(200);
+    expect(await messages()).toEqual([]);
+    await open();
   });
 });
 
@@ -215,6 +244,64 @@ describe("hand edits", () => {
     await put("projects/dash/project.toml", PROJECT);
     await waitFor(() => s.project("dash")?.name === "Dashboard", "the fix");
     expect(s.problems()).toEqual([]);
+  });
+
+  test("a project reload keeps the last valid version of a ticket invalid on disk", async () => {
+    await put(ticketPath("DASH-1"), ticketText("DASH-1", "Valid"));
+    await put("projects/dash/schedules/weekly.md", SCHEDULE);
+    const s = await open();
+    await put(ticketPath("DASH-1"), "not a ticket");
+    await put("projects/dash/schedules/weekly.md", "not a schedule");
+    await waitFor(() => s.problemsWith(ticketPath("DASH-1")).length > 0, "the problem");
+    await waitFor(
+      () => s.problemsWith("projects/dash/schedules/weekly.md").length > 0,
+      "the schedule problem",
+    );
+
+    await put("projects/dash/project.toml", PROJECT.replace("Dashboard", "Renamed"));
+    await waitFor(() => s.project("dash")?.name === "Renamed", "the project reload");
+    expect(ticket(s, "DASH-1").title).toBe("Valid");
+    expect(s.schedules("dash").map((x) => x.id)).toEqual(["weekly"]);
+    expect(
+      s
+        .problems()
+        .map((p) => p.path)
+        .sort(),
+    ).toEqual(["projects/dash/schedules/weekly.md", ticketPath("DASH-1")]);
+  });
+
+  test("a project folder deleted by hand is unloaded and reported", async () => {
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    const s = await open();
+    await s.commit();
+    await rm(join(dir, "projects/dash"), { recursive: true });
+    await waitFor(() => s.project("dash") === undefined, "the unload");
+    expect(s.problems()).toEqual([
+      { path: "projects/dash", message: "the project folder was deleted; the project is unloaded" },
+    ]);
+    await s.commit();
+    expect((await messages())[0]).toBe(
+      "Update DASH-1\n\nDASH-1: manual\nprojects/dash/project.toml: manual",
+    );
+
+    // Put back, it is loaded again and the problem goes.
+    await put("projects/dash/project.toml", PROJECT);
+    await waitFor(() => s.project("dash") !== undefined, "the reload");
+    expect(s.problems()).toEqual([]);
+  });
+
+  test("engine writes racing the watcher are never taken for hand edits", async () => {
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    const s = await open({ watchDebounce: 1 });
+    await s.commit();
+    const base = ticket(s, "DASH-1");
+    for (let i = 0; i < 40; i++) {
+      await s.writeTicket("dash", { ...base, title: `Write ${i}` }, "agent:r-1");
+      if (i % 3 === 0) await Bun.sleep(2);
+    }
+    await settle();
+    await s.commit();
+    expect((await messages())[0]).toBe("Update DASH-1\n\nDASH-1: agent:r-1");
   });
 
   test("a project added by hand is loaded", async () => {
