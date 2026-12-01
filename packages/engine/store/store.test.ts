@@ -213,6 +213,19 @@ describe("Store: writing tickets", () => {
     body: "## Description\n\nNew.\n",
   };
 
+  test("records each written ticket in the change log", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    const s = await open();
+    const start = s.changes.cursor();
+    await s.writeTicket("dash", base);
+    await s.writeTicket("dash", { ...base, title: "Renamed" });
+    const { changes } = s.changes.since(start);
+    expect(changes.map(({ kind, project, key }) => ({ kind, project, key }))).toEqual([
+      { kind: "ticket", project: "dash", key: "DASH-1" },
+      { kind: "ticket", project: "dash", key: "DASH-1" },
+    ]);
+  });
+
   test("creates a ticket with the next key and reads it back after a restart", async () => {
     await put("projects/dash/project.toml", PROJECT);
     const s = await open();

@@ -8,6 +8,15 @@ import type { Store } from "../store/store.ts";
 import { UnknownProjectError } from "../store/store.ts";
 import { resolveBind } from "./bind.ts";
 import { ApiError, errorResponse, notFound, unauthorized } from "./errors.ts";
+import {
+  DEFAULT_FEED_OPTIONS,
+  eventRoutes,
+  type FeedOptions,
+  type FeedSocket,
+  feedWebSocket,
+  isFeedUpgrade,
+  newFeedSocket,
+} from "./events.ts";
 import { healthRoutes } from "./health.ts";
 import { Router } from "./router.ts";
 import { bearerToken, tokensEqual } from "./token.ts";
@@ -26,6 +35,8 @@ export interface ServerOptions {
    * missing for errors Bun raises outside a handler. Logs to stderr by default.
    */
   onError?: ErrorReporter;
+  /** Change feed timings (§13.1, §13.2); tests shorten them. */
+  feed?: Partial<FeedOptions>;
 }
 
 export interface EngineServer {
@@ -41,12 +52,14 @@ export type ErrorReporter = (error: unknown, request?: Request) => void;
 export interface ApiContext {
   store: Store;
   startedAt: Date;
+  feed: FeedOptions;
 }
 
 /** The API's routes. */
 export function apiRouter(context: ApiContext): Router {
   const router = new Router();
   healthRoutes(router, context);
+  eventRoutes(router, context);
   return router;
 }
 
@@ -83,12 +96,22 @@ export function createHandler(
 /** Starts listening. Throws a `BindError` for an address the engine may not use. */
 export function startServer(options: ServerOptions): EngineServer {
   const address = resolveBind(options.bind);
-  const router = apiRouter({ store: options.store, startedAt: new Date() });
+  const feed: FeedOptions = { ...DEFAULT_FEED_OPTIONS, ...options.feed };
+  const router = apiRouter({ store: options.store, startedAt: new Date(), feed });
   const handle = createHandler(router, options.humanToken, options.onError);
-  const server: Server<undefined> = Bun.serve({
+  const server: Server<FeedSocket> = Bun.serve({
     hostname: address.hostname,
     port: address.port,
-    fetch: handle,
+    // Long enough for a long poll; Bun's default of 10 s would cut it off.
+    idleTimeout: Math.max(10, Math.ceil(feed.pollTimeoutMs / 1000) + 10),
+    fetch: (request, server) => {
+      // The WebSocket authenticates with its first message, not a header (§13.2).
+      if (isFeedUpgrade(request, new URL(request.url).pathname)) {
+        if (server.upgrade(request, { data: newFeedSocket() })) return undefined;
+      }
+      return handle(request);
+    },
+    websocket: feedWebSocket(options.store.changes, options.humanToken, feed),
     error: serverErrorHook(options.onError),
   });
   const port = server.port ?? address.port;
