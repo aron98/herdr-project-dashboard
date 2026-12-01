@@ -72,20 +72,25 @@ function titleOf(item: InboxItem, store: Store): string | null {
  * `runtime/inbox.json` without what no longer matters (§11): notices whose
  * cause is resolved, notices of deleted tickets (keys are never reused, so
  * they can't hold again), and dismissals of notices that are gone. A notice
- * whose ticket or project can't be loaded is kept. Writes the file only if
- * something changed; returns what it keeps.
+ * whose ticket or project can't be loaded is kept. Runs in one turn of the
+ * store's queue and writes the file only if something changed; returns what
+ * it keeps. An invalid file is left alone.
+ *
+ * The engine calls it wherever it writes notices or dismissals, and at
+ * start-up.
  */
 export async function pruneStoredInbox(store: Store, now: Date): Promise<InboxFile> {
-  const input = inboxInput(store, now);
-  const notices = [];
-  for (const notice of input.notices ?? []) {
-    if (!(await store.isDeleted(notice))) notices.push(notice);
-  }
-  const pruned = pruneInbox({ ...input, notices });
-  const before = store.inbox();
-  const changed =
-    pruned.dismissed.length !== before.dismissed.length ||
-    (pruned.notices ?? []).length !== (before.notices ?? []).length;
-  if (changed) await store.writeInbox(pruned);
-  return pruned;
+  if (!store.inboxReadable) return store.inbox();
+  return store.updateInbox(async (current) => {
+    const input = inboxInput(store, now);
+    const notices = [];
+    for (const notice of current.notices ?? []) {
+      if (!(await store.isDeleted(notice))) notices.push(notice);
+    }
+    const pruned = pruneInbox({ ...input, notices, dismissed: current.dismissed });
+    const changed =
+      pruned.dismissed.length !== current.dismissed.length ||
+      (pruned.notices ?? []).length !== (current.notices ?? []).length;
+    return changed ? pruned : undefined;
+  });
 }

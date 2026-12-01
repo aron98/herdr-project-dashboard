@@ -10,6 +10,8 @@ export const GITIGNORE = ".gitignore";
 export const RUNS_FILE = "runs.jsonl";
 /** Inbox notices and dismissals (§11). */
 export const INBOX_FILE = "inbox.json";
+/** When each ticket entered its state, as the engine recorded it (§11). */
+export const ENTERED_FILE = "entered.json";
 /** The line `.gitignore` must contain so `runtime/` is never committed. */
 export const GITIGNORE_RUNTIME = "runtime/";
 /** The line that keeps half-written temporary files (`atomic.ts`) out of commits. */
@@ -59,6 +61,9 @@ export class DataFolder {
   }
   get inbox(): string {
     return join(this.root, RUNTIME_DIR, INBOX_FILE);
+  }
+  get entered(): string {
+    return join(this.root, RUNTIME_DIR, ENTERED_FILE);
   }
   get gitignore(): string {
     return join(this.root, GITIGNORE);

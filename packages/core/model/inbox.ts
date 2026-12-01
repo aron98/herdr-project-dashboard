@@ -146,3 +146,16 @@ export const InboxFileSchema = z.strictObject({
   dismissed: z.array(InboxDismissalSchema),
 });
 export type InboxFile = z.infer<typeof InboxFileSchema>;
+
+/** When a ticket entered a state, as the engine recorded it. */
+export const StateEntrySchema = z.strictObject({ status: IdSchema, at: DateTimeSchema });
+export type StateEntry = z.infer<typeof StateEntrySchema>;
+
+/**
+ * `runtime/entered.json` (§11): when each ticket entered its state, recorded
+ * by the engine as it moves tickets, by project slug and ticket key. Git
+ * history alone can't tell a ticket that left its state and came back within
+ * one commit batch from one that stayed; this record can, across restarts.
+ */
+export const EnteredFileSchema = z.record(IdSchema, z.record(TicketKeySchema, StateEntrySchema));
+export type EnteredFile = z.infer<typeof EnteredFileSchema>;
