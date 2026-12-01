@@ -3,8 +3,8 @@
  * out the folder, takes the engine lock, removes what an interrupted write left
  * behind and loads every project. All writes go through it and are atomic.
  */
-import { access, mkdir, readFile, stat } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
+import { access, mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { join, relative, resolve, sep } from "node:path";
 import {
   type Draft,
   durationMs,
@@ -20,7 +20,7 @@ import {
   type Ticket,
   type TicketKey,
 } from "@herdr-board/core";
-import { removeTempFiles, writeFileAtomic } from "./atomic.ts";
+import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
 import { type Author, History } from "./commits.ts";
 import { enteredTimes } from "./history.ts";
@@ -29,6 +29,7 @@ import {
   DataFolder,
   DRAFTS_DIR,
   GITIGNORE_LINES,
+  isEditorFile,
   KEY_COUNTER_FILE,
   PROJECTS_DIR,
   REVIEWS_DIR,
@@ -67,15 +68,29 @@ export interface StoreOptions extends LoadOptions {
   watch?: boolean | undefined;
   /** Milliseconds without file events before a hand edit is reloaded. */
   watchDebounce?: number | undefined;
+  /** Milliseconds before a failed watcher is started again. */
+  watchRetry?: number | undefined;
 }
 
 const DEFAULT_COMMIT_INTERVAL = "30s";
 const DEFAULT_WATCH_DEBOUNCE = 100;
+const DEFAULT_WATCH_RETRY = 5_000;
 
 export class UnknownProjectError extends Error {
   constructor(readonly slug: string) {
     super(`unknown project: ${slug}`);
     this.name = "UnknownProjectError";
+  }
+}
+
+/**
+ * A write to a ticket whose file was deleted by hand while the engine ran; the
+ * deletion stands (§5.6).
+ */
+export class DeletedTicketError extends Error {
+  constructor(readonly path: string) {
+    super(`${path} was deleted by hand; the engine doesn't bring it back`);
+    this.name = "DeletedTicketError";
   }
 }
 
@@ -101,6 +116,11 @@ export class Store {
   private readonly found = new Map<string, StoreProblem[]>();
   /** Why handling hand edits last failed, until it next succeeds. */
   private editError: unknown;
+  /** Why the folder watcher failed, until it is started again (§5.6). */
+  private watchError: unknown;
+  private watchRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Ticket files (absolute paths) deleted by hand while the engine ran. */
+  private readonly deletedByHand = new Set<string>();
   /**
    * Every mutation of the store runs here, one at a time: engine writes, hand
    * edits and reloads. Each reads what it needs from disk inside its turn, so
@@ -117,7 +137,7 @@ export class Store {
     private readonly runList: Run[],
     /** `undefined` when `runtime/inbox.json` is invalid: it is then never written. */
     private inboxFile: InboxFile | undefined,
-    private readonly loadOptions: LoadOptions,
+    private readonly loadOptions: StoreOptions,
   ) {}
 
   /**
@@ -160,16 +180,7 @@ export class Store {
       for (const loaded of projects.values()) store.learn(loaded.texts);
       // Commit whatever changed while the engine wasn't running, as `manual`.
       history.schedule();
-      if (options.watch ?? true) {
-        store.watcher = new FolderWatcher({
-          dir: folder.projects,
-          debounce: options.watchDebounce ?? DEFAULT_WATCH_DEBOUNCE,
-          onChange: async (paths) => {
-            await store?.processEdits(paths).catch(() => {});
-          },
-          onError: (error) => store?.editFailed(error),
-        });
-      }
+      if (options.watch ?? true) store.watcher = store.startWatcher();
       return store;
     } catch (error) {
       // Nothing may commit in a folder this process no longer holds.
@@ -186,6 +197,7 @@ export class Store {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (this.watchRetryTimer) clearTimeout(this.watchRetryTimer);
     try {
       await this.watcher?.close();
       await this.history.close();
@@ -224,6 +236,12 @@ export class Store {
       all.push({
         path: PROJECTS_DIR,
         message: `reloading hand edits failed: ${messageOf(this.editError)}`,
+      });
+    }
+    if (this.watchError !== undefined) {
+      all.push({
+        path: PROJECTS_DIR,
+        message: `watching for hand edits failed: ${messageOf(this.watchError)}`,
       });
     }
     return all;
@@ -348,7 +366,8 @@ export class Store {
    * are kept (§5.2): its current text on disk is the base for the new one.
    *
    * A hand edit of the file that hasn't been handled yet is handled first
-   * (§5.6). Throws {@link InvalidFileError} if the file on disk is invalid.
+   * (§5.6). Throws {@link InvalidFileError} if the file on disk is invalid,
+   * and {@link DeletedTicketError} if it was deleted by hand.
    */
   async writeTicket(slug: string, ticket: Ticket, author: Author): Promise<void> {
     this.check();
@@ -362,6 +381,9 @@ export class Store {
       if (this.found.has(this.rel(path))) throw new InvalidFileError(this.rel(path));
       const project = this.get(slug);
       const previous = await readText(path);
+      if (previous === undefined && this.deletedByHand.has(path)) {
+        throw new DeletedTicketError(this.rel(path));
+      }
       if (previous === undefined) await mkdir(this.folder.tickets(slug), { recursive: true });
       const text = serialiseTicket(ticket, previous);
       await writeFileAtomic(path, text);
@@ -400,6 +422,49 @@ export class Store {
   }
 
   /**
+   * Starts watching `projects/` for hand edits. If watching fails, the failure
+   * is a problem until a new watcher starts, which is tried every
+   * `watchRetry` milliseconds; then git is asked for what changed meanwhile.
+   */
+  private startWatcher(): FolderWatcher {
+    const watcher = new FolderWatcher({
+      dir: this.folder.projects,
+      debounce: this.loadOptions.watchDebounce ?? DEFAULT_WATCH_DEBOUNCE,
+      onChange: async (paths) => {
+        await this.processEdits(paths).catch(() => {});
+      },
+      onError: (error) => this.watcherFailed(watcher, error),
+    });
+    return watcher;
+  }
+
+  private watcherFailed(watcher: FolderWatcher, error: unknown): void {
+    if (this.closed || this.watcher !== watcher) return;
+    this.watchError = error;
+    this.watcher = undefined;
+    watcher.close().catch(() => {});
+    this.retryWatcher();
+  }
+
+  private retryWatcher(): void {
+    if (this.closed || this.watchRetryTimer) return;
+    this.watchRetryTimer = setTimeout(() => {
+      this.watchRetryTimer = undefined;
+      if (this.closed) return;
+      try {
+        this.watcher = this.startWatcher();
+      } catch (error) {
+        this.watchError = error;
+        this.retryWatcher();
+        return;
+      }
+      this.watchError = undefined;
+      // Edits made while nothing watched are found by git and reloaded as `manual`.
+      this.history.schedule();
+    }, this.loadOptions.watchRetry ?? DEFAULT_WATCH_RETRY);
+  }
+
+  /**
    * Runs `fn` after every mutation queued before it, as one write of the
    * history, so a commit never stages a mutation half done.
    */
@@ -417,12 +482,22 @@ export class Store {
   /** Inside the queue: finds the hand edits among `paths` and reloads them. */
   private async applyEdits(paths: readonly string[]): Promise<void> {
     const edited: string[] = [];
-    for (const path of paths) {
+    const queue = [...paths];
+    const seen = new Set<string>();
+    for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+      if (seen.has(path)) continue;
+      seen.add(path);
       const text = await readFileOrDir(path);
       if (text === DIRECTORY) {
-        // A new project folder; changes inside a folder come as their own events.
         const where = this.locate(path);
-        if (where?.kind === "project" && !this.loaded.has(where.slug)) edited.push(path);
+        if (where?.kind === "project") {
+          // A new project folder is loaded whole.
+          if (!this.loaded.has(where.slug)) edited.push(path);
+        } else if (this.rel(path).split("/").length > 2) {
+          // A folder inside a project: its files may have been written before
+          // the watcher saw the folder, so look at each now.
+          queue.push(...(await filesIn(path)));
+        }
         continue;
       }
       if (text !== undefined && text === this.known.get(path)) continue;
@@ -544,10 +619,11 @@ export class Store {
     const slug = project.project.slug;
     const entered = this.records.get(slug)?.entered;
     if (!(await isFile(path))) {
-      project.tickets.delete(key);
+      if (project.tickets.delete(key) || this.known.has(path)) this.deletedByHand.add(path);
       entered?.delete(key);
       this.known.delete(path);
     } else {
+      this.deletedByHand.delete(path);
       const loaded = await loadTicketFile(path, project.project.key_prefix);
       this.known.set(path, loaded.text);
       if (loaded.ok) {
@@ -655,6 +731,12 @@ export class Store {
       for (const path of [...this.found.keys()]) if (inProject(path)) this.found.delete(path);
       const previous = this.loaded.get(slug);
       if (previous) this.keepLastValid(slug, previous, loaded, reported);
+      for (const key of previous?.tickets.keys() ?? []) {
+        const path = this.folder.ticket(slug, key);
+        if (!loaded.tickets.has(key) && !(await isFile(path))) this.deletedByHand.add(path);
+      }
+      for (const key of loaded.tickets.keys())
+        this.deletedByHand.delete(this.folder.ticket(slug, key));
       // Everything is read before anything is swapped in, so readers never see
       // a half-reloaded project.
       const records = await loadRecords(this.folder, slug, loaded, (p) => reported.push(p));
@@ -768,6 +850,24 @@ async function readText(path: string): Promise<string | undefined> {
 }
 
 const DIRECTORY = Symbol("directory");
+
+/** Every file under `dir` (absolute paths), without temporary and editor files. */
+async function filesIn(dir: string): Promise<string[]> {
+  const files: string[] = [];
+  let entries: { name: string; isDirectory(): boolean }[];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (isNotFound(error)) return files;
+    throw error;
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...(await filesIn(path)));
+    else if (!isTempFile(entry.name) && !isEditorFile(entry.name)) files.push(path);
+  }
+  return files;
+}
 
 /** A file's text, {@link DIRECTORY} for a folder, `undefined` if it is gone. */
 async function readFileOrDir(path: string): Promise<string | typeof DIRECTORY | undefined> {

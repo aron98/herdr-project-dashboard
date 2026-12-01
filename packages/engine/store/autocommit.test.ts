@@ -1,10 +1,17 @@
 /** The store's git history and hand edits (§5.6), with a temporary git repository. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { EventEmitter } from "node:events";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseTicket, type Ticket } from "@herdr-board/core";
 import { git } from "./git.ts";
-import { InvalidFileError, Store, type StoreOptions, UnknownProjectError } from "./store.ts";
+import {
+  DeletedTicketError,
+  InvalidFileError,
+  Store,
+  type StoreOptions,
+  UnknownProjectError,
+} from "./store.ts";
 import { removeDir, tempDir } from "./test-support.test-helpers.ts";
 
 const PROJECT = 'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:a/b.git"\n';
@@ -551,6 +558,92 @@ describe("one queue for every mutation", () => {
     await put(ticketPath("DASH-1"), ticketText("DASH-1", "Readable"));
     await waitFor(() => ticket(s, "DASH-1").title === "Readable", "the reload");
     expect(s.problems()).toEqual([]);
+  });
+
+  test("a write to a ticket deleted by hand is refused, pending or handled", async () => {
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    await put(ticketPath("DASH-2"), ticketText("DASH-2"));
+    const s = await open();
+    await s.commit();
+    const one = ticket(s, "DASH-1");
+    const two = ticket(s, "DASH-2");
+
+    // Handled: the watcher has unloaded it.
+    await rm(join(dir, ticketPath("DASH-1")));
+    await waitFor(() => s.ticket("dash", "DASH-1") === undefined, "the deletion");
+    await expect(
+      s.writeTicket("dash", { ...one, title: "Engine" }, "human"),
+    ).rejects.toBeInstanceOf(DeletedTicketError);
+    expect(await Bun.file(join(dir, ticketPath("DASH-1"))).exists()).toBe(false);
+
+    // Pending: the write comes before the watcher has seen the deletion.
+    const slow = await open({ watchDebounce: 60_000 });
+    await rm(join(dir, ticketPath("DASH-2")));
+    await expect(
+      slow.writeTicket("dash", { ...two, title: "Engine" }, "human"),
+    ).rejects.toBeInstanceOf(DeletedTicketError);
+    expect(await Bun.file(join(dir, ticketPath("DASH-2"))).exists()).toBe(false);
+
+    // Made again by hand, it can be written again; a new ticket can always be.
+    await put(ticketPath("DASH-2"), ticketText("DASH-2"));
+    await slow.writeTicket("dash", { ...two, title: "Engine" }, "human");
+    expect(await titleOnDisk("DASH-2")).toBe("Engine");
+    const key = await slow.nextKey("dash", "human");
+    await slow.writeTicket("dash", { ...fixture(key), key }, "human");
+    expect(slow.ticket("dash", key)).toBeDefined();
+    await slow.commit();
+    expect((await messages())[1]).toBe("Update DASH-1\n\nDASH-1: manual");
+    expect((await messages())[0]).toBe(
+      `Update DASH-2, ${key}\n\nDASH-2: manual, human\n${key}: human`,
+    );
+  });
+
+  test("a watcher failure is reported until the watcher is started again", async () => {
+    const s = await open({ watchRetry: 400 });
+    await s.commit();
+    const internal = s as unknown as { watcher: { watcher: EventEmitter } | undefined };
+    internal.watcher?.watcher.emit("error", new Error("ENOSPC: too many watches"));
+    const failed = (p: { message: string }) =>
+      p.message.startsWith("watching for hand edits failed");
+    expect(s.problems().filter(failed)).toMatchObject([
+      { path: "projects", message: expect.stringContaining("ENOSPC") },
+    ]);
+    // Handling edits successfully doesn't hide that nothing is watching.
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    await s.processEdits([join(dir, ticketPath("DASH-1"))]);
+    expect(s.problems().some(failed)).toBe(true);
+    await put(ticketPath("DASH-3"), ticketText("DASH-3"));
+
+    await waitFor(() => !s.problems().some(failed), "the restarted watcher");
+    // What changed while nothing watched is found by git and reloaded.
+    await s.commit();
+    await waitFor(() => s.ticket("dash", "DASH-3") !== undefined, "the missed edit");
+    // And the new watcher works.
+    await put(ticketPath("DASH-4"), ticketText("DASH-4"));
+    await waitFor(() => s.ticket("dash", "DASH-4") !== undefined, "the watched edit");
+    expect(s.problems()).toEqual([]);
+  });
+
+  test("a folder that appears inside a project has its files read at once", async () => {
+    // Without the watcher, the folder's event is all there is to go on.
+    const s = await open({ watch: false });
+    await s.commit();
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    await put("projects/dash/schedules/weekly.md", SCHEDULE);
+    await put("projects/dash/schedules/.weekly.md.swp", "swap");
+    await s.processEdits([
+      join(dir, "projects/dash/tickets"),
+      join(dir, "projects/dash/schedules"),
+    ]);
+    expect(s.ticket("dash", "DASH-1")?.title).toBe("Do DASH-1");
+    expect(s.schedules("dash").map((x) => x.id)).toEqual(["weekly"]);
+    expect(s.problems()).toEqual([]);
+
+    // With the watcher, a folder made and filled at once.
+    const watched = await open();
+    await mkdir(join(dir, "projects/dash/reviews/DASH-1"), { recursive: true });
+    await writeFile(join(dir, "projects/dash/reviews/DASH-1/round-1.json"), REVIEW);
+    await waitFor(() => watched.reviews("dash").length === 1, "the new review");
   });
 
   test("editor swap and backup files are neither reloaded nor committed", async () => {
