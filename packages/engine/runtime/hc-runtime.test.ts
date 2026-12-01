@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Topology } from "../nodes/topology.ts";
 import { answer, FakeTransport, recordedEvents } from "./fixtures.test-helpers.ts";
+import { machinePath, qualifyAddress } from "./hc-protocol.ts";
 import { HcRuntime } from "./hc-runtime.ts";
 import type { Json } from "./hc-transport.ts";
 import { type EventCursor, RuntimeError, type RuntimeEvent } from "./types.ts";
@@ -240,6 +241,14 @@ describe("talking to terminals", () => {
     expect(info).toMatchObject({ state: "finished", reason: "killed", signal: 1 });
   });
 
+  test("kill of a remote terminal gives its full address", async () => {
+    // herdr-core's record carries the address on its own core (`t8d`).
+    const { transport, runtime } = setup();
+    const info = await runtime.kill("server/t8d");
+    expect(transport.calls[0]?.params).toEqual({ terminal: "server/t8d" });
+    expect(info).toMatchObject({ address: "server/t8d", node: "gpu-box", machine: "server" });
+  });
+
   test("kill of an unknown terminal fails with not_found", async () => {
     const { transport, runtime } = setup();
     transport.reply("terminal.kill", "terminal.kill.not_found");
@@ -259,6 +268,15 @@ describe("talking to terminals", () => {
     ]);
   });
 
+  test("attach checks a remote terminal at its full address", async () => {
+    const { transport, runtime } = setup();
+    transport.reply("terminal.get", "terminal.get.finished");
+    const error = await rejection(runtime.attach("server/t8d", { cols: 80, rows: 24 }));
+    expect(error.kind).toBe("finished");
+    expect(error.message).toBe("server/t8d has finished");
+    expect(transport.calls[0]?.params).toEqual({ terminal: "server/t8d" });
+  });
+
   test("attach to a finished terminal fails", async () => {
     const { transport, runtime } = setup();
     transport.reply("terminal.get", "terminal.get.finished");
@@ -272,6 +290,25 @@ describe("talking to terminals", () => {
     transport.call = async () => ({ terminals: "nope" });
     const runtime = new HcRuntime(topology, { transport });
     expect((await rejection(runtime.list())).kind).toBe("protocol");
+  });
+});
+
+describe("terminal addresses", () => {
+  test.each([
+    ["t7", undefined, "t7"],
+    ["t7", "server", "server/t7"],
+    ["server/t7", "server", "server/t7"],
+    ["t7", "server/inner", "server/inner/t7"],
+  ])("%s on %s is %s", (address, machine, expected) => {
+    expect(qualifyAddress(address, machine)).toBe(expected);
+  });
+
+  test.each([
+    ["t7", undefined],
+    ["server/t7", "server"],
+    ["server/inner/t7", "server/inner"],
+  ])("the machine of %s is %s", (address, machine) => {
+    expect(machinePath(address)).toBe(machine);
   });
 });
 

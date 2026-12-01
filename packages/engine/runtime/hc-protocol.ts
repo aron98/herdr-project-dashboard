@@ -13,6 +13,7 @@ import {
   RuntimeError,
   type RuntimeEvent,
   type SendResult,
+  type TerminalAddress,
   type TerminalForeground,
   type TerminalInfo,
   type TerminalStatus,
@@ -85,13 +86,32 @@ export function parseForeground(value: unknown): TerminalForeground | null {
 }
 
 /**
- * A terminal record. `machine` is where it was asked for: herdr-core answers
- * `hc run --on gpu-box` with an address that may lack the `gpu-box/` prefix.
+ * The machine part of an address (`gpu-box/inner` in `gpu-box/inner/t7`), or
+ * `undefined` for a terminal on the control node.
+ */
+export function machinePath(address: TerminalAddress): string | undefined {
+  const slash = address.lastIndexOf("/");
+  return slash === -1 ? undefined : address.slice(0, slash);
+}
+
+/**
+ * A terminal record's address, qualified with the machine it was asked for or
+ * reported on: herdr-core's records give a terminal's address on its own core
+ * (`t7`), which lacks the `gpu-box/` prefix for a remote terminal. An address
+ * that already has a machine is kept.
+ */
+export function qualifyAddress(address: string, machine: string | undefined): TerminalAddress {
+  return machine !== undefined && !address.includes("/") ? `${machine}/${address}` : address;
+}
+
+/**
+ * A terminal record. `machine` is where it was asked for (`hc run --on
+ * gpu-box`, or the machine part of the address that was asked about); the
+ * record's address is qualified with it ({@link qualifyAddress}).
  */
 export function parseTerminal(value: unknown, topology: Topology, machine?: string): TerminalInfo {
   const json = object(value, "a terminal");
-  let address = requiredString(json, "address", "a terminal");
-  if (machine !== undefined && !address.includes("/")) address = `${machine}/${address}`;
+  const address = qualifyAddress(requiredString(json, "address", "a terminal"), machine);
   const where = topology.locate(address);
   return {
     address,
@@ -240,11 +260,10 @@ export function parseEvent(params: Json, topology: Topology): RuntimeEvent {
   const base = { seq, terminal, node: topology.locate(terminal).node };
   switch (type) {
     case "created":
-      // The record's own address lacks the machine for remote terminals.
       return {
         ...base,
         type,
-        info: parseTerminal({ ...data, address: terminal }, topology),
+        info: parseTerminal({ address: terminal, ...data }, topology, machinePath(terminal)),
       };
     case "status":
       return { ...base, type, status: parseStatus(data.status) };

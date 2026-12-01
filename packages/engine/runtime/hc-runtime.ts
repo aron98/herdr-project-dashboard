@@ -6,6 +6,7 @@
  */
 import type { Topology } from "../nodes/topology.ts";
 import {
+  machinePath,
   parseEpoch,
   parseExecResult,
   parseMachines,
@@ -225,15 +226,20 @@ export class HcRuntime implements NodeRuntime {
     const info = parseTerminal(
       await this.transport.call("terminal.get", { terminal }),
       this.topology,
+      machinePath(terminal),
     );
     if (info.state === "finished") {
-      throw new RuntimeError("finished", `${terminal} has finished`);
+      throw new RuntimeError("finished", `${info.address} has finished`);
     }
     return this.transport.attach(terminal, options);
   }
 
   async kill(terminal: TerminalAddress): Promise<TerminalInfo> {
-    return parseTerminal(await this.transport.call("terminal.kill", { terminal }), this.topology);
+    return parseTerminal(
+      await this.transport.call("terminal.kill", { terminal }),
+      this.topology,
+      machinePath(terminal),
+    );
   }
 
   /** `on` for a node: none for the control node, its machine for a worker. */
