@@ -1,0 +1,3 @@
+#!/bin/sh
+# A fake `hc` for tests (see hc.ts). Runs with $BUN, or bun on the PATH.
+exec "${BUN:-bun}" "$(dirname "$0")/hc.ts" "$@"

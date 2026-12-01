@@ -1,0 +1,442 @@
+{
+  "_about": "Answers of herdr-core 0.1.22 over `hc connect` (JSON-RPC), recorded on 2026-12-01 with a fake agent; paths neutralised. The `server/\u2026` terminal and the machines follow spikes S3 and S6, whose machines aren't available to record from.",
+  "terminal.run": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "address": "t8f",
+      "argv": ["sh", "-c", "echo $FOO; sleep 30"],
+      "cols": 200,
+      "created_ms": 1796108290784,
+      "cwd": "/tmp",
+      "die_with_parent": false,
+      "exit_code": null,
+      "finished_ms": null,
+      "identity": "ghostty",
+      "keep": true,
+      "labels": {
+        "board.run": "rec2"
+      },
+      "name": null,
+      "notify": true,
+      "parent": null,
+      "pid": 3861433,
+      "reason": null,
+      "reported": false,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": null,
+      "state": "live",
+      "status": null,
+      "status_ms": null,
+      "template": null,
+      "title": "",
+      "turn": 0
+    }
+  },
+  "terminal.run.remote": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "address": "t7c",
+      "argv": ["claude", "--model", "claude-opus-5-5"],
+      "cols": 200,
+      "created_ms": 1796108300000,
+      "cwd": "/home/dev/wt/DASH-2",
+      "die_with_parent": false,
+      "exit_code": null,
+      "finished_ms": null,
+      "identity": "ghostty",
+      "keep": true,
+      "labels": {
+        "board.project": "dash",
+        "board.run": "r2",
+        "board.ticket": "DASH-2",
+        "herdr.space": "board-dash",
+        "herdr.tab": "DASH-2"
+      },
+      "name": null,
+      "notify": true,
+      "parent": null,
+      "pid": 4242,
+      "reason": null,
+      "reported": true,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": null,
+      "state": "live",
+      "status": null,
+      "status_ms": 1796108310000,
+      "template": null,
+      "title": "",
+      "turn": 0
+    }
+  },
+  "terminal.run.machine_unknown": {
+    "error": {
+      "code": -32000,
+      "data": {
+        "hint": "no machines yet: hc machine add <ssh-target>",
+        "kind": "machine_unknown"
+      },
+      "message": "unknown machine \"gpu-box\""
+    },
+    "id": 1,
+    "jsonrpc": "2.0"
+  },
+  "terminal.list": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "hidden_finished": 0,
+      "machines": [
+        {
+          "host": "server",
+          "id": "c0ffee",
+          "name": "server",
+          "state": "connected",
+          "target": "dev@server",
+          "version": "0.1.22",
+          "via": false
+        }
+      ],
+      "terminals": [
+        {
+          "address": "t1m",
+          "argv": ["bash"],
+          "cols": 200,
+          "created_ms": 1796100000000,
+          "cwd": "/home/dev",
+          "labels": {
+            "where": "monitor / 1"
+          },
+          "name": null,
+          "parent": null,
+          "pid": 100,
+          "screen": "exact",
+          "state": "live",
+          "status": null,
+          "turn": 0,
+          "rows": 50
+        },
+        {
+          "address": "t8d",
+          "argv": ["env", "BOARD_TICKET=DASH-1", "/home/dev/bin/fake-agent"],
+          "cols": 200,
+          "created_ms": 1796108209386,
+          "cwd": "/tmp",
+          "die_with_parent": false,
+          "exit_code": 0,
+          "finished_ms": 1796108214436,
+          "identity": "ghostty",
+          "keep": true,
+          "labels": {
+            "board.project": "dash",
+            "board.run": "rec1",
+            "board.ticket": "DASH-1",
+            "herdr.space": "board-dash",
+            "herdr.tab": "DASH-1",
+            "where": "tmp / 1"
+          },
+          "name": null,
+          "notify": true,
+          "parent": null,
+          "pid": 3860530,
+          "reason": "exited",
+          "reported": true,
+          "rm": false,
+          "rows": 120,
+          "screen": "exact",
+          "signal": null,
+          "state": "finished",
+          "status": null,
+          "status_ms": 1796108214435,
+          "template": null,
+          "title": "",
+          "turn": 2
+        },
+        {
+          "address": "server/t7c",
+          "argv": ["claude", "--model", "claude-opus-5-5"],
+          "cols": 200,
+          "created_ms": 1796108300000,
+          "cwd": "/home/dev/wt/DASH-2",
+          "die_with_parent": false,
+          "exit_code": null,
+          "finished_ms": null,
+          "identity": "ghostty",
+          "keep": true,
+          "labels": {
+            "board.project": "dash",
+            "board.run": "r2",
+            "board.ticket": "DASH-2",
+            "herdr.space": "board-dash",
+            "herdr.tab": "DASH-2"
+          },
+          "name": null,
+          "notify": true,
+          "parent": null,
+          "pid": 4242,
+          "reason": null,
+          "reported": true,
+          "rm": false,
+          "rows": 120,
+          "screen": "exact",
+          "signal": null,
+          "state": "live",
+          "status": {
+            "app": "claude-code",
+            "state": "blocked",
+            "kind": "question"
+          },
+          "status_ms": 1796108310000,
+          "template": null,
+          "title": "",
+          "turn": 3
+        }
+      ]
+    }
+  },
+  "machine.list": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "machines": [
+        {
+          "host": "server",
+          "id": "c0ffee",
+          "name": "server",
+          "state": "connected",
+          "target": "dev@server",
+          "version": "0.1.22",
+          "via": false,
+          "since_ms": null,
+          "why": null
+        },
+        {
+          "host": "gpu-box",
+          "id": "beef01",
+          "name": "gpu-box",
+          "state": "unreachable",
+          "target": "ssh -J dev@homelab dev@gpu-box",
+          "version": "0.1.22",
+          "via": true,
+          "since_ms": 1796108000000,
+          "why": "ssh: connect to host gpu-box port 22: No route to host"
+        },
+        {
+          "host": "build-vm",
+          "id": "beef02",
+          "name": "build-vm",
+          "state": "needs_login",
+          "target": "dev@build-vm",
+          "version": "0.1.22",
+          "via": false,
+          "since_ms": 1796108000000,
+          "why": "password required"
+        }
+      ]
+    }
+  },
+  "machine.exec": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "code": 0,
+      "ms": 8,
+      "signal": null,
+      "stderr": "",
+      "stdout": "YmFyCi90bXAK",
+      "timed_out": false,
+      "truncated": false
+    }
+  },
+  "machine.exec.failed": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "code": 3,
+      "ms": 7,
+      "signal": null,
+      "stderr": "ZXJyCg==",
+      "stdout": "",
+      "timed_out": false,
+      "truncated": false
+    }
+  },
+  "terminal.send": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "started": true,
+      "status": "blocked",
+      "turn": 1
+    }
+  },
+  "terminal.send.blocked": {
+    "error": {
+      "code": -32000,
+      "data": {
+        "hint": "typing would answer its dialog; read its screen first (hc read t8d), or --force",
+        "kind": "blocked"
+      },
+      "message": "t8d is blocked (waiting)"
+    },
+    "id": 1,
+    "jsonrpc": "2.0"
+  },
+  "terminal.keys": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "status": "working",
+      "turn": 1
+    }
+  },
+  "terminal.read": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "complete": true,
+      "how": "history",
+      "text": "fake agent started in /tmp\nTASK=DASH-1\n<hc from=\"t8b engine\">yes</hc>\ngot: <hc from=\"t8b engine\">yes</hc>"
+    }
+  },
+  "terminal.kill": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "address": "t8d",
+      "argv": ["env", "BOARD_TICKET=DASH-1", "/home/dev/bin/fake-agent"],
+      "cols": 200,
+      "created_ms": 1796108209386,
+      "cwd": "/tmp",
+      "die_with_parent": false,
+      "exit_code": null,
+      "finished_ms": 1796108214436,
+      "identity": "ghostty",
+      "keep": true,
+      "labels": {
+        "board.project": "dash",
+        "board.run": "rec1",
+        "board.ticket": "DASH-1",
+        "herdr.space": "board-dash",
+        "herdr.tab": "DASH-1",
+        "where": "tmp / 1"
+      },
+      "name": null,
+      "notify": true,
+      "parent": null,
+      "pid": 3860530,
+      "reason": "killed",
+      "reported": true,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": 1,
+      "state": "finished",
+      "status": null,
+      "status_ms": 1796108214435,
+      "template": null,
+      "title": "",
+      "turn": 2
+    }
+  },
+  "terminal.kill.not_found": {
+    "error": {
+      "code": -32000,
+      "data": {
+        "hint": "see `hc ls --all`",
+        "kind": "not_found"
+      },
+      "message": "no terminal \"t-nope\""
+    },
+    "id": 1,
+    "jsonrpc": "2.0"
+  },
+  "terminal.get.live": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "address": "t8d",
+      "argv": ["env", "BOARD_TICKET=DASH-1", "/home/dev/bin/fake-agent"],
+      "cols": 200,
+      "created_ms": 1796108209386,
+      "cwd": "/tmp",
+      "die_with_parent": false,
+      "exit_code": null,
+      "finished_ms": null,
+      "identity": "ghostty",
+      "keep": true,
+      "labels": {
+        "board.project": "dash",
+        "board.run": "rec1",
+        "board.ticket": "DASH-1",
+        "herdr.space": "board-dash",
+        "herdr.tab": "DASH-1",
+        "where": "tmp / 1"
+      },
+      "name": null,
+      "notify": true,
+      "parent": null,
+      "pid": 3860530,
+      "reason": null,
+      "reported": true,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": null,
+      "state": "live",
+      "status": {
+        "app": "fake-agent",
+        "state": "blocked"
+      },
+      "status_ms": 1796108214435,
+      "template": null,
+      "title": "",
+      "turn": 1
+    }
+  },
+  "terminal.get.finished": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "address": "t8d",
+      "argv": ["env", "BOARD_TICKET=DASH-1", "/home/dev/bin/fake-agent"],
+      "cols": 200,
+      "created_ms": 1796108209386,
+      "cwd": "/tmp",
+      "die_with_parent": false,
+      "exit_code": 0,
+      "finished_ms": 1796108214436,
+      "identity": "ghostty",
+      "keep": true,
+      "labels": {
+        "board.project": "dash",
+        "board.run": "rec1",
+        "board.ticket": "DASH-1",
+        "herdr.space": "board-dash",
+        "herdr.tab": "DASH-1",
+        "where": "tmp / 1"
+      },
+      "name": null,
+      "notify": true,
+      "parent": null,
+      "pid": 3860530,
+      "reason": "exited",
+      "reported": true,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": null,
+      "state": "finished",
+      "status": null,
+      "status_ms": 1796108214435,
+      "template": null,
+      "title": "",
+      "turn": 2
+    }
+  }
+}
