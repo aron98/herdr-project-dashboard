@@ -149,7 +149,7 @@ describe("event subscription", () => {
 
   test("hc going away ends the stream with an error", async () => {
     const gone = new HcRuntime(Topology.fromConfig({}), {
-      transport: new SpawnHcTransport({ bin: "/bin/true" }),
+      transport: new SpawnHcTransport({ bin: Bun.which("true") ?? "/bin/true" }),
     });
     const stream = gone.events({}, () => {});
     const { error } = await stream.closed;

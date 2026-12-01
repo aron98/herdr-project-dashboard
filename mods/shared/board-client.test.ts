@@ -169,7 +169,7 @@ async function startEngine(port = 0, token = TOKEN) {
 
 async function stopEngine() {
   await server.stop();
-  store.close();
+  await store.close();
 }
 
 beforeEach(async () => {
