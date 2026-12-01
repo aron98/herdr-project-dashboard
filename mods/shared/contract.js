@@ -541,10 +541,41 @@ export const BLOCKING_SEVERITIES = deepFreeze([
   "blocker",
   "major"
 ]);
+export const BUILTIN_AGENT_PROFILES = deepFreeze({
+  "implementer": {
+    "argv": [
+      "claude"
+    ],
+    "task": "argv",
+    "sandbox": "none",
+    "prompt": "builtin:implement"
+  },
+  "reviewer": {
+    "argv": [
+      "claude"
+    ],
+    "task": "argv",
+    "sandbox": "none",
+    "prompt": "builtin:review"
+  },
+  "planner": {
+    "argv": [
+      "claude"
+    ],
+    "task": "argv",
+    "sandbox": "none",
+    "prompt": "builtin:plan"
+  }
+});
 export const BUILTIN_PROFILES = deepFreeze([
   "implementer",
   "reviewer",
   "planner"
+]);
+export const BUILTIN_PROMPTS = deepFreeze([
+  "implement",
+  "review",
+  "plan"
 ]);
 export const CLIENT_CONFIG_DEFAULTS = deepFreeze({
   "path": "~/.config/herdr-board/client.toml",
@@ -890,6 +921,15 @@ export const PARENT_TYPES = deepFreeze({
     "epic"
   ]
 });
+export const PROMPT_PLACEHOLDERS = deepFreeze([
+  "ticket.key",
+  "ticket.title",
+  "ticket.file",
+  "project.name",
+  "review.findings",
+  "human.comment",
+  "board.submit"
+]);
 export const PULSE_STATES = deepFreeze([
   "blocked",
   "needs_you",
@@ -902,6 +942,7 @@ export const PULSE_STATE_COLOURS = deepFreeze({
   "working": "working",
   "idle": "idle"
 });
+export const REQUEST_FILE = ".board/request.md";
 export const RISKS = deepFreeze([
   "low",
   "med",
@@ -991,6 +1032,7 @@ export const TICKET_FIELD_ORDER = deepFreeze([
   "not_before",
   "due"
 ]);
+export const TICKET_FILE = ".board/ticket.md";
 export const TICKET_FRONT_MATTER_ORDER = deepFreeze({
   "fields": [
     "key",

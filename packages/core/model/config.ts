@@ -23,16 +23,23 @@ export type Sandbox = z.infer<typeof SandboxSchema>;
 /** The profiles the default workflow and the planner use. */
 export const BUILTIN_PROFILES = ["implementer", "reviewer", "planner"] as const;
 
+/** The built-in prompt templates (`prompts/<name>.md`), one per run kind (§7.7). */
+export const BUILTIN_PROMPTS = ["implement", "review", "plan"] as const;
+
 /** `builtin:<name>` or a path relative to `~/.config/herdr-board/` (§12.3). */
 export const PromptRefSchema = z
   .string()
   .min(1)
-  .refine((ref) => !ref.startsWith("builtin:") || IdSchema.safeParse(ref.slice(8)).success, {
-    message: "builtin: must be followed by a template name",
-  })
+  .refine(
+    (ref) =>
+      !ref.startsWith("builtin:") || (BUILTIN_PROMPTS as readonly string[]).includes(ref.slice(8)),
+    { message: `builtin: must be followed by ${BUILTIN_PROMPTS.join(", ")}` },
+  )
   .refine((ref) => ref.startsWith("builtin:") || isInsideConfigDir(ref), {
     message: "a prompt path is relative to ~/.config/herdr-board/ and stays inside it",
   });
+
+export type PromptRef = z.infer<typeof PromptRefSchema>;
 
 /** A relative path that can't leave the folder it is relative to. */
 function isInsideConfigDir(path: string): boolean {
