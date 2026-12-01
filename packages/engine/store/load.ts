@@ -39,6 +39,8 @@ export interface LoadedProject {
   counter: KeyCounter;
   /** Whether the project has its own `workflow.toml` (§6.4). */
   hasWorkflowFile: boolean;
+  /** The text of each settings, workflow, ticket and schedule file read (valid or not), by absolute path. */
+  texts: Map<string, string>;
 }
 
 export interface LoadOptions {
@@ -168,10 +170,13 @@ export async function loadProject(
   const project: Project = { ...settings.value, slug, workflow: workflow.value };
   const prefix = project.key_prefix;
 
+  const texts = new Map<string, string>([[settingsPath, settingsText]]);
+  if (workflowText !== undefined) texts.set(workflowPath, workflowText);
   const tickets = new Map<string, Ticket>();
   for (const name of await markdownFiles(folder.tickets(slug))) {
     const path = join(folder.tickets(slug), name);
     const loaded = await loadTicketFile(path, prefix);
+    texts.set(path, loaded.text);
     if (loaded.ok) tickets.set(loaded.value.key, loaded.value);
     else report(path, loaded.issues);
   }
@@ -180,6 +185,7 @@ export async function loadProject(
   for (const name of await markdownFiles(folder.schedules(slug))) {
     const path = join(folder.schedules(slug), name);
     const loaded = await loadScheduleFile(path);
+    texts.set(path, loaded.text);
     if (loaded.ok) schedules.set(loaded.value.id, loaded.value);
     else report(path, loaded.issues);
   }
@@ -196,43 +202,58 @@ export async function loadProject(
   );
   for (const p of counterProblems) report(p.path, [{ path: "", message: p.message }]);
 
-  return { project, tickets, schedules, counter, hasWorkflowFile: workflowText !== undefined };
+  return {
+    project,
+    tickets,
+    schedules,
+    counter,
+    hasWorkflowFile: workflowText !== undefined,
+    texts,
+  };
 }
 
-export type FileResult<T> = { ok: true; value: T } | { ok: false; issues: FileIssue[] };
+/** A file read and checked; `text` is what was read, valid or not. */
+export type FileResult<T> = ({ ok: true; value: T } | { ok: false; issues: FileIssue[] }) & {
+  text: string;
+};
 
 /** Reads and checks one ticket file. */
 export async function loadTicketFile(path: string, prefix: string): Promise<FileResult<Ticket>> {
+  const text = await readFile(path, "utf8");
   const key = basename(path).slice(0, -".md".length);
   if (keyNumber(prefix, key) === undefined) {
     return {
       ok: false,
       issues: [{ path: "", message: `a ticket file is named <KEY>.md with prefix ${prefix}` }],
+      text,
     };
   }
-  const parsed = parseTicket(await readFile(path, "utf8"));
-  if (!parsed.ok) return { ok: false, issues: [...parsed.issues] };
+  const parsed = parseTicket(text);
+  if (!parsed.ok) return { ok: false, issues: [...parsed.issues], text };
   if (parsed.value.key !== key) {
     return {
       ok: false,
       issues: [{ path: "key", message: `the key must match the file name, ${key}` }],
+      text,
     };
   }
-  return { ok: true, value: parsed.value };
+  return { ok: true, value: parsed.value, text };
 }
 
 /** Reads and checks one schedule file. */
 export async function loadScheduleFile(path: string): Promise<FileResult<Schedule>> {
+  const text = await readFile(path, "utf8");
   const id = basename(path).slice(0, -".md".length);
-  const parsed = parseSchedule(await readFile(path, "utf8"));
-  if (!parsed.ok) return { ok: false, issues: [...parsed.issues] };
+  const parsed = parseSchedule(text);
+  if (!parsed.ok) return { ok: false, issues: [...parsed.issues], text };
   if (parsed.value.id !== id) {
     return {
       ok: false,
       issues: [{ path: "id", message: `the id must match the file name, ${id}` }],
+      text,
     };
   }
-  return { ok: true, value: parsed.value };
+  return { ok: true, value: parsed.value, text };
 }
 
 /** A problem with `path` (absolute), as the store reports it. */

@@ -438,3 +438,130 @@ describe("hand edits", () => {
     expect(ticket(s, "DASH-1").title).toBe("Unwatched");
   });
 });
+
+/** Reads a ticket's title from its file on disk. */
+async function titleOnDisk(key: string): Promise<string> {
+  const parsed = parseTicket(await readFile(join(dir, ticketPath(key)), "utf8"));
+  if (!parsed.ok) throw new Error(`${key} is invalid on disk`);
+  return parsed.value.title;
+}
+
+describe("one queue for every mutation", () => {
+  test("writes queued around a project reload are never rolled back", async () => {
+    for (let n = 1; n <= 30; n++) await put(ticketPath(`DASH-${n}`), ticketText(`DASH-${n}`));
+    const s = await open({ watch: false });
+    await s.commit();
+    const base = ticket(s, "DASH-1");
+    const write = (i: number) => s.writeTicket("dash", { ...base, title: `W${i}` }, "agent:r-1");
+
+    await put("projects/dash/project.toml", PROJECT.replace("Dashboard", "Renamed"));
+    // Writes before, and many during, a slow reload (30 tickets and git history).
+    const before = [1, 2, 3].map(write);
+    const reload = s.processEdits([join(dir, "projects/dash/project.toml")]);
+    const during = Array.from({ length: 17 }, (_, i) => write(i + 4));
+    await Promise.all([...before, reload, ...during]);
+
+    expect(s.project("dash")?.name).toBe("Renamed");
+    expect(ticket(s, "DASH-1").title).toBe("W20");
+    expect(await titleOnDisk("DASH-1")).toBe("W20");
+    await s.commit();
+    expect((await messages())[0]).toBe(
+      "Update DASH-1\n\nDASH-1: agent:r-1\nprojects/dash/project.toml: manual",
+    );
+  });
+
+  test("a ticket reload and an engine write never undo each other", async () => {
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    const s = await open({ watch: false });
+    await s.commit();
+    const base = ticket(s, "DASH-1");
+    const path = join(dir, ticketPath("DASH-1"));
+    // Hand edits, their reloads and engine writes, interleaved.
+    const pending: Promise<void>[] = [];
+    for (let i = 1; i <= 15; i++) {
+      await put(ticketPath("DASH-1"), ticketText("DASH-1", `Hand ${i}`));
+      pending.push(s.processEdits([path]));
+      pending.push(s.writeTicket("dash", { ...base, title: `Engine ${i}` }, "human"));
+      pending.push(s.processEdits([path]));
+    }
+    await Promise.all(pending);
+
+    expect(ticket(s, "DASH-1").title).toBe("Engine 15");
+    expect(await titleOnDisk("DASH-1")).toBe("Engine 15");
+    await s.commit();
+    expect((await messages())[0]).toBe("Update DASH-1\n\nDASH-1: manual, human");
+  });
+
+  test("a write handles the file's pending hand edit first, and refuses an invalid one", async () => {
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    await put(ticketPath("DASH-2"), ticketText("DASH-2"));
+    // A long debounce: the watcher hasn't handled the edits when the writes come.
+    const s = await open({ watchDebounce: 60_000 });
+    await s.commit();
+    const start = s.changes.cursor();
+
+    const broken = "not a ticket";
+    await put(ticketPath("DASH-1"), broken);
+    await expect(
+      s.writeTicket("dash", { ...ticket(s, "DASH-1"), title: "Engine" }, "human"),
+    ).rejects.toBeInstanceOf(InvalidFileError);
+    expect(await readFile(join(dir, ticketPath("DASH-1")), "utf8")).toBe(broken);
+    expect(s.problemsWith(ticketPath("DASH-1")).length).toBeGreaterThan(0);
+
+    const stale = ticket(s, "DASH-2");
+    await put(ticketPath("DASH-2"), ticketText("DASH-2", "By hand"));
+    await s.writeTicket("dash", { ...stale, title: "Engine" }, "human");
+    expect(await titleOnDisk("DASH-2")).toBe("Engine");
+    expect(s.changes.since(start).changes).toMatchObject([
+      { kind: "ticket", key: "DASH-1" },
+      { kind: "ticket", key: "DASH-2" },
+      { kind: "ticket", key: "DASH-2" },
+    ]);
+    await s.commit();
+    expect((await messages())[0]).toBe(
+      "Update DASH-1, DASH-2\n\nDASH-1: manual\nDASH-2: manual, human",
+    );
+  });
+
+  test("a counter raised by a hand-made ticket counts as that ticket's change", async () => {
+    const s = await open();
+    await s.commit();
+    await put(ticketPath("DASH-9"), ticketText("DASH-9"));
+    await waitFor(() => s.ticket("dash", "DASH-9") !== undefined, "the new ticket");
+    await s.commit();
+    expect((await messages())[0]).toBe("Update DASH-9\n\nDASH-9: manual");
+    expect(await readFile(join(dir, "projects/dash/key-counter"), "utf8")).toBe("9\n");
+    expect(await git(dir, ["status", "--porcelain"])).toBe("");
+  });
+
+  test("a failure while handling hand edits is reported until handling succeeds", async () => {
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    const s = await open();
+    await put(ticketPath("DASH-1"), ticketText("DASH-1", "Unreadable"));
+    await chmod(join(dir, ticketPath("DASH-1")), 0o000);
+    try {
+      await waitFor(
+        () => s.problems().some((p) => p.message.startsWith("reloading hand edits failed")),
+        "the reported failure",
+      );
+      expect(s.problems().find((p) => p.path === "projects")?.message).toContain("EACCES");
+    } finally {
+      await chmod(join(dir, ticketPath("DASH-1")), 0o644);
+    }
+    await put(ticketPath("DASH-1"), ticketText("DASH-1", "Readable"));
+    await waitFor(() => ticket(s, "DASH-1").title === "Readable", "the reload");
+    expect(s.problems()).toEqual([]);
+  });
+
+  test("editor swap and backup files are neither reloaded nor committed", async () => {
+    const s = await open();
+    await s.commit();
+    await put("projects/dash/tickets/.DASH-1.md.swp", "swap");
+    await put("projects/dash/tickets/DASH-1.md~", "backup");
+    await put("projects/dash/tickets/#DASH-1.md#", "autosave");
+    await settle();
+    expect(s.problems()).toEqual([]);
+    expect(await s.commit()).toBeUndefined();
+    expect(await git(dir, ["status", "--porcelain"])).toBe("");
+  });
+});
