@@ -560,6 +560,7 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 └── runtime/                      not committed
     ├── runs.jsonl                run records (§7)
     ├── inbox.json                inbox notices and dismissals (§11)
+    ├── entered.json              when the engine moved tickets into their states (§11)
     └── engine.lock
 ```
 
@@ -1439,8 +1440,13 @@ since then, judged by when the ticket entered its current state, so leaving
 the state and coming back later doesn't revive it. That time comes from the
 data folder's git history: the `updated` time of the oldest committed version
 in an unbroken run of versions in the current state, since commits are
-batched and come after the change (D45). Without one (a state change not yet
-committed, no history), the ticket's `updated` time stands in. A `schedule_skipped` item is open while the schedule's
+batched and come after the change (D45). The engine also records each state
+change it makes, as it makes it, in `runtime/entered.json`: history alone
+takes a ticket that left its state and came back within one commit batch for
+one that stayed. While the ticket is still in the recorded state, the later
+of the two times counts, so a return made by hand and committed later still
+shows. Without either (a state change made by hand and not yet committed, no
+history), the ticket's `updated` time stands in. A `schedule_skipped` item is open while the schedule's
 open ticket isn't done or cancelled. Each notice is its own item, so
 dismissing one doesn't hide a later one of the same kind. The engine drops a
 notice once it is resolved, and the notice of a deleted ticket (its file is
@@ -1729,6 +1735,51 @@ and wait a second before reconnecting.
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `GET /v1/drafts/:id` / `POST /v1/drafts/:id/accept` / `DELETE` | Drafts |
 | `GET /v1/events?since=` / `GET /v1/events/ws` | Change feed: long poll / WebSocket |
+
+Write requests (D?), with the human token; every write is committed (§5.6)
+with the author `human`:
+- `POST /v1/projects` takes the settings of `project.toml` (§12.2) and the
+  `slug`, and answers `201 { project }`. A slug that isn't an id is a 400
+  `invalid_project`, an existing project folder a 409 `project_exists`, a
+  key prefix another project uses a 409 `key_prefix_taken`, invalid
+  settings a 400 `invalid_settings`.
+- `PATCH /v1/projects/:slug` takes a JSON merge patch (RFC 7396) of the
+  settings and answers `{ project }`. The `slug` and `key_prefix` can't
+  change (it names every ticket file). Settings that would make the
+  workflow invalid (an effect's profile removed) are a 400
+  `invalid_workflow`. The engine writes `project.toml` afresh, so comments in
+  it aren't kept.
+- `PUT /v1/projects/:slug/workflow` takes `{ workflow }`, the sections of a
+  `workflow.toml` (§6.4), and answers as `GET` does, plus `moved`: the
+  tickets moved to the first `todo` state because their state no longer
+  exists (`{ ticket, from, to }`), each committed as `system` with a
+  `state_removed` notice (§11). An effective workflow that doesn't validate
+  is a 400 `invalid_workflow` with the problems.
+- `POST /v1/projects/:slug/tickets` takes the editable fields (`type`,
+  `title`, `body`, `parent`, `depends_on`, `labels`, `priority`, `risk`,
+  `agent`, `not_before`, `due`) and optionally `status`, which must be a
+  `todo` state, so creating a ticket never skips a guard. Without it the
+  ticket starts in the first `todo` state that doesn't `notify` (in the
+  default workflow `todo`; `triage` is for discovered tickets), else the
+  first `todo` state. It answers `201` with the ticket as `GET
+  /v1/tickets/:key` does. A key is used up only by a ticket that is created.
+- `PATCH /v1/tickets/:key` takes the editable fields; `null` clears one. A
+  ticket's state changes only through its transition.
+- A ticket that breaks a rule of §5.2 (a field, a parent that isn't a
+  loaded ticket of a higher type, a type its children can't have as parent,
+  a dependency cycle) or names another field is a 400 `invalid_ticket`
+  whose `details.problems` list `{ field, message }`.
+- `POST /v1/tickets/:key/transition` moves the ticket with the actor
+  `human` and answers as `GET /v1/tickets/:key`. A move the workflow doesn't
+  allow is a 409 `transition_rejected` whose details are `{ ticket, from, to,
+  reasons }`, the reasons as the core gives them (`unknown_state`,
+  `same_state`, `no_transition`, `actor_not_allowed`, `guard_failed` with
+  its `guard`).
+- `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
+  again answers the same. An item that isn't open is a 404, one of a kind
+  that can't be dismissed a 409 `not_dismissible`.
+- A write to a file that is invalid on disk is a 409 `invalid_file`, to a
+  ticket deleted by hand a 409 `ticket_deleted` (§5.6).
 
 Errors: `{ "error": { "code": "guard_failed", "message": "…", "details": {…} } }`
 with suitable HTTP status codes: among others `401 unauthorized` (with
