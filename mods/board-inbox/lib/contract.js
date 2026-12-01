@@ -25,12 +25,7 @@
  */
 
 /**
- * @typedef {object} Change
- * @property {"ticket"} kind
- * @property {Id} project
- * @property {TicketKey} key
- * @property {number} seq
- * @property {DateTime} at
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime }} Change
  */
 
 /**
@@ -41,10 +36,7 @@
  */
 
 /**
- * @typedef {object} ChangeSubject
- * @property {"ticket"} kind
- * @property {Id} project
- * @property {TicketKey} key
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id }} ChangeSubject
  */
 
 /**
@@ -164,6 +156,8 @@
  * @property {"ok" | "degraded"} status
  * @property {string} version
  * @property {DateTime} started_at
+ * @property {"unknown" | "checked"} node_reachability
+ * @property {DateTime | null} nodes_checked_at
  * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode> }} problems
  */
 
@@ -865,6 +859,10 @@ export const INTEGRATE_MODES = deepFreeze([
 ]);
 export const KEY_PREFIX_PATTERN = /^[A-Z][A-Z0-9]*$/;
 export const NODE_LABEL_PREFIX = "node:";
+export const NODE_REACHABILITIES = deepFreeze([
+  "unknown",
+  "checked"
+]);
 export const NODE_ROLES = deepFreeze([
   "control",
   "worker",

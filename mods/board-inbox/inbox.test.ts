@@ -108,7 +108,7 @@ afterEach(async () => {
   client = undefined;
   running = undefined;
   await server.stop();
-  store.close();
+  await store.close();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -208,11 +208,15 @@ describe("the inbox against the engine", () => {
     if (!ticket) throw new Error("the fixture has DASH-8");
     const changed = Date.now();
     // What `board ticket move DASH-8 human_review` does through the API.
-    await store.writeTicket("dash", {
-      ...ticket,
-      status: "human_review",
-      updated: new Date().toISOString(),
-    });
+    await store.writeTicket(
+      "dash",
+      {
+        ...ticket,
+        status: "human_review",
+        updated: new Date().toISOString(),
+      },
+      "human",
+    );
     await until(
       () =>
         inbox.data?.items.some((i) => i.ticket === "DASH-8" && i.kind === "human_review") ?? false,
