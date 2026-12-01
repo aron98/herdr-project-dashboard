@@ -226,7 +226,7 @@ describe("Store: writing tickets", () => {
     await s.writeTicket("dash", base, "human");
     await s.writeTicket("dash", { ...base, title: "Renamed" }, "human");
     const { changes } = s.changes.since(start);
-    expect(changes.map(({ kind, project, key }) => ({ kind, project, key }))).toEqual([
+    expect(changes.map(({ seq: _seq, at: _at, ...subject }) => subject)).toEqual([
       { kind: "ticket", project: "dash", key: "DASH-1" },
       { kind: "ticket", project: "dash", key: "DASH-1" },
     ]);

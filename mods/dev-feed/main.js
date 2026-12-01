@@ -113,7 +113,7 @@ export default class DevFeed extends View {
                   h_flex()
                     .gap(8)
                     .child(div().text_color(t.dim).child(`#${change.seq}`))
-                    .child(div().child(`${change.kind} ${change.project} ${change.key}`))
+                    .child(div().child(`${change.kind} ${change.project} ${subjectName(change)}`))
                     .child(div().text_color(t.dim).child(change.at)),
                 ),
           ),
@@ -126,4 +126,11 @@ function row(t, label, value) {
     .gap(8)
     .child(div().w(70).text_color(t.muted).child(label))
     .child(div().flex_1().truncate().child(value));
+}
+
+/** The ticket key or schedule id a change names; empty for a whole project. */
+function subjectName(change) {
+  if (change.kind === "ticket") return change.key;
+  if (change.kind === "schedule") return change.id;
+  return "";
 }

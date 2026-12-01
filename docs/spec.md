@@ -1540,8 +1540,11 @@ they say so and keep retrying.
   - `GET /v1/events/ws` is a WebSocket that pushes the same changes as they
     happen. The mods use it when available and fall back to the long poll.
   - Both answer with batches `{ cursor, changes, reset }`. A change names what
-    changed (`{ seq, at, kind: "ticket", project, key }`; more kinds come with
-    later milestones) and the view reloads it. Without `since`, the long poll
+    changed (`{ seq, at, kind: "ticket", project, key }`,
+    `{ seq, at, kind: "schedule", project, id }` or `{ seq, at, kind:
+    "project", project }` when a project is reloaded, loaded or unloaded;
+    more kinds come with later milestones) and the view reloads it. Edits
+    made by hand (§5.6) reach the feed like the engine's own changes. Without `since`, the long poll
     answers at once with the current cursor and no changes. The engine keeps
     the latest 1,000 changes in memory: a cursor from an earlier start of the
     engine, or older than the changes kept, gets `reset: true` (reload

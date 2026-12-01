@@ -446,18 +446,20 @@ export class Store {
     const rel = this.rel(path);
     const key = rel.slice(rel.lastIndexOf("/") + 1, -".md".length);
     this.found.delete(rel);
+    const slug = project.project.slug;
     if (!(await isFile(path))) {
       project.tickets.delete(key);
-      return;
+    } else {
+      const loaded = await loadTicketFile(path, project.project.key_prefix);
+      if (loaded.ok) {
+        project.tickets.set(key, loaded.value);
+        await project.counter.observe(key);
+      } else {
+        // The last valid version stays, shown with an error badge.
+        this.report(path, loaded.issues);
+      }
     }
-    const loaded = await loadTicketFile(path, project.project.key_prefix);
-    if (!loaded.ok) {
-      // The last valid version stays, shown with an error badge.
-      this.report(path, loaded.issues);
-      return;
-    }
-    project.tickets.set(key, loaded.value);
-    await project.counter.observe(key);
+    this.changes.record({ kind: "ticket", project: slug, key });
   }
 
   private async reloadSchedule(project: LoadedProject, path: string): Promise<void> {
@@ -466,14 +468,12 @@ export class Store {
     this.found.delete(rel);
     if (!(await isFile(path))) {
       project.schedules.delete(id);
-      return;
+    } else {
+      const loaded = await loadScheduleFile(path);
+      if (loaded.ok) project.schedules.set(id, loaded.value);
+      else this.report(path, loaded.issues);
     }
-    const loaded = await loadScheduleFile(path);
-    if (!loaded.ok) {
-      this.report(path, loaded.issues);
-      return;
-    }
-    project.schedules.set(id, loaded.value);
+    this.changes.record({ kind: "schedule", project: project.project.slug, id });
   }
 
   /** A hand-raised counter is taken; a lowered or broken one can't lower it. */
@@ -515,6 +515,7 @@ export class Store {
           path: projectDir,
           message: "the project folder was deleted; the project is unloaded",
         });
+        this.changes.record({ kind: "project", project: slug });
       }
       return;
     }
@@ -562,6 +563,7 @@ export class Store {
       for (const p of reported) this.found.delete(slashPath(p.path));
     }
     for (const p of reported) this.addProblem(p);
+    this.changes.record({ kind: "project", project: slug });
   }
 
   private report(path: string, issues: readonly FileIssue[]): void {

@@ -9,20 +9,45 @@ import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
 
 // ── Change feed (§13.1) ───────────────────────────────────────────────────────
 
-/** What changed; views reload the thing named. More kinds come with later milestones. */
-export const ChangeSubjectSchema = z.strictObject({
+const ticketChange = z.strictObject({
   kind: z.literal("ticket"),
   project: IdSchema,
   key: TicketKeySchema,
 });
+/** A schedule changed, appeared or went away; `id` is its file's name without `.md`. */
+const scheduleChange = z.strictObject({
+  kind: z.literal("schedule"),
+  project: IdSchema,
+  id: z.string().min(1),
+});
+/**
+ * The project as a whole: its settings or workflow were reloaded, it was
+ * loaded or unloaded, or its problems changed. Views reload it and its tickets.
+ */
+const projectChange = z.strictObject({
+  kind: z.literal("project"),
+  project: IdSchema,
+});
+
+/** What changed; views reload the thing named. More kinds come with later milestones. */
+export const ChangeSubjectSchema = z.discriminatedUnion("kind", [
+  ticketChange,
+  scheduleChange,
+  projectChange,
+]);
 export type ChangeSubject = z.infer<typeof ChangeSubjectSchema>;
 
-export const ChangeSchema = ChangeSubjectSchema.extend({
+const changeFields = {
   /** Position in the engine's change log, from 1. */
   seq: z.int().positive(),
   /** When the change was recorded. */
   at: DateTimeSchema,
-});
+};
+export const ChangeSchema = z.discriminatedUnion("kind", [
+  ticketChange.extend(changeFields),
+  scheduleChange.extend(changeFields),
+  projectChange.extend(changeFields),
+]);
 export type Change = z.infer<typeof ChangeSchema>;
 
 /** One answer of the change feed: the changes after a cursor, and the cursor to ask with next. */

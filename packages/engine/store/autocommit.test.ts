@@ -304,6 +304,42 @@ describe("hand edits", () => {
     expect((await messages())[0]).toBe("Update DASH-1\n\nDASH-1: agent:r-1");
   });
 
+  test("reloads reach the change feed", async () => {
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    await put("projects/dash/schedules/weekly.md", SCHEDULE);
+    const s = await open();
+    const subjects = (since: string) =>
+      s.changes.since(since).changes.map(({ seq: _seq, at: _at, ...subject }) => subject);
+
+    // A hand edit, valid or not, names its ticket.
+    let start = s.changes.cursor();
+    await put(ticketPath("DASH-1"), ticketText("DASH-1", "By hand"));
+    await waitFor(() => ticket(s, "DASH-1").title === "By hand", "the reload");
+    await put(ticketPath("DASH-1"), "broken");
+    await waitFor(() => s.problemsWith(ticketPath("DASH-1")).length > 0, "the problem");
+    expect(subjects(start)).toEqual([
+      { kind: "ticket", project: "dash", key: "DASH-1" },
+      { kind: "ticket", project: "dash", key: "DASH-1" },
+    ]);
+
+    start = s.changes.cursor();
+    await put("projects/dash/schedules/weekly.md", SCHEDULE.replace("0 6", "0 7"));
+    await waitFor(() => subjects(start).length > 0, "the schedule change");
+    expect(subjects(start)).toEqual([{ kind: "schedule", project: "dash", id: "weekly" }]);
+
+    // A settings edit reloads the project.
+    start = s.changes.cursor();
+    await put("projects/dash/project.toml", PROJECT.replace("Dashboard", "Renamed"));
+    await waitFor(() => s.project("dash")?.name === "Renamed", "the project reload");
+    expect(subjects(start)).toEqual([{ kind: "project", project: "dash" }]);
+
+    // So does unloading a deleted project.
+    start = s.changes.cursor();
+    await rm(join(dir, "projects/dash"), { recursive: true });
+    await waitFor(() => s.project("dash") === undefined, "the unload");
+    expect(subjects(start)).toContainEqual({ kind: "project", project: "dash" });
+  });
+
   test("a project added by hand is loaded", async () => {
     const s = await open();
     await put("projects/ops/project.toml", PROJECT.replace("DASH", "OPS"));
