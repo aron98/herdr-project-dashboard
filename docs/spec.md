@@ -1507,7 +1507,16 @@ token_file = "~/.config/herdr-board/token"
 
 - The human token is generated at first start and written to
   `~/.config/herdr-board/token` with mode `0600`.
-- HTTP requests send tokens as `Authorization: Bearer <token>`.
+- The token file is created only if it doesn't exist; a file that others can
+  read is tightened to `0600`. An empty or unreadable token file stops the
+  engine with an error instead of being replaced, since clients may hold the
+  token in it (`board token rotate` replaces it).
+- HTTP requests send tokens as `Authorization: Bearer <token>`. Every `/v1`
+  request needs a valid token (or session cookie), `GET /v1/health` and
+  unknown paths included, except `POST /v1/session`, which carries the token
+  in its body. The token is checked before the path, so a request without one
+  gets `401` even for a path that doesn't exist, and learns nothing about
+  which endpoints exist.
 - WebSockets can't: the Herdr app refuses credential headers on WebSocket
   connections (spike S1). The client sends the token as its **first message**
   (`{"token": "…"}`); the engine closes the socket if no valid token arrives
@@ -1556,7 +1565,30 @@ token_file = "~/.config/herdr-board/token"
 | `GET /v1/events?since=` / `GET /v1/events/ws` | Change feed: long poll / WebSocket |
 
 Errors: `{ "error": { "code": "guard_failed", "message": "…", "details": {…} } }`
-with suitable HTTP status codes.
+with suitable HTTP status codes: among others `401 unauthorized` (with
+`WWW-Authenticate: Bearer`), `404 not_found`, `405 method_not_allowed` (with
+`Allow`), and `500 internal`, whose message reveals nothing; the engine logs
+the cause.
+
+`GET /v1/health` answers:
+
+```json
+{
+  "status": "degraded",
+  "version": "0.3.0",
+  "started_at": "2026-12-01T08:00:00.000Z",
+  "problems": {
+    "invalid_files": [
+      { "path": "projects/dash/tickets/DASH-7.md", "message": "…", "field": "status", "line": 4 }
+    ],
+    "unreachable_nodes": [{ "node": "gpu-box", "message": "…" }]
+  }
+}
+```
+
+`status` is `ok` with no problems and `degraded` otherwise; the engine runs
+either way. An invalid file's `path` is relative to the data folder, except
+the global `workflow.toml`'s (§5.6); `field` and `line` are given when known.
 
 ### 13.4 CLI
 
