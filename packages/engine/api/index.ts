@@ -6,4 +6,5 @@ export * from "./health.ts";
 export * from "./read.ts";
 export * from "./router.ts";
 export * from "./server.ts";
+export * from "./tls.ts";
 export * from "./token.ts";

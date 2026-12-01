@@ -151,6 +151,8 @@ export const GlobalConfigSchema = z
         message: "the port must be between 1 and 65535",
       })
       .optional(),
+    /** Accept a public `bind` address (§13.1); logs a warning on every start. */
+    allow_public_bind: z.boolean().optional(),
     tls_cert: z.string().optional(),
     tls_key: z.string().optional(),
     default_node: IdSchema.optional(),

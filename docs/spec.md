@@ -1388,6 +1388,7 @@ count of 0.
 ```toml
 data_dir = "~/.local/share/herdr-board"
 bind = "127.0.0.1:7317"         # see §13.1
+allow_public_bind = false       # allow a public bind address (§13.1)
 tls_cert = ""                   # HTTPS certificate and key (§13.1); empty = plain HTTP
 tls_key = ""
 default_node = "self"           # "self" = the control node itself
@@ -1503,11 +1504,16 @@ they say so and keep retrying.
 - HTTP/1.1 with JSON, under `/v1`. The web board is served at `/`.
 - The engine binds to `127.0.0.1` by default. Other addresses are allowed only
   if they are loopback, private (RFC 1918, CGNAT `100.64.0.0/10` as used by
-  Tailscale) or link-local. Anything else is refused at start-up, unless
-  `allow_public_bind = true`, which also logs a warning on every start.
+  Tailscale, IPv6 unique local `fc00::/7`) or link-local (`169.254.0.0/16`,
+  `fe80::/10`). Anything else, the unspecified addresses `0.0.0.0` and `::`
+  included, is refused at start-up, unless `allow_public_bind = true`; the
+  engine then logs a warning on every start on a public address. The host in
+  `bind` is an IP address or `localhost`; other host names are refused, since
+  what they resolve to can change.
 - **Encryption:** on a non-loopback address, traffic must be encrypted. The
-  engine serves HTTPS when `tls_cert` and `tls_key` are set (for example a
-  certificate from `tailscale cert`). Plain HTTP on a non-loopback address is
+  engine serves HTTPS when `tls_cert` and `tls_key` are set (paths to PEM
+  files, for example a certificate from `tailscale cert`); only one of them
+  set, or a file that can't be read or used, stops the engine. Plain HTTP on a non-loopback address is
   allowed only on Tailscale addresses (`100.64.0.0/10`), whose traffic
   WireGuard already encrypts. Otherwise the engine refuses to start. An SSH
   tunnel to `127.0.0.1` is always possible.

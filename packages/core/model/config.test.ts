@@ -141,6 +141,11 @@ describe("global config", () => {
     );
   });
 
+  test("allow_public_bind is a boolean", () => {
+    expect(messages(GlobalConfigSchema, { allow_public_bind: true })).toEqual([]);
+    expect(messages(GlobalConfigSchema, { allow_public_bind: "yes" })).not.toEqual([]);
+  });
+
   test("TLS certificate and key come together", () => {
     expect(messages(GlobalConfigSchema, { tls_cert: "/c.pem" })).toEqual([
       "tls_cert and tls_key are set together",

@@ -7,7 +7,7 @@ import type { NextRunOf, Project, Schedule } from "@herdr-board/core";
 import type { Server } from "bun";
 import type { Store } from "../store/store.ts";
 import { UnknownProjectError } from "../store/store.ts";
-import { resolveBind } from "./bind.ts";
+import { type ResolvedBind, resolveBind } from "./bind.ts";
 import { ApiError, errorResponse, notFound, unauthorized } from "./errors.ts";
 import {
   DEFAULT_FEED_OPTIONS,
@@ -21,6 +21,7 @@ import {
 import { healthRoutes } from "./health.ts";
 import { readRoutes } from "./read.ts";
 import { Router } from "./router.ts";
+import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken, tokensEqual } from "./token.ts";
 
 /** The API's path prefix. */
@@ -30,8 +31,14 @@ export interface ServerOptions {
   store: Store;
   /** The human token (§13.2). */
   humanToken: string;
-  /** `host:port` (§12.1); loopback only for now. Port 0 picks a free port. */
+  /** `host:port` (§12.1), checked against the bind rules (§13.1). Port 0 picks a free port. */
   bind: string;
+  /** `allow_public_bind` (§13.1). */
+  allowPublicBind?: boolean;
+  /** `tls_cert` and `tls_key` (§13.1): serve HTTPS when both are set. */
+  tls?: TlsPaths;
+  /** Called with start-up warnings (a public bind). Logs to stderr by default. */
+  onWarning?: (message: string) => void;
   /**
    * Called with errors that aren't API errors; they answer 500. `request` is
    * missing for errors Bun raises outside a handler. Logs to stderr by default.
@@ -46,7 +53,7 @@ export interface ServerOptions {
 }
 
 export interface EngineServer {
-  /** The base URL, for example `http://127.0.0.1:7317`. */
+  /** The base URL, for example `http://127.0.0.1:7317` or `https://100.64.0.1:7317`. */
   url: URL;
   port: number;
   stop(): Promise<void>;
@@ -113,9 +120,19 @@ export function createHandler(
   };
 }
 
-/** Starts listening. Throws a `BindError` for an address the engine may not use. */
+/**
+ * Starts listening. Throws a `BindError` for an address the engine may not
+ * use, and a `TlsError` for a certificate or key it can't read.
+ */
 export function startServer(options: ServerOptions): EngineServer {
-  const address = resolveBind(options.bind);
+  const tls = loadTls(options.tls);
+  const address = resolveBind(options.bind, {
+    allowPublicBind: options.allowPublicBind ?? false,
+    tls: tls !== undefined,
+  });
+  if (address.scope === "public") {
+    (options.onWarning ?? logWarning)(publicBindWarning(options.bind, address));
+  }
   const feed: FeedOptions = { ...DEFAULT_FEED_OPTIONS, ...options.feed };
   const router = apiRouter({
     store: options.store,
@@ -126,9 +143,10 @@ export function startServer(options: ServerOptions): EngineServer {
     capacity: options.capacity,
   });
   const handle = createHandler(router, options.humanToken, options.onError);
-  const server: Server<FeedSocket> = Bun.serve({
+  const server: Server<FeedSocket> = serve({
     hostname: address.hostname,
     port: address.port,
+    ...(tls ? { tls } : {}),
     // Long enough for a long poll; Bun's default of 10 s would cut it off.
     idleTimeout: Math.max(10, Math.ceil(feed.pollTimeoutMs / 1000) + 10),
     fetch: (request, server) => {
@@ -158,6 +176,30 @@ export function serverErrorHook(onError: ErrorReporter = logError): (error: Erro
     if (!(error instanceof ApiError)) onError(error);
     return errorResponse(error);
   };
+}
+
+/** `Bun.serve`, with a certificate or key OpenSSL refuses reported as a `TlsError`. */
+function serve(options: Parameters<typeof Bun.serve<FeedSocket>>[0]): Server<FeedSocket> {
+  try {
+    return Bun.serve<FeedSocket>(options);
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (typeof code === "string" && code.startsWith("ERR_OSSL")) {
+      throw new TlsError(`tls_cert and tls_key can't be used: ${(error as Error).message}`);
+    }
+    throw error;
+  }
+}
+
+function publicBindWarning(bind: string, address: ResolvedBind): string {
+  return (
+    `warning: allow_public_bind is set and the engine listens on ${bind}, ` +
+    `a public address (${address.hostname}); anyone who reaches it and has a token can start agents`
+  );
+}
+
+function logWarning(message: string): void {
+  console.warn(message);
 }
 
 function logError(error: unknown, request?: Request): void {
