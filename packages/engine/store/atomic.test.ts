@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { isTempFile, removeTempFiles, TEMP_SUFFIX, writeFileAtomic } from "./atomic.ts";
 import { removeDir, spawnUntilLine, tempDir } from "./test-support.test-helpers.ts";
 
@@ -62,6 +62,21 @@ describe("removeTempFiles", () => {
     expect(removed).toEqual([join(nested, temp)]);
     expect(await readdir(nested)).toEqual(["DASH-1.md"]);
     expect(await readdir(join(dir, ".git"))).toEqual([temp]);
+  });
+
+  test("skips .git for a relative data folder, and in nested .git folders", async () => {
+    const nested = join(dir, "projects", "dash");
+    await mkdir(join(dir, ".git", "objects"), { recursive: true });
+    await mkdir(join(nested, ".git"), { recursive: true });
+    const temp = `.pack.abc${TEMP_SUFFIX}`;
+    await writeFile(join(dir, ".git", "objects", temp), "git's");
+    await writeFile(join(nested, ".git", temp), "git's");
+    await writeFile(join(nested, temp), "ours");
+
+    const removed = await removeTempFiles(relative(process.cwd(), dir));
+    expect(removed).toEqual([join(nested, temp)]);
+    expect(await readdir(join(dir, ".git", "objects"))).toEqual([temp]);
+    expect(await readdir(join(nested, ".git"))).toEqual([temp]);
   });
 
   test("recognises only its own temporary names", () => {
