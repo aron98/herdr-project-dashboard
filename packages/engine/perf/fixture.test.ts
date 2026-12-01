@@ -46,7 +46,7 @@ describe("generateFixture", () => {
       expect(kinds).toContain("human_review");
       for (const key of summary.sampleKeys) expect(store.findTicket(key)).toBeDefined();
     } finally {
-      store.close();
+      await store.close();
     }
   });
 
