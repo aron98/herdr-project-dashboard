@@ -11,8 +11,17 @@ import {
 } from "@herdr-board/core";
 import { type EngineServer, Store, startServer } from "@herdr-board/engine";
 import { BoardClient, type ClientIo } from "../shared/board-client.js";
-import { type InboxEntry, newToasts, toastFor } from "../shared/board-toasts.js";
-import { age, dismissPath, GLYPHS, inboxPath, isDismissible, tone, why } from "./inbox.js";
+import { type InboxEntry, inboxToastHook, type Toast } from "../shared/board-toasts.js";
+import {
+  age,
+  dismissOutcome,
+  dismissPath,
+  GLYPHS,
+  inboxPath,
+  isDismissible,
+  tone,
+  why,
+} from "./inbox.js";
 
 function item(kind: InboxKind, extra: Partial<InboxItem> = {}): InboxItem {
   const base: InboxItem = {
@@ -63,6 +72,16 @@ describe("a line", () => {
     expect(age("2026-11-29T12:00:00Z", now)).toBe("2d");
     expect(age("2026-10-01T12:00:00Z", now)).toBe("8w");
     expect(age("not a date", now)).toBe("");
+  });
+
+  test("a failed dismissal: older engine, item gone, or an error", () => {
+    const err = (status: number, message: string) => ({ status, code: "x", message });
+    expect(dismissOutcome(err(404, "no such endpoint: /v1/inbox/a/dismiss"))).toBe("unsupported");
+    expect(dismissOutcome(err(405, "POST is not allowed here"))).toBe("unsupported");
+    expect(dismissOutcome(err(404, "no open inbox item a"))).toBe("gone");
+    expect(dismissOutcome(err(409, "can't be dismissed"))).toBe("failed");
+    expect(dismissOutcome(err(0, "can't reach"))).toBe("failed");
+    expect(dismissOutcome(new Error("boom"))).toBe("failed");
   });
 
   test("paths", () => {
@@ -159,32 +178,66 @@ async function until(condition: () => boolean, what: string, timeoutMs: number) 
   }
 }
 
-/** A client following the engine as the mod does: the whole inbox, toasts on every update. */
-function follow() {
+/**
+ * A client following the engine as a board mod does, posting toasts with
+ * `inboxToastHook` (what `followInboxToasts` runs in the app). `view` is what
+ * the mod itself shows: the inbox, or the pulse, which doesn't show the inbox
+ * but posts the toasts all the same.
+ */
+function follow(view: "inbox" | "pulse") {
   client = new BoardClient(io, {
     defaults: { ...CLIENT_CONFIG_DEFAULTS, path: "~/client.toml" },
     backoffMs: [20],
   });
-  const inbox = client.resource<{ items: InboxEntry[] }>(inboxPath(null));
-  const toasts: ReturnType<typeof toastFor>[] = [];
-  let seen: string[] = [];
-  let loadedAt: Date | null = null;
-  running = client.run({
-    sleep: (ms) => Bun.sleep(ms),
-    notify: () => {
-      if (inbox.data === undefined || inbox.loadedAt === loadedAt) return;
-      const next = newToasts(inbox.data.items, seen, loadedAt === null);
-      loadedAt = inbox.loadedAt;
-      seen = next.seen;
-      toasts.push(...next.toast.map(toastFor));
+  if (view === "pulse") client.resource("/v1/pulse");
+  else client.resource(inboxPath(null));
+  const toasts: Toast[] = [];
+  let seen: unknown;
+  const hook = inboxToastHook(client, {
+    getSeen: () => seen,
+    setSeen: (next) => {
+      seen = next;
     },
+    notify: (toast) => toasts.push(toast),
+    now: () => Date.now(),
   });
+  const inbox = client.resources.find((r) => r.path === "/v1/inbox") as {
+    data?: { items: InboxEntry[] };
+  };
+  running = client.run({ sleep: (ms) => Bun.sleep(ms), notify: hook });
   return { inbox, toasts };
 }
 
+/** Moves DASH-8 to human review. */
+async function moveToReview() {
+  const ticket = store.ticket("dash", "DASH-8");
+  if (!ticket) throw new Error("the fixture has DASH-8");
+  // A stand-in for `board ticket move DASH-8 human_review` until the CLI and
+  // the write endpoints exist (#33, #35): the engine's own write, which
+  // `POST /v1/tickets/:key/transition` will make, and its change feed entry.
+  await store.writeTicket(
+    "dash",
+    { ...ticket, status: "human_review", updated: new Date().toISOString() },
+    "human",
+  );
+}
+
+const DASH_8_REVIEW: Toast = {
+  title: "DASH-8 is ready for your review",
+  body: "Badge flickers",
+  level: "info",
+  action: {
+    name: "tab.new",
+    args: { name: "DASH-8", mod: "board-inbox", props: { ticket: "DASH-8", tab: "review" } },
+  },
+};
+
+const inReview = (inbox: { data?: { items: InboxEntry[] } }) =>
+  inbox.data?.items.some((i) => i.ticket === "DASH-8" && i.kind === "human_review") ?? false;
+
 describe("the inbox against the engine", () => {
   test("loads the ranked items with titles, without toasting what is already there", async () => {
-    const { inbox, toasts } = follow();
+    const { inbox, toasts } = follow("inbox");
     await until(() => inbox.data !== undefined, "the first load", 3000);
     const items = inbox.data?.items ?? [];
     expect(items.length).toBeGreaterThan(0);
@@ -198,47 +251,46 @@ describe("the inbox against the engine", () => {
   });
 
   test("a change to a ticket shows within 2 s, with a toast", async () => {
-    const { inbox, toasts } = follow();
+    const { inbox, toasts } = follow("inbox");
     await until(() => inbox.data !== undefined, "the first load", 3000);
-    expect(inbox.data?.items.some((i) => i.ticket === "DASH-8" && i.kind === "human_review")).toBe(
-      false,
-    );
-
-    const ticket = store.ticket("dash", "DASH-8");
-    if (!ticket) throw new Error("the fixture has DASH-8");
+    expect(inReview(inbox)).toBe(false);
     const changed = Date.now();
-    // What `board ticket move DASH-8 human_review` does through the API.
-    await store.writeTicket(
-      "dash",
-      {
-        ...ticket,
-        status: "human_review",
-        updated: new Date().toISOString(),
-      },
-      "human",
-    );
-    await until(
-      () =>
-        inbox.data?.items.some((i) => i.ticket === "DASH-8" && i.kind === "human_review") ?? false,
-      "the new item",
-      2000,
-    );
+    await moveToReview();
+    await until(() => inReview(inbox), "the new item", 2000);
     expect(Date.now() - changed).toBeLessThan(2000);
-    expect(toasts).toEqual([
-      {
-        title: "DASH-8 is ready for your review",
-        body: "Badge flickers",
-        level: "info",
-        action: {
-          name: "tab.new",
-          args: {
-            name: "DASH-8",
-            mod: "board-inbox",
-            props: { ticket: "DASH-8", tab: "review" },
-          },
-        },
-      },
-    ]);
+    await until(() => toasts.length > 0, "the toast", 500);
+    expect(toasts).toEqual([DASH_8_REVIEW]);
+  });
+
+  test("toasts don't need an open inbox: the pulse posts them too", async () => {
+    const { inbox, toasts } = follow("pulse");
+    await until(() => inbox.data !== undefined, "the first load", 3000);
+    await moveToReview();
+    await until(() => toasts.length > 0, "the toast", 2000);
+    expect(toasts).toEqual([DASH_8_REVIEW]);
+  });
+
+  test("dismissing: an engine without the endpoint says so; one with it drops the item", async () => {
+    client = new BoardClient(io, {
+      defaults: { ...CLIENT_CONFIG_DEFAULTS, path: "~/client.toml" },
+    });
+    const before = (await client.get(inboxPath(null))) as { items: InboxEntry[] };
+    const notice = before.items.find((i) => i.ticket === "DASH-12");
+    if (!notice) throw new Error("the fixture has a state_removed notice for DASH-12");
+    expect(isDismissible(notice.kind)).toBe(true);
+    const error = await client.request("POST", dismissPath(notice.id)).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    const after = (await client.get(inboxPath(null))) as { items: InboxEntry[] };
+    if (error === null) {
+      // An engine with M2.5 (#33).
+      expect(after.items.some((i) => i.id === notice.id)).toBe(false);
+    } else {
+      // This engine has no dismiss endpoint yet: the view hides the buttons.
+      expect(dismissOutcome(error)).toBe("unsupported");
+      expect(after.items.some((i) => i.id === notice.id)).toBe(true);
+    }
   });
 
   test("a project's inbox has only its items", async () => {

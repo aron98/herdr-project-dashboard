@@ -4,15 +4,18 @@
  *
  * - Click a line (or Enter) to open its ticket in a read-only view; a
  *   dismissible line (`auto_done`, `schedule_skipped`, `state_removed`) has
- *   a × that dismisses it.
+ *   a × (or Delete) that dismisses it. With an engine that has no dismiss
+ *   endpoint yet, the buttons are hidden and the view says why.
  * - New items of the kinds in §3.2 are posted as toasts whose action opens
- *   the ticket.
+ *   the ticket (`followInboxToasts`, which the pulse drawer runs too).
  *
  * Props, all optional:
  * - `project`: show only that project's items (the pulse's `⚑` opens this).
- * - `ticket` (and `tab`): show that ticket read-only instead of the inbox.
- *   `tab` is the ticket dialog's tab to start on (`details`, `review`,
- *   `runs`); the read-only view shows everything on one page.
+ * - `ticket` (and `tab`): show that ticket read-only instead of the inbox:
+ *   its fields, dependencies, children and description. The `tab` prop
+ *   (`details`, `review`, `runs`) is not honoured yet: the ticket dialog
+ *   with its tabs comes with M4 (board-ticket), and the review rounds and
+ *   runs it shows with M5 and M6. Until then every item opens this page.
  * - `client_toml`: read another `client.toml`.
  *
  * As a sidebar block, a popup (`mod.open`, palette "Board: inbox") or a tab.
@@ -21,8 +24,17 @@
 import { h_flex, TextView, v_flex } from "gpui-base";
 import { div, View } from "gpui-kit";
 import { checking, closeOverlay, nextCommand, openOverlay, props, theme } from "herdr";
-import { age, dismissPath, GLYPHS, inboxPath, isDismissible, tone, why } from "./inbox.js";
-import { createBoardClient, postInboxToasts, startBoardClient } from "./lib/board-io.js";
+import {
+  age,
+  dismissOutcome,
+  dismissPath,
+  GLYPHS,
+  inboxPath,
+  isDismissible,
+  tone,
+  why,
+} from "./inbox.js";
+import { createBoardClient, followInboxToasts, startBoardClient } from "./lib/board-io.js";
 import { INBOX_MOD, subject, ticketTab } from "./lib/board-toasts.js";
 
 /** @typedef {import("./lib/board-toasts.js").InboxEntry} InboxEntry */
@@ -52,10 +64,10 @@ export default class BoardInbox extends View {
       this.configPath !== null ? { configPath: this.configPath } : {},
     );
     this.selected = 0;
-    /** @type {string | null} Why the last dismissal failed. */
+    /** @type {string | null} Why the last action failed, or a hint. */
     this.message = null;
-    /** @type {Date | null} When the inbox the toasts last looked at was loaded. */
-    this.toastedAt = null;
+    /** @type {string | null} Why dismissing isn't possible with this engine. */
+    this.noDismiss = null;
     this.now = new Date();
     this.handle = cx.focus_handle();
 
@@ -67,10 +79,13 @@ export default class BoardInbox extends View {
       startBoardClient(this.client, cx);
     } else {
       this.inbox = this.client.resource(inboxPath(this.project));
-      // A filtered inbox doesn't see every item, so only a whole one posts toasts.
-      startBoardClient(this.client, cx, () => {
-        if (this.project === null) this.toast();
-      });
+      const toasts = followInboxToasts(this.client);
+      this.onUpdate = () => {
+        // Another engine may answer after a reconnect: try dismissing again.
+        if (this.client.state.status !== "live") this.noDismiss = null;
+        toasts();
+      };
+      startBoardClient(this.client, cx, this.onUpdate);
     }
 
     if (this.overlay !== null) this.handle.focus();
@@ -92,15 +107,6 @@ export default class BoardInbox extends View {
     await this.client.stop();
   }
 
-  /** Posts toasts for new items, once per load of the inbox. */
-  toast() {
-    const inbox = this.inbox;
-    if (!inbox || inbox.data === undefined || inbox.loadedAt === this.toastedAt) return;
-    const first = this.toastedAt === null;
-    this.toastedAt = inbox.loadedAt;
-    postInboxToasts(inbox.data.items, first);
-  }
-
   /** @returns {InboxEntry[]} */
   items() {
     return this.inbox?.data?.items ?? [];
@@ -108,7 +114,11 @@ export default class BoardInbox extends View {
 
   /** @param {InboxEntry} item */
   open(item) {
-    if (item.ticket === null) return;
+    this.message = null;
+    if (item.ticket === null) {
+      this.message = `${subject(item)} opens with the board; there is no ticket to show.`;
+      return;
+    }
     if (this.overlay !== null) closeOverlay(this.overlay);
     openOverlay({
       mod: INBOX_MOD,
@@ -128,15 +138,22 @@ export default class BoardInbox extends View {
    * @param {any} cx
    */
   dismiss(item, cx) {
+    if (this.noDismiss !== null || !isDismissible(item.kind)) return;
     this.message = null;
     cx.spawn(async (cx) => {
       try {
         await this.client.request("POST", dismissPath(item.id));
-        await this.inbox?.reload();
-        this.toast();
       } catch (error) {
-        this.message = `Couldn't dismiss ${subject(item)}: ${error?.message ?? error}`;
+        const outcome = dismissOutcome(error);
+        if (outcome === "unsupported") {
+          this.noDismiss = "This engine can't dismiss items yet; update it to dismiss.";
+        } else if (outcome === "failed") {
+          this.message = `Couldn't dismiss ${subject(item)}: ${error?.message ?? error}`;
+        }
+        // "gone": it was resolved meanwhile; the reload drops it.
       }
+      await this.inbox?.reload();
+      this.onUpdate?.();
       cx.notify();
     });
   }
@@ -171,6 +188,9 @@ export default class BoardInbox extends View {
         else if (k === "enter") {
           const item = items[this.selected];
           if (item) this.open(item);
+        } else if (k === "delete" || k === "backspace" || k === "x") {
+          const item = items[this.selected];
+          if (item) this.dismiss(item, cx);
         } else return;
         cx.stop_propagation();
         cx.notify();
@@ -196,6 +216,15 @@ export default class BoardInbox extends View {
                 .overflow_y_scrollbar()
                 .gap(1)
                 .children(items.map((item, i) => this.line(t, item, i))),
+      )
+      .when(this.noDismiss !== null, (el) =>
+        el.child(
+          div()
+            .px(6)
+            .text_size(12)
+            .text_color(t.muted)
+            .child(this.noDismiss ?? ""),
+        ),
       )
       .when(this.message !== null, (el) =>
         el.child(
@@ -260,7 +289,7 @@ export default class BoardInbox extends View {
   line(t, item, i) {
     const colour = { blocked: t.blocked, needs: t.done, info: t.muted }[tone(item.kind)];
     const openable = item.ticket !== null;
-    const dismissible = isDismissible(item.kind);
+    const dismissible = isDismissible(item.kind) && this.noDismiss === null;
     return h_flex()
       .id(`item-${item.id}`)
       .flex_none()
@@ -271,13 +300,12 @@ export default class BoardInbox extends View {
       .rounded(5)
       .when(i === this.selected, (el) => el.bg(t.hover))
       .hover((s) => s.bg(t.hover))
-      .when(openable, (el) =>
-        el.cursor_pointer().on_click((_e, cx) => {
-          this.selected = i;
-          this.open(item);
-          cx.notify();
-        }),
-      )
+      .cursor_pointer()
+      .on_click((_e, cx) => {
+        this.selected = i;
+        this.open(item);
+        cx.notify();
+      })
       .child(
         div()
           .w(18)

@@ -116,3 +116,25 @@ export function inboxPath(project) {
 export function dismissPath(id) {
   return `/v1/inbox/${encodeURIComponent(id)}/dismiss`;
 }
+
+/**
+ * What a failed dismissal means:
+ * - `unsupported`: the engine has no dismiss endpoint (an engine older than
+ *   M2.5 answers 404 "no such endpoint" or 405), so the view hides the
+ *   buttons and says why;
+ * - `gone`: the item is no longer open (404), so the view just reloads;
+ * - `failed`: anything else, shown as an error.
+ *
+ * @param {unknown} error A `BoardApiError` (or anything thrown).
+ * @returns {"unsupported" | "gone" | "failed"}
+ */
+export function dismissOutcome(error) {
+  const e = /** @type {{ status?: unknown; message?: unknown } | null} */ (error);
+  const status = typeof e?.status === "number" ? e.status : 0;
+  if (status === 405) return "unsupported";
+  if (status === 404) {
+    const message = typeof e?.message === "string" ? e.message : "";
+    return message.startsWith("no such endpoint") ? "unsupported" : "gone";
+  }
+  return "failed";
+}
