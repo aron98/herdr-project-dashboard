@@ -1525,8 +1525,9 @@ token_file = "~/.config/herdr-board/token"
 - HTTP requests send tokens as `Authorization: Bearer <token>`. Every `/v1`
   request needs a valid token (or session cookie), `GET /v1/health` and
   unknown paths included, except `POST /v1/session`, which carries the token
-  in its body, and WebSocket upgrades, which carry it in their first message
-  (below). The token is checked before the path, so a request without one
+  in its body, and WebSocket upgrades, which authenticate with the token in
+  their first message (below) or, for the web board, with its session cookie
+  from the engine's own origin (web sessions, below). The token is checked before the path, so a request without one
   gets `401` even for a path that doesn't exist, and learns nothing about
   which endpoints exist.
 - WebSockets can't: the Herdr app refuses credential headers on WebSocket
