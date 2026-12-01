@@ -783,6 +783,15 @@ Update all direct dependencies to their latest minor versions…
   engine's status until it comes back. Review rounds and drafts edited by
   hand are reloaded the same way. A ticket whose state was changed by hand has
   no known entry time (§11) until that change is committed.
+- The engine's writes and its handling of hand edits run one at a time, in
+  order, so a reload never undoes a write and a write never acts on a file it
+  hasn't seen. An engine write to a ticket whose file was edited by hand but
+  not yet handled handles that edit first: an invalid edit refuses the write;
+  a valid one is overwritten by the write (both appear as authors in the
+  commit), since the write was based on the ticket as the engine knew it.
+- Editors' swap and backup files (`.*.sw?`, `*~`, `.#*`, `#*#`) are neither
+  reloaded nor committed. A failure while handling hand edits goes to the
+  engine's status until handling succeeds again.
 - `runtime/` and the temporary files of atomic writes are not committed.
 
 ---
@@ -1546,8 +1555,9 @@ they say so and keep retrying.
     `{ seq, at, kind: "schedule", project, id }` or `{ seq, at, kind:
     "project", project }` when a project is reloaded, loaded or unloaded;
     more kinds come with later milestones) and the view reloads it. Edits
-    made by hand (§5.6) reach the feed like the engine's own changes. Without `since`, the long poll
-    answers at once with the current cursor and no changes. The engine keeps
+    made by hand (§5.6) reach the feed like the engine's own changes.
+    Without `since`, the long poll answers at once with the current cursor
+    and no changes. The engine keeps
     the latest 1,000 changes in memory: a cursor from an earlier start of the
     engine, or older than the changes kept, gets `reset: true` (reload
     everything) and a current cursor. A malformed cursor is a 400
