@@ -184,16 +184,17 @@ No parent     │ ...
 
 - **Columns** are the workflow's states in their configured order. States
   marked `hidden_on_board` (such as `cancelled`) are left out, and `triage` is
-  collapsed by default.
+  collapsed by default (the default workflow sets both, §6.4).
 - **Swimlanes** are the parents of leaf tickets (stories, or epics for tickets
   directly under an epic). A lane header shows the parent's key, title and a
-  small progress bar. Leaf tickets without a parent go to the **No parent**
-  lane. Lanes can be collapsed; collapsed lanes show counts per column.
+  small progress bar (its leaf tickets, counted as in the pulse). Lanes are
+  in key order; leaf tickets without a parent go to the **No parent** lane,
+  last. Lanes can be collapsed; collapsed lanes show counts per column.
 - **Inside a cell**, cards are ordered by dispatch order (§7.2), so the top
   card in *Refined* is the next one an agent picks up.
 - **Card**: glyph, key, title (one line, truncated), and badges for
-  `node:<name>`, `risk`, `⏲ notBefore` and `⏰ due`. Blocked cards are
-  dimmed.
+  `node:<name>`, `risk`, `⏲ notBefore` and `⏰ due`, and a warning badge
+  without acceptance criteria (§5.2). Blocked cards are dimmed.
 
 | Glyph | Card state |
 |---|---|
@@ -203,6 +204,12 @@ No parent     │ ...
 | `◐` | Waiting for human review |
 | `⏲` | Deferred: `notBefore` is in the future |
 | `✓` | Done |
+
+A card shows the first that applies (D?): done (a `done` state) or
+cancelled (a `cancelled` state the workflow doesn't hide); blocked (a
+`blocked` run, or in a `todo` or `active` state with dependencies that
+aren't done); working (a run in progress); deferred (a `todo` state with
+`notBefore` in the future); waiting for review (a `review` state); ready.
 
 Interactions:
 - **Drag a card** to another column to request that transition. The engine
@@ -865,14 +872,14 @@ stateDiagram-v2
 
 | State | Category | `on_enter` |
 |---|---|---|
-| `triage` | todo | `notify` |
+| `triage` | todo | `notify` (collapsed on the board) |
 | `todo` | todo | |
 | `refined` | todo | (the dispatcher watches this state, §7.1) |
 | `in_progress` | active | `dispatch: implementer` (only when entered by an agent or the dispatcher) |
 | `agent_review` | review | `review: reviewer` |
 | `human_review` | review | `notify` |
 | `done` | done | `integrate`, `cleanup` |
-| `cancelled` | cancelled | `cleanup` |
+| `cancelled` | cancelled | `cleanup` (hidden on the board) |
 
 **Editor layout:** a workflow file may have a `[layout]` section with the
 positions of its states in the workflow editor (§3.1), one table per state:
@@ -1343,13 +1350,18 @@ ticket was closed without human review (`auto_done`), a node was unreachable
 (`agent_stopped`, §7.3). For these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was
 raised (D40). Its item is open while the ticket has stayed in that state
-since then, judged by when the ticket entered its current state (from its
-history, or its `updated` time), so leaving the state and coming back later
-doesn't revive it. A `schedule_skipped` item is open while the schedule's
+since then, judged by when the ticket entered its current state, so leaving
+the state and coming back later doesn't revive it. That time comes from the
+data folder's git history: the `updated` time of the oldest committed version
+in an unbroken run of versions in the current state, since commits are
+batched and come after the change (D?). Without one (a state change not yet
+committed, no history), the ticket's `updated` time stands in. A `schedule_skipped` item is open while the schedule's
 open ticket isn't done or cancelled. Each notice is its own item, so
 dismissing one doesn't hide a later one of the same kind. The engine drops a
-notice only once it is resolved; one whose project or ticket it can't see
-is kept.
+notice once it is resolved, and the notice of a deleted ticket (its file is
+gone): keys are never reused (§5.2), so it can never hold again. A notice
+whose ticket or project can't be loaded (an invalid file) is kept. A
+dismissal goes with its notice.
 
 Toasts (§3.2) go only to new items of the kinds listed there (D32).
 
@@ -1358,7 +1370,9 @@ Items are sorted by:
    `agent_stopped` 70, `state_removed` 70, `integration_failed` 70, `due` 60, `draft` 50, `triage` 40,
    `schedule_skipped` 10, `auto_done` 5;
 2. the ticket's unblock count (§7.2), highest first;
-3. age, oldest first;
+3. age, oldest first: `human_review`, `review_exhausted` and `triage` are as
+   old as the ticket's stay in its state (above; without it, the latest
+   review, or `created` for `triage`);
 4. the item's id, so the order is total.
 
 The weights are configurable (`[inbox.weights]`). An item's `rank` is its
@@ -1604,6 +1618,29 @@ the cause.
 `status` is `ok` with no problems and `degraded` otherwise; the engine runs
 either way. An invalid file's `path` is relative to the data folder, except
 the global `workflow.toml`'s (§5.6); `field` and `line` are given when known.
+
+Read responses (D?), all JSON objects:
+- `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the
+  number of open inbox items (the Dock badge).
+- `/v1/inbox`: `{ items }`, ranked (§11), each with the ticket's `title` (a
+  draft's: its prompt's first line). An unknown `project` is a 404.
+- `/v1/projects`, `/v1/projects/:slug`: `{ projects }`, `{ project }`, the
+  settings as in `project.toml` with the `slug`.
+- `/v1/projects/:slug/workflow`: `{ project, workflow, customised, global }`:
+  the effective workflow, whether the project has its own file (otherwise the
+  editor shows it read-only, §3.1), and whether the global file is in use.
+- `/v1/projects/:slug/board`: `{ project, columns, lanes }`; each lane has
+  its parent (`null` for No parent), progress and `cells`, the cards per
+  column in dispatch order; a card has its state (§3.1) and badges.
+- `/v1/projects/:slug/tickets`: `{ tickets }` in key order, front matter
+  without the body. `status` and `type` take one or more values (commas or
+  repeated); `q` matches words in the key, title, labels and body, ignoring
+  case. An unknown `type` is a 400 `invalid_query`.
+- `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria, dependencies,
+  dependents, children }`. A key whose file can't be loaded is a 404 whose
+  details list the file's problems.
+- `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
+  other state in workflow order, allowed or with the reasons of §6.2.
 
 ### 13.4 CLI
 
