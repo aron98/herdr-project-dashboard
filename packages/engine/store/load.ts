@@ -42,6 +42,8 @@ export interface LoadedProject {
   /** Valid schedules by id. */
   schedules: Map<string, Schedule>;
   counter: KeyCounter;
+  /** Whether the project has its own `workflow.toml` (§6.4). */
+  hasWorkflowFile: boolean;
 }
 
 export interface LoadOptions {
@@ -133,9 +135,10 @@ async function loadProject(
     ...Object.keys(options.global?.agents ?? {}),
     ...Object.keys(settings.value.agents ?? {}),
   ]);
+  const workflowText = await readText(workflowPath);
   const workflow = loadWorkflow({
     global: options.globalWorkflow ?? null,
-    project: (await readText(workflowPath)) ?? null,
+    project: workflowText ?? null,
     profiles: [...profiles],
   });
   if (!workflow.ok) {
@@ -216,7 +219,7 @@ async function loadProject(
   );
   for (const p of counterProblems) report(p.path, [{ path: "", message: p.message }]);
 
-  return { project, tickets, schedules, counter };
+  return { project, tickets, schedules, counter, hasWorkflowFile: workflowText !== undefined };
 }
 
 function problem(

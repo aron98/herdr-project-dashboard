@@ -6,6 +6,10 @@ export const RUNTIME_DIR = "runtime";
 export const PROJECTS_DIR = "projects";
 export const LOCK_FILE = "engine.lock";
 export const GITIGNORE = ".gitignore";
+/** Run records (§7), one JSON object per line. */
+export const RUNS_FILE = "runs.jsonl";
+/** Inbox notices and dismissals (§11). */
+export const INBOX_FILE = "inbox.json";
 /** The line `.gitignore` must contain so `runtime/` is never committed. */
 export const GITIGNORE_RUNTIME = "runtime/";
 
@@ -28,6 +32,12 @@ export class DataFolder {
   }
   get lock(): string {
     return join(this.root, RUNTIME_DIR, LOCK_FILE);
+  }
+  get runs(): string {
+    return join(this.root, RUNTIME_DIR, RUNS_FILE);
+  }
+  get inbox(): string {
+    return join(this.root, RUNTIME_DIR, INBOX_FILE);
   }
   get gitignore(): string {
     return join(this.root, GITIGNORE);
@@ -55,6 +65,13 @@ export class DataFolder {
   }
   reviews(slug: string): string {
     return join(this.project(slug), REVIEWS_DIR);
+  }
+  /** One ticket's review rounds, `reviews/<KEY>/` (§5.4). */
+  ticketReviews(slug: string, key: string): string {
+    return join(this.reviews(slug), key);
+  }
+  drafts(slug: string): string {
+    return join(this.project(slug), DRAFTS_DIR);
   }
   schedules(slug: string): string {
     return join(this.project(slug), SCHEDULES_DIR);
