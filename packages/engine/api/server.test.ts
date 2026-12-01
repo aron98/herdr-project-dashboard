@@ -30,7 +30,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await server?.stop();
   server = undefined;
-  store?.close();
+  await store?.close();
   await removeDir(dir);
 });
 

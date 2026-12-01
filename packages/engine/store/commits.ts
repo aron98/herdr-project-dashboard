@@ -19,7 +19,7 @@ export function isAuthor(value: string): value is Author {
 }
 
 /** One recorded change: a path relative to the data folder, with `/` separators. */
-export interface Change {
+export interface RecordedChange {
   path: string;
   author: Author;
   /** The ticket the change belongs to; derived from the path when absent. */
@@ -78,7 +78,10 @@ export class History {
    * Runs a write and records its changes, so a commit never stages a file
    * between the write and its record.
    */
-  async write<T>(changes: (result: T) => readonly Change[], fn: () => Promise<T>): Promise<T> {
+  async write<T>(
+    changes: (result: T) => readonly RecordedChange[],
+    fn: () => Promise<T>,
+  ): Promise<T> {
     while (this.gate) await this.gate;
     this.writers += 1;
     try {
@@ -92,7 +95,7 @@ export class History {
   }
 
   /** Records a change made by `author`; it is committed with the next batch. */
-  record(change: Change): void {
+  record(change: RecordedChange): void {
     const entry = this.pending.get(change.path);
     const ticket = change.ticket ?? ticketOfPath(change.path);
     if (entry) {

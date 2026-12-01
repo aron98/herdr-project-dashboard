@@ -19,7 +19,7 @@ beforeEach(async () => {
   await writeFile(join(dir, "projects/dash/project.toml"), PROJECT);
 });
 afterEach(async () => {
-  store?.close();
+  await store?.close();
   store = undefined;
   await removeDir(dir);
 });
@@ -187,9 +187,17 @@ describe("the store and the inbox", () => {
     expect(store.enteredAt("dash", "DASH-1")).toBeUndefined();
     const t = store.ticket("dash", "DASH-1");
     if (!t) throw new Error("no ticket");
-    await store.writeTicket("dash", { ...t, title: "Renamed", updated: "2026-11-02T00:00:00Z" });
+    await store.writeTicket(
+      "dash",
+      { ...t, title: "Renamed", updated: "2026-11-02T00:00:00Z" },
+      "human",
+    );
     expect(store.enteredAt("dash", "DASH-1")).toBeUndefined();
-    await store.writeTicket("dash", { ...t, status: "refined", updated: "2026-11-03T00:00:00Z" });
+    await store.writeTicket(
+      "dash",
+      { ...t, status: "refined", updated: "2026-11-03T00:00:00Z" },
+      "human",
+    );
     expect(store.enteredAt("dash", "DASH-1")).toBe("2026-11-03T00:00:00Z");
   });
 });

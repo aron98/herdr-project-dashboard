@@ -4,7 +4,7 @@
  * as it is and reported as a problem (§5.6); it never stops the engine.
  */
 import { readdir, readFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import {
   BUILTIN_PROFILES,
   type FileIssue,
@@ -106,7 +106,11 @@ export async function loadProjects(
   return { projects, problems };
 }
 
-async function loadProject(
+/**
+ * Loads one project: settings, workflow, tickets, schedules and key counter.
+ * Problems go to `report`; `undefined` if the settings or workflow are unusable.
+ */
+export async function loadProject(
   folder: DataFolder,
   slug: string,
   options: LoadOptions,
@@ -167,39 +171,17 @@ async function loadProject(
   const tickets = new Map<string, Ticket>();
   for (const name of await markdownFiles(folder.tickets(slug))) {
     const path = join(folder.tickets(slug), name);
-    const key = name.slice(0, -".md".length);
-    if (keyNumber(prefix, key) === undefined) {
-      report(path, [
-        { path: "", message: `a ticket file is named <KEY>.md with prefix ${prefix}` },
-      ]);
-      continue;
-    }
-    const parsed = parseTicket(await readFile(path, "utf8"));
-    if (!parsed.ok) {
-      report(path, parsed.issues);
-      continue;
-    }
-    if (parsed.value.key !== key) {
-      report(path, [{ path: "key", message: `the key must match the file name, ${key}` }]);
-      continue;
-    }
-    tickets.set(key, parsed.value);
+    const loaded = await loadTicketFile(path, prefix);
+    if (loaded.ok) tickets.set(loaded.value.key, loaded.value);
+    else report(path, loaded.issues);
   }
 
   const schedules = new Map<string, Schedule>();
   for (const name of await markdownFiles(folder.schedules(slug))) {
     const path = join(folder.schedules(slug), name);
-    const id = name.slice(0, -".md".length);
-    const parsed = parseSchedule(await readFile(path, "utf8"));
-    if (!parsed.ok) {
-      report(path, parsed.issues);
-      continue;
-    }
-    if (parsed.value.id !== id) {
-      report(path, [{ path: "id", message: `the id must match the file name, ${id}` }]);
-      continue;
-    }
-    schedules.set(id, parsed.value);
+    const loaded = await loadScheduleFile(path);
+    if (loaded.ok) schedules.set(loaded.value.id, loaded.value);
+    else report(path, loaded.issues);
   }
 
   const counterProblems: CounterProblem[] = [];
@@ -217,7 +199,44 @@ async function loadProject(
   return { project, tickets, schedules, counter, hasWorkflowFile: workflowText !== undefined };
 }
 
-function problem(
+export type FileResult<T> = { ok: true; value: T } | { ok: false; issues: FileIssue[] };
+
+/** Reads and checks one ticket file. */
+export async function loadTicketFile(path: string, prefix: string): Promise<FileResult<Ticket>> {
+  const key = basename(path).slice(0, -".md".length);
+  if (keyNumber(prefix, key) === undefined) {
+    return {
+      ok: false,
+      issues: [{ path: "", message: `a ticket file is named <KEY>.md with prefix ${prefix}` }],
+    };
+  }
+  const parsed = parseTicket(await readFile(path, "utf8"));
+  if (!parsed.ok) return { ok: false, issues: [...parsed.issues] };
+  if (parsed.value.key !== key) {
+    return {
+      ok: false,
+      issues: [{ path: "key", message: `the key must match the file name, ${key}` }],
+    };
+  }
+  return { ok: true, value: parsed.value };
+}
+
+/** Reads and checks one schedule file. */
+export async function loadScheduleFile(path: string): Promise<FileResult<Schedule>> {
+  const id = basename(path).slice(0, -".md".length);
+  const parsed = parseSchedule(await readFile(path, "utf8"));
+  if (!parsed.ok) return { ok: false, issues: [...parsed.issues] };
+  if (parsed.value.id !== id) {
+    return {
+      ok: false,
+      issues: [{ path: "id", message: `the id must match the file name, ${id}` }],
+    };
+  }
+  return { ok: true, value: parsed.value };
+}
+
+/** A problem with `path` (absolute), as the store reports it. */
+export function problem(
   folder: DataFolder,
   path: string,
   issue: FileIssue,

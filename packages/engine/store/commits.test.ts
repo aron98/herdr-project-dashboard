@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { git } from "./git.ts";
 import { commitMessage, History, isAuthor, ticketOfPath } from "./commits.ts";
+import { git } from "./git.ts";
 import { removeDir, tempDir } from "./test-support.test-helpers.ts";
 
 let dir: string;

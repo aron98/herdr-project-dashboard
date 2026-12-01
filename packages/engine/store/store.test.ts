@@ -43,7 +43,7 @@ beforeEach(async () => {
   dir = await tempDir();
 });
 afterEach(async () => {
-  store?.close();
+  await store?.close();
   store = undefined;
   await removeDir(dir);
 });
@@ -54,7 +54,7 @@ async function put(path: string, text: string): Promise<void> {
 }
 
 async function open(): Promise<Store> {
-  store?.close();
+  await store?.close();
   store = await Store.open({ dataDir: dir });
   return store;
 }
@@ -165,7 +165,7 @@ describe("Store: the global workflow", () => {
   const GLOBAL = "/home/someone/.config/herdr-board/workflow.toml";
 
   async function openWith(globalWorkflow: string): Promise<Store> {
-    store?.close();
+    await store?.close();
     store = await Store.open({ dataDir: dir, globalWorkflow, globalWorkflowPath: GLOBAL });
     return store;
   }
@@ -223,8 +223,8 @@ describe("Store: writing tickets", () => {
     await put("projects/dash/project.toml", PROJECT);
     const s = await open();
     const start = s.changes.cursor();
-    await s.writeTicket("dash", base);
-    await s.writeTicket("dash", { ...base, title: "Renamed" });
+    await s.writeTicket("dash", base, "human");
+    await s.writeTicket("dash", { ...base, title: "Renamed" }, "human");
     const { changes } = s.changes.since(start);
     expect(changes.map(({ kind, project, key }) => ({ kind, project, key }))).toEqual([
       { kind: "ticket", project: "dash", key: "DASH-1" },
@@ -235,9 +235,9 @@ describe("Store: writing tickets", () => {
   test("creates a ticket with the next key and reads it back after a restart", async () => {
     await put("projects/dash/project.toml", PROJECT);
     const s = await open();
-    const key = await s.nextKey("dash");
+    const key = await s.nextKey("dash", "human");
     expect(key).toBe("DASH-1");
-    await s.writeTicket("dash", { ...base, key });
+    await s.writeTicket("dash", { ...base, key }, "human");
     expect(s.ticket("dash", key)?.title).toBe("First");
 
     const reopened = await open();
@@ -251,7 +251,7 @@ describe("Store: writing tickets", () => {
     const s = await open();
     const ticket = s.ticket("dash", "DASH-1");
     if (!ticket) throw new Error("not loaded");
-    await s.writeTicket("dash", { ...ticket, title: "Renamed" });
+    await s.writeTicket("dash", { ...ticket, title: "Renamed" }, "human");
     const text = await readFile(join(dir, "projects/dash/tickets/DASH-1.md"), "utf8");
     expect(text).toContain("# a comment to keep");
     expect(text).toContain("title: Renamed");
@@ -260,25 +260,25 @@ describe("Store: writing tickets", () => {
   test("refuses keys of another project and unknown projects", async () => {
     await put("projects/dash/project.toml", PROJECT);
     const s = await open();
-    await expect(s.writeTicket("dash", { ...base, key: "OPS-1" })).rejects.toThrow(
+    await expect(s.writeTicket("dash", { ...base, key: "OPS-1" }, "human")).rejects.toThrow(
       "doesn't belong to project dash",
     );
-    await expect(s.nextKey("nope")).rejects.toBeInstanceOf(UnknownProjectError);
+    await expect(s.nextKey("nope", "human")).rejects.toBeInstanceOf(UnknownProjectError);
   });
 
   test("a closed store refuses writes", async () => {
     await put("projects/dash/project.toml", PROJECT);
     const s = await open();
-    s.close();
-    await expect(s.nextKey("dash")).rejects.toThrow("closed");
-    await expect(s.writeTicket("dash", base)).rejects.toThrow("closed");
+    await s.close();
+    await expect(s.nextKey("dash", "human")).rejects.toThrow("closed");
+    await expect(s.writeTicket("dash", base, "human")).rejects.toThrow("closed");
   });
 
   test("a ticket written with a higher key raises the counter", async () => {
     await put("projects/dash/project.toml", PROJECT);
     const s = await open();
-    await s.writeTicket("dash", { ...base, key: "DASH-9" });
-    expect(await s.nextKey("dash")).toBe("DASH-10");
+    await s.writeTicket("dash", { ...base, key: "DASH-9" }, "human");
+    expect(await s.nextKey("dash", "human")).toBe("DASH-10");
   });
 });
 
@@ -287,23 +287,23 @@ describe("Store: the key counter never reuses a key", () => {
     await put("projects/dash/project.toml", PROJECT);
     const s = await open();
     for (const _ of [1, 2, 3]) {
-      const key = await s.nextKey("dash");
-      await s.writeTicket("dash", ticketWithKey(key));
+      const key = await s.nextKey("dash", "human");
+      await s.writeTicket("dash", ticketWithKey(key), "human");
     }
     expect(await readFile(join(dir, "projects/dash/key-counter"), "utf8")).toBe("3\n");
     await rm(join(dir, "projects/dash/tickets/DASH-3.md"));
     const reopened = await open();
-    expect(await reopened.nextKey("dash")).toBe("DASH-4");
+    expect(await reopened.nextKey("dash", "human")).toBe("DASH-4");
   });
 
   test("not when the counter is missing, behind or broken: keys in use count", async () => {
     await put("projects/dash/project.toml", PROJECT);
     await put("projects/dash/tickets/DASH-5.md", ticketText("DASH-5"));
     await mkdir(join(dir, "projects/dash/reviews/DASH-7"), { recursive: true });
-    expect(await (await open()).nextKey("dash")).toBe("DASH-8");
+    expect(await (await open()).nextKey("dash", "human")).toBe("DASH-8");
 
     await put("projects/dash/key-counter", "2\n");
-    expect(await (await open()).nextKey("dash")).toBe("DASH-8");
+    expect(await (await open()).nextKey("dash", "human")).toBe("DASH-8");
 
     await put("projects/dash/key-counter", "lots");
     const s = await open();
@@ -313,14 +313,14 @@ describe("Store: the key counter never reuses a key", () => {
         message: "the key counter must be a whole number; using the highest key in use",
       },
     ]);
-    expect(await s.nextKey("dash")).toBe("DASH-8");
+    expect(await s.nextKey("dash", "human")).toBe("DASH-8");
   });
 
   test("not for keys assigned at the same time", async () => {
     await put("projects/dash/project.toml", PROJECT);
     await put("projects/dash/key-counter", "40\n");
     const s = await open();
-    const keys = await Promise.all(Array.from({ length: 20 }, () => s.nextKey("dash")));
+    const keys = await Promise.all(Array.from({ length: 20 }, () => s.nextKey("dash", "human")));
     expect(new Set(keys).size).toBe(20);
     expect(keys.toSorted()).toEqual(
       Array.from({ length: 20 }, (_, i) => `DASH-${41 + i}`).toSorted(),

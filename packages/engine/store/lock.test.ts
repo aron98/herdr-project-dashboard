@@ -63,7 +63,7 @@ describe("a second engine on the same folder", () => {
       expect(line).toBe("refused: EngineLockedError");
       expect(await child.exited).toBe(3);
     } finally {
-      store.close();
+      await store.close();
     }
   });
 
@@ -80,12 +80,12 @@ describe("a second engine on the same folder", () => {
     }
     // A killed engine leaves the file behind but not the lock.
     const store = await Store.open({ dataDir: dir });
-    store.close();
+    await store.close();
   });
 
   test("can start after the first one closes", async () => {
-    (await Store.open({ dataDir: dir })).close();
-    (await Store.open({ dataDir: dir })).close();
+    await (await Store.open({ dataDir: dir })).close();
+    await (await Store.open({ dataDir: dir })).close();
   });
 });
 

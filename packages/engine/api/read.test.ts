@@ -27,7 +27,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await server?.stop();
   server = undefined;
-  store?.close();
+  await store?.close();
   store = undefined;
   await removeDir(dir);
 });
@@ -513,7 +513,7 @@ describe("pruning runtime/inbox.json (§11)", () => {
     store = await Store.open({ dataDir: dir });
     await pruneStoredInbox(store, NOW);
     const once = await readFile(path, "utf8");
-    store.close();
+    await store.close();
 
     // DASH-12 leaves `todo`: its notice is resolved.
     const ticket = join(dir, "projects/dash/tickets/DASH-12.md");
