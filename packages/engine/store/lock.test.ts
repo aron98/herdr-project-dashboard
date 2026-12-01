@@ -1,7 +1,16 @@
+import type { cc } from "bun:ffi";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { constants as os } from "node:os";
 import { join } from "node:path";
-import { acquireEngineLock, EngineLockedError } from "./lock.ts";
+import {
+  acquireEngineLock,
+  compileFlock,
+  EngineLockError,
+  EngineLockedError,
+  errnoName,
+} from "./lock.ts";
 import { Store } from "./store.ts";
 import { removeDir, spawnUntilLine, tempDir } from "./test-support.test-helpers.ts";
 
@@ -76,5 +85,56 @@ describe("a second engine on the same folder", () => {
   test("can start after the first one closes", async () => {
     (await Store.open({ dataDir: dir })).close();
     (await Store.open({ dataDir: dir })).close();
+  });
+});
+
+describe("lock errors", () => {
+  /** A stand-in for `cc` whose `flock` always returns `errno`. */
+  const failingWith = (errno: number) =>
+    (() => ({ symbols: { board_flock: () => errno }, close() {} })) as unknown as typeof cc;
+
+  test("a flock error other than 'held' names the errno", () => {
+    const path = join(dir, "engine.lock");
+    let error: unknown;
+    try {
+      acquireEngineLock(path, { compile: failingWith(os.errno.ENOLCK) });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(EngineLockError);
+    expect((error as Error).message).toBe(
+      `can't take the engine lock ${path}: flock failed (ENOLCK, errno ${os.errno.ENOLCK})`,
+    );
+  });
+
+  test("'held' from the helper is an EngineLockedError", () => {
+    const path = join(dir, "engine.lock");
+    expect(() =>
+      acquireEngineLock(path, { compile: failingWith(os.errno.EWOULDBLOCK ?? os.errno.EAGAIN) }),
+    ).toThrow(EngineLockedError);
+  });
+
+  test("a helper that can't be built gives a readable error", () => {
+    const path = join(dir, "engine.lock");
+    const broken = (() => {
+      throw new Error("tcc: undefined symbol 'flock'");
+    }) as unknown as typeof cc;
+    expect(() => acquireEngineLock(path, { compile: broken })).toThrow(
+      new RegExp(
+        `^can't take the engine lock .*engine\\.lock: the native flock helper couldn't be loaded on ${process.platform}-${process.arch} \\(tcc: undefined symbol 'flock'\\)$`,
+      ),
+    );
+  });
+
+  test("the helper's source is compiled from a temporary file it removes", () => {
+    const flock = compileFlock(undefined, dir);
+    expect(readdirSync(dir)).toEqual([]);
+    // Still usable once its source is gone.
+    expect(flock(-1, 8)).toBe(os.errno.EBADF);
+  });
+
+  test("errnoName", () => {
+    expect(errnoName(os.errno.EACCES)).toBe(`EACCES, errno ${os.errno.EACCES}`);
+    expect(errnoName(99999)).toBe("errno 99999");
   });
 });
