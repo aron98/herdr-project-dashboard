@@ -138,6 +138,7 @@
  * @typedef {object} GlobalConfig
  * @property {string} [data_dir]
  * @property {string} [bind]
+ * @property {boolean} [allow_public_bind]
  * @property {string} [tls_cert]
  * @property {string} [tls_key]
  * @property {Id} [default_node]

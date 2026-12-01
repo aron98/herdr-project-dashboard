@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ApiErrorBodySchema, HealthSchema } from "@herdr-board/core";
@@ -8,7 +8,14 @@ import { BindError } from "./bind.ts";
 import { ApiError, type ErrorBody, json } from "./errors.ts";
 import { ENGINE_VERSION, type Health } from "./health.ts";
 import { Router } from "./router.ts";
-import { createHandler, type EngineServer, serverErrorHook, startServer } from "./server.ts";
+import {
+  createHandler,
+  type EngineServer,
+  type ServerOptions,
+  serverErrorHook,
+  startServer,
+} from "./server.ts";
+import { TlsError } from "./tls.ts";
 
 const TOKEN = "test-token-0123456789";
 const PROJECT = 'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:a/b.git"\n';
@@ -227,14 +234,148 @@ test("errors Bun raises outside a handler are reported and answered as a 500", a
 });
 
 describe("bind", () => {
-  test("refuses a non-loopback address at start-up", async () => {
+  test("refuses a public address at start-up", async () => {
     store = await Store.open({ dataDir: dir });
     expect(() => startServer({ store, humanToken: TOKEN, bind: "0.0.0.0:0" })).toThrow(BindError);
+  });
+
+  test("refuses plain HTTP on a private address", async () => {
+    store = await Store.open({ dataDir: dir });
+    expect(() => startServer({ store, humanToken: TOKEN, bind: "192.168.1.2:0" })).toThrow(
+      /plain HTTP/,
+    );
   });
 
   test("listens on the loopback address it was given", async () => {
     const s = await start();
     expect(s.url.hostname).toBe("127.0.0.1");
+    expect(s.url.protocol).toBe("http:");
     expect(s.port).toBeGreaterThan(0);
+  });
+});
+
+describe("TLS", () => {
+  let tlsDir: string;
+  let cert: string;
+  let key: string;
+
+  beforeAll(async () => {
+    tlsDir = await tempDir();
+    cert = join(tlsDir, "cert.pem");
+    key = join(tlsDir, "key.pem");
+    // A throwaway self-signed certificate; no private key is kept in the repository.
+    const openssl = Bun.spawnSync(
+      [
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        key,
+        "-out",
+        cert,
+        "-days",
+        "1",
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1",
+      ],
+      { stderr: "pipe" },
+    );
+    if (openssl.exitCode !== 0) throw new Error(`openssl: ${openssl.stderr.toString()}`);
+  });
+  afterAll(async () => {
+    await removeDir(tlsDir);
+  });
+
+  async function startWith(options: Partial<ServerOptions>): Promise<EngineServer> {
+    store = await Store.open({ dataDir: dir });
+    server = startServer({ store, humanToken: TOKEN, bind: "127.0.0.1:0", ...options });
+    return server;
+  }
+
+  const insecure = { tls: { rejectUnauthorized: false } };
+
+  test("serves HTTPS when tls_cert and tls_key are set", async () => {
+    const s = await startWith({ tls: { cert, key } });
+    expect(s.url.protocol).toBe("https:");
+    const response = await fetch(new URL("/v1/health", s.url), { headers: auth, ...insecure });
+    expect(response.status).toBe(200);
+  });
+
+  test("empty paths mean plain HTTP", async () => {
+    const s = await startWith({ tls: { cert: "", key: "" } });
+    expect(s.url.protocol).toBe("http:");
+  });
+
+  test.each([
+    ["only tls_cert", () => ({ cert })],
+    ["only tls_key", () => ({ key })],
+    ["a missing certificate", () => ({ cert: join(tlsDir, "nope.pem"), key })],
+    ["a missing key", () => ({ cert, key: join(tlsDir, "nope.pem") })],
+  ])("refuses to start with %s", async (_, paths) => {
+    store = await Store.open({ dataDir: dir });
+    expect(() =>
+      startServer({ store, humanToken: TOKEN, bind: "127.0.0.1:0", tls: paths() }),
+    ).toThrow(TlsError);
+  });
+
+  test("refuses a file that isn't PEM", async () => {
+    const junk = join(tlsDir, "junk.pem");
+    await writeFile(junk, "not a certificate\n");
+    await expect(startWith({ tls: { cert: junk, key } })).rejects.toThrow(/not a PEM file/);
+  });
+
+  test("refuses a certificate OpenSSL can't use", async () => {
+    const broken = join(tlsDir, "broken.pem");
+    await writeFile(broken, "-----BEGIN CERTIFICATE-----\nxx\n-----END CERTIFICATE-----\n");
+    await expect(startWith({ tls: { cert: broken, key } })).rejects.toThrow(TlsError);
+  });
+
+  test("allows a private address with HTTPS (checked before binding)", async () => {
+    // The test machine may not own 192.168.1.2, so binding itself may fail;
+    // what matters is that the bind rules let it through.
+    let refused: unknown;
+    try {
+      await startWith({ bind: "192.168.1.2:0", tls: { cert, key } });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).not.toBeInstanceOf(BindError);
+    expect(refused).not.toBeInstanceOf(TlsError);
+  });
+
+  test("a public address with allow_public_bind and HTTPS starts and logs a warning", async () => {
+    const warnings: string[] = [];
+    const s = await startWith({
+      bind: "0.0.0.0:0",
+      allowPublicBind: true,
+      tls: { cert, key },
+      onWarning: (message) => warnings.push(message),
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("allow_public_bind");
+    const response = await fetch(`https://127.0.0.1:${s.port}/v1/health`, {
+      headers: auth,
+      ...insecure,
+    });
+    expect(response.status).toBe(200);
+  });
+
+  test("a public address with allow_public_bind still needs HTTPS", async () => {
+    await expect(startWith({ bind: "0.0.0.0:0", allowPublicBind: true })).rejects.toThrow(
+      /plain HTTP/,
+    );
+  });
+
+  test("no warning on a loopback address, even with allow_public_bind", async () => {
+    const warnings: string[] = [];
+    await startWith({ allowPublicBind: true, onWarning: (message) => warnings.push(message) });
+    expect(warnings).toEqual([]);
   });
 });
