@@ -776,8 +776,11 @@ Update all direct dependencies to their latest minor versions…
   stopped. An invalid file is kept as it is and committed as it is; its ticket
   keeps its last valid version, shown with an error badge, and the problem
   goes to the engine's status. The engine refuses to write a ticket whose file
-  is invalid until the person fixes it. Invalid settings or workflow edits
-  likewise keep the project as it was loaded.
+  is invalid until the person fixes it; reloading the project (after a
+  settings or workflow edit) keeps that last valid version too. Invalid
+  settings or workflow edits likewise keep the project as it was loaded. A
+  project folder deleted by hand is unloaded and reported as a problem in the
+  engine's status until it comes back.
 - `runtime/` and the temporary files of atomic writes are not committed.
 
 ---
