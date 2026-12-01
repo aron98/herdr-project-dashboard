@@ -1496,6 +1496,17 @@ token_file = "~/.config/herdr-board/token"
     S1.)
   - `GET /v1/events/ws` is a WebSocket that pushes the same changes as they
     happen. The mods use it when available and fall back to the long poll.
+  - Both answer with batches `{ cursor, changes, reset }`. A change names what
+    changed (`{ seq, at, kind: "ticket", project, key }`; more kinds come with
+    later milestones) and the view reloads it. Without `since`, the long poll
+    answers at once with the current cursor and no changes. The engine keeps
+    the latest 1,000 changes in memory: a cursor from an earlier start of the
+    engine, or older than the changes kept, gets `reset: true` (reload
+    everything) and a current cursor. A malformed cursor is a 400
+    `invalid_cursor`.
+  - The WebSocket answers its first message with a batch (the changes after
+    `since`, if the message has one) and then pushes one batch per change.
+    A plain `GET` on it without an upgrade is a 426 `upgrade_required`.
 - Server-Sent Events are not offered: mods' `fetch` can't stream (spike S1).
 
 ### 13.2 Authentication
@@ -1514,13 +1525,16 @@ token_file = "~/.config/herdr-board/token"
 - HTTP requests send tokens as `Authorization: Bearer <token>`. Every `/v1`
   request needs a valid token (or session cookie), `GET /v1/health` and
   unknown paths included, except `POST /v1/session`, which carries the token
-  in its body. The token is checked before the path, so a request without one
+  in its body, and WebSocket upgrades, which carry it in their first message
+  (below). The token is checked before the path, so a request without one
   gets `401` even for a path that doesn't exist, and learns nothing about
   which endpoints exist.
 - WebSockets can't: the Herdr app refuses credential headers on WebSocket
   connections (spike S1). The client sends the token as its **first message**
-  (`{"token": "…"}`); the engine closes the socket if no valid token arrives
-  within 5 s. Tokens are never put in URLs, which end up in logs.
+  (`{"token": "…"}`, optionally with `"since": "<cursor>"` to resume); the
+  engine closes the socket with code 1008 if no valid token arrives within
+  5 s, or if the first message isn't one. Tokens are never put in URLs, which
+  end up in logs.
 - Run tokens are random, stored only in memory and `runtime/runs.jsonl` (with
   restrictive permissions), and revoked when the run ends.
 - **Web sessions:** the web board's sign-in page posts the human token to
