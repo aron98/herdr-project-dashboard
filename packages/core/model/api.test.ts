@@ -1,0 +1,71 @@
+import { describe, expect, test } from "bun:test";
+import {
+  ApiErrorBodySchema,
+  ChangeBatchSchema,
+  CLIENT_CONFIG_DEFAULTS,
+  ClientConfigSchema,
+  FeedHelloSchema,
+  HealthSchema,
+} from "./api.ts";
+import { CONFIG_DEFAULTS } from "./config.ts";
+
+const change = {
+  kind: "ticket" as const,
+  project: "dash",
+  key: "DASH-7",
+  seq: 3,
+  at: "2026-12-01T08:00:00.000Z",
+};
+
+describe("API wire types", () => {
+  test("a change batch (§13.1)", () => {
+    const batch = { cursor: "0123456789ab.3", changes: [change], reset: false };
+    expect(ChangeBatchSchema.parse(batch)).toEqual(batch);
+    expect(ChangeBatchSchema.safeParse({ ...batch, reset: undefined }).success).toBe(false);
+    expect(
+      ChangeBatchSchema.safeParse({ ...batch, changes: [{ ...change, kind: "project" }] }).success,
+    ).toBe(false);
+    expect(
+      ChangeBatchSchema.safeParse({ ...batch, changes: [{ ...change, key: "dash-7" }] }).success,
+    ).toBe(false);
+  });
+
+  test("the WebSocket's first message (§13.2)", () => {
+    expect(FeedHelloSchema.parse({ token: "t", since: "c" })).toEqual({ token: "t", since: "c" });
+    expect(FeedHelloSchema.safeParse({ since: "c" }).success).toBe(false);
+  });
+
+  test("health (§13.3)", () => {
+    const health = {
+      status: "degraded" as const,
+      version: "0.3.0",
+      started_at: "2026-12-01T08:00:00.000Z",
+      problems: {
+        invalid_files: [
+          { path: "projects/dash/tickets/DASH-7.md", message: "…", field: "status", line: 4 },
+        ],
+        unreachable_nodes: [{ node: "gpu-box", message: "…" }],
+      },
+    };
+    expect(HealthSchema.parse(health)).toEqual(health);
+    expect(HealthSchema.safeParse({ ...health, status: "bad" }).success).toBe(false);
+  });
+
+  test("an error body (§13.3)", () => {
+    const body = { error: { code: "not_found", message: "no", details: { project: "x" } } };
+    expect(ApiErrorBodySchema.parse(body)).toEqual(body);
+    expect(ApiErrorBodySchema.safeParse({ code: "x" }).success).toBe(false);
+  });
+
+  test("client.toml (§12.4)", () => {
+    const config = { url: "http://127.0.0.1:7317", token_file: "~/.config/herdr-board/token" };
+    expect(ClientConfigSchema.parse(config)).toEqual(config);
+    expect(ClientConfigSchema.parse({})).toEqual({});
+    expect(ClientConfigSchema.safeParse({ url: "ftp://homelab" }).success).toBe(false);
+    expect(ClientConfigSchema.safeParse({ other: "x" }).success).toBe(false);
+  });
+
+  test("the client defaults match the engine's default address", () => {
+    expect(CLIENT_CONFIG_DEFAULTS.url).toBe(`http://${CONFIG_DEFAULTS.bind}`);
+  });
+});

@@ -1,0 +1,12 @@
+{
+  "name": "@herdr-board/mods",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@herdr-board/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@herdr-board/engine": "workspace:*"
+  }
+}

@@ -1486,6 +1486,14 @@ url = "http://127.0.0.1:7317"
 token_file = "~/.config/herdr-board/token"
 ```
 
+Both keys are optional, and so is the file: without them the mods use the
+values above, the engine's default address and token file on this machine.
+The mods read the file and the token again whenever they reconnect, so a
+changed address or a rotated token is picked up without restarting the app.
+They follow the change feed by WebSocket and fall back to the long poll
+(§13.1); while the engine can't be reached, refuses the token or isn't set up,
+they say so and keep retrying.
+
 ---
 
 ## 13. API

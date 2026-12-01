@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Ticket } from "@herdr-board/core";
+import { ChangeBatchSchema, type Ticket } from "@herdr-board/core";
 import type { ChangeBatch } from "../store/changes.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
@@ -81,6 +81,7 @@ describe("GET /v1/events (long poll)", () => {
     await store.writeTicket("dash", TICKET);
     const batch = await pollBatch(cursor);
     expect(keys(batch)).toEqual(["ticket:dash/DASH-1"]);
+    expect(ChangeBatchSchema.parse(batch)).toEqual(batch); // what the contract says
     expect(batch.cursor).not.toBe(cursor);
     expect(batch.reset).toBe(false);
   });

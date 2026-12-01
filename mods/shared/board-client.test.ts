@@ -1,0 +1,346 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CLIENT_CONFIG_DEFAULTS, type Health } from "@herdr-board/core";
+import { type EngineServer, Store, startServer } from "@herdr-board/engine";
+import {
+  BoardApiError,
+  BoardClient,
+  BoardConfigError,
+  type ClientIo,
+  expandHome,
+  type FeedSocket,
+  parseBatch,
+  parseClientToml,
+  readClientConfig,
+} from "./board-client.js";
+
+const HOME = "/home/ada";
+
+/** File reads from a map; paths not in it are absent. */
+function filesIo(files: Record<string, string>, overrides: Partial<ClientIo> = {}): ClientIo {
+  return {
+    readTextFile: async (path) => files[path] ?? null,
+    home: () => HOME,
+    fetch: () => Promise.reject(new Error("no network in this test")),
+    connectWebSocket: () => Promise.reject(new Error("no network in this test")),
+    ...overrides,
+  };
+}
+
+describe("parseClientToml", () => {
+  test("reads basic and literal strings, comments and blank lines", () => {
+    const text = [
+      "\uFEFF# where the engine is",
+      'url = "http://127.0.0.1:7317"  # loopback',
+      "",
+      "token_file = '~/.config/herdr-board/token'",
+    ].join("\r\n");
+    expect(parseClientToml(text)).toEqual({
+      url: "http://127.0.0.1:7317",
+      token_file: "~/.config/herdr-board/token",
+    });
+  });
+
+  test("decodes escapes in basic strings", () => {
+    expect(parseClientToml('a = "x\\"y\\\\z\\u00e9\\t"')).toEqual({ a: 'x"y\\zé\t' });
+  });
+
+  test("names the line it can't read", () => {
+    expect(() => parseClientToml('url = "a"\nurl = http')).toThrow(/line 2/);
+    expect(() => parseClientToml('url = "a"\nurl = "b"')).toThrow(/set twice/);
+    expect(() => parseClientToml('a = "\\q"')).toThrow(BoardConfigError);
+    expect(() => parseClientToml("[section]")).toThrow(/line 1/);
+  });
+});
+
+test("expandHome", () => {
+  expect(expandHome("~", HOME)).toBe(HOME);
+  expect(expandHome("~/x/y", `${HOME}/`)).toBe(`${HOME}/x/y`);
+  expect(expandHome("/etc/x", HOME)).toBe("/etc/x");
+  expect(expandHome("~other/x", HOME)).toBe("~other/x");
+});
+
+describe("readClientConfig", () => {
+  const toml = `${HOME}/.config/herdr-board/client.toml`;
+  const token = `${HOME}/.config/herdr-board/token`;
+
+  test("without client.toml, uses the defaults (§12.4)", async () => {
+    const io = filesIo({ [token]: "secret\n" });
+    expect(await readClientConfig(io, CLIENT_CONFIG_DEFAULTS)).toEqual({
+      url: "http://127.0.0.1:7317",
+      token: "secret",
+    });
+  });
+
+  test("follows client.toml", async () => {
+    const io = filesIo({
+      [toml]: 'url = "https://homelab:7317/"\ntoken_file = "~/t"\n',
+      [`${HOME}/t`]: "other",
+    });
+    expect(await readClientConfig(io, CLIENT_CONFIG_DEFAULTS)).toEqual({
+      url: "https://homelab:7317",
+      token: "other",
+    });
+  });
+
+  test("reads another client.toml when asked", async () => {
+    const io = filesIo({ "/tmp/c.toml": 'url = "http://server:1"', [token]: "t" });
+    expect((await readClientConfig(io, CLIENT_CONFIG_DEFAULTS, "/tmp/c.toml")).url).toBe(
+      "http://server:1",
+    );
+  });
+
+  test("says what's wrong", async () => {
+    const check = (files: Record<string, string>, message: RegExp) =>
+      expect(readClientConfig(filesIo(files), CLIENT_CONFIG_DEFAULTS)).rejects.toThrow(message);
+    await check({}, /no token at \/home\/ada\/.config\/herdr-board\/token/);
+    await check({ [token]: " \n" }, /is empty/);
+    await check({ [toml]: 'port = "1"', [token]: "t" }, /unknown setting port/);
+    await check({ [toml]: 'url = "ftp://homelab"', [token]: "t" }, /url must be/);
+    await check({ [toml]: 'url = "http://homelab/v1"', [token]: "t" }, /url must be/);
+    const failing = filesIo({}, { readTextFile: () => Promise.reject(new Error("denied")) });
+    await expect(readClientConfig(failing, CLIENT_CONFIG_DEFAULTS)).rejects.toThrow(
+      /can't read client.toml .*denied/,
+    );
+  });
+});
+
+test("parseBatch accepts batches and their JSON, nothing else", () => {
+  const batch = { cursor: "c", changes: [], reset: false };
+  expect(parseBatch(batch)).toEqual(batch);
+  expect(parseBatch(JSON.stringify(batch))).toEqual(batch);
+  expect(() => parseBatch("nope")).toThrow(BoardApiError);
+  expect(() => parseBatch({ cursor: "c", changes: [] })).toThrow(/isn't a batch/);
+});
+
+// ── Against a real engine ─────────────────────────────────────────────────────
+
+const PROJECT = 'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:a/b.git"\n';
+const TOKEN = "test-token";
+
+/** Bun's WebSocket as the app's `websocket` module: `read()` waits for the next message. */
+function connectWebSocket(url: string): Promise<FeedSocket> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const queue: string[] = [];
+    const waiting: { resolve: (m: string) => void; reject: (e: Error) => void }[] = [];
+    let closed = false;
+    ws.onmessage = (event) => {
+      const waiter = waiting.shift();
+      if (waiter) waiter.resolve(String(event.data));
+      else queue.push(String(event.data));
+    };
+    ws.onclose = () => {
+      closed = true;
+      for (const waiter of waiting.splice(0)) waiter.reject(new Error("closed"));
+      reject(new Error("closed"));
+    };
+    ws.onopen = () =>
+      resolve({
+        read: () => {
+          const next = queue.shift();
+          if (next !== undefined) return Promise.resolve(next);
+          if (closed) return Promise.reject(new Error("closed"));
+          return new Promise((res, rej) => waiting.push({ resolve: res, reject: rej }));
+        },
+        write: async (data) => ws.send(data),
+        close: async () => ws.close(),
+      });
+  });
+}
+
+let dir: string;
+let store: Store;
+let server: EngineServer;
+let client: BoardClient | undefined;
+let running: Promise<void> | undefined;
+
+async function startEngine(port = 0, token = TOKEN) {
+  store = await Store.open({ dataDir: dir });
+  server = startServer({
+    store,
+    humanToken: token,
+    bind: `127.0.0.1:${port}`,
+    feed: { pollTimeoutMs: 200, wsAuthTimeoutMs: 200 },
+  });
+}
+
+async function stopEngine() {
+  await server.stop();
+  store.close();
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "herdr-board-client-"));
+  await mkdir(join(dir, "data/projects/dash"), { recursive: true });
+  await writeFile(join(dir, "data/projects/dash/project.toml"), PROJECT);
+  dir = join(dir, "data");
+  await startEngine();
+  await writeFile(join(dir, "..", "token"), TOKEN);
+  await writeClientToml(server.url.origin);
+});
+
+afterEach(async () => {
+  await client?.stop();
+  await running;
+  client = undefined;
+  running = undefined;
+  await stopEngine();
+  await rm(join(dir, ".."), { recursive: true, force: true });
+});
+
+async function writeClientToml(url: string) {
+  await writeFile(join(dir, "..", "client.toml"), `url = "${url}"\ntoken_file = "~/token"\n`);
+}
+
+/** The app's side, on this machine's files, `fetch` and WebSocket. */
+function realIo(overrides: Partial<ClientIo> = {}): ClientIo {
+  return {
+    readTextFile: async (path) => {
+      const file = Bun.file(path);
+      return (await file.exists()) ? file.text() : null;
+    },
+    home: () => join(dir, ".."),
+    fetch: (url, options) => fetch(url, options),
+    connectWebSocket,
+    ...overrides,
+  };
+}
+
+function start(io: ClientIo = realIo()) {
+  client = new BoardClient(io, {
+    defaults: { ...CLIENT_CONFIG_DEFAULTS, path: "~/client.toml" },
+    backoffMs: [20],
+    wsRetryAfterPolls: 3,
+  });
+  const notified = { count: 0 };
+  return { client, notified };
+}
+
+function run(c: BoardClient, notified: { count: number }) {
+  running = c.run({ sleep: (ms) => Bun.sleep(ms), notify: () => notified.count++ });
+}
+
+async function until(condition: () => boolean, what: string, timeoutMs = 3000) {
+  const end = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(5);
+  }
+}
+
+const ticketChange = (key: string) => ({ kind: "ticket" as const, project: "dash", key });
+
+describe("BoardClient against the engine", () => {
+  test("follows the WebSocket, loads resources and reloads them on changes", async () => {
+    const { client: c, notified } = start();
+    const health = c.resource<Health>("/v1/health");
+    let loads = 0;
+    const other = c.resource("/v1/health", {
+      affects: (change) => {
+        if (change.key === "DASH-2") return true;
+        loads++;
+        return false;
+      },
+    });
+    run(c, notified);
+    await until(() => health.data !== undefined && other.data !== undefined, "the first load");
+    expect(c.state).toMatchObject({ status: "live", transport: "websocket", error: null });
+    expect(c.state.url).toBe(server.url.origin);
+    expect(health.data?.status).toBe("ok");
+    expect(notified.count).toBeGreaterThan(0);
+
+    const loadedAt = health.loadedAt;
+    const otherAt = other.loadedAt;
+    await Bun.sleep(2);
+    store.changes.record(ticketChange("DASH-1"));
+    await until(() => health.loadedAt !== loadedAt, "a reload");
+    expect(c.state.recentChanges.map((change) => change.key)).toEqual(["DASH-1"]);
+    expect(other.loadedAt).toBe(otherAt); // its filter said no
+    expect(loads).toBe(1);
+
+    store.changes.record(ticketChange("DASH-2"));
+    await until(() => other.loadedAt !== otherAt, "the filtered reload");
+    expect(c.state.recentChanges.map((change) => change.key)).toEqual(["DASH-1", "DASH-2"]);
+  });
+
+  test("falls back to the long poll when the WebSocket isn't available", async () => {
+    let attempts = 0;
+    const io = realIo({
+      connectWebSocket: () => {
+        attempts++;
+        return Promise.reject(new Error("refused"));
+      },
+    });
+    const { client: c, notified } = start(io);
+    const health = c.resource<Health>("/v1/health");
+    run(c, notified);
+    await until(() => health.data !== undefined, "the first load");
+    expect(c.state).toMatchObject({ status: "live", transport: "poll" });
+
+    store.changes.record(ticketChange("DASH-3"));
+    await until(() => c.state.recentChanges.length === 1, "the change");
+    expect(c.state.recentChanges[0]?.key).toBe("DASH-3");
+    // It tries the WebSocket again now and then.
+    await until(() => attempts >= 2, "another WebSocket attempt");
+  });
+
+  test("reports a refused token, then reads the token file again", async () => {
+    await writeFile(join(dir, "..", "token"), "wrong");
+    const { client: c, notified } = start();
+    run(c, notified);
+    await until(() => c.state.status === "unauthorized", "the refusal");
+    expect(c.state.error).toMatch(/token/);
+    await writeFile(join(dir, "..", "token"), TOKEN);
+    await until(() => c.state.status === "live", "going live");
+  });
+
+  test("reports a missing setup, then picks it up", async () => {
+    await rm(join(dir, "..", "token"));
+    const { client: c, notified } = start();
+    run(c, notified);
+    await until(() => c.state.status === "unconfigured", "unconfigured");
+    expect(c.state.error).toMatch(/no token/);
+    await writeFile(join(dir, "..", "token"), TOKEN);
+    await until(() => c.state.status === "live", "going live");
+  });
+
+  test("goes offline when the engine stops and reloads everything after it restarts", async () => {
+    const { client: c, notified } = start();
+    const health = c.resource<Health>("/v1/health");
+    run(c, notified);
+    await until(() => health.data !== undefined, "the first load");
+    const firstStart = health.data?.started_at;
+    const port = server.port;
+
+    await stopEngine();
+    await until(() => c.state.status === "offline", "offline");
+    expect(c.state.error).toMatch(/can't reach/);
+
+    await Bun.sleep(5);
+    await startEngine(port);
+    // A new engine: the old cursor gets `reset`, so everything reloads.
+    await until(
+      () => c.state.status === "live" && health.data?.started_at !== firstStart,
+      "the reload after the restart",
+    );
+  });
+
+  test("request() turns error answers into BoardApiErrors", async () => {
+    const { client: c } = start();
+    const error = await c.get("/v1/nope").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BoardApiError);
+    expect(error).toMatchObject({ status: 404, code: "not_found" });
+  });
+
+  test("stop() ends run()", async () => {
+    const { client: c, notified } = start();
+    run(c, notified);
+    await until(() => c.state.status === "live", "going live");
+    await c.stop();
+    await running;
+    expect(c.state).toMatchObject({ status: "stopped", transport: null });
+  });
+});

@@ -78,6 +78,7 @@ bun install          # install dependencies (heavy: use load-lock, below)
 bun run lint         # Biome: lint and format check
 bun run format       # Biome: fix formatting and safe lint issues
 bun run typecheck    # TypeScript, strict
+bun run build:mods   # regenerate the mods' contract.js and lib/ (after core or mods/shared changes)
 bun test             # all tests (heavy: use load-lock, below)
 bun test <path>      # one test file
 bun run bench        # performance budget, N1 and N5 (heavy: use load-lock, below)
@@ -202,8 +203,9 @@ wins.
 - Our mods are developed in `mods/` here and installed by
   `board mods install`; don't hand-edit installed copies under
   `~/.config/herdr-app/mods`.
-- Mods can't import from outside their folder at run time; shared types reach
-  them as a generated `contract.js` (plan §1).
+- Mods can't import from outside their folder at run time; shared types and
+  the engine client reach them in a generated `lib/` (`mods/README.md`).
+  Edit `mods/shared/`, never the copies, and run `bun run build:mods`.
 - After changing a file under `~/.config/herdr-app`, look for a `<name>.error`
   file next to it; the app keeps the last good version when a file is invalid.
 - Don't start, stop or send input to other people's terminals or agents with

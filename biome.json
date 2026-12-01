@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/*.md", "!.github/rulesets"]
+    "includes": ["**", "!**/*.md", "!.github/rulesets", "!mods/**/contract.js"]
   },
   "formatter": {
     "enabled": true,

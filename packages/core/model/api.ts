@@ -1,0 +1,107 @@
+/**
+ * What travels over the HTTP API (§13) beyond the model itself: the change
+ * feed, health, errors, and the clients' `client.toml` (§12.4). The engine
+ * produces these; the CLI, the web board and the mods (through the generated
+ * `contract.js`) read them.
+ */
+import { z } from "zod";
+import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
+
+// ── Change feed (§13.1) ───────────────────────────────────────────────────────
+
+/** What changed; views reload the thing named. More kinds come with later milestones. */
+export const ChangeSubjectSchema = z.strictObject({
+  kind: z.literal("ticket"),
+  project: IdSchema,
+  key: TicketKeySchema,
+});
+export type ChangeSubject = z.infer<typeof ChangeSubjectSchema>;
+
+export const ChangeSchema = ChangeSubjectSchema.extend({
+  /** Position in the engine's change log, from 1. */
+  seq: z.int().positive(),
+  /** When the change was recorded. */
+  at: DateTimeSchema,
+});
+export type Change = z.infer<typeof ChangeSchema>;
+
+/** One answer of the change feed: the changes after a cursor, and the cursor to ask with next. */
+export const ChangeBatchSchema = z.strictObject({
+  cursor: z.string().min(1),
+  changes: z.array(ChangeSchema),
+  /**
+   * The changes after the given cursor are no longer known (the engine
+   * restarted, or the client fell too far behind): reload everything.
+   */
+  reset: z.boolean(),
+});
+export type ChangeBatch = z.infer<typeof ChangeBatchSchema>;
+
+/** The first message on the change feed's WebSocket (§13.2). */
+export const FeedHelloSchema = z.strictObject({
+  token: z.string().min(1),
+  since: z.string().min(1).optional(),
+});
+export type FeedHello = z.infer<typeof FeedHelloSchema>;
+
+// ── Health (§13.3) ────────────────────────────────────────────────────────────
+
+/** A file the engine couldn't load (§5.6). */
+export const InvalidFileSchema = z.strictObject({
+  /** Relative to the data folder, except the global `workflow.toml`'s. */
+  path: z.string().min(1),
+  message: z.string(),
+  /** The field, as a dotted path, if the problem is in one. */
+  field: z.string().optional(),
+  line: z.int().positive().optional(),
+});
+export type InvalidFile = z.infer<typeof InvalidFileSchema>;
+
+/** A node the engine can't reach (§4.3). */
+export const UnreachableNodeSchema = z.strictObject({
+  node: z.string().min(1),
+  message: z.string(),
+});
+export type UnreachableNode = z.infer<typeof UnreachableNodeSchema>;
+
+export const HEALTH_STATUSES = ["ok", "degraded"] as const;
+
+/** `GET /v1/health`. `ok` with no problems, `degraded` otherwise; the engine runs either way. */
+export const HealthSchema = z.strictObject({
+  status: z.enum(HEALTH_STATUSES),
+  version: z.string().min(1),
+  started_at: DateTimeSchema,
+  problems: z.strictObject({
+    invalid_files: z.array(InvalidFileSchema),
+    unreachable_nodes: z.array(UnreachableNodeSchema),
+  }),
+});
+export type Health = z.infer<typeof HealthSchema>;
+
+// ── Errors (§13.3) ────────────────────────────────────────────────────────────
+
+/** Every error answer: `{ "error": { "code", "message", "details"? } }`. */
+export const ApiErrorBodySchema = z.strictObject({
+  error: z.strictObject({
+    code: z.string().min(1),
+    message: z.string(),
+    details: z.record(z.string(), z.unknown()).optional(),
+  }),
+});
+export type ApiErrorBody = z.infer<typeof ApiErrorBodySchema>;
+
+// ── Clients: ~/.config/herdr-board/client.toml (§12.4) ────────────────────────
+
+/** Where the mods (and other clients) find the engine and the human token. */
+export const ClientConfigSchema = z.strictObject({
+  url: z.url({ protocol: /^https?$/ }).optional(),
+  token_file: z.string().min(1).optional(),
+});
+export type ClientConfig = z.infer<typeof ClientConfigSchema>;
+
+/** The client config's file, and the values it may leave out. */
+export const CLIENT_CONFIG_DEFAULTS = {
+  path: "~/.config/herdr-board/client.toml",
+  url: "http://127.0.0.1:7317",
+  token_file: "~/.config/herdr-board/token",
+} as const;

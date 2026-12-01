@@ -10,6 +10,16 @@
         "typescript": "7.0.2",
       },
     },
+    "mods": {
+      "name": "@herdr-board/mods",
+      "version": "0.0.0",
+      "dependencies": {
+        "@herdr-board/core": "workspace:*",
+      },
+      "devDependencies": {
+        "@herdr-board/engine": "workspace:*",
+      },
+    },
     "packages/cli": {
       "name": "@herdr-board/cli",
       "version": "0.0.0",
@@ -72,6 +82,8 @@
     "@herdr-board/core": ["@herdr-board/core@workspace:packages/core"],
 
     "@herdr-board/engine": ["@herdr-board/engine@workspace:packages/engine"],
+
+    "@herdr-board/mods": ["@herdr-board/mods@workspace:mods"],
 
     "@herdr-board/web": ["@herdr-board/web@workspace:packages/web"],
 
