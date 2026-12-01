@@ -1,0 +1,148 @@
+import { describe, expect, test } from "bun:test";
+import type { Pulse, PulseRow } from "@herdr-board/core";
+import type { ClientState } from "../shared/board-client.js";
+import {
+  BOARD_MOD,
+  badgeText,
+  edgeSide,
+  engineColour,
+  engineNote,
+  formatNextRun,
+  INBOX_MOD,
+  inboxOverlay,
+  openBoardCommand,
+  rowView,
+  rowViews,
+} from "./pulse.js";
+
+const NOW = new Date(2026, 11, 1, 12, 0); // Tue 1 Dec 2026, local time
+
+function row(overrides: Partial<PulseRow> = {}): PulseRow {
+  return {
+    project: "dash",
+    progress: { done: 7, total: 12, percent: 58 },
+    inbox: 3,
+    running: 2,
+    blocked: 1,
+    next_run: null,
+    state: "blocked",
+    ...overrides,
+  };
+}
+
+describe("rowView: the columns of §3.1", () => {
+  test("dash: progress, ⚑, ●, ⛔ and the next run", () => {
+    const next = new Date(2026, 11, 7, 6, 0); // Mon
+    expect(rowView(row({ next_run: { schedule: "weekly", at: next.toISOString() } }), NOW)).toEqual(
+      {
+        project: "dash",
+        state: "blocked",
+        colour: "blocked",
+        fill: 0.58,
+        percent: "58%",
+        inbox: "⚑ 3",
+        running: "● 2",
+        blocked: "⛔ 1",
+        schedule: "⏲ Mon 06:00",
+        inboxCount: 3,
+        runningCount: 2,
+        blockedCount: 1,
+      },
+    );
+  });
+
+  test("gateway: idle, no ⛔, ✓ idle", () => {
+    const view = rowView(
+      row({
+        project: "gateway",
+        progress: { done: 10, total: 11, percent: 91 },
+        inbox: 0,
+        running: 0,
+        blocked: 0,
+        state: "idle",
+      }),
+      NOW,
+    );
+    expect(view).toMatchObject({
+      inbox: "⚑ 0",
+      running: "● 0",
+      blocked: "",
+      schedule: "✓ idle",
+      colour: "idle",
+    });
+  });
+
+  test("a project with nothing to count has no percentage", () => {
+    const view = rowView(row({ progress: { done: 0, total: 0, percent: null } }), NOW);
+    expect(view).toMatchObject({ fill: 0, percent: "–" });
+  });
+
+  test("row colours follow the most urgent state (§3.1)", () => {
+    const colour = (state: PulseRow["state"]) => rowView(row({ state }), NOW).colour;
+    expect(colour("blocked")).toBe("blocked");
+    expect(colour("needs_you")).toBe("done");
+    expect(colour("working")).toBe("working");
+    expect(colour("idle")).toBe("idle");
+  });
+
+  test("rowViews keeps the engine's order and copes with no data", () => {
+    const pulse: Pulse = { rows: [row({ project: "a" }), row({ project: "b" })], inbox: 6 };
+    expect(rowViews(pulse, NOW).map((r) => r.project)).toEqual(["a", "b"]);
+    expect(rowViews(undefined, NOW)).toEqual([]);
+  });
+});
+
+test("formatNextRun: today, this week, later", () => {
+  expect(formatNextRun(new Date(2026, 11, 1, 18, 5), NOW)).toBe("18:05");
+  expect(formatNextRun(new Date(2026, 11, 2, 6, 0), NOW)).toBe("Wed 06:00");
+  expect(formatNextRun(new Date(2026, 11, 7, 6, 0), NOW)).toBe("Mon 06:00");
+  expect(formatNextRun(new Date(2026, 11, 8, 6, 0), NOW)).toBe("8 Dec 06:00");
+  expect(formatNextRun(new Date(2027, 0, 12, 9, 30), NOW)).toBe("12 Jan 09:30");
+});
+
+test("badgeText: the open inbox items, cleared at none (§3.1)", () => {
+  expect(badgeText({ rows: [], inbox: 8 })).toBe("8");
+  expect(badgeText({ rows: [], inbox: 0 })).toBeNull();
+  expect(badgeText(undefined)).toBeNull();
+});
+
+test("edgeSide mirrors rows on the right edge (spike S5)", () => {
+  expect(edgeSide({ edge: "right", vertical: true })).toBe("right");
+  expect(edgeSide({ edge: "left", vertical: true })).toBe("left");
+  expect(edgeSide({ edge: "top", vertical: false })).toBe("none");
+  expect(edgeSide(null)).toBe("right");
+});
+
+test("clicks open the project's board, or the inbox", () => {
+  expect(openBoardCommand("dash")).toEqual({
+    name: "tab.new",
+    args: { mod: BOARD_MOD, props: { project: "dash" } },
+  });
+  expect(inboxOverlay("dash")).toMatchObject({
+    mod: INBOX_MOD,
+    kind: "dialog",
+    props: { project: "dash" },
+  });
+  expect(inboxOverlay(null).props).toEqual({});
+});
+
+test("the header says when the engine can't be reached (§12.4)", () => {
+  const state = (status: ClientState["status"]): ClientState => ({
+    status,
+    transport: null,
+    error: null,
+    url: null,
+    cursor: null,
+    recentChanges: [],
+  });
+  expect(engineNote(state("live"), true)).toBeNull();
+  expect(engineNote(state("starting"), false)).toMatch(/Connecting/);
+  expect(engineNote(state("starting"), true)).toBeNull();
+  expect(engineNote(state("disconnected"), true)).toMatch(/Reconnecting/);
+  expect(engineNote(state("offline"), true)).toMatch(/unreachable/);
+  expect(engineNote(state("unauthorized"), true)).toMatch(/token/);
+  expect(engineNote(state("unconfigured"), true)).toMatch(/not set up/);
+  expect(engineColour("live")).toBe("dim");
+  expect(engineColour("disconnected")).toBe("idle");
+  expect(engineColour("offline")).toBe("blocked");
+});
