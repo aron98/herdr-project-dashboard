@@ -37,7 +37,13 @@ bun install
 bun run lint        # Biome: lint and format check (`bun run format` fixes)
 bun run typecheck   # TypeScript, strict
 bun test
+bun run bench       # read endpoints at 50 projects and 5,000 tickets (spec N1, N5)
 ```
+
+`bun run bench` generates a data folder of 50 projects and 5,000 tickets
+(`packages/engine/perf/fixture.ts`), starts the engine on it and times every
+read endpoint; it fails when an endpoint's p95 reaches 50 ms or the engine's
+memory reaches 200 MB. `bun test` runs a sampled version of the same check.
 
 The layout follows the [implementation plan, §2](docs/implementation-plan.md#2-repository-layout).
 

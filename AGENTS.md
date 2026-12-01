@@ -80,6 +80,7 @@ bun run format       # Biome: fix formatting and safe lint issues
 bun run typecheck    # TypeScript, strict
 bun test             # all tests (heavy: use load-lock, below)
 bun test <path>      # one test file
+bun run bench        # performance budget, N1 and N5 (heavy: use load-lock, below)
 ```
 
 All three of `bun run lint`, `bun run typecheck` and `bun test` must pass
