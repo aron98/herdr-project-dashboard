@@ -164,6 +164,8 @@
  * @property {"ok" | "degraded"} status
  * @property {string} version
  * @property {DateTime} started_at
+ * @property {"unknown" | "checked"} node_reachability
+ * @property {DateTime | null} nodes_checked_at
  * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode> }} problems
  */
 
@@ -865,6 +867,10 @@ export const INTEGRATE_MODES = deepFreeze([
 ]);
 export const KEY_PREFIX_PATTERN = /^[A-Z][A-Z0-9]*$/;
 export const NODE_LABEL_PREFIX = "node:";
+export const NODE_REACHABILITIES = deepFreeze([
+  "unknown",
+  "checked"
+]);
 export const NODE_ROLES = deepFreeze([
   "control",
   "worker",

@@ -1,0 +1,13 @@
+{"id":1,"jsonrpc":"2.0","result":{"channel":null,"seq":988,"terminals":[]}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"address":"t8d","argv":["env","BOARD_TICKET=DASH-1","/home/dev/bin/fake-agent"],"cols":200,"created_ms":1796108209386,"cwd":"/tmp","die_with_parent":false,"exit_code":null,"finished_ms":null,"identity":"ghostty","keep":true,"labels":{"board.project":"dash","board.run":"rec1","board.ticket":"DASH-1","herdr.space":"board-dash","herdr.tab":"DASH-1"},"name":null,"notify":true,"parent":null,"pid":3860530,"reason":null,"reported":false,"rm":false,"rows":120,"screen":"exact","signal":null,"state":"live","status":null,"status_ms":null,"template":null,"title":"","turn":0},"seq":989,"terminal":"t8d","type":"created"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"records":{},"reported":true,"status":{"app":"fake-agent","state":"working"}},"seq":990,"terminal":"t8d","type":"status"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"argv":["/bin/sh","/home/dev/bin/fake-agent"],"cwd":"/tmp","name":"fake.sh","pid":3860530},"seq":991,"terminal":"t8d","type":"foreground"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"labels":{"board.project":"dash","board.run":"rec1","board.ticket":"DASH-1","herdr.space":"board-dash","herdr.tab":"DASH-1","where":"tmp / 1"}},"seq":993,"terminal":"t8d","type":"labels"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"records":{},"reported":true,"status":{"app":"fake-agent","state":"blocked"}},"seq":995,"terminal":"t8d","type":"status"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"state":"blocked","turn":1},"seq":996,"terminal":"t8d","type":"turn"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"records":{},"reported":true,"status":{"app":"fake-agent","state":"working"}},"seq":997,"terminal":"t8d","type":"status"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"records":{},"reported":true,"status":{"app":"fake-agent","state":"idle"}},"seq":998,"terminal":"t8d","type":"status"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"state":"idle","turn":2},"seq":999,"terminal":"t8d","type":"turn"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"records":{},"reported":true,"status":null},"seq":1000,"terminal":"t8d","type":"status"}}
+{"jsonrpc":"2.0","method":"event","params":{"data":{"exit_code":0,"finished_ms":1796108214436,"reason":"exited","signal":null},"seq":1001,"terminal":"t8d","type":"finished"}}
+{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":1004}}
