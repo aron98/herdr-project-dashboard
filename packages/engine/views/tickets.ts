@@ -1,0 +1,158 @@
+/**
+ * Ticket views (§13.3): search within a project, one ticket with its
+ * dependencies, and the transitions the person may take now.
+ */
+import {
+  type AcceptanceCriterion,
+  allowedTransitions,
+  extractAcceptanceCriteria,
+  type Project,
+  type TargetCheck,
+  TICKET_TYPES,
+  type Ticket,
+  type TicketType,
+} from "@herdr-board/core";
+import type { Store } from "../store/store.ts";
+import { compareTicketKeys } from "./board.ts";
+import { effectiveSettings } from "./settings.ts";
+
+/** A ticket's front matter, without the body: one search result. */
+export type TicketSummary = Omit<Ticket, "body">;
+
+export interface TicketQuery {
+  /** Any of these states; all when empty. */
+  status: string[];
+  /** Any of these types; all when empty. */
+  type: TicketType[];
+  /** Words that must all appear, ignoring case, in the key, title, labels or body. */
+  q: string;
+}
+
+/** Which of `values` aren't ticket types. */
+export function unknownTypes(values: readonly string[]): string[] {
+  return values.filter((v) => !(TICKET_TYPES as readonly string[]).includes(v));
+}
+
+/** The project's tickets that match `query`, in key order. */
+export function searchTickets(store: Store, project: Project, query: TicketQuery): TicketSummary[] {
+  const words = query.q
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w !== "");
+  return store
+    .tickets(project.slug)
+    .filter((t) => query.status.length === 0 || query.status.includes(t.status))
+    .filter((t) => query.type.length === 0 || query.type.includes(t.type))
+    .filter((t) => {
+      if (words.length === 0) return true;
+      const text = [t.key, t.title, ...(t.labels ?? []), t.body].join("\n").toLowerCase();
+      return words.every((w) => text.includes(w));
+    })
+    .sort((a, b) => compareTicketKeys(a.key, b.key))
+    .map(summary);
+}
+
+function summary(ticket: Ticket): TicketSummary {
+  const { body: _, ...rest } = ticket;
+  return rest;
+}
+
+/** Another ticket as the dependencies tab shows it (§3.1 Ticket dialog). */
+export interface Related {
+  key: string;
+  /** `null` for a key that names no loaded ticket; it counts as not done (D37). */
+  title: string | null;
+  status: string | null;
+  done: boolean;
+}
+
+export interface TicketDetail {
+  project: string;
+  ticket: Ticket;
+  /** When it entered its current state, from its history; `null` if unknown (§11). */
+  entered_at: string | null;
+  /** The acceptance-criteria checklist; `null` without the section (§5.2). */
+  criteria: AcceptanceCriterion[] | null;
+  /** What it depends on, in `depends_on` order. */
+  dependencies: Related[];
+  /** What depends on it directly, in key order. */
+  dependents: Related[];
+  /** Its children (tickets naming it as `parent`), in key order. */
+  children: Related[];
+}
+
+export function ticketDetail(store: Store, project: Project, ticket: Ticket): TicketDetail {
+  const tickets = store.tickets(project.slug);
+  const byKey = new Map(tickets.map((t) => [t.key, t]));
+  const done = new Set(
+    project.workflow.states.filter((s) => s.category === "done").map((s) => s.id),
+  );
+  const related = (key: string): Related => {
+    const t = byKey.get(key);
+    return {
+      key,
+      title: t?.title ?? null,
+      status: t?.status ?? null,
+      done: t !== undefined && done.has(t.status),
+    };
+  };
+  const byKeyOrder = (list: Ticket[]) =>
+    list
+      .map((t) => t.key)
+      .sort(compareTicketKeys)
+      .map(related);
+  return {
+    project: project.slug,
+    ticket,
+    entered_at: store.enteredAt(project.slug, ticket.key) ?? null,
+    criteria: extractAcceptanceCriteria(ticket.body),
+    dependencies: (ticket.depends_on ?? []).map(related),
+    dependents: byKeyOrder(tickets.filter((t) => (t.depends_on ?? []).includes(ticket.key))),
+    children: byKeyOrder(tickets.filter((t) => t.parent === ticket.key)),
+  };
+}
+
+export interface Transitions {
+  ticket: string;
+  status: string;
+  /** Every other state, in workflow order: allowed, or why not. */
+  transitions: TargetCheck[];
+}
+
+/**
+ * The person's transitions from the ticket's state (§13.3, used while
+ * dragging). `capacity` is the `capacity` guard's answer for the project
+ * (§7.4).
+ */
+export function ticketTransitions(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  capacity: true | string,
+  now: Date,
+): Transitions {
+  const settings = effectiveSettings(store, project);
+  const reviews = store.reviews(project.slug).filter((r) => r.ticket === ticket.key);
+  const review = reviews.reduce<(typeof reviews)[number] | undefined>(
+    (latest, r) => (latest === undefined || r.round > latest.round ? r : latest),
+    undefined,
+  );
+  return {
+    ticket: ticket.key,
+    status: ticket.status,
+    transitions: allowedTransitions(
+      ticket,
+      { type: "human" },
+      {
+        workflow: project.workflow,
+        now,
+        statusOf: (key) => store.ticket(project.slug, key)?.status,
+        capacity,
+        submission: null,
+        review: review ?? null,
+        maxRounds: settings.maxRounds,
+        humanReview: settings.humanReview,
+      },
+    ),
+  };
+}

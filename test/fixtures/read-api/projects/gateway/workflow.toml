@@ -1,0 +1,29 @@
+[[states]]
+id = "todo"
+name = "To do"
+category = "todo"
+
+[[states]]
+id = "doing"
+name = "Doing"
+category = "active"
+
+[[states]]
+id = "done"
+name = "Done"
+category = "done"
+
+[[transitions]]
+from = "todo"
+to = "doing"
+actor = ["human"]
+
+[[transitions]]
+from = "doing"
+to = "done"
+actor = ["human"]
+
+[[transitions]]
+from = "done"
+to = "todo"
+actor = ["human"]

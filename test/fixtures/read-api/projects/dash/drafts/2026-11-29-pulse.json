@@ -1,0 +1,8 @@
+{
+  "id": "2026-11-29-pulse",
+  "project": "dash",
+  "run": "r_plan_1",
+  "prompt": "Break down the pulse drawer\nwith progress and counts",
+  "created": "2026-11-29T16:00:00Z",
+  "tickets": [{ "ref": "a", "type": "task", "title": "Drawer layout", "body": "" }]
+}

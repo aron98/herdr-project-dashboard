@@ -1,0 +1,91 @@
+/**
+ * The inbox as the engine sees it (§11): the core's derivation over the
+ * store's tickets, runs, reviews, drafts, notices and dismissals.
+ */
+import {
+  deriveInbox,
+  type InboxFile,
+  type InboxInput,
+  type InboxItem,
+  type InboxProject,
+  pruneInbox,
+} from "@herdr-board/core";
+import type { Store } from "../store/store.ts";
+import { effectiveSettings, inboxWeightSettings } from "./settings.ts";
+
+/** The core's inbox input for every loaded project. */
+export function inboxInput(store: Store, now: Date): InboxInput {
+  const runs = store.runs();
+  const projects: InboxProject[] = store.projects().map((project) => {
+    const settings = effectiveSettings(store, project);
+    return {
+      slug: project.slug,
+      workflow: project.workflow,
+      tickets: store.tickets(project.slug).map((t) => {
+        const entered = store.enteredAt(project.slug, t.key);
+        return entered === undefined ? t : { ...t, entered_at: entered };
+      }),
+      runs: runs.filter((r) => r.project === project.slug),
+      reviews: store.reviews(project.slug),
+      drafts: store.drafts(project.slug),
+      maxRounds: settings.maxRounds,
+      dueWarning: settings.dueWarning,
+    };
+  });
+  const { notices, dismissed } = store.inbox();
+  return {
+    projects,
+    notices,
+    dismissed,
+    weights: inboxWeightSettings(store),
+    now,
+  };
+}
+
+/** An inbox item with what a list needs to show it (§3.1 Level 1). */
+export type InboxEntry = InboxItem & {
+  /** The ticket's title; for a draft, its prompt's first line; otherwise `null`. */
+  title: string | null;
+};
+
+/** The open inbox items across projects, ranked (§11). */
+export function inboxItems(store: Store, now: Date): InboxItem[] {
+  return deriveInbox(inboxInput(store, now));
+}
+
+/** {@link inboxItems} with titles, for the API. */
+export function inboxEntries(items: readonly InboxItem[], store: Store): InboxEntry[] {
+  return items.map((item) => ({ ...item, title: titleOf(item, store) }));
+}
+
+function titleOf(item: InboxItem, store: Store): string | null {
+  if (item.ticket !== null) return store.ticket(item.project, item.ticket)?.title ?? null;
+  if (item.draft != null) {
+    const draft = store.drafts(item.project).find((d) => d.id === item.draft);
+    const line = draft?.prompt.split("\n").find((l) => l.trim() !== "");
+    return line?.trim() ?? null;
+  }
+  return null;
+}
+
+/**
+ * `runtime/inbox.json` without what no longer matters (§11): notices whose
+ * cause is resolved, notices of deleted tickets (keys are never reused, so
+ * they can't hold again), and dismissals of notices that are gone. A notice
+ * whose ticket or project can't be loaded is kept. Writes the file only if
+ * something changed; returns what it keeps.
+ */
+export async function pruneStoredInbox(store: Store, now: Date): Promise<InboxFile> {
+  const input = inboxInput(store, now);
+  const notices = [];
+  for (const notice of input.notices ?? []) {
+    if (!(await store.isDeleted(notice))) notices.push(notice);
+  }
+  const pruned = pruneInbox({ ...input, notices });
+  const before = store.inbox();
+  const changed =
+    pruned.dismissed.length !== before.dismissed.length ||
+    (pruned.notices ?? []).length !== (before.notices ?? []).length;
+  if (changed) await store.writeInbox(pruned);
+  return pruned;
+}
