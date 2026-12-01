@@ -749,7 +749,9 @@ Update all direct dependencies to their latest minor versions…
   behind when it starts.
 - At start-up the engine loads every project. A file it can't use (settings,
   workflow, ticket or schedule) is kept as it is and reported in its status; a
-  project without valid settings or a valid workflow isn't loaded.
+  project without valid settings or a valid workflow isn't loaded. A problem
+  in the global `workflow.toml` is reported once, against that file, and each
+  project it keeps from loading says so.
 - Changes are committed automatically, batched: at most one commit per 30 s
   (configurable). The commit message lists the tickets that changed and who
   changed them (`human`, `agent:<run>`, `system`).
