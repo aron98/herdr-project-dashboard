@@ -1088,7 +1088,11 @@ sequenceDiagram
   (appended as the last argument) or `send` (typed in with `hc send` once the
   agent reports `idle`). `hc send` wraps the text in `<hc from="…">` tags,
   which agents read fine. Where text must arrive verbatim, the engine uses
-  `hc keys`.
+  `hc keys`, pressing one key per character; `hc keys` can only type letters,
+  digits, spaces and the punctuation `` - , ; ' = [ ] \ ` / . `` (no line
+  breaks), so longer text is always sent. If a `send` agent doesn't report
+  `idle` within 5 minutes, or its terminal ends first, the task isn't
+  delivered and the run fails.
 - **Environment:** the run gets `BOARD_URL`, `BOARD_TOKEN` (run-scoped),
   `BOARD_TICKET` and `BOARD_RUN`.
 
@@ -1501,7 +1505,13 @@ agent_blocked = 100
 ```
 
 The agent and model values above are examples. Every profile is configurable,
-and projects can override them.
+and projects can override them. The built-in `implementer`, `reviewer` and
+`planner` profiles run `claude` with its default model, `task = "argv"`,
+`sandbox = "none"` and their built-in prompt. Only `argv` is required: a
+profile without `task` gets `send` for `sandbox = "omac"` (§7.9) and `argv`
+otherwise, one without `sandbox` gets `none`, and one without `prompt` gets the
+built-in template of its run's kind (`builtin:implement`, `builtin:review` or
+`builtin:plan`).
 
 ### 12.2 Per project: `projects/<slug>/project.toml`
 
@@ -1539,10 +1549,26 @@ follows the same order with its own files (§6.4).
 ### 12.3 Prompt templates
 
 `prompt` is `builtin:<name>` or a path relative to `~/.config/herdr-board/`
-that stays inside it (no absolute paths, `~` or `..`).
+that stays inside it (no absolute paths, `~` or `..`, and no symbolic link
+out of it). The built-in templates are `implement`, `review` and `plan`
+(`prompts/` in the repository, embedded in the engine).
 Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 `{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
 `{{board.submit}}` (the exact submit command).
+
+- `{{ticket.file}}` is `.board/ticket.md`; a planning run has no ticket, so
+  its file is `.board/request.md`, holding the person's prompt, and
+  `{{ticket.key}}` and `{{ticket.title}}` are empty.
+- `{{review.findings}}` (the latest review's findings and unmet criteria) and
+  `{{human.comment}}` (the comment from "Request changes", quoted) come with
+  their own heading, and are empty when there is nothing to say. Blank lines
+  left by empty values collapse to one.
+- `{{board.submit}}` is `board submit <KEY> --summary "<one line>"`,
+  `board review submit <KEY> --file review.json` or
+  `board draft submit --file draft.json`.
+- Spaces inside the braces are allowed. An unknown placeholder makes the
+  template invalid. Values are put in once: a ticket title containing
+  `{{…}}` stays text.
 
 ### 12.4 Mods
 
