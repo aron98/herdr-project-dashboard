@@ -93,6 +93,34 @@ describe("inbox kinds", () => {
     expect(items[0]?.since).toBe("2026-11-30T11:00:00Z");
   });
 
+  test("ticket items are as old as the ticket's stay in its state, when known", () => {
+    const entered = "2026-11-30T11:30:00Z";
+    const reviews = [1, 2, 3].map((round) => ({
+      ticket: "DASH-2",
+      round,
+      verdict: "reject" as const,
+      submitted: `2026-11-30T0${round}:00:00Z`,
+    }));
+    const items = inbox([
+      project({
+        tickets: [
+          ticket("DASH-1", "human_review", { entered_at: entered }),
+          ticket("DASH-2", "human_review", { entered_at: entered }),
+          ticket("DASH-3", "triage", { created: "2026-11-01T00:00:00Z", entered_at: entered }),
+        ],
+        reviews: [
+          { ticket: "DASH-1", round: 1, verdict: "pass", submitted: "2026-11-30T11:00:00Z" },
+          ...reviews,
+        ],
+      }),
+    ]);
+    expect(items.map((i) => [i.kind, i.ticket, i.since])).toEqual([
+      ["human_review", "DASH-1", entered],
+      ["review_exhausted", "DASH-2", entered],
+      ["triage", "DASH-3", entered],
+    ]);
+  });
+
   test("review_exhausted: the latest review rejected and no rounds are left", () => {
     const reviews = [1, 2, 3].map((round) => ({
       ticket: "DASH-1",

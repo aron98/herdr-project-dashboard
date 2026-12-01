@@ -1,0 +1,19 @@
+{
+  "notices": [
+    {
+      "kind": "state_removed",
+      "project": "dash",
+      "ticket": "DASH-12",
+      "status": "todo",
+      "since": "2026-11-30T10:00:00Z"
+    },
+    {
+      "kind": "auto_done",
+      "project": "dash",
+      "ticket": "DASH-99",
+      "status": "done",
+      "since": "2026-11-28T10:00:00Z"
+    }
+  ],
+  "dismissed": []
+}

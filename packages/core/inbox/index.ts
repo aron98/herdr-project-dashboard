@@ -22,6 +22,10 @@
  * state, so restarting, taking over or cancelling resolves it (§7.8). A
  * stopped or failed planning run stays while no later planning run of the
  * project has started, so restarting or cancelling resolves it.
+ *
+ * `human_review`, `review_exhausted` and `triage` are as old as the ticket's
+ * stay in its state (`entered_at`); without it, the latest review (for the
+ * review kinds) or `created` (for `triage`) stands in.
  */
 
 import { unblockCounts } from "../graph/index.ts";
@@ -211,7 +215,7 @@ function projectCandidates(
               ticket: ticket.key,
               reason: `review rejected ${review.round} time${review.round === 1 ? "" : "s"}`,
             },
-            review.submitted,
+            ticket.entered_at ?? review.submitted,
           );
         } else if (!integrationFailed.has(ticket.key)) {
           add(
@@ -220,13 +224,13 @@ function projectCandidates(
               kind: "human_review",
               ticket: ticket.key,
             },
-            review?.submitted ?? ticket.updated,
+            ticket.entered_at ?? review?.submitted ?? ticket.updated,
           );
         }
       } else {
         add(
           { id: itemId("triage", project.slug, ticket.key), kind: "triage", ticket: ticket.key },
-          ticket.created,
+          ticket.entered_at ?? ticket.created,
         );
       }
     }

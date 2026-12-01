@@ -3,9 +3,15 @@
  * out the folder, takes the engine lock, removes what an interrupted write left
  * behind and loads every project. All writes go through it and are atomic.
  */
-import { mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, readFile } from "node:fs/promises";
 import {
+  type Draft,
+  type GlobalConfig,
+  type InboxFile,
+  type InboxNotice,
   type Project,
+  type Review,
+  type Run,
   type Schedule,
   serialiseTicket,
   type Ticket,
@@ -13,10 +19,20 @@ import {
 } from "@herdr-board/core";
 import { removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
+import { enteredTimes } from "./history.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
 import { DataFolder, GITIGNORE_RUNTIME } from "./layout.ts";
 import { type LoadedProject, type LoadOptions, loadProjects, type StoreProblem } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
+import { loadDrafts, loadInboxFile, loadReviews, loadRuns } from "./records.ts";
+
+/** What the store keeps per project besides {@link LoadedProject}. */
+interface ProjectRecords {
+  reviews: Review[];
+  drafts: Draft[];
+  /** When each ticket entered its current state, where known (§11). */
+  entered: Map<string, string>;
+}
 
 export interface StoreOptions extends LoadOptions {
   /** The data folder (§5.1); created if it doesn't exist. `~` is not expanded here. */
@@ -39,7 +55,12 @@ export class Store {
     readonly folder: DataFolder,
     private readonly lock: EngineLock,
     private readonly loaded: Map<string, LoadedProject>,
+    private readonly records: Map<string, ProjectRecords>,
+    private readonly runList: Run[],
+    /** `undefined` when `runtime/inbox.json` is invalid: it is then never written. */
+    private inboxFile: InboxFile | undefined,
     private readonly found: StoreProblem[],
+    private readonly options: LoadOptions,
   ) {}
 
   /**
@@ -55,7 +76,18 @@ export class Store {
       await ensureGitignore(folder);
       await removeTempFiles(folder.root);
       const { projects, problems } = await loadProjects(folder, options);
-      return new Store(folder, lock, projects, problems);
+      const report = (p: StoreProblem) => problems.push(p);
+      const records = new Map<string, ProjectRecords>();
+      for (const [slug, loaded] of projects) {
+        records.set(slug, {
+          reviews: await loadReviews(folder, slug, report),
+          drafts: await loadDrafts(folder, slug, report),
+          entered: await enteredTimes(folder, slug, loaded.tickets.values()),
+        });
+      }
+      const runs = await loadRuns(folder, report);
+      const inbox = await loadInboxFile(folder, report);
+      return new Store(folder, lock, projects, records, runs, inbox, problems, options);
     } catch (error) {
       lock.release();
       throw error;
@@ -71,6 +103,21 @@ export class Store {
 
   get dataDir(): string {
     return this.folder.root;
+  }
+
+  /** The global config (§12.1) the store was opened with, if any. */
+  get global(): GlobalConfig | undefined {
+    return this.options.global;
+  }
+
+  /** Whether the global `workflow.toml` (§6.4) replaces parts of the built-in workflow. */
+  get hasGlobalWorkflow(): boolean {
+    return this.options.globalWorkflow != null;
+  }
+
+  /** Whether a project has its own `workflow.toml` (§6.4). */
+  hasProjectWorkflow(slug: string): boolean {
+    return this.get(slug).hasWorkflowFile;
   }
 
   /** Files that couldn't be loaded, and why. */
@@ -98,6 +145,76 @@ export class Store {
     return [...this.get(slug).schedules.values()];
   }
 
+  /** Finds a ticket by key in the project its prefix belongs to (§13.3). */
+  findTicket(key: string): { project: Project; ticket: Ticket } | undefined {
+    const project = this.projectOfKey(key);
+    const ticket = project && this.ticket(project.slug, key);
+    return project && ticket ? { project, ticket } : undefined;
+  }
+
+  /** The loaded project whose key prefix `key` has, if any. */
+  projectOfKey(key: string): Project | undefined {
+    for (const loaded of this.loaded.values()) {
+      if (keyNumber(loaded.project.key_prefix, key) !== undefined) return loaded.project;
+    }
+    return undefined;
+  }
+
+  /** When the ticket entered its current state, if its history says (§11). */
+  enteredAt(slug: string, key: string): string | undefined {
+    return this.records.get(slug)?.entered.get(key);
+  }
+
+  /** The project's review rounds (§5.4), by ticket and round. */
+  reviews(slug: string): Review[] {
+    this.get(slug);
+    return [...(this.records.get(slug)?.reviews ?? [])];
+  }
+
+  /** The project's drafts (§9.1). */
+  drafts(slug: string): Draft[] {
+    this.get(slug);
+    return [...(this.records.get(slug)?.drafts ?? [])];
+  }
+
+  /** Every run record (§7.8), of all projects. */
+  runs(): Run[] {
+    return [...this.runList];
+  }
+
+  /** Notices and dismissals from `runtime/inbox.json` (§11); empty if the file is invalid. */
+  inbox(): InboxFile {
+    return this.inboxFile ?? { notices: [], dismissed: [] };
+  }
+
+  /**
+   * Replaces `runtime/inbox.json`. Refused while the file on disk is invalid,
+   * so a hand-made mistake is reported instead of overwritten.
+   */
+  async writeInbox(inbox: InboxFile): Promise<void> {
+    this.check();
+    if (this.inboxFile === undefined) {
+      throw new Error("runtime/inbox.json is invalid; fix or remove it first");
+    }
+    await writeFileAtomic(this.folder.inbox, `${JSON.stringify(inbox, null, 2)}\n`);
+    this.inboxFile = inbox;
+  }
+
+  /**
+   * Whether a notice's ticket was deleted: its file is gone. Keys are never
+   * reused (§5.2), so such a notice can never hold again. A ticket whose file
+   * exists but can't be loaded isn't deleted.
+   */
+  async isDeleted(notice: Pick<InboxNotice, "project" | "ticket">): Promise<boolean> {
+    try {
+      await access(this.folder.ticket(notice.project, notice.ticket));
+      return false;
+    } catch (error) {
+      if (isNotFound(error)) return true;
+      throw error;
+    }
+  }
+
   /** Assigns the project's next ticket key; it is never handed out again. */
   async nextKey(slug: string): Promise<TicketKey> {
     this.check();
@@ -119,7 +236,13 @@ export class Store {
     const previous = await readText(path);
     if (previous === undefined) await mkdir(this.folder.tickets(slug), { recursive: true });
     await writeFileAtomic(path, serialiseTicket(ticket, previous));
+    const before = project.tickets.get(ticket.key);
     project.tickets.set(ticket.key, ticket);
+    const records = this.records.get(slug);
+    if (records && before?.status !== ticket.status) {
+      // The engine sets `updated` with every change, so it is when the state changed.
+      records.entered.set(ticket.key, ticket.updated);
+    }
     await project.counter.observe(ticket.key);
     this.changes.record({ kind: "ticket", project: slug, key: ticket.key });
   }

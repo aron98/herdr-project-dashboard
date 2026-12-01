@@ -1,0 +1,3 @@
+{"id":"r_6","kind":"implement","project":"dash","ticket":"DASH-6","profile":"implementer","node":"self","terminal":null,"worktree":null,"branch":null,"state":"starting","started_at":"2026-12-01T08:00:00Z","ended_at":null}
+{"id":"r_11","kind":"implement","project":"dash","ticket":"DASH-11","profile":"implementer","node":"self","terminal":"self/t2","worktree":"/w/DASH-11","branch":"board/DASH-11","state":"blocked","started_at":"2026-12-01T09:00:00Z","ended_at":null}
+{"id":"r_6","kind":"implement","project":"dash","ticket":"DASH-6","profile":"implementer","node":"self","terminal":"self/t1","worktree":"/w/DASH-6","branch":"board/DASH-6","state":"working","started_at":"2026-12-01T08:00:00Z","ended_at":null}

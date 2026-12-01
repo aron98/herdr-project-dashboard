@@ -1,0 +1,13 @@
+{
+  "ticket": "DASH-7",
+  "round": 1,
+  "run": "r_review_7",
+  "profile": "reviewer",
+  "base": "main@3f2c1a0",
+  "head": "board/DASH-7@9e8d7b6",
+  "verdict": "pass",
+  "risk": "med",
+  "criteria": [{ "text": "It works", "met": true }],
+  "findings": [],
+  "submitted": "2026-11-30T09:00:00Z"
+}

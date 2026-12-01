@@ -3,6 +3,7 @@
  * `/v1`. Every `/v1` request needs the human token as a bearer token (§13.2);
  * errors use the shape of §13.3.
  */
+import type { NextRunOf, Project, Schedule } from "@herdr-board/core";
 import type { Server } from "bun";
 import type { Store } from "../store/store.ts";
 import { UnknownProjectError } from "../store/store.ts";
@@ -18,6 +19,7 @@ import {
   newFeedSocket,
 } from "./events.ts";
 import { healthRoutes } from "./health.ts";
+import { readRoutes } from "./read.ts";
 import { Router } from "./router.ts";
 import { bearerToken, tokensEqual } from "./token.ts";
 
@@ -37,6 +39,10 @@ export interface ServerOptions {
   onError?: ErrorReporter;
   /** Change feed timings (§13.1, §13.2); tests shorten them. */
   feed?: Partial<FeedOptions>;
+  /** See {@link ApiContext}. */
+  now?: () => Date;
+  nextRunOf?: NextRunOf<Schedule>;
+  capacity?: (project: Project) => true | string;
 }
 
 export interface EngineServer {
@@ -53,6 +59,19 @@ export interface ApiContext {
   store: Store;
   startedAt: Date;
   feed: FeedOptions;
+  /** The clock; the real one when left out. */
+  now?: (() => Date) | undefined;
+  /**
+   * A schedule's next run, for the pulse's `⏲` (§3.1). Cron belongs to the
+   * scheduler (M7); until then no schedule has a next run.
+   */
+  nextRunOf?: NextRunOf<Schedule> | undefined;
+  /**
+   * The `capacity` guard (§7.4) for a project. When left out, only the
+   * project's `max_agents` limit is checked; node limits come with the node
+   * runtime (M5).
+   */
+  capacity?: ((project: Project) => true | string) | undefined;
 }
 
 /** The API's routes. */
@@ -60,6 +79,7 @@ export function apiRouter(context: ApiContext): Router {
   const router = new Router();
   healthRoutes(router, context);
   eventRoutes(router, context);
+  readRoutes(router, context);
   return router;
 }
 
@@ -97,7 +117,14 @@ export function createHandler(
 export function startServer(options: ServerOptions): EngineServer {
   const address = resolveBind(options.bind);
   const feed: FeedOptions = { ...DEFAULT_FEED_OPTIONS, ...options.feed };
-  const router = apiRouter({ store: options.store, startedAt: new Date(), feed });
+  const router = apiRouter({
+    store: options.store,
+    startedAt: new Date(),
+    feed,
+    now: options.now,
+    nextRunOf: options.nextRunOf,
+    capacity: options.capacity,
+  });
   const handle = createHandler(router, options.humanToken, options.onError);
   const server: Server<FeedSocket> = Bun.serve({
     hostname: address.hostname,

@@ -3,6 +3,7 @@ export * from "./bind.ts";
 export * from "./errors.ts";
 export * from "./events.ts";
 export * from "./health.ts";
+export * from "./read.ts";
 export * from "./router.ts";
 export * from "./server.ts";
 export * from "./token.ts";

@@ -6,3 +6,4 @@ export const DEPENDS_ON: readonly string[] = [CORE];
 
 export * from "./api/index.ts";
 export * from "./store/index.ts";
+export * from "./views/index.ts";
