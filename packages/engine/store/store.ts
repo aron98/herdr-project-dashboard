@@ -12,6 +12,7 @@ import {
   type TicketKey,
 } from "@herdr-board/core";
 import { removeTempFiles, writeFileAtomic } from "./atomic.ts";
+import { ChangeLog } from "./changes.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
 import { DataFolder, GITIGNORE_RUNTIME } from "./layout.ts";
 import { type LoadedProject, type LoadOptions, loadProjects, type StoreProblem } from "./load.ts";
@@ -31,6 +32,8 @@ export class UnknownProjectError extends Error {
 
 export class Store {
   private closed = false;
+  /** Every change made through the store (§13.1), for the change feed. */
+  readonly changes = new ChangeLog();
 
   private constructor(
     readonly folder: DataFolder,
@@ -118,6 +121,7 @@ export class Store {
     await writeFileAtomic(path, serialiseTicket(ticket, previous));
     project.tickets.set(ticket.key, ticket);
     await project.counter.observe(ticket.key);
+    this.changes.record({ kind: "ticket", project: slug, key: ticket.key });
   }
 
   private get(slug: string): LoadedProject {
