@@ -21,7 +21,7 @@ import { removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
 import { enteredTimes } from "./history.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
-import { DataFolder, GITIGNORE_RUNTIME } from "./layout.ts";
+import { DataFolder, GITIGNORE_LINES } from "./layout.ts";
 import { type LoadedProject, type LoadOptions, loadProjects, type StoreProblem } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
 import { loadDrafts, loadInboxFile, loadReviews, loadRuns } from "./records.ts";
@@ -258,13 +258,19 @@ export class Store {
   }
 }
 
-/** Makes sure `.gitignore` ignores `runtime/`, keeping whatever else it says. */
+/**
+ * Makes sure `.gitignore` ignores `runtime/` and temporary files, keeping
+ * whatever else it says.
+ */
 async function ensureGitignore(folder: DataFolder): Promise<void> {
   const text = (await readText(folder.gitignore)) ?? "";
-  const lines = text.split(/\r?\n/).map((l) => l.trim());
-  if (lines.includes(GITIGNORE_RUNTIME) || lines.includes("/runtime/")) return;
+  const lines = new Set(text.split(/\r?\n/).map((l) => l.trim()));
+  const missing = GITIGNORE_LINES.filter((g) => !g.same.some((s) => lines.has(s))).map(
+    (g) => g.line,
+  );
+  if (missing.length === 0) return;
   const separator = text === "" || text.endsWith("\n") ? "" : "\n";
-  await writeFileAtomic(folder.gitignore, `${text}${separator}${GITIGNORE_RUNTIME}\n`);
+  await writeFileAtomic(folder.gitignore, `${text}${separator}${missing.join("\n")}\n`);
 }
 
 async function readText(path: string): Promise<string | undefined> {

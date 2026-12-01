@@ -512,7 +512,7 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 ```
 ~/.local/share/herdr-board/
 ├── .git/                         auto-committed history (§5.6)
-├── .gitignore                    ignores runtime/
+├── .gitignore                    ignores runtime/ and temporary files
 ├── projects/
 │   └── dash/
 │       ├── project.toml          project settings (§12.2)
