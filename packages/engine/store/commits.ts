@@ -186,9 +186,10 @@ export class History {
       // Stage while no write is half done; writes started later wait.
       [staged, taken] = await this.exclusive(async () => {
         const staged = await stageAll(this.options.root);
+        const stagedSet = new Set(staged);
         const taken = new Map<string, Pending>();
         for (const [path, entry] of this.pending) {
-          if (entry.seq <= seq || staged.includes(path)) taken.set(path, entry);
+          if (entry.seq <= seq || stagedSet.has(path)) taken.set(path, entry);
         }
         for (const path of taken.keys()) this.pending.delete(path);
         return [staged, taken] as const;
@@ -215,8 +216,9 @@ export class History {
     try {
       await commitStaged(this.options.root, message);
     } catch (error) {
+      const stagedSet = new Set(staged);
       for (const [path, entry] of taken) {
-        if (staged.includes(path)) this.mergeBack(path, entry);
+        if (stagedSet.has(path)) this.mergeBack(path, entry);
       }
       this.retry(error);
       throw error;

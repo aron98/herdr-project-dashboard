@@ -6,6 +6,7 @@
 import { type FSWatcher, watch } from "node:fs";
 import { join, sep } from "node:path";
 import { isTempFile } from "./atomic.ts";
+import { isEditorFile } from "./layout.ts";
 
 export interface WatcherOptions {
   /** The folder to watch, recursively. It must exist. */
@@ -38,7 +39,8 @@ export class FolderWatcher {
 
   private add(name: string): void {
     const parts = name.split(/[\\/]/);
-    if (parts.includes(".git") || isTempFile(parts[parts.length - 1] ?? "")) return;
+    const file = parts[parts.length - 1] ?? "";
+    if (parts.includes(".git") || isTempFile(file) || isEditorFile(file)) return;
     this.changed.add(join(this.options.dir, ...parts));
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {

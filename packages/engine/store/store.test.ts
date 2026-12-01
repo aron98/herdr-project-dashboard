@@ -63,7 +63,9 @@ describe("Store.open: the data folder", () => {
   test("lays out an empty folder", async () => {
     const empty = join(dir, "data");
     store = await Store.open({ dataDir: empty });
-    expect(await readFile(join(empty, ".gitignore"), "utf8")).toBe("runtime/\n.*.board-tmp\n");
+    expect(await readFile(join(empty, ".gitignore"), "utf8")).toBe(
+      "runtime/\n.*.board-tmp\n.*.sw?\n*~\n.#*\n#*#\n",
+    );
     expect(await Bun.file(join(empty, "runtime", "engine.lock")).exists()).toBe(true);
     expect(store.projects()).toEqual([]);
     expect(store.problems()).toEqual([]);
@@ -73,13 +75,17 @@ describe("Store.open: the data folder", () => {
     await put(".gitignore", "*.swp");
     await open();
     await open();
-    expect(await readFile(join(dir, ".gitignore"), "utf8")).toBe("*.swp\nruntime/\n.*.board-tmp\n");
+    expect(await readFile(join(dir, ".gitignore"), "utf8")).toBe(
+      "*.swp\nruntime/\n.*.board-tmp\n.*.sw?\n*~\n.#*\n#*#\n",
+    );
   });
 
   test("recognises other spellings of runtime/ in .gitignore", async () => {
     await put(".gitignore", "/runtime\n");
     await open();
-    expect(await readFile(join(dir, ".gitignore"), "utf8")).toBe("/runtime\n.*.board-tmp\n");
+    expect(await readFile(join(dir, ".gitignore"), "utf8")).toBe(
+      "/runtime\n.*.board-tmp\n.*.sw?\n*~\n.#*\n#*#\n",
+    );
   });
 
   test("removes temporary files left by an interrupted write", async () => {
