@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { INBOX_KINDS, type InboxKind, TOAST_INBOX_KINDS } from "@herdr-board/core";
+import { BoardClient, type ClientIo } from "./board-client.js";
 import {
   INBOX_MOD,
   type InboxEntry,
+  InboxToaster,
+  inboxToastHook,
   newToasts,
   openAction,
-  sameIds,
+  readSeen,
+  SEEN_GRACE_MS,
+  type Seen,
+  sameSeen,
   subject,
+  type Toast,
   ticketTab,
   toastFor,
 } from "./board-toasts.js";
@@ -103,42 +110,199 @@ describe("toastFor", () => {
   });
 });
 
+const T0 = Date.parse("2026-12-01T12:00:00Z");
+
 describe("newToasts", () => {
-  const all = INBOX_KINDS.map((kind) => item(kind));
+  const all = INBOX_KINDS.map((kind) => item(kind, { id: `${kind}:dash:DASH-41` }));
+  const ids = (seen: Seen) => Object.keys(seen).sort();
 
   test("only the kinds of §3.2 get a toast (D32)", () => {
-    const { toast } = newToasts(all, [], false);
+    const { toast } = newToasts(all, {}, [], T0);
     expect(toast.map((i) => i.kind).sort()).toEqual([...TOAST_INBOX_KINDS].sort());
   });
 
-  test("the first load only marks what is there as seen", () => {
-    const first = newToasts(all, [], true);
+  test("a first load toasts nothing and leaves the shared list as it is", () => {
+    const shared = { "other:dash:DASH-1": T0 - 1000 };
+    const first = newToasts(all, shared, null, T0);
     expect(first.toast).toEqual([]);
-    expect(first.seen).toEqual(all.map((i) => i.id).sort());
-    expect(newToasts(all, first.seen, false).toast).toEqual([]);
+    expect(first.seen).toBe(shared);
+    expect(first.baseline).toEqual(all.map((i) => i.id).sort());
+    // Its baseline keeps it from toasting them later.
+    expect(newToasts(all, first.seen, first.baseline, T0).toast).toEqual([]);
+  });
+
+  test("later loads merge into the shared list, never drop what others added", () => {
+    const shared = { "x:dash:DASH-1": T0 };
+    const next = newToasts([item("due", { id: "due:dash:DASH-2" })], shared, [], T0 + 1000);
+    expect(next.seen).toEqual({ "x:dash:DASH-1": T0, "due:dash:DASH-2": T0 + 1000 });
   });
 
   test("toasts a new item once", () => {
-    const old = [item("due")];
-    const seen = newToasts(old, [], true).seen;
-    const fresh = item("human_review");
-    const next = newToasts([...old, fresh], seen, false);
-    expect(next.toast).toEqual([fresh]);
-    expect(newToasts([...old, fresh], next.seen, false).toast).toEqual([]);
+    const old = [item("due", { id: "due:1" })];
+    const fresh = item("human_review", { id: "hr:2" });
+    const a = newToasts(old, {}, null, T0);
+    const b = newToasts([...old, fresh], a.seen, a.baseline, T0);
+    expect(b.toast).toEqual([fresh]);
+    expect(newToasts([...old, fresh], b.seen, b.baseline, T0).toast).toEqual([]);
   });
 
-  test("forgets items that are gone, so one that comes back is new again", () => {
-    const it = item("agent_blocked");
-    const seen = newToasts([it], [], true).seen;
-    const gone = newToasts([], seen, false);
-    expect(gone.seen).toEqual([]);
-    expect(newToasts([it], gone.seen, false).toast).toEqual([it]);
+  test("an id is kept for a grace period after its item goes, then forgotten", () => {
+    const it = item("agent_blocked", { id: "ab:1" });
+    const seen = newToasts([it], {}, [], T0).seen;
+    const soon = newToasts([], seen, [], T0 + SEEN_GRACE_MS - 1);
+    expect(ids(soon.seen)).toEqual(["ab:1"]);
+    expect(newToasts([it], soon.seen, [], T0 + SEEN_GRACE_MS - 1).toast).toEqual([]);
+    const later = newToasts([], seen, [], T0 + SEEN_GRACE_MS);
+    expect(later.seen).toEqual({});
+    expect(newToasts([it], later.seen, [], T0 + SEEN_GRACE_MS).toast).toEqual([it]);
+  });
+
+  test("the baseline forgets items that are gone, so one that comes back is new", () => {
+    const it = item("agent_blocked", { id: "ab:1" });
+    const first = newToasts([it], {}, null, T0);
+    const gone = newToasts([], first.seen, first.baseline, T0);
+    expect(gone.baseline).toEqual([]);
+    expect(newToasts([it], gone.seen, gone.baseline, T0).toast).toEqual([it]);
   });
 });
 
-test("sameIds compares sorted id lists", () => {
-  expect(sameIds([], [])).toBe(true);
-  expect(sameIds(["a", "b"], ["a", "b"])).toBe(true);
-  expect(sameIds(["a"], ["a", "b"])).toBe(false);
-  expect(sameIds(["a", "c"], ["a", "b"])).toBe(false);
+test("readSeen takes only a map of numbers; anything else is empty", () => {
+  expect(readSeen({ a: 1, b: "x" })).toEqual({ a: 1 });
+  expect(readSeen(["a", "b"])).toEqual({});
+  expect(readSeen(undefined)).toEqual({});
+  expect(readSeen(null)).toEqual({});
+});
+
+test("sameSeen compares seen lists", () => {
+  expect(sameSeen({}, {})).toBe(true);
+  expect(sameSeen({ a: 1 }, { a: 1 })).toBe(true);
+  expect(sameSeen({ a: 1 }, { a: 2 })).toBe(false);
+  expect(sameSeen({ a: 1 }, { a: 1, b: 1 })).toBe(false);
+});
+
+/** Mods sharing one `shared()` value, each posting into one list of toasts. */
+function sharedState() {
+  const state: { value: unknown; writes: number; toasts: Toast[] } = {
+    value: undefined,
+    writes: 0,
+    toasts: [],
+  };
+  const toaster = (now = () => T0) =>
+    new InboxToaster({
+      getSeen: () => state.value,
+      setSeen: (seen) => {
+        state.value = seen;
+        state.writes++;
+      },
+      notify: (toast) => state.toasts.push(toast),
+      now,
+    });
+  return { state, toaster };
+}
+
+describe("InboxToaster in several mods", () => {
+  const x = item("due", { id: "due:x", ticket: "DASH-1" });
+  const y = item("human_review", { id: "hr:y", ticket: "DASH-2" });
+
+  test("each toast goes out once, whichever mod sees it first", () => {
+    const { state, toaster } = sharedState();
+    const pulse = toaster();
+    const inbox = toaster();
+    pulse.update([x]);
+    inbox.update([x]);
+    pulse.update([x, y]);
+    inbox.update([x, y]);
+    expect(state.toasts.map((t) => t.title)).toEqual(["DASH-2 is ready for your review"]);
+  });
+
+  test("a mod opened while another is behind doesn't swallow a new item (minor 3)", () => {
+    const { state, toaster } = sharedState();
+    const sidebar = toaster();
+    sidebar.update([x]); // first load
+    sidebar.update([x]); // live
+    const before = state.value;
+    // y arrives; a popup opens and loads before the sidebar's feed catches up.
+    const popup = toaster();
+    popup.update([x, y]);
+    expect(state.value).toEqual(before); // its first load claims nothing
+    sidebar.update([x, y]);
+    expect(state.toasts.map((t) => t.title)).toEqual(["DASH-2 is ready for your review"]);
+    popup.update([x, y]);
+    expect(state.toasts).toHaveLength(1);
+  });
+
+  test("writes the shared value only when it changes", () => {
+    const { state, toaster } = sharedState();
+    const pulse = toaster();
+    pulse.update([x]);
+    pulse.update([x]);
+    pulse.update([x]);
+    expect(state.writes).toBe(1);
+  });
+});
+
+describe("inboxToastHook", () => {
+  const noNetwork: ClientIo = {
+    readTextFile: async () => null,
+    home: () => "/home/ada",
+    fetch: () => Promise.reject(new Error("no network in this test")),
+    connectWebSocket: () => Promise.reject(new Error("no network in this test")),
+  };
+  const defaults = { path: "~/client.toml", url: "http://127.0.0.1:1", token_file: "~/token" };
+
+  test("follows the whole inbox, reusing the client's resource", () => {
+    const client = new BoardClient(noNetwork, { defaults });
+    const own = client.resource("/v1/inbox");
+    inboxToastHook(client, {
+      getSeen: () => ({}),
+      setSeen: () => {},
+      notify: () => {},
+      now: () => T0,
+    });
+    expect(client.resources).toEqual([own]);
+    const pulse = new BoardClient(noNetwork, { defaults });
+    pulse.resource("/v1/pulse");
+    inboxToastHook(pulse, {
+      getSeen: () => ({}),
+      setSeen: () => {},
+      notify: () => {},
+      now: () => T0,
+    });
+    expect(pulse.resources.map((r) => r.path)).toEqual(["/v1/pulse", "/v1/inbox"]);
+  });
+
+  test("posts once per load, and logs instead of throwing", () => {
+    const client = new BoardClient(noNetwork, { defaults });
+    const { state } = sharedState();
+    const logged: string[] = [];
+    let fail = false;
+    const hook = inboxToastHook(client, {
+      getSeen: () => {
+        if (fail) throw new Error("boom");
+        return state.value;
+      },
+      setSeen: (seen) => {
+        state.value = seen;
+      },
+      notify: (toast) => state.toasts.push(toast),
+      now: () => T0,
+      log: (message) => logged.push(message),
+    });
+    const inbox = client.resources[0];
+    if (!inbox) throw new Error("the hook registers the inbox");
+    hook(); // nothing loaded yet
+    inbox.data = { items: [] };
+    inbox.loadedAt = new Date(T0);
+    hook(); // first load
+    inbox.data = { items: [item("human_review")] };
+    hook(); // same load: nothing
+    expect(state.toasts).toEqual([]);
+    inbox.loadedAt = new Date(T0 + 1);
+    hook();
+    expect(state.toasts.map((t) => t.title)).toEqual(["DASH-41 is ready for your review"]);
+    fail = true;
+    inbox.loadedAt = new Date(T0 + 2);
+    expect(() => hook()).not.toThrow();
+    expect(logged).toEqual(["board: couldn't post inbox toasts: Error: boom"]);
+  });
 });
