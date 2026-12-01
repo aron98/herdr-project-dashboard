@@ -603,6 +603,7 @@ export const DEFAULT_WORKFLOW = deepFreeze({
       "id": "triage",
       "name": "Triage",
       "category": "todo",
+      "collapsed": true,
       "on_enter": [
         {
           "effect": "notify"
@@ -668,6 +669,7 @@ export const DEFAULT_WORKFLOW = deepFreeze({
       "id": "cancelled",
       "name": "Cancelled",
       "category": "cancelled",
+      "hidden_on_board": true,
       "on_enter": [
         {
           "effect": "cleanup"
