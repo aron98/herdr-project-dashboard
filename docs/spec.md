@@ -761,12 +761,24 @@ Update all direct dependencies to their latest minor versions…
   project it keeps from loading says so.
 - Changes are committed automatically, batched: at most one commit per 30 s
   (configurable). The commit message lists the tickets that changed and who
-  changed them (`human`, `agent:<run>`, `system`).
+  changed them (`human`, `agent:<run>`, `system`), for example
+  `Update DASH-7, DASH-42` followed by lines such as `DASH-42: agent:r-12,
+  manual`; a change to another file (settings, workflow) is listed by its
+  path. A review or key-counter change counts as its ticket's. The engine
+  commits as `herdr-board`, ignoring the person's git configuration (hooks,
+  signing). A failed commit is reported in the engine's status and retried
+  with the next batch; pending changes are also committed when the engine
+  stops.
 - The person **may** edit files by hand while the engine runs. The engine
   watches the folder, reloads changed files, validates them, and commits them
-  with the author `manual`. An invalid file is kept as it is, its ticket is
-  shown with an error badge, and the problem goes to the engine's status.
-- `runtime/` is not committed.
+  with the author `manual`. Anything git finds changed that the engine didn't
+  write counts as `manual` too, including edits made while the engine was
+  stopped. An invalid file is kept as it is and committed as it is; its ticket
+  keeps its last valid version, shown with an error badge, and the problem
+  goes to the engine's status. The engine refuses to write a ticket whose file
+  is invalid until the person fixes it. Invalid settings or workflow edits
+  likewise keep the project as it was loaded.
+- `runtime/` and the temporary files of atomic writes are not committed.
 
 ---
 
