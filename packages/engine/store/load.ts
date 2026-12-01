@@ -1,0 +1,222 @@
+/**
+ * Loading the data folder at start-up (§5.1): every project's settings,
+ * effective workflow, tickets and schedules. A file that can't be read is kept
+ * as it is and reported as a problem (§5.6); it never stops the engine.
+ */
+import { readdir, readFile } from "node:fs/promises";
+import { join, relative } from "node:path";
+import {
+  BUILTIN_PROFILES,
+  type FileIssue,
+  type GlobalConfig,
+  ID_PATTERN,
+  loadWorkflow,
+  type Project,
+  parseProjectConfig,
+  parseSchedule,
+  parseTicket,
+  type Schedule,
+  type Ticket,
+} from "@herdr-board/core";
+import { isTempFile } from "./atomic.ts";
+import { type CounterProblem, isNotFound, KeyCounter, keyNumber } from "./keys.ts";
+import type { DataFolder } from "./layout.ts";
+
+/** A file the engine couldn't use, and why. `path` is relative to the data folder. */
+export interface StoreProblem {
+  path: string;
+  message: string;
+  /** The field, as a dotted path, if the problem is in one. */
+  field?: string;
+  line?: number;
+}
+
+export interface LoadedProject {
+  project: Project;
+  /** Valid tickets by key. */
+  tickets: Map<string, Ticket>;
+  /** Valid schedules by id. */
+  schedules: Map<string, Schedule>;
+  counter: KeyCounter;
+}
+
+export interface LoadOptions {
+  /** The global config (§12.1), for the agent profile names the workflow may use. */
+  global?: GlobalConfig | undefined;
+  /** Text of the global `workflow.toml` (§6.4), if there is one. */
+  globalWorkflow?: string | null | undefined;
+}
+
+export interface LoadResult {
+  /** Projects by slug, in slug order. */
+  projects: Map<string, LoadedProject>;
+  problems: StoreProblem[];
+}
+
+/** Loads every project in the data folder. */
+export async function loadProjects(
+  folder: DataFolder,
+  options: LoadOptions = {},
+): Promise<LoadResult> {
+  const problems: StoreProblem[] = [];
+  const projects = new Map<string, LoadedProject>();
+  const prefixes = new Map<string, string>();
+  const report = (path: string, issues: readonly FileIssue[]) => {
+    for (const issue of issues) problems.push(problem(folder, path, issue));
+  };
+
+  const slugs = (await entries(folder.projects)).filter((e) => e.isDirectory()).map((e) => e.name);
+  for (const slug of slugs.sort()) {
+    if (!ID_PATTERN.test(slug)) {
+      report(folder.project(slug), [
+        { path: "", message: "a project folder's name must be a lower-case id" },
+      ]);
+      continue;
+    }
+    const loaded = await loadProject(folder, slug, options, report);
+    if (!loaded) continue;
+    const prefix = loaded.project.key_prefix;
+    const other = prefixes.get(prefix);
+    if (other !== undefined) {
+      report(folder.projectFile(slug), [
+        {
+          path: "key_prefix",
+          message: `key prefix ${prefix} is already used by project ${other}; this project is not loaded`,
+        },
+      ]);
+      continue;
+    }
+    prefixes.set(prefix, slug);
+    projects.set(slug, loaded);
+  }
+  return { projects, problems };
+}
+
+async function loadProject(
+  folder: DataFolder,
+  slug: string,
+  options: LoadOptions,
+  report: (path: string, issues: readonly FileIssue[]) => void,
+): Promise<LoadedProject | undefined> {
+  const settingsPath = folder.projectFile(slug);
+  const settingsText = await readText(settingsPath);
+  if (settingsText === undefined) {
+    report(settingsPath, [{ path: "", message: "the project has no project.toml" }]);
+    return undefined;
+  }
+  const settings = parseProjectConfig(settingsText);
+  if (!settings.ok) {
+    report(settingsPath, settings.issues);
+    return undefined;
+  }
+
+  const workflowPath = folder.workflowFile(slug);
+  const profiles = new Set<string>([
+    ...BUILTIN_PROFILES,
+    ...Object.keys(options.global?.agents ?? {}),
+    ...Object.keys(settings.value.agents ?? {}),
+  ]);
+  const workflow = loadWorkflow({
+    global: options.globalWorkflow ?? null,
+    project: (await readText(workflowPath)) ?? null,
+    profiles: [...profiles],
+  });
+  if (!workflow.ok) {
+    for (const p of workflow.problems) {
+      const where = p.source === "project" ? workflowPath : settingsPath;
+      report(where, [
+        { path: p.path, message: `${p.source} workflow: ${p.message}; the project is not loaded` },
+      ]);
+    }
+    return undefined;
+  }
+
+  const project: Project = { ...settings.value, slug, workflow: workflow.value };
+  const prefix = project.key_prefix;
+
+  const tickets = new Map<string, Ticket>();
+  for (const name of await markdownFiles(folder.tickets(slug))) {
+    const path = join(folder.tickets(slug), name);
+    const key = name.slice(0, -".md".length);
+    if (keyNumber(prefix, key) === undefined) {
+      report(path, [
+        { path: "", message: `a ticket file is named <KEY>.md with prefix ${prefix}` },
+      ]);
+      continue;
+    }
+    const parsed = parseTicket(await readFile(path, "utf8"));
+    if (!parsed.ok) {
+      report(path, parsed.issues);
+      continue;
+    }
+    if (parsed.value.key !== key) {
+      report(path, [{ path: "key", message: `the key must match the file name, ${key}` }]);
+      continue;
+    }
+    tickets.set(key, parsed.value);
+  }
+
+  const schedules = new Map<string, Schedule>();
+  for (const name of await markdownFiles(folder.schedules(slug))) {
+    const path = join(folder.schedules(slug), name);
+    const id = name.slice(0, -".md".length);
+    const parsed = parseSchedule(await readFile(path, "utf8"));
+    if (!parsed.ok) {
+      report(path, parsed.issues);
+      continue;
+    }
+    if (parsed.value.id !== id) {
+      report(path, [{ path: "id", message: `the id must match the file name, ${id}` }]);
+      continue;
+    }
+    schedules.set(id, parsed.value);
+  }
+
+  const counterProblems: CounterProblem[] = [];
+  const counter = await KeyCounter.load(
+    prefix,
+    {
+      counter: folder.keyCounter(slug),
+      tickets: folder.tickets(slug),
+      reviews: folder.reviews(slug),
+    },
+    counterProblems,
+  );
+  for (const p of counterProblems) report(p.path, [{ path: "", message: p.message }]);
+
+  return { project, tickets, schedules, counter };
+}
+
+function problem(folder: DataFolder, path: string, issue: FileIssue): StoreProblem {
+  return {
+    path: relative(folder.root, path),
+    message: issue.message,
+    ...(issue.path ? { field: issue.path } : {}),
+    ...(issue.line !== undefined ? { line: issue.line } : {}),
+  };
+}
+
+async function markdownFiles(dir: string): Promise<string[]> {
+  return (await entries(dir))
+    .filter((e) => e.isFile() && e.name.endsWith(".md") && !isTempFile(e.name))
+    .map((e) => e.name)
+    .sort();
+}
+
+async function entries(dir: string) {
+  try {
+    return await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (isNotFound(error)) return [];
+    throw error;
+  }
+}
+
+async function readText(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
+  }
+}

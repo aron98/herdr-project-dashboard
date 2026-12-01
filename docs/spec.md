@@ -510,6 +510,7 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 │   └── dash/
 │       ├── project.toml          project settings (§12.2)
 │       ├── workflow.toml         optional per-project workflow (§6.4)
+│       ├── key-counter           highest ticket number assigned (§5.2)
 │       ├── tickets/
 │       │   ├── DASH-7.md
 │       │   └── DASH-42.md
@@ -570,7 +571,12 @@ The pulse drawer shows one row per project…
 Rules:
 - `key`, `type`, `title`, `status`, `created` and `updated` are required.
 - `key` is `<PREFIX>-<n>`. The engine assigns `n` from a counter per project
-  and never reuses it.
+  and never reuses it. The counter is the file `key-counter` in the project's
+  folder, holding the highest `n` assigned so far; at start-up the engine also
+  counts every key still in use (ticket files and review folders), so a lost
+  or edited counter never hands out an existing key. Key prefixes are unique
+  across projects: a project whose prefix another project (earlier by slug)
+  already uses is not loaded, and the problem goes to the engine's status.
 - `parent` must refer to a ticket of a higher type: task or bug → story or
   epic; story → epic. Epics have no parent.
 - `depends_on` must not create a cycle. The engine rejects a change that would.
@@ -736,8 +742,14 @@ Update all direct dependencies to their latest minor versions…
 
 - The engine is the **only writer** of the data folder. It takes
   `runtime/engine.lock` at start-up and refuses to start if another engine
-  holds it.
-- Writes are atomic (write to a temporary file, then rename).
+  holds it. The lock is an operating-system file lock (`flock`), so it ends
+  with the process however it ends: a crashed engine leaves no stale lock.
+- Writes are atomic (write to a temporary file in the same folder, flush it,
+  then rename). The engine removes temporary files an interrupted write left
+  behind when it starts.
+- At start-up the engine loads every project. A file it can't use (settings,
+  workflow, ticket or schedule) is kept as it is and reported in its status; a
+  project without valid settings or a valid workflow isn't loaded.
 - Changes are committed automatically, batched: at most one commit per 30 s
   (configurable). The commit message lists the tickets that changed and who
   changed them (`human`, `agent:<run>`, `system`).

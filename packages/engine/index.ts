@@ -3,3 +3,5 @@ import { PACKAGE_NAME as CORE } from "@herdr-board/core";
 
 export const PACKAGE_NAME = "@herdr-board/engine";
 export const DEPENDS_ON: readonly string[] = [CORE];
+
+export * from "./store/index.ts";

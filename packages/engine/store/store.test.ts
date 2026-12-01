@@ -1,0 +1,275 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Ticket } from "@herdr-board/core";
+import { TEMP_SUFFIX } from "./atomic.ts";
+import { Store, UnknownProjectError } from "./store.ts";
+import { removeDir, tempDir } from "./test-support.test-helpers.ts";
+
+const PROJECT = 'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:a/b.git"\n';
+
+function ticketText(key: string, extra = ""): string {
+  return `---
+key: ${key}
+type: task       # a comment to keep
+title: Do ${key}
+status: backlog
+${extra}created: 2026-11-29T16:40:00Z
+updated: 2026-11-29T16:40:00Z
+---
+
+## Description
+
+Body of ${key}.
+`;
+}
+
+const SCHEDULE = `---
+id: weekly-deps
+cron: "0 6 * * 1"
+timezone: Europe/Berlin
+spawn_into: refined
+template:
+  type: task
+  title: Update dependencies
+---
+Body.
+`;
+
+let dir: string;
+let store: Store | undefined;
+beforeEach(async () => {
+  dir = await tempDir();
+});
+afterEach(async () => {
+  store?.close();
+  store = undefined;
+  await removeDir(dir);
+});
+
+async function put(path: string, text: string): Promise<void> {
+  await mkdir(join(dir, path, ".."), { recursive: true });
+  await writeFile(join(dir, path), text);
+}
+
+async function open(): Promise<Store> {
+  store?.close();
+  store = await Store.open({ dataDir: dir });
+  return store;
+}
+
+describe("Store.open: the data folder", () => {
+  test("lays out an empty folder", async () => {
+    const empty = join(dir, "data");
+    store = await Store.open({ dataDir: empty });
+    expect(await readFile(join(empty, ".gitignore"), "utf8")).toBe("runtime/\n");
+    expect(await Bun.file(join(empty, "runtime", "engine.lock")).exists()).toBe(true);
+    expect(store.projects()).toEqual([]);
+    expect(store.problems()).toEqual([]);
+  });
+
+  test("keeps an existing .gitignore and adds runtime/ only once", async () => {
+    await put(".gitignore", "*.swp");
+    await open();
+    await open();
+    expect(await readFile(join(dir, ".gitignore"), "utf8")).toBe("*.swp\nruntime/\n");
+  });
+
+  test("removes temporary files left by an interrupted write", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    await put(`projects/dash/tickets/.DASH-1.md.ab${TEMP_SUFFIX}`, "---\nkey: DA");
+    const s = await open();
+    expect(
+      await Bun.file(join(dir, `projects/dash/tickets/.DASH-1.md.ab${TEMP_SUFFIX}`)).exists(),
+    ).toBe(false);
+    expect(s.problems()).toEqual([]);
+  });
+});
+
+describe("Store.open: loading projects", () => {
+  test("loads every project with its workflow, tickets and schedules", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    await put("projects/dash/tickets/DASH-1.md", ticketText("DASH-1"));
+    await put("projects/dash/tickets/DASH-2.md", ticketText("DASH-2"));
+    await put("projects/dash/schedules/weekly-deps.md", SCHEDULE);
+    await put("projects/ops/project.toml", PROJECT.replace("DASH", "OPS"));
+    await put(
+      "projects/ops/workflow.toml",
+      '[[states]]\nid = "todo"\nname = "To do"\ncategory = "todo"\n\n' +
+        '[[states]]\nid = "done"\nname = "Done"\ncategory = "done"\n\n' +
+        '[[transitions]]\nfrom = "todo"\nto = "done"\nactor = ["human"]\n',
+    );
+    const s = await open();
+
+    expect(s.problems()).toEqual([]);
+    expect(s.projects().map((p) => p.slug)).toEqual(["dash", "ops"]);
+    expect(s.project("dash")?.workflow.states.length).toBeGreaterThan(2);
+    expect(s.project("ops")?.workflow.states.map((x) => x.id)).toEqual(["todo", "done"]);
+    expect(s.tickets("dash").map((t) => t.key)).toEqual(["DASH-1", "DASH-2"]);
+    expect(s.ticket("dash", "DASH-2")?.title).toBe("Do DASH-2");
+    expect(s.schedules("dash").map((x) => x.id)).toEqual(["weekly-deps"]);
+    expect(s.tickets("ops")).toEqual([]);
+  });
+
+  test("reports files it can't use and loads the rest", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    await put("projects/dash/tickets/DASH-1.md", ticketText("DASH-1"));
+    await put("projects/dash/tickets/DASH-2.md", "no front matter");
+    await put("projects/dash/tickets/DASH-3.md", ticketText("DASH-4"));
+    await put("projects/dash/tickets/OPS-1.md", ticketText("OPS-1"));
+    await put("projects/dash/tickets/notes.txt", "ignored");
+    await put("projects/dash/schedules/other.md", SCHEDULE);
+    await put("projects/nosettings/tickets/X-1.md", ticketText("X-1"));
+    await put("projects/badtoml/project.toml", "name = ");
+    await put("projects/twin/project.toml", PROJECT.replace("Dashboard", "Twin"));
+    await put("projects/badflow/project.toml", PROJECT.replace("DASH", "FLOW"));
+    await put("projects/badflow/workflow.toml", "states = []\n");
+    await put("projects/Bad Name/project.toml", PROJECT);
+    const s = await open();
+
+    expect(s.projects().map((p) => p.slug)).toEqual(["dash"]);
+    expect(s.tickets("dash").map((t) => t.key)).toEqual(["DASH-1"]);
+    expect(s.schedules("dash")).toEqual([]);
+    const paths = s.problems().map((p) => p.path);
+    for (const path of [
+      "projects/dash/tickets/DASH-2.md",
+      "projects/dash/tickets/DASH-3.md",
+      "projects/dash/tickets/OPS-1.md",
+      "projects/dash/schedules/other.md",
+      "projects/nosettings/project.toml",
+      "projects/badtoml/project.toml",
+      "projects/twin/project.toml",
+      "projects/badflow/workflow.toml",
+      "projects/Bad Name",
+    ]) {
+      expect(paths).toContain(path);
+    }
+    expect(paths).not.toContain("projects/dash/tickets/notes.txt");
+    const twin = s.problems().find((p) => p.path === "projects/twin/project.toml");
+    expect(twin?.message).toContain("already used by project dash");
+    // An invalid file is kept as it is (§5.6).
+    expect(await readFile(join(dir, "projects/dash/tickets/DASH-2.md"), "utf8")).toBe(
+      "no front matter",
+    );
+  });
+});
+
+describe("Store: writing tickets", () => {
+  const base: Ticket = {
+    key: "DASH-1",
+    type: "task",
+    title: "First",
+    status: "backlog",
+    created: "2026-11-30T10:00:00Z",
+    updated: "2026-11-30T10:00:00Z",
+    body: "## Description\n\nNew.\n",
+  };
+
+  test("creates a ticket with the next key and reads it back after a restart", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    const s = await open();
+    const key = await s.nextKey("dash");
+    expect(key).toBe("DASH-1");
+    await s.writeTicket("dash", { ...base, key });
+    expect(s.ticket("dash", key)?.title).toBe("First");
+
+    const reopened = await open();
+    expect(reopened.tickets("dash")).toEqual([{ ...base, key }]);
+    expect(reopened.problems()).toEqual([]);
+  });
+
+  test("keeps the comments of a file it changes", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    await put("projects/dash/tickets/DASH-1.md", ticketText("DASH-1"));
+    const s = await open();
+    const ticket = s.ticket("dash", "DASH-1");
+    if (!ticket) throw new Error("not loaded");
+    await s.writeTicket("dash", { ...ticket, title: "Renamed" });
+    const text = await readFile(join(dir, "projects/dash/tickets/DASH-1.md"), "utf8");
+    expect(text).toContain("# a comment to keep");
+    expect(text).toContain("title: Renamed");
+  });
+
+  test("refuses keys of another project and unknown projects", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    const s = await open();
+    await expect(s.writeTicket("dash", { ...base, key: "OPS-1" })).rejects.toThrow(
+      "doesn't belong to project dash",
+    );
+    await expect(s.nextKey("nope")).rejects.toBeInstanceOf(UnknownProjectError);
+  });
+
+  test("a closed store refuses writes", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    const s = await open();
+    s.close();
+    await expect(s.nextKey("dash")).rejects.toThrow("closed");
+    await expect(s.writeTicket("dash", base)).rejects.toThrow("closed");
+  });
+
+  test("a ticket written with a higher key raises the counter", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    const s = await open();
+    await s.writeTicket("dash", { ...base, key: "DASH-9" });
+    expect(await s.nextKey("dash")).toBe("DASH-10");
+  });
+});
+
+describe("Store: the key counter never reuses a key", () => {
+  test("not after the ticket file is deleted and the engine restarts", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    const s = await open();
+    for (const _ of [1, 2, 3]) {
+      const key = await s.nextKey("dash");
+      await s.writeTicket("dash", ticketWithKey(key));
+    }
+    expect(await readFile(join(dir, "projects/dash/key-counter"), "utf8")).toBe("3\n");
+    await rm(join(dir, "projects/dash/tickets/DASH-3.md"));
+    const reopened = await open();
+    expect(await reopened.nextKey("dash")).toBe("DASH-4");
+  });
+
+  test("not when the counter is missing, behind or broken: keys in use count", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    await put("projects/dash/tickets/DASH-5.md", ticketText("DASH-5"));
+    await mkdir(join(dir, "projects/dash/reviews/DASH-7"), { recursive: true });
+    expect(await (await open()).nextKey("dash")).toBe("DASH-8");
+
+    await put("projects/dash/key-counter", "2\n");
+    expect(await (await open()).nextKey("dash")).toBe("DASH-8");
+
+    await put("projects/dash/key-counter", "lots");
+    const s = await open();
+    expect(s.problems()).toEqual([
+      {
+        path: "projects/dash/key-counter",
+        message: "the key counter must be a whole number; using the highest key in use",
+      },
+    ]);
+    expect(await s.nextKey("dash")).toBe("DASH-8");
+  });
+
+  test("not for keys assigned at the same time", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    await put("projects/dash/key-counter", "40\n");
+    const s = await open();
+    const keys = await Promise.all(Array.from({ length: 20 }, () => s.nextKey("dash")));
+    expect(new Set(keys).size).toBe(20);
+    expect(keys.toSorted()).toEqual(
+      Array.from({ length: 20 }, (_, i) => `DASH-${41 + i}`).toSorted(),
+    );
+    expect(await readFile(join(dir, "projects/dash/key-counter"), "utf8")).toBe("60\n");
+  });
+});
+
+function ticketWithKey(key: string): Ticket {
+  return {
+    key,
+    type: "task",
+    title: `Ticket ${key}`,
+    status: "backlog",
+    created: "2026-11-30T10:00:00Z",
+    updated: "2026-11-30T10:00:00Z",
+    body: "",
+  };
+}
