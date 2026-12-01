@@ -94,6 +94,31 @@ export class History {
     }
   }
 
+  /**
+   * Runs `fn` while no write is in progress: it waits for the writes under way,
+   * and writes started meanwhile wait for it. Used to stage a commit, and to
+   * look at files without catching an engine write half done.
+   */
+  async exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    while (this.gate) await this.gate;
+    let open!: () => void;
+    this.gate = new Promise((resolve) => {
+      open = resolve;
+    });
+    try {
+      if (this.writers > 0) {
+        await new Promise<void>((resolve) => {
+          this.idle = resolve;
+        });
+        this.idle = undefined;
+      }
+      return await fn();
+    } finally {
+      this.gate = undefined;
+      open();
+    }
+  }
+
   /** Records a change made by `author`; it is committed with the next batch. */
   record(change: RecordedChange): void {
     const entry = this.pending.get(change.path);
@@ -138,6 +163,13 @@ export class History {
     }
   }
 
+  /** Stops the timer without committing, for a store that failed to open. */
+  stop(): void {
+    this.closed = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
   /** Commits what is pending and stops the timer. */
   async close(): Promise<void> {
     await this.flush().catch((error) => this.options.onError?.(error));
@@ -148,32 +180,22 @@ export class History {
 
   private async commit(): Promise<CommitSummary | undefined> {
     const seq = this.seq++;
-    let staged: string[];
+    let staged: readonly string[];
     let taken: Map<string, Pending>;
-    // Stage while no write is half done; writes started later wait.
-    let open!: () => void;
-    this.gate = new Promise((resolve) => {
-      open = resolve;
-    });
     try {
-      if (this.writers > 0) {
-        await new Promise<void>((resolve) => {
-          this.idle = resolve;
-        });
-        this.idle = undefined;
-      }
-      staged = await stageAll(this.options.root);
-      taken = new Map();
-      for (const [path, entry] of this.pending) {
-        if (entry.seq <= seq || staged.includes(path)) taken.set(path, entry);
-      }
-      for (const path of taken.keys()) this.pending.delete(path);
+      // Stage while no write is half done; writes started later wait.
+      [staged, taken] = await this.exclusive(async () => {
+        const staged = await stageAll(this.options.root);
+        const taken = new Map<string, Pending>();
+        for (const [path, entry] of this.pending) {
+          if (entry.seq <= seq || staged.includes(path)) taken.set(path, entry);
+        }
+        for (const path of taken.keys()) this.pending.delete(path);
+        return [staged, taken] as const;
+      });
     } catch (error) {
       this.retry(error);
       throw error;
-    } finally {
-      this.gate = undefined;
-      open();
     }
     if (staged.length === 0) {
       this.lastError = undefined;
@@ -201,7 +223,7 @@ export class History {
     }
     this.lastError = undefined;
     if (manual.length > 0) await this.options.onManual?.(manual);
-    return { message, paths: staged };
+    return { message, paths: [...staged] };
   }
 
   private mergeBack(path: string, entry: Pending): void {

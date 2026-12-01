@@ -167,6 +167,57 @@ describe("History", () => {
   });
 });
 
+describe("History.exclusive", () => {
+  test("waits for writes under way, and holds new ones until it is done", async () => {
+    const h = await open();
+    const events: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = h.write(
+      () => [],
+      async () => {
+        await held;
+        events.push("first write done");
+      },
+    );
+    await Bun.sleep(10);
+    const looking = h.exclusive(async () => {
+      events.push("exclusive starts");
+      await Bun.sleep(30);
+      events.push("exclusive ends");
+    });
+    await Bun.sleep(10);
+    const second = h.write(
+      () => [],
+      async () => {
+        events.push("second write");
+      },
+    );
+    await Bun.sleep(10);
+    expect(events).toEqual([]);
+    release();
+    await Promise.all([first, looking, second]);
+    expect(events).toEqual([
+      "first write done",
+      "exclusive starts",
+      "exclusive ends",
+      "second write",
+    ]);
+  });
+
+  test("stop() cancels a pending commit without committing", async () => {
+    const h = await open(30);
+    await put("projects/dash/tickets/DASH-1.md", "x");
+    h.record({ path: "projects/dash/tickets/DASH-1.md", author: "human" });
+    h.stop();
+    await Bun.sleep(100);
+    expect(await messages()).toEqual([]);
+    history = undefined;
+  });
+});
+
 describe("commit messages", () => {
   test("give a count for many tickets and name a lone file", () => {
     const many = Array.from({ length: 6 }, (_, i) => ({
