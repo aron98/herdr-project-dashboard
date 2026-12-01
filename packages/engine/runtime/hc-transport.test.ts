@@ -26,6 +26,7 @@ beforeEach(async () => {
       "terminal.list": ANSWERS["terminal.list"],
       "machine.exec": ANSWERS["machine.exec"],
       "terminal.send": ANSWERS["terminal.send.blocked"],
+      "server.status": ANSWERS["server.status"],
     }),
   );
   transport = new SpawnHcTransport({
@@ -106,7 +107,8 @@ describe("event subscription", () => {
       events.push(event);
       if (event.type === "finished") finished();
     });
-    expect(await stream.ready).toBe(988);
+    expect((await stream.ready).seq).toBe(988);
+    expect((await stream.ready).epoch.pid).toBe(3695121);
     await done;
     expect(events).toHaveLength(12);
     stream.close();
@@ -115,10 +117,34 @@ describe("event subscription", () => {
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l));
-    expect(requests[0]).toMatchObject({
+    // The status comes first, on the same connection: the same process.
+    expect(requests.map((r: { method: string }) => r.method)).toEqual([
+      "server.status",
+      "events.subscribe",
+    ]);
+    expect(requests[1]).toMatchObject({
       method: "events.subscribe",
       params: { labels: { "board.run": "rec1" } },
     });
+  });
+
+  test("a snapshot that arrives before the server status waits for it", async () => {
+    const seen: unknown[] = [];
+    const late = new SpawnHcTransport({
+      bin: FAKE_HC,
+      env: {
+        BUN: process.execPath,
+        FAKE_HC_ANSWERS: join(dir, "answers.json"),
+        FAKE_HC_EVENTS: EVENTS,
+        FAKE_HC_STATUS_LAST: "1",
+      },
+    });
+    const runtime = new HcRuntime(Topology.fromConfig({}), { transport: late });
+    const stream = runtime.events({}, (event) => seen.push(event.type));
+    expect((await stream.ready).epoch.pid).toBe(3695121);
+    expect(seen[0]).toBe("snapshot");
+    stream.close();
+    await stream.closed;
   });
 
   test("hc going away ends the stream with an error", async () => {

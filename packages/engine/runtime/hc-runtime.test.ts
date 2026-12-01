@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { Topology } from "../nodes/topology.ts";
-import { FakeTransport, recordedEvents } from "./fixtures.test-helpers.ts";
+import { answer, FakeTransport, recordedEvents } from "./fixtures.test-helpers.ts";
 import { HcRuntime } from "./hc-runtime.ts";
-import { RuntimeError, type RuntimeEvent } from "./types.ts";
+import type { Json } from "./hc-transport.ts";
+import { type EventCursor, RuntimeError, type RuntimeEvent } from "./types.ts";
 
 /** `self` is control and worker; `gpu-box` is the machine `server` (spike S3). */
 const topology = Topology.fromConfig({
@@ -12,9 +13,11 @@ const topology = Topology.fromConfig({
   },
 });
 
+const NOW_MS = 1796108300000;
+
 function setup() {
   const transport = new FakeTransport();
-  return { transport, runtime: new HcRuntime(topology, { transport }) };
+  return { transport, runtime: new HcRuntime(topology, { transport, now: () => NOW_MS }) };
 }
 
 async function rejection(promise: Promise<unknown>): Promise<RuntimeError> {
@@ -273,21 +276,37 @@ describe("talking to terminals", () => {
 });
 
 describe("events", () => {
-  function follow(name: "events-local" | "events-remote", since?: number) {
+  /** The recorded server.status: core 0123…, pid 3695121, up 76340656 ms at NOW_MS. */
+  const EPOCH = {
+    id: "0123456789abcdef0123456789abcdef",
+    pid: 3695121,
+    startedMs: NOW_MS - 76340656,
+  };
+
+  function follow(
+    name: "events-local" | "events-remote.constructed",
+    options: { cursor?: EventCursor; status?: Json } = {},
+  ) {
     const { transport, runtime } = setup();
     const events: RuntimeEvent[] = [];
     const stream = runtime.events(
-      { labels: { "board.run": "rec1" }, ...(since === undefined ? {} : { since }) },
+      { labels: { "board.run": "rec1" }, ...(options.cursor ? { cursor: options.cursor } : {}) },
       (event) => events.push(event),
     );
+    transport.subscription?.push(options.status ?? answer("server.status"));
     for (const message of recordedEvents(name)) transport.subscription?.push(message);
     return { transport, stream, events };
+  }
+
+  function status(changes: { pid?: number; uptime_ms?: number }): Json {
+    const recorded = answer("server.status") as { result: Json };
+    return { ...recorded, result: { ...recorded.result, ...changes } };
   }
 
   test("delivers the snapshot and every change of a run, in order", async () => {
     const { transport, stream, events } = follow("events-local");
     expect(transport.subscription?.params).toEqual({ labels: { "board.run": "rec1" } });
-    expect(await stream.ready).toBe(988);
+    expect(await stream.ready).toEqual({ epoch: EPOCH, seq: 988 });
     expect(events.map((e) => (e.type === "snapshot" ? "snapshot" : `${e.seq} ${e.type}`))).toEqual([
       "snapshot",
       "989 created",
@@ -302,7 +321,7 @@ describe("events", () => {
       "1000 status",
       "1001 finished",
     ]);
-    expect(events[0]).toEqual({ type: "snapshot", seq: 988, terminals: [] });
+    expect(events[0]).toEqual({ type: "snapshot", seq: 988, terminals: [], restarted: false });
     expect(events[1]).toMatchObject({
       type: "created",
       terminal: "t8d",
@@ -325,11 +344,11 @@ describe("events", () => {
       finishedMs: 1796108214436,
     });
     // The heartbeat after it carries no change but isn't an event either.
-    expect(stream.seq).toBe(1001);
+    expect(stream.cursor).toEqual({ epoch: EPOCH, seq: 1001 });
   });
 
   test("maps terminals on other machines to their node", async () => {
-    const { events } = follow("events-remote");
+    const { events } = follow("events-remote.constructed");
     const created = events[1];
     expect(created).toMatchObject({ type: "created", terminal: "server/t7c", node: "gpu-box" });
     if (created?.type !== "created") throw new Error("expected created");
@@ -338,9 +357,62 @@ describe("events", () => {
     expect(events.every((e) => e.type === "snapshot" || e.node === "gpu-box")).toBe(true);
   });
 
-  test("since drops events already seen", () => {
-    const { events } = follow("events-local", 996);
-    expect(events.map((e) => e.seq)).toEqual([988, 997, 998, 999, 1000, 1001]);
+  test("a cursor of the same process continues without a restart", () => {
+    const { events } = follow("events-local", { cursor: { epoch: EPOCH, seq: 900 } });
+    expect(events[0]).toMatchObject({ type: "snapshot", seq: 988, restarted: false });
+    expect(events).toHaveLength(12);
+  });
+
+  test("the same process read a little later is still the same", () => {
+    const later = { ...EPOCH, startedMs: EPOCH.startedMs + 1500 };
+    const { events } = follow("events-local", { cursor: { epoch: later, seq: 900 } });
+    expect(events[0]).toMatchObject({ restarted: false });
+  });
+
+  // Regression (PR #100 review): a cursor from before a herdr-core restart
+  // must not swallow the new process's events.
+  test("a cursor ahead of the snapshot means herdr-core restarted; no event is dropped", () => {
+    const { events } = follow("events-local", { cursor: { epoch: EPOCH, seq: 50_000 } });
+    expect(events[0]).toMatchObject({ type: "snapshot", seq: 988, restarted: true });
+    expect(events.map((e) => e.seq)).toEqual([
+      988, 989, 990, 991, 993, 995, 996, 997, 998, 999, 1000, 1001,
+    ]);
+  });
+
+  test("another core process (new pid) means a restart, whatever the seq", () => {
+    const { events, stream } = follow("events-local", {
+      cursor: { epoch: { ...EPOCH, pid: 42 }, seq: 10 },
+    });
+    expect(events[0]).toMatchObject({ restarted: true });
+    expect(events).toHaveLength(12);
+    expect(stream.cursor?.epoch.pid).toBe(3695121);
+  });
+
+  test("a process that started at another time is a restart, even with the same pid", () => {
+    const { events } = follow("events-local", {
+      cursor: { epoch: EPOCH, seq: 10 },
+      status: status({ uptime_ms: 1_000 }),
+    });
+    expect(events[0]).toMatchObject({ restarted: true });
+  });
+
+  test("ready gives the cursor of the snapshot's process", async () => {
+    const { transport, runtime } = setup();
+    const events: RuntimeEvent[] = [];
+    const stream = runtime.events({}, (event) => events.push(event));
+    transport.subscription?.push(answer("server.status"));
+    const [first] = recordedEvents("events-local");
+    transport.subscription?.push(first as Json);
+    expect((await stream.ready).epoch).toEqual(EPOCH);
+  });
+
+  test("an unreadable server status fails the subscription", async () => {
+    const { transport, runtime } = setup();
+    const stream = runtime.events({}, () => {});
+    transport.subscription?.push({ id: 0, jsonrpc: "2.0", result: { pid: 1 } });
+    transport.subscription?.push(recordedEvents("events-local")[0] as Json);
+    expect((await rejection(stream.ready)).kind).toBe("protocol");
+    expect((await stream.closed).error?.kind).toBe("protocol");
   });
 
   test("a missed notification brings a fresh snapshot", () => {
@@ -350,7 +422,7 @@ describe("events", () => {
       method: "missed",
       params: { seq: 1200, terminals: [{ ...base(), address: "t8d" }] },
     });
-    // Events from before the new snapshot are duplicates now.
+    // herdr-core: after a missed snapshot, ignore events not above its seq.
     transport.subscription?.push(eventMessage(1100, "turn", { state: "idle", turn: 9 }));
     transport.subscription?.push(eventMessage(1201, "turn", { state: "idle", turn: 9 }));
     expect(events.slice(-2).map((e) => [e.type, e.seq])).toEqual([
@@ -386,6 +458,14 @@ describe("events", () => {
     );
     const { error } = await stream.closed;
     expect(error?.kind).toBe("unavailable");
+  });
+
+  test("closing before the snapshot ends it without an error", async () => {
+    const { transport, runtime } = setup();
+    const stream = runtime.events({}, () => {});
+    stream.close();
+    transport.subscription?.end();
+    expect(await stream.closed).toEqual({});
   });
 
   test("close ends it without an error", async () => {

@@ -30,8 +30,10 @@ export interface HcSubscription {
 export interface HcTransport {
   call(method: string, params: Json, options?: CallOptions): Promise<unknown>;
   /**
-   * Subscribes to events. `onMessage` gets every message in order: the
-   * answer (`id` 1, with the snapshot), then the notifications.
+   * Subscribes to events. On the same connection, so from the same
+   * herdr-core process, it first asks `server.status`. `onMessage` gets every
+   * message in order: the status (`id` 0), the subscription's answer (`id`
+   * 1, with the snapshot), then the notifications.
    */
   subscribe(params: Json, onMessage: (message: Json) => void): HcSubscription;
   attach(terminal: string, options: AttachOptions): AttachSession;
@@ -64,6 +66,9 @@ export class SpawnHcTransport implements HcTransport {
 
   async call(method: string, params: Json, options: CallOptions = {}): Promise<unknown> {
     const proc = this.spawnConnect();
+    // Drained alongside stdout, so a chatty hc can't fill the pipe and stall.
+    const stderrText = new Response(proc.stderr).text();
+    stderrText.catch(() => {});
     const timeoutMs = options.timeoutMs ?? this.timeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
@@ -83,7 +88,7 @@ export class SpawnHcTransport implements HcTransport {
         if ("error" in message) throw parseRpcError(message.error);
         return message.result;
       }
-      const stderr = (await new Response(proc.stderr).text()).trim();
+      const stderr = (await stderrText).trim();
       throw new RuntimeError(
         "unavailable",
         `herdr-core ended ${method} without an answer${stderr ? `: ${stderr}` : ""}`,
@@ -107,6 +112,8 @@ export class SpawnHcTransport implements HcTransport {
       result.catch(() => {});
       return { result, closed: Promise.resolve(failure), close: () => {} };
     }
+    // Drained so a chatty hc can't fill the pipe and stall the stream.
+    new Response(proc.stderr).text().catch(() => {});
     let closing = false;
     let resolveResult: (value: unknown) => void = () => {};
     let rejectResult: (error: RuntimeError) => void = () => {};
@@ -119,13 +126,26 @@ export class SpawnHcTransport implements HcTransport {
     const closed = (async (): Promise<RuntimeError | undefined> => {
       let error: RuntimeError | undefined;
       try {
+        writeLine(proc, { jsonrpc: "2.0", id: 0, method: "server.status", params: {} });
         writeLine(proc, { jsonrpc: "2.0", id: 1, method: "events.subscribe", params });
+        // Everything waits for the status, which says which process this is.
+        let status = false;
+        const held: Json[] = [];
         for await (const line of lines(proc.stdout)) {
           const message = parseLine(line);
           if (!message) continue;
-          if (message.id === 1 && "error" in message) throw parseRpcError(message.error);
-          onMessage(message);
-          if (message.id === 1) resolveResult(message.result);
+          if ((message.id === 0 || message.id === 1) && "error" in message) {
+            throw parseRpcError(message.error);
+          }
+          if (!status && message.id !== 0) {
+            held.push(message);
+            continue;
+          }
+          for (const next of message.id === 0 ? [message, ...held.splice(0)] : [message]) {
+            status = true;
+            onMessage(next);
+            if (next.id === 1) resolveResult(next.result);
+          }
         }
         if (!closing) error = new RuntimeError("unavailable", "herdr-core ended the event stream");
       } catch (caught) {

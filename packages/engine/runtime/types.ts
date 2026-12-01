@@ -133,12 +133,42 @@ interface EventBase {
 }
 
 /**
+ * One run of the control node's herdr-core process. `seq` counts within one
+ * process only: a restart (`hc update`, `hc server restart`, a reboot) may
+ * start it again from a low number.
+ */
+export interface CoreEpoch {
+  /** herdr-core's permanent id (it survives restarts). */
+  id: string;
+  /** The core process. */
+  pid: number;
+  /** When the process started, ms since the epoch (from its uptime; ±1 s). */
+  startedMs: number;
+}
+
+/** Where a subscriber left off: a `seq` of one herdr-core process. */
+export interface EventCursor {
+  epoch: CoreEpoch;
+  seq: number;
+}
+
+/**
  * A change to one terminal. `snapshot` is the full state of the matching
  * terminals: first on subscribing, again after herdr-core dropped events for
- * a slow subscriber (`missed`).
+ * a slow subscriber (`missed`). After a snapshot, reconcile from it.
  */
 export type RuntimeEvent =
-  | { type: "snapshot"; seq: number; terminals: TerminalInfo[] }
+  | {
+      type: "snapshot";
+      seq: number;
+      terminals: TerminalInfo[];
+      /**
+       * The subscriber's cursor (`EventFilter.cursor`) belongs to another
+       * herdr-core process than this snapshot's, or lies ahead of it:
+       * herdr-core restarted, and changes in between are lost.
+       */
+      restarted: boolean;
+    }
   | (EventBase & { type: "created"; info: TerminalInfo })
   | (EventBase & { type: "status"; status: TerminalStatus | null })
   | (EventBase & { type: "turn"; turn: number; state: string })
@@ -158,26 +188,29 @@ export interface EventFilter {
   /** Only terminals carrying all of these labels. */
   labels?: Record<string, string>;
   /**
-   * Drop events with a `seq` at or below this cursor. herdr-core doesn't
-   * replay past events: after a reconnect the snapshot is the state to
-   * reconcile from, and the cursor only removes duplicates.
+   * Where a previous stream left off ({@link EventStream.cursor}). herdr-core
+   * doesn't replay events: every subscription starts with a snapshot, and
+   * only events after the snapshot's `seq` follow. The cursor only tells
+   * whether the snapshot comes from the same herdr-core process; if not (or
+   * if its `seq` is ahead of the snapshot's), the snapshot says `restarted`.
+   * Events are never dropped because of a cursor.
    */
-  since?: number;
+  cursor?: EventCursor;
 }
 
 export type EventListener = (event: RuntimeEvent) => void;
 
 /** A live subscription to terminal changes. */
 export interface EventStream {
-  /** Resolves with the first snapshot's `seq` once subscribed. */
-  readonly ready: Promise<number>;
+  /** Resolves with the first snapshot's cursor once subscribed. */
+  readonly ready: Promise<EventCursor>;
   /**
    * Resolves when the stream ends: after {@link close}, or with the error that
    * ended it (herdr-core went away). Callers reconnect and reconcile (§7.8).
    */
   readonly closed: Promise<{ error?: RuntimeError }>;
-  /** The highest `seq` seen so far. */
-  readonly seq: number;
+  /** The last event's cursor, to pass to the next subscription; `undefined` before the snapshot. */
+  readonly cursor: EventCursor | undefined;
   close(): void;
 }
 

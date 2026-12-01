@@ -16,7 +16,7 @@ export const ANSWERS: Record<string, Json> = JSON.parse(
 );
 
 /** A recorded event subscription: the answer, then the notifications. */
-export function recordedEvents(name: "events-local" | "events-remote"): Json[] {
+export function recordedEvents(name: "events-local" | "events-remote.constructed"): Json[] {
   return readFileSync(join(FIXTURES, `${name}.jsonl`), "utf8")
     .split("\n")
     .filter((line) => line.trim() !== "")

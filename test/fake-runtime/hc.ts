@@ -6,7 +6,8 @@
  *   by the request's). `events.subscribe` answers with the first line of the
  *   JSONL file `$FAKE_HC_EVENTS`, then sends its other lines and stays open
  *   until stdin closes. Every request is appended to `$FAKE_HC_LOG`.
- *   Two methods test failure: `test.silent` never answers, `test.die` writes
+ *   With `$FAKE_HC_STATUS_LAST`, `server.status` is answered after the
+ *   subscription's answer. Two methods test failure: `test.silent` never answers, `test.die` writes
  *   to stderr and exits.
  * - `hc attach [--history N] [--observe] <t>` echoes what is typed as
  *   `echo:<text>` and detaches on ctrl+\.
@@ -30,6 +31,7 @@ async function connect(): Promise<void> {
     : {};
   const write = (message: Json) => process.stdout.write(`${JSON.stringify(message)}\n`);
   let buffer = "";
+  let deferred: Json | undefined;
   for await (const chunk of process.stdin) {
     buffer += chunk.toString();
     let newline = buffer.indexOf("\n");
@@ -41,6 +43,11 @@ async function connect(): Promise<void> {
         appendFileSync(process.env.FAKE_HC_LOG, `${JSON.stringify(request)}\n`);
       }
       const method = String(request.method);
+      // FAKE_HC_STATUS_LAST: answer server.status only after the next request.
+      if (method === "server.status" && process.env.FAKE_HC_STATUS_LAST && !deferred) {
+        deferred = { ...(answers[method] as Json), id: request.id };
+        continue;
+      }
       if (method === "test.silent") continue;
       if (method === "test.die") {
         process.stderr.write("fake hc: lost the core\n");
@@ -52,6 +59,7 @@ async function connect(): Promise<void> {
           .filter((line) => line.trim() !== "")
           .map((line) => JSON.parse(line) as Json);
         write({ ...first, id: request.id });
+        if (deferred) write(deferred);
         for (const message of rest) write(message);
         continue;
       }

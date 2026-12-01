@@ -1,5 +1,11 @@
 {
-  "_about": "Answers of herdr-core 0.1.22 over `hc connect` (JSON-RPC), recorded on 2026-12-01 with a fake agent; paths neutralised. The `server/\u2026` terminal and the machines follow spikes S3 and S6, whose machines aren't available to record from.",
+  "_about": "Recorded: answers of herdr-core 0.1.22 over `hc connect` (JSON-RPC) on 2026-12-01, from a fake agent on the control node, with paths, names and ids neutralised. CONSTRUCTED, not recorded: `terminal.run.remote`, `terminal.run.machine_unknown`'s machine name, the `server/t7c` terminal in `terminal.list`, and every machine in `terminal.list` and `machine.list`; they follow hc schema and spikes S3 and S6, because no worker machine was available. Recording against real workers is M5.9 (#52).",
+  "_constructed": [
+    "terminal.run.remote",
+    "terminal.run.machine_unknown",
+    "terminal.list (server/t7c, machines)",
+    "machine.list"
+  ],
   "terminal.run": {
     "id": 1,
     "jsonrpc": "2.0",
@@ -437,6 +443,38 @@
       "template": null,
       "title": "",
       "turn": 2
+    }
+  },
+  "server.status": {
+    "id": 0,
+    "jsonrpc": "2.0",
+    "result": {
+      "core": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "name": "homelab"
+      },
+      "finished": 0,
+      "holder": {
+        "current": true,
+        "instance": "f5d11e38a73625a637f451150d7ee88e",
+        "pid": 3695465,
+        "terminals": 2
+      },
+      "holders": [
+        {
+          "current": true,
+          "instance": "f5d11e38a73625a637f451150d7ee88e",
+          "pid": 3695465,
+          "terminals": 2
+        }
+      ],
+      "installed_by": null,
+      "keeps_running_after_logout": true,
+      "logout_linger_user": "dev",
+      "live": 7,
+      "pid": 3695121,
+      "uptime_ms": 76340656,
+      "version": "0.1.22"
     }
   }
 }

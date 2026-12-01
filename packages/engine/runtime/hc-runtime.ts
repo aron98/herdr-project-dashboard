@@ -6,6 +6,7 @@
  */
 import type { Topology } from "../nodes/topology.ts";
 import {
+  parseEpoch,
   parseExecResult,
   parseMachines,
   parseNotification,
@@ -14,6 +15,7 @@ import {
   parseSnapshotSeq,
   parseTerminal,
   parseTerminals,
+  sameEpoch,
 } from "./hc-protocol.ts";
 import {
   type HcTransport,
@@ -24,6 +26,8 @@ import {
 import {
   type AttachOptions,
   type AttachSession,
+  type CoreEpoch,
+  type EventCursor,
   type EventFilter,
   type EventListener,
   type EventStream,
@@ -43,6 +47,8 @@ import {
 export interface HcRuntimeOptions extends SpawnHcOptions {
   /** How to reach herdr-core; `hc connect` by default. */
   transport?: HcTransport;
+  /** Clock in ms, for tests. */
+  now?: () => number;
 }
 
 /** herdr-core's own default for `exec`. */
@@ -52,12 +58,14 @@ const CALL_MARGIN_MS = 15_000;
 
 export class HcRuntime implements NodeRuntime {
   private readonly transport: HcTransport;
+  private readonly now: () => number;
 
   constructor(
     private readonly topology: Topology,
     options: HcRuntimeOptions = {},
   ) {
     this.transport = options.transport ?? new SpawnHcTransport(options);
+    this.now = options.now ?? Date.now;
   }
 
   async exec(node: string, argv: string[], options: ExecOptions = {}): Promise<ExecResult> {
@@ -105,48 +113,91 @@ export class HcRuntime implements NodeRuntime {
 
   events(filter: EventFilter, listener: EventListener): EventStream {
     const topology = this.topology;
-    let seq = filter.since ?? -1;
+    let epoch: CoreEpoch | undefined;
+    // Only events after the latest snapshot's `seq` follow (herdr-core's
+    // contract); anything at or below it is a duplicate.
+    let floor = -1;
+    let cursor: EventCursor | undefined;
+    let closing = false;
+    let resolveReady: (cursor: EventCursor) => void = () => {};
+    let rejectReady: (error: RuntimeError) => void = () => {};
+    const ready = new Promise<EventCursor>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+    ready.catch(() => {});
+    const snapshot = (seq: number, terminals: TerminalInfo[], restarted: boolean) => {
+      if (!epoch) throw new RuntimeError("protocol", "a snapshot came before the server status");
+      floor = seq;
+      cursor = { epoch, seq };
+      listener({ type: "snapshot", seq, terminals, restarted });
+    };
     const deliver = (message: Json) => {
+      if (message.id === 0) {
+        epoch = parseEpoch(message.result, this.now());
+        return;
+      }
       if (message.id === 1) {
-        // The answer: the snapshot of matching terminals.
-        const snapshot = parseSnapshotSeq(message.result);
-        seq = Math.max(seq, snapshot);
-        listener({
-          type: "snapshot",
-          seq: snapshot,
-          terminals: parseTerminals(message.result, topology),
-        });
+        const seq = parseSnapshotSeq(message.result);
+        const previous = filter.cursor;
+        const restarted =
+          previous !== undefined &&
+          epoch !== undefined &&
+          (!sameEpoch(previous.epoch, epoch) || previous.seq > seq);
+        snapshot(seq, parseTerminals(message.result, topology), restarted);
+        if (cursor) resolveReady(cursor);
         return;
       }
       const event = parseNotification(message, topology);
       if (!event || event.type === "heartbeat") return;
       if (event.type === "snapshot") {
-        seq = Math.max(seq, event.seq);
-        listener(event);
+        snapshot(event.seq, event.terminals, false);
         return;
       }
-      if (event.seq <= seq) return;
-      seq = event.seq;
+      if (event.seq <= floor || !epoch) return;
+      floor = event.seq;
+      cursor = { epoch, seq: event.seq };
       listener(event);
     };
     const subscription = this.transport.subscribe({ labels: filter.labels ?? {} }, (message) => {
       try {
         deliver(message);
       } catch (error) {
+        if (message.id === 0 || message.id === 1) {
+          // Without the status or the snapshot the stream is useless.
+          rejectReady(
+            error instanceof RuntimeError
+              ? error
+              : new RuntimeError("protocol", `unreadable subscription: ${String(error)}`),
+          );
+          subscription.close();
+          return;
+        }
         // One unreadable event must not end the stream.
         console.error("node runtime: skipped an event:", error);
       }
     });
-    const ready = subscription.result.then(parseSnapshotSeq);
-    ready.catch(() => {});
-    const closed = subscription.closed.then((error) => (error ? { error } : {}));
+    subscription.result.catch((error: RuntimeError) => rejectReady(error));
+    const closed = Promise.all([subscription.closed, ready.catch((error) => error)]).then(
+      ([error, readiness]) => {
+        if (closing) return {};
+        if (error) return { error };
+        // A subscription closed because its answer was unreadable.
+        if (readiness instanceof RuntimeError) return { error: readiness };
+        return {};
+      },
+    );
     return {
       ready,
       closed,
-      get seq() {
-        return seq;
+      get cursor() {
+        return cursor;
       },
-      close: () => subscription.close(),
+      close: () => {
+        closing = true;
+        rejectReady(new RuntimeError("closed", "the event stream was closed"));
+        subscription.close();
+      },
     };
   }
 

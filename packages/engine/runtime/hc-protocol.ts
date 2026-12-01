@@ -6,6 +6,7 @@
  */
 import type { Topology } from "../nodes/topology.ts";
 import {
+  type CoreEpoch,
   type ExecResult,
   type MachineState,
   type ReadResult,
@@ -169,6 +170,31 @@ export function parseReadResult(value: unknown): ReadResult {
   return { text: str(json.text) ?? "", complete: json.complete !== false };
 }
 
+/**
+ * The herdr-core process from `server.status`: its permanent id, its pid,
+ * and when it started (`nowMs` minus its uptime).
+ */
+export function parseEpoch(value: unknown, nowMs: number): CoreEpoch {
+  const json = object(value, "a server status");
+  const core = object(json.core, "a server status's core");
+  const pid = num(json.pid);
+  const uptime = num(json.uptime_ms);
+  if (pid === undefined || uptime === undefined) {
+    throw protocolError("a server status lacks pid or uptime_ms");
+  }
+  return { id: requiredString(core, "id", "a core"), pid, startedMs: nowMs - uptime };
+}
+
+/** How far apart two readings of one process's start may be (uptime is read at different times). */
+const START_TOLERANCE_MS = 5_000;
+
+/** Whether two epochs are the same herdr-core process. */
+export function sameEpoch(a: CoreEpoch, b: CoreEpoch): boolean {
+  return (
+    a.id === b.id && a.pid === b.pid && Math.abs(a.startedMs - b.startedMs) <= START_TOLERANCE_MS
+  );
+}
+
 /** The `seq` of `events.subscribe`'s answer. */
 export function parseSnapshotSeq(value: unknown): number {
   const seq = num(object(value, "a subscription").seq);
@@ -195,6 +221,7 @@ export function parseNotification(
         type: "snapshot",
         seq: num(params.seq) ?? 0,
         terminals: Array.isArray(params.terminals) ? parseTerminals(params, topology) : [],
+        restarted: false,
       };
     default:
       return undefined;
