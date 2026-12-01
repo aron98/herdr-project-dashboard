@@ -447,8 +447,12 @@ max_agents = 4
 ```
 
 - The control node's herdr-core must know every worker (`hc machine add`).
-- The engine checks every worker's reachability and shows unreachable ones in
-  `/v1/health`, in the pulse and on affected cards.
+- The engine checks every worker's reachability (at start-up, every 30 s,
+  and on each `GET /v1/nodes`) and shows unreachable ones in `/v1/health`,
+  in the pulse and on affected cards. The control node is reachable when its
+  herdr-core answers; a worker when the control node's herdr-core knows its
+  machine and is connected to it (`hc machine ls`). When the control node's
+  herdr-core doesn't answer, no node is reachable.
 - Workers need to reach the control node's API. In the remote-control
   topology, that is the same private network the clients use.
 
@@ -459,14 +463,30 @@ interface:
 
 | Operation | Purpose | herdr-core implementation |
 |---|---|---|
-| `exec(node, argv, cwd)` | Run a command and get its output | `hc exec --on <node>` |
-| `start(node, argv, cwd, labels, env)` | Start a kept terminal | `hc run --on <node> --bg --keep --label …` |
-| `list(node, labels)` | List terminals, finished ones too | `hc ls --json --all` |
-| `events()` | Status and lifecycle changes of terminals | `hc events` |
-| `send(terminal, text)` | Type a message into a terminal | `hc send` |
-| `read(terminal, lines)` | Screen and history as text | `hc read` |
-| `attach(terminal)` | A raw, bidirectional terminal stream | `hc connect` (framed stream) |
-| `kill(terminal)` | End a terminal | `hc kill` |
+| `exec(node, argv, cwd, env)` | Run a command and get its output | `machine.exec` (`hc exec --on <node>`) |
+| `start(node, argv, cwd, labels, env)` | Start a kept terminal, without a parent | `terminal.run` (`hc run --on <node> --bg --keep --no-parent --label …`) |
+| `list(node, labels)` | List terminals, finished ones too | `terminal.list` (`hc ls --all --label …`) |
+| `machines()` | The control node's machines and their state, for reachability | `machine.list` (`hc machine ls`) |
+| `events(labels)` | Status and lifecycle changes of terminals | `events.subscribe` (`hc events --label …`) |
+| `send(terminal, text)` | Type a message into a terminal | `terminal.send` (`hc send`) |
+| `keys(terminal, keys)` | Press keys; text arrives verbatim (§7.6) | `terminal.keys` (`hc keys`) |
+| `read(terminal, lines)` | Screen and history as text | `terminal.read` (`hc read`) |
+| `attach(terminal)` | A raw, bidirectional terminal stream | `hc attach` in a pseudo-terminal |
+| `kill(terminal)` | End a terminal | `terminal.kill` (`hc kill`) |
+
+The adapter speaks herdr-core's JSON-RPC API through `hc connect` (one
+connection per call, one kept open per event subscription), not the
+commands in brackets, which do the same: the API gives full terminal
+records (`hc ls --json` leaves out labels), sets a run's environment
+without putting it in its argv (`hc run` has no `--env`), and returns errors
+with a stable `kind` (`not_found`, `machine_unknown`, `blocked`, …). Terminal
+streams need the API's framed mode, so `attach` runs `hc attach` in a
+pseudo-terminal instead.
+
+Nodes are named as in the config; the adapter maps them to herdr-core: the
+control node is herdr-core's own (no `--on`), a worker is `--on` its
+`runtime` (default: its name). Addresses are herdr-core's: `t7` on the
+control node, `gpu-box/t7` on a worker.
 
 herdr-core is the only planned implementation. The interface exists so the
 rest of the engine is written against nodes and terminals, not against `hc`
@@ -1052,8 +1072,10 @@ Profiles can point to their own template (§12.3).
 
 - The engine follows `hc events --label board.project=…` on the control node.
   It receives `created`, `status`, `turn`, `labels`, `foreground` and
-  `finished` events for terminals on every worker, each with a `seq` it keeps
-  as a resume cursor (spike S3). A `turn` event (the status left `working`)
+  `finished` events for terminals on every worker, each with a `seq` (spike
+  S3). herdr-core doesn't replay past events: a new subscription starts with
+  a snapshot of the matching terminals, and the `seq` only drops events
+  already seen. A `turn` event (the status left `working`)
   starts the stop-grace timer. Status changes map onto runs:
 
 | hc agent status | Run state | Inbox |
@@ -1655,6 +1677,27 @@ Read responses (D45), all JSON objects:
   details list the file's problems.
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
   other state in workflow order, allowed or with the reasons of §6.2.
+
+`GET /v1/nodes` checks the nodes and answers every configured node:
+
+```json
+{
+  "checked_at": "2026-12-01T08:00:00.000Z",
+  "nodes": [
+    { "node": "self", "roles": ["control", "worker"], "runtime": null, "max_agents": null,
+      "reachable": true, "state": "connected", "message": null, "running_agents": 1, "ssh": null },
+    { "node": "gpu-box", "roles": ["worker"], "runtime": "gpu-box", "max_agents": 4,
+      "reachable": false, "state": "unreachable", "message": "machine gpu-box is unreachable: …",
+      "running_agents": 0, "ssh": { "host": "gpu-box", "target": "dev@gpu-box", "via": false } }
+  ]
+}
+```
+
+`state` is herdr-core's (`connected`, `connecting`, `needs_login`,
+`unreachable`), or `unknown` for a machine the control node's herdr-core
+doesn't know; `message` says what to do. `running_agents` counts live
+terminals with a `board.run` label. `ssh` is how the control node reaches
+the worker, for `board nodes connect` (§7.10).
 
 ### 13.4 CLI
 
