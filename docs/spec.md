@@ -448,11 +448,14 @@ max_agents = 4
 
 - The control node's herdr-core must know every worker (`hc machine add`).
 - The engine checks every worker's reachability (at start-up, every 30 s,
-  and on each `GET /v1/nodes`) and shows unreachable ones in `/v1/health`,
+  and on each `GET /v1/nodes`; concurrent checks share one) and shows
+  unreachable ones in `/v1/health`,
   in the pulse and on affected cards. The control node is reachable when its
   herdr-core answers; a worker when the control node's herdr-core knows its
   machine and is connected to it (`hc machine ls`). When the control node's
-  herdr-core doesn't answer, no node is reachable.
+  herdr-core doesn't answer, no node is reachable. Until the first check,
+  reachability is unknown, and `/v1/health` says so. Starting the checks
+  with the engine comes with the engine's start-up (M2.7).
 - Workers need to reach the control node's API. In the remote-control
   topology, that is the same private network the clients use.
 
@@ -1074,8 +1077,14 @@ Profiles can point to their own template (§12.3).
   It receives `created`, `status`, `turn`, `labels`, `foreground` and
   `finished` events for terminals on every worker, each with a `seq` (spike
   S3). herdr-core doesn't replay past events: a new subscription starts with
-  a snapshot of the matching terminals, and the `seq` only drops events
-  already seen. A `turn` event (the status left `working`)
+  a snapshot of the matching terminals, and only events after its `seq`
+  follow. A `seq` counts within one herdr-core process: a restart
+  (`hc update`, `hc server restart`, a reboot) may start it again. The
+  engine keeps a cursor (the process, from `server.status` on the
+  subscription's own connection, and the `seq`); when a new subscription's
+  process differs or its `seq` is behind the cursor, herdr-core restarted,
+  changes in between are lost, and the engine reconciles from the snapshot.
+  Events are never dropped because of an old cursor. A `turn` event (the status left `working`)
   starts the stop-grace timer. Status changes map onto runs:
 
 | hc agent status | Run state | Inbox |
@@ -1642,6 +1651,8 @@ the cause.
   "status": "degraded",
   "version": "0.3.0",
   "started_at": "2026-12-01T08:00:00.000Z",
+  "node_reachability": "checked",
+  "nodes_checked_at": "2026-12-01T08:00:30.000Z",
   "problems": {
     "invalid_files": [
       { "path": "projects/dash/tickets/DASH-7.md", "message": "…", "field": "status", "line": 4 }
@@ -1654,6 +1665,9 @@ the cause.
 `status` is `ok` with no problems and `degraded` otherwise; the engine runs
 either way. An invalid file's `path` is relative to the data folder, except
 the global `workflow.toml`'s (§5.6); `field` and `line` are given when known.
+`node_reachability` is `unknown` (and `nodes_checked_at` `null`) until the
+nodes were first checked; `unreachable_nodes` is then empty but says nothing,
+and the status doesn't count it as a problem.
 
 Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the
@@ -1683,6 +1697,7 @@ Read responses (D45), all JSON objects:
 ```json
 {
   "checked_at": "2026-12-01T08:00:00.000Z",
+  "running_agents_error": null,
   "nodes": [
     { "node": "self", "roles": ["control", "worker"], "runtime": null, "max_agents": null,
       "reachable": true, "state": "connected", "message": null, "running_agents": 1, "ssh": null },
@@ -1696,8 +1711,9 @@ Read responses (D45), all JSON objects:
 `state` is herdr-core's (`connected`, `connecting`, `needs_login`,
 `unreachable`), or `unknown` for a machine the control node's herdr-core
 doesn't know; `message` says what to do. `running_agents` counts live
-terminals with a `board.run` label. `ssh` is how the control node reaches
-the worker, for `board nodes connect` (§7.10).
+terminals with a `board.run` label; it is `null` on every node when the
+terminals couldn't be listed, and `running_agents_error` says why. `ssh`
+is how the control node reaches the worker, for `board nodes connect` (§7.10).
 
 ### 13.4 CLI
 
