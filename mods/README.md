@@ -16,7 +16,10 @@ Mods can't import from outside their folder at run time, so every mod folder
   WebSocket with the long poll as fallback, and keeps the view's data in
   resources that reload when the feed names a change.
 - `lib/board-io.js`: wires the client to the app (`createBoardClient`,
-  `startBoardClient`).
+  `startBoardClient`, `postInboxToasts`).
+- `lib/board-toasts.js`: toasts for new inbox items (spec §3.2): which kinds,
+  what they say and the command they run. The ids already seen are shared
+  between mods, so each toast goes out once whichever mods post them.
 
 Edit the sources in `shared/`, never the copies, then run
 `bun run build:mods`. The copies are committed; `mods/build.test.ts` fails

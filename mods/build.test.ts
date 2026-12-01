@@ -11,7 +11,7 @@ describe("the committed mods", () => {
 
   test("every mod gets the contract and the shared modules", async () => {
     const names = [...(await libFiles()).keys()].sort();
-    expect(names).toEqual(["board-client.js", "board-io.js", "contract.js"]);
+    expect(names).toEqual(["board-client.js", "board-io.js", "board-toasts.js", "contract.js"]);
     expect((await modFolders()).length).toBeGreaterThan(0);
   });
 });
