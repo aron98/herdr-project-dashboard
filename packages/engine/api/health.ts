@@ -19,7 +19,7 @@ export interface Health {
   /** When the server started, ISO 8601. */
   started_at: string;
   problems: {
-    /** Files in the data folder that couldn't be loaded; paths are relative to it. */
+    /** Files that couldn't be loaded: paths are relative to the data folder, except the global `workflow.toml`'s. */
     invalid_files: StoreProblem[];
     /** Nodes the engine can't reach (§4.3). */
     unreachable_nodes: { node: string; message: string }[];

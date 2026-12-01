@@ -22,7 +22,11 @@ import { isTempFile } from "./atomic.ts";
 import { type CounterProblem, isNotFound, KeyCounter, keyNumber } from "./keys.ts";
 import type { DataFolder } from "./layout.ts";
 
-/** A file the engine couldn't use, and why. `path` is relative to the data folder. */
+/**
+ * A file the engine couldn't use, and why. `path` is relative to the data
+ * folder; for the global `workflow.toml`, which lives outside it, it is that
+ * file's path as given in {@link LoadOptions.globalWorkflowPath}.
+ */
 export interface StoreProblem {
   path: string;
   message: string;
@@ -45,7 +49,12 @@ export interface LoadOptions {
   global?: GlobalConfig | undefined;
   /** Text of the global `workflow.toml` (§6.4), if there is one. */
   globalWorkflow?: string | null | undefined;
+  /** Where the global `workflow.toml` is, for problems in it. */
+  globalWorkflowPath?: string | undefined;
 }
+
+/** The global workflow's path in problems when {@link LoadOptions.globalWorkflowPath} isn't given. */
+export const GLOBAL_WORKFLOW_FILE = "~/.config/herdr-board/workflow.toml";
 
 export interface LoadResult {
   /** Projects by slug, in slug order. */
@@ -61,8 +70,16 @@ export async function loadProjects(
   const problems: StoreProblem[] = [];
   const projects = new Map<string, LoadedProject>();
   const prefixes = new Map<string, string>();
-  const report = (path: string, issues: readonly FileIssue[]) => {
-    for (const issue of issues) problems.push(problem(folder, path, issue));
+  const seen = new Set<string>();
+  const report = (path: string, issues: readonly FileIssue[], outside = false) => {
+    for (const issue of issues) {
+      const entry = problem(folder, path, issue, outside);
+      const id = JSON.stringify(entry);
+      // A problem in the global workflow is found once per project; report it once.
+      if (outside && seen.has(id)) continue;
+      seen.add(id);
+      problems.push(entry);
+    }
   };
 
   const slugs = (await entries(folder.projects)).filter((e) => e.isDirectory()).map((e) => e.name);
@@ -96,7 +113,7 @@ async function loadProject(
   folder: DataFolder,
   slug: string,
   options: LoadOptions,
-  report: (path: string, issues: readonly FileIssue[]) => void,
+  report: (path: string, issues: readonly FileIssue[], outside?: boolean) => void,
 ): Promise<LoadedProject | undefined> {
   const settingsPath = folder.projectFile(slug);
   const settingsText = await readText(settingsPath);
@@ -122,10 +139,25 @@ async function loadProject(
     profiles: [...profiles],
   });
   if (!workflow.ok) {
+    const globalPath = options.globalWorkflowPath ?? GLOBAL_WORKFLOW_FILE;
+    let fromGlobal = false;
     for (const p of workflow.problems) {
+      if (p.source === "global") {
+        fromGlobal = true;
+        report(globalPath, [{ path: p.path, message: p.message }], true);
+        continue;
+      }
       const where = p.source === "project" ? workflowPath : settingsPath;
       report(where, [
         { path: p.path, message: `${p.source} workflow: ${p.message}; the project is not loaded` },
+      ]);
+    }
+    if (fromGlobal) {
+      report(folder.project(slug), [
+        {
+          path: "",
+          message: `the global workflow (${globalPath}) has problems; the project is not loaded`,
+        },
       ]);
     }
     return undefined;
@@ -187,9 +219,14 @@ async function loadProject(
   return { project, tickets, schedules, counter };
 }
 
-function problem(folder: DataFolder, path: string, issue: FileIssue): StoreProblem {
+function problem(
+  folder: DataFolder,
+  path: string,
+  issue: FileIssue,
+  outside = false,
+): StoreProblem {
   return {
-    path: relative(folder.root, path),
+    path: outside ? path : relative(folder.root, path),
     message: issue.message,
     ...(issue.path ? { field: issue.path } : {}),
     ...(issue.line !== undefined ? { line: issue.line } : {}),

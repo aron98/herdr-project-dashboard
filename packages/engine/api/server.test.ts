@@ -113,6 +113,25 @@ describe("GET /v1/health", () => {
   });
 });
 
+test("GET /v1/health reports problems in the global workflow against that file", async () => {
+  await put("projects/dash/project.toml", PROJECT);
+  const globalPath = join(dir, "global-workflow.toml");
+  store = await Store.open({
+    dataDir: dir,
+    globalWorkflow: "states = [\n",
+    globalWorkflowPath: globalPath,
+  });
+  server = startServer({ store, humanToken: TOKEN, bind: "127.0.0.1:0" });
+  const health = (await (await get("/v1/health", auth)).json()) as Health;
+  expect(health.status).toBe("degraded");
+  const global = health.problems.invalid_files.filter((p) => p.path === globalPath);
+  expect(global).toHaveLength(1);
+  expect(global[0]?.message).toContain("invalid TOML");
+  expect(health.problems.invalid_files.map((p) => p.path)).not.toContain(
+    "projects/dash/project.toml",
+  );
+});
+
 describe("routing and errors", () => {
   test("paths outside /v1 are 404 (the web board comes later)", async () => {
     await start();
