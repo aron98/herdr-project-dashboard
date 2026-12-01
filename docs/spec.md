@@ -780,7 +780,9 @@ Update all direct dependencies to their latest minor versions…
   settings or workflow edit) keeps that last valid version too. Invalid
   settings or workflow edits likewise keep the project as it was loaded. A
   project folder deleted by hand is unloaded and reported as a problem in the
-  engine's status until it comes back.
+  engine's status until it comes back. Review rounds and drafts edited by
+  hand are reloaded the same way. A ticket whose state was changed by hand has
+  no known entry time (§11) until that change is committed.
 - `runtime/` and the temporary files of atomic writes are not committed.
 
 ---

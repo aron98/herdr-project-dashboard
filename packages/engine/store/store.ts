@@ -25,7 +25,14 @@ import { ChangeLog } from "./changes.ts";
 import { type Author, History } from "./commits.ts";
 import { enteredTimes } from "./history.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
-import { DataFolder, GITIGNORE_LINES, KEY_COUNTER_FILE, PROJECTS_DIR } from "./layout.ts";
+import {
+  DataFolder,
+  DRAFTS_DIR,
+  GITIGNORE_LINES,
+  KEY_COUNTER_FILE,
+  PROJECTS_DIR,
+  REVIEWS_DIR,
+} from "./layout.ts";
 import {
   type LoadedProject,
   type LoadOptions,
@@ -412,6 +419,8 @@ export class Store {
       else files.push({ ...where, path });
     }
     for (const slug of projects) await this.reloadProject(slug);
+    const reviews = new Set<string>();
+    const drafts = new Set<string>();
     for (const file of files) {
       if (projects.has(file.slug)) continue;
       const project = this.loaded.get(file.slug);
@@ -424,7 +433,46 @@ export class Store {
       if (file.kind === "ticket") await this.reloadTicket(project, file.path);
       else if (file.kind === "schedule") await this.reloadSchedule(project, file.path);
       else if (file.kind === "counter") await this.reloadCounter(project, file.path);
+      else if (file.kind === "review") reviews.add(file.slug);
+      else if (file.kind === "draft") drafts.add(file.slug);
     }
+    for (const slug of reviews) if (!projects.has(slug)) await this.reloadReviews(slug);
+    for (const slug of drafts) if (!projects.has(slug)) await this.reloadDrafts(slug);
+  }
+
+  /** Reads a project's review rounds again; each ticket whose rounds changed goes to the feed. */
+  private async reloadReviews(slug: string): Promise<void> {
+    const records = this.records.get(slug);
+    if (!records) return;
+    this.clearProblems(`${PROJECTS_DIR}/${slug}/${REVIEWS_DIR}/`);
+    const before = new Map<string, string>();
+    for (const r of records.reviews) {
+      before.set(r.ticket, `${before.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
+    }
+    records.reviews = await loadReviews(this.folder, slug, (p) => this.addProblem(p));
+    const after = new Map<string, string>();
+    for (const r of records.reviews) {
+      after.set(r.ticket, `${after.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
+    }
+    const keys = new Set([...before.keys(), ...after.keys()]);
+    for (const key of [...keys].sort()) {
+      if (before.get(key) !== after.get(key)) {
+        this.changes.record({ kind: "ticket", project: slug, key });
+      }
+    }
+  }
+
+  /** Reads a project's drafts again. */
+  private async reloadDrafts(slug: string): Promise<void> {
+    const records = this.records.get(slug);
+    if (!records) return;
+    this.clearProblems(`${PROJECTS_DIR}/${slug}/${DRAFTS_DIR}/`);
+    records.drafts = await loadDrafts(this.folder, slug, (p) => this.addProblem(p));
+    this.changes.record({ kind: "project", project: slug });
+  }
+
+  private clearProblems(prefix: string): void {
+    for (const path of [...this.found.keys()]) if (path.startsWith(prefix)) this.found.delete(path);
   }
 
   /** Where a path is in the data folder, if it is something the store loads. */
@@ -439,6 +487,8 @@ export class Store {
     if (rest === KEY_COUNTER_FILE) return { slug, kind: "counter" };
     if (/^tickets\/[^/]+\.md$/.test(rest)) return { slug, kind: "ticket" };
     if (/^schedules\/[^/]+\.md$/.test(rest)) return { slug, kind: "schedule" };
+    if (rest.startsWith(`${REVIEWS_DIR}/`)) return { slug, kind: "review" };
+    if (rest.startsWith(`${DRAFTS_DIR}/`)) return { slug, kind: "draft" };
     return undefined;
   }
 
@@ -447,11 +497,16 @@ export class Store {
     const key = rel.slice(rel.lastIndexOf("/") + 1, -".md".length);
     this.found.delete(rel);
     const slug = project.project.slug;
+    const entered = this.records.get(slug)?.entered;
     if (!(await isFile(path))) {
       project.tickets.delete(key);
+      entered?.delete(key);
     } else {
       const loaded = await loadTicketFile(path, project.project.key_prefix);
       if (loaded.ok) {
+        // A state changed by hand has no known entry time until it is committed;
+        // its `updated` time stands in (§11).
+        if (project.tickets.get(key)?.status !== loaded.value.status) entered?.delete(key);
         project.tickets.set(key, loaded.value);
         await project.counter.observe(key);
       } else {
@@ -508,6 +563,7 @@ export class Store {
     if (!(await isDirectory(this.folder.project(slug)))) {
       // Deleted by hand: unloaded, and reported until it comes back (§5.6).
       const wasLoaded = this.loaded.delete(slug);
+      this.records.delete(slug);
       const wasReported = this.found.has(projectDir);
       for (const path of [...this.found.keys()]) if (inProject(path)) this.found.delete(path);
       if (wasLoaded || wasReported) {
@@ -546,7 +602,18 @@ export class Store {
       for (const path of [...this.found.keys()]) if (inProject(path)) this.found.delete(path);
       const previous = this.loaded.get(slug);
       if (previous) this.keepLastValid(slug, previous, loaded, reported);
+      // Everything is read before anything is swapped in, so readers never see
+      // a half-reloaded project.
+      const records = await loadRecords(this.folder, slug, loaded, (p) => reported.push(p));
       if (previous && previous.project.key_prefix === loaded.project.key_prefix) {
+        // An entry time already known stays while its ticket is still in that
+        // state: git only learns it at the next commit.
+        for (const [key, at] of this.records.get(slug)?.entered ?? []) {
+          const status = loaded.tickets.get(key)?.status;
+          if (status !== undefined && status === previous.tickets.get(key)?.status) {
+            if (!records.entered.has(key)) records.entered.set(key, at);
+          }
+        }
         // Updated in place, so a write holding the project keeps a live one; the
         // counter in use stays, raised to what is on disk.
         await previous.counter.observe(`${prefix}-${loaded.counter.current}`);
@@ -556,6 +623,7 @@ export class Store {
       } else {
         this.loaded.set(slug, loaded);
       }
+      this.records.set(slug, records);
     } else {
       // The loaded version (if any) stays; the files read again report afresh.
       this.found.delete(this.rel(this.folder.projectFile(slug)));

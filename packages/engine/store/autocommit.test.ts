@@ -4,7 +4,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseTicket, type Ticket } from "@herdr-board/core";
 import { git } from "./git.ts";
-import { InvalidFileError, Store, type StoreOptions } from "./store.ts";
+import { InvalidFileError, Store, type StoreOptions, UnknownProjectError } from "./store.ts";
 import { removeDir, tempDir } from "./test-support.test-helpers.ts";
 
 const PROJECT = 'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:a/b.git"\n';
@@ -77,6 +77,29 @@ template:
 ---
 Body.
 `;
+
+const REVIEW = JSON.stringify({
+  ticket: "DASH-1",
+  round: 1,
+  run: "r1",
+  profile: "reviewer",
+  base: "main@1",
+  head: "board/x@2",
+  verdict: "pass",
+  risk: "low",
+  criteria: [],
+  findings: [],
+  submitted: "2026-11-30T00:00:00Z",
+});
+
+const DRAFT = JSON.stringify({
+  id: "d1",
+  project: "dash",
+  run: "r_plan",
+  prompt: "p",
+  created: "2026-11-30T00:00:00Z",
+  tickets: [{ ref: "a", type: "task", title: "A", body: "" }],
+});
 
 const ticketPath = (key: string) => `projects/dash/tickets/${key}.md`;
 
@@ -276,6 +299,7 @@ describe("hand edits", () => {
     await s.commit();
     await rm(join(dir, "projects/dash"), { recursive: true });
     await waitFor(() => s.project("dash") === undefined, "the unload");
+    expect(() => s.reviews("dash")).toThrow(UnknownProjectError);
     expect(s.problems()).toEqual([
       { path: "projects/dash", message: "the project folder was deleted; the project is unloaded" },
     ]);
@@ -338,6 +362,53 @@ describe("hand edits", () => {
     await rm(join(dir, "projects/dash"), { recursive: true });
     await waitFor(() => s.project("dash") === undefined, "the unload");
     expect(subjects(start)).toContainEqual({ kind: "project", project: "dash" });
+  });
+
+  test("hand-edited reviews and drafts are reloaded and reach the change feed", async () => {
+    const s = await open();
+    let start = s.changes.cursor();
+    await put("projects/dash/reviews/DASH-1/round-1.json", REVIEW);
+    await waitFor(() => s.reviews("dash").length === 1, "the review");
+    expect(s.changes.since(start).changes).toMatchObject([
+      { kind: "ticket", project: "dash", key: "DASH-1" },
+    ]);
+    await put("projects/dash/reviews/DASH-1/round-2.json", "{");
+    await waitFor(
+      () => s.problemsWith("projects/dash/reviews/DASH-1/round-2.json").length > 0,
+      "the review problem",
+    );
+    expect(s.reviews("dash")).toHaveLength(1);
+
+    start = s.changes.cursor();
+    await put("projects/dash/drafts/d1.json", DRAFT);
+    await waitFor(() => s.drafts("dash").length === 1, "the draft");
+    expect(s.changes.since(start).changes).toMatchObject([{ kind: "project", project: "dash" }]);
+    await rm(join(dir, "projects/dash/drafts/d1.json"));
+    await waitFor(() => s.drafts("dash").length === 0, "the draft's removal");
+  });
+
+  test("entry times: a hand-made state change clears it; a project reload keeps it", async () => {
+    await put(ticketPath("DASH-1"), ticketText("DASH-1"));
+    await put(ticketPath("DASH-2"), ticketText("DASH-2"));
+    const s = await open();
+    for (const key of ["DASH-1", "DASH-2"]) {
+      await s.writeTicket(
+        "dash",
+        { ...ticket(s, key), status: "todo", updated: "2026-11-30T00:00:00Z" },
+        "human",
+      );
+    }
+    expect(s.enteredAt("dash", "DASH-1")).toBe("2026-11-30T00:00:00Z");
+
+    // Moved by hand: its entry time isn't known until it is committed.
+    await put(ticketPath("DASH-1"), ticketText("DASH-1").replace("backlog", "refined"));
+    await waitFor(() => ticket(s, "DASH-1").status === "refined", "the reload");
+    expect(s.enteredAt("dash", "DASH-1")).toBeUndefined();
+
+    // Not yet committed, DASH-2's entry time survives a project reload.
+    await put("projects/dash/project.toml", PROJECT.replace("Dashboard", "Renamed"));
+    await waitFor(() => s.project("dash")?.name === "Renamed", "the project reload");
+    expect(s.enteredAt("dash", "DASH-2")).toBe("2026-11-30T00:00:00Z");
   });
 
   test("a project added by hand is loaded", async () => {
