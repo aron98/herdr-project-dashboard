@@ -1,6 +1,6 @@
 /**
- * The performance benchmark of the read endpoints (§13.3) against a generated
- * data folder (`fixture.ts`): N1 (p95 under 50 ms at 50 projects and 5,000
+ * The performance benchmark of the read endpoints (§13.3), health and the
+ * change feed's long poll (§13.1) against a generated data folder (`fixture.ts`): N1 (p95 under 50 ms at 50 projects and 5,000
  * tickets) and N5 (memory under 200 MB at that size).
  *
  * The engine runs as its own process (`engine-process.ts`). One client sends
@@ -22,8 +22,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import type { EngineMemory } from "./engine-process.ts";
+import { DEFAULT_CHANGE_LOG_CAPACITY } from "../store/changes.ts";
 import { FIXTURE_NOW, type FixtureSummary, generateFixture } from "./fixture.ts";
+import type { EngineMemory } from "./memory.ts";
 
 /** N1: p95 response time of every read endpoint. */
 export const P95_BUDGET_MS = 50;
@@ -65,10 +66,29 @@ interface Endpoint {
 const TOKEN = "bench-token-0123456789abcdef";
 const ENGINE = join(import.meta.dir, "engine-process.ts");
 
-function endpoints(fixture: BenchOptions["fixture"]): Endpoint[] {
+/**
+ * The change feed's cursor before {@link FEED_CHANGES} changes the benchmark
+ * records, so each long poll answers at once with some of them.
+ */
+interface Feed {
+  epoch: string;
+  seq: number;
+}
+
+/** A full change log (§13.1): the most a long poll can answer with. */
+const FEED_CHANGES = DEFAULT_CHANGE_LOG_CAPACITY;
+
+function endpoints(fixture: BenchOptions["fixture"], feed: Feed): Endpoint[] {
   const slug = (i: number) => fixture.slugs[i % fixture.slugs.length] as string;
   const key = (i: number) => fixture.sampleKeys[(i * 7) % fixture.sampleKeys.length] as string;
   return [
+    { name: "GET /v1/health", path: () => "/v1/health" },
+    {
+      // From a cursor somewhere in the log: up to a full log of changes, at once.
+      // A poll with the latest cursor waits for a change (up to 20 s) by design.
+      name: "GET /v1/events?since",
+      path: (i) => `/v1/events?since=${feed.epoch}.${feed.seq + (i % FEED_CHANGES)}`,
+    },
     { name: "GET /v1/pulse", path: () => "/v1/pulse" },
     { name: "GET /v1/inbox", path: () => "/v1/inbox" },
     { name: "GET /v1/inbox?project", path: (i) => `/v1/inbox?project=${slug(i)}` },
@@ -98,7 +118,11 @@ export async function runBenchmark(options: BenchOptions): Promise<BenchResult> 
   try {
     const ready = JSON.parse(await lines.next()) as { url: string; startupMs: number };
     const base = new URL(ready.url);
-    const list = endpoints(options.fixture);
+    child.stdin.write(`changes ${FEED_CHANGES}\n`);
+    await child.stdin.flush();
+    const { cursor } = JSON.parse(await lines.next()) as { cursor: string };
+    const [epoch = "", seq = "0"] = cursor.split(".");
+    const list = endpoints(options.fixture, { epoch, seq: Number(seq) });
     const times = list.map(() => [] as number[]);
     const headers = { Authorization: `Bearer ${TOKEN}` };
 

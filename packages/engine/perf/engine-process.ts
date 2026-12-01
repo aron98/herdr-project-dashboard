@@ -4,21 +4,20 @@
  * alone (N5).
  *
  * Usage: `bun engine-process.ts <dataDir> <token> <now>`. Prints one JSON line,
- * `{"url", "startupMs"}`, once it serves. Then, for each line `memory` on
- * stdin, it prints `{"rss", "peakRss", "heapUsed"}` in bytes after a garbage
- * collection. It exits when stdin closes.
+ * `{"url", "startupMs"}`, once it serves. Then it answers commands on stdin,
+ * one per line, with one JSON line each:
+ *
+ * - `memory`: `{"rss", "peakRss", "heapUsed"}` in bytes, after a garbage
+ *   collection (`memory.ts`).
+ * - `changes <n>`: records `n` ticket changes in the change feed (§13.1),
+ *   cycling through the tickets, as edits would; answers `{"cursor"}`, the
+ *   feed's cursor before them.
+ *
+ * It exits when stdin closes.
  */
 import { startServer } from "../api/server.ts";
 import { Store } from "../store/store.ts";
-
-/** What the engine process prints for `memory`. */
-export interface EngineMemory {
-  /** Resident memory after a garbage collection. */
-  rss: number;
-  /** The most resident memory the process has used. */
-  peakRss: number;
-  heapUsed: number;
-}
+import { engineMemory } from "./memory.ts";
 
 const [dataDir, token, now] = Bun.argv.slice(2);
 if (!dataDir || !token) {
@@ -46,15 +45,18 @@ for await (const chunk of Bun.stdin.stream()) {
     const command = buffered.slice(0, newline).trim();
     buffered = buffered.slice(newline + 1);
     if (command === "memory") {
-      Bun.gc(true);
-      const usage = process.memoryUsage();
-      const memory: EngineMemory = {
-        rss: usage.rss,
-        // `maxRSS` is in kilobytes.
-        peakRss: process.resourceUsage().maxRSS * 1024,
-        heapUsed: usage.heapUsed,
-      };
-      console.log(JSON.stringify(memory));
+      console.log(JSON.stringify(engineMemory()));
+    } else if (command.startsWith("changes ")) {
+      const cursor = store.changes.cursor();
+      const tickets = store
+        .projects()
+        .flatMap((p) => store.tickets(p.slug).map((t) => ({ project: p.slug, key: t.key })));
+      const count = Number(command.slice("changes ".length));
+      for (let i = 0; i < count && tickets.length > 0; i++) {
+        const ticket = tickets[(i * 37) % tickets.length] as (typeof tickets)[number];
+        store.changes.record({ kind: "ticket", ...ticket });
+      }
+      console.log(JSON.stringify({ cursor }));
     }
     newline = buffered.indexOf("\n");
   }
