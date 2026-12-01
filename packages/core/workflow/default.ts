@@ -10,7 +10,13 @@ import type { Workflow } from "../model/workflow.ts";
  */
 export const DEFAULT_WORKFLOW: Workflow = deepFreeze({
   states: [
-    { id: "triage", name: "Triage", category: "todo", on_enter: [{ effect: "notify" }] },
+    {
+      id: "triage",
+      name: "Triage",
+      category: "todo",
+      collapsed: true,
+      on_enter: [{ effect: "notify" }],
+    },
     { id: "todo", name: "To do", category: "todo" },
     { id: "refined", name: "Refined", category: "todo" },
     {
@@ -41,6 +47,7 @@ export const DEFAULT_WORKFLOW: Workflow = deepFreeze({
       id: "cancelled",
       name: "Cancelled",
       category: "cancelled",
+      hidden_on_board: true,
       on_enter: [{ effect: "cleanup" }],
     },
   ],

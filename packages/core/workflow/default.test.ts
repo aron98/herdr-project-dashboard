@@ -11,6 +11,16 @@ describe("default workflow", () => {
     });
   });
 
+  test("hides cancelled on the board and collapses triage (§3.1 Level 2)", () => {
+    const flags = DEFAULT_WORKFLOW.states
+      .filter((s) => s.hidden_on_board || s.collapsed)
+      .map((s) => [s.id, Boolean(s.hidden_on_board), Boolean(s.collapsed)]);
+    expect(flags).toEqual([
+      ["triage", false, true],
+      ["cancelled", true, false],
+    ]);
+  });
+
   test("has the states and categories of §6.4, in order", () => {
     expect(DEFAULT_WORKFLOW.states.map((s) => [s.id, s.category])).toEqual([
       ["triage", "todo"],
