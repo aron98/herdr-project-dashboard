@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLIENT_CONFIG_DEFAULTS, type Health } from "@herdr-board/core";
+import { CLIENT_CONFIG_DEFAULTS, ClientConfigSchema, type Health } from "@herdr-board/core";
 import { type EngineServer, Store, startServer } from "@herdr-board/engine";
 import {
   BoardApiError,
@@ -104,6 +104,81 @@ describe("readClientConfig", () => {
     await expect(readClientConfig(failing, CLIENT_CONFIG_DEFAULTS)).rejects.toThrow(
       /can't read client.toml .*denied/,
     );
+  });
+});
+
+test("readClientConfig accepts the URLs the contract's ClientConfigSchema does", async () => {
+  const token = `${HOME}/.config/herdr-board/token`;
+  const toml = `${HOME}/.config/herdr-board/client.toml`;
+  const urls = [
+    "http://127.0.0.1:7317",
+    "https://homelab:7317/",
+    "http://server",
+    "http://homelab/v1",
+    "ftp://homelab",
+    "http://",
+    "http://a b:1",
+    "http://homelab:1?x=1",
+  ];
+  for (const url of urls) {
+    const io = filesIo({ [toml]: `url = "${url}"`, [token]: "t" });
+    const read = await readClientConfig(io, CLIENT_CONFIG_DEFAULTS).then(
+      () => true,
+      () => false,
+    );
+    expect([url, read]).toEqual([url, ClientConfigSchema.safeParse({ url }).success]);
+  }
+});
+
+describe("BoardClient when the WebSocket keeps closing", () => {
+  const batch = (cursor: string) => JSON.stringify({ cursor, changes: [], reset: false });
+
+  test("says disconnected at once and waits before reconnecting", async () => {
+    let connects = 0;
+    /** The status each time the view is told to redraw. */
+    const seen: string[] = [];
+    const sleeps: number[] = [];
+    const io = filesIo(
+      { [`${HOME}/.config/herdr-board/token`]: "t" },
+      {
+        // Each socket delivers one batch, then closes: a crash loop.
+        connectWebSocket: async () => {
+          connects++;
+          let reads = 0;
+          return {
+            read: async () => {
+              if (reads++ === 0) return batch(`c${connects}`);
+              throw new Error("closed");
+            },
+            write: async () => {},
+            close: async () => {},
+          };
+        },
+      },
+    );
+    const c = new BoardClient(io, { defaults: CLIENT_CONFIG_DEFAULTS, reconnectMs: 50 });
+    const running = c.run({
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        if (connects >= 3) await c.stop();
+      },
+      notify: () => seen.push(c.state.status),
+    });
+    await running;
+    expect(connects).toBe(3);
+    expect(sleeps).toEqual([50, 50, 50]);
+    expect(seen).toEqual([
+      "live",
+      "live",
+      "disconnected",
+      "live",
+      "live",
+      "disconnected",
+      "live",
+      "live",
+      "disconnected",
+    ]);
+    expect(c.state.status).toBe("stopped");
   });
 });
 

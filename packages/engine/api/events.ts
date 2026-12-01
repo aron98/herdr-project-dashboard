@@ -10,6 +10,7 @@
  *
  * Both answer with {@link ChangeBatch}es: `{ cursor, changes, reset }`.
  */
+import { FeedHelloSchema } from "@herdr-board/core";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import type { Change, ChangeBatch, ChangeLog } from "../store/changes.ts";
 import { InvalidCursorError } from "../store/changes.ts";
@@ -142,7 +143,7 @@ function send(ws: ServerWebSocket<FeedSocket>, batch: ChangeBatch): void {
   ws.send(JSON.stringify(batch));
 }
 
-/** The first message, `{"token": "…", "since"?: "…"}`, or why it isn't one. */
+/** The first message, {@link FeedHello}, or why it isn't one. */
 function parseHello(message: string | Buffer): { token: string; since?: string } | string {
   const reason = 'the first message must be {"token": "…"}';
   if (typeof message !== "string") return reason;
@@ -152,11 +153,12 @@ function parseHello(message: string | Buffer): { token: string; since?: string }
   } catch {
     return reason;
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return reason;
-  const { token, since } = value as Record<string, unknown>;
-  if (typeof token !== "string") return reason;
-  if (since !== undefined && since !== null && typeof since !== "string") {
-    return "since must be a cursor";
+  const hello = FeedHelloSchema.safeParse(value);
+  if (!hello.success) {
+    return hello.error.issues.some((issue) => issue.path[0] === "since")
+      ? "since must be a cursor"
+      : reason;
   }
-  return { token, ...(typeof since === "string" && since !== "" ? { since } : {}) };
+  const { token, since } = hello.data;
+  return since ? { token, since } : { token };
 }

@@ -10,10 +10,12 @@
  * - Keeps the views' data in {@link Resource}s that reload when the feed says
  *   something changed, and tells the view to redraw.
  *
- * This file imports nothing: everything that touches Herdr comes in as
- * {@link ClientIo}, so it runs under `bun test` too. `board-io.js` wires it to
+ * It imports only the generated contract: everything that touches Herdr
+ * comes in as {@link ClientIo}, so it runs under `bun test` too. `board-io.js` wires it to
  * the app. Copied into each mod's `lib/` by `mods/build.ts`.
  */
+
+import { CLIENT_CONFIG_KEYS, ENGINE_URL_PATTERN } from "./contract.js";
 
 /**
  * @typedef {object} ClientIo
@@ -50,13 +52,15 @@
  * @property {string} [configPath] Read this `client.toml` instead of the default one.
  * @property {number} [wsRetryAfterPolls] Long polls between attempts to go back to the WebSocket.
  * @property {number[]} [backoffMs] Waits after successive failures; the last one repeats.
+ * @property {number} [reconnectMs] Wait before reconnecting after a WebSocket that worked closes.
  */
 
 /**
- * @typedef {"starting" | "live" | "offline" | "unauthorized" | "unconfigured" | "stopped"} ClientStatus
+ * @typedef {"starting" | "live" | "disconnected" | "offline" | "unauthorized" | "unconfigured" | "stopped"} ClientStatus
  *
  * - `starting`: no answer from the engine yet.
  * - `live`: following the change feed.
+ * - `disconnected`: the change feed's WebSocket closed; reconnecting.
  * - `offline`: the engine can't be reached (or answered with an error); retrying.
  * - `unauthorized`: the engine refused the token; reading it again and retrying.
  * - `unconfigured`: `client.toml` or the token file is missing or wrong; retrying.
@@ -81,6 +85,7 @@
 
 const DEFAULT_BACKOFF_MS = [1000, 2000, 5000, 10_000, 30_000];
 const DEFAULT_WS_RETRY_AFTER_POLLS = 10;
+const DEFAULT_RECONNECT_MS = 1000;
 const RECENT = 20;
 
 /** An error answer from the API (§13.3), or a failure to reach it. */
@@ -193,21 +198,23 @@ export async function readClientConfig(io, defaults, configPath) {
   const text = await readFile(io, path, "client.toml");
   const values = text === null ? {} : parseClientToml(text);
   for (const key of Object.keys(values)) {
-    if (key !== "url" && key !== "token_file") {
+    if (!(/** @type {readonly string[]} */ (CLIENT_CONFIG_KEYS).includes(key))) {
       throw new BoardConfigError(`client.toml: unknown setting ${key}`);
     }
   }
-  const url = (values.url ?? defaults.url).replace(/\/+$/, "");
-  if (!/^https?:\/\/[^/\s]+$/.test(url)) {
+  /** @type {import("./contract.js").ClientConfig} */
+  const config = values;
+  const url = config.url ?? defaults.url;
+  if (!ENGINE_URL_PATTERN.test(url)) {
     throw new BoardConfigError(`client.toml: url must be http(s)://host:port, not ${url}`);
   }
-  const tokenFile = expandHome(values.token_file ?? defaults.token_file, home);
+  const tokenFile = expandHome(config.token_file ?? defaults.token_file, home);
   const token = (await readFile(io, tokenFile, "the token file"))?.trim();
   if (token === undefined) {
     throw new BoardConfigError(`no token at ${tokenFile}: is the engine set up on this machine?`);
   }
   if (token === "") throw new BoardConfigError(`the token file ${tokenFile} is empty`);
-  return { url, token };
+  return { url: url.replace(/\/+$/, ""), token };
 }
 
 /**
@@ -373,6 +380,7 @@ export class BoardClient {
   async run(runner) {
     const backoff = this.options.backoffMs ?? DEFAULT_BACKOFF_MS;
     const wsRetry = this.options.wsRetryAfterPolls ?? DEFAULT_WS_RETRY_AFTER_POLLS;
+    const reconnect = this.options.reconnectMs ?? DEFAULT_RECONNECT_MS;
     let failures = 0;
     let pollsUntilWs = 0;
     while (!this.stopped) {
@@ -383,8 +391,13 @@ export class BoardClient {
             failures = 0;
           });
           if (this.stopped) break;
-          // It worked for a while: just reconnect. It never did: long poll.
-          if (followed) continue;
+          // It worked for a while: reconnect after a short wait, so an engine
+          // that keeps closing the socket can't cause a tight loop. It never
+          // did: long poll.
+          if (followed) {
+            await runner.sleep(reconnect);
+            continue;
+          }
           pollsUntilWs = wsRetry;
         }
         await this.pollOnce(runner);
@@ -430,7 +443,7 @@ export class BoardClient {
     this.socket = socket;
     let delivered = false;
     try {
-      /** @type {{ token: string; since?: string }} */
+      /** @type {import("./contract.js").FeedHello} */
       const hello = { token: config.token };
       if (this.state.cursor) hello.since = this.state.cursor;
       await socket.write(JSON.stringify(hello));
@@ -447,6 +460,13 @@ export class BoardClient {
     } finally {
       if (this.socket === socket) this.socket = null;
       await socket.close().catch(() => {});
+    }
+    if (delivered && !this.stopped) {
+      // Say so now, not only when reconnecting fails.
+      this.state.status = "disconnected";
+      this.state.transport = null;
+      this.state.error = "the change feed closed; reconnecting";
+      runner.notify();
     }
     return delivered;
   }
@@ -481,6 +501,7 @@ export class BoardClient {
    * @param {Runner} runner
    */
   async apply(batch, transport, runner) {
+    if (this.stopped) return; // the view may be gone
     const first = this.state.status !== "live" || this.state.transport !== transport;
     const everything = first || batch.reset || this.state.cursor === null;
     this.state.status = "live";

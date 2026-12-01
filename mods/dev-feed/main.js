@@ -19,6 +19,7 @@ import { createBoardClient, startBoardClient } from "./lib/board-io.js";
 const STATUS_TEXT = {
   starting: "Connecting…",
   live: "Live",
+  disconnected: "Reconnecting…",
   offline: "Engine unreachable",
   unauthorized: "Token refused",
   unconfigured: "Not set up",
@@ -44,6 +45,7 @@ export default class DevFeed extends View {
     const dot = {
       live: t.working,
       starting: t.idle,
+      disconnected: t.idle,
       offline: t.blocked,
       unauthorized: t.blocked,
       unconfigured: t.blocked,
