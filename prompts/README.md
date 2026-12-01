@@ -1,3 +1,29 @@
 # Prompts
 
-Built-in prompt templates.
+Built-in prompt templates (§7.7, §12.3), one per run kind. A profile picks
+one with `prompt = "builtin:<name>"`; a profile without `prompt` gets the one
+for its run's kind. They are embedded in the engine
+(`packages/engine/dispatch/prompts.ts`).
+
+| Template | Run |
+|---|---|
+| [`implement.md`](implement.md) | An implementation or rework run |
+| [`review.md`](review.md) | An agent review run (§8.2) |
+| [`plan.md`](plan.md) | A planning run (§9.1) |
+
+## Placeholders
+
+| Placeholder | Value |
+|---|---|
+| `{{ticket.key}}` | The ticket's key, `DASH-42`; empty for a planning run |
+| `{{ticket.title}}` | The ticket's title, on one line; empty for a planning run |
+| `{{ticket.file}}` | The run's task file in the worktree: `.board/ticket.md`, or `.board/request.md` (the person's prompt) for a planning run |
+| `{{project.name}}` | The project's name |
+| `{{review.findings}}` | The latest review's findings and unmet criteria, as a section with its own heading; empty on a first run |
+| `{{human.comment}}` | The person's comment from "Request changes", as a section with its own heading; empty otherwise |
+| `{{board.submit}}` | The exact submit command: `board submit <KEY> --summary "<one line>"`, `board review submit <KEY> --file review.json` or `board draft submit --file draft.json` |
+
+Spaces inside the braces are allowed (`{{ ticket.key }}`). An unknown
+placeholder is an error when the template is loaded. Values are put in once:
+a ticket title that contains `{{…}}` stays text. Blank lines left by empty
+values collapse to one.
