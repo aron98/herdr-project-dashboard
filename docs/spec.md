@@ -788,10 +788,19 @@ Update all direct dependencies to their latest minor versions…
   hasn't seen. An engine write to a ticket whose file was edited by hand but
   not yet handled handles that edit first: an invalid edit refuses the write;
   a valid one is overwritten by the write (both appear as authors in the
-  commit), since the write was based on the ticket as the engine knew it.
+  commit), since the write was based on the ticket as the engine knew it. A
+  ticket whose file was deleted by hand while the engine runs is not brought
+  back: a write to it is refused, whether the deletion was already handled or
+  is still pending, until the person makes the file again.
+- When a folder appears inside a project (for example a first `tickets/` or
+  `schedules/`), the files already in it are read at once.
 - Editors' swap and backup files (`.*.sw?`, `*~`, `.#*`, `#*#`) are neither
   reloaded nor committed. A failure while handling hand edits goes to the
-  engine's status until handling succeeds again.
+  engine's status until handling succeeds again. If watching the folder
+  fails (for example, the system's limit on watches is reached), that goes
+  to the engine's status as a problem of its own, which stays until the
+  engine has started watching again (it retries every few seconds); edits
+  made meanwhile are found by git at the next commit and reloaded.
 - `runtime/` and the temporary files of atomic writes are not committed.
 
 ---
