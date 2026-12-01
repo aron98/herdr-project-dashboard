@@ -218,6 +218,8 @@ export class FakeRuntime implements NodeRuntime {
   private readonly failures = new Map<FakeOp, RuntimeError[]>();
   private readonly streams = new Set<Stream>();
   private readonly pending = new Set<Promise<unknown>>();
+  /** Errors thrown by program hooks nobody awaited; {@link settle} rethrows them. */
+  private readonly hookErrors: unknown[] = [];
   private down: RuntimeError | undefined;
 
   constructor(options: FakeRuntimeOptions = {}) {
@@ -266,10 +268,14 @@ export class FakeRuntime implements NodeRuntime {
   /**
    * Sets a worker machine's line (`connected`, `connecting`, `needs_login`,
    * `unreachable`). Calls on a node whose machine isn't connected fail
-   * `unavailable`, and `list` leaves its terminals out.
+   * `unavailable`, `list` and snapshots leave its terminals out, and its
+   * terminals' changes send no events. When it connects again, open streams
+   * get a fresh snapshot, as after a reconnect: changes in between are seen
+   * only there (§7.8 reconciliation).
    */
   machine(name: string, state: string, why: string | null = null): this {
     const current = this.machineStates.get(name);
+    const was = current?.state === "connected";
     this.machineStates.set(name, {
       name,
       state,
@@ -279,6 +285,7 @@ export class FakeRuntime implements NodeRuntime {
       host: current?.host ?? name,
       version: current?.version ?? "0.1.22",
     });
+    if (!was && state === "connected") this.missed();
     return this;
   }
 
@@ -345,12 +352,22 @@ export class FakeRuntime implements NodeRuntime {
     return { epoch: { ...this.epoch }, seq: this.seq };
   }
 
-  /** Waits until every event is delivered and every program hook has returned. */
+  /**
+   * Waits until every event is delivered and every program hook has returned.
+   * Rejects with the first error a `start` hook threw (a broken simulated
+   * program, or a failed `expect` in one), so it can't fail silently.
+   */
   async settle(): Promise<void> {
     for (let round = 0; round < 1000; round++) {
       await new Promise((resolve) => setTimeout(resolve, 0));
       const busy = this.pending.size > 0 || [...this.streams].some((s) => s.queue.length > 0);
-      if (!busy) return;
+      if (!busy) {
+        if (this.hookErrors.length > 0) {
+          const [first] = this.hookErrors.splice(0);
+          throw first;
+        }
+        return;
+      }
       await Promise.allSettled([...this.pending]);
     }
     throw new Error("fake runtime: never settled (a program keeps itself busy)");
@@ -419,7 +436,13 @@ export class FakeRuntime implements NodeRuntime {
     if (program?.start) {
       const hook = program.start.bind(program);
       // After `start` has answered, as the program runs on its own.
-      this.track(later().then(() => (terminal.live ? hook(terminal) : undefined)));
+      this.track(
+        later()
+          .then(() => (terminal.live ? hook(terminal) : undefined))
+          .catch((error: unknown) => {
+            this.hookErrors.push(error);
+          }),
+      );
     }
     return cloneInfo(record);
   }
@@ -592,6 +615,8 @@ export class FakeRuntime implements NodeRuntime {
       terminal: terminal.address,
       node: terminal.record.node,
     } as RuntimeEvent;
+    // herdr-core can't hear from a machine it isn't connected to.
+    if (!this.connected(terminal.record.machine)) return;
     for (const stream of this.streams) {
       if (matches(terminal.record.labels, stream.filter.labels ?? {})) this.enqueue(stream, event);
     }

@@ -12,7 +12,9 @@ tests of the engine. It:
 - **simulates nodes**: the configured `Topology`, worker machines that can be
   `connected`, `unreachable` and so on (`runtime.machine(…)`), or unknown
   (`forgetMachine`). Calls to a worker that isn't connected fail
-  `unavailable`; an unknown node fails `unknown_node`, an unknown machine
+  `unavailable`, and its terminals are left out of `list` and snapshots and
+  send no events; when it connects again, open streams get a fresh snapshot.
+  An unknown node fails `unknown_node`, an unknown machine
   `machine_unknown`;
 - **simulates terminals** with herdr-core's addresses (`t1`, `gpu-box/t2`),
   labels, environment, screen, `send` (refused while `blocked` unless
@@ -32,7 +34,8 @@ tests of the engine. It:
 - **injects failures**: `failNext(op, error)`.
 
 `await runtime.settle()` waits until every event is delivered and every
-program hook has returned.
+program hook has returned, and rejects with the first error a `start` hook
+threw (`send` and `keys` hooks fail the call that ran them).
 
 The event sequence it produces is checked against herdr-core's recording
 (`packages/engine/runtime/fixtures/events-local.jsonl`) as the adapter reads

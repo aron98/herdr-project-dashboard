@@ -291,6 +291,29 @@ describe("events", () => {
     expect(third.events[0]).toMatchObject({ type: "snapshot", restarted: false });
   });
 
+  test("a machine that isn't connected sends no events; reconnecting sends a snapshot", async () => {
+    // Regression (PR #105 review): events used to reach subscribers anyway.
+    const runtime = new FakeRuntime({ topology });
+    const { events, stream } = subscribe(runtime);
+    await stream.ready;
+    const { address } = await runtime.start("gpu-box", ["agent"]);
+    await runtime.settle();
+    runtime.machine("gpu-box", "unreachable", "no route to host");
+    runtime.terminal(address).status("working").status("idle");
+    await runtime.settle();
+    expect(events.map((e) => e.type)).toEqual(["snapshot", "created"]);
+    runtime.machine("gpu-box", "connected");
+    await runtime.settle();
+    const last = events.at(-1);
+    expect(last?.type).toBe("snapshot");
+    expect(last?.type === "snapshot" && last.terminals.map((t) => [t.address, t.turn])).toEqual([
+      [address, 1],
+    ]);
+    runtime.terminal(address).status("working");
+    await runtime.settle();
+    expect(events.at(-1)).toMatchObject({ type: "status", terminal: address });
+  });
+
   test("missed events bring a fresh snapshot", async () => {
     const runtime = new FakeRuntime();
     const { events, stream } = subscribe(runtime);
@@ -363,6 +386,29 @@ describe("programs", () => {
     expect(sent).toEqual({ turn: 0, status: "done", started: false });
     expect(runtime.terminal(address).info.turn).toBe(1);
     expect((await runtime.read(address)).text).toBe("ready\ntask\ndid task");
+  });
+
+  test("settle rejects with an error a start hook threw, once", async () => {
+    // Regression (PR #105 review): such errors used to be swallowed.
+    const runtime = new FakeRuntime().program("agent", {
+      start() {
+        throw new Error("boom");
+      },
+    });
+    await runtime.start("self", ["agent"]);
+    await expect(runtime.settle()).rejects.toThrow("boom");
+    await runtime.settle();
+  });
+
+  test("an error a send hook throws fails the send", async () => {
+    const runtime = new FakeRuntime().program("agent", {
+      send() {
+        throw new Error("bad input");
+      },
+    });
+    const { address } = await runtime.start("self", ["agent"]);
+    await expect(runtime.send(address, "x")).rejects.toThrow("bad input");
+    await runtime.settle();
   });
 
   test("the latest program registered for an argv wins", async () => {
