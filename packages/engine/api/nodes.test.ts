@@ -62,11 +62,16 @@ test("/v1/health lists the unreachable nodes of the last check", async () => {
     await handle(new Request("http://127.0.0.1/v1/health", { headers: auth }))
   ).json()) as Health;
   expect(before.problems.unreachable_nodes).toEqual([]);
+  // Regression (PR #100 review): before the first check, reachability is unknown, not fine.
+  expect(before.node_reachability).toBe("unknown");
+  expect(before.nodes_checked_at).toBeNull();
   await nodes.check();
   const after = (await (
     await handle(new Request("http://127.0.0.1/v1/health", { headers: auth }))
   ).json()) as Health;
   expect(after.status).toBe("degraded");
+  expect(after.node_reachability).toBe("checked");
+  expect(after.nodes_checked_at).toBeString();
   expect(after.problems.unreachable_nodes).toEqual([
     {
       node: "gpu-box",

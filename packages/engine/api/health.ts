@@ -18,10 +18,13 @@ export type { Health } from "@herdr-board/core";
 export function health(context: ApiContext): Health {
   const invalidFiles = [...context.store.problems()];
   const unreachableNodes = context.nodes?.unreachable() ?? [];
+  const checkedAt = context.nodes?.latest()?.checked_at ?? null;
   return {
     status: invalidFiles.length + unreachableNodes.length === 0 ? "ok" : "degraded",
     version: ENGINE_VERSION,
     started_at: context.startedAt.toISOString(),
+    node_reachability: checkedAt === null ? "unknown" : "checked",
+    nodes_checked_at: checkedAt,
     problems: { invalid_files: invalidFiles, unreachable_nodes: unreachableNodes },
   };
 }

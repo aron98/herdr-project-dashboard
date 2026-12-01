@@ -106,6 +106,7 @@ describe("GET /v1/health", () => {
     expect(health.version).toBe(ENGINE_VERSION);
     expect(Date.parse(health.started_at)).not.toBeNaN();
     expect(health.problems).toEqual({ invalid_files: [], unreachable_nodes: [] });
+    expect(health.node_reachability).toBe("unknown");
   });
 
   test("reports invalid files from the store", async () => {

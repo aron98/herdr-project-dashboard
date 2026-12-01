@@ -36,8 +36,8 @@ export interface NodeView extends NodeReachability {
   /** The machine in `hc machine ls` on the control node; `null` for the control node. */
   runtime: string | null;
   max_agents: number | null;
-  /** Live run terminals (with a `board.run` label) on the node. */
-  running_agents: number;
+  /** Live run terminals (with a `board.run` label) on the node; `null` when they couldn't be listed. */
+  running_agents: number | null;
   /** `null` for the control node, and for a worker the control node doesn't know. */
   ssh: SshEntry | null;
 }
@@ -45,6 +45,8 @@ export interface NodeView extends NodeReachability {
 export interface NodesResponse {
   /** When reachability was last checked, ISO 8601. */
   checked_at: string;
+  /** Why `running_agents` is `null`: listing the terminals failed. */
+  running_agents_error: string | null;
   nodes: NodeView[];
 }
 
@@ -57,6 +59,11 @@ export interface NodesServiceOptions {
 
 export class NodesService {
   private last: NodesResponse | undefined;
+  /** The check in flight; concurrent callers share it. */
+  private inflight: Promise<NodesResponse> | undefined;
+  /** Generations: a check's result replaces only an older one's. */
+  private started = 0;
+  private landed = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
@@ -70,8 +77,28 @@ export class NodesService {
     this.onError = options.onError ?? ((error) => console.error("node check:", error));
   }
 
-  /** Checks every node now and returns the view. Never throws for an unreachable node. */
-  async check(): Promise<NodesResponse> {
+  /**
+   * Checks every node and returns the view. Never throws for an unreachable
+   * node. While a check is in flight, callers get that check's result instead
+   * of starting another (each check runs `hc` twice).
+   */
+  check(): Promise<NodesResponse> {
+    if (this.inflight) return this.inflight;
+    const generation = ++this.started;
+    const run = this.run().then((result) => {
+      if (generation > this.landed) {
+        this.landed = generation;
+        this.last = result;
+      }
+      return this.last ?? result;
+    });
+    this.inflight = run.finally(() => {
+      this.inflight = undefined;
+    });
+    return this.inflight;
+  }
+
+  private async run(): Promise<NodesResponse> {
     const checkedAt = this.now().toISOString();
     let machines: Awaited<ReturnType<NodeRuntime["machines"]>>;
     let terminals: TerminalInfo[] = [];
@@ -79,18 +106,25 @@ export class NodesService {
       machines = await this.runtime.machines();
     } catch (error) {
       const message = `herdr-core on the control node isn't answering: ${describe(error)}`;
-      this.last = {
+      return {
         checked_at: checkedAt,
+        running_agents_error: message,
         nodes: this.topology.nodes.map((spec) =>
-          view(spec, { node: spec.name, reachable: false, state: "unreachable", message }, 0, null),
+          view(
+            spec,
+            { node: spec.name, reachable: false, state: "unreachable", message },
+            null,
+            null,
+          ),
         ),
       };
-      return this.last;
     }
+    let agentsError: string | null = null;
     try {
       terminals = await this.runtime.list();
     } catch (error) {
       // Reachability is known; only the agent counts are missing.
+      agentsError = `couldn't list the terminals: ${describe(error)}`;
       this.onError(error);
     }
     const byMachine = new Map(machines.map((m) => [m.name, m]));
@@ -100,7 +134,7 @@ export class NodesService {
       running.set(t.node, (running.get(t.node) ?? 0) + 1);
     }
     const nodes = this.topology.nodes.map((spec): NodeView => {
-      const count = running.get(spec.name) ?? 0;
+      const count = agentsError === null ? (running.get(spec.name) ?? 0) : null;
       if (spec.machine === undefined) {
         return view(
           spec,
@@ -126,8 +160,7 @@ export class NodesService {
       const ssh: SshEntry = { host: machine.name, target: machine.target, via: machine.via };
       return view(spec, machineReachability(spec.name, machine), count, ssh);
     });
-    this.last = { checked_at: checkedAt, nodes };
-    return this.last;
+    return { checked_at: checkedAt, running_agents_error: agentsError, nodes };
   }
 
   /** The last check's result, or `undefined` before the first. Calls no `hc`. */
@@ -176,7 +209,7 @@ function machineReachability(
 function view(
   spec: NodeSpec,
   reachability: NodeReachability,
-  runningAgents: number,
+  runningAgents: number | null,
   ssh: SshEntry | null,
 ): NodeView {
   return {

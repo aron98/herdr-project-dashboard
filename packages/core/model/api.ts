@@ -65,12 +65,21 @@ export const UnreachableNodeSchema = z.strictObject({
 export type UnreachableNode = z.infer<typeof UnreachableNodeSchema>;
 
 export const HEALTH_STATUSES = ["ok", "degraded"] as const;
+export const NODE_REACHABILITIES = ["unknown", "checked"] as const;
 
 /** `GET /v1/health`. `ok` with no problems, `degraded` otherwise; the engine runs either way. */
 export const HealthSchema = z.strictObject({
   status: z.enum(HEALTH_STATUSES),
   version: z.string().min(1),
   started_at: DateTimeSchema,
+  /**
+   * Whether nodes have been checked: `unknown` until the first check (and
+   * without a node service), so an empty `unreachable_nodes` then says
+   * nothing. Unknown reachability alone doesn't make the status `degraded`.
+   */
+  node_reachability: z.enum(NODE_REACHABILITIES),
+  /** When the nodes were last checked; `null` while unknown. */
+  nodes_checked_at: DateTimeSchema.nullable(),
   problems: z.strictObject({
     invalid_files: z.array(InvalidFileSchema),
     unreachable_nodes: z.array(UnreachableNodeSchema),

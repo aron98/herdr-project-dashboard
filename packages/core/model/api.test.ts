@@ -40,6 +40,8 @@ describe("API wire types", () => {
       status: "degraded" as const,
       version: "0.3.0",
       started_at: "2026-12-01T08:00:00.000Z",
+      node_reachability: "checked" as const,
+      nodes_checked_at: "2026-12-01T08:00:30.000Z",
       problems: {
         invalid_files: [
           { path: "projects/dash/tickets/DASH-7.md", message: "…", field: "status", line: 4 },
@@ -49,6 +51,13 @@ describe("API wire types", () => {
     };
     expect(HealthSchema.parse(health)).toEqual(health);
     expect(HealthSchema.safeParse({ ...health, status: "bad" }).success).toBe(false);
+    expect(
+      HealthSchema.parse({ ...health, node_reachability: "unknown", nodes_checked_at: null }),
+    ).toEqual({
+      ...health,
+      node_reachability: "unknown",
+      nodes_checked_at: null,
+    });
   });
 
   test("an error body (§13.3)", () => {
