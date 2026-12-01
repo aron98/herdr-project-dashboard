@@ -1,0 +1,15 @@
+{
+  "place": "none",
+  "title": "Board inbox",
+  "focusable": true,
+  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 680, "height": 0.6 },
+  "palette": [
+    {
+      "title": "Board: inbox",
+      "command": "mod.open",
+      "args": { "name": "board-inbox" },
+      "group": "Board",
+      "words": "inbox review blocked tickets"
+    }
+  ]
+}
