@@ -9,13 +9,13 @@
  */
 import { dlopen, FFIType, read } from "bun:ffi";
 import { closeSync, constants, ftruncateSync, openSync, readFileSync, writeSync } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, constants as os } from "node:os";
 
 const LOCK_EX = 2;
 const LOCK_NB = 4;
 const LOCK_UN = 8;
 /** `EWOULDBLOCK`: the lock is held by someone else. */
-const EWOULDBLOCK = process.platform === "darwin" ? 35 : 11;
+const EWOULDBLOCK = os.errno.EWOULDBLOCK ?? os.errno.EAGAIN;
 
 /** Who holds the lock, as written into the lock file. */
 export interface LockHolder {
@@ -42,37 +42,97 @@ export interface EngineLock {
   release(): void;
 }
 
-let libc: ReturnType<typeof openLibc> | undefined;
+/** Thrown when the lock can't be taken for a reason other than another engine. */
+export class EngineLockError extends Error {
+  constructor(
+    readonly path: string,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(`can't take the engine lock ${path}: ${message}`, options);
+    this.name = "EngineLockError";
+  }
+}
 
-function openLibc() {
-  const darwin = process.platform === "darwin";
-  const errnoSymbol = darwin ? "__error" : "__errno_location";
-  const lib = dlopen(darwin ? "libSystem.B.dylib" : "libc.so.6", {
+/** `flock` and the calling thread's `errno`, from the C library. */
+export interface Libc {
+  flock(fd: number, operation: number): number;
+  errno(): number;
+}
+
+/** The C libraries to try, in order: glibc, then musl (Alpine), or the system library on macOS. */
+export function libcCandidates(platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === "darwin") return ["libSystem.B.dylib"];
+  return ["libc.so.6", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1"];
+}
+
+/** Opens one C library. Throws if it can't be loaded or lacks the symbols. */
+export function openLibc(name: string, platform: NodeJS.Platform = process.platform): Libc {
+  // glibc and musl both export `__errno_location`; macOS calls it `__error`.
+  const errnoSymbol = platform === "darwin" ? "__error" : "__errno_location";
+  const lib = dlopen(name, {
     flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
     [errnoSymbol]: { args: [], returns: FFIType.ptr },
   });
+  const errnoLocation = lib.symbols[errnoSymbol];
+  if (!errnoLocation) throw new Error(`${name} has no ${errnoSymbol}`);
   return {
-    flock: (fd: number, operation: number) => lib.symbols.flock(fd, operation),
+    flock: (fd, operation) => lib.symbols.flock(fd, operation),
     errno: () => {
-      const pointer = lib.symbols[errnoSymbol]?.();
+      const pointer = errnoLocation();
       return pointer ? read.i32(pointer) : 0;
     },
   };
 }
 
 /**
+ * Loads the first C library of `candidates` that opens. Throws an
+ * {@link EngineLockError} naming each one tried, and why, if none does.
+ */
+export function loadLibc(
+  path: string,
+  candidates: readonly string[] = libcCandidates(),
+  open: (name: string) => Libc = openLibc,
+): Libc {
+  const failures: string[] = [];
+  for (const name of candidates) {
+    try {
+      return open(name);
+    } catch (error) {
+      failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  throw new EngineLockError(
+    path,
+    `no C library with flock could be loaded on ${process.platform}-${process.arch} ` +
+      `(tried ${failures.join("; ")})`,
+  );
+}
+
+/** A readable name for an errno value, such as `EACCES`. */
+export function errnoName(errno: number): string {
+  const name = Object.entries(os.errno).find(([, value]) => value === errno)?.[0];
+  return name ? `${name}, errno ${errno}` : `errno ${errno}`;
+}
+
+let libc: Libc | undefined;
+
+/**
  * Takes the lock at `path` (creating the file if needed) or throws
  * {@link EngineLockedError} if another process, or another open in this one,
  * holds it.
  */
-export function acquireEngineLock(path: string): EngineLock {
-  libc ??= openLibc();
+export function acquireEngineLock(path: string, options: { libc?: Libc } = {}): EngineLock {
+  if (!options.libc && !libc) libc = loadLibc(path);
+  const lib = options.libc ?? (libc as Libc);
   const fd = openSync(path, constants.O_RDWR | constants.O_CREAT, 0o644);
-  if (libc.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
-    const errno = libc.errno();
+  // Read errno straight after flock, before anything else can change it.
+  const failed = lib.flock(fd, LOCK_EX | LOCK_NB) !== 0;
+  const errno = failed ? lib.errno() : 0;
+  if (failed) {
     closeSync(fd);
-    if (errno !== EWOULDBLOCK) throw new Error(`can't lock ${path}: flock failed (errno ${errno})`);
-    throw new EngineLockedError(path, readHolder(path));
+    if (errno === EWOULDBLOCK) throw new EngineLockedError(path, readHolder(path));
+    throw new EngineLockError(path, `flock failed (${errnoName(errno)})`);
   }
   const holder: LockHolder = {
     pid: process.pid,
@@ -88,7 +148,7 @@ export function acquireEngineLock(path: string): EngineLock {
     release() {
       if (!held) return;
       held = false;
-      libc?.flock(fd, LOCK_UN);
+      lib.flock(fd, LOCK_UN);
       closeSync(fd);
     },
   };

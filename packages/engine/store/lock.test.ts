@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { constants as os } from "node:os";
 import { join } from "node:path";
-import { acquireEngineLock, EngineLockedError } from "./lock.ts";
+import {
+  acquireEngineLock,
+  EngineLockError,
+  EngineLockedError,
+  errnoName,
+  type Libc,
+  libcCandidates,
+  loadLibc,
+  openLibc,
+} from "./lock.ts";
 import { Store } from "./store.ts";
 import { removeDir, spawnUntilLine, tempDir } from "./test-support.test-helpers.ts";
 
@@ -76,5 +86,79 @@ describe("a second engine on the same folder", () => {
   test("can start after the first one closes", async () => {
     (await Store.open({ dataDir: dir })).close();
     (await Store.open({ dataDir: dir })).close();
+  });
+});
+
+describe("lock errors", () => {
+  /** A C library whose `flock` always fails with `errno`. */
+  const failingWith = (errno: number): Libc => ({ flock: () => -1, errno: () => errno });
+
+  test("a flock error other than 'held' names the errno", () => {
+    const path = join(dir, "engine.lock");
+    let error: unknown;
+    try {
+      acquireEngineLock(path, { libc: failingWith(os.errno.ENOLCK) });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(EngineLockError);
+    expect((error as Error).message).toBe(
+      `can't take the engine lock ${path}: flock failed (ENOLCK, errno ${os.errno.ENOLCK})`,
+    );
+  });
+
+  test("'held' is an EngineLockedError", () => {
+    const path = join(dir, "engine.lock");
+    expect(() =>
+      acquireEngineLock(path, { libc: failingWith(os.errno.EWOULDBLOCK ?? os.errno.EAGAIN) }),
+    ).toThrow(EngineLockedError);
+  });
+
+  test("tries glibc, then musl; macOS uses its system library", () => {
+    expect(libcCandidates("linux")).toEqual([
+      "libc.so.6",
+      "libc.musl-x86_64.so.1",
+      "libc.musl-aarch64.so.1",
+    ]);
+    expect(libcCandidates("darwin")).toEqual(["libSystem.B.dylib"]);
+  });
+
+  test("falls back to the next library that loads", () => {
+    const tried: string[] = [];
+    const lib = failingWith(0);
+    const loaded = loadLibc("x.lock", ["a.so", "b.so", "c.so"], (name) => {
+      tried.push(name);
+      if (name !== "b.so") throw new Error("not found");
+      return lib;
+    });
+    expect(loaded).toBe(lib);
+    expect(tried).toEqual(["a.so", "b.so"]);
+  });
+
+  test("no loadable C library gives a readable error naming each one tried", () => {
+    expect(() =>
+      loadLibc("/data/runtime/engine.lock", ["libc.so.6", "libc.musl-x86_64.so.1"], (name) => {
+        throw new Error(`can't open ${name}`);
+      }),
+    ).toThrow(
+      `can't take the engine lock /data/runtime/engine.lock: no C library with flock could be ` +
+        `loaded on ${process.platform}-${process.arch} (tried libc.so.6: can't open libc.so.6; ` +
+        `libc.musl-x86_64.so.1: can't open libc.musl-x86_64.so.1)`,
+    );
+  });
+
+  test("a library that doesn't exist fails to open", () => {
+    expect(() => openLibc("libdoes-not-exist.so.9")).toThrow();
+  });
+
+  test("the real C library loads and reports errno", () => {
+    const lib = loadLibc("x.lock");
+    expect(lib.flock(-1, 8)).toBe(-1);
+    expect(lib.errno()).toBe(os.errno.EBADF);
+  });
+
+  test("errnoName", () => {
+    expect(errnoName(os.errno.EACCES)).toBe(`EACCES, errno ${os.errno.EACCES}`);
+    expect(errnoName(99999)).toBe("errno 99999");
   });
 });

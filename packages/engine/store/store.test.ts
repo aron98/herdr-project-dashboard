@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Ticket } from "@herdr-board/core";
 import { TEMP_SUFFIX } from "./atomic.ts";
+import { GLOBAL_WORKFLOW_FILE } from "./load.ts";
 import { Store, UnknownProjectError } from "./store.ts";
 import { removeDir, tempDir } from "./test-support.test-helpers.ts";
 
@@ -151,6 +152,53 @@ describe("Store.open: loading projects", () => {
     expect(await readFile(join(dir, "projects/dash/tickets/DASH-2.md"), "utf8")).toBe(
       "no front matter",
     );
+  });
+});
+
+describe("Store: the global workflow", () => {
+  const GLOBAL = "/home/someone/.config/herdr-board/workflow.toml";
+
+  async function openWith(globalWorkflow: string): Promise<Store> {
+    store?.close();
+    store = await Store.open({ dataDir: dir, globalWorkflow, globalWorkflowPath: GLOBAL });
+    return store;
+  }
+
+  test.each([
+    ["invalid TOML", "states = [\n"],
+    ["an invalid section", "states = []\n"],
+  ])("%s is reported once, against the global file", async (_, text) => {
+    await put("projects/dash/project.toml", PROJECT);
+    await put("projects/ops/project.toml", PROJECT.replace("DASH", "OPS"));
+    const s = await openWith(text);
+
+    expect(s.projects()).toEqual([]);
+    const global = s.problems().filter((p) => p.path === GLOBAL);
+    expect(global.length).toBeGreaterThan(0);
+    expect(new Set(global.map((p) => JSON.stringify(p))).size).toBe(global.length);
+    // Each project says why it wasn't loaded, without blaming its own files.
+    for (const slug of ["dash", "ops"]) {
+      const own = s.problems().filter((p) => p.path.startsWith(`projects/${slug}`));
+      expect(own).toEqual([
+        {
+          path: `projects/${slug}`,
+          message: `the global workflow (${GLOBAL}) has problems; the project is not loaded`,
+        },
+      ]);
+    }
+  });
+
+  test("defaults to the usual path when none is given", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    store = await Store.open({ dataDir: dir, globalWorkflow: "states = [\n" });
+    expect(store.problems().map((p) => p.path)).toContain(GLOBAL_WORKFLOW_FILE);
+  });
+
+  test("a valid global workflow loads the projects", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    const s = await openWith("");
+    expect(s.projects().map((p) => p.slug)).toEqual(["dash"]);
+    expect(s.problems()).toEqual([]);
   });
 });
 
