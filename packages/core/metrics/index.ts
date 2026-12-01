@@ -5,6 +5,7 @@
  */
 import { FINISHED_RUN_STATES, type RunState } from "../model/run.ts";
 import { DEFAULT_SCHEDULE_ENABLED } from "../model/schedule.ts";
+import type { NextRun, Progress, PulseRow, PulseState } from "../model/views.ts";
 import type { StateCategory, Workflow } from "../model/workflow.ts";
 
 /** The ticket fields the pulse needs; a full `Ticket` fits. */
@@ -53,15 +54,6 @@ export function leafTickets<T extends MetricsTicket>(tickets: Iterable<T>): T[] 
   const list = [...tickets];
   const parents = new Set(list.map((t) => t.parent).filter((p): p is string => p != null));
   return list.filter((t) => !parents.has(t.key));
-}
-
-export interface Progress {
-  /** Leaf tickets in a `done` state. */
-  done: number;
-  /** Leaf tickets that aren't cancelled. */
-  total: number;
-  /** `done ÷ total` as a whole percentage, rounded down; `null` when `total` is 0. */
-  percent: number | null;
 }
 
 /**
@@ -133,12 +125,6 @@ export function blockedTickets<T extends MetricsTicket>(
   );
 }
 
-export interface NextRun {
-  schedule: string;
-  /** ISO 8601 date-time, UTC. */
-  at: string;
-}
-
 /** `⏲` (§3.1, §10): the earliest next run of the project's enabled schedules, or `null`. */
 export function nextScheduledRun<S extends MetricsSchedule>(
   schedules: Iterable<S>,
@@ -161,10 +147,6 @@ export function nextScheduledRun<S extends MetricsSchedule>(
   return best && { schedule: best.schedule, at: best.at.toISOString() };
 }
 
-/** A project's most urgent state, most urgent first (§3.1). */
-export const PULSE_STATES = ["blocked", "needs_you", "working", "idle"] as const;
-export type PulseState = (typeof PULSE_STATES)[number];
-
 /** The theme colour of each pulse state (§3.1). */
 export const PULSE_STATE_COLOURS: Readonly<Record<PulseState, string>> = {
   blocked: "blocked",
@@ -183,21 +165,6 @@ export function pulseState(counts: {
   if (counts.inbox > 0) return "needs_you";
   if (counts.running > 0) return "working";
   return "idle";
-}
-
-/** One project's row in the pulse drawer (§3.1). */
-export interface PulseRow {
-  project: string;
-  progress: Progress;
-  /** `⚑` */
-  inbox: number;
-  /** `●` */
-  running: number;
-  /** `⛔` */
-  blocked: number;
-  /** `⏲` */
-  next_run: NextRun | null;
-  state: PulseState;
 }
 
 export interface PulseRowInput<S extends MetricsSchedule> {

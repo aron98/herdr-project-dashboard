@@ -2,17 +2,11 @@
 import {
   type InboxItem,
   type NextRunOf,
-  type PulseRow,
+  type Pulse,
   pulseRow,
   type Schedule,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
-
-export interface Pulse {
-  rows: PulseRow[];
-  /** Open inbox items across projects: the Dock badge (§3.1). */
-  inbox: number;
-}
 
 export function pulse(
   store: Store,

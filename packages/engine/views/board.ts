@@ -11,13 +11,17 @@
  *   ordered once over the whole project, and each lane keeps that order.
  */
 import {
+  type Board,
+  type Card,
+  type CardState,
+  type Column,
   dispatchOrder,
   extractAcceptanceCriteria,
   isRunInProgress,
+  type Lane,
   leafTickets,
   NODE_LABEL_PREFIX,
   notBeforePassed,
-  type Progress,
   type Project,
   progress,
   type Run,
@@ -26,72 +30,6 @@ import {
   unfinishedDependencies,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
-
-/**
- * What a card's glyph shows (§3.1 Level 2), most important first: `done`
- * (✓) or `cancelled` for closed states; `blocked` (⛔) for a blocked run, or
- * for a ticket in a `todo` or `active` state whose dependencies aren't done;
- * `working` (●) for a run in progress; `deferred` (⏲) for a `todo` ticket
- * whose `not_before` hasn't passed; `review` (◐) in a `review` state; `ready`
- * (◌) otherwise.
- */
-export type CardState =
-  | "ready"
-  | "working"
-  | "blocked"
-  | "review"
-  | "deferred"
-  | "done"
-  | "cancelled";
-
-export interface Card {
-  key: string;
-  title: string;
-  type: Ticket["type"];
-  status: string;
-  state: CardState;
-  /** Blocked cards are dimmed. */
-  dimmed: boolean;
-  priority: number | null;
-  labels: string[];
-  /** The `node:<name>` label's name, if any (§7.3). */
-  node: string | null;
-  risk: Ticket["risk"] | null;
-  not_before: string | null;
-  due: string | null;
-  depends_on: string[];
-  /** Dependencies that aren't done (D37), for highlighting and the ⛔ reason. */
-  waiting_for: string[];
-  /** Whether the body has no `## Acceptance criteria` section: a warning badge (§5.2). */
-  no_criteria: boolean;
-  /** The id of the ticket's run in progress, if any (for "go to agent", §7.10). */
-  run: string | null;
-}
-
-export interface Column {
-  id: string;
-  name: string;
-  category: StateCategory;
-  collapsed: boolean;
-}
-
-export interface Lane {
-  /** The parent's key, or `null` for the "No parent" lane. */
-  parent: string | null;
-  /** The parent's title; `null` for "No parent" or a parent that isn't loaded. */
-  title: string | null;
-  type: Ticket["type"] | null;
-  status: string | null;
-  progress: Progress;
-  /** Cards by column id, in dispatch order; every column has an entry. */
-  cells: Record<string, Card[]>;
-}
-
-export interface Board {
-  project: string;
-  columns: Column[];
-  lanes: Lane[];
-}
 
 export function board(store: Store, project: Project, now: Date): Board {
   const { workflow } = project;

@@ -2,10 +2,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { PulseRow, TargetCheck } from "@herdr-board/core";
+import {
+  type Board,
+  BoardSchema,
+  type Card,
+  type Pulse,
+  PulseSchema,
+  type TargetCheck,
+} from "@herdr-board/core";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
-import type { Board, Card } from "../views/board.ts";
 import type { InboxEntry } from "../views/inbox.ts";
 import { pruneStoredInbox } from "../views/inbox.ts";
 import type { TicketDetail, TicketSummary, Transitions } from "../views/tickets.ts";
@@ -63,7 +69,8 @@ test("the fixture loads without problems", async () => {
 describe("GET /v1/pulse", () => {
   test("one row per project, with the inbox total", async () => {
     await start();
-    const pulse = await get<{ rows: PulseRow[]; inbox: number }>("/v1/pulse");
+    const pulse = await get<Pulse>("/v1/pulse");
+    expect(PulseSchema.parse(pulse)).toEqual(pulse);
     expect(pulse.rows).toEqual([
       {
         project: "dash",
@@ -92,7 +99,8 @@ describe("GET /v1/pulse", () => {
     await start({
       nextRunOf: (s) => (s.id === "weekly-deps" ? new Date("2026-12-07T05:00:00Z") : null),
     });
-    const pulse = await get<{ rows: PulseRow[] }>("/v1/pulse");
+    const pulse = await get<Pulse>("/v1/pulse");
+    expect(PulseSchema.parse(pulse)).toEqual(pulse);
     expect(pulse.rows[0]?.next_run).toEqual({
       schedule: "weekly-deps",
       at: "2026-12-07T05:00:00.000Z",
@@ -197,6 +205,7 @@ describe("GET /v1/projects/:slug/board", () => {
   test("columns without hidden states; triage collapsed", async () => {
     await start();
     const board = await get<Board>("/v1/projects/dash/board");
+    expect(BoardSchema.parse(board)).toEqual(board);
     expect(board.columns.map((c) => [c.id, c.collapsed])).toEqual([
       ["triage", true],
       ["todo", false],
