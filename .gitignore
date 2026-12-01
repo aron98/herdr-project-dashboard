@@ -6,3 +6,7 @@ coverage/
 .env
 .env.*
 *.bun-build
+
+# Written into a mod folder by the Herdr app when it loads the mod
+mods/*/jsconfig.json
+mods/*/*.d.ts

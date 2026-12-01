@@ -61,7 +61,9 @@ herdr-project-dashboard/
 │   ├── board-inbox/
 │   ├── board-view/
 │   ├── board-ticket/
-│   └── board-workflow/
+│   ├── board-workflow/
+│   ├── shared/               engine client, copied with contract.js into each mod's lib/
+│   └── build.ts              generates contract.js and the lib/ folders
 ├── omac/
 │   └── board-bridge/         omac skill and sidecar for sandboxed agents
 ├── prompts/                  built-in prompt templates

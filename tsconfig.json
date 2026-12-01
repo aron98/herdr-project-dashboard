@@ -1,5 +1,15 @@
 {
   "extends": "./tsconfig.base.json",
-  "include": ["packages/*/**/*.ts", "packages/*/**/*.tsx", "test/**/*.ts"],
-  "exclude": ["**/node_modules", "**/dist"]
+  "include": [
+    "packages/*/**/*.ts",
+    "packages/*/**/*.tsx",
+    "test/**/*.ts",
+    "mods/**/*.ts",
+    "mods/shared/board-client.js",
+    "mods/shared/contract.js"
+  ],
+  "exclude": ["**/node_modules", "**/dist"],
+  "compilerOptions": {
+    "allowJs": true
+  }
 }
