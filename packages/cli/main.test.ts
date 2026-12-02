@@ -12,7 +12,7 @@ import { type Engine, startEngine } from "@herdr-board/engine/main";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import { ENGINE_LABEL, ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
-import { type CliOptions, main } from "./main.ts";
+import { type CliOptions, globalFlags, main } from "./main.ts";
 
 let home: string;
 let configDir: string;
@@ -198,7 +198,10 @@ describe("a project's tickets through the default workflow, with the CLI only", 
     const file = await readFile(join(home, "data/projects/scratch/tickets/SCR-5.md"), "utf8");
     expect(file).toContain("title: Fifth, renamed");
 
-    // A ticket an agent would have taken to human_review: seeded by hand.
+    // A ticket an agent would have taken to human_review, seeded by hand:
+    // in_progress → agent_review is agent-only (`has_submission`), and agents
+    // and `board submit` come with M5. Until then only the person's
+    // transitions are taken with the CLI; this one is set up by hand.
     const seeded = file
       .replaceAll("SCR-5", "SCR-90")
       .replace("status: todo", "status: human_review")
@@ -265,6 +268,21 @@ describe("board engine start", () => {
     expect(again.code).toBe(0);
     expect(again.out).toContain("already running");
     expect(runtime.callsOf("start")).toHaveLength(1);
+  });
+
+  test("a relative --bin is taken from the folder the command runs in", async () => {
+    await writeConfig(`data_dir = "~/data"\nbind = "127.0.0.1:${port}"\n`);
+    const program = join(home, "checkout", "scripts", "engine");
+    runtime.program(program, { start: (t) => void t.print("from the checkout").exit(3) });
+    const result = await board(["engine", "start", "--bin", "./scripts/engine"], {
+      cwd: join(home, "checkout"),
+    });
+    expect(runtime.callsOf("start")[0]?.argv).toEqual([program]);
+    expect(result.err).toContain("from the checkout");
+    // A bare name stays a name for the PATH.
+    runtime.program("my-engine", { start: (t) => void t.exit(1) });
+    await board(["engine", "start", "--bin", "my-engine"]);
+    expect(runtime.callsOf("start")[1]?.argv).toEqual(["my-engine"]);
   });
 
   test("--bin names the engine program", async () => {
@@ -380,6 +398,41 @@ describe("reaching the engine", () => {
     const result = await board(["inbox"]);
     expect(result.code).toBe(1);
     expect(result.err).toContain("client.toml: url");
+  });
+});
+
+describe("global flags", () => {
+  test("--json, --help and -h are options only before -- and not as an option's value", () => {
+    expect(globalFlags(["--json", "ticket", "show", "K"])).toEqual({
+      rest: ["ticket", "show", "K"],
+      json: true,
+      help: false,
+    });
+    expect(globalFlags(["ticket", "new", "p", "--title", "-h", "--json"])).toEqual({
+      rest: ["ticket", "new", "p", "--title", "-h"],
+      json: true,
+      help: false,
+    });
+    expect(globalFlags(["ticket", "edit", "K", "--body", "--json"])).toEqual({
+      rest: ["ticket", "edit", "K", "--body", "--json"],
+      json: false,
+      help: false,
+    });
+    expect(globalFlags(["ticket", "edit", "K", "--title=x", "-h"]).help).toBe(true);
+    expect(globalFlags(["ticket", "move", "--", "-h", "--json"])).toEqual({
+      rest: ["ticket", "move", "--", "-h", "--json"],
+      json: false,
+      help: false,
+    });
+  });
+
+  test("a title of -h and a body of --json reach the engine as text", async () => {
+    await initAndStart();
+    await ok("project", "add", "p", "--name", "P", "--key-prefix", "P", "--repo", "r");
+    expect(await ok("ticket", "new", "p", "--title", "-h")).toBe("Created P-1 in todo");
+    await ok("ticket", "edit", "P-1", "--body", "--json");
+    const shown = await okJson<TicketDetail>("ticket", "show", "P-1");
+    expect(shown.ticket).toMatchObject({ title: "-h", body: "--json" });
   });
 });
 

@@ -4,7 +4,7 @@
  * the node runtime (§4.4) on the control node.
  */
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { CONFIG_DEFAULTS, type Health } from "@herdr-board/core";
 import {
   EngineLockedError,
@@ -39,7 +39,8 @@ export const ENGINE_USAGE = `Usage: board engine start [--bin <path>]
 
 start   Runs board-engine as a kept herdr-core terminal named board-engine
         (hc run --keep --bg --no-parent) and waits until it answers.
-        --bin names the engine program (default: board-engine on the PATH).
+        --bin names the engine program (default: board-engine on the PATH);
+        a path is taken from the current folder.
 status  Reports the engine's terminal and its health.`;
 
 const DEFAULT_START_TIMEOUT_MS = 20_000;
@@ -137,7 +138,15 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
     ]);
     return 0;
   }
-  const bin = args.strings.get("bin") ?? ENGINE_TERMINAL_NAME;
+  // The terminal starts in the home folder, so a path is made absolute from
+  // where the command ran; a bare name is looked up on the PATH.
+  const given = args.strings.get("bin");
+  const bin =
+    given === undefined
+      ? ENGINE_TERMINAL_NAME
+      : given.includes("/")
+        ? resolve(context.cwd, expandHome(given, context.home))
+        : given;
   const terminal = await runtime
     .start("self", [bin], {
       name: ENGINE_TERMINAL_NAME,

@@ -6,6 +6,8 @@ export interface CliContext {
   home: string;
   /** `~/.config/herdr-board`: `config.toml`, `client.toml`, `token`. */
   configDir: string;
+  /** The folder the command was run from, for relative paths such as `--bin`. */
+  cwd: string;
   /** The environment (`BOARD_URL`, `BOARD_TOKEN`). */
   env: Readonly<Record<string, string | undefined>>;
   /** Prints to standard output; one call per line or block, without the final newline. */

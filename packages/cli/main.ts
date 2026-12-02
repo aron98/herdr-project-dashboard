@@ -52,12 +52,11 @@ export type CliOptions = Partial<Omit<CliContext, "json">>;
 /** Runs `board` with its arguments; resolves with the exit code. */
 export async function main(argv: readonly string[], options: CliOptions = {}): Promise<number> {
   const home = options.home ?? homedir();
-  const json = argv.includes("--json");
-  const help = argv.includes("--help") || argv.includes("-h");
-  const rest = argv.filter((a) => a !== "--json" && a !== "--help" && a !== "-h");
+  const { rest, json, help } = globalFlags(argv);
   const context: CliContext = {
     home,
     configDir: options.configDir ?? defaultConfigDir(home),
+    cwd: options.cwd ?? process.cwd(),
     env: options.env ?? process.env,
     out: options.out ?? ((text) => console.log(text)),
     err: options.err ?? ((text) => console.error(text)),
@@ -86,6 +85,39 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     return 0;
   }
   return run(() => command(args, context), context, false);
+}
+
+/**
+ * Takes `--json`, `--help` and `-h` out of `argv` wherever a command would
+ * read them as options: not after `--`, and not as the value of an option
+ * before them. Every command option takes a value (args.ts), so a `--name`
+ * without `=` takes the next argument.
+ */
+export function globalFlags(argv: readonly string[]): {
+  rest: string[];
+  json: boolean;
+  help: boolean;
+} {
+  const rest: string[] = [];
+  let json = false;
+  let help = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    if (arg === "--") {
+      rest.push(...argv.slice(i));
+      break;
+    }
+    if (arg === "--json") json = true;
+    else if (arg === "--help" || arg === "-h") help = true;
+    else {
+      rest.push(arg);
+      // An option's value is passed on as it is, whatever it looks like.
+      if (arg.startsWith("--") && !arg.includes("=") && i + 1 < argv.length) {
+        rest.push(argv[++i] as string);
+      }
+    }
+  }
+  return { rest, json, help };
 }
 
 async function run(
