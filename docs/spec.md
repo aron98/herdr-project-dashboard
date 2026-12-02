@@ -1020,8 +1020,8 @@ The board uses the same order inside a cell.
 3. Otherwise the engine's global `default_node`, which by default is `self`
    (the control node; it must have the `worker` role).
 
-If the chosen node is unreachable or not a worker, the ticket stays ready, its card shows a
-warning, and an inbox item `agent_stopped` with reason "node unreachable"
+If the chosen node is unreachable, not a worker or not in the config, the
+ticket stays ready, its card shows a warning, and an inbox item `agent_stopped` with reason "node unreachable"
 is raised once.
 
 ### 7.4 Capacity
@@ -1032,7 +1032,11 @@ is raised once.
 | Review runs per project | 2 | `max_reviewers` |
 | Runs per node (all projects) | none | `[nodes.<name>] max_agents` |
 
-A planning run (§9.1) counts against `max_agents`.
+A planning run (§9.1) counts against `max_agents`. Runs count while they
+are unfinished (`starting`, `working`, `blocked`). When the project's limit
+is reached, nothing of the project starts. When only the chosen node is
+full, that ticket waits and the next ready ticket, on another node, may
+start (D?).
 
 ### 7.5 Preparing the code
 
@@ -1040,15 +1044,18 @@ Before starting a run, the engine prepares the checkout on the target node
 through the node runtime (`hc exec --on <node>`):
 
 1. Make sure the project's clone exists at the configured path
-   (`[nodes.<name>] clone = "~/src/dash"` in `project.toml`). If missing,
-   clone it from `repo`.
+   (`[nodes.<name>] clone = "~/src/dash"` in `project.toml`; without one,
+   `~/.herdr-board/repos/<project>`, D?). If missing, clone it from `repo`.
 2. Fetch, then create a worktree for the ticket:
    `<worktree_root>/<project>/<KEY>` on branch `board/<KEY>`, from the
-   project's `base_branch`. A rework run (after a rejected review) reuses the
-   ticket's existing worktree and branch.
+   project's `base_branch` on the remote (without one, the remote's default
+   branch, `origin/HEAD`). A rework run (after a rejected review) reuses the
+   ticket's existing worktree and branch; a branch whose worktree was
+   removed gets a worktree again.
 3. Write `.board/ticket.md` into the worktree (the ticket, its dependencies'
    titles and the latest review findings, if any). This file is never
-   committed: the engine adds it to the worktree's `info/exclude`.
+   committed: the engine adds it to the worktree's `info/exclude` (which git
+   shares between the clone's worktrees).
 
 Agents never set up their own checkout.
 
