@@ -148,6 +148,49 @@ describe("startEngine", () => {
     expect(health.problems.unreachable_nodes).toEqual([]);
   });
 
+  test("creates and starts the scheduler: its first check makes the missed run", async () => {
+    const { home: h, configDir } = await home();
+    const data = join(h, "data");
+    // A project with a schedule and no tickets.
+    await mkdir(join(data, "projects/dash/schedules"), { recursive: true });
+    await cp(join(FIXTURE, "projects/dash/project.toml"), join(data, "projects/dash/project.toml"));
+    // Into `todo`, where no agent picks the ticket up.
+    const schedule = await readFile(
+      join(FIXTURE, "projects/dash/schedules/weekly-deps.md"),
+      "utf8",
+    );
+    await writeFile(
+      join(data, "projects/dash/schedules/weekly-deps.md"),
+      schedule.replace("spawn_into: refined", "spawn_into: todo"),
+    );
+    // Last handled before Monday 7 December, 06:00 Berlin; the engine starts after it.
+    await mkdir(join(data, "runtime"), { recursive: true });
+    await writeFile(
+      join(data, "runtime/schedules.json"),
+      JSON.stringify({
+        dash: {
+          "weekly-deps": {
+            cron: "0 6 * * 1",
+            timezone: "Europe/Berlin",
+            enabled: true,
+            last_run: "2026-11-30T05:00:00.000Z",
+          },
+        },
+      }),
+    );
+    await writeFile(join(configDir, "config.toml"), 'data_dir = "~/data"\n');
+    const at = new Date("2026-12-08T12:00:00Z");
+    const engine = await start({ home: h, configDir, bind: "127.0.0.1:0", now: () => at });
+
+    // A check asked for now waits for the one start-up began.
+    await engine.scheduler.tick();
+    const made = engine.store.tickets("dash").filter((t) => t.schedule === "weekly-deps");
+    expect(made.map((t) => t.title)).toEqual(["Update dependencies (2026-12-07)"]);
+    expect(engine.scheduler.records().dash?.["weekly-deps"]?.last_run).toBe(
+      "2026-12-07T05:00:00.000Z",
+    );
+  });
+
   test("moves tickets out of removed states and prunes the inbox at start-up", async () => {
     const { home: h, configDir } = await home();
     const data = join(h, "data");
