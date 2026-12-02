@@ -145,3 +145,35 @@ test("the inbox is pruned right after a hand edit moved tickets", async () => {
   await Bun.sleep(300);
   expect(calls).toBe(1);
 });
+
+test("moves that waited for an invalid inbox.json run once a hand fix is picked up", async () => {
+  await cp(SMALL_WORKFLOW, join(dir, "projects/dash/workflow.toml"));
+  const inboxPath = join(dir, "runtime/inbox.json");
+  await writeFile(inboxPath, '{"dismissed": "no"}');
+  let remapped: Date | undefined;
+  const s = await open({
+    now: () => AT,
+    onRemapped: (_, at) => {
+      remapped = at;
+    },
+  });
+  expect(await s.remapRemovedStates(AT)).toEqual([]);
+  expect(s.problemsWith("runtime/inbox.json").length).toBeGreaterThan(0);
+  const changes: Change[] = [];
+  s.changes.subscribe((change) => changes.push(change));
+
+  // Still invalid: nothing happens.
+  await writeFile(inboxPath, '{"dismissed": 1}');
+  await Bun.sleep(200);
+  expect(s.ticket("dash", "DASH-7")?.status).toBe("human_review");
+
+  await writeFile(inboxPath, '{"notices": [], "dismissed": []}\n');
+  await waitFor(() => remapped !== undefined, "the waiting moves");
+  expect(remapped).toEqual(AT);
+  expect(s.ticket("dash", "DASH-7")).toMatchObject({ status: "todo", updated: AT.toISOString() });
+  expect(s.problemsWith("runtime/inbox.json")).toEqual([]);
+  expect((await inboxFile()).notices?.map((n) => n.ticket)).toContain("DASH-7");
+  expect(changes).toContainEqual(expect.objectContaining({ kind: "inbox" }));
+  // Once valid, the engine's own writes don't read it again.
+  expect(await s.reloadInbox()).toEqual([]);
+});

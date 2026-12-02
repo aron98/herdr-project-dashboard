@@ -90,6 +90,8 @@ export interface StoreOptions extends LoadOptions {
    * {@link Store.remapRemovedStates}, whose callers prune themselves.
    */
   onRemapped?: ((store: Store, now: Date) => void | Promise<void>) | undefined;
+  /** The clock for moves the store makes by itself (after hand edits); the real one by default. */
+  now?: (() => Date) | undefined;
 }
 
 const DEFAULT_COMMIT_INTERVAL = "30s";
@@ -170,6 +172,8 @@ export class Store {
   /** Every change made through the store (§13.1), for the change feed. */
   readonly changes = new ChangeLog();
   private watcher: FolderWatcher | undefined;
+  /** Watches `runtime/` for a hand fix of an invalid `inbox.json`. */
+  private runtimeWatcher: FolderWatcher | undefined;
   /**
    * The text of each file as the store last read or wrote it, by absolute
    * path. A file on disk that differs was edited by hand (§5.6).
@@ -263,7 +267,10 @@ export class Store {
       for (const loaded of projects.values()) store.learn(loaded.texts);
       // Commit whatever changed while the engine wasn't running, as `manual`.
       history.schedule();
-      if (options.watch ?? true) store.watcher = store.startWatcher();
+      if (options.watch ?? true) {
+        store.watcher = store.startWatcher();
+        store.runtimeWatcher = store.startRuntimeWatcher();
+      }
       return store;
     } catch (error) {
       // Nothing may commit in a folder this process no longer holds.
@@ -283,6 +290,7 @@ export class Store {
     if (this.watchRetryTimer) clearTimeout(this.watchRetryTimer);
     try {
       await this.watcher?.close();
+      await this.runtimeWatcher?.close();
       await this.history.close();
     } finally {
       this.lock.release();
@@ -919,6 +927,58 @@ export class Store {
     this.editError = error;
   }
 
+  private now(): Date {
+    return this.loadOptions.now?.() ?? new Date();
+  }
+
+  /**
+   * Reads `runtime/inbox.json` again while it is invalid (the watcher calls
+   * this when the file changes). Once it is valid (or gone, which is an empty
+   * inbox), the moves that waited for it run (§6.4): tickets in states their
+   * workflow no longer has go to the first `todo` state with their notices,
+   * and {@link StoreOptions.onRemapped} is called. Returns those moves.
+   */
+  async reloadInbox(): Promise<StateMove[]> {
+    if (this.closed) return [];
+    const now = this.now();
+    const moved = await this.serial(async () => {
+      if (this.closed || this.inboxFile !== undefined) return [];
+      const reported: StoreProblem[] = [];
+      const inbox = await loadInboxFile(this.folder, (p) => reported.push(p));
+      this.clearProblems(this.rel(this.folder.inbox));
+      for (const p of reported) this.addProblem(p);
+      if (inbox === undefined) return [];
+      this.inboxFile = inbox;
+      this.changes.record({ kind: "inbox" });
+      const done: StateMove[] = [];
+      for (const slug of [...this.loaded.keys()])
+        done.push(...(await this.remapProject(slug, now)));
+      return done;
+    });
+    if (moved.length > 0) await this.loadOptions.onRemapped?.(this, now);
+    return moved;
+  }
+
+  private startRuntimeWatcher(): FolderWatcher | undefined {
+    try {
+      return new FolderWatcher({
+        dir: this.folder.runtime,
+        debounce: this.loadOptions.watchDebounce ?? DEFAULT_WATCH_DEBOUNCE,
+        onChange: async (paths) => {
+          if (!paths.includes(this.folder.inbox) || this.inboxFile !== undefined) return;
+          await this.reloadInbox().catch((error: unknown) =>
+            console.error("runtime/inbox.json:", error),
+          );
+        },
+        onError: (error) => console.error("watching runtime/:", error),
+      });
+    } catch (error) {
+      // Without it, a fixed inbox.json is read at the next start.
+      console.error("watching runtime/:", error);
+      return undefined;
+    }
+  }
+
   /**
    * Starts watching `projects/` for hand edits. If watching fails, the failure
    * is a problem until a new watcher starts, which is tried every
@@ -1060,7 +1120,7 @@ export class Store {
     for (const slug of reviews) if (!projects.has(slug)) await this.reloadReviews(slug);
     for (const slug of drafts) if (!projects.has(slug)) await this.reloadDrafts(slug);
     // A workflow edited by hand may have removed states that tickets are in (§6.4).
-    const now = new Date();
+    const now = this.now();
     let moved = 0;
     for (const slug of workflows) moved += (await this.remapProject(slug, now)).length;
     const onRemapped = this.loadOptions.onRemapped;
