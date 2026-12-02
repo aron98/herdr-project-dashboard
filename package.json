@@ -15,7 +15,8 @@
     "format": "biome check --write .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "bench": "bun packages/engine/perf/bench.ts",
-    "build:mods": "bun mods/build.ts"
+    "build:mods": "bun mods/build.ts",
+    "build:binaries": "bun packages/engine/build.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
