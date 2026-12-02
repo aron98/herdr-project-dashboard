@@ -3,7 +3,8 @@
  * out the folder, takes the engine lock, removes what an interrupted write left
  * behind and loads every project. All writes go through it and are atomic.
  */
-import { access, mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, appendFile, chmod, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import {
   BUILTIN_PROFILES,
@@ -15,12 +16,14 @@ import {
   ID_PATTERN,
   type InboxFile,
   type InboxNotice,
+  isRunInProgress,
   loadWorkflow,
   type Project,
   type ProjectConfig,
   ProjectConfigSchema,
   type Review,
   type Run,
+  RunSchema,
   remapTickets,
   type Schedule,
   type StateEntry,
@@ -206,6 +209,12 @@ export class Store {
    * no mutation acts on a snapshot another one has made stale.
    */
   private queue: Promise<unknown> = Promise.resolve();
+  /**
+   * Run tokens (§13.2) of unfinished runs: the run id by the token's SHA-256,
+   * and the token by run id. Kept in memory and in `runtime/runs.jsonl`.
+   */
+  private readonly tokenRuns = new Map<string, string>();
+  private readonly runTokens = new Map<string, string>();
 
   private constructor(
     readonly folder: DataFolder,
@@ -220,6 +229,13 @@ export class Store {
     entered: EnteredFile | undefined,
   ) {
     this.enteredReadable = entered !== undefined;
+    for (const [i, run] of runList.entries()) {
+      const { token, ...rest } = run as Run & { token?: unknown };
+      runList[i] = rest;
+      if (typeof token === "string" && token !== "" && isRunInProgress(rest)) {
+        this.grantToken(rest.id, token);
+      }
+    }
     this.stateEntries = new Map(
       Object.entries(entered ?? {}).map(([slug, keys]) => [slug, new Map(Object.entries(keys))]),
     );
@@ -261,6 +277,10 @@ export class Store {
         records.set(slug, await loadRecords(folder, slug, loaded, recorded, report));
       }
       const runs = await loadRuns(folder, report);
+      // It holds run tokens (§13.2): readable by the engine's user only.
+      await chmod(folder.runs, RUNS_FILE_MODE).catch((error: unknown) => {
+        if (!isNotFound(error)) throw error;
+      });
       const inbox = await loadInboxFile(folder, report);
       store = new Store(folder, lock, history, projects, records, runs, inbox, options, entered);
       for (const p of problems) store.addProblem(p);
@@ -412,6 +432,80 @@ export class Store {
   /** Every run record (§7.8), of all projects. */
   runs(): Run[] {
     return [...this.runList];
+  }
+
+  /** A run record by id. */
+  run(id: string): Run | undefined {
+    return this.runList.find((r) => r.id === id);
+  }
+
+  /**
+   * The unfinished run a run token belongs to (§13.2), or `undefined`: a
+   * token is revoked when its run ends.
+   */
+  runOfToken(token: string): Run | undefined {
+    const id = this.tokenRuns.get(tokenHash(token));
+    const run = id === undefined ? undefined : this.run(id);
+    return run && isRunInProgress(run) ? run : undefined;
+  }
+
+  /**
+   * Records a new run or a run's new version in `runtime/runs.jsonl` (§7.8),
+   * appending one line. `token` grants a run token to an unfinished run; a
+   * run that has ended loses its token (§13.2). Records a change of the
+   * run's ticket for the change feed, since its card shows the run.
+   */
+  async writeRun(run: Run, options: { token?: string } = {}): Promise<Run> {
+    this.check();
+    const parsed = RunSchema.parse(withoutToken(run));
+    return this.serial(async () => {
+      await this.putRun(parsed, options.token);
+      return parsed;
+    });
+  }
+
+  /**
+   * Changes a run in one turn of the store's queue, so changes made at the
+   * same time (the dispatcher, a submission, the run tracker) don't undo each
+   * other. `change` gets the current run and returns the new one, or
+   * `undefined` to leave it. Throws for a run the store doesn't know.
+   */
+  async updateRun(id: string, change: (current: Run) => Run | undefined): Promise<Run> {
+    this.check();
+    return this.serial(async () => {
+      const current = this.run(id);
+      if (!current) throw new Error(`no run ${id}`);
+      const next = change(current);
+      if (next === undefined) return current;
+      if (next.id !== id) throw new Error(`a run's id can't change (${id} → ${next.id})`);
+      const parsed = RunSchema.parse(withoutToken(next));
+      await this.putRun(parsed, undefined);
+      return parsed;
+    });
+  }
+
+  /** Inside the queue: appends the run to `runtime/runs.jsonl` and keeps its token. */
+  private async putRun(run: Run, token: string | undefined): Promise<void> {
+    const kept = isRunInProgress(run) ? (token ?? this.runTokens.get(run.id)) : undefined;
+    const line = `${JSON.stringify(kept === undefined ? run : { ...run, token: kept })}\n`;
+    await appendFile(this.folder.runs, line, { mode: RUNS_FILE_MODE });
+    const index = this.runList.findIndex((r) => r.id === run.id);
+    if (index === -1) this.runList.push(run);
+    else this.runList[index] = run;
+    const previous = this.runTokens.get(run.id);
+    if (previous !== undefined && previous !== kept) {
+      this.runTokens.delete(run.id);
+      this.tokenRuns.delete(tokenHash(previous));
+    }
+    if (kept !== undefined) this.grantToken(run.id, kept);
+    if (run.ticket !== null) {
+      this.changes.record({ kind: "ticket", project: run.project, key: run.ticket });
+    }
+  }
+
+  private grantToken(id: string, token: string): void {
+    this.runTokens.set(id, token);
+    this.tokenRuns.set(tokenHash(token), id);
   }
 
   /** Notices and dismissals from `runtime/inbox.json` (§11); empty if the file is invalid. */
@@ -1405,6 +1499,19 @@ export class Store {
   private check(): void {
     if (this.closed) throw new Error("the store is closed");
   }
+}
+
+/** Mode of `runtime/runs.jsonl`, which holds run tokens (§13.2). */
+export const RUNS_FILE_MODE = 0o600;
+
+/** A token's SHA-256, so looking one up takes no time that depends on its text. */
+function tokenHash(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function withoutToken(run: Run): Run {
+  const { token: _, ...rest } = run as Run & { token?: unknown };
+  return rest;
 }
 
 /**
