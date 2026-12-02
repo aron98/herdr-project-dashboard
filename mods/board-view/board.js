@@ -560,6 +560,40 @@ export function readCollapsed(value) {
   return new Set(Array.isArray(value) ? value.filter((id) => typeof id === "string") : []);
 }
 
+/**
+ * A stable signature of the collapsed lanes in a shared value: the sorted
+ * lane ids. The app's `shared()` hands out a new copy on every call, so a
+ * change is seen by comparing signatures, never values.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function collapsedSignature(value) {
+  return JSON.stringify([...readCollapsed(value)].sort());
+}
+
+/**
+ * What a board view read its collapsed lanes from: the project and the
+ * signature of the shared value.
+ *
+ * @typedef {{ slug: string | null; signature: string }} CollapsedSource
+ */
+
+/**
+ * The collapsed lanes to load when the project or the shared value changed
+ * since `last`; null when nothing changed, so a render doesn't rebuild rows.
+ *
+ * @param {CollapsedSource | null} last
+ * @param {string | null} slug
+ * @param {unknown} value
+ * @returns {{ source: CollapsedSource; lanes: Set<string> } | null}
+ */
+export function collapsedChange(last, slug, value) {
+  const signature = collapsedSignature(value);
+  if (last !== null && last.slug === slug && last.signature === signature) return null;
+  return { source: { slug, signature }, lanes: readCollapsed(value) };
+}
+
 /** @param {string} slug */
 export function boardPath(slug) {
   return `/v1/projects/${encodeURIComponent(slug)}/board`;

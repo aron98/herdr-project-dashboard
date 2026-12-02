@@ -11,7 +11,9 @@ import {
   boardPath,
   buildRows,
   type Card,
+  collapsedChange,
   collapsedKey,
+  collapsedSignature,
   describeCard,
   GLYPHS,
   geometry,
@@ -382,6 +384,37 @@ describe("props", () => {
     expect(readCollapsed(["D-1", 3, "none"])).toEqual(new Set(["D-1", "none"]));
     expect(readCollapsed(undefined)).toEqual(new Set());
     expect(readCollapsed({ a: 1 })).toEqual(new Set());
+  });
+
+  // The app's shared() hands out a new copy on every call: a render that reads
+  // an unchanged value mustn't reload the lanes (and rebuild every row).
+  test("a render without a change doesn't reload the collapsed lanes", () => {
+    const stored = ["none", "D-1"];
+    const first = collapsedChange(null, "dash", structuredClone(stored));
+    expect(first).not.toBeNull();
+    expect(first?.lanes).toEqual(new Set(["D-1", "none"]));
+    const source = first?.source ?? null;
+    expect(collapsedChange(source, "dash", structuredClone(stored))).toBeNull();
+    // The same lanes in another order are the same.
+    expect(collapsedChange(source, "dash", ["D-1", "none"])).toBeNull();
+    // What toggleLane writes matches what the next render reads back.
+    expect(
+      collapsedChange(
+        { slug: "dash", signature: collapsedSignature(["D-1", "none"]) },
+        "dash",
+        structuredClone(stored),
+      ),
+    ).toBeNull();
+  });
+
+  test("another view's change or another project reloads the collapsed lanes", () => {
+    const source = { slug: "dash", signature: collapsedSignature(["D-1"]) };
+    expect(collapsedChange(source, "dash", ["D-1", "D-2"])?.lanes).toEqual(new Set(["D-1", "D-2"]));
+    expect(collapsedChange(source, "dash", undefined)?.lanes).toEqual(new Set());
+    expect(collapsedChange(source, "other", ["D-1"])?.source).toEqual({
+      slug: "other",
+      signature: source.signature,
+    });
   });
 });
 

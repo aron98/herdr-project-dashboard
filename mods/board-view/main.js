@@ -47,7 +47,9 @@ import {
   badges,
   boardPath,
   buildRows,
+  collapsedChange,
   collapsedKey,
+  collapsedSignature,
   describeCard,
   GLYPH_COLOURS,
   GLYPHS,
@@ -60,7 +62,6 @@ import {
   progressFill,
   progressText,
   projectFromProps,
-  readCollapsed,
   SIZES,
   toWritten,
   WORKING_FRAMES,
@@ -122,10 +123,12 @@ export default class BoardView extends View {
 
     /** @type {Set<string>} */
     this.collapsedLanes = new Set();
-    /** The shared value the collapsed lanes were read from, to see another view's change. */
-    this.collapsedValue = undefined;
-    /** @type {string | null | undefined} The project they were read for. */
-    this.collapsedFor = undefined;
+    /**
+     * The project and shared value the collapsed lanes were read from, to see
+     * another view's change.
+     * @type {import("./board.js").CollapsedSource | null}
+     */
+    this.collapsedSource = null;
     /** @type {Set<string>} */
     this.columnToggles = new Set();
     /** @type {Set<string>} */
@@ -193,10 +196,10 @@ export default class BoardView extends View {
    */
   loadCollapsed() {
     const value = this.slug === null || checking() ? undefined : shared(collapsedKey(this.slug));
-    if (value === this.collapsedValue && this.slug === this.collapsedFor) return;
-    this.collapsedValue = value;
-    this.collapsedFor = this.slug;
-    this.collapsedLanes = readCollapsed(value);
+    const change = collapsedChange(this.collapsedSource, this.slug, value);
+    if (change === null) return;
+    this.collapsedSource = change.source;
+    this.collapsedLanes = change.lanes;
     this.cache = null;
   }
 
@@ -206,7 +209,7 @@ export default class BoardView extends View {
     this.cache = null;
     if (this.slug !== null && !checking()) {
       const value = [...this.collapsedLanes].sort();
-      this.collapsedValue = value;
+      this.collapsedSource = { slug: this.slug, signature: collapsedSignature(value) };
       setShared(collapsedKey(this.slug), value);
     }
   }
