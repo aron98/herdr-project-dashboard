@@ -1,10 +1,28 @@
-/** The global config file (§12.1): `~/.config/herdr-board/config.toml`. */
+/**
+ * The global config file (§12.1), `~/.config/herdr-board/config.toml`, and
+ * the clients' `client.toml` (§12.4) next to it.
+ */
 import { parse as parseToml } from "smol-toml";
-import { type GlobalConfig, GlobalConfigSchema } from "../model/index.ts";
+import type { z } from "zod";
+import {
+  type ClientConfig,
+  ClientConfigSchema,
+  type GlobalConfig,
+  GlobalConfigSchema,
+} from "../model/index.ts";
 import type { FileResult } from "./front-matter.ts";
 
 /** Parses and validates a global `config.toml`. Defaults are not filled in. */
 export function parseGlobalConfig(text: string): FileResult<GlobalConfig> {
+  return parseTomlFile(text, GlobalConfigSchema);
+}
+
+/** Parses and validates a `client.toml`. Defaults are not filled in. */
+export function parseClientConfig(text: string): FileResult<ClientConfig> {
+  return parseTomlFile(text, ClientConfigSchema);
+}
+
+function parseTomlFile<S extends z.ZodType>(text: string, schema: S): FileResult<z.infer<S>> {
   let data: unknown;
   try {
     data = parseToml(text);
@@ -18,7 +36,7 @@ export function parseGlobalConfig(text: string): FileResult<GlobalConfig> {
       ],
     };
   }
-  const parsed = GlobalConfigSchema.safeParse(data);
+  const parsed = schema.safeParse(data);
   if (parsed.success) return { ok: true, value: parsed.data };
   return {
     ok: false,

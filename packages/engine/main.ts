@@ -10,8 +10,10 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DEFAULTS, type GlobalConfig, parseGlobalConfig } from "@herdr-board/core";
+import { type ResolvedBind, resolveBind } from "./api/bind.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { type EngineServer, startServer } from "./api/server.ts";
+import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
 import { NodesService } from "./nodes/service.ts";
 import { Topology } from "./nodes/topology.ts";
@@ -125,9 +127,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       humanToken,
       nodes,
       now,
-      bind: options.bind ?? global.bind ?? CONFIG_DEFAULTS.bind,
-      allowPublicBind: global.allow_public_bind ?? false,
-      ...tlsPaths(global, home),
+      ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
     });
     // Only once the server is up: a refused bind starts no checks.
@@ -150,15 +150,36 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
   }
 }
 
-/**
- * `tls_cert` and `tls_key` with `~` expanded. Only one of them set is passed
- * on as it is, so the server refuses it (§13.1).
- */
-function tlsPaths(global: GlobalConfig, home: string): { tls?: { cert: string; key: string } } {
+/** Where and how the engine serves the API, from the global config (§12.1, §13.1). */
+export interface ServeSettings {
+  bind: string;
+  allowPublicBind: boolean;
+  /** `tls_cert` and `tls_key` with `~` expanded; only one of them set is kept, so it is refused. */
+  tls?: { cert: string; key: string };
+}
+
+export function serveSettings(global: GlobalConfig, home: string, bind?: string): ServeSettings {
   const cert = global.tls_cert ? expandHome(global.tls_cert, home) : "";
   const key = global.tls_key ? expandHome(global.tls_key, home) : "";
-  if (cert === "" && key === "") return {};
-  return { tls: { cert, key } };
+  return {
+    bind: bind ?? global.bind ?? CONFIG_DEFAULTS.bind,
+    allowPublicBind: global.allow_public_bind ?? false,
+    ...(cert !== "" || key !== "" ? { tls: { cert, key } } : {}),
+  };
+}
+
+/**
+ * Checks the settings as the server will (§13.1), without listening: throws
+ * a `BindError` or `TlsError` for what the engine would refuse at start-up.
+ * Returns the address and whether it serves HTTPS.
+ */
+export function checkServeSettings(settings: ServeSettings): ResolvedBind & { https: boolean } {
+  const https = loadTls(settings.tls) !== undefined;
+  const address = resolveBind(settings.bind, {
+    allowPublicBind: settings.allowPublicBind,
+    tls: https,
+  });
+  return { ...address, https };
 }
 
 async function readOptional(path: string): Promise<string | null> {
