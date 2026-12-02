@@ -54,15 +54,28 @@ board.submit=board submit DASH-42 --summary "<one line>"`);
     );
   });
 
-  test("collapses the blank lines empty values leave, and trims", () => {
+  test("drops a line of empty values with the one blank line it would leave", () => {
     const template =
       "\n# {{ticket.key}}\n\nStart.\n\n{{review.findings}}\n\n{{human.comment}}\n\nEnd.\n";
-    expect(renderTemplate(template, values)).toBe("# DASH-42\n\nStart.\n\nEnd.");
+    expect(renderTemplate(template, values)).toBe("\n# DASH-42\n\nStart.\n\nEnd.\n");
+  });
+
+  test("keeps the template's own extra blank lines next to a dropped line", () => {
+    expect(renderTemplate("A\n\n{{review.findings}}\n\n\nB", values)).toBe("A\n\n\nB");
+    expect(renderTemplate("A\n\n\n{{review.findings}}\n\nB", values)).toBe("A\n\n\nB");
+  });
+
+  test("keeps the template's leading and trailing blank lines and final newline", () => {
+    expect(renderTemplate("\n\n# {{ticket.key}}\n\n\n", values)).toBe("\n\n# DASH-42\n\n\n");
+    expect(renderTemplate("Hello {{ticket.key}}.\n", values)).toBe("Hello DASH-42.\n");
+    expect(renderTemplate("Hello.", values)).toBe("Hello.");
   });
 
   test("drops a line of empty values at the start and the end", () => {
     const template = "{{review.findings}}\n\nMiddle.\n\n{{human.comment}}\n";
-    expect(renderTemplate(template, values)).toBe("Middle.");
+    expect(renderTemplate(template, values)).toBe("Middle.\n");
+    expect(renderTemplate("Middle.\n\n{{human.comment}}", values)).toBe("Middle.");
+    expect(renderTemplate("{{review.findings}}\n{{human.comment}}\n", values)).toBe("");
   });
 
   test("keeps a line whose text stays when its values are empty", () => {

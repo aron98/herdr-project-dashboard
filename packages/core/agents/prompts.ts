@@ -68,18 +68,23 @@ export function checkTemplate(template: string): TemplateIssue[] {
  *
  * Only what the template itself leaves is tidied, never a value's text: a
  * template line that holds placeholders and renders blank (every value on it
- * empty) is dropped, and so is a blank template line right after it when the
- * text before it already ends in a blank line. Blank lines at the start and
- * end are dropped.
+ * empty) is dropped, with the one blank line it would leave. That is a blank
+ * line right after it when the text before it is blank or the start, or the
+ * blank line before it when it was the last line. Everything else, including
+ * the template's own extra blank lines, its leading and trailing blank lines
+ * and its final newline, stays as it is.
  */
 export function renderTemplate(template: string, values: PromptValues, source?: string): string {
   const issues = checkTemplate(template);
   if (issues.length > 0) throw new TemplateError(issues, source);
+  const finalNewline = template.endsWith("\n");
+  const lines = (finalNewline ? template.slice(0, -1) : template).split("\n");
   const out: string[] = [];
-  // Whether a dropped line sits between the last kept line and this one.
+  // Whether dropped lines sit between the last kept line and this one, and
+  // their blank line hasn't been taken yet.
   let dropped = false;
-  const lastBlank = () => out.length === 0 || out[out.length - 1] === "";
-  for (const line of template.split("\n")) {
+  const lastBlank = () => out.length === 0 || out[out.length - 1]?.trim() === "";
+  for (const line of lines) {
     const hasPlaceholder = line.search(PLACEHOLDER) !== -1;
     const rendered = line.replace(
       PLACEHOLDER,
@@ -89,17 +94,16 @@ export function renderTemplate(template: string, values: PromptValues, source?: 
       dropped = true;
       continue;
     }
-    if (line.trim() === "") {
-      if (dropped && lastBlank()) continue;
-      out.push("");
+    if (dropped && line.trim() === "" && lastBlank()) {
+      dropped = false;
       continue;
     }
     dropped = false;
     out.push(rendered);
   }
-  while (out.length > 0 && out[0] === "") out.shift();
-  while (out.length > 0 && out[out.length - 1] === "") out.pop();
-  return out.join("\n");
+  if (dropped && out.length > 0 && lastBlank()) out.pop();
+  const text = out.join("\n");
+  return finalNewline && out.length > 0 ? `${text}\n` : text;
 }
 
 // ── Values ────────────────────────────────────────────────────────────────────

@@ -147,7 +147,7 @@ describe("a profile's own template", () => {
         configDir,
       ),
     ).toBe(
-      'Do DASH-42 (Add a health check) for Dashboard.\nThen: board submit DASH-42 --summary "<one line>"',
+      'Do DASH-42 (Add a health check) for Dashboard.\nThen: board submit DASH-42 --summary "<one line>"\n',
     );
   });
 

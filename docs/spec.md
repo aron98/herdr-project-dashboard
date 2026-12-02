@@ -1563,9 +1563,11 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
   `{{human.comment}}` (the comment from "Request changes", quoted) come with
   their own heading, and are empty when there is nothing to say. A template
   line that holds only placeholders whose values are empty is dropped, with
-  the blank line it would leave; nothing else is tidied, so a value's text
-  (its blank lines, trailing spaces and code blocks) and the rest of the
-  template stay exactly as they are.
+  the one blank line it would leave (one of the blank lines around it, or
+  next to the start or end of the template). Nothing else is tidied: a
+  value's text (its blank lines, trailing spaces and code blocks) and the
+  rest of the template, including its own extra blank lines, its leading
+  and trailing blank lines and its final newline, stay exactly as they are.
 - `{{board.submit}}` is `board submit <KEY> --summary "<one line>"`,
   `board review submit <KEY> --file review.json` or
   `board draft submit --file draft.json`.
