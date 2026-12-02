@@ -144,6 +144,10 @@
  */
 
 /**
+ * @typedef {Partial<Record<Id, Partial<Record<TicketKey, StateEntry>>>>} EnteredFile
+ */
+
+/**
  * @typedef {object} ExternalRef
  * @property {string} adapter
  * @property {string | number} id
@@ -507,6 +511,12 @@
 
 /**
  * @typedef {"todo" | "active" | "review" | "done" | "cancelled"} StateCategory
+ */
+
+/**
+ * @typedef {object} StateEntry
+ * @property {Id} status
+ * @property {DateTime} at
  */
 
 /**
