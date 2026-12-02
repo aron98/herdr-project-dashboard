@@ -188,9 +188,12 @@ committed; API p95 under 50 ms with a 5,000-ticket fixture.
 - `board-inbox`: ranked list; opening an item shows a read-only ticket view;
   "Go to agent" for blocked runs.
 - Toasts for new inbox items (§3.2).
-- `board mods install`: symlinks the mod folders into
-  `~/.config/herdr-app/mods/`, merges suggested keys and palette entries
-  (asking before replacing keys), and runs `herdr-app check` on each mod.
+- `board mods install`: copies the mod folders into
+  `~/.config/herdr-app/mods/` (copies, not symlinks: the app doesn't reload a
+  symlinked mod; D?), merges suggested keys and palette entries (asking
+  before replacing keys), adds the pulse drawer to a personal layout, and
+  runs `herdr-app check` on each mod; `board mods uninstall` takes out
+  exactly what it added.
 
 **Done when:** `herdr-app check` passes for both mods; changing a ticket with
 the CLI updates pulse and inbox within 2 s; the drawer looks right in light

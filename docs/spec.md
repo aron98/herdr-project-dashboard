@@ -302,12 +302,31 @@ a tab (`props: {project}`).
 The mods register palette entries ("Board: open project…", "Board: inbox",
 "Board: new ticket", "Board: new from prompt"). Default keys are suggested in
 a `keys.json` that ships with the mods. The installer merges it and asks
-before taking a key the person already uses.
+before taking a key the person already uses. The suggested keys use `cmd-`;
+on systems other than macOS the installer binds them with `ctrl-`.
 
 The pulse drawer needs a floating block in the person's layout. Herdr's own
 layouts are read-only, so the installer adds it to a personal layout. If the
 person uses the shipped `main` layout, it offers to clone it first
 (`layout.clone`) and asks before switching.
+
+The installer is `board mods install` (D?). It copies the `board-*` mod
+folders into the app's `mods/` folder (`HERDR_APP_HOME` picks another app
+home), then merges the keys, adds the drawer and runs `herdr-app check` on
+each mod. It copies rather than symlinks, because the app reloads a mod in
+place when its files change but not through a symlink: after an update the
+person runs `board mods install` again, and it rewrites only the files that
+changed. Running it again changes nothing that is up to date, and asks
+again only about a used key the person kept. It never overwrites a
+mod folder it didn't install, and asks before replacing a symlinked one.
+`--yes` answers yes to every question; without a terminal and `--yes`, each
+answer is no. `board mods uninstall` takes out exactly what install added:
+the copied files and those the app wrote beside them, the keys it bound (a
+taken key gets its old action back; one the person rebound since stays), and
+the drawer; a layout it cloned is deleted after asking, switching back first
+if it is shown. A file whose only change was install's gets its original text
+back. Install records what it did in `~/.config/herdr-board/mods-install.json`,
+per app home.
 
 ### 3.4 Web board
 
@@ -1985,7 +2004,8 @@ is how the control node reaches the worker, for `board nodes connect` (§7.10).
 `board draft submit`, `board plan`, `board schedule list | show | new |
 edit | enable | disable | delete`, `board inbox`,
 `board workflow show | validate`, `board engine start | status | install`,
-`board nodes connect`, `board attach`, `board token rotate`, `board doctor`.
+`board nodes connect`, `board attach`, `board token rotate`, `board doctor`,
+`board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
 body) as JSON. The CLI finds the engine through `BOARD_URL` and
 `BOARD_TOKEN` (set in agent runs, §7.6), else `client.toml` (§12.4).
