@@ -4,7 +4,7 @@
  * behind and loads every project. All writes go through it and are atomic.
  */
 import { createHash } from "node:crypto";
-import { access, appendFile, chmod, mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { access, appendFile, chmod, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import {
   BUILTIN_PROFILES,
@@ -29,6 +29,7 @@ import {
   type StateEntry,
   type StateMove,
   serialiseProjectConfig,
+  serialiseSchedule,
   serialiseTicket,
   serialiseWorkflowFile,
   type Ticket,
@@ -127,6 +128,17 @@ export class UnknownTicketError extends Error {
   ) {
     super(`unknown ticket: ${key}`);
     this.name = "UnknownTicketError";
+  }
+}
+
+/** A write to a schedule that isn't loaded (no such schedule in the project). */
+export class UnknownScheduleError extends Error {
+  constructor(
+    readonly slug: string,
+    readonly id: string,
+  ) {
+    super(`unknown schedule: ${id}`);
+    this.name = "UnknownScheduleError";
   }
 }
 
@@ -841,6 +853,94 @@ export class Store {
     return done;
   }
 
+  /**
+   * Creates a schedule file (§5.5). Refused with a 409 `schedule_exists` if
+   * the project has a schedule with that id, or a file at its path (a hand
+   * edit is handled first, §5.6). The schedule itself is validated by the
+   * caller.
+   */
+  async createSchedule(slug: string, schedule: Schedule, author: Author): Promise<Schedule> {
+    this.check();
+    this.get(slug);
+    checkScheduleId(schedule.id);
+    return this.serial(async () => {
+      const path = this.folder.schedule(slug, schedule.id);
+      await this.applyEdits([path]);
+      if (this.get(slug).schedules.has(schedule.id) || (await exists(path))) {
+        throw new StoreConflictError("schedule_exists", `schedule ${schedule.id} already exists`, {
+          project: slug,
+          schedule: schedule.id,
+        });
+      }
+      await this.putSchedule(slug, schedule, author);
+      return schedule;
+    });
+  }
+
+  /**
+   * Changes a schedule in one turn of the queue: `change` gets it as it is
+   * now (a pending hand edit handled first, §5.6) and returns the new
+   * version, or throws to refuse. Throws {@link UnknownScheduleError} for a
+   * schedule that isn't loaded and {@link InvalidFileError} for one whose
+   * file is invalid on disk.
+   */
+  async updateSchedule(
+    slug: string,
+    id: string,
+    change: (current: Schedule) => Schedule,
+    author: Author,
+  ): Promise<Schedule> {
+    this.check();
+    this.get(slug);
+    checkScheduleId(id);
+    return this.serial(async () => {
+      const path = this.folder.schedule(slug, id);
+      await this.applyEdits([path]);
+      const current = this.get(slug).schedules.get(id);
+      if (!current) throw new UnknownScheduleError(slug, id);
+      if (this.found.has(this.rel(path))) throw new InvalidFileError(this.rel(path));
+      const next = change(current);
+      if (next.id !== id) throw new Error(`a schedule's id can't change (${id} → ${next.id})`);
+      await this.putSchedule(slug, next, author);
+      return next;
+    });
+  }
+
+  /**
+   * Deletes a schedule's file, even one that is invalid on disk. Tickets it
+   * created stay. Throws {@link UnknownScheduleError} if there is neither a
+   * loaded schedule nor a file.
+   */
+  async deleteSchedule(slug: string, id: string, author: Author): Promise<void> {
+    this.check();
+    this.get(slug);
+    checkScheduleId(id);
+    await this.serial(async () => {
+      const path = this.folder.schedule(slug, id);
+      await this.applyEdits([path]);
+      const project = this.get(slug);
+      if (!project.schedules.has(id) && !(await exists(path))) {
+        throw new UnknownScheduleError(slug, id);
+      }
+      await rm(path, { force: true });
+      this.known.delete(path);
+      this.found.delete(this.rel(path));
+      this.history.record({ path: this.rel(path), author });
+      project.schedules.delete(id);
+      this.changes.record({ kind: "schedule", project: slug, id });
+    });
+  }
+
+  /** Inside the queue: writes a schedule's file, keeping its comments and layout. */
+  private async putSchedule(slug: string, schedule: Schedule, author: Author): Promise<void> {
+    const path = this.folder.schedule(slug, schedule.id);
+    const previous = await readText(path);
+    if (previous === undefined) await mkdir(this.folder.schedules(slug), { recursive: true });
+    await this.putFile(path, serialiseSchedule(schedule, previous), author);
+    this.get(slug).schedules.set(schedule.id, schedule);
+    this.changes.record({ kind: "schedule", project: slug, id: schedule.id });
+  }
+
   /** Inside the queue: the text of `project.toml` for `config`, if it is valid with the workflow. */
   private checkSettings(
     slug: string,
@@ -1539,6 +1639,15 @@ function withoutToken(run: Run): Run {
  * Makes sure `.gitignore` ignores `runtime/` and temporary files, keeping
  * whatever else it says.
  */
+/** A schedule id names its file, so it must be an id (no `/` or `..`). */
+function checkScheduleId(id: string): void {
+  if (!ID_PATTERN.test(id)) {
+    throw new StoreValidationError("invalid_schedule", "invalid schedule id", [
+      { field: "id", message: "must be lower-case letters, digits, '-' or '_'" },
+    ]);
+  }
+}
+
 async function ensureGitignore(folder: DataFolder): Promise<boolean> {
   const text = (await readText(folder.gitignore)) ?? "";
   const lines = new Set(text.split(/\r?\n/).map((l) => l.trim()));
