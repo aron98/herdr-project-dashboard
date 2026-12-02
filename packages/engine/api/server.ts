@@ -38,6 +38,7 @@ import { healthRoutes } from "./health.ts";
 import { nodesRoutes } from "./nodes.ts";
 import { readRoutes } from "./read.ts";
 import { type Caller, Router } from "./router.ts";
+import { runRoutes } from "./runs.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken, tokensEqual } from "./token.ts";
 import { writeRoutes } from "./write.ts";
@@ -114,6 +115,7 @@ export function apiRouter(context: ApiContext): Router {
   readRoutes(router, context);
   writeRoutes(router, context);
   nodesRoutes(router, context);
+  runRoutes(router, context);
   return router;
 }
 
