@@ -11,6 +11,7 @@ import {
   TICKET_TYPES,
   type Ticket,
   type TicketType,
+  type TransitionContext,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
 import { compareTicketKeys } from "./board.ts";
@@ -131,6 +132,29 @@ export function ticketTransitions(
   capacity: true | string,
   now: Date,
 ): Transitions {
+  return {
+    ticket: ticket.key,
+    status: ticket.status,
+    transitions: allowedTransitions(
+      ticket,
+      { type: "human" },
+      transitionContext(store, project, ticket, capacity, now),
+    ),
+  };
+}
+
+/**
+ * What the guards need to know about a ticket's project now (§6.3), for the
+ * person's transitions: `capacity` is the `capacity` guard's answer (§7.4).
+ * The person acts outside any run, so there is no submission.
+ */
+export function transitionContext(
+  store: Store,
+  project: Project,
+  ticket: Pick<Ticket, "key">,
+  capacity: true | string,
+  now: Date,
+): TransitionContext {
   const settings = effectiveSettings(store, project);
   const reviews = store.reviews(project.slug).filter((r) => r.ticket === ticket.key);
   const review = reviews.reduce<(typeof reviews)[number] | undefined>(
@@ -138,21 +162,13 @@ export function ticketTransitions(
     undefined,
   );
   return {
-    ticket: ticket.key,
-    status: ticket.status,
-    transitions: allowedTransitions(
-      ticket,
-      { type: "human" },
-      {
-        workflow: project.workflow,
-        now,
-        statusOf: (key) => store.ticket(project.slug, key)?.status,
-        capacity,
-        submission: null,
-        review: review ?? null,
-        maxRounds: settings.maxRounds,
-        humanReview: settings.humanReview,
-      },
-    ),
+    workflow: project.workflow,
+    now,
+    statusOf: (key) => store.ticket(project.slug, key)?.status,
+    capacity,
+    submission: null,
+    review: review ?? null,
+    maxRounds: settings.maxRounds,
+    humanReview: settings.humanReview,
   };
 }

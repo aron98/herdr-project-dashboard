@@ -7,6 +7,7 @@ import { relative } from "node:path";
 import type { Project, Ticket, TicketType } from "@herdr-board/core";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
+import type { Store } from "../store/store.ts";
 import { board } from "../views/board.ts";
 import { inboxEntries, inboxItems } from "../views/inbox.ts";
 import { pulse } from "../views/pulse.ts";
@@ -41,15 +42,7 @@ export function readRoutes(router: Router, context: ApiContext): void {
   );
 
   router.get("/v1/projects/:slug/workflow", ({ params }) => {
-    const p = project(params.slug);
-    return json({
-      project: p.slug,
-      workflow: p.workflow,
-      /** Whether the project has its own `workflow.toml`; otherwise it is shown read-only (§3.1). */
-      customised: store.hasProjectWorkflow(p.slug),
-      /** Whether the global `workflow.toml` replaces parts of the built-in one (§6.4). */
-      global: store.hasGlobalWorkflow,
-    });
+    return json(workflowView(store, project(params.slug)));
   });
 
   router.get("/v1/projects/:slug/board", ({ params }) =>
@@ -97,23 +90,46 @@ export function readRoutes(router: Router, context: ApiContext): void {
   }
 
   function findTicket(key: string | undefined): { project: Project; ticket: Ticket } {
-    const found = key === undefined ? undefined : store.findTicket(key);
-    if (found) return found;
-    // A ticket whose file can't be loaded: say why (§5.6).
-    const owner = key === undefined ? undefined : store.projectOfKey(key);
-    const path =
-      owner && key !== undefined
-        ? relative(store.dataDir, store.folder.ticket(owner.slug, key))
-        : undefined;
-    const problems = store.problems().filter((p) => p.path === path);
-    throw notFound(`unknown ticket: ${key}`, {
-      ticket: key,
-      ...(problems.length > 0 ? { problems } : {}),
-    });
+    return findTicketOr404(store, key);
   }
 }
 
-function settings(project: Project): ProjectSettings {
+/**
+ * The ticket with `key` and its project, or a 404. A ticket whose file can't
+ * be loaded is a 404 whose details list the file's problems (§5.6).
+ */
+export function findTicketOr404(
+  store: Store,
+  key: string | undefined,
+): { project: Project; ticket: Ticket } {
+  const found = key === undefined ? undefined : store.findTicket(key);
+  if (found) return found;
+  const owner = key === undefined ? undefined : store.projectOfKey(key);
+  const path =
+    owner && key !== undefined
+      ? relative(store.dataDir, store.folder.ticket(owner.slug, key))
+      : undefined;
+  const problems = store.problems().filter((p) => p.path === path);
+  throw notFound(`unknown ticket: ${key}`, {
+    ticket: key,
+    ...(problems.length > 0 ? { problems } : {}),
+  });
+}
+
+/** `GET /v1/projects/:slug/workflow`: the effective workflow and where it comes from. */
+export function workflowView(store: Store, p: Project) {
+  return {
+    project: p.slug,
+    workflow: p.workflow,
+    /** Whether the project has its own `workflow.toml`; otherwise it is shown read-only (§3.1). */
+    customised: store.hasProjectWorkflow(p.slug),
+    /** Whether the global `workflow.toml` replaces parts of the built-in one (§6.4). */
+    global: store.hasGlobalWorkflow,
+  };
+}
+
+/** A project's settings as the API shows them (§12.2). */
+export function settings(project: Project): ProjectSettings {
   const { workflow: _, ...rest } = project;
   return rest;
 }

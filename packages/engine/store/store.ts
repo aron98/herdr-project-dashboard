@@ -6,19 +6,32 @@
 import { access, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import {
+  BUILTIN_PROFILES,
   type Draft,
   durationMs,
+  type EnteredFile,
   type FileIssue,
   type GlobalConfig,
+  ID_PATTERN,
   type InboxFile,
   type InboxNotice,
+  loadWorkflow,
   type Project,
+  type ProjectConfig,
+  ProjectConfigSchema,
   type Review,
   type Run,
+  remapTickets,
   type Schedule,
+  type StateEntry,
+  type StateMove,
+  serialiseProjectConfig,
   serialiseTicket,
+  serialiseWorkflowFile,
   type Ticket,
   type TicketKey,
+  type Workflow,
+  type WorkflowFile,
 } from "@herdr-board/core";
 import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
@@ -45,7 +58,7 @@ import {
   type StoreProblem,
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
-import { loadDrafts, loadInboxFile, loadReviews, loadRuns } from "./records.ts";
+import { loadDrafts, loadEnteredFile, loadInboxFile, loadReviews, loadRuns } from "./records.ts";
 import { FolderWatcher, slashPath } from "./watch.ts";
 
 /** What the store keeps per project besides {@link LoadedProject}. */
@@ -94,6 +107,49 @@ export class DeletedTicketError extends Error {
   }
 }
 
+/** A write to a ticket that isn't loaded (no such ticket in the project). */
+export class UnknownTicketError extends Error {
+  constructor(
+    readonly slug: string,
+    readonly key: string,
+  ) {
+    super(`unknown ticket: ${key}`);
+    this.name = "UnknownTicketError";
+  }
+}
+
+/** One problem with a value the store was asked to write. */
+export interface WriteProblem {
+  /** The field, as a dotted path, if the problem is in one. */
+  field?: string;
+  message: string;
+}
+
+/** A write refused because what it would write is invalid; nothing was written. */
+export class StoreValidationError extends Error {
+  constructor(
+    /** An error code for the API, such as `invalid_workflow`. */
+    readonly code: string,
+    message: string,
+    readonly problems: readonly WriteProblem[],
+  ) {
+    super(message);
+    this.name = "StoreValidationError";
+  }
+}
+
+/** A write refused because of what is already there; nothing was written. */
+export class StoreConflictError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = "StoreConflictError";
+  }
+}
+
 /** A write to a file that is invalid on disk; it is kept as the person left it (§5.6). */
 export class InvalidFileError extends Error {
   constructor(readonly path: string) {
@@ -119,6 +175,18 @@ export class Store {
   /** Why the folder watcher failed, until it is started again (§5.6). */
   private watchError: unknown;
   private watchRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * When the engine moved tickets into their states, by slug and key (§11),
+   * as kept in `runtime/entered.json`.
+   */
+  private readonly stateEntries: Map<string, Map<string, StateEntry>>;
+  /**
+   * Whether `runtime/entered.json` could be read. An invalid one is reported
+   * and never written: entries are then kept in memory only.
+   */
+  private readonly enteredReadable: boolean;
+  /** Why recording state entries last failed, until it next succeeds. */
+  private enteredError: unknown;
   /** Ticket files (absolute paths) deleted by hand while the engine ran. */
   private readonly deletedByHand = new Set<string>();
   /**
@@ -138,7 +206,13 @@ export class Store {
     /** `undefined` when `runtime/inbox.json` is invalid: it is then never written. */
     private inboxFile: InboxFile | undefined,
     private readonly loadOptions: StoreOptions,
-  ) {}
+    entered: EnteredFile | undefined,
+  ) {
+    this.enteredReadable = entered !== undefined;
+    this.stateEntries = new Map(
+      Object.entries(entered ?? {}).map(([slug, keys]) => [slug, new Map(Object.entries(keys))]),
+    );
+  }
 
   /**
    * Opens the data folder. Throws `EngineLockedError` if another engine holds
@@ -169,13 +243,15 @@ export class Store {
       }
       const { projects, problems } = await loadProjects(folder, options);
       const report = (p: StoreProblem) => problems.push(p);
+      const entered = await loadEnteredFile(folder, report);
       const records = new Map<string, ProjectRecords>();
       for (const [slug, loaded] of projects) {
-        records.set(slug, await loadRecords(folder, slug, loaded, report));
+        const recorded = new Map(Object.entries(entered?.[slug] ?? {}));
+        records.set(slug, await loadRecords(folder, slug, loaded, recorded, report));
       }
       const runs = await loadRuns(folder, report);
       const inbox = await loadInboxFile(folder, report);
-      store = new Store(folder, lock, history, projects, records, runs, inbox, options);
+      store = new Store(folder, lock, history, projects, records, runs, inbox, options, entered);
       for (const p of problems) store.addProblem(p);
       for (const loaded of projects.values()) store.learn(loaded.texts);
       // Commit whatever changed while the engine wasn't running, as `manual`.
@@ -244,6 +320,12 @@ export class Store {
         message: `watching for hand edits failed: ${messageOf(this.watchError)}`,
       });
     }
+    if (this.enteredError !== undefined) {
+      all.push({
+        path: this.rel(this.folder.entered),
+        message: `recording when tickets entered their states failed: ${messageOf(this.enteredError)}`,
+      });
+    }
     return all;
   }
 
@@ -257,8 +339,11 @@ export class Store {
     await this.history.flush();
   }
 
+  /** The loaded projects, in slug order (a project loaded later goes in its place). */
   projects(): Project[] {
-    return [...this.loaded.values()].map((p) => p.project);
+    return [...this.loaded.values()]
+      .map((p) => p.project)
+      .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   }
 
   project(slug: string): Project | undefined {
@@ -319,19 +404,47 @@ export class Store {
     return this.inboxFile ?? { notices: [], dismissed: [] };
   }
 
+  /** Whether `runtime/inbox.json` could be read; an invalid one is never written. */
+  get inboxReadable(): boolean {
+    return this.inboxFile !== undefined;
+  }
+
   /**
    * Replaces `runtime/inbox.json`. Refused while the file on disk is invalid,
    * so a hand-made mistake is reported instead of overwritten.
    */
   async writeInbox(inbox: InboxFile): Promise<void> {
+    await this.updateInbox(() => inbox);
+  }
+
+  /**
+   * Changes `runtime/inbox.json` in one turn of the store's queue, so changes
+   * made at the same time don't undo each other. `change` gets the current
+   * file and returns the new one, or `undefined` to leave it as it is.
+   * Refused while the file on disk is invalid.
+   */
+  async updateInbox(
+    change: (current: InboxFile) => InboxFile | undefined | Promise<InboxFile | undefined>,
+  ): Promise<InboxFile> {
     this.check();
-    await this.serial(async () => {
+    return this.serial(async () => {
       if (this.inboxFile === undefined) {
-        throw new Error("runtime/inbox.json is invalid; fix or remove it first");
+        throw new StoreConflictError(
+          "invalid_file",
+          "runtime/inbox.json is invalid; fix or remove it first",
+          { path: this.rel(this.folder.inbox) },
+        );
       }
-      await writeFileAtomic(this.folder.inbox, `${JSON.stringify(inbox, null, 2)}\n`);
-      this.inboxFile = inbox;
+      const next = await change(this.inboxFile);
+      if (next !== undefined) await this.putInbox(next);
+      return this.inboxFile;
     });
+  }
+
+  /** Inside the queue: writes `runtime/inbox.json`. */
+  private async putInbox(inbox: InboxFile): Promise<void> {
+    await writeFileAtomic(this.folder.inbox, `${JSON.stringify(inbox, null, 2)}\n`);
+    this.inboxFile = inbox;
   }
 
   /**
@@ -371,34 +484,379 @@ export class Store {
    */
   async writeTicket(slug: string, ticket: Ticket, author: Author): Promise<void> {
     this.check();
-    const prefix = this.get(slug).project.key_prefix;
-    if (keyNumber(prefix, ticket.key) === undefined) {
-      throw new Error(`ticket ${ticket.key} doesn't belong to project ${slug} (prefix ${prefix})`);
-    }
-    const path = this.folder.ticket(slug, ticket.key);
+    this.checkPrefix(slug, ticket.key);
     await this.serial(async () => {
-      await this.applyEdits([path]);
-      if (this.found.has(this.rel(path))) throw new InvalidFileError(this.rel(path));
-      const project = this.get(slug);
-      const previous = await readText(path);
-      if (previous === undefined && this.deletedByHand.has(path)) {
-        throw new DeletedTicketError(this.rel(path));
-      }
-      if (previous === undefined) await mkdir(this.folder.tickets(slug), { recursive: true });
-      const text = serialiseTicket(ticket, previous);
-      await writeFileAtomic(path, text);
-      this.known.set(path, text);
-      this.history.record({ path: this.rel(path), author });
-      const previousTicket = project.tickets.get(ticket.key);
-      project.tickets.set(ticket.key, ticket);
-      const records = this.records.get(slug);
-      if (records && previousTicket?.status !== ticket.status) {
-        // The engine sets `updated` with every change, so it is when the state changed.
-        records.entered.set(ticket.key, ticket.updated);
-      }
-      await this.observeKey(project, ticket.key, author);
-      this.changes.record({ kind: "ticket", project: slug, key: ticket.key });
+      await this.handleTicketEdits(slug, ticket.key);
+      await this.putTicket(slug, ticket, author);
     });
+  }
+
+  /**
+   * Creates a ticket with the project's next key, in one turn of the queue.
+   * `make` builds it from the key it will get, and may throw to refuse it
+   * (for example, an invalid field); the key is then not used up.
+   *
+   * A ticket file already at the next key (made by hand, and not handled yet)
+   * is handled first and keeps its key (§5.2, §5.6): the new ticket takes the
+   * next free one, so a hand-made file is never overwritten.
+   */
+  async createTicket(
+    slug: string,
+    make: (key: TicketKey) => Ticket,
+    author: Author,
+  ): Promise<Ticket> {
+    this.check();
+    this.get(slug);
+    return this.serial(async () => {
+      const project = this.get(slug);
+      await this.skipTakenKeys(project);
+      const ticket = make(`${project.project.key_prefix}-${project.counter.current + 1}`);
+      const key = await project.counter.next();
+      this.counterWritten(project, key, author);
+      if (ticket.key !== key) throw new Error(`the new ticket's key is ${key}, not ${ticket.key}`);
+      await this.putTicket(slug, ticket, author);
+      return ticket;
+    });
+  }
+
+  /**
+   * Inside the queue: raises the counter past ticket files that already exist
+   * at the next key. Each is handled as a hand edit (§5.6), which raises the
+   * counter for a valid file; an invalid one's key is taken as used, too.
+   */
+  private async skipTakenKeys(project: LoadedProject): Promise<void> {
+    for (;;) {
+      const key = `${project.project.key_prefix}-${project.counter.current + 1}`;
+      const path = this.folder.ticket(project.project.slug, key);
+      if (!(await exists(path))) return;
+      await this.applyEdits([path]);
+      await this.observeKey(project, key, "manual");
+    }
+  }
+
+  /**
+   * Changes a ticket in one turn of the queue: `change` gets the ticket as it
+   * is now (a pending hand edit handled first, §5.6) and returns the new
+   * version, or throws to refuse. Throws {@link DeletedTicketError} for a
+   * ticket whose file was deleted by hand (the deletion handled first if it
+   * is pending), {@link UnknownTicketError} for any other ticket that isn't
+   * loaded, and the errors of {@link writeTicket}.
+   */
+  async updateTicket(
+    slug: string,
+    key: string,
+    change: (current: Ticket) => Ticket,
+    author: Author,
+  ): Promise<Ticket> {
+    this.check();
+    this.get(slug);
+    return this.serial(async () => {
+      await this.handleTicketEdits(slug, key);
+      const current = this.get(slug).tickets.get(key);
+      if (!current) {
+        const path = this.folder.ticket(slug, key);
+        if (this.deletedByHand.has(path)) throw new DeletedTicketError(this.rel(path));
+        throw new UnknownTicketError(slug, key);
+      }
+      const next = change(current);
+      if (next.key !== key) throw new Error(`a ticket's key can't change (${key} → ${next.key})`);
+      await this.putTicket(slug, next, author);
+      return next;
+    });
+  }
+
+  /**
+   * Creates a project (§12.2): its folder and `project.toml`, then loads it.
+   * Refused if the slug isn't an id, the folder exists, the settings are
+   * invalid or another project uses the key prefix.
+   */
+  async createProject(slug: string, config: ProjectConfig, author: Author): Promise<Project> {
+    this.check();
+    if (!ID_PATTERN.test(slug)) {
+      throw new StoreValidationError("invalid_project", "invalid project slug", [
+        { field: "slug", message: "must be lower-case letters, digits, '-' or '_'" },
+      ]);
+    }
+    return this.serial(async () => {
+      const dir = this.folder.project(slug);
+      if (this.loaded.has(slug) || (await exists(dir))) {
+        throw new StoreConflictError("project_exists", `project ${slug} already exists`, {
+          project: slug,
+        });
+      }
+      const text = this.checkSettings(slug, config, null);
+      await mkdir(dir, { recursive: true });
+      await this.putFile(this.folder.projectFile(slug), text, author);
+      await this.reloadProject(slug);
+      const project = this.loaded.get(slug)?.project;
+      if (!project) throw new Error(`project ${slug} was written but couldn't be loaded`);
+      return project;
+    });
+  }
+
+  /**
+   * Replaces a project's settings (§12.2) with what `change` makes of the
+   * current ones. Refused if they are invalid, would make the workflow
+   * invalid (an effect's profile removed), or change the key prefix, which
+   * names every ticket file.
+   */
+  async writeProjectSettings(
+    slug: string,
+    change: (current: ProjectConfig) => ProjectConfig,
+    author: Author,
+  ): Promise<Project> {
+    this.check();
+    this.get(slug);
+    return this.serial(async () => {
+      const path = this.folder.projectFile(slug);
+      await this.handleProjectEdits(slug);
+      const { slug: _, workflow: __, ...current } = this.get(slug).project;
+      const next = change(current);
+      if (next.key_prefix !== current.key_prefix) {
+        throw new StoreValidationError("invalid_settings", "the key prefix can't change", [
+          { field: "key_prefix", message: "the key prefix names every ticket and can't change" },
+        ]);
+      }
+      const text = this.checkSettings(slug, next, await readText(this.folder.workflowFile(slug)));
+      await this.putFile(path, text, author);
+      await this.reloadProject(slug);
+      return this.get(slug).project;
+    });
+  }
+
+  /**
+   * Replaces a project's `workflow.toml` (§6.4) after validating the
+   * effective workflow it makes. Tickets in states the new workflow doesn't
+   * have move to its first `todo` state, as `system`, each with a
+   * `state_removed` notice raised at `now`; the moves are returned. Refused
+   * while `runtime/inbox.json` is invalid if tickets would move, since their
+   * notices couldn't be written (§5.6).
+   */
+  async writeWorkflow(
+    slug: string,
+    file: WorkflowFile,
+    author: Author,
+    now: Date,
+  ): Promise<StateMove[]> {
+    this.check();
+    this.get(slug);
+    return this.serial(async () => {
+      await this.handleProjectEdits(slug);
+      const { slug: _, workflow: __, ...settings } = this.get(slug).project;
+      const text = serialiseWorkflowFile(file);
+      const workflow = this.checkWorkflow(settings, text);
+      const tickets = [...this.get(slug).tickets.values()];
+      if (this.inboxFile === undefined && remapTickets(tickets, workflow).length > 0) {
+        throw new StoreConflictError(
+          "invalid_file",
+          "runtime/inbox.json is invalid, so the notices of the tickets this moves can't be written; fix or remove it first",
+          { path: this.rel(this.folder.inbox) },
+        );
+      }
+      await this.putFile(this.folder.workflowFile(slug), text, author);
+      await this.reloadProject(slug);
+      const project = this.get(slug);
+      const moves = remapTickets([...project.tickets.values()], project.project.workflow);
+      const at = now.toISOString();
+      const done: StateMove[] = [];
+      for (const candidate of moves) {
+        try {
+          // A pending hand edit comes first, and the move is decided from what
+          // it left: it may have moved the ticket into a state the new
+          // workflow has, or deleted it.
+          await this.handleTicketEdits(slug, candidate.key);
+          const ticket = this.get(slug).tickets.get(candidate.key);
+          if (!ticket) continue;
+          const move = remapTickets([ticket], project.project.workflow)[0];
+          if (!move) continue;
+          await this.putTicket(slug, { ...ticket, status: move.to, updated: at }, "system");
+          done.push(move);
+        } catch (error) {
+          // A ticket whose file is invalid or was deleted by hand stays as it is.
+          if (error instanceof InvalidFileError || error instanceof DeletedTicketError) continue;
+          throw error;
+        }
+      }
+      if (done.length > 0 && this.inboxFile !== undefined) {
+        const notices: InboxNotice[] = done.map((move) => ({
+          kind: move.kind,
+          project: slug,
+          ticket: move.key,
+          status: move.to,
+          reason: move.reason,
+          since: at,
+        }));
+        const inbox = this.inboxFile;
+        await this.putInbox({ ...inbox, notices: [...(inbox.notices ?? []), ...notices] });
+      }
+      return done;
+    });
+  }
+
+  /** Inside the queue: the text of `project.toml` for `config`, if it is valid with the workflow. */
+  private checkSettings(
+    slug: string,
+    config: ProjectConfig,
+    workflowText: string | null | undefined,
+  ) {
+    const parsed = ProjectConfigSchema.safeParse(config);
+    if (!parsed.success) {
+      throw new StoreValidationError(
+        "invalid_settings",
+        "the project settings are invalid",
+        parsed.error.issues.map((issue) => ({
+          ...(issue.path.length > 0 ? { field: issue.path.map(String).join(".") } : {}),
+          message: issue.message,
+        })),
+      );
+    }
+    const other = [...this.loaded.values()].find(
+      (p) => p.project.slug !== slug && p.project.key_prefix === parsed.data.key_prefix,
+    );
+    if (other) {
+      throw new StoreConflictError(
+        "key_prefix_taken",
+        `key prefix ${parsed.data.key_prefix} is already used by project ${other.project.slug}`,
+        { key_prefix: parsed.data.key_prefix, project: other.project.slug },
+      );
+    }
+    this.checkWorkflow(parsed.data, workflowText ?? null);
+    return serialiseProjectConfig(parsed.data);
+  }
+
+  /**
+   * The effective workflow `settings` and `projectWorkflow` make; throws a
+   * {@link StoreValidationError} if it would be invalid (§6.4).
+   */
+  private checkWorkflow(settings: ProjectConfig, projectWorkflow: string | null): Workflow {
+    const profiles = new Set<string>([
+      ...BUILTIN_PROFILES,
+      ...Object.keys(this.loadOptions.global?.agents ?? {}),
+      ...Object.keys(settings.agents ?? {}),
+    ]);
+    const result = loadWorkflow({
+      global: this.loadOptions.globalWorkflow ?? null,
+      project: projectWorkflow,
+      profiles: [...profiles],
+    });
+    if (result.ok) return result.value;
+    throw new StoreValidationError(
+      "invalid_workflow",
+      "the workflow is invalid",
+      result.problems.map((p) => ({
+        ...(p.path !== "" ? { field: p.path } : {}),
+        message: p.source === "global" ? `global workflow: ${p.message}` : p.message,
+      })),
+    );
+  }
+
+  /** Inside the queue: writes a file the store owns and records it. */
+  private async putFile(path: string, text: string, author: Author): Promise<void> {
+    await writeFileAtomic(path, text);
+    this.known.set(path, text);
+    this.history.record({ path: this.rel(path), author });
+  }
+
+  /**
+   * Inside the queue: handles pending hand edits of a project's settings and
+   * workflow (§5.6). Throws {@link InvalidFileError} if either is invalid on
+   * disk, and {@link UnknownProjectError} if the project is gone.
+   */
+  private async handleProjectEdits(slug: string): Promise<void> {
+    const files = [this.folder.projectFile(slug), this.folder.workflowFile(slug)];
+    // A workflow file that isn't there and never was is no edit.
+    const present: string[] = [];
+    for (const path of files) if (this.known.has(path) || (await exists(path))) present.push(path);
+    await this.applyEdits(present);
+    this.get(slug);
+    for (const path of files) {
+      if (this.found.has(this.rel(path))) throw new InvalidFileError(this.rel(path));
+    }
+  }
+
+  private checkPrefix(slug: string, key: string): void {
+    const prefix = this.get(slug).project.key_prefix;
+    if (keyNumber(prefix, key) === undefined) {
+      throw new Error(`ticket ${key} doesn't belong to project ${slug} (prefix ${prefix})`);
+    }
+  }
+
+  /**
+   * Inside the queue: handles a pending hand edit of a ticket's file (§5.6).
+   * Throws {@link InvalidFileError} if it is invalid on disk.
+   */
+  private async handleTicketEdits(slug: string, key: string): Promise<void> {
+    const path = this.folder.ticket(slug, key);
+    await this.applyEdits([path]);
+    if (this.found.has(this.rel(path))) throw new InvalidFileError(this.rel(path));
+  }
+
+  /**
+   * Inside the queue, after {@link handleTicketEdits}: writes a ticket's file
+   * atomically, keeping an existing file's comments and layout (§5.2). Throws
+   * {@link DeletedTicketError} if it was deleted by hand.
+   */
+  private async putTicket(slug: string, ticket: Ticket, author: Author): Promise<void> {
+    this.checkPrefix(slug, ticket.key);
+    const path = this.folder.ticket(slug, ticket.key);
+    const project = this.get(slug);
+    const previous = await readText(path);
+    if (previous === undefined && this.deletedByHand.has(path)) {
+      throw new DeletedTicketError(this.rel(path));
+    }
+    if (previous === undefined) await mkdir(this.folder.tickets(slug), { recursive: true });
+    const text = serialiseTicket(ticket, previous);
+    await writeFileAtomic(path, text);
+    this.known.set(path, text);
+    this.history.record({ path: this.rel(path), author });
+    const previousTicket = project.tickets.get(ticket.key);
+    project.tickets.set(ticket.key, ticket);
+    const records = this.records.get(slug);
+    if (records && previousTicket?.status !== ticket.status) {
+      // The engine sets `updated` with every change, so it is when the state changed.
+      records.entered.set(ticket.key, ticket.updated);
+      await this.recordEntry(slug, ticket.key, { status: ticket.status, at: ticket.updated });
+    }
+    await this.observeKey(project, ticket.key, author);
+    this.changes.record({ kind: "ticket", project: slug, key: ticket.key });
+  }
+
+  /**
+   * Inside the queue: records (or, with `undefined`, forgets) when a ticket
+   * entered its state, in `runtime/entered.json` (§11), so the time survives
+   * a restart even if the ticket left the state and came back before a
+   * commit. A failure is reported in the status, not thrown: the ticket was
+   * written, and its history still gives a time. While the file on disk is
+   * invalid, the entry is kept in memory only and the file isn't written.
+   */
+  private async recordEntry(slug: string, key: string, entry: StateEntry | undefined) {
+    let entries = this.stateEntries.get(slug);
+    if (entry === undefined && !entries?.has(key)) return;
+    if (!entries) {
+      entries = new Map();
+      this.stateEntries.set(slug, entries);
+    }
+    if (entry) entries.set(key, entry);
+    else entries.delete(key);
+    const file: EnteredFile = {};
+    for (const [s, map] of [...this.stateEntries.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      const tickets = this.loaded.get(s)?.tickets;
+      const kept: Record<string, StateEntry> = {};
+      for (const [k, e] of [...map.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+        // Only entries that still hold; a project that isn't loaded keeps its own.
+        if (!tickets || tickets.get(k)?.status === e.status) kept[k] = e;
+        else map.delete(k);
+      }
+      if (Object.keys(kept).length > 0) file[s] = kept;
+    }
+    if (!this.enteredReadable) return;
+    try {
+      await writeFileAtomic(this.folder.entered, `${JSON.stringify(file, null, 2)}\n`);
+      this.enteredError = undefined;
+      this.found.delete(this.rel(this.folder.entered));
+    } catch (error) {
+      this.enteredError = error;
+    }
   }
 
   /**
@@ -621,6 +1079,7 @@ export class Store {
     if (!(await isFile(path))) {
       if (project.tickets.delete(key) || this.known.has(path)) this.deletedByHand.add(path);
       entered?.delete(key);
+      await this.recordEntry(slug, key, undefined);
       this.known.delete(path);
     } else {
       this.deletedByHand.delete(path);
@@ -629,7 +1088,10 @@ export class Store {
       if (loaded.ok) {
         // A state changed by hand has no known entry time until it is committed;
         // its `updated` time stands in (§11).
-        if (project.tickets.get(key)?.status !== loaded.value.status) entered?.delete(key);
+        if (project.tickets.get(key)?.status !== loaded.value.status) {
+          entered?.delete(key);
+          await this.recordEntry(slug, key, undefined);
+        }
         project.tickets.set(key, loaded.value);
         await this.observeKey(project, key, "manual");
       } else {
@@ -739,7 +1201,13 @@ export class Store {
         this.deletedByHand.delete(this.folder.ticket(slug, key));
       // Everything is read before anything is swapped in, so readers never see
       // a half-reloaded project.
-      const records = await loadRecords(this.folder, slug, loaded, (p) => reported.push(p));
+      const records = await loadRecords(
+        this.folder,
+        slug,
+        loaded,
+        this.stateEntries.get(slug) ?? new Map(),
+        (p) => reported.push(p),
+      );
       if (previous && previous.project.key_prefix === loaded.project.key_prefix) {
         // An entry time already known stays while its ticket is still in that
         // state: git only learns it at the next commit.
@@ -755,6 +1223,7 @@ export class Store {
         previous.project = loaded.project;
         previous.tickets = loaded.tickets;
         previous.schedules = loaded.schedules;
+        previous.hasWorkflowFile = loaded.hasWorkflowFile;
       } else {
         this.loaded.set(slug, loaded);
       }
@@ -902,16 +1371,41 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** A project's reviews, drafts and state-entry times. */
+/**
+ * A project's reviews, drafts and state-entry times (§11). A ticket's entry
+ * time is the later of what its git history says and what the engine
+ * recorded when it moved the ticket into that state (`recorded`): history
+ * alone takes a ticket that left and came back within one commit batch for
+ * one that stayed, and the record alone misses a return made by hand.
+ */
 async function loadRecords(
   folder: DataFolder,
   slug: string,
   loaded: LoadedProject,
+  recorded: ReadonlyMap<string, StateEntry>,
   report: (p: StoreProblem) => void,
 ): Promise<ProjectRecords> {
+  const entered = await enteredTimes(folder, slug, loaded.tickets.values());
+  for (const [key, entry] of recorded) {
+    if (loaded.tickets.get(key)?.status !== entry.status) continue;
+    const fromHistory = entered.get(key);
+    if (fromHistory === undefined || Date.parse(entry.at) > Date.parse(fromHistory)) {
+      entered.set(key, entry.at);
+    }
+  }
   return {
     reviews: await loadReviews(folder, slug, report),
     drafts: await loadDrafts(folder, slug, report),
-    entered: await enteredTimes(folder, slug, loaded.tickets.values()),
+    entered,
   };
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if (isNotFound(error)) return false;
+    throw error;
+  }
 }

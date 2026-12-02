@@ -7,9 +7,16 @@ import type { NextRunOf, Project, Schedule, Ticket } from "@herdr-board/core";
 import type { Server } from "bun";
 import type { NodesService } from "../nodes/service.ts";
 import type { Store } from "../store/store.ts";
-import { UnknownProjectError } from "../store/store.ts";
+import {
+  DeletedTicketError,
+  InvalidFileError,
+  StoreConflictError,
+  StoreValidationError,
+  UnknownProjectError,
+  UnknownTicketError,
+} from "../store/store.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
-import { ApiError, errorResponse, notFound, unauthorized } from "./errors.ts";
+import { ApiError, badRequest, errorResponse, notFound, unauthorized } from "./errors.ts";
 import {
   DEFAULT_FEED_OPTIONS,
   eventRoutes,
@@ -25,6 +32,7 @@ import { readRoutes } from "./read.ts";
 import { Router } from "./router.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken, tokensEqual } from "./token.ts";
+import { writeRoutes } from "./write.ts";
 
 /** The API's path prefix. */
 export const API_PREFIX = "/v1";
@@ -92,6 +100,7 @@ export function apiRouter(context: ApiContext): Router {
   healthRoutes(router, context);
   eventRoutes(router, context);
   readRoutes(router, context);
+  writeRoutes(router, context);
   nodesRoutes(router, context);
   return router;
 }
@@ -117,13 +126,35 @@ export function createHandler(
       const { handler, params } = router.match(request.method, url.pathname);
       return await handler({ request, url, params });
     } catch (error) {
-      if (error instanceof UnknownProjectError) {
-        return errorResponse(notFound(error.message, { project: error.slug }));
-      }
+      const known = storeError(error);
+      if (known) return errorResponse(known);
       if (!(error instanceof ApiError)) onError(error, request);
       return errorResponse(error);
     }
   };
+}
+
+/** The API error for an error the store throws on purpose, if it is one. */
+function storeError(error: unknown): ApiError | undefined {
+  if (error instanceof UnknownProjectError) {
+    return notFound(error.message, { project: error.slug });
+  }
+  if (error instanceof UnknownTicketError) {
+    return notFound(error.message, { ticket: error.key });
+  }
+  if (error instanceof StoreValidationError) {
+    return badRequest(error.code, error.message, { problems: error.problems });
+  }
+  if (error instanceof StoreConflictError) {
+    return new ApiError(409, error.code, error.message, error.details);
+  }
+  if (error instanceof InvalidFileError) {
+    return new ApiError(409, "invalid_file", error.message, { path: error.path });
+  }
+  if (error instanceof DeletedTicketError) {
+    return new ApiError(409, "ticket_deleted", error.message, { path: error.path });
+  }
+  return undefined;
 }
 
 /**

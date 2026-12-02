@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { Workflow, WorkflowFile } from "../model/workflow.ts";
 import { DEFAULT_WORKFLOW } from "./default.ts";
-import { applyOverrides, loadWorkflow, parseWorkflowFile, validateWorkflow } from "./load.ts";
+import {
+  applyOverrides,
+  loadWorkflow,
+  parseWorkflowFile,
+  serialiseWorkflowFile,
+  validateWorkflow,
+} from "./load.ts";
 
 const profiles = ["implementer", "reviewer", "planner"];
 
@@ -368,5 +374,26 @@ actor = ["human"]
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.problems.map((p) => p.source)).toEqual(["global", "project"]);
+  });
+});
+
+describe("serialiseWorkflowFile", () => {
+  test("the default workflow reads back the same", () => {
+    const file: WorkflowFile = {
+      states: structuredClone(DEFAULT_WORKFLOW.states),
+      transitions: structuredClone(DEFAULT_WORKFLOW.transitions),
+      layout: { refined: { x: 240, y: 80 } },
+    };
+    expect(parseWorkflowFile(serialiseWorkflowFile(file), "project")).toEqual({
+      ok: true,
+      value: file,
+    });
+  });
+
+  test("only the sections the file has are written", () => {
+    const file: WorkflowFile = { transitions: structuredClone(DEFAULT_WORKFLOW.transitions) };
+    const text = serialiseWorkflowFile(file);
+    expect(text).not.toContain("[[states]]");
+    expect(parseWorkflowFile(text, "project")).toEqual({ ok: true, value: file });
   });
 });

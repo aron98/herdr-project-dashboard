@@ -1,5 +1,5 @@
 /** Loading workflows: TOML files, the section-replace override rule and validation (§6.4). */
-import { parse as parseToml } from "smol-toml";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import type { z } from "zod";
 import {
   createWorkflowSchema,
@@ -52,6 +52,18 @@ export function applyOverrides(
     }
   }
   return result;
+}
+
+/**
+ * Writes a `workflow.toml` file (§6.4) with the sections `file` has. The engine
+ * writes it afresh, so comments in the file it replaces aren't kept.
+ */
+export function serialiseWorkflowFile(file: WorkflowFile): string {
+  const sections: Record<string, unknown> = {};
+  for (const section of WORKFLOW_SECTIONS) {
+    if (file[section] !== undefined) sections[section] = file[section];
+  }
+  return `${stringifyToml(JSON.parse(JSON.stringify(sections)))}\n`;
 }
 
 /** Parses the text of a `workflow.toml` file into its sections. */

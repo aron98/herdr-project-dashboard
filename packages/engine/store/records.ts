@@ -9,6 +9,8 @@ import { join, relative } from "node:path";
 import {
   type Draft,
   DraftSchema,
+  type EnteredFile,
+  EnteredFileSchema,
   type InboxFile,
   InboxFileSchema,
   type Review,
@@ -137,6 +139,20 @@ export async function loadInboxFile(
   const text = await readText(folder.inbox);
   if (text === undefined) return { notices: [], dismissed: [] };
   return parseJson(folder, folder.inbox, text, InboxFileSchema, report);
+}
+
+/**
+ * `runtime/entered.json` (§11): when the engine moved each ticket into its
+ * state. A missing file is empty; an invalid one is reported and is
+ * `undefined`, so the engine never writes over it (like `inbox.json`).
+ */
+export async function loadEnteredFile(
+  folder: DataFolder,
+  report: Report,
+): Promise<EnteredFile | undefined> {
+  const text = await readText(folder.entered);
+  if (text === undefined) return {};
+  return parseJson(folder, folder.entered, text, EnteredFileSchema, report);
 }
 
 async function readJsonFile<T>(
