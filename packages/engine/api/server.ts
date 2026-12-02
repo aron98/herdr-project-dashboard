@@ -7,6 +7,7 @@ import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/cor
 import type { Server } from "bun";
 import type { NodesService } from "../nodes/service.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
+import type { Scheduler } from "../schedule/scheduler.ts";
 import type { Store } from "../store/store.ts";
 import {
   DeletedTicketError,
@@ -14,6 +15,7 @@ import {
   StoreConflictError,
   StoreValidationError,
   UnknownProjectError,
+  UnknownScheduleError,
   UnknownTicketError,
 } from "../store/store.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
@@ -39,6 +41,7 @@ import { nodesRoutes } from "./nodes.ts";
 import { readRoutes } from "./read.ts";
 import { type Caller, Router } from "./router.ts";
 import { runRoutes } from "./runs.ts";
+import { scheduleRoutes } from "./schedules.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken, tokensEqual } from "./token.ts";
 import { writeRoutes } from "./write.ts";
@@ -73,6 +76,8 @@ export interface ServerOptions {
   capacity?: (project: Project, ticket: Ticket) => true | string;
   /** The node runtime, for `POST /v1/tickets/:key/submit` (§7.6). */
   runtime?: NodeRuntime;
+  /** The scheduler (§10); see {@link ApiContext}. */
+  scheduler?: Scheduler;
 }
 
 export interface EngineServer {
@@ -92,10 +97,16 @@ export interface ApiContext {
   /** The clock; the real one when left out. */
   now?: (() => Date) | undefined;
   /**
-   * A schedule's next run, for the pulse's `⏲` (§3.1). Cron belongs to the
-   * scheduler (M7); until then no schedule has a next run.
+   * A schedule's next run, for the pulse's `⏲` (§3.1). The scheduler's when
+   * left out; without either, no schedule has a next run.
    */
   nextRunOf?: NextRunOf<Schedule> | undefined;
+  /**
+   * The scheduler (§10): its host time zone, its problems for the status,
+   * and a check after each schedule write so a new or edited schedule starts
+   * from the time of the write.
+   */
+  scheduler?: Scheduler | undefined;
   /**
    * The `capacity` guard (§7.4) for a ticket of a project. When left out,
    * the project's `max_agents` and the `max_agents` of the node the ticket
@@ -114,6 +125,7 @@ export function apiRouter(context: ApiContext): Router {
   eventRoutes(router, context);
   readRoutes(router, context);
   writeRoutes(router, context);
+  scheduleRoutes(router, context);
   nodesRoutes(router, context);
   runRoutes(router, context);
   return router;
@@ -181,6 +193,9 @@ function storeError(error: unknown): ApiError | undefined {
   if (error instanceof UnknownProjectError) {
     return notFound(error.message, { project: error.slug });
   }
+  if (error instanceof UnknownScheduleError) {
+    return notFound(error.message, { project: error.slug, schedule: error.id });
+  }
   if (error instanceof UnknownTicketError) {
     return notFound(error.message, { ticket: error.key });
   }
@@ -218,8 +233,9 @@ export function startServer(options: ServerOptions): EngineServer {
     startedAt: new Date(),
     feed,
     now: options.now,
-    nextRunOf: options.nextRunOf,
+    nextRunOf: options.nextRunOf ?? options.scheduler?.nextRunOf,
     capacity: options.capacity,
+    scheduler: options.scheduler,
     nodes: options.nodes,
     runtime: options.runtime,
   });

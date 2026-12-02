@@ -483,6 +483,18 @@
  */
 
 /**
+ * @typedef {object} ScheduleRun
+ * @property {string} cron
+ * @property {string} timezone
+ * @property {boolean} enabled
+ * @property {DateTime} last_run
+ */
+
+/**
+ * @typedef {Partial<Record<Id, Partial<Record<Id, ScheduleRun>>>>} ScheduleRunsFile
+ */
+
+/**
  * @typedef {object} ScheduleTemplate
  * @property {TicketType} type
  * @property {NonBlankString} title

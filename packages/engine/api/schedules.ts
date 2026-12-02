@@ -1,0 +1,143 @@
+/**
+ * The schedule endpoints (§5.5, §10, §13.3): list, read, create, change and
+ * delete a project's schedules. Writes need the human token, go through the
+ * store's queue and are committed with the author `human`.
+ */
+import {
+  DEFAULT_SCHEDULE_ENABLED,
+  type Project,
+  type Schedule,
+  ScheduleSchema,
+  type ScheduleView,
+} from "@herdr-board/core";
+import { cronProblem, hostTimeZone, nextCronTime, scheduleTimeZone } from "../schedule/cron.ts";
+import type { Store, WriteProblem } from "../store/store.ts";
+import { badRequest, json, notFound, readJson } from "./errors.ts";
+import type { Router } from "./router.ts";
+import type { ApiContext } from "./server.ts";
+import { mergePatch } from "./write.ts";
+
+export function scheduleRoutes(router: Router, context: ApiContext): void {
+  const { store } = context;
+  const now = () => context.now?.() ?? new Date();
+  const timeZone = () => context.scheduler?.timeZone ?? hostTimeZone();
+  const view = (schedule: Schedule): ScheduleView => {
+    const enabled = schedule.enabled ?? DEFAULT_SCHEDULE_ENABLED;
+    const next =
+      enabled && nextCronTime(schedule.cron, scheduleTimeZone(schedule, timeZone()), now());
+    return { ...schedule, next_run: next ? next.toISOString() : null };
+  };
+  /** Lets the scheduler see a change at once, so a new or edited schedule starts from now. */
+  const settle = async () => {
+    await context.scheduler?.tick();
+  };
+
+  router.get("/v1/projects/:slug/schedules", ({ params }) => {
+    const p = projectOr404(store, params.slug);
+    const schedules = store.schedules(p.slug).sort((a, b) => (a.id < b.id ? -1 : 1));
+    return json({ schedules: schedules.map(view) });
+  });
+
+  router.get("/v1/projects/:slug/schedules/:id", ({ params }) => {
+    const p = projectOr404(store, params.slug);
+    return json({ schedule: view(scheduleOr404(store, p, params.id)) });
+  });
+
+  router.post("/v1/projects/:slug/schedules", async ({ params, request }) => {
+    const p = projectOr404(store, params.slug);
+    const body = await readObject(request);
+    const candidate = { body: "", ...withoutNulls(body) };
+    const schedule = checkSchedule(projectOr404(store, p.slug), candidate, timeZone());
+    const created = await store.createSchedule(p.slug, schedule, "human");
+    await settle();
+    return json({ schedule: view(created) }, 201);
+  });
+
+  router.patch("/v1/projects/:slug/schedules/:id", async ({ params, request }) => {
+    const p = projectOr404(store, params.slug);
+    const id = params.id as string;
+    const patch = await readObject(request);
+    if ("id" in patch && patch.id !== id) {
+      throw invalid("a schedule's id can't change", [
+        { field: "id", message: "the id is the schedule's file name and can't change" },
+      ]);
+    }
+    const updated = await store.updateSchedule(
+      p.slug,
+      id,
+      (current) =>
+        checkSchedule(projectOr404(store, p.slug), mergePatch(current, patch), timeZone()),
+      "human",
+    );
+    await settle();
+    return json({ schedule: view(updated) });
+  });
+
+  router.delete("/v1/projects/:slug/schedules/:id", async ({ params }) => {
+    const p = projectOr404(store, params.slug);
+    const id = params.id as string;
+    await store.deleteSchedule(p.slug, id, "human");
+    await settle();
+    return json({ id, deleted: true });
+  });
+}
+
+/**
+ * Validates a new or changed schedule (§5.5): its fields and template, its
+ * cron in its time zone, and that `spawn_into` is a state of the project's
+ * workflow.
+ */
+export function checkSchedule(project: Project, candidate: unknown, hostZone: string): Schedule {
+  const parsed = ScheduleSchema.safeParse(candidate);
+  if (!parsed.success) {
+    throw invalid(
+      "the schedule is invalid",
+      parsed.error.issues.map((issue) => ({
+        ...(issue.path.length > 0 ? { field: issue.path.map(String).join(".") } : {}),
+        message: issue.message,
+      })),
+    );
+  }
+  const schedule = parsed.data;
+  const problems: WriteProblem[] = [];
+  const cron = cronProblem(schedule.cron, scheduleTimeZone(schedule, hostZone));
+  if (cron) problems.push({ field: "cron", message: cron });
+  if (!project.workflow.states.some((s) => s.id === schedule.spawn_into)) {
+    problems.push({
+      field: "spawn_into",
+      message: `must be a state of the project's workflow: ${project.workflow.states.map((s) => s.id).join(", ")}`,
+    });
+  }
+  if (problems.length > 0) throw invalid("the schedule is invalid", problems);
+  return schedule;
+}
+
+function projectOr404(store: Store, slug: string | undefined): Project {
+  const p = slug === undefined ? undefined : store.project(slug);
+  if (!p) throw notFound(`unknown project: ${slug}`, { project: slug });
+  return p;
+}
+
+function scheduleOr404(store: Store, project: Project, id: string | undefined): Schedule {
+  const schedule =
+    id === undefined ? undefined : store.schedules(project.slug).find((s) => s.id === id);
+  if (!schedule) throw notFound(`unknown schedule: ${id}`, { project: project.slug, schedule: id });
+  return schedule;
+}
+
+function invalid(message: string, problems: readonly WriteProblem[]) {
+  return badRequest("invalid_schedule", message, { problems });
+}
+
+async function readObject(request: Request): Promise<Record<string, unknown>> {
+  const body = await readJson(request);
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw badRequest("invalid_request", "the request body must be a JSON object");
+  }
+  return body as Record<string, unknown>;
+}
+
+/** `null` leaves a field out of a new schedule, as it clears one in a change. */
+function withoutNulls(body: Record<string, unknown>): Record<string, unknown> {
+  return mergePatch({}, body) as Record<string, unknown>;
+}

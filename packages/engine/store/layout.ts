@@ -12,6 +12,8 @@ export const RUNS_FILE = "runs.jsonl";
 export const INBOX_FILE = "inbox.json";
 /** When each ticket entered its state, as the engine recorded it (§11). */
 export const ENTERED_FILE = "entered.json";
+/** What the scheduler last did for each schedule (§10). */
+export const SCHEDULE_RUNS_FILE = "schedules.json";
 /** The line `.gitignore` must contain so `runtime/` is never committed. */
 export const GITIGNORE_RUNTIME = "runtime/";
 /** The line that keeps half-written temporary files (`atomic.ts`) out of commits. */
@@ -64,6 +66,9 @@ export class DataFolder {
   }
   get entered(): string {
     return join(this.root, RUNTIME_DIR, ENTERED_FILE);
+  }
+  get scheduleRuns(): string {
+    return join(this.root, RUNTIME_DIR, SCHEDULE_RUNS_FILE);
   }
   get gitignore(): string {
     return join(this.root, GITIGNORE);
