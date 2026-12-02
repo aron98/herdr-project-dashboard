@@ -9,6 +9,10 @@
  *   With `$FAKE_HC_STATUS_LAST`, `server.status` is answered after the
  *   subscription's answer. Two methods test failure: `test.silent` never answers, `test.die` writes
  *   to stderr and exits.
+ *   `$FAKE_HC_FAIL` makes the whole connection fail: `exit` exits at once,
+ *   before reading or writing anything; `half` reads the first request,
+ *   writes half an answer and exits; `garbage` answers every request with a
+ *   message herdr-core would never send and stays open until stdin closes.
  * - `hc attach [--history N] [--observe] <t>` echoes what is typed as
  *   `echo:<text>` and detaches on ctrl+\.
  */
@@ -26,6 +30,8 @@ else {
 }
 
 async function connect(): Promise<void> {
+  const fail = process.env.FAKE_HC_FAIL;
+  if (fail === "exit") process.exit(0);
   const answers: Record<string, Json> = process.env.FAKE_HC_ANSWERS
     ? JSON.parse(readFileSync(process.env.FAKE_HC_ANSWERS, "utf8"))
     : {};
@@ -41,6 +47,14 @@ async function connect(): Promise<void> {
       newline = buffer.indexOf("\n");
       if (process.env.FAKE_HC_LOG) {
         appendFileSync(process.env.FAKE_HC_LOG, `${JSON.stringify(request)}\n`);
+      }
+      if (fail === "half") {
+        process.stdout.write(`{"jsonrpc":"2.0","id":${request.id},"res`);
+        process.exit(0);
+      }
+      if (fail === "garbage") {
+        write({ jsonrpc: "2.0", id: request.id, result: "garbage" });
+        continue;
       }
       const method = String(request.method);
       // FAKE_HC_STATUS_LAST: answer server.status only after the next request.

@@ -143,16 +143,17 @@ export class SpawnHcTransport implements HcTransport {
           }
           for (const next of message.id === 0 ? [message, ...held.splice(0)] : [message]) {
             status = true;
-            onMessage(next);
+            deliver(onMessage, next);
             if (next.id === 1) resolveResult(next.result);
           }
         }
         if (!closing) error = new RuntimeError("unavailable", "herdr-core ended the event stream");
       } catch (caught) {
+        // Anything else is the connection itself failing: herdr-core is gone.
         error =
           caught instanceof RuntimeError
             ? caught
-            : new RuntimeError("protocol", `event stream failed: ${String(caught)}`);
+            : new RuntimeError("unavailable", `event stream failed: ${String(caught)}`);
       } finally {
         end(proc);
       }
@@ -214,7 +215,8 @@ export class SpawnHcTransport implements HcTransport {
     };
   }
 
-  private spawnConnect() {
+  /** Starts `hc connect`; tests replace it to fail the pipes on purpose. */
+  protected spawnConnect(): ConnectProcess {
     return spawnOrThrow(this.bin, () =>
       Bun.spawn([this.bin, "connect"], {
         env: this.env,
@@ -226,7 +228,7 @@ export class SpawnHcTransport implements HcTransport {
   }
 }
 
-type ConnectProcess = Bun.Subprocess<"pipe", "pipe", "pipe">;
+export type ConnectProcess = Bun.Subprocess<"pipe", "pipe", "pipe">;
 
 function spawnOrThrow<T>(bin: string, spawn: () => T): T {
   try {
@@ -240,9 +242,22 @@ function spawnOrThrow<T>(bin: string, spawn: () => T): T {
   }
 }
 
+/**
+ * Writes one message. A write that fails means herdr-core is gone (the pipe
+ * broke, for example with EPIPE once `hc` has exited), so it's `unavailable`.
+ */
 function writeLine(proc: ConnectProcess, message: Json): void {
-  proc.stdin.write(`${JSON.stringify(message)}\n`);
-  proc.stdin.flush();
+  try {
+    settle(proc.stdin.write(`${JSON.stringify(message)}\n`));
+    settle(proc.stdin.flush());
+  } catch (error) {
+    throw new RuntimeError("unavailable", `herdr-core went away: ${String(error)}`);
+  }
+}
+
+/** A failed write that settles later is seen by the reader instead. */
+function settle(value: unknown): void {
+  if (value instanceof Promise) value.catch(() => {});
 }
 
 function end(proc: ConnectProcess): void {
@@ -263,6 +278,17 @@ function parseLine(line: string): Json | undefined {
       : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** Hands on a message; a listener that can't take it is a `protocol` error. */
+function deliver(onMessage: (message: Json) => void, message: Json): void {
+  try {
+    onMessage(message);
+  } catch (error) {
+    throw error instanceof RuntimeError
+      ? error
+      : new RuntimeError("protocol", `unreadable message: ${String(error)}`);
   }
 }
 
