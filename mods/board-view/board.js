@@ -147,7 +147,7 @@ export function parseFilter(text, types = []) {
     const match = /^(label|type):(.+)$/i.exec(token);
     const kind = match?.[1]?.toLowerCase();
     const value = match?.[2] ?? "";
-    if (kind === "label") filter.labels.push(value);
+    if (kind === "label") filter.labels.push(value.toLowerCase());
     else if (kind === "type") filter.types.push(value.toLowerCase());
     else filter.words.push(token.toLowerCase());
   }
@@ -165,7 +165,8 @@ export function isFilterEmpty(filter) {
  */
 export function matchesFilter(card, filter) {
   if (filter.types.length > 0 && !filter.types.includes(card.type)) return false;
-  for (const label of filter.labels) if (!card.labels.includes(label)) return false;
+  const labels = card.labels.map((l) => l.toLowerCase());
+  for (const label of filter.labels) if (!labels.includes(label)) return false;
   if (filter.words.length === 0) return true;
   const text = `${card.key} ${card.title}`.toLowerCase();
   return filter.words.every((word) => text.includes(word));
@@ -328,6 +329,64 @@ export const SIZES = /** @type {const} */ ({
   /** Space around a card inside its cell. */
   gap: 3,
 });
+
+/**
+ * The app's zoom from `settings()`; 1 when it is missing or not a positive
+ * number.
+ *
+ * @param {unknown} settings
+ * @returns {number}
+ */
+export function zoomOf(settings) {
+  const zoom = Number(/** @type {{ zoom?: unknown } | null | undefined} */ (settings)?.zoom);
+  return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+}
+
+/**
+ * A size or position from an event or `on_size_change` (window px) in the px
+ * elements are written in.
+ *
+ * @template {Record<string, number>} T
+ * @param {T} windowPx
+ * @param {number} zoom
+ * @returns {T}
+ */
+export function toWritten(windowPx, zoom) {
+  return /** @type {T} */ (
+    Object.fromEntries(Object.entries(windowPx).map(([k, v]) => [k, v / zoom]))
+  );
+}
+
+/**
+ * @typedef {object} Layout
+ * @property {Geometry} geo
+ * @property {number} height The board's area, header included (written px).
+ * @property {number} listHeight The rows' part of it.
+ * @property {boolean} scrollsDown Whether the rows are taller than their part.
+ * @property {boolean} scrollsSideways Whether the board is wider than its area.
+ */
+
+/**
+ * The board's layout in an area `body` window px large at `zoom`.
+ *
+ * @param {Column[]} columns
+ * @param {number} rowCount
+ * @param {{ width: number; height: number }} body In window px (`on_size_change`).
+ * @param {number} zoom
+ * @returns {Layout}
+ */
+export function layout(columns, rowCount, body, zoom) {
+  const { width, height } = toWritten(body, zoom);
+  const geo = geometry(columns, width);
+  const listHeight = Math.max(0, height - SIZES.header);
+  return {
+    geo,
+    height,
+    listHeight,
+    scrollsDown: rowCount * SIZES.row > listHeight,
+    scrollsSideways: geo.width > width,
+  };
+}
 
 /**
  * @typedef {object} ColumnBox

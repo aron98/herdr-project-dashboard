@@ -18,7 +18,10 @@
  * handlers, so the element around the list hit-tests the pointer itself.
  *
  * Props: `{ "project": "<slug>", "client_toml": "/path/client.toml" }`, both
- * optional: without a project, the first one is shown.
+ * optional: without a project, the view lists the projects to pick from.
+ *
+ * Sizes from `on_size_change` and event positions are window px; they are
+ * divided by the app's zoom before they meet the written px of the elements.
  */
 
 import {
@@ -40,17 +43,19 @@ import {
   describeCard,
   GLYPH_COLOURS,
   GLYPHS,
-  geometry,
   highlight,
   hitTest,
   isFilterEmpty,
+  layout,
   NO_PARENT,
   parseFilter,
   progressFill,
   progressText,
   projectFromProps,
   SIZES,
+  toWritten,
   WORKING_FRAMES,
+  zoomOf,
 } from "./board.js";
 import { createBoardClient, startBoardClient } from "./lib/board-io.js";
 
@@ -83,7 +88,7 @@ export default class BoardView extends View {
       affects: (change) => change.kind === "project",
     });
     /** @type {import("./lib/board-client.js").Resource<Board>} */
-    this.board = this.client.resource(boardPath(this.slug ?? ""), {
+    this.board = this.client.resource(this.slug === null ? null : boardPath(this.slug), {
       affects: (change) => change.project === this.slug,
     });
 
@@ -97,7 +102,7 @@ export default class BoardView extends View {
     /** @type {string | null} */
     this.hovered = null;
     this.switcherOpen = false;
-    /** The list's area, in the px elements are written in. */
+    /** The list's area, in window px (as `on_size_change` gives it). */
     this.body = { width: 0, height: 0 };
     /** The last rows and what they were built from; null after a collapse. */
     /** @type {{ key: unknown[]; model: import("./board.js").RowModel } | null} */
@@ -114,16 +119,6 @@ export default class BoardView extends View {
 
     if (checking()) return;
     startBoardClient(this.client, cx);
-    // Without a project in props: the first one, once the list is in.
-    if (this.slug === null) {
-      cx.spawn(async (cx) => {
-        while (this.slug === null && !this.client.stopped) {
-          const first = this.projects.data?.projects?.[0]?.slug;
-          if (typeof first === "string") this.switchTo(first, cx);
-          else await cx.sleep(200);
-        }
-      });
-    }
   }
 
   async close() {
@@ -138,9 +133,8 @@ export default class BoardView extends View {
   switchTo(slug, cx) {
     if (slug === this.slug) return;
     this.slug = slug;
-    this.board.path = boardPath(slug);
-    this.board.data = undefined;
-    this.board.error = null;
+    // A reload of the old project still on its way is dropped when it answers.
+    this.board.moveTo(boardPath(slug));
     this.columnToggles = new Set();
     this.hovered = null;
     this.loadCollapsed();
@@ -197,8 +191,8 @@ export default class BoardView extends View {
   hitAt(event, model, geo) {
     const local = event.local_position;
     if (!local) return null;
-    const zoom = Number(settings()?.zoom) || 1;
-    return hitTest(model.rows, geo, local.x / zoom, local.y / zoom + this.list.offset().y);
+    const { x, y } = toWritten({ x: local.x, y: local.y }, zoomOf(settings()));
+    return hitTest(model.rows, geo, x, y + this.list.offset().y);
   }
 
   // ── Drawing ────────────────────────────────────────────────────────────────
@@ -227,7 +221,13 @@ export default class BoardView extends View {
             this.body = { width: size.width, height: size.height };
             cx.notify();
           })
-          .child(model === null ? this.placeholder(t) : this.grid(t, model)),
+          .child(
+            this.slug === null
+              ? this.picker(t)
+              : model === null
+                ? this.placeholder(t)
+                : this.grid(t, model),
+          ),
       );
   }
 
@@ -394,15 +394,60 @@ export default class BoardView extends View {
     return parseFilter(this.filterText, this.types);
   }
 
-  placeholder(t) {
-    const state = this.client.state;
-    let text = "Loading…";
-    if (this.slug === null && this.projects.data !== undefined)
-      text = "No projects yet: board project add";
-    else if (this.board.error) text = this.board.error.message;
-    else if (state.status !== "live" && state.status !== "starting") {
-      text = state.error ?? STATUS_TEXT[state.status] ?? state.status;
+  /** Without a project in props: the projects to pick from. */
+  picker(t) {
+    const projects = this.projects.data?.projects;
+    if (projects === undefined || projects.length === 0) {
+      const text =
+        projects === undefined
+          ? (this.projects.error?.message ?? this.connectionText() ?? "Loading…")
+          : "No projects yet: board project add";
+      return div().size_full().flex().items_center().justify_center().text_color(t.dim).child(text);
     }
+    return v_flex()
+      .id("project-picker")
+      .size_full()
+      .items_center()
+      .pt(40)
+      .gap(8)
+      .overflow_y_scrollbar()
+      .child(div().text_color(t.muted).child("Pick a project"))
+      .children(
+        projects.map((p) =>
+          h_flex()
+            .id(`pick-${p.slug}`)
+            .w(360)
+            .px(12)
+            .py(8)
+            .gap(8)
+            .rounded(6)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.surface)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => this.switchTo(p.slug, cx))
+            .child(
+              div()
+                .flex_1()
+                .truncate()
+                .font_semibold()
+                .child(p.name ?? p.slug),
+            )
+            .child(div().text_color(t.dim).child(p.slug)),
+        ),
+      );
+  }
+
+  /** Why the client isn't live, or null while it is (or is starting). */
+  connectionText() {
+    const state = this.client.state;
+    if (state.status === "live" || state.status === "starting") return null;
+    return state.error ?? STATUS_TEXT[state.status] ?? state.status;
+  }
+
+  placeholder(t) {
+    const text = this.board.error?.message ?? this.connectionText() ?? "Loading…";
     return div()
       .size_full()
       .flex()
@@ -413,8 +458,8 @@ export default class BoardView extends View {
   }
 
   grid(t, model) {
-    const geo = geometry(model.columns, this.body.width);
-    const listHeight = Math.max(0, this.body.height - SIZES.header);
+    const fit = layout(model.columns, model.rows.length, this.body, zoomOf(settings()));
+    const { geo, listHeight } = fit;
     const lit = highlight(model, this.hovered);
     const rows = model.rows;
     const now = new Date();
@@ -481,12 +526,12 @@ export default class BoardView extends View {
           .child(
             v_flex()
               .w(geo.width)
-              .h(this.body.height)
+              .h(fit.height)
               .child(this.header(t, model, geo))
               .child(area),
           ),
       )
-      .when(rows.length * SIZES.row > listHeight, (el) =>
+      .when(fit.scrollsDown, (el) =>
         el.child(
           div()
             .absolute()
@@ -497,7 +542,7 @@ export default class BoardView extends View {
             .child(Scrollbar.vertical("board-rows").mode("always").size_full()),
         ),
       )
-      .when(geo.width > this.body.width, (el) =>
+      .when(fit.scrollsSideways, (el) =>
         el.child(
           div()
             .absolute()

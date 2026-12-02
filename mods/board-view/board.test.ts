@@ -16,12 +16,15 @@ import {
   geometry,
   highlight,
   hitTest,
+  layout,
   NO_PARENT,
   parseFilter,
   progressText,
   projectFromProps,
   SIZES,
   shortDate,
+  toWritten,
+  zoomOf,
 } from "./board.js";
 
 const NOW = new Date(2026, 11, 1, 12, 0); // Tue 1 Dec 2026, local time
@@ -190,6 +193,7 @@ describe("filter", () => {
   test("labels must all be present; types are any of", () => {
     expect(count("label:ui")).toBe(1);
     expect(count("label:ui label:api")).toBe(0);
+    expect(count("label:UI")).toBe(count("label:ui")); // case doesn't matter, as for type:
     expect(count("type:bug")).toBe(1);
     expect(count("", ["bug", "task"])).toBe(6);
   });
@@ -226,6 +230,53 @@ describe("geometry and hit test", () => {
     expect(hitTest(model.rows, geo, todo.x + 10, y(3))).toMatchObject({ kind: "empty" });
     expect(hitTest(model.rows, geo, todo.x + 10, y(4))).toBeNull();
     expect(hitTest(model.rows, geo, geo.width + 1, y(0))).toBeNull();
+  });
+});
+
+describe("zoom", () => {
+  test("the zoom comes from settings, 1 when it is missing or nonsense", () => {
+    expect(zoomOf({ zoom: 1.25 })).toBe(1.25);
+    expect(zoomOf({ zoom: "2" })).toBe(2);
+    expect(zoomOf({})).toBe(1);
+    expect(zoomOf(null)).toBe(1);
+    expect(zoomOf({ zoom: 0 })).toBe(1);
+    expect(zoomOf({ zoom: "x" })).toBe(1);
+  });
+
+  test("window px become written px", () => {
+    expect(toWritten({ x: 300, y: 150 }, 1)).toEqual({ x: 300, y: 150 });
+    expect(toWritten({ x: 300, y: 150 }, 1.25)).toEqual({ x: 240, y: 120 });
+    expect(toWritten({ width: 300, height: 150 }, 2)).toEqual({ width: 150, height: 75 });
+  });
+
+  // The same area on screen holds the same written px at every zoom: the
+  // window px grow with the zoom.
+  for (const zoom of [1, 1.25, 2]) {
+    test(`at zoom ${zoom} the layout fills the area exactly`, () => {
+      const written = { width: 1200, height: 600 };
+      const body = { width: written.width * zoom, height: written.height * zoom };
+      const fits = layout(COLUMNS, 10, body, zoom);
+      expect(fits.height).toBeCloseTo(600);
+      expect(fits.listHeight).toBeCloseTo(600 - SIZES.header);
+      expect(fits.geo).toEqual(geometry(COLUMNS, 1200));
+      expect(fits.geo.width).toBeLessThanOrEqual(1200);
+      expect(fits.scrollsSideways).toBe(false);
+      expect(fits.scrollsDown).toBe(false); // 10 rows of 30 in 570
+
+      const rowsThatFit = Math.floor((600 - SIZES.header) / SIZES.row);
+      expect(layout(COLUMNS, rowsThatFit, body, zoom).scrollsDown).toBe(false);
+      expect(layout(COLUMNS, rowsThatFit + 1, body, zoom).scrollsDown).toBe(true);
+
+      const narrow = layout(COLUMNS, 10, { width: 500 * zoom, height: 600 * zoom }, zoom);
+      expect(narrow.scrollsSideways).toBe(true);
+    });
+  }
+
+  test("ignoring the zoom would get it wrong", () => {
+    // 1200×600 written px on screen at zoom 1.5 report 1800×900 window px.
+    const body = { width: 1800, height: 900 };
+    expect(layout(COLUMNS, 25, body, 1.5).scrollsDown).toBe(true); // 750 > 570
+    expect(layout(COLUMNS, 25, body, 1).scrollsDown).toBe(false); // what the bug did
   });
 });
 
@@ -356,18 +407,16 @@ describe("a 300-ticket project", () => {
     expect([...seen.values()].every((n) => n === 1)).toBe(true);
   });
 
-  test("rows build in a few milliseconds; a frame touches only the visible rows", () => {
+  test("rows build in a few milliseconds and hit-testing a pointer move is cheap", () => {
     const started = performance.now();
     for (let i = 0; i < 20; i++) buildRows(data, { filter: parseFilter(i % 2 ? "task" : "") });
     const perBuild = (performance.now() - started) / 20;
     expect(perBuild).toBeLessThan(10);
 
     const model = buildRows(data);
+    // Enough rows that a virtual list matters (what it draws isn't checked
+    // here: CI can't run the app).
     expect(model.rows.length).toBeGreaterThan(100);
-    const viewport = 900;
-    const visible = Math.ceil(viewport / SIZES.row) + 1;
-    expect(visible).toBeLessThan(model.rows.length / 3);
-    // Hit-testing every pointer move is constant work.
     const geo = geometry(model.columns, 1400);
     const t0 = performance.now();
     for (let y = 0; y < model.rows.length * SIZES.row; y += 7) hitTest(model.rows, geo, 600, y);
