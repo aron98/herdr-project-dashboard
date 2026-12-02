@@ -7,7 +7,7 @@
 import { CONFIG_DEFAULTS, type Project, TICKET_FILE } from "@herdr-board/core";
 import { type ExecOptions, type NodeRuntime, RuntimeError } from "../runtime/types.ts";
 
-/** Where a project's clone lives on a node without `[nodes.<name>] clone` (D?). */
+/** Where a project's clone lives on a node without `[nodes.<name>] clone` (D52). */
 export const DEFAULT_CLONE_ROOT = "~/.herdr-board/repos";
 
 /** Seconds a clone or fetch may take (herdr-core's maximum). */
