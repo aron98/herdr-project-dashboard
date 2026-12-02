@@ -750,9 +750,9 @@ describe("POST /v1/inbox/:id/dismiss", () => {
     await post(path);
     await post(path);
     const after = store?.changes.since(before);
-    expect(after?.changes.map(({ kind, project }) => ({ kind, project }))).toEqual([
-      { kind: "project", project: "dash" },
-    ]);
+    // One write (the dismissal and its pruning), one `inbox` change; the
+    // second call writes nothing.
+    expect(after?.changes.map((c) => c.kind)).toEqual(["inbox"]);
   });
 
   test("other kinds can't be dismissed; unknown items are a 404", async () => {

@@ -342,6 +342,23 @@ describe("BoardClient against the engine", () => {
     expect(c.state.recentChanges).toMatchObject([{ key: "DASH-1" }, { key: "DASH-2" }]);
   });
 
+  test("an inbox change reloads what follows every change, as the inbox and pulse do", async () => {
+    const { client: c, notified } = start();
+    // The inbox list, its toasts and the pulse follow every change; the
+    // board follows its own project, which an inbox write doesn't name.
+    const inbox = c.resource("/v1/inbox");
+    const board = c.resource("/v1/health", { affects: (change) => "project" in change });
+    run(c, notified);
+    await until(() => inbox.data !== undefined && board.data !== undefined, "the first load");
+    const inboxAt = inbox.loadedAt;
+    const boardAt = board.loadedAt;
+    await Bun.sleep(2);
+    store.changes.record({ kind: "inbox" });
+    await until(() => inbox.loadedAt !== inboxAt, "the inbox reload");
+    expect(c.state.recentChanges).toMatchObject([{ kind: "inbox" }]);
+    expect(board.loadedAt).toBe(boardAt);
+  });
+
   test("falls back to the long poll when the WebSocket isn't available", async () => {
     let attempts = 0;
     const io = realIo({

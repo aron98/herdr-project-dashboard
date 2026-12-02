@@ -82,15 +82,25 @@ function titleOf(item: InboxItem, store: Store): string | null {
 export async function pruneStoredInbox(store: Store, now: Date): Promise<InboxFile> {
   if (!store.inboxReadable) return store.inbox();
   return store.updateInbox(async (current) => {
-    const input = inboxInput(store, now);
-    const notices = [];
-    for (const notice of current.notices ?? []) {
-      if (!(await store.isDeleted(notice))) notices.push(notice);
-    }
-    const pruned = pruneInbox({ ...input, notices, dismissed: current.dismissed });
-    const changed =
-      pruned.dismissed.length !== current.dismissed.length ||
-      (pruned.notices ?? []).length !== (current.notices ?? []).length;
-    return changed ? pruned : undefined;
+    const pruned = await prunedInbox(store, current, now);
+    return pruned === current ? undefined : pruned;
   });
+}
+
+/**
+ * `file` pruned as {@link pruneStoredInbox} does, for a caller already inside
+ * {@link Store.updateInbox}, so a change and its pruning are one write (and
+ * one change-feed entry). Returns `file` itself when nothing goes.
+ */
+export async function prunedInbox(store: Store, file: InboxFile, now: Date): Promise<InboxFile> {
+  const input = inboxInput(store, now);
+  const notices = [];
+  for (const notice of file.notices ?? []) {
+    if (!(await store.isDeleted(notice))) notices.push(notice);
+  }
+  const pruned = pruneInbox({ ...input, notices, dismissed: file.dismissed });
+  const changed =
+    pruned.dismissed.length !== file.dismissed.length ||
+    (pruned.notices ?? []).length !== (file.notices ?? []).length;
+  return changed ? pruned : file;
 }

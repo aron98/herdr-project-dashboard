@@ -22,7 +22,7 @@ import {
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { Store, WriteProblem } from "../store/store.ts";
-import { inboxItems, pruneStoredInbox } from "../views/inbox.ts";
+import { inboxItems, prunedInbox, pruneStoredInbox } from "../views/inbox.ts";
 import { ticketDetail, transitionContext } from "../views/tickets.ts";
 import { ApiError, badRequest, json, notFound, readJson } from "./errors.ts";
 import { findTicketOr404, settings, workflowView } from "./read.ts";
@@ -197,27 +197,21 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     const id = params.id as string;
     const at = now();
     let dismissedAt = at.toISOString();
-    /** The project whose inbox lost an item, when this call dismissed it. */
-    let project: string | undefined;
-    await store.updateInbox((current) => {
+    // The dismissal and the pruning it allows are one write, so open views
+    // get one `inbox` change (§13.1).
+    await store.updateInbox(async (current) => {
       const already = current.dismissed.find((d) => d.id === id);
       if (already) {
         dismissedAt = already.at;
         return undefined;
       }
-      const items = inboxItems(store, at);
-      const result = dismissInboxItem(items, current.dismissed, id, at);
+      const result = dismissInboxItem(inboxItems(store, at), current.dismissed, id, at);
       if (!result.ok) {
         if (result.code === "not_found") throw notFound(result.reason, { id });
         throw new ApiError(409, "not_dismissible", result.reason, { id });
       }
-      project = items.find((i) => i.id === id)?.project;
-      return { ...current, dismissed: result.dismissed };
+      return prunedInbox(store, { ...current, dismissed: result.dismissed }, at);
     });
-    await pruneStoredInbox(store, at);
-    // Views following the feed (the pulse's ⚑, other inbox views) reload the
-    // project's inbox; the feed has no inbox kind of its own (D54).
-    if (project !== undefined) store.changes.record({ kind: "project", project });
     return json({ id, dismissed_at: dismissedAt });
   });
 }
