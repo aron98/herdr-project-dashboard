@@ -1,0 +1,541 @@
+// @ts-check
+/**
+ * The board view's logic (§3.1 Level 2), without the app: what the rows,
+ * cells and cards show, the filter, the geometry and the hit test that turns a
+ * pointer position into a card or a lane. `main.js` draws it. It imports
+ * nothing, so it runs under `bun test`.
+ *
+ * The board is drawn as one virtual list of equal-height rows (plan M4:
+ * "virtual lists for large columns"). A lane is several rows: row `i` shows
+ * the `i`-th card of each of its cells, and its first two rows show the
+ * lane's key, title and progress on the left, as in the spec's sketch. A
+ * collapsed lane is one row with counts per column. Rows of a virtual list
+ * can't have handlers of their own, so hovering and clicking are worked out
+ * here from the pointer's position and the fixed sizes below.
+ */
+
+/** @typedef {import("./lib/contract.js").Board} Board */
+/** @typedef {import("./lib/contract.js").Card} Card */
+/** @typedef {import("./lib/contract.js").CardState} CardState */
+/** @typedef {import("./lib/contract.js").Column} Column */
+/** @typedef {import("./lib/contract.js").Lane} Lane */
+/** @typedef {import("./lib/contract.js").Progress} Progress */
+
+// ── Glyphs and colours ────────────────────────────────────────────────────────
+
+/** A card's glyph by its state (§3.1 Level 2). */
+export const GLYPHS = /** @type {const} */ ({
+  ready: "◌",
+  working: "●",
+  blocked: "⛔",
+  review: "◐",
+  deferred: "⏲",
+  done: "✓",
+  cancelled: "⊘",
+});
+
+/** The `●` of a working card, animated natively with `.frames`. */
+export const WORKING_FRAMES = ["●", "◉", "○", "◉"];
+
+/** The theme colour (`theme()` key) of a card's glyph. */
+export const GLYPH_COLOURS = /** @type {const} */ ({
+  ready: "muted",
+  working: "working",
+  blocked: "blocked",
+  review: "accent",
+  deferred: "dim",
+  done: "done",
+  cancelled: "dim",
+});
+
+// ── Badges ────────────────────────────────────────────────────────────────────
+
+/**
+ * @typedef {object} Badge
+ * @property {string} text
+ * @property {"muted" | "blocked" | "accent" | "dim"} colour A `theme()` key.
+ * @property {string} tip What it means, for the hover line.
+ */
+
+const RISK_COLOURS = /** @type {const} */ ({ low: "dim", med: "muted", high: "blocked" });
+
+/**
+ * A card's badges (§3.1 Level 2): `node:<name>`, risk, `⏲ notBefore` while it
+ * is in the future, `⏰ due` while the card isn't closed (red once passed),
+ * and a warning without acceptance criteria (§5.2).
+ *
+ * @param {Card} card
+ * @param {Date} now
+ * @returns {Badge[]}
+ */
+export function badges(card, now) {
+  /** @type {Badge[]} */
+  const result = [];
+  const closed = card.state === "done" || card.state === "cancelled";
+  if (card.node !== null) {
+    result.push({ text: `node:${card.node}`, colour: "muted", tip: `runs on ${card.node}` });
+  }
+  if (card.risk != null) {
+    result.push({ text: card.risk, colour: RISK_COLOURS[card.risk], tip: `${card.risk} risk` });
+  }
+  if (card.not_before !== null && !closed && Date.parse(card.not_before) > now.getTime()) {
+    const when = shortDate(card.not_before, now);
+    result.push({ text: `⏲ ${when}`, colour: "dim", tip: `not before ${when}` });
+  }
+  if (card.due !== null && !closed) {
+    const when = shortDate(card.due, now);
+    const late = Date.parse(card.due) <= now.getTime();
+    result.push({
+      text: `⏰ ${when}`,
+      colour: late ? "blocked" : "muted",
+      tip: late ? `overdue since ${when}` : `due ${when}`,
+    });
+  }
+  if (card.no_criteria && !closed) {
+    result.push({ text: "⚠", colour: "blocked", tip: "no acceptance criteria" });
+  }
+  return result;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * A date or date-time, short: `14:30` today, `3 Dec` this year, `3 Dec 2027`
+ * otherwise. Local time; the text as it is if it isn't a date.
+ *
+ * @param {string} text
+ * @param {Date} now
+ */
+export function shortDate(text, now) {
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(text);
+  const day = dateOnly ? new Date(`${text}T00:00:00`) : date;
+  const sameDay =
+    day.getFullYear() === now.getFullYear() &&
+    day.getMonth() === now.getMonth() &&
+    day.getDate() === now.getDate();
+  if (sameDay && !dateOnly) {
+    return `${String(day.getHours()).padStart(2, "0")}:${String(day.getMinutes()).padStart(2, "0")}`;
+  }
+  const base = `${day.getDate()} ${MONTHS[day.getMonth()]}`;
+  return day.getFullYear() === now.getFullYear() ? base : `${base} ${day.getFullYear()}`;
+}
+
+// ── Filter ────────────────────────────────────────────────────────────────────
+
+/**
+ * @typedef {object} Filter
+ * @property {string[]} words Lower case; each must be in the key or the title.
+ * @property {string[]} labels Each must be one of the card's labels.
+ * @property {string[]} types The card's type must be one of them (any, when empty).
+ */
+
+/**
+ * Parses the filter field: words, `label:<name>` and `type:<type>`, e.g.
+ * `pulse label:ui type:bug`.
+ *
+ * @param {string} text
+ * @param {Iterable<string>} [types] Types picked in the toolbar, added to those typed.
+ * @returns {Filter}
+ */
+export function parseFilter(text, types = []) {
+  /** @type {Filter} */
+  const filter = { words: [], labels: [], types: [...types] };
+  for (const token of text.trim().split(/\s+/)) {
+    if (token === "") continue;
+    const match = /^(label|type):(.+)$/i.exec(token);
+    const kind = match?.[1]?.toLowerCase();
+    const value = match?.[2] ?? "";
+    if (kind === "label") filter.labels.push(value.toLowerCase());
+    else if (kind === "type") filter.types.push(value.toLowerCase());
+    else filter.words.push(token.toLowerCase());
+  }
+  return filter;
+}
+
+/** @param {Filter} filter */
+export function isFilterEmpty(filter) {
+  return filter.words.length === 0 && filter.labels.length === 0 && filter.types.length === 0;
+}
+
+/**
+ * @param {Card} card
+ * @param {Filter} filter
+ */
+export function matchesFilter(card, filter) {
+  if (filter.types.length > 0 && !filter.types.includes(card.type)) return false;
+  const labels = card.labels.map((l) => l.toLowerCase());
+  for (const label of filter.labels) if (!labels.includes(label)) return false;
+  if (filter.words.length === 0) return true;
+  const text = `${card.key} ${card.title}`.toLowerCase();
+  return filter.words.every((word) => text.includes(word));
+}
+
+// ── Rows ──────────────────────────────────────────────────────────────────────
+
+/** The id of the "No parent" lane, for collapsing it. */
+export const NO_PARENT = "(no parent)";
+
+/** @param {Lane} lane */
+export function laneId(lane) {
+  return lane.parent ?? NO_PARENT;
+}
+
+/**
+ * One lane as the board shows it.
+ *
+ * @typedef {object} LaneView
+ * @property {string} id {@link laneId}.
+ * @property {Lane} lane
+ * @property {boolean} collapsed
+ * @property {Record<string, Card[]>} cells The cards that pass the filter, by column id.
+ * @property {number} cards How many of them.
+ */
+
+/**
+ * A cell: a card, a count (collapsed lanes and columns), or nothing.
+ *
+ * @typedef {{ kind: "card"; card: Card } | { kind: "count"; count: number } | null} Cell
+ */
+
+/**
+ * One row of the virtual list.
+ *
+ * @typedef {object} Row
+ * @property {string} key Stable: `<lane id>#<line>`.
+ * @property {LaneView} lane
+ * @property {number} line The row's index inside its lane.
+ * @property {Cell[]} cells One per column, in column order.
+ */
+
+/**
+ * @typedef {object} RowModel
+ * @property {Column[]} columns The board's columns, each with its effective `collapsed`.
+ * @property {LaneView[]} lanes The lanes shown: all, or those with a card passing the filter.
+ * @property {Row[]} rows
+ * @property {Map<string, Card>} cards Every card on the board, filtered or not, by key.
+ * @property {Map<string, string[]>} dependents Keys of the cards that depend on each key.
+ * @property {number} shown Cards passing the filter.
+ * @property {number} total Cards on the board.
+ */
+
+/**
+ * Lays the board out as rows.
+ *
+ * - Columns keep the workflow's `collapsed` unless the person toggled them
+ *   (`columnToggles`: the ids toggled).
+ * - A lane is collapsed when its id is in `collapsedLanes`.
+ * - An open lane has as many rows as its fullest cell, at least two (key and
+ *   title, then progress). A collapsed lane has one row of counts. A collapsed
+ *   column shows the cell's count on the lane's first row.
+ * - With a filter, lanes without a matching card are left out.
+ *
+ * @param {Board} board
+ * @param {{ collapsedLanes?: ReadonlySet<string>; columnToggles?: ReadonlySet<string>; filter?: Filter }} [options]
+ * @returns {RowModel}
+ */
+export function buildRows(board, options = {}) {
+  const collapsedLanes = options.collapsedLanes ?? new Set();
+  const toggles = options.columnToggles ?? new Set();
+  const filter = options.filter ?? parseFilter("");
+  const filtering = !isFilterEmpty(filter);
+  const columns = board.columns.map((c) => ({
+    ...c,
+    collapsed: toggles.has(c.id) ? !c.collapsed : c.collapsed,
+  }));
+
+  /** @type {Map<string, Card>} */
+  const cards = new Map();
+  /** @type {Map<string, string[]>} */
+  const dependents = new Map();
+  /** @type {LaneView[]} */
+  const lanes = [];
+  /** @type {Row[]} */
+  const rows = [];
+  let shown = 0;
+
+  for (const lane of board.lanes) {
+    /** @type {Record<string, Card[]>} */
+    const cells = {};
+    let count = 0;
+    for (const column of columns) {
+      const all = lane.cells[column.id] ?? [];
+      for (const card of all) {
+        cards.set(card.key, card);
+        for (const dep of card.depends_on) {
+          const list = dependents.get(dep);
+          if (list) list.push(card.key);
+          else dependents.set(dep, [card.key]);
+        }
+      }
+      const visible = filtering ? all.filter((card) => matchesFilter(card, filter)) : all;
+      cells[column.id] = visible;
+      count += visible.length;
+    }
+    if (filtering && count === 0) continue;
+    shown += count;
+    const id = laneId(lane);
+    /** @type {LaneView} */
+    const view = { id, lane, collapsed: collapsedLanes.has(id), cells, cards: count };
+    lanes.push(view);
+
+    if (view.collapsed) {
+      rows.push({
+        key: `${id}#0`,
+        lane: view,
+        line: 0,
+        cells: columns.map((c) => ({ kind: "count", count: cells[c.id]?.length ?? 0 })),
+      });
+      continue;
+    }
+    let lines = 2;
+    for (const column of columns) {
+      if (!column.collapsed) lines = Math.max(lines, cells[column.id]?.length ?? 0);
+    }
+    for (let line = 0; line < lines; line++) {
+      rows.push({
+        key: `${id}#${line}`,
+        lane: view,
+        line,
+        cells: columns.map((column) => {
+          const cell = cells[column.id] ?? [];
+          if (column.collapsed) {
+            return line === 0 && cell.length > 0 ? { kind: "count", count: cell.length } : null;
+          }
+          const card = cell[line];
+          return card === undefined ? null : { kind: "card", card };
+        }),
+      });
+    }
+  }
+  return { columns, lanes, rows, cards, dependents, shown, total: cards.size };
+}
+
+// ── Geometry ──────────────────────────────────────────────────────────────────
+
+/** Sizes in the px a script writes (logical pixels). */
+export const SIZES = /** @type {const} */ ({
+  /** Every row of the list. */
+  row: 30,
+  /** The column header above the list. */
+  header: 30,
+  /** The lane column on the left. */
+  lane: 230,
+  /** An open column at least. */
+  column: 190,
+  /** A collapsed column. */
+  collapsedColumn: 52,
+  /** Space around a card inside its cell. */
+  gap: 3,
+});
+
+/**
+ * The app's zoom from `settings()`; 1 when it is missing or not a positive
+ * number.
+ *
+ * @param {unknown} settings
+ * @returns {number}
+ */
+export function zoomOf(settings) {
+  const zoom = Number(/** @type {{ zoom?: unknown } | null | undefined} */ (settings)?.zoom);
+  return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+}
+
+/**
+ * A size or position from an event or `on_size_change` (window px) in the px
+ * elements are written in.
+ *
+ * @template {Record<string, number>} T
+ * @param {T} windowPx
+ * @param {number} zoom
+ * @returns {T}
+ */
+export function toWritten(windowPx, zoom) {
+  return /** @type {T} */ (
+    Object.fromEntries(Object.entries(windowPx).map(([k, v]) => [k, v / zoom]))
+  );
+}
+
+/**
+ * @typedef {object} Layout
+ * @property {Geometry} geo
+ * @property {number} height The board's area, header included (written px).
+ * @property {number} listHeight The rows' part of it.
+ * @property {boolean} scrollsDown Whether the rows are taller than their part.
+ * @property {boolean} scrollsSideways Whether the board is wider than its area.
+ */
+
+/**
+ * The board's layout in an area `body` window px large at `zoom`.
+ *
+ * @param {Column[]} columns
+ * @param {number} rowCount
+ * @param {{ width: number; height: number }} body In window px (`on_size_change`).
+ * @param {number} zoom
+ * @returns {Layout}
+ */
+export function layout(columns, rowCount, body, zoom) {
+  const { width, height } = toWritten(body, zoom);
+  const geo = geometry(columns, width);
+  const listHeight = Math.max(0, height - SIZES.header);
+  return {
+    geo,
+    height,
+    listHeight,
+    scrollsDown: rowCount * SIZES.row > listHeight,
+    scrollsSideways: geo.width > width,
+  };
+}
+
+/**
+ * @typedef {object} ColumnBox
+ * @property {Column} column
+ * @property {number} x
+ * @property {number} width
+ */
+
+/**
+ * @typedef {object} Geometry
+ * @property {ColumnBox[]} columns
+ * @property {number} width The whole board, lane column included.
+ */
+
+/**
+ * Where the columns go for a board `available` px wide: collapsed columns are
+ * narrow, the others share what is left, at least {@link SIZES.column} each
+ * (wider than `available` then: the board scrolls sideways).
+ *
+ * @param {Column[]} columns
+ * @param {number} available
+ * @returns {Geometry}
+ */
+export function geometry(columns, available) {
+  const collapsed = columns.filter((c) => c.collapsed).length;
+  const open = columns.length - collapsed;
+  const rest = available - SIZES.lane - collapsed * SIZES.collapsedColumn;
+  const openWidth = open === 0 ? 0 : Math.max(SIZES.column, Math.floor(rest / open));
+  /** @type {ColumnBox[]} */
+  const boxes = [];
+  let x = SIZES.lane;
+  for (const column of columns) {
+    const width = column.collapsed ? SIZES.collapsedColumn : openWidth;
+    boxes.push({ column, x, width });
+    x += width;
+  }
+  return { columns: boxes, width: x };
+}
+
+/**
+ * What is under the pointer in the list.
+ *
+ * @typedef {{ kind: "card"; card: Card; row: Row } | { kind: "lane"; row: Row } | { kind: "count"; column: Column; row: Row } | { kind: "empty"; row: Row }} Hit
+ */
+
+/**
+ * The hit at `x`, `y` in the list's content (scroll offsets added), or null
+ * below the last row or outside the board.
+ *
+ * @param {Row[]} rows
+ * @param {Geometry} geo
+ * @param {number} x
+ * @param {number} y
+ * @returns {Hit | null}
+ */
+export function hitTest(rows, geo, x, y) {
+  if (x < 0 || y < 0 || x >= geo.width) return null;
+  const row = rows[Math.floor(y / SIZES.row)];
+  if (row === undefined) return null;
+  if (x < SIZES.lane) return { kind: "lane", row };
+  const index = geo.columns.findIndex((box) => x >= box.x && x < box.x + box.width);
+  const cell = row.cells[index];
+  const box = geo.columns[index];
+  if (cell == null || box === undefined) return { kind: "empty", row };
+  if (cell.kind === "count") return { kind: "count", column: box.column, row };
+  return { kind: "card", card: cell.card, row };
+}
+
+// ── Hovering ──────────────────────────────────────────────────────────────────
+
+/**
+ * @typedef {object} Highlight
+ * @property {string | null} hovered
+ * @property {Set<string>} dependencies What the hovered card depends on.
+ * @property {Set<string>} dependents What depends on it.
+ */
+
+/**
+ * The cards to highlight while `key` is hovered (§3.1 Level 2): its
+ * dependencies and its dependents.
+ *
+ * @param {RowModel} model
+ * @param {string | null} key
+ * @returns {Highlight}
+ */
+export function highlight(model, key) {
+  const card = key === null ? undefined : model.cards.get(key);
+  if (key === null || card === undefined) {
+    return { hovered: null, dependencies: new Set(), dependents: new Set() };
+  }
+  return {
+    hovered: key,
+    dependencies: new Set(card.depends_on),
+    dependents: new Set(model.dependents.get(key) ?? []),
+  };
+}
+
+/**
+ * The status line for a hovered card: its full title, what it waits for and
+ * what waits for it.
+ *
+ * @param {RowModel} model
+ * @param {string} key
+ * @param {Date} now
+ */
+export function describeCard(model, key, now) {
+  const card = model.cards.get(key);
+  if (card === undefined) return "";
+  const parts = [`${card.key}  ${card.title}`];
+  if (card.depends_on.length > 0) {
+    const waiting = new Set(card.waiting_for);
+    const deps = card.depends_on.map((k) => (waiting.has(k) ? `${k} ⛔` : k));
+    parts.push(`needs ${deps.join(", ")}`);
+  }
+  const dependents = model.dependents.get(key) ?? [];
+  if (dependents.length > 0) parts.push(`needed by ${dependents.join(", ")}`);
+  for (const badge of badges(card, now)) parts.push(badge.tip);
+  return parts.join("  ·  ");
+}
+
+/**
+ * A lane's progress as text: `3/7`, or `–` with nothing counted.
+ *
+ * @param {Progress} progress
+ */
+export function progressText(progress) {
+  return progress.total === 0 ? "–" : `${progress.done}/${progress.total}`;
+}
+
+/** @param {Progress} progress */
+export function progressFill(progress) {
+  return progress.total === 0 ? 0 : progress.done / progress.total;
+}
+
+// ── Projects ──────────────────────────────────────────────────────────────────
+
+/**
+ * The project to show first: the one in props if it is a string, otherwise
+ * none yet (the first project, once the list is loaded).
+ *
+ * @param {unknown} props
+ * @returns {string | null}
+ */
+export function projectFromProps(props) {
+  const project = /** @type {{ project?: unknown } | null | undefined} */ (props)?.project;
+  return typeof project === "string" && project !== "" ? project : null;
+}
+
+/** @param {string} slug */
+export function boardPath(slug) {
+  return `/v1/projects/${encodeURIComponent(slug)}/board`;
+}

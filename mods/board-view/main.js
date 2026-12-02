@@ -1,0 +1,755 @@
+/**
+ * board-view: one project's board (§3.1 Level 2), opened as a tab with
+ * `props: {project}`.
+ *
+ * - Columns are the effective workflow's states, without `hidden_on_board`
+ *   ones; collapsed columns (`triage` by default) show counts. Clicking a
+ *   column header collapses or opens it.
+ * - Swimlanes per parent with progress, in key order, "No parent" last.
+ *   Clicking a lane's header collapses it; a collapsed lane shows counts.
+ * - Cards in dispatch order inside each cell, with glyph, key, title and
+ *   badges; blocked cards dimmed. Hovering a card highlights what it depends
+ *   on and what depends on it, and the status line spells it out.
+ * - Toolbar: project switcher, filter (`text label:<name> type:<type>`, and
+ *   type chips).
+ *
+ * The rows are a virtual list (`board.js`), so a project of hundreds of
+ * tickets costs what is on screen. Rows of a virtual list can't carry
+ * handlers, so the element around the list hit-tests the pointer itself.
+ *
+ * Props: `{ "project": "<slug>", "client_toml": "/path/client.toml" }`, both
+ * optional: without a project, the view lists the projects to pick from.
+ *
+ * Sizes from `on_size_change` and event positions are window px; they are
+ * divided by the app's zoom before they meet the written px of the elements.
+ */
+
+import {
+  h_flex,
+  Input,
+  InputState,
+  Popover,
+  Scrollbar,
+  VirtualListScrollHandle,
+  v_flex,
+  v_virtual_list,
+} from "gpui-base";
+import { div, View } from "gpui-kit";
+import { checking, props, settings, theme } from "herdr";
+import {
+  badges,
+  boardPath,
+  buildRows,
+  describeCard,
+  GLYPH_COLOURS,
+  GLYPHS,
+  highlight,
+  hitTest,
+  isFilterEmpty,
+  layout,
+  NO_PARENT,
+  parseFilter,
+  progressFill,
+  progressText,
+  projectFromProps,
+  SIZES,
+  toWritten,
+  WORKING_FRAMES,
+  zoomOf,
+} from "./board.js";
+import { createBoardClient, startBoardClient } from "./lib/board-io.js";
+
+/** @typedef {import("./board.js").Board} Board */
+/** @typedef {import("./board.js").Card} Card */
+/** @typedef {import("./board.js").Row} Row */
+
+const TEXT = 13;
+const SMALL = 11.5;
+const TOOLBAR_H = 40;
+const STATUS_H = 24;
+const TYPES = ["epic", "story", "task", "bug"];
+
+const STATUS_TEXT = {
+  starting: "Connecting…",
+  offline: "Engine unreachable",
+  unauthorized: "Token refused",
+  unconfigured: "Not set up",
+  stopped: "Stopped",
+};
+
+export default class BoardView extends View {
+  init(_props, cx) {
+    const p = props();
+    const configPath = p?.client_toml;
+    this.client = createBoardClient(typeof configPath === "string" ? { configPath } : {});
+    /** @type {string | null} */
+    this.slug = projectFromProps(p);
+    this.projects = this.client.resource("/v1/projects", {
+      affects: (change) => change.kind === "project",
+    });
+    /** @type {import("./lib/board-client.js").Resource<Board>} */
+    this.board = this.client.resource(this.slug === null ? null : boardPath(this.slug), {
+      affects: (change) => change.project === this.slug,
+    });
+
+    /** @type {Set<string>} */
+    this.collapsedLanes = new Set();
+    /** @type {Set<string>} */
+    this.columnToggles = new Set();
+    /** @type {Set<string>} */
+    this.types = new Set();
+    this.filterText = "";
+    /** @type {string | null} */
+    this.hovered = null;
+    this.switcherOpen = false;
+    /** The list's area, in window px (as `on_size_change` gives it). */
+    this.body = { width: 0, height: 0 };
+    /** The last rows and what they were built from; null after a collapse. */
+    /** @type {{ key: unknown[]; model: import("./board.js").RowModel } | null} */
+    this.cache = null;
+
+    this.list = VirtualListScrollHandle.new();
+    this.filter = InputState.new({ placeholder: "Filter: text  label:name  type:bug" });
+    this.filter.on("change", (_e, cx) => {
+      this.filterText = this.filter.value();
+      this.hovered = null;
+      cx.notify();
+    });
+    this.loadCollapsed();
+
+    if (checking()) return;
+    startBoardClient(this.client, cx);
+  }
+
+  async close() {
+    this.filter.release();
+    this.list.release();
+    await this.client.stop();
+  }
+
+  // ── State ──────────────────────────────────────────────────────────────────
+
+  /** Shows another project's board. */
+  switchTo(slug, cx) {
+    if (slug === this.slug) return;
+    this.slug = slug;
+    // A reload of the old project still on its way is dropped when it answers.
+    this.board.moveTo(boardPath(slug));
+    this.columnToggles = new Set();
+    this.hovered = null;
+    this.loadCollapsed();
+    this.list.scroll_to_item(0);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await this.board.reload();
+      cx.notify();
+    });
+  }
+
+  /** Collapsed lanes are remembered per project. */
+  loadCollapsed() {
+    this.collapsedLanes = new Set();
+    if (this.slug === null) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(`collapsed:${this.slug}`) ?? "[]");
+      if (Array.isArray(saved)) this.collapsedLanes = new Set(saved.map(String));
+    } catch {
+      // A broken value: start with every lane open.
+    }
+  }
+
+  toggleLane(id) {
+    if (this.collapsedLanes.has(id)) this.collapsedLanes.delete(id);
+    else this.collapsedLanes.add(id);
+    this.cache = null;
+    if (this.slug !== null && !checking()) {
+      localStorage.setItem(`collapsed:${this.slug}`, JSON.stringify([...this.collapsedLanes]));
+    }
+  }
+
+  toggleColumn(id) {
+    if (this.columnToggles.has(id)) this.columnToggles.delete(id);
+    else this.columnToggles.add(id);
+    this.cache = null;
+  }
+
+  /** The rows, rebuilt only when the board, the filter or a collapse changed. */
+  model(board) {
+    const key = [board, this.filterText, [...this.types].join(",")];
+    const cache = this.cache;
+    if (cache?.key.every((part, i) => part === key[i])) return cache.model;
+    const model = buildRows(board, {
+      collapsedLanes: this.collapsedLanes,
+      columnToggles: this.columnToggles,
+      filter: parseFilter(this.filterText, this.types),
+    });
+    this.cache = { key, model };
+    return model;
+  }
+
+  /** The hit under a pointer event on the list's area. */
+  hitAt(event, model, geo) {
+    const local = event.local_position;
+    if (!local) return null;
+    const { x, y } = toWritten({ x: local.x, y: local.y }, zoomOf(settings()));
+    return hitTest(model.rows, geo, x, y + this.list.offset().y);
+  }
+
+  // ── Drawing ────────────────────────────────────────────────────────────────
+
+  render() {
+    const t = theme();
+    const board = this.board.data;
+    const model = board === undefined ? null : this.model(board);
+    return v_flex()
+      .id("board-view")
+      .size_full()
+      .bg(t.canvas)
+      .text_color(t.foreground)
+      .text_size(TEXT)
+      .child(this.toolbar(t, model))
+      .child(this.statusLine(t, model))
+      .child(
+        div()
+          .id("board-body")
+          .flex_1()
+          .min_h(0)
+          .relative()
+          .overflow_hidden()
+          .on_size_change((size, cx) => {
+            if (size.width === this.body.width && size.height === this.body.height) return;
+            this.body = { width: size.width, height: size.height };
+            cx.notify();
+          })
+          .child(
+            this.slug === null
+              ? this.picker(t)
+              : model === null
+                ? this.placeholder(t)
+                : this.grid(t, model),
+          ),
+      );
+  }
+
+  toolbar(t, model) {
+    const status = this.client.state.status;
+    return h_flex()
+      .h(TOOLBAR_H)
+      .flex_none()
+      .px(10)
+      .gap(10)
+      .items_center()
+      .bg(t.chrome)
+      .border_b(1)
+      .border_color(t.border)
+      .child(this.switcher(t))
+      .child(div().w(280).child(Input.new(this.filter)))
+      .child(
+        h_flex()
+          .gap(4)
+          .children(
+            TYPES.map((type) => {
+              const on = this.types.has(type);
+              return div()
+                .id(`type-${type}`)
+                .px(8)
+                .py(2)
+                .rounded(10)
+                .border(1)
+                .border_color(on ? t.accent : t.border)
+                .bg(on ? t.selected : t.chrome)
+                .text_color(on ? t.foreground : t.muted)
+                .text_size(SMALL)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .on_click((_e, cx) => {
+                  if (on) this.types.delete(type);
+                  else this.types.add(type);
+                  this.hovered = null;
+                  cx.notify();
+                })
+                .child(type);
+            }),
+          ),
+      )
+      .child(div().flex_1())
+      .when(model !== null, (el) =>
+        el.child(
+          div()
+            .text_color(t.muted)
+            .text_size(SMALL)
+            .child(
+              model.shown === model.total
+                ? `${model.total} cards`
+                : `${model.shown} of ${model.total} cards`,
+            ),
+        ),
+      )
+      .when(status !== "live", (el) =>
+        el.child(
+          h_flex()
+            .gap(6)
+            .items_center()
+            .child(
+              div()
+                .size(8)
+                .rounded(4)
+                .bg(status === "starting" ? t.idle : t.blocked),
+            )
+            .child(
+              div()
+                .text_color(t.muted)
+                .text_size(SMALL)
+                .child(STATUS_TEXT[status] ?? status),
+            ),
+        ),
+      );
+  }
+
+  switcher(t) {
+    const projects = this.projects.data?.projects ?? [];
+    const current = projects.find((p) => p.slug === this.slug);
+    const label = current?.name ?? this.slug ?? "Project";
+    return Popover.new("project-switcher")
+      .open(this.switcherOpen)
+      .on_open_change((open, cx) => {
+        this.switcherOpen = open;
+        cx.notify();
+      })
+      .trigger(
+        h_flex()
+          .id("project-trigger")
+          .px(8)
+          .py(4)
+          .gap(6)
+          .items_center()
+          .rounded(4)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .child(div().font_semibold().child(label))
+          .child(div().text_color(t.dim).child("▾")),
+      )
+      .content(
+        v_flex()
+          .id("project-list")
+          .mt(4)
+          .min_w(220)
+          .max_h(360)
+          .overflow_y_scrollbar()
+          .p(4)
+          .rounded(6)
+          .bg(t.popover)
+          .border(1)
+          .border_color(t.border)
+          .children(
+            projects.length === 0
+              ? [div().p(6).text_color(t.dim).child("No projects")]
+              : projects.map((p) =>
+                  h_flex()
+                    .id(`project-${p.slug}`)
+                    .px(8)
+                    .py(5)
+                    .gap(8)
+                    .rounded(4)
+                    .cursor_pointer()
+                    .when(p.slug === this.slug, (el) => el.bg(t.selected))
+                    .hover((s) => s.bg(t.hover))
+                    .on_click((_e, cx) => {
+                      this.switcherOpen = false;
+                      this.switchTo(p.slug, cx);
+                    })
+                    .child(
+                      div()
+                        .flex_1()
+                        .truncate()
+                        .child(p.name ?? p.slug),
+                    )
+                    .child(div().text_color(t.dim).child(p.slug)),
+                ),
+          ),
+      );
+  }
+
+  statusLine(t, model) {
+    const text =
+      model !== null && this.hovered !== null
+        ? describeCard(model, this.hovered, new Date())
+        : model !== null && model.rows.length === 0 && !isFilterEmpty(this.currentFilter())
+          ? "No card matches the filter"
+          : "Hover a card to see what it needs and what needs it; click a lane or column header to collapse it";
+    return div()
+      .h(STATUS_H)
+      .flex_none()
+      .px(12)
+      .flex()
+      .items_center()
+      .text_size(SMALL)
+      .text_color(this.hovered === null ? t.dim : t.foreground)
+      .border_b(1)
+      .border_color(t.border)
+      .child(div().truncate().child(text));
+  }
+
+  currentFilter() {
+    return parseFilter(this.filterText, this.types);
+  }
+
+  /** Without a project in props: the projects to pick from. */
+  picker(t) {
+    const projects = this.projects.data?.projects;
+    if (projects === undefined || projects.length === 0) {
+      const text =
+        projects === undefined
+          ? (this.projects.error?.message ?? this.connectionText() ?? "Loading…")
+          : "No projects yet: board project add";
+      return div().size_full().flex().items_center().justify_center().text_color(t.dim).child(text);
+    }
+    return v_flex()
+      .id("project-picker")
+      .size_full()
+      .items_center()
+      .pt(40)
+      .gap(8)
+      .overflow_y_scrollbar()
+      .child(div().text_color(t.muted).child("Pick a project"))
+      .children(
+        projects.map((p) =>
+          h_flex()
+            .id(`pick-${p.slug}`)
+            .w(360)
+            .px(12)
+            .py(8)
+            .gap(8)
+            .rounded(6)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.surface)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => this.switchTo(p.slug, cx))
+            .child(
+              div()
+                .flex_1()
+                .truncate()
+                .font_semibold()
+                .child(p.name ?? p.slug),
+            )
+            .child(div().text_color(t.dim).child(p.slug)),
+        ),
+      );
+  }
+
+  /** Why the client isn't live, or null while it is (or is starting). */
+  connectionText() {
+    const state = this.client.state;
+    if (state.status === "live" || state.status === "starting") return null;
+    return state.error ?? STATUS_TEXT[state.status] ?? state.status;
+  }
+
+  placeholder(t) {
+    const text = this.board.error?.message ?? this.connectionText() ?? "Loading…";
+    return div()
+      .size_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .text_color(this.board.error ? t.blocked : t.dim)
+      .child(text);
+  }
+
+  grid(t, model) {
+    const fit = layout(model.columns, model.rows.length, this.body, zoomOf(settings()));
+    const { geo, listHeight } = fit;
+    const lit = highlight(model, this.hovered);
+    const rows = model.rows;
+    const now = new Date();
+    const list = v_virtual_list(
+      "board-rows",
+      rows.length,
+      SIZES.row,
+      (index) => rows[index]?.key ?? String(index),
+      (range) => rows.slice(range.start, range.end).map((row) => this.row(t, row, geo, lit, now)),
+    )
+      .w(geo.width)
+      .h(listHeight)
+      .track_scroll(this.list);
+
+    const area = div()
+      .id("board-hit")
+      .relative()
+      .w(geo.width)
+      .h(listHeight)
+      .on_mouse_move((event, cx) => {
+        const hit = this.hitAt(event, model, geo);
+        const key = hit?.kind === "card" ? hit.card.key : null;
+        if (key === this.hovered) return;
+        this.hovered = key;
+        cx.notify();
+      })
+      .on_hover((hovered, cx) => {
+        if (hovered || this.hovered === null) return;
+        this.hovered = null;
+        cx.notify();
+      })
+      .on_scroll_wheel((event, cx) => {
+        // The list has scrolled already. The sideways area around it would
+        // also turn a vertical wheel into sideways movement: keep it from
+        // seeing gestures that are mostly vertical.
+        // Shift+wheel goes through: that is how a mouse scrolls sideways.
+        const vertical = Math.abs(event.delta.y) > Math.abs(event.delta.x);
+        if (vertical && !event.modifiers.shift) cx.stop_propagation();
+        if (this.hovered === null) return;
+        this.hovered = null;
+        cx.notify();
+      })
+      .on_mouse_up("left", (event, cx) => {
+        const hit = this.hitAt(event, model, geo);
+        if (hit === null) return;
+        if (hit.kind === "lane" || (hit.kind === "count" && hit.row.lane.collapsed)) {
+          this.toggleLane(hit.row.lane.id);
+        } else if (hit.kind === "count") {
+          this.toggleColumn(hit.column.id);
+        } else return;
+        this.hovered = null;
+        cx.notify();
+      })
+      .child(list);
+
+    return div()
+      .size_full()
+      .relative()
+      .child(
+        div()
+          .id("board-x")
+          .size_full()
+          .overflow_x_scroll()
+          .child(
+            v_flex()
+              .w(geo.width)
+              .h(fit.height)
+              .child(this.header(t, model, geo))
+              .child(area),
+          ),
+      )
+      .when(fit.scrollsDown, (el) =>
+        el.child(
+          div()
+            .absolute()
+            .top(SIZES.header)
+            .left(0)
+            .right(0)
+            .bottom(0)
+            .child(Scrollbar.vertical("board-rows").mode("always").size_full()),
+        ),
+      )
+      .when(fit.scrollsSideways, (el) =>
+        el.child(
+          div()
+            .absolute()
+            .left(0)
+            .right(0)
+            .bottom(0)
+            .h(10)
+            .child(Scrollbar.horizontal("board-x").mode("always").size_full()),
+        ),
+      );
+  }
+
+  header(t, model, geo) {
+    return h_flex()
+      .h(SIZES.header)
+      .flex_none()
+      .bg(t.chrome)
+      .border_b(1)
+      .border_color(t.border)
+      .text_size(SMALL)
+      .text_color(t.muted)
+      .child(
+        div()
+          .w(SIZES.lane)
+          .flex_none()
+          .px(10)
+          .flex()
+          .items_center()
+          .border_r(1)
+          .border_color(t.border)
+          .child(`${model.lanes.length} lanes`),
+      )
+      .children(
+        geo.columns.map(({ column, width }) => {
+          const count = model.lanes.reduce(
+            (n, lane) => n + (lane.cells[column.id]?.length ?? 0),
+            0,
+          );
+          return h_flex()
+            .id(`column-${column.id}`)
+            .w(width)
+            .h_full()
+            .flex_none()
+            .px(8)
+            .gap(6)
+            .items_center()
+            .border_r(1)
+            .border_color(t.border)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .tooltip(
+              column.collapsed
+                ? `${column.name}: click to open`
+                : `${column.name}: click to collapse`,
+            )
+            .on_click((_e, cx) => {
+              this.toggleColumn(column.id);
+              cx.notify();
+            })
+            .when(!column.collapsed, (el) =>
+              el.child(
+                div()
+                  .flex_1()
+                  .truncate()
+                  .font_semibold()
+                  .text_color(t.foreground)
+                  .child(column.name),
+              ),
+            )
+            .child(
+              div()
+                .text_color(t.dim)
+                .child(column.collapsed ? `▸ ${count}` : String(count)),
+            );
+        }),
+      );
+  }
+
+  /** One row of the list; no handlers here (virtual list rows can't have them). */
+  row(t, row, geo, lit, now) {
+    return h_flex()
+      .h(SIZES.row)
+      .w(geo.width)
+      .when(row.line === 0, (el) => el.border_t(1).border_color(t.border))
+      .child(this.laneCell(t, row))
+      .children(
+        row.cells.map((cell, index) => {
+          const box = geo.columns[index];
+          const width = box?.width ?? SIZES.column;
+          const base = div().w(width).h_full().flex_none().border_r(1).border_color(t.border);
+          if (cell === null) return base;
+          if (cell.kind === "count") {
+            return base
+              .flex()
+              .items_center()
+              .justify_center()
+              .text_size(SMALL)
+              .text_color(cell.count === 0 ? t.dim : t.muted)
+              .child(cell.count === 0 ? "·" : String(cell.count));
+          }
+          return base.p(SIZES.gap).child(card(t, cell.card, lit, now));
+        }),
+      );
+  }
+
+  laneCell(t, row) {
+    const lane = row.lane;
+    const cell = h_flex()
+      .w(SIZES.lane)
+      .h_full()
+      .flex_none()
+      .px(10)
+      .gap(6)
+      .items_center()
+      .bg(t.surface)
+      .border_r(1)
+      .border_color(t.border);
+    const name = lane.lane.parent === null ? "No parent" : (lane.lane.title ?? "");
+    if (row.line === 0) {
+      return cell
+        .child(
+          div()
+            .w(10)
+            .text_color(t.dim)
+            .child(lane.collapsed ? "▸" : "▾"),
+        )
+        .when(lane.lane.parent !== null, (el) =>
+          el.child(
+            div()
+              .flex_none()
+              .font_semibold()
+              .child(lane.lane.parent ?? ""),
+          ),
+        )
+        .child(
+          div()
+            .flex_1()
+            .truncate()
+            .text_color(lane.id === NO_PARENT ? t.muted : t.foreground)
+            .child(name),
+        )
+        .when(lane.collapsed, (el) =>
+          el.child(
+            div().text_color(t.dim).text_size(SMALL).child(progressText(lane.lane.progress)),
+          ),
+        );
+    }
+    if (row.line === 1) {
+      return cell
+        .pl(26)
+        .child(progressBar(t, progressFill(lane.lane.progress)))
+        .child(div().text_color(t.muted).text_size(SMALL).child(progressText(lane.lane.progress)));
+    }
+    return cell;
+  }
+}
+
+/** A card: glyph, key, title, badges; dimmed when blocked, lit when related to the hovered one. */
+function card(t, c, lit, now) {
+  const hovered = lit.hovered === c.key;
+  const dependency = lit.dependencies.has(c.key);
+  const dependent = lit.dependents.has(c.key);
+  const border = hovered || dependency ? t.accent : dependent ? t.working : t.border;
+  const glyph = div()
+    .flex_none()
+    .w(14)
+    .text_color(t[GLYPH_COLOURS[c.state]] ?? t.muted)
+    .child(GLYPHS[c.state]);
+  return h_flex()
+    .size_full()
+    .px(6)
+    .gap(6)
+    .items_center()
+    .rounded(4)
+    .bg(hovered ? t.hover : dependency || dependent ? t.selected : t.background)
+    .border(1)
+    .border_color(border)
+    .when(c.dimmed && !hovered, (el) => el.opacity(0.5))
+    .child(c.state === "working" ? glyph.frames(WORKING_FRAMES, 300) : glyph)
+    .child(div().flex_none().text_color(t.muted).text_size(SMALL).child(c.key))
+    .child(div().flex_1().truncate().child(c.title))
+    .children(
+      badges(c, now).map((b) =>
+        div()
+          .flex_none()
+          .text_size(SMALL - 1)
+          .text_color(t[b.colour] ?? t.muted)
+          .child(b.text),
+      ),
+    );
+}
+
+function progressBar(t, fill) {
+  const width = 70;
+  return div()
+    .w(width)
+    .h(6)
+    .flex_none()
+    .rounded(3)
+    .bg(t.raised)
+    .border(1)
+    .border_color(t.border)
+    .child(
+      div()
+        .h_full()
+        .w(Math.round(width * fill))
+        .rounded(3)
+        .bg(t.done),
+    );
+}

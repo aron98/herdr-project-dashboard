@@ -209,6 +209,7 @@ No parent     │ ...
 | `◐` | Waiting for human review |
 | `⏲` | Deferred: `notBefore` is in the future |
 | `✓` | Done |
+| `⊘` | Cancelled (shown only when a workflow puts its cancelled state on the board) |
 
 A card shows the first that applies (D45): done (a `done` state) or
 cancelled (a `cancelled` state the workflow doesn't hide); blocked (a
@@ -225,7 +226,8 @@ Interactions:
   agent (§7.10).
 - **Hovering a card** highlights its dependencies and dependents.
 - Toolbar: project switcher, filter (text, label, type), "New ticket",
-  "New from prompt" (§9.1), and "Workflow" (opens the editor).
+  "New from prompt" (§9.1), and "Workflow" (opens the editor). Opened
+  without a project, the board lists the projects to pick from.
 
 #### Ticket dialog
 

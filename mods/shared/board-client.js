@@ -241,7 +241,7 @@ async function readFile(io, path, what) {
 export class Resource {
   /**
    * @param {BoardClient} client
-   * @param {string} path Such as `/v1/health`.
+   * @param {string | null} path Such as `/v1/health`; null while there is nothing to load.
    * @param {(change: import("./contract.js").Change) => boolean} affects Which changes make it reload.
    */
   constructor(client, path, affects) {
@@ -255,19 +255,47 @@ export class Resource {
     this.loading = false;
     /** @type {Date | null} */
     this.loadedAt = null;
+    /** Bumped by {@link moveTo}, so a load of an older path is dropped. */
+    this.generation = 0;
   }
 
-  /** Loads it now. Never throws: a failure is kept in {@link error}. */
+  /**
+   * Points it at another path and forgets what the old one loaded. A load of
+   * the old path still in flight is dropped when it answers.
+   *
+   * @param {string | null} path
+   */
+  moveTo(path) {
+    if (path === this.path) return;
+    this.path = path;
+    this.generation++;
+    this.data = undefined;
+    this.error = null;
+    this.loading = false;
+    this.loadedAt = null;
+  }
+
+  /**
+   * Loads it now. Never throws: a failure is kept in {@link error}. Does
+   * nothing without a path, and drops the answer if {@link moveTo} was called
+   * while it was on its way.
+   */
   async reload() {
+    const path = this.path;
+    if (path === null) return;
+    const generation = this.generation;
     this.loading = true;
     try {
-      this.data = /** @type {T} */ (await this.client.get(this.path));
+      const data = /** @type {T} */ (await this.client.get(path));
+      if (generation !== this.generation) return;
+      this.data = data;
       this.error = null;
       this.loadedAt = new Date();
     } catch (error) {
+      if (generation !== this.generation) return;
       this.error = toApiError(error);
     } finally {
-      this.loading = false;
+      if (generation === this.generation) this.loading = false;
     }
   }
 }
@@ -305,7 +333,7 @@ export class BoardClient {
    * when the client connects and reload on matching changes (all by default).
    *
    * @template [T=unknown]
-   * @param {string} path
+   * @param {string | null} path Null while there is nothing to load (see {@link Resource.moveTo}).
    * @param {{ affects?: (change: import("./contract.js").Change) => boolean }} [options]
    * @returns {Resource<T>}
    */
