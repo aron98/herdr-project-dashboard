@@ -1976,7 +1976,8 @@ is how the control node reaches the worker, for `board nodes connect` (§7.10).
 
 `board` mirrors the API: `board init`, `board project add`, `board ticket new
 | show | list | edit | move`, `board submit`, `board review submit`,
-`board draft submit`, `board plan`, `board schedule …`, `board inbox`,
+`board draft submit`, `board plan`, `board schedule list | show | new |
+edit | enable | disable | delete`, `board inbox`,
 `board workflow show | validate`, `board engine start | status | install`,
 `board nodes connect`, `board attach`, `board token rotate`, `board doctor`.
 All commands support `--json`, which prints the API's answer (or its error
@@ -1987,7 +1988,11 @@ data folder as a git repository. `board ticket move` names the reasons and
 the failed guard of a refused transition. `board workflow validate
 <project>` reports the problems the engine found in the project's
 workflow (and the global one); with `--file` it checks a file as the
-project's `workflow.toml` without changing anything.
+project's `workflow.toml` without changing anything. `board schedule new`
+and `edit` take the template's fields as `board ticket` does, and the
+schedule's own as `--cron`, `--timezone`, `--spawn-into`, `--enabled` and
+`--skip-if-open` (`true` or `false`); `enable` and `disable` switch
+`enabled`.
 
 ---
 
