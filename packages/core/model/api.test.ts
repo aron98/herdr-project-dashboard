@@ -3,6 +3,7 @@ import {
   ApiErrorBodySchema,
   ChangeBatchSchema,
   CLIENT_CONFIG_DEFAULTS,
+  CLIENT_CONFIG_KEYS,
   ClientConfigSchema,
   FeedHelloSchema,
   HealthSchema,
@@ -32,7 +33,10 @@ describe("API wire types", () => {
 
   test("the WebSocket's first message (§13.2)", () => {
     expect(FeedHelloSchema.parse({ token: "t", since: "c" })).toEqual({ token: "t", since: "c" });
+    expect(FeedHelloSchema.parse({ token: "t", since: null })).toEqual({ token: "t", since: null });
     expect(FeedHelloSchema.safeParse({ since: "c" }).success).toBe(false);
+    expect(FeedHelloSchema.safeParse({ token: "" }).success).toBe(false);
+    expect(FeedHelloSchema.safeParse({ token: "t", since: 1 }).success).toBe(false);
   });
 
   test("health (§13.3)", () => {
@@ -72,6 +76,9 @@ describe("API wire types", () => {
     expect(ClientConfigSchema.parse({})).toEqual({});
     expect(ClientConfigSchema.safeParse({ url: "ftp://homelab" }).success).toBe(false);
     expect(ClientConfigSchema.safeParse({ other: "x" }).success).toBe(false);
+    expect(ClientConfigSchema.safeParse({ url: "https://homelab:7317/" }).success).toBe(true);
+    expect(ClientConfigSchema.safeParse({ url: "http://homelab/v1" }).success).toBe(false);
+    expect(CLIENT_CONFIG_KEYS).toEqual(["url", "token_file"]);
   });
 
   test("the client defaults match the engine's default address", () => {

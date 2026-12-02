@@ -97,7 +97,9 @@ flowchart LR
 #### Level 0: Pulse
 
 - The **Dock badge** shows the number of open inbox items (`setBadge`). It is
-  cleared when there are none.
+  cleared when there are none. While the engine can't be reached, refuses the
+  token or isn't set up, it shows `?` instead of a count that may be stale;
+  during a short reconnect it keeps the last count.
 - The **pulse drawer** floats on the right edge of the tab area (a floating
   block with `peek` on the layout's `main` block, so it doesn't cover the tab
   bar; spike S5). About 66 px peek out: per project, the `⚑` count and a
@@ -133,8 +135,11 @@ The columns in detail (D38):
   state, such as a review run that is blocked.
 - `⏲` is the earliest next run of the project's enabled schedules.
 
-- Clicking a row opens that project's board. Clicking `⚑` opens the inbox
-  filtered to the project.
+- Above the rows, an **Inbox** row shows the total `⚑` count and a dot for
+  the connection to the engine (grey when live, red when it can't be reached,
+  with a short note why); clicking it opens the whole inbox.
+- Clicking a row opens that project's board as a tab (`board-view`). Clicking
+  `⚑` opens the inbox (`board-inbox`) as a dialog, filtered to the project.
 - The drawer's row colour is the project's most urgent state:
   blocked (`⛔` > 0) > needs you (`⚑` > 0) > working (`●` > 0) > idle, using
   the theme's `blocked`, `done`, `working` and `idle` colours.
@@ -1591,11 +1596,13 @@ token_file = "~/.config/herdr-board/token"
 
 Both keys are optional, and so is the file: without them the mods use the
 values above, the engine's default address and token file on this machine.
+`url` is `http(s)://host:port`, without a path.
 The mods read the file and the token again whenever they reconnect, so a
 changed address or a rotated token is picked up without restarting the app.
 They follow the change feed by WebSocket and fall back to the long poll
 (§13.1); while the engine can't be reached, refuses the token or isn't set up,
-they say so and keep retrying.
+they say so and keep retrying. When the WebSocket closes they say so at once
+and wait a second before reconnecting.
 
 ---
 

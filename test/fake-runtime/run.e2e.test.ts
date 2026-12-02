@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Board, Card } from "../../packages/core/index.ts";
 import {
   canTransition,
   DEFAULT_WORKFLOW,
@@ -29,7 +30,6 @@ import { Topology } from "../../packages/engine/nodes/topology.ts";
 import type { EventStream, RuntimeEvent } from "../../packages/engine/runtime/types.ts";
 import { Store } from "../../packages/engine/store/store.ts";
 import { removeDir, tempDir } from "../../packages/engine/store/test-support.test-helpers.ts";
-import type { Board, Card } from "../../packages/engine/views/board.ts";
 import type { InboxEntry } from "../../packages/engine/views/inbox.ts";
 import { FakeRuntime, type FakeTerminal } from "./runtime.ts";
 

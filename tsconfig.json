@@ -6,7 +6,8 @@
     "test/**/*.ts",
     "mods/**/*.ts",
     "mods/shared/board-client.js",
-    "mods/shared/contract.js"
+    "mods/shared/contract.js",
+    "mods/board-pulse/pulse.js"
   ],
   "exclude": ["**/node_modules", "**/dist"],
   "compilerOptions": {

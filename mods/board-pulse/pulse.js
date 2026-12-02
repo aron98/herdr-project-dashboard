@@ -1,0 +1,194 @@
+// @ts-check
+/**
+ * What the pulse drawer shows (§3.1 Level 0), as plain data: the text and
+ * colour of each row's columns, the Dock badge, and what a click opens. No
+ * Herdr imports, so it is tested under `bun test`; `main.js` draws it.
+ */
+import { PULSE_STATE_COLOURS } from "./lib/contract.js";
+
+/** @typedef {import("./lib/contract.js").Pulse} Pulse */
+/** @typedef {import("./lib/contract.js").PulseRow} PulseRow */
+/** @typedef {import("./lib/contract.js").PulseState} PulseState */
+
+/** The board mod, opened as a tab with `props: {project}` (plan, M4). */
+export const BOARD_MOD = "board-view";
+/** The inbox mod, opened as a dialog; `props: {project}` filters it (§3.1). */
+export const INBOX_MOD = "board-inbox";
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * One row of the drawer, ready to draw.
+ *
+ * @typedef {object} PulseRowView
+ * @property {string} project The project's slug.
+ * @property {PulseState} state
+ * @property {string} colour The theme colour of the row's state (§3.1).
+ * @property {number} fill The progress bar's filled share, 0 to 1.
+ * @property {string} percent Such as `58%`, or `–` with nothing to count.
+ * @property {string} inbox `⚑ n`
+ * @property {string} running `● n`
+ * @property {string} blocked `⛔ n`, or empty when there are none.
+ * @property {string} schedule `⏲ Mon 06:00`, `✓ idle`, or empty.
+ * @property {number} inboxCount
+ * @property {number} runningCount
+ * @property {number} blockedCount
+ */
+
+/**
+ * The drawer's rows, in the engine's order (slug order).
+ *
+ * @param {Pulse | undefined} pulse
+ * @param {Date} now
+ * @returns {PulseRowView[]}
+ */
+export function rowViews(pulse, now) {
+  return (pulse?.rows ?? []).map((row) => rowView(row, now));
+}
+
+/**
+ * @param {PulseRow} row
+ * @param {Date} now
+ * @returns {PulseRowView}
+ */
+export function rowView(row, now) {
+  const { percent } = row.progress;
+  let schedule = "";
+  if (row.next_run) schedule = `⏲ ${formatNextRun(new Date(row.next_run.at), now)}`;
+  else if (row.state === "idle") schedule = "✓ idle";
+  return {
+    project: row.project,
+    state: row.state,
+    colour: PULSE_STATE_COLOURS[row.state],
+    fill: percent === null ? 0 : percent / 100,
+    percent: percent === null ? "–" : `${percent}%`,
+    inbox: `⚑ ${row.inbox}`,
+    running: `● ${row.running}`,
+    blocked: row.blocked > 0 ? `⛔ ${row.blocked}` : "",
+    schedule,
+    inboxCount: row.inbox,
+    runningCount: row.running,
+    blockedCount: row.blocked,
+  };
+}
+
+/**
+ * A next run in local time: `Mon 06:00` within the coming week, `12 Jan
+ * 06:00` later on, `06:00` today.
+ *
+ * @param {Date} at
+ * @param {Date} now
+ */
+export function formatNextRun(at, now) {
+  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  const sameDay =
+    at.getFullYear() === now.getFullYear() &&
+    at.getMonth() === now.getMonth() &&
+    at.getDate() === now.getDate();
+  if (sameDay) return time;
+  if (at.getTime() - now.getTime() < 6 * DAY_MS) return `${WEEKDAYS[at.getDay()]} ${time}`;
+  return `${at.getDate()} ${MONTHS[at.getMonth()]} ${time}`;
+}
+
+/** @param {number} n */
+function pad(n) {
+  return String(n).padStart(2, "0");
+}
+
+/** The Dock badge while the engine can't be reached: the count is unknown. */
+export const BADGE_UNKNOWN = "?";
+
+/**
+ * The Dock badge (§3.1): the open inbox items, or null to clear it. While
+ * the engine is unreachable, refuses the token or isn't set up, a count seen
+ * earlier may be stale, so the badge shows `?` instead. During a short
+ * reconnect (`disconnected`) the last count stays.
+ *
+ * @param {Pulse | undefined} pulse
+ * @param {import("./lib/board-client.js").ClientStatus} status
+ * @returns {string | null}
+ */
+export function badgeText(pulse, status) {
+  if (status === "offline" || status === "unauthorized" || status === "unconfigured") {
+    return BADGE_UNKNOWN;
+  }
+  if (status === "stopped") return null;
+  return pulse && pulse.inbox > 0 ? String(pulse.inbox) : null;
+}
+
+/**
+ * Which side of each row faces the window's edge, so the dot and `⚑ n` peek
+ * out of the drawer (spike S5): `right` on the right edge, `left` on the
+ * left, and `none` when the drawer lies along the top or bottom.
+ *
+ * @param {{ edge: string; vertical: boolean } | null} placement
+ * @returns {"left" | "right" | "none"}
+ */
+export function edgeSide(placement) {
+  if (placement === null) return "right"; // not floating (a check, a pane): as on the right
+  if (!placement.vertical) return "none";
+  return placement.edge === "left" ? "left" : "right";
+}
+
+/**
+ * The command that opens a project's board: a tab with the board mod.
+ *
+ * @param {string} project
+ */
+export function openBoardCommand(project) {
+  return { name: "tab.new", args: { mod: BOARD_MOD, props: { project } } };
+}
+
+/**
+ * The overlay that shows the inbox, filtered to a project if one is given.
+ *
+ * @param {string | null} project
+ */
+export function inboxOverlay(project) {
+  return {
+    mod: INBOX_MOD,
+    kind: /** @type {const} */ ("dialog"),
+    props: project === null ? {} : { project },
+    width: 760,
+    height: 0.7,
+  };
+}
+
+/**
+ * The header's line about the engine (§12.4: the mods say when it can't be
+ * reached), or null when all is well.
+ *
+ * @param {import("./lib/board-client.js").ClientState} state
+ * @param {boolean} loaded Whether the pulse has loaded at least once.
+ */
+export function engineNote(state, loaded) {
+  switch (state.status) {
+    case "live":
+      return null;
+    case "starting":
+      return loaded ? null : "Connecting to the board engine…";
+    case "disconnected":
+      return "Reconnecting…";
+    case "offline":
+      return "Board engine unreachable";
+    case "unauthorized":
+      return "Board engine refused the token";
+    case "unconfigured":
+      return "Board engine not set up";
+    case "stopped":
+      return "Stopped";
+  }
+}
+
+/**
+ * The header dot's theme colour: what the engine connection looks like.
+ *
+ * @param {import("./lib/board-client.js").ClientStatus} status
+ */
+export function engineColour(status) {
+  if (status === "live") return "dim";
+  if (status === "starting" || status === "disconnected") return "idle";
+  return "blocked";
+}

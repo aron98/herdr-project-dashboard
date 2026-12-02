@@ -62,10 +62,14 @@ export const ChangeBatchSchema = z.strictObject({
 });
 export type ChangeBatch = z.infer<typeof ChangeBatchSchema>;
 
-/** The first message on the change feed's WebSocket (§13.2). */
-export const FeedHelloSchema = z.strictObject({
+/**
+ * The first message on the change feed's WebSocket (§13.2): the human token,
+ * and the cursor to resume from (absent, null or empty: from now). Other
+ * fields are ignored.
+ */
+export const FeedHelloSchema = z.object({
   token: z.string().min(1),
-  since: z.string().min(1).optional(),
+  since: z.string().nullable().optional(),
 });
 export type FeedHello = z.infer<typeof FeedHelloSchema>;
 
@@ -126,12 +130,18 @@ export type ApiErrorBody = z.infer<typeof ApiErrorBodySchema>;
 
 // ── Clients: ~/.config/herdr-board/client.toml (§12.4) ────────────────────────
 
+/** The engine's base URL in `client.toml`: `http(s)://host[:port]`, no path; trailing slashes are dropped. */
+export const ENGINE_URL_PATTERN = /^https?:\/\/[^/\s?#]+\/*$/;
+
 /** Where the mods (and other clients) find the engine and the human token. */
 export const ClientConfigSchema = z.strictObject({
-  url: z.url({ protocol: /^https?$/ }).optional(),
+  url: z.string().regex(ENGINE_URL_PATTERN, "must be http(s)://host:port").optional(),
   token_file: z.string().min(1).optional(),
 });
 export type ClientConfig = z.infer<typeof ClientConfigSchema>;
+
+/** The settings `client.toml` may have: {@link ClientConfigSchema}'s keys. */
+export const CLIENT_CONFIG_KEYS = ClientConfigSchema.keyof().options;
 
 /** The client config's file, and the values it may leave out. */
 export const CLIENT_CONFIG_DEFAULTS = {
