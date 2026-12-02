@@ -56,9 +56,10 @@ export function ticketTab(kind) {
 }
 
 /**
- * The app command that opens an item: the ticket view as a tab (an app
- * command can't open a dialog with props), or the inbox for an item without
- * a ticket.
+ * The app command that opens an item: the ticket view as a tab named after
+ * the ticket (an app command can't open a dialog with props; D53), or the
+ * inbox for an item without a ticket. Clicked again, the new tab shows the
+ * one already open and closes itself (`duplicateTicketTab` in board-inbox).
  *
  * @param {InboxItem} item
  * @returns {AppCommand}

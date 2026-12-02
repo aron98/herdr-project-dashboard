@@ -7,7 +7,9 @@
  *   a × (or Delete) that dismisses it. With an engine that has no dismiss
  *   endpoint yet, the buttons are hidden and the view says why.
  * - New items of the kinds in §3.2 are posted as toasts whose action opens
- *   the ticket (`followInboxToasts`, which the pulse drawer runs too).
+ *   the ticket as a tab (D53; `followInboxToasts`, which the pulse drawer
+ *   runs too, so toasts don't need an open inbox). A ticket tab opened
+ *   again shows the one already open instead.
  *
  * Props, all optional:
  * - `project`: show only that project's items (the pulse's `⚑` opens this).
@@ -23,11 +25,22 @@
 
 import { h_flex, TextView, v_flex } from "gpui-base";
 import { div, View } from "gpui-kit";
-import { checking, closeOverlay, nextCommand, openOverlay, props, theme } from "herdr";
+import {
+  checking,
+  closeOverlay,
+  nextCommand,
+  openOverlay,
+  panes,
+  props,
+  run,
+  spaces,
+  theme,
+} from "herdr";
 import {
   age,
   dismissOutcome,
   dismissPath,
+  duplicateTicketTab,
   GLYPHS,
   inboxPath,
   isDismissible,
@@ -39,6 +52,9 @@ import { INBOX_MOD, subject, ticketTab } from "./lib/board-toasts.js";
 
 /** @typedef {import("./lib/board-toasts.js").InboxEntry} InboxEntry */
 /** @typedef {import("./lib/contract.js").Ticket} Ticket */
+
+/** How long a new ticket tab waits for the app to show it before looking for a duplicate (ms). */
+const REUSE_DELAY_MS = 150;
 
 const STATUS_TEXT = {
   starting: "Connecting…",
@@ -90,6 +106,7 @@ export default class BoardInbox extends View {
 
     if (this.overlay !== null) this.handle.focus();
     if (checking()) return;
+    if (this.ticketKey !== null && this.overlay === null) this.reuseOpenTab(cx);
     // Ages move on.
     cx.timer.every(60_000, (cx) => {
       this.now = new Date();
@@ -105,6 +122,25 @@ export default class BoardInbox extends View {
 
   async close() {
     await this.client.stop();
+  }
+
+  /**
+   * A toast opens its ticket with `tab.new`, every time it is clicked: when
+   * this view's new tab duplicates one already open, show that one and
+   * close this one (`duplicateTicketTab`). Once the app has settled the new
+   * tab, not on every render.
+   *
+   * @param {any} cx
+   */
+  reuseOpenTab(cx) {
+    const key = this.ticketKey;
+    if (key === null) return;
+    cx.timer.after(REUSE_DELAY_MS, () => {
+      const duplicate = duplicateTicketTab(spaces(), panes(), key, INBOX_MOD);
+      if (duplicate === null) return;
+      run("tab.select", { id: duplicate.keep });
+      run("tab.close", { id: duplicate.close, confirmed: true });
+    });
   }
 
   /** @returns {InboxEntry[]} */

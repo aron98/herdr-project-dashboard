@@ -16,6 +16,7 @@ import {
   age,
   dismissOutcome,
   dismissPath,
+  duplicateTicketTab,
   GLYPHS,
   inboxPath,
   isDismissible,
@@ -90,6 +91,71 @@ describe("a line", () => {
     expect(dismissPath("auto_done:dash:DASH-1")).toBe(
       "/v1/inbox/auto_done%3Adash%3ADASH-1/dismiss",
     );
+  });
+});
+
+describe("a ticket tab opened again", () => {
+  const tab = (id: string, name: string, active = false) => ({ id, name, active });
+  const space = (id: string, active: boolean, tabs: ReturnType<typeof tab>[]) => ({
+    id,
+    active,
+    tabs,
+  });
+  const view = (t: string) => ({ tab: t, mod: "board-inbox" });
+  const dup = (
+    spaces: Parameters<typeof duplicateTicketTab>[0],
+    panes: { tab: string; mod?: string }[],
+  ) => duplicateTicketTab(spaces, panes, "DASH-8", "board-inbox");
+
+  test("shows the tab already open and closes the new one", () => {
+    const spaces = [
+      space("s1", true, [tab("t1", "api"), tab("t2", "DASH-8"), tab("t3", "DASH-8", true)]),
+    ];
+    expect(dup(spaces, [{ tab: "t1" }, view("t2"), view("t3")])).toEqual({
+      keep: "t2",
+      close: "t3",
+    });
+  });
+
+  test("a second toast click while the first tab is shown: the first one stays", () => {
+    // Three of them (clicked twice before this ran): the first is kept.
+    const spaces = [
+      space("s1", true, [tab("t2", "DASH-8"), tab("t3", "DASH-8"), tab("t4", "DASH-8", true)]),
+    ];
+    expect(dup(spaces, [view("t2"), view("t3"), view("t4")])).toEqual({ keep: "t2", close: "t4" });
+  });
+
+  test("leaves the tab alone when nothing duplicates it", () => {
+    // The only one.
+    expect(
+      dup([space("s1", true, [tab("t1", "api"), tab("t3", "DASH-8", true)])], [view("t3")]),
+    ).toBeNull();
+    // Another ticket's tab is shown.
+    expect(
+      dup(
+        [space("s1", true, [tab("t2", "DASH-8"), tab("t3", "DASH-9", true)])],
+        [view("t2"), view("t3")],
+      ),
+    ).toBeNull();
+    // A tab someone named DASH-8 that isn't a ticket view.
+    expect(
+      dup(
+        [space("s1", true, [tab("t2", "DASH-8"), tab("t3", "DASH-8", true)])],
+        [{ tab: "t2" }, view("t3")],
+      ),
+    ).toBeNull();
+    // The other one is in another space: closing would leave this space, so keep both.
+    expect(
+      dup(
+        [
+          space("s0", false, [tab("t2", "DASH-8", true)]),
+          space("s1", true, [tab("t3", "DASH-8", true)]),
+        ],
+        [view("t2"), view("t3")],
+      ),
+    ).toBeNull();
+    // No space shown.
+    expect(dup([space("s1", false, [tab("t3", "DASH-8", true)])], [view("t3")])).toBeNull();
   });
 });
 

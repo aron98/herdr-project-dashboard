@@ -138,3 +138,38 @@ export function dismissOutcome(error) {
   }
   return "failed";
 }
+
+/**
+ * @typedef {{ id: string; name: string; active: boolean }} TabLike
+ * @typedef {{ id: string; active: boolean; tabs: TabLike[] }} SpaceLike
+ * @typedef {{ tab: string; mod?: string }} PaneLike
+ */
+
+/**
+ * When a ticket view opens as a tab that duplicates one already open (a
+ * toast clicked twice, or two toasts for one ticket): the tab to show
+ * instead and the new one to close, else null.
+ *
+ * A toast's action is a fixed app command (`tab.new`), so it can't look
+ * for an open tab first; the new view does, as it starts. Its tab is the
+ * shown space's active one (a new tab takes focus, and a tab's mods start
+ * when it is first shown). The others are tabs in that space named after
+ * the ticket with a `board-inbox` pane; the first of them is kept. Tabs in
+ * other spaces are left alone, so closing the duplicate never closes a
+ * space.
+ *
+ * @param {readonly SpaceLike[]} spaces
+ * @param {readonly PaneLike[]} panes
+ * @param {string} ticket
+ * @param {string} mod The ticket view's mod (`board-inbox`).
+ * @returns {{ keep: string; close: string } | null}
+ */
+export function duplicateTicketTab(spaces, panes, ticket, mod) {
+  const space = spaces.find((s) => s.active);
+  const mine = space?.tabs.find((t) => t.active);
+  if (!space || !mine || mine.name !== ticket) return null;
+  const withView = new Set(panes.filter((p) => p.mod === mod).map((p) => p.tab));
+  if (!withView.has(mine.id)) return null;
+  const other = space.tabs.find((t) => t.id !== mine.id && t.name === ticket && withView.has(t.id));
+  return other ? { keep: other.id, close: mine.id } : null;
+}
