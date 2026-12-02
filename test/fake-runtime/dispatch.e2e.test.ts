@@ -1,0 +1,244 @@
+/**
+ * End to end (M5.5): the engine as `board-engine` starts it, with the fake
+ * runtime in place of herdr-core. The dispatcher picks a refined ticket,
+ * prepares its checkout, starts the agent without a parent and with the
+ * run's labels (§7.6, D22); the agent runs `board submit` with its run
+ * token, and the ticket goes to Agent review.
+ */
+import { afterEach, expect, test } from "bun:test";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { main as board } from "../../packages/cli/main.ts";
+import { defaultConfigDir, type Engine, startEngine } from "../../packages/engine/main.ts";
+import type { Topology } from "../../packages/engine/nodes/topology.ts";
+import { removeDir, tempDir } from "../../packages/engine/store/test-support.test-helpers.ts";
+import { type FakeCall, FakeRuntime, type FakeTerminal } from "./runtime.ts";
+
+const TICKET = `---
+key: DASH-1
+type: task
+title: Add a health check
+status: refined
+created: 2026-11-30T10:00:00Z
+updated: 2026-11-30T10:00:00Z
+---
+## Description
+
+Add \`GET /health\`.
+`;
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+interface Setup {
+  engine: Engine;
+  runtime: FakeRuntime;
+  humanToken: string;
+}
+
+/**
+ * A home folder with a config (control node `self`, worker `gpu-box`), a
+ * project with one refined ticket, and the engine started on it with a fake
+ * runtime whose `exec` plays the worker's git.
+ */
+async function setup(commits: number, programs: (runtime: FakeRuntime) => void): Promise<Setup> {
+  const home = await tempDir();
+  cleanups.push(() => removeDir(home));
+  const configDir = defaultConfigDir(home);
+  await mkdir(configDir, { recursive: true });
+  await writeFile(
+    join(configDir, "config.toml"),
+    [
+      'data_dir = "~/data"',
+      'default_node = "gpu-box"',
+      "[agents.implementer]",
+      'argv = ["fake-agent", "--model", "x"]',
+      "[nodes.self]",
+      'roles = ["control"]',
+      '[nodes."gpu-box"]',
+      'roles = ["worker"]',
+      "",
+    ].join("\n"),
+  );
+  const project = join(home, "data/projects/dash");
+  await mkdir(join(project, "tickets"), { recursive: true });
+  await writeFile(
+    join(project, "project.toml"),
+    'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\nbase_branch = "main"\n',
+  );
+  await writeFile(join(project, "tickets/DASH-1.md"), TICKET);
+
+  let runtime: FakeRuntime | undefined;
+  const engine = await startEngine({
+    home,
+    configDir,
+    bind: "127.0.0.1:0",
+    runtime: (topology: Topology) => {
+      runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
+        const line = argv.join(" ");
+        if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+        if (argv[0] === "test") return { code: 0 };
+        if (line.includes("rev-parse --verify")) return { code: 1 };
+        if (line.includes("rev-list --count")) return { stdout: `${commits}\n` };
+        return {};
+      });
+      programs(runtime);
+      return runtime;
+    },
+  });
+  cleanups.push(() => engine.stop());
+  const humanToken = (await readFile(join(configDir, "token"), "utf8")).trim();
+  return { engine, runtime: runtime as FakeRuntime, humanToken };
+}
+
+/** A fake agent that runs the real `board submit` from inside its terminal. */
+function agentSubmitting(runtime: FakeRuntime, summary: string) {
+  const output: string[] = [];
+  let exit: (code: number) => void = () => {};
+  const exited = new Promise<number>((resolve) => {
+    exit = resolve;
+  });
+  runtime.program("fake-agent", {
+    async start(agent: FakeTerminal) {
+      agent.status("working", { app: "fake-agent" });
+      const code = await board(["submit", agent.env.BOARD_TICKET as string, "--summary", summary], {
+        // BOARD_URL and BOARD_TOKEN come from the run; no config is read.
+        env: agent.env,
+        home: "/nonexistent",
+        configDir: "/nonexistent/.config/herdr-board",
+        out: (text) => output.push(text),
+        err: (text) => output.push(text),
+      });
+      agent.status("idle", { app: "fake-agent" });
+      exit(code);
+    },
+  });
+  return { output, exited };
+}
+
+async function waitFor(check: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(10);
+  }
+}
+
+test("the dispatcher takes a refined ticket to Agent review through board submit", async () => {
+  let agent = { output: [] as string[], exited: Promise.resolve(-1) };
+  const { engine, runtime } = await setup(2, (r) => {
+    agent = agentSubmitting(r, "Added GET /health");
+  });
+  // The engine started the dispatcher; the first node check lets it start the run.
+  expect(await agent.exited).toBe(0);
+  await runtime.settle();
+  const { store } = engine;
+
+  expect(store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
+  expect(agent.output).toEqual(["Submitted DASH-1: now agent_review (2 commits)"]);
+
+  expect(store.runs()).toHaveLength(1);
+  const run = store.runs()[0];
+  if (!run) throw new Error("no run");
+  expect(run).toMatchObject({
+    kind: "implement",
+    project: "dash",
+    ticket: "DASH-1",
+    profile: "implementer",
+    node: "gpu-box",
+    terminal: "gpu-box/t1",
+    worktree: "/home/dev/.herdr-board/worktrees/dash/DASH-1",
+    branch: "board/DASH-1",
+    summary: "Added GET /health",
+  });
+  expect(run.submitted_at).toBeString();
+  // The run stays unfinished until the tracker sees its agent idle (§7.8).
+  expect(run.state).toBe("working");
+
+  // The terminal: the profile's argv with the task, labels and environment (§7.6).
+  const start = runtime.callsOf("start")[0] as Extract<FakeCall, { op: "start" }>;
+  expect(start.node).toBe("gpu-box");
+  expect(start.argv.slice(0, 3)).toEqual(["fake-agent", "--model", "x"]);
+  expect(start.argv.at(-1)).toContain("board submit DASH-1");
+  expect(start.options.cwd).toBe("/home/dev/.herdr-board/worktrees/dash/DASH-1");
+  expect(start.options.labels).toEqual({
+    "board.run": run.id,
+    "board.ticket": "DASH-1",
+    "board.project": "dash",
+    "herdr.space": "board-dash",
+    "herdr.tab": "DASH-1",
+  });
+  expect(start.options.env).toMatchObject({
+    BOARD_URL: engine.server.url.origin,
+    BOARD_TICKET: "DASH-1",
+    BOARD_RUN: run.id,
+  });
+  const token = start.options.env?.BOARD_TOKEN as string;
+  expect(token.length).toBeGreaterThan(20);
+  expect(store.runOfToken(token)?.id).toBe(run.id);
+
+  // The checkout came first, the commit count from the ticket's branch last.
+  const execs = runtime.callsOf("exec").map((c) => c.argv.join(" "));
+  expect(execs.some((l) => l.includes("worktree add --no-track -b board/DASH-1"))).toBe(true);
+  expect(execs.at(-1)).toBe(
+    "git -C /home/dev/.herdr-board/worktrees/dash/DASH-1 rev-list --count origin/main..refs/heads/board/DASH-1",
+  );
+
+  // Both moves are the agent's (§6.2), committed as the run.
+  await store.commit();
+  const log = Bun.spawnSync(["git", "-C", store.dataDir, "log", "--format=%B"]).stdout.toString();
+  expect(log).toContain(`agent:${run.id}`);
+
+  // The run token is kept in runs.jsonl, readable by the engine's user only.
+  const runsFile = join(store.dataDir, "runtime/runs.jsonl");
+  expect((await stat(runsFile)).mode & 0o777).toBe(0o600);
+  expect(await readFile(runsFile, "utf8")).toContain(token);
+});
+
+test("a submission without commits is refused and the ticket stays in progress", async () => {
+  let agent = { output: [] as string[], exited: Promise.resolve(-1) };
+  const { engine, runtime } = await setup(0, (r) => {
+    agent = agentSubmitting(r, "Nothing to do");
+  });
+  expect(await agent.exited).toBe(1);
+  await runtime.settle();
+  expect(engine.store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+  expect(agent.output.join("\n")).toContain("no commits beyond the base");
+  expect(engine.store.runs()[0]?.submitted_at).toBeUndefined();
+});
+
+test("the run token reads only its own ticket and can't act as the person", async () => {
+  const { engine, runtime, humanToken } = await setup(1, (r) => {
+    r.program("fake-agent", { start: (agent) => void agent.status("working") });
+  });
+  await waitFor(() => engine.store.runs()[0]?.state === "working", "the run");
+  const token = runtime.callsOf("start")[0]?.options.env?.BOARD_TOKEN as string;
+  const call = (path: string, init: RequestInit = {}, bearer = token) =>
+    fetch(new URL(path, engine.server.url), {
+      ...init,
+      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+    });
+
+  expect((await call("/v1/tickets/DASH-1")).status).toBe(200);
+  expect((await call("/v1/projects/dash")).status).toBe(200);
+  const refused = await call("/v1/pulse");
+  expect(refused.status).toBe(403);
+  expect(((await refused.json()) as { error: { code: string } }).error.code).toBe(
+    "run_token_refused",
+  );
+  const move = await call("/v1/tickets/DASH-1/transition", {
+    method: "POST",
+    body: JSON.stringify({ to: "done" }),
+  });
+  expect(move.status).toBe(403);
+  // The person can't submit for the agent.
+  const human = await call(
+    "/v1/tickets/DASH-1/submit",
+    { method: "POST", body: JSON.stringify({ summary: "x" }) },
+    humanToken,
+  );
+  expect(human.status).toBe(403);
+  expect(engine.store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+});

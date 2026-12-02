@@ -3,9 +3,10 @@
  * (§7.6, §7.8), with the engine's store, API and node checks on a temporary
  * data folder and the fake runtime in place of herdr-core.
  *
- * The dispatcher and run tracker are later issues of M5; until they exist,
- * {@link RunDriver} below does their part with the same runtime calls the
- * spec describes, so the fake runtime is exercised the way they will use it.
+ * The run tracker is a later issue of M5 (the dispatcher is exercised in
+ * `dispatch.e2e.test.ts`); until it exists, {@link RunDriver} below does the
+ * part of both with the same runtime calls the spec describes, so the fake
+ * runtime is exercised the way they will use it.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";

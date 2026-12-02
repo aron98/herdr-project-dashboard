@@ -15,6 +15,7 @@ import { ENGINE_VERSION } from "./api/health.ts";
 import { type EngineServer, startServer } from "./api/server.ts";
 import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
+import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { NodesService } from "./nodes/service.ts";
 import { Topology } from "./nodes/topology.ts";
 import { HcRuntime } from "./runtime/hc-runtime.ts";
@@ -84,18 +85,22 @@ export interface EngineOptions {
   store?: Pick<StoreOptions, "commitInterval" | "watch" | "watchDebounce">;
   /** The clock; the real one by default. */
   now?: () => Date;
+  /** Milliseconds between dispatcher passes besides those after changes (§7.1); 30 s by default. */
+  dispatchInterval?: number;
 }
 
 export interface Engine {
   store: Store;
   server: EngineServer;
   nodes: NodesService;
+  /** Starts runs for ready tickets (§7.1, §7.6). */
+  dispatcher: Dispatcher;
   stop(): Promise<void>;
 }
 
 /**
  * Starts the engine: config, data folder, start-up housekeeping (removed
- * states, inbox), human token, node checks, API server.
+ * states, inbox), human token, node checks, API server, dispatcher.
  */
 export async function startEngine(options: EngineOptions = {}): Promise<Engine> {
   const home = options.home ?? homedir();
@@ -132,6 +137,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       store,
       humanToken,
       nodes,
+      runtime,
       now,
       ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
@@ -139,11 +145,23 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     // Only once the server is up: a refused bind starts no checks.
     nodes.start(options.nodeCheckInterval);
     const started = nodes;
+    const dispatcher = new Dispatcher({
+      store,
+      runtime,
+      nodes,
+      configDir,
+      engineUrl: server.url.origin,
+      now,
+      ...(options.dispatchInterval !== undefined ? { intervalMs: options.dispatchInterval } : {}),
+    });
+    dispatcher.start();
     return {
       store,
       server,
       nodes: started,
+      dispatcher,
       stop: async () => {
+        await dispatcher.stop();
         started.stop();
         await server.stop();
         await store.close();
