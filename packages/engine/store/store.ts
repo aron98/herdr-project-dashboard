@@ -1635,10 +1635,6 @@ function withoutToken(run: Run): Run {
   return rest;
 }
 
-/**
- * Makes sure `.gitignore` ignores `runtime/` and temporary files, keeping
- * whatever else it says.
- */
 /** A schedule id names its file, so it must be an id (no `/` or `..`). */
 function checkScheduleId(id: string): void {
   if (!ID_PATTERN.test(id)) {
@@ -1648,6 +1644,10 @@ function checkScheduleId(id: string): void {
   }
 }
 
+/**
+ * Makes sure `.gitignore` ignores `runtime/` and temporary files, keeping
+ * whatever else it says.
+ */
 async function ensureGitignore(folder: DataFolder): Promise<boolean> {
   const text = (await readText(folder.gitignore)) ?? "";
   const lines = new Set(text.split(/\r?\n/).map((l) => l.trim()));
