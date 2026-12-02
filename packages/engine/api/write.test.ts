@@ -348,6 +348,49 @@ describe("PUT /v1/projects/:slug/workflow", () => {
     expect(items.filter((i) => i.kind === "state_removed")).toHaveLength(8);
   });
 
+  test("pending hand edits of tickets are handled before they are moved", async () => {
+    // The watcher waits a minute, so both edits are still pending at the PUT;
+    // each move is decided from the ticket as the person left it.
+    await start({}, { watchDebounce: 60_000 });
+    const edit = async (key: string, from: string, to: string) => {
+      const path = join(dir, `projects/dash/tickets/${key}.md`);
+      const text = await readFile(path, "utf8");
+      expect(text).toContain(`status: ${from}`);
+      await writeFile(path, text.replace(`status: ${from}`, `status: ${to}`));
+      return path;
+    };
+    // DASH-7 was moved by hand into a state the new workflow keeps; DASH-6
+    // into another state it removes.
+    const kept = await edit("DASH-7", "human_review", "done");
+    await edit("DASH-6", "in_progress", "triage");
+    const at = tick(60);
+    const workflow = {
+      states: [
+        { id: "todo", name: "To do", category: "todo" },
+        { id: "doing", name: "Doing", category: "active" },
+        { id: "done", name: "Done", category: "done" },
+      ],
+      transitions: [
+        { from: "todo", to: "doing", actor: ["human"] },
+        { from: "doing", to: "done", actor: ["human"] },
+      ],
+    };
+    const dash = await put<{ moved: { ticket: string; from: string; to: string }[] }>(
+      "/v1/projects/dash/workflow",
+      { workflow },
+    );
+    expect(dash.moved.map((m) => m.ticket)).not.toContain("DASH-7");
+    expect(dash.moved).toContainEqual({ ticket: "DASH-6", from: "triage", to: "todo" });
+    expect(store?.ticket("dash", "DASH-7")?.status).toBe("done");
+    expect(await readFile(kept, "utf8")).toContain("status: done");
+    expect(store?.ticket("dash", "DASH-6")?.status).toBe("todo");
+    const notices = (await inboxFile()).notices ?? [];
+    const raised = notices.filter((n) => n.since === at.toISOString());
+    expect(raised.some((n) => n.ticket === "DASH-7")).toBe(false);
+    expect(raised.find((n) => n.ticket === "DASH-6")?.reason).toContain("state triage");
+    expect(await lastCommit()).toContain("DASH-7: manual");
+  });
+
   test("a change that moves tickets is refused while runtime/inbox.json is invalid", async () => {
     const inboxPath = join(dir, "runtime/inbox.json");
     await writeFile(inboxPath, '{"dismissed": "no"}');

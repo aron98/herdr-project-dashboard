@@ -659,18 +659,23 @@ export class Store {
       const moves = remapTickets([...project.tickets.values()], project.project.workflow);
       const at = now.toISOString();
       const done: StateMove[] = [];
-      for (const move of moves) {
-        const ticket = project.tickets.get(move.key);
-        if (!ticket) continue;
+      for (const candidate of moves) {
         try {
-          await this.handleTicketEdits(slug, move.key);
+          // A pending hand edit comes first, and the move is decided from what
+          // it left: it may have moved the ticket into a state the new
+          // workflow has, or deleted it.
+          await this.handleTicketEdits(slug, candidate.key);
+          const ticket = this.get(slug).tickets.get(candidate.key);
+          if (!ticket) continue;
+          const move = remapTickets([ticket], project.project.workflow)[0];
+          if (!move) continue;
           await this.putTicket(slug, { ...ticket, status: move.to, updated: at }, "system");
+          done.push(move);
         } catch (error) {
           // A ticket whose file is invalid or was deleted by hand stays as it is.
           if (error instanceof InvalidFileError || error instanceof DeletedTicketError) continue;
           throw error;
         }
-        done.push(move);
       }
       if (done.length > 0 && this.inboxFile !== undefined) {
         const notices: InboxNotice[] = done.map((move) => ({
