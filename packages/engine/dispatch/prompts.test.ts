@@ -2,7 +2,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BUILTIN_PROMPTS, checkTemplate, type PromptRef, TemplateError } from "@herdr-board/core";
+import {
+  BUILTIN_PROMPTS,
+  checkTemplate,
+  DraftSubmissionSchema,
+  DraftTicketSchema,
+  type PromptRef,
+  ReviewSubmissionSchema,
+  TemplateError,
+} from "@herdr-board/core";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { BUILTIN_TEMPLATES, loadTemplate, PromptError, renderTask } from "./prompts.ts";
 
@@ -84,8 +92,47 @@ describe("built-in templates", () => {
     );
     expect(task).toContain("`.board/request.md`");
     expect(task).toContain("board draft submit --file draft.json");
+    expect(task).toContain(
+      "`draft.json` in the current folder (an untracked\n   file; don't commit it)",
+    );
+  });
+
+  test("the planner's draft example parses as a draft submission and uses every field", () => {
+    const example = jsonExample(BUILTIN_TEMPLATES.plan);
+    const parsed = DraftSubmissionSchema.safeParse(example);
+    expect(parsed.error).toBeUndefined();
+    const used = new Set<string>();
+    const walk = (tickets: Record<string, unknown>[]) => {
+      for (const t of tickets) {
+        for (const key of Object.keys(t)) used.add(key);
+        walk((t.children as Record<string, unknown>[] | undefined) ?? []);
+      }
+    };
+    walk((example as { tickets: Record<string, unknown>[] }).tickets);
+    expect([...used].sort()).toEqual(draftTicketFields());
+  });
+
+  test("the planner's field list names exactly the schema's fields", () => {
+    const listed = [...BUILTIN_TEMPLATES.plan.matchAll(/^ {3}- `([a-z_]+)`/gm)].map((m) => m[1]);
+    expect([...listed].sort()).toEqual(draftTicketFields());
+  });
+
+  test("the reviewer's example parses as a review submission", () => {
+    const parsed = ReviewSubmissionSchema.safeParse(jsonExample(BUILTIN_TEMPLATES.review));
+    expect(parsed.error).toBeUndefined();
   });
 });
+
+/** The one ```json block of a template, parsed. */
+function jsonExample(template: string): unknown {
+  const blocks = [...template.matchAll(/^( *)```json\n([\s\S]*?)^\1```$/gm)];
+  expect(blocks).toHaveLength(1);
+  return JSON.parse(blocks[0]?.[2] ?? "");
+}
+
+function draftTicketFields(): string[] {
+  return Object.keys((DraftTicketSchema as unknown as { shape: object }).shape).sort();
+}
 
 describe("a profile's own template", () => {
   test("is read from the config folder and rendered", async () => {

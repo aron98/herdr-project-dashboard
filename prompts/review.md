@@ -18,15 +18,23 @@ review is adversarial: look for reasons to reject the work.
 
    ```json
    {
-     "verdict": "pass or reject",
-     "risk": "low, med or high",
-     "criteria": [{ "text": "…", "met": true, "evidence": "…" }],
+     "verdict": "reject",
+     "risk": "med",
+     "criteria": [
+       { "text": "`GET /health` answers 200", "met": true,
+         "evidence": "src/health.ts:12, tested in health.test.ts" }
+     ],
      "findings": [
-       { "severity": "blocker, major, minor or nit", "file": "…", "line": 1,
-         "title": "…", "detail": "…" }
+       { "severity": "major", "file": "src/health.ts", "line": 14,
+         "title": "The version is hard-coded", "detail": "Read it from package.json." }
      ]
    }
    ```
+
+   `verdict` is `pass` or `reject`; `risk` is `low`, `med` or `high`. List
+   every acceptance criterion in `criteria`. A finding's `severity` is
+   `blocker`, `major`, `minor` or `nit`; `file`, `line` and `detail` are
+   optional.
 
    A `pass` with a `blocker` or `major` finding, or with a criterion not met,
    counts as a `reject`.
