@@ -441,7 +441,9 @@ export class Store {
     const ticket = this.ticket(slug, key);
     if (ticket === undefined) return undefined;
     const path = `${PROJECTS_DIR}/${slug}/${TICKETS_DIR}/${key}.md`;
-    return statusHistory(this.folder, slug, ticket, this.history.pendingAuthors(path));
+    const entry = this.stateEntries.get(slug)?.get(key);
+    const entered = entry?.status === ticket.status ? entry.at : undefined;
+    return statusHistory(this.folder, slug, ticket, this.history.pendingAuthors(path), entered);
   }
 
   /** The project's review rounds (§5.4), by ticket and round. */

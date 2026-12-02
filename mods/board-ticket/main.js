@@ -46,7 +46,6 @@ import {
   NODE_GLYPHS,
   pendingEdits,
   saveProblems,
-  shortTime,
   TAB_NAMES,
   TABS,
   tabFromProps,
@@ -727,20 +726,13 @@ export default class BoardTicket extends View {
       .gap(2)
       .children(
         data.history.map((change, i) => {
-          const { what, who } = historyText(change);
+          const { when, what, who } = historyText(change);
           return h_flex()
             .id(`history-${i}`)
             .h(26)
             .gap(10)
             .items_center()
-            .child(
-              div()
-                .w(120)
-                .flex_none()
-                .text_size(SMALL)
-                .text_color(t.dim)
-                .child(shortTime(change.at)),
-            )
+            .child(div().w(120).flex_none().text_size(SMALL).text_color(t.dim).child(when))
             .child(div().flex_1().min_w(0).truncate().child(what))
             .child(
               div()

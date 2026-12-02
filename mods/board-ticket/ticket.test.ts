@@ -186,14 +186,26 @@ describe("dependencies", () => {
 
 describe("history", () => {
   test("what changed and who did it", () => {
-    expect(historyText({ at: "x", from: null, to: "todo", by: ["manual"] })).toEqual({
+    expect(historyText({ at: "x", exact: true, from: null, to: "todo", by: ["manual"] })).toEqual({
+      when: "x",
       what: "created in todo",
       who: "manual",
     });
     expect(
-      historyText({ at: "x", from: "todo", to: "refined", by: ["human", "agent:r-1"] }),
-    ).toEqual({ what: "todo → refined", who: "human, agent:r-1" });
-    expect(historyText({ at: "x", from: "a", to: "b", by: [] }).who).toBe("unknown");
+      historyText({
+        at: "x",
+        exact: true,
+        from: "todo",
+        to: "refined",
+        by: ["human", "agent:r-1"],
+      }),
+    ).toEqual({ when: "x", what: "todo → refined", who: "human, agent:r-1" });
+    expect(historyText({ at: "x", exact: true, from: "a", to: "b", by: [] }).who).toBe("unknown");
+  });
+
+  test("a time that is only an upper bound reads as at or before it", () => {
+    const change = { at: "x", exact: false, from: "a", to: "b", by: [] };
+    expect(historyText(change).when).toBe("≤ x");
   });
 
   test("a short local time", () => {

@@ -246,7 +246,8 @@ Tabs:
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
    and end time) with a button to focus or peek the terminal.
 5. **History**: status changes, with who made them and when
-   (`GET /v1/tickets/:key/history`).
+   (`GET /v1/tickets/:key/history`). A time git can only bound (commits are
+   batched, §5.6) reads as `≤ time`: the change was made at or before it.
 
 Edits on Details and Dependencies are kept until **Save** (or ⌘S), which
 sends the changed fields with `PATCH /v1/tickets/:key`; **Revert** drops
@@ -1997,11 +1998,15 @@ Read responses (D45), all JSON objects:
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
   other state in workflow order, allowed or with the reasons of §6.2.
 - `/v1/tickets/:key/history`: `{ ticket, history }`, newest first, each
-  `{ at, from, to, by }`, read from the git history of the ticket's file
-  (§5.6): one entry per committed version in another state than the version
-  before it, then the current state if it isn't committed yet. `from` is
-  `null` for the state the ticket was created in, whose `at` is `created`;
-  otherwise `at` is the new version's `updated`. `by` lists the authors the
+  `{ at, exact, from, to, by }`, read from the git history of the ticket's
+  file (§5.6): one entry per committed version in another state than the
+  version before it, then the current state if it isn't committed yet.
+  `from` is `null` for the state the ticket was created in, whose `at` is
+  `created`. The change into the current state, when the engine made it, is
+  timed by the engine's record of it (`runtime/entered.json`, §11). Otherwise
+  `at` is the new version's `updated`: a later edit in the same commit batch
+  moves that on, so the change was made at or before `at`, and `exact` is
+  `false` (the dialog shows it as `≤ time`). `by` lists the authors the
   commit message names for the ticket (for a change not committed yet, who
   has changed it since), so changes within one commit batch read as one
   change with every author of the batch. A version that can't be parsed is

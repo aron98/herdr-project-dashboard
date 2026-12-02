@@ -232,9 +232,21 @@ describe("statusHistory", () => {
       [],
     );
     expect(history).toEqual([
-      { at: "2026-11-04T00:00:00Z", from: "refined", to: "in_progress", by: ["agent:r-2"] },
-      { at: "2026-11-03T00:00:00Z", from: "todo", to: "refined", by: ["human", "agent:r-1"] },
-      { at: "2026-11-01T00:00:00Z", from: null, to: "todo", by: ["manual"] },
+      {
+        at: "2026-11-04T00:00:00Z",
+        exact: false,
+        from: "refined",
+        to: "in_progress",
+        by: ["agent:r-2"],
+      },
+      {
+        at: "2026-11-03T00:00:00Z",
+        exact: false,
+        from: "todo",
+        to: "refined",
+        by: ["human", "agent:r-1"],
+      },
+      { at: "2026-11-01T00:00:00Z", exact: true, from: null, to: "todo", by: ["manual"] },
     ]);
   });
 
@@ -250,10 +262,42 @@ describe("statusHistory", () => {
     );
     expect(history[0]).toEqual({
       at: "2026-11-05T00:00:00Z",
+      exact: false,
       from: "todo",
       to: "refined",
       by: ["human"],
     });
     expect(history).toHaveLength(2);
+  });
+
+  // A transition at 10:00:00 and a title edit at 10:00:25 in one batch: the
+  // committed version says 10:00:25, the engine's record says 10:00:00.
+  test("the engine's record times the change into the current state", async () => {
+    await git("init", "-q");
+    await put("DASH-1", "todo", "2026-11-01T00:00:00Z");
+    await commit("Update DASH-1\n\nDASH-1: manual\n");
+    await put("DASH-1", "refined", "2026-11-02T10:00:25Z");
+    await commit("Update DASH-1\n\nDASH-1: human\n");
+    const now = current("refined", "2026-11-02T10:00:25Z");
+    const history = await statusHistory(folder(), "dash", now, [], "2026-11-02T10:00:00Z");
+    expect(history[0]).toMatchObject({ at: "2026-11-02T10:00:00Z", exact: true, to: "refined" });
+    // Without the record, the version's time stands in, as an upper bound.
+    const plain = await statusHistory(folder(), "dash", now, []);
+    expect(plain[0]).toMatchObject({ at: "2026-11-02T10:00:25Z", exact: false });
+    // A record from an earlier stay in the state (before the change before) isn't used.
+    const stale = await statusHistory(folder(), "dash", now, [], "2026-10-30T00:00:00Z");
+    expect(stale[0]).toMatchObject({ at: "2026-11-02T10:00:25Z", exact: false });
+    // Nor one for a ticket still in the state it was created in.
+    await rm(join(dir, ".git"), { recursive: true });
+    const created = await statusHistory(
+      folder(),
+      "dash",
+      current("todo", "2026-11-01T00:00:00Z"),
+      [],
+      "2026-11-01T05:00:00Z",
+    );
+    expect(created).toEqual([
+      { at: "2026-11-01T00:00:00Z", exact: true, from: null, to: "todo", by: [] },
+    ]);
   });
 });

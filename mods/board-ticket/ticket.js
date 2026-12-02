@@ -322,18 +322,21 @@ export function dependencyGraph(detail) {
 /**
  * One state change as `GET /v1/tickets/:key/history` sends it.
  *
- * @typedef {{ at: string; from: string | null; to: string; by: string[] }} StatusChange
+ * @typedef {{ at: string; exact: boolean; from: string | null; to: string; by: string[] }} StatusChange
  */
 
 /**
- * A history line: what happened and who did it.
+ * A history line: when, what happened and who did it. A time that isn't
+ * exact is the first version in the new state's (§13.3): the change was
+ * made at or before it, shown as `≤ time`.
  *
  * @param {StatusChange} change
  */
 export function historyText(change) {
   const what = change.from === null ? `created in ${change.to}` : `${change.from} → ${change.to}`;
   const who = change.by.length === 0 ? "unknown" : change.by.join(", ");
-  return { what, who };
+  const time = shortTime(change.at);
+  return { when: change.exact ? time : `≤ ${time}`, what, who };
 }
 
 /**
