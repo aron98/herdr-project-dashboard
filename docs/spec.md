@@ -1469,7 +1469,12 @@ Whether the default should be `merge` or `none` is open question Q1.
 - A run that can't create its ticket (`spawn_into` isn't a state of the
   project's workflow, the template makes an invalid ticket) and a `cron`
   that can't be parsed are problems of the schedule's file in the engine's
-  status until the next run succeeds or the schedule changes.
+  status until the next run succeeds or the schedule changes (any of its
+  fields, its template or its body).
+- A run's record is saved right after the run: if the engine stops between
+  creating the ticket and saving the record, it makes that run again when it
+  starts, so the ticket can be created twice. The window is short, and a
+  duplicate is easier to notice and cancel than a lost run.
 - **Deferred:** `not_before` makes the guard `not_before_passed` fail until
   that date. A date without a time starts at midnight in the host's time
   zone, as schedules default to. The card shows `⏲ <date>`.
