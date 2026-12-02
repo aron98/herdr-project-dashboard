@@ -13,6 +13,7 @@ import {
   type FeedSocket,
   parseBatch,
   parseClientToml,
+  Resource,
   readClientConfig,
 } from "./board-client.js";
 
@@ -417,5 +418,64 @@ describe("BoardClient against the engine", () => {
     await c.stop();
     await running;
     expect(c.state).toMatchObject({ status: "stopped", transport: null });
+  });
+});
+
+describe("Resource", () => {
+  /** A client whose GETs answer when the test says so. */
+  function deferredClient() {
+    const pending: {
+      path: string;
+      answer: (value: unknown) => void;
+      fail: (e: unknown) => void;
+    }[] = [];
+    const client = {
+      get: (path: string) =>
+        new Promise((answer, fail) => {
+          pending.push({ path, answer, fail });
+        }),
+    } as unknown as BoardClient;
+    return { client, pending };
+  }
+
+  test("without a path it requests nothing", async () => {
+    const { client, pending } = deferredClient();
+    const r = new Resource(client, null, () => true);
+    await r.reload();
+    expect(pending).toHaveLength(0);
+    expect(r).toMatchObject({ data: undefined, error: null, loading: false });
+  });
+
+  test("drops the answer of a path it has moved away from", async () => {
+    const { client, pending } = deferredClient();
+    const r = new Resource(client, "/v1/projects/a/board", () => true);
+    const old = r.reload();
+    r.moveTo("/v1/projects/b/board");
+    const current = r.reload();
+    expect(pending.map((p) => p.path)).toEqual(["/v1/projects/a/board", "/v1/projects/b/board"]);
+    pending[1]?.answer({ project: "b" });
+    await current;
+    pending[0]?.answer({ project: "a" });
+    await old;
+    expect(r.data).toEqual({ project: "b" });
+    expect(r.loading).toBe(false);
+  });
+
+  test("drops the failure of a path it has moved away from", async () => {
+    const { client, pending } = deferredClient();
+    const r = new Resource(client, "/v1/projects/a/board", () => true);
+    const old = r.reload();
+    r.moveTo(null);
+    pending[0]?.fail(new BoardApiError(404, "not_found", "no such project"));
+    await old;
+    expect(r).toMatchObject({ data: undefined, error: null, loading: false });
+  });
+
+  test("moving forgets the old data", () => {
+    const r = new Resource({} as BoardClient, "/a", () => true);
+    r.data = { old: true };
+    r.moveTo("/b");
+    expect(r.data).toBeUndefined();
+    expect(r.path).toBe("/b");
   });
 });
