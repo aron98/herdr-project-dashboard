@@ -1,0 +1,376 @@
+/**
+ * End to end (M5.6): tracking runs (§7.8) with the engine as `board-engine`
+ * starts it and the fake runtime in place of herdr-core. The engine is
+ * stopped and started again during a run and recovers it; statuses map onto
+ * runs and inbox items; the stop grace stops an idle agent; restart, cancel
+ * and take over act on runs; lost events are reconciled.
+ */
+import { afterEach, expect, test } from "bun:test";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { main as board } from "../../packages/cli/main.ts";
+import type { Run } from "../../packages/core/index.ts";
+import { defaultConfigDir, type Engine, startEngine } from "../../packages/engine/main.ts";
+import type { Topology } from "../../packages/engine/nodes/topology.ts";
+import { removeDir, tempDir } from "../../packages/engine/store/test-support.test-helpers.ts";
+import { FakeRuntime, type FakeTerminal } from "./runtime.ts";
+
+const TICKET = `---
+key: DASH-1
+type: task
+title: Add a health check
+status: refined
+created: 2026-11-30T10:00:00Z
+updated: 2026-11-30T10:00:00Z
+---
+## Description
+
+Add \`GET /health\`.
+`;
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+interface Home {
+  home: string;
+  configDir: string;
+  /** Made with the engine's topology on its first start, then kept across starts. */
+  runtime: FakeRuntime;
+}
+
+/**
+ * A home folder with a config (control node `self`, worker `gpu-box`) and a
+ * project with one refined ticket, and a fake runtime whose `exec` plays the
+ * worker's git and whose agent reports `working` once it starts.
+ */
+async function makeHome(): Promise<Home> {
+  const home = await tempDir();
+  cleanups.push(() => removeDir(home));
+  const configDir = defaultConfigDir(home);
+  await mkdir(configDir, { recursive: true });
+  await writeFile(
+    join(configDir, "config.toml"),
+    [
+      'data_dir = "~/data"',
+      'default_node = "gpu-box"',
+      "[agents.implementer]",
+      'argv = ["fake-agent"]',
+      "[nodes.self]",
+      'roles = ["control"]',
+      '[nodes."gpu-box"]',
+      'roles = ["worker"]',
+      "",
+    ].join("\n"),
+  );
+  const project = join(home, "data/projects/dash");
+  await mkdir(join(project, "tickets"), { recursive: true });
+  await writeFile(
+    join(project, "project.toml"),
+    'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\nbase_branch = "main"\n',
+  );
+  await writeFile(join(project, "tickets/DASH-1.md"), TICKET);
+  return { home, configDir, runtime: undefined as unknown as FakeRuntime };
+}
+
+function fakeRuntime(topology: Topology): FakeRuntime {
+  return new FakeRuntime({ topology })
+    .onExec((_node, argv) => {
+      const line = argv.join(" ");
+      if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+      if (argv[0] === "test") return { code: 0 };
+      if (line.includes("rev-parse --verify")) return { code: 1 };
+      if (line.includes("rev-list --count")) return { stdout: "1\n" };
+      return {};
+    })
+    .program("fake-agent", {
+      start(agent: FakeTerminal) {
+        agent.status("working", { app: "fake-agent" });
+      },
+    });
+}
+
+interface Running {
+  engine: Engine;
+  humanToken: string;
+  stop(): Promise<void>;
+}
+
+/** Starts the engine on the home folder, with the home's (shared) fake runtime. */
+async function start(h: Home, graceMs = 60_000, port = 0): Promise<Running> {
+  const engine = await startEngine({
+    home: h.home,
+    configDir: h.configDir,
+    // Agents keep the engine's address (`BOARD_URL`): a restart binds it again.
+    bind: `127.0.0.1:${port}`,
+    runtime: (topology) => {
+      // The fake keeps its terminals across engine starts, as herdr-core does.
+      h.runtime ??= fakeRuntime(topology);
+      return h.runtime;
+    },
+    tracker: { stopGraceMs: () => graceMs, reconnectMs: 10 },
+  });
+  let stopped = false;
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    await engine.stop();
+  };
+  cleanups.push(stop);
+  const humanToken = (await readFile(join(h.configDir, "token"), "utf8")).trim();
+  return { engine, humanToken, stop };
+}
+
+async function waitFor(check: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(5);
+  }
+}
+
+function onlyRun(engine: Engine): Run {
+  const runs = engine.store.runs();
+  if (runs.length !== 1) throw new Error(`expected one run, found ${runs.length}`);
+  return runs[0] as Run;
+}
+
+/** Waits for the dispatcher's run to have its agent working; returns the agent's terminal. */
+async function runningAgent(h: Home, r: Running): Promise<FakeTerminal> {
+  await waitFor(() => r.engine.store.runs()[0]?.state === "working", "a working run");
+  await h.runtime.settle();
+  return h.runtime.terminal(onlyRun(r.engine).terminal as string);
+}
+
+async function inboxKinds(r: Running): Promise<string[]> {
+  const response = await api(r, "GET", "/v1/inbox");
+  const body = (await response.json()) as { items: { kind: string }[] };
+  return body.items.map((i) => i.kind);
+}
+
+function api(r: Running, method: string, path: string): Promise<Response> {
+  return fetch(new URL(path, r.engine.server.url), {
+    method,
+    headers: { authorization: `Bearer ${r.humanToken}` },
+  });
+}
+
+async function submitFrom(agent: FakeTerminal): Promise<number> {
+  return board(["submit", agent.env.BOARD_TICKET as string, "--summary", "Added GET /health"], {
+    env: agent.env,
+    home: "/nonexistent",
+    configDir: "/nonexistent/.config/herdr-board",
+    out: () => {},
+    err: () => {},
+  });
+}
+
+test("an engine stopped and started again during a run recovers it", async () => {
+  const h = await makeHome();
+  const first = await start(h);
+  const agent = await runningAgent(h, first);
+  const runId = onlyRun(first.engine).id;
+
+  // The engine goes away; the agent (without a parent, D22) keeps working.
+  await first.stop();
+  agent.status("blocked", { kind: "question" });
+  agent.status("working");
+
+  const second = await start(h, 60_000, first.engine.server.port);
+  expect(second.engine.store.run(runId)?.state).toBe("working");
+  // A subscription per project, with a snapshot; the run was matched by its label.
+  expect(h.runtime.callsOf("list").some((c) => c.labels["board.project"] === "dash")).toBe(true);
+
+  // The recovered run is followed: blocked, then working again.
+  agent.status("blocked", { kind: "question" });
+  await waitFor(() => second.engine.store.run(runId)?.state === "blocked", "blocked");
+  expect(await inboxKinds(second)).toContain("agent_blocked");
+  agent.status("working");
+  await waitFor(() => second.engine.store.run(runId)?.state === "working", "working again");
+  expect(await inboxKinds(second)).not.toContain("agent_blocked");
+
+  // Its run token still works after the restart: it submits, then goes idle.
+  expect(await submitFrom(agent)).toBe(0);
+  expect(second.engine.store.run(runId)?.state).toBe("working");
+  agent.status("idle");
+  await waitFor(() => second.engine.store.run(runId)?.state === "submitted", "submitted");
+  const run = second.engine.store.run(runId);
+  expect(run?.ended_at).not.toBeNull();
+  expect(second.engine.store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
+  // No second run was started for the ticket.
+  expect(second.engine.store.runs()).toHaveLength(1);
+});
+
+test("a run whose terminal ended while the engine was stopped fails at start-up", async () => {
+  const h = await makeHome();
+  const first = await start(h);
+  const agent = await runningAgent(h, first);
+  await first.stop();
+  agent.exit(3);
+
+  const second = await start(h);
+  const run = onlyRun(second.engine);
+  expect(run.state).toBe("failed");
+  expect(run.error).toBe("the agent's terminal ended without a submission (exit code 3)");
+  // The ticket stays in progress; the inbox shows the stopped agent.
+  expect(second.engine.store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+  expect(await inboxKinds(second)).toContain("agent_stopped");
+});
+
+test("a run whose terminal is gone, or whose start was cut short, fails at start-up", async () => {
+  const h = await makeHome();
+  const first = await start(h);
+  await runningAgent(h, first);
+  const run = onlyRun(first.engine);
+  await first.stop();
+  // A start cut short before `hc run` (an engine crash): no terminal.
+  const { Store } = await import("../../packages/engine/store/store.ts");
+  const store = await Store.open({ dataDir: join(h.home, "data"), watch: false });
+  await store.writeRun({
+    ...run,
+    id: "r_000000000001",
+    terminal: null,
+    worktree: null,
+    branch: null,
+    state: "starting",
+    started_at: new Date(Date.now() - 1000).toISOString(),
+  });
+  await store.close();
+  // The run's terminal is no longer found by its label.
+  const gone = h.runtime.allTerminals()[0] as FakeTerminal;
+  gone.labels({ "board.run": "r_elsewhere" });
+
+  const second = await start(h);
+  expect(second.engine.store.run(run.id)?.state).toBe("failed");
+  expect(second.engine.store.run(run.id)?.error).toContain("its terminal is gone");
+  expect(second.engine.store.run("r_000000000001")?.state).toBe("failed");
+});
+
+test("an agent idle without a submission is stopped after the stop grace, and can be restarted", async () => {
+  const h = await makeHome();
+  const r = await start(h, 50);
+  const agent = await runningAgent(h, r);
+  const first = onlyRun(r.engine);
+
+  // Idle, then working again within the grace: still working.
+  agent.status("idle");
+  await h.runtime.settle();
+  agent.status("working");
+  await Bun.sleep(80);
+  expect(r.engine.store.run(first.id)?.state).toBe("working");
+
+  agent.status("idle");
+  await waitFor(() => r.engine.store.run(first.id)?.state === "stopped", "stopped");
+  expect(await inboxKinds(r)).toContain("agent_stopped");
+  expect(r.engine.store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+
+  // Restart from the inbox: the old terminal ends, a new run starts in place.
+  const response = await api(r, "POST", `/v1/runs/${first.id}/restart`);
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as { run: Run; previous: Run };
+  expect(body.previous.state).toBe("stopped");
+  expect(body.run.id).not.toBe(first.id);
+  expect(body.run.node).toBe("gpu-box");
+  expect(body.run.worktree).toBe(first.worktree);
+  expect(h.runtime.callsOf("kill").map((c) => c.terminal)).toEqual([first.terminal as string]);
+  await waitFor(() => r.engine.store.run(body.run.id)?.state === "working", "the new run");
+  expect(r.engine.store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+  expect(await inboxKinds(r)).not.toContain("agent_stopped");
+  // The killed terminal doesn't change the stopped run.
+  await h.runtime.settle();
+  expect(r.engine.store.run(first.id)?.state).toBe("stopped");
+
+  const runs = await api(r, "GET", "/v1/tickets/DASH-1/runs");
+  expect(((await runs.json()) as { runs: Run[] }).runs.map((x) => x.id)).toEqual([
+    first.id,
+    body.run.id,
+  ]);
+});
+
+test("submitting while idle submits at once", async () => {
+  const h = await makeHome();
+  const r = await start(h);
+  const agent = await runningAgent(h, r);
+  const run = onlyRun(r.engine);
+  agent.status("idle");
+  await h.runtime.settle();
+  expect(await submitFrom(agent)).toBe(0);
+  await waitFor(() => r.engine.store.run(run.id)?.state === "submitted", "submitted");
+});
+
+test("cancelling a running run ends its agent; the ticket stays", async () => {
+  const h = await makeHome();
+  const r = await start(h);
+  const agent = await runningAgent(h, r);
+  const run = onlyRun(r.engine);
+  const response = await api(r, "POST", `/v1/runs/${run.id}/cancel`);
+  expect(response.status).toBe(200);
+  expect(((await response.json()) as { run: Run }).run.state).toBe("cancelled");
+  expect(agent.live).toBe(false);
+  await h.runtime.settle();
+  expect(r.engine.store.run(run.id)?.state).toBe("cancelled");
+  expect(r.engine.store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+  expect((await api(r, "POST", `/v1/runs/${run.id}/cancel`)).status).toBe(409);
+});
+
+test("a stopped run is cancelled, which resolves its inbox item", async () => {
+  const h = await makeHome();
+  const r = await start(h, 10);
+  const agent = await runningAgent(h, r);
+  const run = onlyRun(r.engine);
+  agent.status("idle");
+  await waitFor(() => r.engine.store.run(run.id)?.state === "stopped", "stopped");
+  const response = await api(r, "POST", `/v1/runs/${run.id}/cancel`);
+  expect(((await response.json()) as { run: Run }).run.state).toBe("cancelled");
+  expect(await inboxKinds(r)).not.toContain("agent_stopped");
+});
+
+test("taking over moves the ticket back to Refined for the person", async () => {
+  const h = await makeHome();
+  const r = await start(h);
+  const agent = await runningAgent(h, r);
+  const run = onlyRun(r.engine);
+  agent.exit(1);
+  await waitFor(() => r.engine.store.run(run.id)?.state === "failed", "failed");
+  const response = await api(r, "POST", `/v1/runs/${run.id}/take-over`);
+  expect(response.status).toBe(200);
+  const ticket = r.engine.store.ticket("dash", "DASH-1");
+  expect(ticket?.status).toBe("refined");
+  expect(ticket?.agent).toBe("never");
+  expect(await inboxKinds(r)).not.toContain("agent_stopped");
+  // No agent picks it up again.
+  await r.engine.dispatcher.pass();
+  expect(r.engine.store.runs()).toHaveLength(1);
+});
+
+test("changes lost while herdr-core restarted are reconciled", async () => {
+  const h = await makeHome();
+  const r = await start(h);
+  const agent = await runningAgent(h, r);
+  const run = onlyRun(r.engine);
+  h.runtime.restartCore();
+  // While the engine isn't subscribed, the agent asks something.
+  agent.status("blocked", { kind: "permission" });
+  await waitFor(() => r.engine.store.run(run.id)?.state === "blocked", "blocked after reconnect");
+  const subscriptions = h.runtime
+    .callsOf("events")
+    .filter((c) => c.filter.labels?.["board.project"]);
+  expect(subscriptions.length).toBeGreaterThanOrEqual(2);
+  expect(subscriptions.at(-1)?.filter.cursor).toBeDefined();
+});
+
+test("a run on an unreachable worker is left alone until the worker is back", async () => {
+  const h = await makeHome();
+  const r = await start(h);
+  const agent = await runningAgent(h, r);
+  const run = onlyRun(r.engine);
+  h.runtime.machine("gpu-box", "unreachable", "timeout");
+  h.runtime.missed();
+  await h.runtime.settle();
+  await r.engine.tracker.idle();
+  expect(r.engine.store.run(run.id)?.state).toBe("working");
+  agent.exit(0);
+  h.runtime.machine("gpu-box", "connected");
+  await waitFor(() => r.engine.store.run(run.id)?.state === "failed", "failed after reconnect");
+});
