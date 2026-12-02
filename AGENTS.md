@@ -82,6 +82,7 @@ bun run build:mods   # regenerate the mods' contract.js and lib/ (after core or 
 bun test             # all tests (heavy: use load-lock, below)
 bun test <path>      # one test file
 bun run bench        # performance budget, N1 and N5 (heavy: use load-lock, below)
+bun run build:binaries  # compile board-engine into dist/ (heavy: use load-lock, below)
 ```
 
 All three of `bun run lint`, `bun run typecheck` and `bun test` must pass
