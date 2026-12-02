@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Board as EngineBoard, board as engineBoard, Store } from "@herdr-board/engine";
+import type { Board as CoreBoard } from "@herdr-board/core";
+import { board as engineBoard, Store } from "@herdr-board/engine";
 import { FIXTURE_NOW, generateFixture } from "../../packages/engine/perf/fixture.ts";
 import {
   type Board,
@@ -312,7 +313,7 @@ describe("props", () => {
 describe("a 300-ticket project", () => {
   let dir: string;
   let store: Store;
-  let data: EngineBoard;
+  let data: CoreBoard;
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "board-view-"));

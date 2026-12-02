@@ -14,38 +14,12 @@
  * here from the pointer's position and the fixed sizes below.
  */
 
-/**
- * The shape of `GET /v1/projects/:slug/board` (`packages/engine/views/board.ts`).
- *
- * @typedef {"ready" | "working" | "blocked" | "review" | "deferred" | "done" | "cancelled"} CardState
- * @typedef {{ done: number; total: number; percent: number | null }} Progress
- * @typedef {object} Card
- * @property {string} key
- * @property {string} title
- * @property {string} type
- * @property {string} status
- * @property {CardState} state
- * @property {boolean} dimmed
- * @property {number | null} priority
- * @property {string[]} labels
- * @property {string | null} node
- * @property {"low" | "med" | "high" | null | undefined} risk
- * @property {string | null} not_before
- * @property {string | null} due
- * @property {string[]} depends_on
- * @property {string[]} waiting_for
- * @property {boolean} no_criteria
- * @property {string | null} run
- * @typedef {{ id: string; name: string; category: string; collapsed: boolean }} Column
- * @typedef {object} Lane
- * @property {string | null} parent
- * @property {string | null} title
- * @property {string | null} type
- * @property {string | null} status
- * @property {Progress} progress
- * @property {Record<string, Card[]>} cells
- * @typedef {{ project: string; columns: Column[]; lanes: Lane[] }} Board
- */
+/** @typedef {import("./lib/contract.js").Board} Board */
+/** @typedef {import("./lib/contract.js").Card} Card */
+/** @typedef {import("./lib/contract.js").CardState} CardState */
+/** @typedef {import("./lib/contract.js").Column} Column */
+/** @typedef {import("./lib/contract.js").Lane} Lane */
+/** @typedef {import("./lib/contract.js").Progress} Progress */
 
 // ── Glyphs and colours ────────────────────────────────────────────────────────
 
