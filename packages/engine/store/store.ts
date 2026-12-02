@@ -180,6 +180,11 @@ export class Store {
    * as kept in `runtime/entered.json`.
    */
   private readonly stateEntries: Map<string, Map<string, StateEntry>>;
+  /**
+   * Whether `runtime/entered.json` could be read. An invalid one is reported
+   * and never written: entries are then kept in memory only.
+   */
+  private readonly enteredReadable: boolean;
   /** Why recording state entries last failed, until it next succeeds. */
   private enteredError: unknown;
   /** Ticket files (absolute paths) deleted by hand while the engine ran. */
@@ -201,10 +206,11 @@ export class Store {
     /** `undefined` when `runtime/inbox.json` is invalid: it is then never written. */
     private inboxFile: InboxFile | undefined,
     private readonly loadOptions: StoreOptions,
-    entered: EnteredFile,
+    entered: EnteredFile | undefined,
   ) {
+    this.enteredReadable = entered !== undefined;
     this.stateEntries = new Map(
-      Object.entries(entered).map(([slug, keys]) => [slug, new Map(Object.entries(keys))]),
+      Object.entries(entered ?? {}).map(([slug, keys]) => [slug, new Map(Object.entries(keys))]),
     );
   }
 
@@ -240,7 +246,7 @@ export class Store {
       const entered = await loadEnteredFile(folder, report);
       const records = new Map<string, ProjectRecords>();
       for (const [slug, loaded] of projects) {
-        const recorded = new Map(Object.entries(entered[slug] ?? {}));
+        const recorded = new Map(Object.entries(entered?.[slug] ?? {}));
         records.set(slug, await loadRecords(folder, slug, loaded, recorded, report));
       }
       const runs = await loadRuns(folder, report);
@@ -815,7 +821,8 @@ export class Store {
    * entered its state, in `runtime/entered.json` (§11), so the time survives
    * a restart even if the ticket left the state and came back before a
    * commit. A failure is reported in the status, not thrown: the ticket was
-   * written, and its history still gives a time.
+   * written, and its history still gives a time. While the file on disk is
+   * invalid, the entry is kept in memory only and the file isn't written.
    */
   private async recordEntry(slug: string, key: string, entry: StateEntry | undefined) {
     let entries = this.stateEntries.get(slug);
@@ -837,6 +844,7 @@ export class Store {
       }
       if (Object.keys(kept).length > 0) file[s] = kept;
     }
+    if (!this.enteredReadable) return;
     try {
       await writeFileAtomic(this.folder.entered, `${JSON.stringify(file, null, 2)}\n`);
       this.enteredError = undefined;

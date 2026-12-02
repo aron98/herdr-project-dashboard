@@ -797,6 +797,20 @@ describe("state entry times survive a restart (§11)", () => {
     const recorded = JSON.parse(await readFile(join(dir, "runtime/entered.json"), "utf8"));
     expect(recorded.dash?.["DASH-12"]).toBeUndefined();
   });
+
+  test("an invalid runtime/entered.json is reported and never written", async () => {
+    const path = join(dir, "runtime/entered.json");
+    const broken = '{ "dash": { "DASH-12": "not an entry" ';
+    await writeFile(path, broken);
+    const s = await start();
+    expect(s.problems()).toContainEqual(expect.objectContaining({ path: "runtime/entered.json" }));
+    // The move still works, and its entry time is known while the engine runs.
+    const at = tick(10);
+    await post("/v1/tickets/DASH-12/transition", { to: "refined" });
+    expect(s.enteredAt("dash", "DASH-12")).toBe(at.toISOString());
+    expect(await readFile(path, "utf8")).toBe(broken);
+    expect(s.problems()).toContainEqual(expect.objectContaining({ path: "runtime/entered.json" }));
+  });
 });
 
 describe("mergePatch", () => {

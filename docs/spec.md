@@ -564,6 +564,9 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     └── engine.lock
 ```
 
+`runtime/inbox.json` and `runtime/entered.json` are the engine's own; one
+that is invalid is reported and never written over (§5.6).
+
 Global configuration lives separately, in `~/.config/herdr-board/`:
 `config.toml` (§12.1) and an optional `workflow.toml` that replaces the
 built-in workflow for every project (§6.4).
@@ -831,6 +834,11 @@ Update all direct dependencies to their latest minor versions…
   engine has started watching again (it retries every few seconds); edits
   made meanwhile are found by git at the next commit and reloaded.
 - `runtime/` and the temporary files of atomic writes are not committed.
+  An invalid `runtime/inbox.json` or `runtime/entered.json` (one edited by
+  hand, say) goes to the engine's status and is never written over: the
+  engine reads it as empty and, until the person fixes or removes it and
+  the engine restarts, refuses changes to the inbox and keeps the state
+  entries it records in memory only (§11).
 
 ---
 
@@ -1443,7 +1451,8 @@ in an unbroken run of versions in the current state, since commits are
 batched and come after the change (D45). The engine also records each state
 change it makes, as it makes it, in `runtime/entered.json`: history alone
 takes a ticket that left its state and came back within one commit batch for
-one that stayed. While the ticket is still in the recorded state, the later
+one that stayed (while that file is invalid, the engine keeps its records in
+memory only, §5.6). While the ticket is still in the recorded state, the later
 of the two times counts, so a return made by hand and committed later still
 shows. Without either (a state change made by hand and not yet committed, no
 history), the ticket's `updated` time stands in. A `schedule_skipped` item is open while the schedule's
