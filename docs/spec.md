@@ -1036,7 +1036,7 @@ A planning run (§9.1) counts against `max_agents`. Runs count while they
 are unfinished (`starting`, `working`, `blocked`). When the project's limit
 is reached, nothing of the project starts. When only the chosen node is
 full, that ticket waits and the next ready ticket, on another node, may
-start (D?).
+start (D52).
 
 ### 7.5 Preparing the code
 
@@ -1045,7 +1045,7 @@ through the node runtime (`hc exec --on <node>`):
 
 1. Make sure the project's clone exists at the configured path
    (`[nodes.<name>] clone = "~/src/dash"` in `project.toml`; without one,
-   `~/.herdr-board/repos/<project>`, D?). If missing, clone it from `repo`.
+   `~/.herdr-board/repos/<project>`, D52). If missing, clone it from `repo`.
 2. Fetch, then create a worktree for the ticket:
    `<worktree_root>/<project>/<KEY>` on branch `board/<KEY>`, from the
    project's `base_branch` on the remote (without one, the remote's default
