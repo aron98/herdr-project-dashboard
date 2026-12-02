@@ -10,6 +10,7 @@ import {
   buildPatch,
   dependencyGraph,
   duplicateTicketTab,
+  editsAfterSave,
   fieldText,
   fieldValue,
   historyPath,
@@ -117,6 +118,17 @@ describe("the form", () => {
   test("edits matching the ticket after a reload are dropped", () => {
     const edits = { title: "Renamed", labels: "x" };
     expect(pendingEdits({ ...TICKET, title: "Renamed" }, edits)).toEqual({ labels: "x" });
+  });
+
+  test("edits typed while a save is in flight are kept", () => {
+    const sent = { title: "Renamed", labels: "x" };
+    // Typed during "Saving…": the title again, and the body for the first time.
+    const now = { title: "Renamed again", labels: "x", body: "More.\n" };
+    expect(editsAfterSave(sent, now)).toEqual({ title: "Renamed again", body: "More.\n" });
+    // Nothing typed meanwhile: everything sent is dropped.
+    expect(editsAfterSave(sent, { ...sent })).toEqual({});
+    // A field typed back to the old text meanwhile: the saved text shows.
+    expect(editsAfterSave(sent, { labels: "x" })).toEqual({});
   });
 
   test("an invalid_ticket's problems go to their fields", () => {

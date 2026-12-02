@@ -37,6 +37,7 @@ import {
   choiceLabel,
   dependencyGraph,
   duplicateTicketTab,
+  editsAfterSave,
   FIELD_NAMES,
   fieldText,
   historyPath,
@@ -211,7 +212,8 @@ export default class BoardTicket extends View {
     const ticket = this.ticket();
     const key = this.key;
     if (ticket === undefined || key === null || this.saving) return;
-    const patch = buildPatch(ticket, this.edits);
+    const sent = { ...this.edits };
+    const patch = buildPatch(ticket, sent);
     if (Object.keys(patch).length === 0) {
       this.revert();
       cx.notify();
@@ -224,9 +226,10 @@ export default class BoardTicket extends View {
       try {
         await this.client.request("PATCH", ticketPath(key), patch);
         if (key !== this.key) return;
-        this.edits = {};
+        // Keep what was typed while the save was in flight.
+        this.edits = editsAfterSave(sent, this.edits);
         this.problems = null;
-        this.editingBody = false;
+        if (!("body" in this.edits)) this.editingBody = false;
         this.syncedAt = null;
         await this.detail.reload();
         this.message =

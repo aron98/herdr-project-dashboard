@@ -212,6 +212,24 @@ export function pendingEdits(ticket, edits) {
 }
 
 /**
+ * The edits left after a save went through: the ones typed while it was in
+ * flight (a field not sent, or changed since it was sent). What was sent is
+ * now the ticket's, so it is dropped.
+ *
+ * @param {Partial<Record<Field, string>>} sent The edits the save sent.
+ * @param {Partial<Record<Field, string>>} current The edits now.
+ * @returns {Partial<Record<Field, string>>}
+ */
+export function editsAfterSave(sent, current) {
+  /** @type {Partial<Record<Field, string>>} */
+  const left = {};
+  for (const [field, text] of Object.entries(current)) {
+    if (sent[/** @type {Field} */ (field)] !== text) left[/** @type {Field} */ (field)] = text;
+  }
+  return left;
+}
+
+/**
  * Why a save failed, for the dialog: the problems of an `invalid_ticket`
  * (§13.3) by field, and a line for the whole form (the error's message, or
  * the problems of fields the form doesn't show).
