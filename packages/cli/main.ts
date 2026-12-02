@@ -17,9 +17,9 @@ import {
   workflowCommand,
 } from "./commands/board.ts";
 import { engineCommand, initCommand } from "./commands/engine.ts";
+import { modsCommand } from "./commands/mods.ts";
 import { scheduleCommand } from "./commands/schedule.ts";
 import { submitCommand } from "./commands/submit.ts";
-import { modsCommand } from "./commands/mods.ts";
 import type { CliContext } from "./context.ts";
 
 export const USAGE = `Usage: board [--json] <command> …
