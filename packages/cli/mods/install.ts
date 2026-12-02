@@ -1,0 +1,623 @@
+/**
+ * `board mods install` and `board mods uninstall` (spec §3.3, plan M3).
+ *
+ * Install, into the app's home (`~/.config/herdr-app`, or `HERDR_APP_HOME`):
+ * 1. copies each `board-*` mod folder into `mods/` (see `files.ts`);
+ * 2. merges the suggested `keys.json` into the person's, asking before
+ *    taking a key they already use;
+ * 3. adds the pulse drawer to the person's layout: their own layout as it
+ *    is, or, for one of Herdr's read-only layouts, a clone made with
+ *    `layout.clone` after asking (cloning switches to it);
+ * 4. runs `herdr-app check` on each mod.
+ *
+ * What it did is recorded (`mods-install.json` in the board's config folder,
+ * per app home), so running it again changes nothing, and uninstall takes out
+ * exactly what install added: a key goes back to what it was, a file it
+ * changed gets its original text back when nothing else changed in it.
+ */
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { entryAt, modFiles, removeFolder, sourceMods, syncFolder } from "./files.ts";
+import {
+  EMPTY_KEYS_RECORD,
+  formatKeys,
+  type KeyQuestion,
+  type KeysFile,
+  type KeysRecord,
+  keysForPlatform,
+  mergeKeys,
+  parseKeys,
+  sameJson,
+  unmergeKeys,
+} from "./keys.ts";
+import {
+  addPulse,
+  cloneName,
+  formatLayout,
+  hasPulse,
+  isShipped,
+  type LayoutNode,
+  parseLayout,
+  removePulse,
+} from "./layout.ts";
+
+/** Runs `herdr-app` with `args`; `HERDR_APP_HOME` is set to the app home. */
+export type HerdrApp = (
+  args: readonly string[],
+  env: Readonly<Record<string, string>>,
+) => Promise<{ code: number; stdout: string; stderr: string }>;
+
+export interface ModsOptions {
+  /** The app's home: `~/.config/herdr-app` or `HERDR_APP_HOME`. */
+  appHome: string;
+  /** `~/.config/herdr-board`, where the install record is kept. */
+  configDir: string;
+  /** The folder with the mods to install (`mods/` of this repository). */
+  modsDir: string;
+  /** `process.platform`: picks `cmd-` or `ctrl-` keys. */
+  platform: string;
+  /** The layout to add the drawer to, instead of the one shown. */
+  layout?: string;
+  /** Asks the person a yes/no question. */
+  ask(question: string): Promise<boolean>;
+  herdrApp: HerdrApp;
+  /** Prints a line of what happened. */
+  log(line: string): void;
+  /** Whether to run `herdr-app check` on each mod (default true). */
+  check?: boolean;
+  /** How long to wait for `layout.clone` to write the clone, in ms (default 5 s). */
+  cloneWaitMs?: number;
+}
+
+export interface ModsResult {
+  /** What went wrong; install or uninstall exits non-zero when there is any. */
+  problems: string[];
+}
+
+/** One mod install copied. */
+interface ModRecord {
+  /** Its files, relative to its folder. */
+  files: string[];
+  /** The symlink that was there before, put back by uninstall. */
+  symlink?: string;
+}
+
+/** What install did in one app home. */
+export interface InstallRecord {
+  mods: Record<string, ModRecord>;
+  /** Set when install made the app's `mods/` folder itself. */
+  modsFolder?: "created";
+  keys?: KeysRecord & { original: string };
+  layout?: {
+    name: string;
+    /** The layout's text before install changed it (not for a clone). */
+    original?: string;
+    /** Set when install made the layout with `layout.clone`. */
+    cloned?: { from: string };
+  };
+}
+
+interface RecordFile {
+  version: 1;
+  homes: Record<string, InstallRecord>;
+}
+
+/** Where the install record is kept. */
+export function recordPath(configDir: string): string {
+  return join(configDir, "mods-install.json");
+}
+
+async function readRecordFile(configDir: string): Promise<RecordFile> {
+  const text = await readFile(recordPath(configDir), "utf8").catch(() => null);
+  if (text === null) return { version: 1, homes: {} };
+  const value = JSON.parse(text) as RecordFile;
+  if (value?.version !== 1 || typeof value.homes !== "object") {
+    throw new Error(`${recordPath(configDir)} isn't an install record this version knows`);
+  }
+  return value;
+}
+
+/** The install record for `appHome`, if install has run there. */
+export async function readRecord(
+  configDir: string,
+  appHome: string,
+): Promise<InstallRecord | null> {
+  return (await readRecordFile(configDir)).homes[appHome] ?? null;
+}
+
+async function saveRecord(configDir: string, appHome: string, record: InstallRecord | null) {
+  const file = await readRecordFile(configDir);
+  if (record === null) delete file.homes[appHome];
+  else file.homes[appHome] = record;
+  const path = recordPath(configDir);
+  if (Object.keys(file.homes).length === 0) {
+    await rm(path, { force: true });
+    return;
+  }
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp-${process.pid}`;
+  await writeFile(tmp, `${JSON.stringify(file, null, 2)}\n`);
+  await rename(tmp, path);
+}
+
+async function readText(path: string): Promise<string | null> {
+  return readFile(path, "utf8").catch(() => null);
+}
+
+/**
+ * Writes `value` to `path`: the `original` text when the value is the same
+ * as it (so a file uninstall restores is byte for byte what it was), else
+ * `format(value)`, and nothing when that is what the file holds already.
+ */
+async function writeJson<T>(
+  path: string,
+  value: T,
+  format: (value: T) => string,
+  original: string | undefined,
+  parse: (text: string) => unknown,
+) {
+  let text = format(value);
+  if (original !== undefined) {
+    try {
+      if (sameJson(parse(original), value)) text = original;
+    } catch {
+      // An original that doesn't parse can't be the same.
+    }
+  }
+  if ((await readText(path)) === text) return false;
+  await writeFile(path, text);
+  return true;
+}
+
+function show(action: unknown): string {
+  return typeof action === "string" ? `"${action}"` : JSON.stringify(action);
+}
+
+function layoutPath(appHome: string, name: string) {
+  return join(appHome, "layouts", `${name}.json`);
+}
+
+/** The layout the window shows: `herdr-app status`, else `shared.json`, else `main`. */
+async function shownLayout(options: ModsOptions): Promise<string> {
+  const status = await options
+    .herdrApp(["status"], { HERDR_APP_HOME: options.appHome })
+    .catch(() => null);
+  if (status?.code === 0) {
+    try {
+      const layout = (JSON.parse(status.stdout) as { layout?: unknown }).layout;
+      if (typeof layout === "string" && layout !== "") return layout;
+    } catch {
+      // Not JSON: fall back to the files.
+    }
+  }
+  const shared = await readText(join(options.appHome, "shared.json"));
+  if (shared !== null) {
+    try {
+      const layout = (JSON.parse(shared) as { layout?: unknown }).layout;
+      if (typeof layout === "string" && layout !== "") return layout;
+    } catch {
+      // Herdr keeps a corrupt shared.json aside itself.
+    }
+  }
+  return "main";
+}
+
+async function doCommand(options: ModsOptions, command: string, args: Record<string, unknown>) {
+  const result = await options.herdrApp(["do", command, JSON.stringify(args)], {
+    HERDR_APP_HOME: options.appHome,
+  });
+  if (result.code !== 0) {
+    const why = (result.stdout + result.stderr).trim() || `exit code ${result.code}`;
+    throw new Error(`herdr-app do ${command} failed: ${why}`);
+  }
+}
+
+// ── Install ──────────────────────────────────────────────────────────────────
+
+/** `board mods install`. Safe to run again: it changes only what is out of date. */
+export async function installMods(options: ModsOptions): Promise<ModsResult> {
+  const problems: string[] = [];
+  const record: InstallRecord = (await readRecord(options.configDir, options.appHome)) ?? {
+    mods: {},
+  };
+  const save = () => saveRecord(options.configDir, options.appHome, record);
+  const fail = (message: string) => {
+    problems.push(message);
+    options.log(`✗ ${message}`);
+  };
+
+  await installFolders(options, record, fail);
+  await save();
+  await installKeys(options, record, fail);
+  await save();
+  await installLayout(options, record, fail);
+  await save();
+  if (options.check !== false) await checkMods(options, record, fail);
+  return { problems };
+}
+
+async function installFolders(
+  options: ModsOptions,
+  record: InstallRecord,
+  fail: (message: string) => void,
+) {
+  const names = await sourceMods(options.modsDir);
+  if (names.length === 0) {
+    // A wrong --from: leave what is installed alone rather than take it all out.
+    fail(`no board-* mods in ${options.modsDir}`);
+    return;
+  }
+  const modsFolder = join(options.appHome, "mods");
+  if (names.length > 0 && !existsSync(modsFolder)) {
+    await mkdir(modsFolder, { recursive: true });
+    record.modsFolder = "created";
+  }
+  for (const name of names) {
+    const target = join(options.appHome, "mods", name);
+    const entry = await entryAt(target);
+    const earlier = record.mods[name];
+    let linked = earlier?.symlink;
+    if (entry.kind === "symlink") {
+      const replace = await options.ask(
+        `mods/${name} is a symlink to ${entry.target}. Replace it with a copy (uninstall puts the symlink back)?`,
+      );
+      if (!replace) {
+        options.log(`- mods/${name}: left the symlink as it is`);
+        continue;
+      }
+      await rm(target);
+      linked = entry.target;
+    } else if (entry.kind === "file" || (entry.kind === "dir" && earlier === undefined)) {
+      fail(
+        `mods/${name} is already there and wasn't installed by board: move it away, then run again`,
+      );
+      continue;
+    }
+    const files = await modFiles(join(options.modsDir, name));
+    const written = await syncFolder(target, files, earlier?.files ?? []);
+    record.mods[name] = {
+      files: [...files.keys()],
+      ...(linked !== undefined && { symlink: linked }),
+    };
+    if (earlier === undefined || entry.kind !== "dir") options.log(`✓ mods/${name}: installed`);
+    else if (written.length > 0) options.log(`✓ mods/${name}: updated ${written.length} file(s)`);
+    else options.log(`✓ mods/${name}: up to date`);
+  }
+  // Mods an earlier install copied that are no longer shipped.
+  for (const name of Object.keys(record.mods)) {
+    if (names.includes(name)) continue;
+    await uninstallFolder(options, name, record.mods[name] as ModRecord);
+    delete record.mods[name];
+  }
+}
+
+async function installKeys(
+  options: ModsOptions,
+  record: InstallRecord,
+  fail: (message: string) => void,
+) {
+  const suggestedText = await readText(join(options.modsDir, "keys.json"));
+  if (suggestedText === null) return;
+  const suggested = keysForPlatform(
+    parseKeys(suggestedText, "the mods' keys.json"),
+    options.platform,
+  );
+  const path = join(options.appHome, "keys.json");
+  const text = await readText(path);
+  if (text === null) {
+    fail("keys.json isn't there yet: start the Herdr app once, then run board mods install again");
+    return;
+  }
+  let keys: KeysFile;
+  try {
+    keys = parseKeys(text);
+  } catch (error) {
+    fail(`left keys.json alone: ${error instanceof Error ? error.message : error}`);
+    return;
+  }
+  const merged = await mergeKeys(
+    keys,
+    suggested,
+    record.keys ?? EMPTY_KEYS_RECORD,
+    (q: KeyQuestion) =>
+      options.ask(
+        `The key ${q.key} (${q.section}) runs ${show(q.current)}. Use it for ${show(q.suggested)} instead?`,
+      ),
+  );
+  const original = record.keys?.original ?? text;
+  const changed = await writeJson(path, merged.keys, formatKeys, original, parseKeys);
+  if (merged.record.keys.length > 0 || merged.record.sections.length > 0) {
+    record.keys = { ...merged.record, original };
+  } else {
+    delete record.keys;
+  }
+  for (const r of merged.record.keys)
+    options.log(`✓ key ${r.key} (${r.section}): ${show(r.action)}`);
+  for (const q of merged.skipped) {
+    options.log(
+      `- key ${q.key} (${q.section}): kept ${show(q.current)}; not bound to ${show(q.suggested)}`,
+    );
+  }
+  if (changed) {
+    options.log(
+      "  keys.json changed: Herdr now treats it as yours and stops adding new default keys to it on upgrade",
+    );
+  }
+}
+
+async function installLayout(
+  options: ModsOptions,
+  record: InstallRecord,
+  fail: (message: string) => void,
+) {
+  if (record.layout !== undefined) {
+    const text = await readText(layoutPath(options.appHome, record.layout.name));
+    if (text !== null && hasPulse(parseLayout(text))) {
+      options.log(`✓ layout ${record.layout.name}: has the pulse drawer`);
+      return;
+    }
+    // The layout, or the drawer in it, is gone since: start afresh.
+    delete record.layout;
+  }
+  const shown = options.layout ?? (await shownLayout(options));
+  const installed = await readText(join(options.appHome, "installed.json"));
+  let installedJson: Record<string, unknown> | null = null;
+  try {
+    installedJson = installed === null ? null : (JSON.parse(installed) as Record<string, unknown>);
+  } catch {
+    installedJson = null;
+  }
+
+  if (!isShipped(shown, installedJson)) {
+    await addToLayout(options, record, shown, fail);
+    return;
+  }
+
+  const clone = cloneName(shown);
+  const clonePath = layoutPath(options.appHome, clone);
+  if (existsSync(clonePath)) {
+    const yes = await options.ask(
+      `Herdr's "${shown}" layout is read-only. Add the pulse drawer to your layout "${clone}" and switch to it?`,
+    );
+    if (!yes) {
+      options.log(
+        `- the pulse drawer: not added (run again with --layout <your layout> to pick one)`,
+      );
+      return;
+    }
+    if (!(await addToLayout(options, record, clone, fail))) return;
+    try {
+      await doCommand(options, "layout.switch", { name: clone });
+      options.log(`✓ switched to the layout ${clone}`);
+    } catch (error) {
+      fail(
+        `${error instanceof Error ? error.message : error}; switch to ${clone} with ctrl-shift-l`,
+      );
+    }
+    return;
+  }
+
+  const yes = await options.ask(
+    `Herdr's "${shown}" layout is read-only, so the pulse drawer goes into a personal copy. ` +
+      `Clone it as "${clone}" (layout.clone), add the drawer there and switch to it?`,
+  );
+  if (!yes) {
+    options.log(
+      `- the pulse drawer: not added (run again with --layout <your layout> to pick one)`,
+    );
+    return;
+  }
+  try {
+    await doCommand(options, "layout.clone", { name: shown, as: clone });
+  } catch (error) {
+    fail(
+      `couldn't clone ${shown}: ${error instanceof Error ? error.message : error} ` +
+        "(is the Herdr app running?)",
+    );
+    return;
+  }
+  const end = Date.now() + (options.cloneWaitMs ?? 5000);
+  while (!existsSync(clonePath) && Date.now() < end) await Bun.sleep(50);
+  if (!existsSync(clonePath)) {
+    fail(`layout.clone didn't write ${clonePath}`);
+    return;
+  }
+  record.layout = { name: clone, cloned: { from: shown } };
+  options.log(`✓ cloned the layout ${shown} as ${clone}; the window shows it now`);
+  const text = (await readText(clonePath)) as string;
+  try {
+    await writeFile(clonePath, formatLayout(addPulse(parseLayout(text, clone))));
+    options.log(`✓ layout ${clone}: added the pulse drawer`);
+  } catch (error) {
+    fail(`layout ${clone}: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+/** Adds the drawer to the person's own layout `name`; true when it has it after. */
+async function addToLayout(
+  options: ModsOptions,
+  record: InstallRecord,
+  name: string,
+  fail: (message: string) => void,
+): Promise<boolean> {
+  const path = layoutPath(options.appHome, name);
+  const text = await readText(path);
+  if (text === null) {
+    fail(`there is no layout ${name} (${path})`);
+    return false;
+  }
+  let layout: LayoutNode;
+  try {
+    layout = parseLayout(text, name);
+    if (hasPulse(layout)) {
+      options.log(`✓ layout ${name}: has the pulse drawer already`);
+      return true;
+    }
+    layout = addPulse(layout);
+  } catch (error) {
+    fail(`layout ${name}: ${error instanceof Error ? error.message : error}`);
+    return false;
+  }
+  await writeFile(path, formatLayout(layout));
+  record.layout = { name, original: text };
+  options.log(`✓ layout ${name}: added the pulse drawer`);
+  return true;
+}
+
+async function checkMods(
+  options: ModsOptions,
+  record: InstallRecord,
+  fail: (message: string) => void,
+) {
+  for (const name of Object.keys(record.mods).sort()) {
+    const folder = join(options.appHome, "mods", name);
+    const result = await options
+      .herdrApp(["check", folder], { HERDR_APP_HOME: options.appHome })
+      .catch((error: unknown) => ({ code: -1, stdout: "", stderr: String(error) }));
+    if (result.code === 0) options.log(`✓ herdr-app check ${name}`);
+    else fail(`herdr-app check ${name}: ${(result.stdout + result.stderr).trim()}`);
+  }
+}
+
+// ── Uninstall ────────────────────────────────────────────────────────────────
+
+/** `board mods uninstall`: takes out exactly what install added. */
+export async function uninstallMods(options: ModsOptions): Promise<ModsResult> {
+  const problems: string[] = [];
+  const record = await readRecord(options.configDir, options.appHome);
+  if (record === null) {
+    options.log(`nothing to uninstall: board mods install hasn't run for ${options.appHome}`);
+    return { problems };
+  }
+  const fail = (message: string) => {
+    problems.push(message);
+    options.log(`✗ ${message}`);
+  };
+  const save = () => saveRecord(options.configDir, options.appHome, record);
+
+  await uninstallLayout(options, record, fail);
+  await save();
+  await uninstallKeys(options, record, fail);
+  await save();
+  for (const [name, mod] of Object.entries(record.mods)) {
+    await uninstallFolder(options, name, mod);
+    delete record.mods[name];
+  }
+  if (record.modsFolder === "created") {
+    await rmdir(join(options.appHome, "mods")).catch(() => {});
+    delete record.modsFolder;
+  }
+  if (record.layout === undefined && record.keys === undefined) {
+    await saveRecord(options.configDir, options.appHome, null);
+  } else {
+    await save();
+  }
+  return { problems };
+}
+
+async function uninstallFolder(options: ModsOptions, name: string, mod: ModRecord) {
+  const target = join(options.appHome, "mods", name);
+  const left = await removeFolder(target, mod.files);
+  if (left.length > 0) {
+    options.log(`- mods/${name}: kept, it has files install didn't add (${left.join(", ")})`);
+    return;
+  }
+  if (mod.symlink !== undefined && (await entryAt(target)).kind === "none") {
+    await symlink(mod.symlink, target);
+    options.log(`✓ mods/${name}: removed; the symlink to ${mod.symlink} is back`);
+  } else {
+    options.log(`✓ mods/${name}: removed`);
+  }
+}
+
+async function uninstallLayout(
+  options: ModsOptions,
+  record: InstallRecord,
+  fail: (message: string) => void,
+) {
+  const layout = record.layout;
+  if (layout === undefined) return;
+  const path = layoutPath(options.appHome, layout.name);
+  const text = await readText(path);
+  if (text === null) {
+    delete record.layout;
+    return;
+  }
+  let parsed: LayoutNode;
+  try {
+    parsed = parseLayout(text, layout.name);
+  } catch (error) {
+    fail(`layout ${layout.name}: ${error instanceof Error ? error.message : error}`);
+    return;
+  }
+  if (layout.cloned !== undefined) {
+    const from = layout.cloned.from;
+    const shown = await shownLayout(options);
+    const yes = await options.ask(
+      `board mods install cloned Herdr's "${from}" layout as "${layout.name}". Delete "${layout.name}"` +
+        `${shown === layout.name ? ` and switch back to "${from}"` : ""}?`,
+    );
+    if (yes) {
+      if (shown === layout.name) {
+        try {
+          await doCommand(options, "layout.switch", { name: from });
+          options.log(`✓ switched back to the layout ${from}`);
+        } catch (error) {
+          fail(`${error instanceof Error ? error.message : error}; kept the layout ${layout.name}`);
+          return;
+        }
+      }
+      await rm(path);
+      options.log(`✓ layout ${layout.name}: deleted`);
+      delete record.layout;
+      return;
+    }
+  }
+  const changed = await writeJson(path, removePulse(parsed), formatLayout, layout.original, (t) =>
+    parseLayout(t),
+  );
+  options.log(
+    changed
+      ? `✓ layout ${layout.name}: removed the pulse drawer`
+      : `✓ layout ${layout.name}: has no pulse drawer`,
+  );
+  delete record.layout;
+}
+
+async function uninstallKeys(
+  options: ModsOptions,
+  record: InstallRecord,
+  fail: (message: string) => void,
+) {
+  const keysRecord = record.keys;
+  if (keysRecord === undefined) return;
+  const path = join(options.appHome, "keys.json");
+  const text = await readText(path);
+  if (text === null) {
+    delete record.keys;
+    return;
+  }
+  let keys: KeysFile;
+  try {
+    keys = parseKeys(text);
+  } catch (error) {
+    fail(`left keys.json alone: ${error instanceof Error ? error.message : error}`);
+    return;
+  }
+  const out = unmergeKeys(keys, keysRecord);
+  await writeJson(path, out, formatKeys, keysRecord.original, parseKeys);
+  for (const r of keysRecord.keys) {
+    const now = out[r.section]?.[r.key];
+    if (sameJson(keys[r.section]?.[r.key], r.action)) {
+      options.log(
+        r.previous === undefined
+          ? `✓ key ${r.key} (${r.section}): removed`
+          : `✓ key ${r.key} (${r.section}): back to ${show(now)}`,
+      );
+    } else {
+      options.log(`- key ${r.key} (${r.section}): kept, it was changed since`);
+    }
+  }
+  delete record.keys;
+}

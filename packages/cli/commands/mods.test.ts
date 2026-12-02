@@ -1,0 +1,553 @@
+/**
+ * `board mods install | uninstall` against a temporary app home and a fake
+ * `herdr-app`; never the person's `~/.config/herdr-app`.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import {
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEFAULT_WINDOW } from "../mods/testing.ts";
+import { DEFAULT_MODS_DIR, type ModsContext, modsCommand } from "./mods.ts";
+
+let root: string;
+let appHome: string;
+let configDir: string;
+let modsDir: string;
+
+/** What the fake `herdr-app` was asked, and the layout its window shows (null: no window). */
+let calls: string[][];
+let shown: string | null;
+let failCheck: string | null;
+
+const KEYS = {
+  global: { "cmd-t": "tab.new", "cmd-shift-i": "app.help" },
+  terminal: { "cmd-c": "terminal.copy" },
+};
+/** A keys.json as Herdr writes it, in its own formatting, which uninstall must give back. */
+const KEYS_TEXT = `{\n    "global": {"cmd-t": "tab.new", "cmd-shift-i": "app.help"},\n    "terminal": {"cmd-c": "terminal.copy"}\n}\n`;
+const MAIN_TEXT = `${JSON.stringify(DEFAULT_WINDOW)}\n`;
+
+async function fakeHerdrApp(args: readonly string[], env: Readonly<Record<string, string>>) {
+  calls.push([...args]);
+  expect(env.HERDR_APP_HOME).toBe(appHome);
+  const [command, name, json] = args;
+  if (command === "status") {
+    return shown === null
+      ? { code: 1, stdout: "", stderr: "no window" }
+      : { code: 0, stdout: JSON.stringify({ layout: shown, errors: [] }), stderr: "" };
+  }
+  if (command === "check") {
+    const failed = failCheck !== null && (name as string).endsWith(failCheck);
+    return failed
+      ? { code: 1, stdout: "", stderr: "TypeError: boom" }
+      : { code: 0, stdout: `check passed: ${name}`, stderr: "" };
+  }
+  if (command === "do") {
+    if (shown === null) return { code: 1, stdout: "", stderr: "no window for this home" };
+    const a = JSON.parse(json as string) as { name: string; as?: string };
+    if (name === "layout.clone") {
+      const layout = JSON.parse(await readFile(join(appHome, "layouts", `${a.name}.json`), "utf8"));
+      layout.cloned_from = { name: a.name, version: "1.0" };
+      await writeFile(
+        join(appHome, "layouts", `${a.as}.json`),
+        `${JSON.stringify(layout, null, 2)}\n`,
+      );
+      shown = a.as as string;
+      return { code: 0, stdout: "{}", stderr: "" };
+    }
+    if (name === "layout.switch") {
+      shown = a.name;
+      return { code: 0, stdout: "{}", stderr: "" };
+    }
+  }
+  return { code: 1, stdout: "", stderr: `unexpected herdr-app ${args.join(" ")}` };
+}
+
+/** A small mods folder: two mods with a lib, a test file and keys. */
+async function writeSourceMods(dir: string) {
+  for (const name of ["board-pulse", "board-inbox"]) {
+    await mkdir(join(dir, name, "lib"), { recursive: true });
+    await writeFile(join(dir, name, "mod.json"), '{ "place": "none" }\n');
+    await writeFile(join(dir, name, "main.js"), `// ${name}\n`);
+    await writeFile(join(dir, name, "lib", "board-client.js"), "// client\n");
+    await writeFile(join(dir, name, `${name}.test.ts`), "// a test, not shipped\n");
+  }
+  await mkdir(join(dir, "dev-feed"), { recursive: true });
+  await writeFile(join(dir, "dev-feed", "mod.json"), "{}\n");
+  await writeFile(join(dir, "build.ts"), "// not a mod\n");
+  await writeFile(
+    join(dir, "keys.json"),
+    `${JSON.stringify({ global: { "cmd-shift-i": "mod.open:board-inbox" } })}\n`,
+  );
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "herdr-board-mods-"));
+  appHome = join(root, "herdr-app");
+  configDir = join(root, "herdr-board");
+  modsDir = join(root, "src-mods");
+  calls = [];
+  shown = "mine";
+  failCheck = null;
+  await mkdir(join(appHome, "layouts"), { recursive: true });
+  await mkdir(join(appHome, "mods", "agents"), { recursive: true });
+  await writeFile(join(appHome, "mods", "agents", "main.js"), "// Herdr's\n");
+  await writeFile(join(appHome, "layouts", "main.json"), MAIN_TEXT);
+  await writeFile(join(appHome, "layouts", "mine.json"), MAIN_TEXT.replace('"root"', '"my-root"'));
+  await writeFile(
+    join(appHome, "installed.json"),
+    JSON.stringify({ "layout:main": { json: "1" }, agents: { "main.js": "1" } }),
+  );
+  await writeFile(join(appHome, "shared.json"), JSON.stringify({ layout: "mine" }));
+  await writeFile(join(appHome, "keys.json"), KEYS_TEXT);
+  await writeSourceMods(modsDir);
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+/** Every file and symlink under `dir`, with its content or target. */
+async function snapshot(dir: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const visit = async (sub: string) => {
+    for (const entry of await readdir(join(dir, sub), { withFileTypes: true })) {
+      const path = sub === "" ? entry.name : `${sub}/${entry.name}`;
+      const full = join(dir, path);
+      if ((await lstat(full)).isSymbolicLink()) out[path] = `-> ${await readlink(full)}`;
+      else if (entry.isDirectory()) {
+        out[`${path}/`] = "";
+        await visit(path);
+      } else out[path] = await readFile(full, "utf8");
+    }
+  };
+  await visit("");
+  return out;
+}
+
+interface Run {
+  code: number;
+  out: string[];
+  err: string[];
+  questions: string[];
+}
+
+/** Runs `board mods …` answering each question with the next of `answers` (then no). */
+async function board(argv: string[], answers: boolean[] = [], extra: Partial<ModsContext> = {}) {
+  const run: Run = { code: 0, out: [], err: [], questions: [] };
+  const queue = [...answers];
+  run.code = await modsCommand(argv, {
+    home: root,
+    configDir,
+    env: { HERDR_APP_HOME: appHome },
+    out: (t) => run.out.push(t),
+    err: (t) => run.err.push(t),
+    json: argv.includes("--json"),
+    ask: async (q) => {
+      run.questions.push(q);
+      return queue.shift() ?? false;
+    },
+    herdrApp: fakeHerdrApp,
+    platform: "darwin",
+    cloneWaitMs: 500,
+    ...extra,
+  });
+  return run;
+}
+
+const install = (answers: boolean[] = [], ...flags: string[]) =>
+  board(["install", "--from", modsDir, ...flags], answers);
+const uninstall = (answers: boolean[] = [], ...flags: string[]) =>
+  board(["uninstall", ...flags], answers);
+
+const layoutOf = async (name: string) =>
+  JSON.parse(await readFile(join(appHome, "layouts", `${name}.json`), "utf8"));
+const keysOf = async () => JSON.parse(await readFile(join(appHome, "keys.json"), "utf8"));
+const pulseOn = (layout: { children: { children?: { id: string; floating?: unknown[] }[] }[] }) =>
+  layout.children[1]?.children?.find((n) => n.id === "main")?.floating;
+
+describe("board mods install", () => {
+  test("copies the mods, merges the keys, adds the drawer to the shown layout, checks each mod", async () => {
+    const run = await install([true]);
+    expect(run.err).toEqual([]);
+    expect(run.code).toBe(0);
+    const home = await snapshot(join(appHome, "mods"));
+    expect(Object.keys(home).sort()).toEqual([
+      "agents/",
+      "agents/main.js",
+      "board-inbox/",
+      "board-inbox/lib/",
+      "board-inbox/lib/board-client.js",
+      "board-inbox/main.js",
+      "board-inbox/mod.json",
+      "board-pulse/",
+      "board-pulse/lib/",
+      "board-pulse/lib/board-client.js",
+      "board-pulse/main.js",
+      "board-pulse/mod.json",
+    ]);
+    expect((await lstat(join(appHome, "mods", "board-pulse"))).isSymbolicLink()).toBe(false);
+    // The key was used (app.help): asked, and taken on yes.
+    expect(run.questions).toEqual([
+      'The key cmd-shift-i (global) runs "app.help". Use it for "mod.open:board-inbox" instead?',
+    ]);
+    expect(await keysOf()).toEqual({
+      ...KEYS,
+      global: { ...KEYS.global, "cmd-shift-i": "mod.open:board-inbox" },
+    });
+    expect(pulseOn(await layoutOf("mine"))).toEqual([
+      {
+        id: "board-pulse",
+        content: { mod: "board-pulse" },
+        edge: "right",
+        align: "center",
+        peek: 66,
+      },
+    ]);
+    expect(await readFile(join(appHome, "layouts", "main.json"), "utf8")).toBe(MAIN_TEXT);
+    expect(calls.filter((c) => c[0] === "check")).toEqual([
+      ["check", join(appHome, "mods", "board-inbox")],
+      ["check", join(appHome, "mods", "board-pulse")],
+    ]);
+  });
+
+  test("is idempotent: a second run asks nothing and changes nothing", async () => {
+    await install([true]);
+    const after = await snapshot(appHome);
+    const record = await readFile(join(configDir, "mods-install.json"), "utf8");
+    const again = await install();
+    expect(again.code).toBe(0);
+    expect(again.questions).toEqual([]);
+    expect(await snapshot(appHome)).toEqual(after);
+    expect(await readFile(join(configDir, "mods-install.json"), "utf8")).toBe(record);
+    expect(again.out).toContain("✓ mods/board-pulse: up to date");
+    expect(again.out).toContain("✓ layout mine: has the pulse drawer");
+  });
+
+  test("a key the person keeps is asked about again, and nothing else changes", async () => {
+    const first = await install([false]);
+    expect(first.code).toBe(0);
+    expect(first.out).toContain(
+      '- key cmd-shift-i (global): kept "app.help"; not bound to "mod.open:board-inbox"',
+    );
+    // Nothing of install's in keys.json: the file is as Herdr wrote it.
+    expect(await readFile(join(appHome, "keys.json"), "utf8")).toBe(KEYS_TEXT);
+    const after = await snapshot(appHome);
+    const again = await install([false]);
+    expect(again.questions).toHaveLength(1);
+    expect(await snapshot(appHome)).toEqual(after);
+  });
+
+  test("a free key is bound without asking", async () => {
+    await writeFile(join(appHome, "keys.json"), `${JSON.stringify({ global: {} })}\n`);
+    const run = await install();
+    expect(run.questions).toEqual([]);
+    expect(await keysOf()).toEqual({ global: { "cmd-shift-i": "mod.open:board-inbox" } });
+  });
+
+  test("on other systems, cmd- keys become ctrl-", async () => {
+    await writeFile(join(appHome, "keys.json"), "{}\n");
+    await board(["install", "--from", modsDir], [], { platform: "linux" });
+    expect(await keysOf()).toEqual({ global: { "ctrl-shift-i": "mod.open:board-inbox" } });
+  });
+
+  test("refreshes changed files only, and drops files the mod no longer has", async () => {
+    await install([true]);
+    // The app writes these into a mod's folder when it loads it.
+    await writeFile(join(appHome, "mods", "board-pulse", "jsconfig.json"), "{}");
+    await writeFile(join(appHome, "mods", "board-pulse", "herdr.d.ts"), "// types");
+    await writeFile(join(modsDir, "board-pulse", "main.js"), "// board-pulse v2\n");
+    await rm(join(modsDir, "board-pulse", "lib"), { recursive: true });
+    const run = await install();
+    expect(run.out).toContain("✓ mods/board-pulse: updated 1 file(s)");
+    expect(run.out).toContain("✓ mods/board-inbox: up to date");
+    expect(await snapshot(join(appHome, "mods", "board-pulse"))).toEqual({
+      "herdr.d.ts": "// types",
+      "jsconfig.json": "{}",
+      "main.js": "// board-pulse v2\n",
+      "mod.json": '{ "place": "none" }\n',
+    });
+  });
+
+  test("never overwrites a folder it didn't install", async () => {
+    await mkdir(join(appHome, "mods", "board-inbox"));
+    await writeFile(join(appHome, "mods", "board-inbox", "main.js"), "// someone's own\n");
+    const run = await install([true]);
+    expect(run.code).toBe(1);
+    expect(run.out).toContain(
+      "✗ mods/board-inbox is already there and wasn't installed by board: move it away, then run again",
+    );
+    expect(await readFile(join(appHome, "mods", "board-inbox", "main.js"), "utf8")).toBe(
+      "// someone's own\n",
+    );
+    expect(existsSync(join(appHome, "mods", "board-pulse", "main.js"))).toBe(true);
+    // Uninstall leaves it alone too.
+    await uninstall();
+    expect(await readFile(join(appHome, "mods", "board-inbox", "main.js"), "utf8")).toBe(
+      "// someone's own\n",
+    );
+  });
+
+  test("asks before replacing a symlinked mod, and uninstall puts the symlink back", async () => {
+    const before = await snapshot(appHome);
+    await symlink(join(modsDir, "board-pulse"), join(appHome, "mods", "board-pulse"));
+    const linked = await snapshot(appHome);
+    const kept = await install([false, false]);
+    expect(kept.questions[0]).toStartWith("mods/board-pulse is a symlink to ");
+    expect((await lstat(join(appHome, "mods", "board-pulse"))).isSymbolicLink()).toBe(true);
+    await uninstall();
+    expect(await snapshot(appHome)).toEqual(linked);
+
+    const replaced = await install([true, false]);
+    expect(replaced.code).toBe(0);
+    expect((await lstat(join(appHome, "mods", "board-pulse"))).isDirectory()).toBe(true);
+    await uninstall();
+    expect(await snapshot(appHome)).toEqual(linked);
+    expect(before).not.toEqual(linked);
+  });
+
+  test("a folder without mods changes nothing installed", async () => {
+    await install([true]);
+    const after = await snapshot(appHome);
+    const empty = join(root, "empty");
+    await mkdir(empty);
+    const run = await board(["install", "--from", empty]);
+    expect(run.code).toBe(1);
+    expect(run.out).toContain(`✗ no board-* mods in ${empty}`);
+    expect(await snapshot(appHome)).toEqual(after);
+  });
+
+  test("reports a mod that fails herdr-app check", async () => {
+    failCheck = "board-inbox";
+    const run = await install([true]);
+    expect(run.code).toBe(1);
+    expect(run.out).toContain("✗ herdr-app check board-inbox: TypeError: boom");
+    expect(run.out).toContain("✓ herdr-app check board-pulse");
+  });
+
+  test("--no-check skips the checks; --json prints the outcome", async () => {
+    const run = await install([true], "--no-check", "--json");
+    expect(calls.some((c) => c[0] === "check")).toBe(false);
+    expect(run.out).toHaveLength(1);
+    const json = JSON.parse(run.out[0] as string);
+    expect(json.app_home).toBe(appHome);
+    expect(json.problems).toEqual([]);
+    expect(json.log).toContain("✓ mods/board-pulse: installed");
+  });
+
+  test("without keys.json yet, installs the rest and says to start the app first", async () => {
+    await rm(join(appHome, "keys.json"));
+    const run = await install();
+    expect(run.code).toBe(1);
+    expect(run.out).toContain(
+      "✗ keys.json isn't there yet: start the Herdr app once, then run board mods install again",
+    );
+    expect(existsSync(join(appHome, "keys.json"))).toBe(false);
+    expect(pulseOn(await layoutOf("mine"))).toHaveLength(1);
+  });
+});
+
+describe("Herdr's own layout shown", () => {
+  beforeEach(async () => {
+    shown = "main";
+    await writeFile(join(appHome, "shared.json"), JSON.stringify({ layout: "main" }));
+  });
+
+  test("asks before cloning (which switches) and adds the drawer to the clone", async () => {
+    const run = await install([true, true]);
+    expect(run.code).toBe(0);
+    expect(run.questions[1]).toBe(
+      `Herdr's "main" layout is read-only, so the pulse drawer goes into a personal copy. ` +
+        `Clone it as "main-board" (layout.clone), add the drawer there and switch to it?`,
+    );
+    expect(calls).toContainEqual(["do", "layout.clone", '{"name":"main","as":"main-board"}']);
+    expect(await readFile(join(appHome, "layouts", "main.json"), "utf8")).toBe(MAIN_TEXT);
+    const clone = await layoutOf("main-board");
+    expect(clone.cloned_from).toEqual({ name: "main", version: "1.0" });
+    expect(pulseOn(clone)).toHaveLength(1);
+    expect(shown).toBe("main-board");
+    // Again: the clone has it, nothing asked about the layout.
+    const again = await install();
+    expect(again.questions).toEqual([]);
+  });
+
+  test("on no, leaves the layouts alone and doesn't switch", async () => {
+    const run = await install([true, false]);
+    expect(run.code).toBe(0);
+    expect(calls.some((c) => c[0] === "do")).toBe(false);
+    expect(existsSync(join(appHome, "layouts", "main-board.json"))).toBe(false);
+    expect(shown).toBe("main");
+    expect(run.out).toContain(
+      "- the pulse drawer: not added (run again with --layout <your layout> to pick one)",
+    );
+  });
+
+  test("without a running window, reads the layout from shared.json and says the clone needs the app", async () => {
+    shown = null;
+    const run = await install([true, true]);
+    expect(run.code).toBe(1);
+    expect(run.out.some((l) => l.startsWith("✗ couldn't clone main:"))).toBe(true);
+    expect(existsSync(join(appHome, "layouts", "main-board.json"))).toBe(false);
+  });
+
+  test("uninstall asks, switches back to main and deletes the clone: the home is as before", async () => {
+    const before = await snapshot(appHome);
+    await install([true, true]);
+    const run = await uninstall([true]);
+    expect(run.code).toBe(0);
+    expect(run.questions).toEqual([
+      `board mods install cloned Herdr's "main" layout as "main-board". Delete "main-board" and switch back to "main"?`,
+    ]);
+    expect(shown).toBe("main");
+    expect(await snapshot(appHome)).toEqual(before);
+    expect(existsSync(join(configDir, "mods-install.json"))).toBe(false);
+  });
+
+  test("uninstall keeps the clone on no, without the drawer", async () => {
+    await install([true, true]);
+    await uninstall([false]);
+    const clone = await layoutOf("main-board");
+    expect(pulseOn(clone)).toBeUndefined();
+    expect(shown).toBe("main-board");
+  });
+
+  test("--layout picks the person's own layout instead", async () => {
+    const run = await install([true], "--layout", "mine");
+    expect(run.questions).toHaveLength(1); // only the key
+    expect(pulseOn(await layoutOf("mine"))).toHaveLength(1);
+  });
+});
+
+describe("board mods uninstall", () => {
+  test("removes exactly what install added: the home is byte for byte as before", async () => {
+    const before = await snapshot(appHome);
+    await install([true]);
+    // The app has loaded the mods meanwhile.
+    await writeFile(join(appHome, "mods", "board-inbox", "jsconfig.json"), "{}");
+    const run = await uninstall();
+    expect(run.code).toBe(0);
+    expect(run.out).toContain('✓ key cmd-shift-i (global): back to "app.help"');
+    expect(await snapshot(appHome)).toEqual(before);
+    expect(existsSync(join(configDir, "mods-install.json"))).toBe(false);
+  });
+
+  test("a mods folder install made goes too", async () => {
+    await rm(join(appHome, "mods"), { recursive: true });
+    const before = await snapshot(appHome);
+    await install([true]);
+    expect(existsSync(join(appHome, "mods", "board-pulse"))).toBe(true);
+    await uninstall();
+    expect(await snapshot(appHome)).toEqual(before);
+  });
+
+  test("keeps what the person changed since: their keys, their layout edits, their files", async () => {
+    await install([true]);
+    const keys = await keysOf();
+    keys.global["cmd-shift-i"] = "app.palette";
+    keys.global["cmd-n"] = "space.new";
+    await writeFile(join(appHome, "keys.json"), JSON.stringify(keys));
+    const mine = await layoutOf("mine");
+    mine.theme = "dark";
+    await writeFile(join(appHome, "layouts", "mine.json"), JSON.stringify(mine));
+    await writeFile(join(appHome, "mods", "board-pulse", "notes.txt"), "mine");
+
+    const run = await uninstall();
+    expect(run.out).toContain("- key cmd-shift-i (global): kept, it was changed since");
+    expect(run.out).toContain(
+      "- mods/board-pulse: kept, it has files install didn't add (notes.txt)",
+    );
+    expect((await keysOf()).global).toEqual({
+      ...KEYS.global,
+      "cmd-shift-i": "app.palette",
+      "cmd-n": "space.new",
+    });
+    const after = await layoutOf("mine");
+    expect(after.theme).toBe("dark");
+    expect(pulseOn(after)).toBeUndefined();
+    expect(await snapshot(join(appHome, "mods", "board-pulse"))).toEqual({ "notes.txt": "mine" });
+    expect(existsSync(join(appHome, "mods", "board-inbox"))).toBe(false);
+  });
+
+  test("with nothing installed, says so", async () => {
+    const run = await uninstall();
+    expect(run.code).toBe(0);
+    expect(run.out[0]).toStartWith("nothing to uninstall");
+  });
+
+  test("records each app home on its own", async () => {
+    const other = join(root, "other-app");
+    await cp(appHome, other, { recursive: true });
+    const before = await snapshot(other);
+    await install([true]);
+    // Uninstalling from the other home finds nothing of install's there.
+    const run = await board(["uninstall", "--app-home", other]);
+    expect(run.out[0]).toStartWith("nothing to uninstall");
+    expect(await snapshot(other)).toEqual(before);
+    expect(existsSync(join(configDir, "mods-install.json"))).toBe(true);
+  });
+});
+
+describe("the command line", () => {
+  test("usage, unknown commands and options", async () => {
+    expect((await board([])).code).toBe(2);
+    expect((await board(["--help"])).out[0]).toStartWith("Usage: board mods install | uninstall");
+    const unknown = await board(["frobnicate"]);
+    expect(unknown.code).toBe(2);
+    expect(unknown.err[0]).toStartWith("board mods: unknown command frobnicate");
+    const bad = await board(["install", "--force"]);
+    expect(bad.code).toBe(2);
+    expect(bad.err[0]).toStartWith("board mods: unknown option --force");
+    expect((await board(["install", "--layout"])).err[0]).toStartWith(
+      "board mods: --layout needs a value",
+    );
+  });
+
+  test("--yes agrees to every question", async () => {
+    shown = "main";
+    await writeFile(join(appHome, "shared.json"), JSON.stringify({ layout: "main" }));
+    const run = await board(["install", "--from", modsDir, "--yes"]);
+    expect(run.questions).toEqual([]);
+    expect(run.code).toBe(0);
+    expect((await keysOf()).global["cmd-shift-i"]).toBe("mod.open:board-inbox");
+    expect(pulseOn(await layoutOf("main-board"))).toHaveLength(1);
+  });
+
+  test("--app-home and --from take ~ paths", async () => {
+    const run = await board(
+      ["install", "--app-home=~/herdr-app", "--from=~/src-mods", "--yes"],
+      [],
+      {
+        env: {},
+      },
+    );
+    expect(run.code).toBe(0);
+    expect(existsSync(join(appHome, "mods", "board-pulse", "main.js"))).toBe(true);
+  });
+
+  test("installs this repository's mods: their files, not their tests", async () => {
+    const run = await board(["install", "--yes", "--no-check"]);
+    expect(run.code).toBe(0);
+    const pulse = await snapshot(join(appHome, "mods", "board-pulse"));
+    expect(Object.keys(pulse)).toContain("main.js");
+    expect(Object.keys(pulse)).toContain("mod.json");
+    expect(Object.keys(pulse)).toContain("lib/board-client.js");
+    expect(Object.keys(pulse).some((p) => p.endsWith(".ts"))).toBe(false);
+    expect(existsSync(join(appHome, "mods", "board-dev-feed"))).toBe(false);
+    expect(existsSync(join(appHome, "mods", "dev-feed"))).toBe(false);
+    for (const name of await readdir(DEFAULT_MODS_DIR)) {
+      if (name.startsWith("board-")) expect(existsSync(join(appHome, "mods", name))).toBe(true);
+    }
+  });
+});
