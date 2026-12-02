@@ -3,6 +3,7 @@ import { INBOX_KINDS, type InboxKind, TOAST_INBOX_KINDS } from "@herdr-board/cor
 import { BoardClient, type ClientIo } from "./board-client.js";
 import {
   INBOX_MOD,
+  INBOX_TAB,
   type InboxEntry,
   InboxToaster,
   inboxToastHook,
@@ -64,11 +65,13 @@ describe("openAction", () => {
     });
   });
 
-  test("opens the inbox for an item without a ticket", () => {
+  test("opens the inbox as a tab for an item without a ticket, never toggling it", () => {
+    // `mod.open` toggles: clicked while the inbox popup is open, it would close it.
     expect(openAction(item("agent_blocked", { ticket: null, run: "r1" }))).toEqual({
-      name: "mod.open",
-      args: { name: INBOX_MOD },
+      name: "tab.new",
+      args: { name: INBOX_TAB, mod: INBOX_MOD, props: {} },
     });
+    expect(INBOX_TAB).toBe("Inbox");
   });
 });
 

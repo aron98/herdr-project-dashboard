@@ -10,7 +10,7 @@ import {
   type InboxKind,
 } from "@herdr-board/core";
 import { type EngineServer, Store, startServer } from "@herdr-board/engine";
-import { BoardClient, type ClientIo } from "../shared/board-client.js";
+import { BoardClient, type ClientIo, type Resource } from "../shared/board-client.js";
 import { type InboxEntry, inboxToastHook, type Toast } from "../shared/board-toasts.js";
 import {
   age,
@@ -20,6 +20,7 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
+  ticketViewAffects,
   tone,
   why,
 } from "./inbox.js";
@@ -156,6 +157,54 @@ describe("a ticket tab opened again", () => {
     ).toBeNull();
     // No space shown.
     expect(dup([space("s1", false, [tab("t3", "DASH-8", true)])], [view("t3")])).toBeNull();
+  });
+});
+
+describe("an inbox tab opened again", () => {
+  test("a toast for an item without a ticket shows the Inbox tab already open", () => {
+    const spaces = [
+      {
+        id: "s1",
+        active: true,
+        tabs: [
+          { id: "t1", name: "Inbox", active: false },
+          { id: "t2", name: "Inbox", active: true },
+        ],
+      },
+    ];
+    const panes = [
+      { tab: "t1", mod: "board-inbox" },
+      { tab: "t2", mod: "board-inbox" },
+    ];
+    expect(duplicateTicketTab(spaces, panes, "Inbox", "board-inbox")).toEqual({
+      keep: "t1",
+      close: "t2",
+    });
+    expect(
+      duplicateTicketTab(spaces, [panes[1] as (typeof panes)[0]], "Inbox", "board-inbox"),
+    ).toBeNull();
+  });
+});
+
+describe("the read-only ticket view's live reload", () => {
+  const change = (project: string) =>
+    ({ kind: "ticket", project, key: "X-1", seq: 1, at: "2026-12-01T00:00:00Z" }) as const;
+
+  test("reloads on any change before the ticket has loaded", () => {
+    const affects = ticketViewAffects(() => undefined);
+    expect(affects(change("dash"))).toBe(true);
+    expect(affects(change("gateway"))).toBe(true);
+  });
+
+  test("then only on changes in the ticket's project", () => {
+    const affects = ticketViewAffects(() => ({ project: "dash" }));
+    expect(affects(change("dash"))).toBe(true);
+    expect(affects({ kind: "project", project: "dash", seq: 2, at: "2026-12-01T00:00:00Z" })).toBe(
+      true,
+    );
+    expect(affects(change("gateway"))).toBe(false);
+    expect(affects({ kind: "inbox", seq: 3, at: "2026-12-01T00:00:00Z" })).toBe(false);
+    expect(ticketViewAffects(() => undefined)({ kind: "inbox", seq: 3, at: "x" })).toBe(true);
   });
 });
 
@@ -304,6 +353,46 @@ function dueToast(due: string): Toast {
 type Followed = { data?: { items: InboxEntry[] } };
 const has = (inbox: Followed, ticket: string, kind: InboxKind) =>
   inbox.data?.items.some((i) => i.ticket === ticket && i.kind === kind) ?? false;
+
+describe("the read-only ticket view against the engine", () => {
+  test("reloads when its project changes (a dependency's title), not for another project", async () => {
+    client = new BoardClient(io, {
+      defaults: { ...CLIENT_CONFIG_DEFAULTS, path: "~/client.toml" },
+      backoffMs: [20],
+    });
+    type Detail = { project: string; dependencies: { key: string; title: string | null }[] };
+    const detail: Resource<Detail> = client.resource<Detail>("/v1/tickets/DASH-5", {
+      affects: ticketViewAffects(() => detail.data),
+    });
+    let loads = 0;
+    let loadedAt: Date | null = null;
+    running = client.run({
+      sleep: (ms) => Bun.sleep(ms),
+      notify: () => {
+        if (detail.loadedAt !== loadedAt) {
+          loadedAt = detail.loadedAt;
+          loads++;
+        }
+      },
+    });
+    await until(() => detail.data !== undefined, "the first load", 3000);
+    expect(detail.data?.project).toBe("dash");
+    const first = loads;
+
+    // Another project: no reload.
+    await person().request("PATCH", "/v1/tickets/GW-1", { title: "Elsewhere" });
+    // The same project: DASH-5's dependency, DASH-6, gets a new title.
+    await Bun.sleep(300);
+    expect(loads).toBe(first);
+    await person().request("PATCH", "/v1/tickets/DASH-6", { title: "Renamed dependency" });
+    await until(
+      () => detail.data?.dependencies.some((d) => d.title === "Renamed dependency") ?? false,
+      "the dependency's new title",
+      2000,
+    );
+    expect(loads).toBe(first + 1);
+  });
+});
 
 describe("the inbox against the engine", () => {
   test("loads the ranked items with titles, without toasting what is already there", async () => {

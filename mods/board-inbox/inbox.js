@@ -146,9 +146,9 @@ export function dismissOutcome(error) {
  */
 
 /**
- * When a ticket view opens as a tab that duplicates one already open (a
- * toast clicked twice, or two toasts for one ticket): the tab to show
- * instead and the new one to close, else null.
+ * When a ticket view (or the inbox) opens as a tab that duplicates one
+ * already open (a toast clicked twice, or two toasts for one ticket): the
+ * tab to show instead and the new one to close, else null.
  *
  * A toast's action is a fixed app command (`tab.new`), so it can't look
  * for an open tab first; the new view does, as it starts. Its tab is the
@@ -160,7 +160,7 @@ export function dismissOutcome(error) {
  *
  * @param {readonly SpaceLike[]} spaces
  * @param {readonly PaneLike[]} panes
- * @param {string} ticket
+ * @param {string} ticket The tab's name: the ticket's key, or `Inbox` for the inbox.
  * @param {string} mod The ticket view's mod (`board-inbox`).
  * @returns {{ keep: string; close: string } | null}
  */
@@ -172,4 +172,21 @@ export function duplicateTicketTab(spaces, panes, ticket, mod) {
   if (!withView.has(mine.id)) return null;
   const other = space.tabs.find((t) => t.id !== mine.id && t.name === ticket && withView.has(t.id));
   return other ? { keep: other.id, close: mine.id } : null;
+}
+
+/**
+ * Which changes make the read-only ticket view reload (`affects` on its
+ * resource): every change before the ticket has loaded, then the changes in
+ * its project. Its dependencies, dependents and children are in the same
+ * project, so a change to one of them reloads it too; changes elsewhere,
+ * and inbox changes (which carry no project), don't.
+ *
+ * @param {() => { project: string } | undefined} loaded The loaded ticket, if any.
+ * @returns {(change: import("./lib/contract.js").Change) => boolean}
+ */
+export function ticketViewAffects(loaded) {
+  return (change) => {
+    const detail = loaded();
+    return detail === undefined || ("project" in change && change.project === detail.project);
+  };
 }

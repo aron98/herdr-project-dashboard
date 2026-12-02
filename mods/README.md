@@ -42,6 +42,25 @@ export default class Pulse extends View {
 }
 ```
 
+## Installing
+
+`board mods install` (spec §3.3) copies every `board-*` folder here (without
+tests and TypeScript files) into the app's `mods/`, merges `keys.json` (the
+suggested keys, in the app's `keys.json` format; `cmd-` becomes `ctrl-` off
+macOS) into the person's, adds the pulse drawer to their layout and runs
+`herdr-app check` on each mod. It copies rather than symlinks, because the
+app doesn't reload a symlinked mod when its files change: after changing a
+mod, run `board mods install` again and the app reloads what changed.
+Install remembers a no and doesn't ask it again; `--ask-again` asks again.
+`board mods uninstall` takes it all out again. From a checkout:
+`bun packages/cli/main.ts mods install`.
+
+To try it without touching your own setup, point it at a scratch app home:
+`--app-home /tmp/herdr-app-test` (or `HERDR_APP_HOME`); `herdr-app check`
+works there without a window, but cloning and switching layouts need one.
+The record of what install did still goes to `~/.config/herdr-board`, under
+that app home's path.
+
 `dev-feed/` is the smallest mod on the client, for development: it shows the
 engine's status, health and latest changes. It isn't installed by
 `board mods install`. To try it, symlink it as

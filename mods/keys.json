@@ -1,0 +1,5 @@
+{
+  "global": {
+    "cmd-shift-i": "mod.open:board-inbox"
+  }
+}

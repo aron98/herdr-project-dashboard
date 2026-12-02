@@ -288,7 +288,8 @@ a tab (`props: {project}`).
   "DASH-41 is ready for your review", clicking opens the ticket on the Review
   tab. A toast opens the ticket as a tab named after its key, not as a dialog,
   and shows that tab instead when one is already open in the space; an item
-  without a ticket opens the inbox (D54).
+  without a ticket opens the inbox the same way, as a tab named `Inbox`
+  (D54, D57).
 - The pulse drawer posts the toasts, so they come without an open inbox view;
   an open inbox view posts them too, and each goes out once.
 - Notifications are sent for new inbox items of kinds `human_review`,
@@ -301,12 +302,38 @@ a tab (`props: {project}`).
 The mods register palette entries ("Board: open project…", "Board: inbox",
 "Board: new ticket", "Board: new from prompt"). Default keys are suggested in
 a `keys.json` that ships with the mods. The installer merges it and asks
-before taking a key the person already uses.
+before taking a key the person already uses. The suggested keys use `cmd-`;
+on systems other than macOS the installer binds them with `ctrl-`.
 
 The pulse drawer needs a floating block in the person's layout. Herdr's own
 layouts are read-only, so the installer adds it to a personal layout. If the
 person uses the shipped `main` layout, it offers to clone it first
 (`layout.clone`) and asks before switching.
+
+The installer is `board mods install` (D57). It copies the `board-*` mod
+folders into the app's `mods/` folder (`HERDR_APP_HOME` picks another app
+home), then merges the keys, adds the drawer and runs `herdr-app check` on
+each mod. It copies rather than symlinks, because the app reloads a mod in
+place when its files change but not through a symlink: after an update the
+person runs `board mods install` again, and it rewrites only the files that
+changed. Running it again changes nothing that is up to date and puts the
+drawer back if it was taken out of the layout install used.
+`--layout <name>` naming another layout moves the drawer: install takes it
+out of the old layout as uninstall would (asking about a clone it made or a
+switch), then adds it to the new one. It never
+overwrites a mod folder it didn't install, and asks before replacing a
+symlinked one. A no is remembered: install doesn't ask that question again
+(a used key, cloning or switching layouts, a symlinked mod) unless run with
+`--ask-again`. `--yes` answers yes to every question, those answered no
+before included; without a terminal and `--yes`, each answer is no and isn't
+remembered, and the noes remembered before stay. `board mods uninstall` takes out exactly what install added:
+the copied files and those the app wrote beside them, the keys it bound (a
+taken key gets its old action back; one the person rebound since stays), and
+the drawer; a layout it cloned is deleted after asking, switching back first
+if it is shown, and when it switched to a clone the person had already, it
+asks to switch back to the layout shown before. A file whose only change was
+install's gets its original text back. Install records what it did, and the
+noes, in `~/.config/herdr-board/mods-install.json`, per app home.
 
 ### 3.4 Web board
 
@@ -1990,7 +2017,8 @@ is how the control node reaches the worker, for `board nodes connect` (§7.10).
 `board draft submit`, `board plan`, `board schedule list | show | new |
 edit | enable | disable | delete`, `board inbox`,
 `board workflow show | validate`, `board engine start | status | install`,
-`board nodes connect`, `board attach`, `board token rotate`, `board doctor`.
+`board nodes connect`, `board attach`, `board token rotate`, `board doctor`,
+`board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
 body) as JSON. The CLI finds the engine through `BOARD_URL` and
 `BOARD_TOKEN` (set in agent runs, §7.6), else `client.toml` (§12.4).
