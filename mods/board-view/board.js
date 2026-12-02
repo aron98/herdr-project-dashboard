@@ -62,7 +62,9 @@ const RISK_COLOURS = /** @type {const} */ ({ low: "dim", med: "muted", high: "bl
 /**
  * A card's badges (§3.1 Level 2): `node:<name>`, risk, `⏲ notBefore` while it
  * is in the future, `⏰ due` while the card isn't closed (red once passed),
- * and a warning without acceptance criteria (§5.2).
+ * and a warning without acceptance criteria (§5.2). Whether `notBefore` is
+ * ahead and `due` passed is the engine's (`deferred`, `overdue`): a date
+ * alone counts from midnight in its host's time zone (D39), not this one's.
  *
  * @param {Card} card
  * @param {Date} now
@@ -78,13 +80,13 @@ export function badges(card, now) {
   if (card.risk != null) {
     result.push({ text: card.risk, colour: RISK_COLOURS[card.risk], tip: `${card.risk} risk` });
   }
-  if (card.not_before !== null && !closed && Date.parse(card.not_before) > now.getTime()) {
+  if (card.not_before !== null && !closed && card.deferred) {
     const when = shortDate(card.not_before, now);
     result.push({ text: `⏲ ${when}`, colour: "dim", tip: `not before ${when}` });
   }
   if (card.due !== null && !closed) {
     const when = shortDate(card.due, now);
-    const late = Date.parse(card.due) <= now.getTime();
+    const late = card.overdue;
     result.push({
       text: `⏰ ${when}`,
       colour: late ? "blocked" : "muted",

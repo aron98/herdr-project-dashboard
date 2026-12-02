@@ -1,6 +1,6 @@
 /** The scheduler's rules (§10), each with a fake clock. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Schedule, ScheduleRunsFile, Ticket } from "@herdr-board/core";
 import { Store } from "../store/store.ts";
@@ -318,12 +318,89 @@ describe("missed runs", () => {
     const s = await open();
     at("2027-01-20T12:00:00Z");
     expect(await scheduler(s).tick()).toEqual([]);
+    const file = await stat(join(dir, "projects/ops/schedules/weekly-deps.md"));
     expect((await runsFile()).ops?.["weekly-deps"]).toEqual({
       cron: "0 6 * * 1",
       timezone: "Europe/Berlin",
       enabled: true,
       last_run: "2027-01-20T12:00:00.000Z",
+      modified: new Date(file.mtimeMs).toISOString(),
     });
+  });
+
+  test("a schedule deleted and made again while the engine is stopped starts from now", async () => {
+    let s = await open();
+    await scheduler(s).tick();
+    await s.close();
+
+    // The same id, cron and time zone: only the file is new.
+    const path = join(dir, "projects/ops/schedules/weekly-deps.md");
+    await rm(path);
+    await writeSchedule("weekly-deps", WEEKLY);
+    const made = new Date("2026-12-20T09:00:00Z");
+    await utimes(path, made, made);
+
+    at("2026-12-23T10:00:00Z");
+    s = await open();
+    const sched = scheduler(s);
+    expect(await sched.tick()).toEqual([]);
+    expect(scheduled(s)).toEqual([]);
+    expect((await runsFile()).ops?.["weekly-deps"]).toMatchObject({
+      last_run: "2026-12-23T10:00:00.000Z",
+      modified: made.toISOString(),
+    });
+    at("2026-12-28T05:00:00Z");
+    expect((await sched.tick())[0]).toMatchObject({ kind: "created" });
+  });
+
+  test("an edit the running engine saw keeps the missed runs of the next downtime", async () => {
+    let s = await open();
+    const sched = scheduler(s);
+    await sched.tick();
+    at("2026-12-06T21:00:00Z");
+    await s.updateSchedule(
+      "ops",
+      "weekly-deps",
+      (x) => ({ ...x, template: { ...x.template, title: "Deps ({{date}})" } }),
+      "human",
+    );
+    expect(await sched.tick()).toEqual([]);
+    const modified = new Date(
+      (await stat(join(dir, "projects/ops/schedules/weekly-deps.md"))).mtimeMs,
+    ).toISOString();
+    // The title isn't the cron: the schedule keeps its runs, with the new time.
+    expect((await runsFile()).ops?.["weekly-deps"]).toMatchObject({
+      last_run: "2026-12-06T20:00:00.000Z",
+      modified,
+    });
+    await s.close();
+
+    at("2026-12-09T10:00:00Z");
+    s = await open();
+    const outcomes = await scheduler(s).tick();
+    expect(outcomes).toEqual([expect.objectContaining({ kind: "created" })]);
+    expect(scheduled(s).map((t) => t.title)).toEqual(["Deps (2026-12-07)"]);
+  });
+
+  test("a record without the file's time, from an older engine, keeps its missed runs", async () => {
+    await mkdir(join(dir, "runtime"), { recursive: true });
+    const old: ScheduleRunsFile = {
+      ops: {
+        "weekly-deps": {
+          cron: "0 6 * * 1",
+          timezone: "Europe/Berlin",
+          enabled: true,
+          last_run: "2026-12-06T20:00:00.000Z",
+        },
+      },
+    };
+    await writeFile(join(dir, "runtime/schedules.json"), JSON.stringify(old));
+    at("2026-12-09T10:00:00Z");
+    const s = await open();
+    expect(await scheduler(s).tick()).toEqual([
+      expect.objectContaining({ kind: "created", at: "2026-12-07T05:00:00.000Z" }),
+    ]);
+    expect((await runsFile()).ops?.["weekly-deps"]?.modified).toBeString();
   });
 
   test("an edited cron starts from the edit: the old times aren't missed runs", async () => {

@@ -43,6 +43,8 @@ function card(key: string, overrides: Partial<Card> = {}): Card {
     risk: null,
     not_before: null,
     due: null,
+    deferred: false,
+    overdue: false,
     depends_on: [],
     waiting_for: [],
     no_criteria: false,
@@ -317,6 +319,8 @@ describe("cards", () => {
       risk: "high",
       not_before: "2026-12-03",
       due: "2026-11-30",
+      deferred: true,
+      overdue: true,
       no_criteria: true,
     });
     expect(badges(c, NOW).map((b) => [b.text, b.colour])).toEqual([
@@ -332,6 +336,21 @@ describe("cards", () => {
     const c = card("D-1", { not_before: "2026-11-01", due: "2026-12-24", state: "done" });
     expect(badges(c, NOW)).toEqual([]);
     expect(badges({ ...c, state: "ready" }, NOW).map((b) => b.text)).toEqual(["⏰ 24 Dec"]);
+  });
+
+  test("not before and due follow the engine's clock and time zone, not this one's", () => {
+    // Today, by this machine's date; the engine's host hasn't reached it yet.
+    const today = card("D-1", { not_before: "2026-12-01", deferred: true });
+    expect(badges(today, NOW).map((b) => [b.text, b.colour])).toEqual([["⏲ 1 Dec", "dim"]]);
+    expect(badges({ ...today, deferred: false }, NOW)).toEqual([]);
+    // Due today: red only once the engine says it has passed.
+    const due = card("D-2", { due: "2026-12-01" });
+    expect(badges(due, NOW).map((b) => [b.text, b.colour, b.tip])).toEqual([
+      ["⏰ 1 Dec", "muted", "due 1 Dec"],
+    ]);
+    expect(badges({ ...due, overdue: true }, NOW).map((b) => [b.text, b.colour, b.tip])).toEqual([
+      ["⏰ 1 Dec", "blocked", "overdue since 1 Dec"],
+    ]);
   });
 
   test("short dates", () => {

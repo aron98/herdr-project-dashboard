@@ -16,6 +16,7 @@ import {
   type CardState,
   type Column,
   dispatchOrder,
+  dueTime,
   extractAcceptanceCriteria,
   isRunInProgress,
   type Lane,
@@ -94,6 +95,8 @@ export function board(store: Store, project: Project, now: Date): Board {
         risk: ticket.risk ?? null,
         not_before: ticket.not_before ?? null,
         due: ticket.due ?? null,
+        deferred: !notBeforePassed(ticket.not_before, now),
+        overdue: overdue(ticket.due, now),
         depends_on: ticket.depends_on ?? [],
         waiting_for: waiting,
         no_criteria: extractAcceptanceCriteria(ticket.body) === null,
@@ -119,6 +122,13 @@ function cardState(
   if (category === "todo" && !notBeforePassed(ticket.not_before, now)) return "deferred";
   if (category === "review") return "review";
   return "ready";
+}
+
+/** Whether `due` has passed; a date alone is due from midnight in the host's time zone (D39). */
+function overdue(due: string | null | undefined, now: Date): boolean {
+  if (due == null) return false;
+  const at = dueTime(due);
+  return at !== null && at <= now.getTime();
 }
 
 /** Each ticket's latest run that is still in progress. */

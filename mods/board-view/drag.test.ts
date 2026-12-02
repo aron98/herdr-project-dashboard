@@ -38,6 +38,8 @@ function card(key: string, overrides: Partial<Card> = {}): Card {
     risk: null,
     not_before: null,
     due: null,
+    deferred: false,
+    overdue: false,
     depends_on: [],
     waiting_for: [],
     no_criteria: false,

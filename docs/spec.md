@@ -1462,7 +1462,10 @@ Whether the default should be `merge` or `none` is open question Q1.
   `runtime/schedules.json`. A schedule it has no record of, or whose `cron`
   or time zone changed or that was switched on (`enabled`), starts from the
   time the engine sees it: neither a new schedule nor an edit counts as
-  missed runs. While that file is invalid, the records are kept in memory
+  missed runs. The record also keeps the schedule file's modification time:
+  a file changed or replaced while the engine was stopped (deleted by hand
+  and made again with the same id, say) starts from the time the engine
+  sees it too. While that file is invalid, the records are kept in memory
   only, and after a restart every schedule starts from then.
 - **`{{date}}`** is the run's cron time as `YYYY-MM-DD` in the schedule's
   time zone, filled into every string of the template and its body.
@@ -1943,7 +1946,10 @@ Read responses (D45), all JSON objects:
   editor shows it read-only, §3.1), and whether the global file is in use.
 - `/v1/projects/:slug/board`: `{ project, columns, lanes }`; each lane has
   its parent (`null` for No parent), progress and `cells`, the cards per
-  column in dispatch order; a card has its state (§3.1) and badges.
+  column in dispatch order; a card has its state (§3.1) and badges, with
+  whether `not_before` is still ahead (`deferred`) and `due` has passed
+  (`overdue`), decided by the engine in its host's time zone (D39), so the
+  views don't read a date alone in their own.
 - `/v1/projects/:slug/tickets`: `{ tickets }` in key order, front matter
   without the body. `status` and `type` take one or more values (commas or
   repeated); `q` matches words in the key, title, labels and body, ignoring

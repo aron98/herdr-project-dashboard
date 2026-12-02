@@ -174,6 +174,20 @@ describe("schedule endpoints", () => {
     await call("PATCH", "/v1/projects/dash/schedules/nope", { enabled: true }, 404);
   });
 
+  test("PATCH records the write time: a changed cron starts from the write", async () => {
+    await start();
+    await scheduler?.tick();
+    expect(scheduler?.records().dash?.["weekly-deps"]?.last_run).toBe(clock.toISOString());
+    clock = new Date("2026-12-09T12:00:00Z");
+    await call("PATCH", "/v1/projects/dash/schedules/weekly-deps", { cron: "0 6 * * *" });
+    // Monday 7 December passed under the old cron: not a missed run of the new one.
+    expect(scheduler?.records().dash?.["weekly-deps"]).toMatchObject({
+      cron: "0 6 * * *",
+      last_run: clock.toISOString(),
+    });
+    expect(await scheduler?.tick()).toEqual([]);
+  });
+
   test("PATCH refuses a schedule whose file is invalid on disk", async () => {
     const s = await start();
     const path = join(dir, "projects/dash/schedules/weekly-deps.md");

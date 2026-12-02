@@ -288,6 +288,8 @@ describe("GET /v1/projects/:slug/board", () => {
       labels: ["node:gpu-box", "area:mods"],
       not_before: "2099-01-01",
       due: "2026-12-02T12:00:00Z",
+      deferred: true,
+      overdue: false,
       no_criteria: false,
     });
     expect(cards.get("DASH-7")?.risk).toBe("med");

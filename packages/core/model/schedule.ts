@@ -79,13 +79,17 @@ export type Schedule = z.infer<typeof ScheduleSchema>;
  * the latest cron time it handled (ran, skipped, or passed while the schedule
  * was disabled), and the cron, time zone and `enabled` it was handled with.
  * When those change, the schedule starts again from the time of the change,
- * so an edit never counts as missed runs.
+ * so an edit never counts as missed runs. `modified` is the schedule file's
+ * modification time as last seen: a file changed or replaced while the
+ * engine was stopped starts from the start, too (a record without it, from
+ * an older engine, is kept).
  */
 export const ScheduleRunSchema = z.strictObject({
   cron: z.string(),
   timezone: z.string(),
   enabled: z.boolean(),
   last_run: DateTimeSchema,
+  modified: DateTimeSchema.optional(),
 });
 export type ScheduleRun = z.infer<typeof ScheduleRunSchema>;
 
