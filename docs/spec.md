@@ -732,7 +732,7 @@ project, §12.2) where the values are used.
 `Run.kind`: `implement | review | plan`; runs also record their `project` and,
 once submitted, the one-line `summary` from `board submit` and when it came
 (`submitted_at`). A run that failed before its agent got the task records why
-(`error`), which its `agent_stopped` item shows (D?).
+(`error`), which its `agent_stopped` item shows (D56).
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs,
