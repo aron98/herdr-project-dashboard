@@ -1,0 +1,375 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Board as EngineBoard, board as engineBoard, Store } from "@herdr-board/engine";
+import { FIXTURE_NOW, generateFixture } from "../../packages/engine/perf/fixture.ts";
+import {
+  type Board,
+  badges,
+  boardPath,
+  buildRows,
+  type Card,
+  describeCard,
+  GLYPHS,
+  geometry,
+  highlight,
+  hitTest,
+  NO_PARENT,
+  parseFilter,
+  progressText,
+  projectFromProps,
+  SIZES,
+  shortDate,
+} from "./board.js";
+
+const NOW = new Date(2026, 11, 1, 12, 0); // Tue 1 Dec 2026, local time
+
+function card(key: string, overrides: Partial<Card> = {}): Card {
+  return {
+    key,
+    title: `Title of ${key}`,
+    type: "task",
+    status: "todo",
+    state: "ready",
+    dimmed: false,
+    priority: null,
+    labels: [],
+    node: null,
+    risk: null,
+    not_before: null,
+    due: null,
+    depends_on: [],
+    waiting_for: [],
+    no_criteria: false,
+    run: null,
+    ...overrides,
+  };
+}
+
+const COLUMNS: Board["columns"] = [
+  { id: "triage", name: "Triage", category: "todo", collapsed: true },
+  { id: "todo", name: "To do", category: "todo", collapsed: false },
+  { id: "doing", name: "In progress", category: "active", collapsed: false },
+  { id: "done", name: "Done", category: "done", collapsed: false },
+];
+
+const progress = (done: number, total: number) => ({
+  done,
+  total,
+  percent: total === 0 ? null : Math.floor((done * 100) / total),
+});
+
+/** Story D-1 with four cards, then the "No parent" lane with one. */
+function sample(): Board {
+  return {
+    project: "dash",
+    columns: COLUMNS,
+    lanes: [
+      {
+        parent: "D-1",
+        title: "Pulse",
+        type: "story",
+        status: "doing",
+        progress: progress(1, 4),
+        cells: {
+          triage: [card("D-9", { status: "triage" })],
+          todo: [
+            card("D-3", { labels: ["ui"], depends_on: ["D-2"], waiting_for: ["D-2"] }),
+            card("D-4", { type: "bug", title: "Drawer flickers" }),
+          ],
+          doing: [card("D-2", { status: "doing", state: "working", run: "r1" })],
+          done: [card("D-5", { status: "done", state: "done" })],
+        },
+      },
+      {
+        parent: null,
+        title: null,
+        type: null,
+        status: null,
+        progress: progress(0, 1),
+        cells: { triage: [], todo: [card("D-7", { depends_on: ["D-2"] })], doing: [], done: [] },
+      },
+    ],
+  };
+}
+
+describe("buildRows", () => {
+  test("an open lane has a row per card of its fullest cell, at least two", () => {
+    const model = buildRows(sample());
+    expect(model.rows.map((r) => r.key)).toEqual([
+      "D-1#0",
+      "D-1#1",
+      `${NO_PARENT}#0`,
+      `${NO_PARENT}#1`,
+    ]);
+    const [first, second] = model.rows;
+    // Triage is collapsed by the workflow: its count, on the first row only.
+    expect(first?.cells[0]).toEqual({ kind: "count", count: 1 });
+    expect(second?.cells[0]).toBeNull();
+    // Cells keep the board's (dispatch) order, one card per row.
+    expect(first?.cells[1]).toEqual({
+      kind: "card",
+      card: expect.objectContaining({ key: "D-3" }),
+    });
+    expect(second?.cells[1]).toEqual({
+      kind: "card",
+      card: expect.objectContaining({ key: "D-4" }),
+    });
+    expect(second?.cells[2]).toBeNull();
+    expect(model.total).toBe(6);
+    expect(model.shown).toBe(6);
+  });
+
+  test("a lane with more cards than two takes a row per card", () => {
+    const board = sample();
+    const lane = board.lanes[0] as Board["lanes"][number];
+    lane.cells.todo = ["A-1", "A-2", "A-3", "A-4", "A-5"].map((k) => card(k));
+    expect(buildRows(board).rows.filter((r) => r.lane.id === "D-1")).toHaveLength(5);
+  });
+
+  test("a collapsed lane is one row of counts per column", () => {
+    const model = buildRows(sample(), { collapsedLanes: new Set(["D-1"]) });
+    expect(model.rows.map((r) => r.key)).toEqual(["D-1#0", `${NO_PARENT}#0`, `${NO_PARENT}#1`]);
+    expect(model.rows[0]?.cells).toEqual([
+      { kind: "count", count: 1 },
+      { kind: "count", count: 2 },
+      { kind: "count", count: 1 },
+      { kind: "count", count: 1 },
+    ]);
+    expect(model.lanes[0]?.collapsed).toBe(true);
+  });
+
+  test("toggling a column overrides the workflow's collapsed", () => {
+    const model = buildRows(sample(), { columnToggles: new Set(["triage", "done"]) });
+    expect(model.columns.map((c) => c.collapsed)).toEqual([false, false, false, true]);
+    expect(model.rows[0]?.cells[0]).toEqual({
+      kind: "card",
+      card: expect.objectContaining({ key: "D-9" }),
+    });
+    expect(model.rows[0]?.cells[3]).toEqual({ kind: "count", count: 1 });
+  });
+
+  test("a filter keeps matching cards and drops lanes without any", () => {
+    const model = buildRows(sample(), { filter: parseFilter("drawer") });
+    expect(model.lanes.map((l) => l.id)).toEqual(["D-1"]);
+    expect(model.shown).toBe(1);
+    expect(model.total).toBe(6);
+    expect(model.rows[0]?.cells[1]).toEqual({
+      kind: "card",
+      card: expect.objectContaining({ key: "D-4" }),
+    });
+  });
+
+  test("dependents are indexed across lanes", () => {
+    const model = buildRows(sample());
+    expect(model.dependents.get("D-2")).toEqual(["D-3", "D-7"]);
+  });
+});
+
+describe("filter", () => {
+  test("parses words, labels and types", () => {
+    expect(parseFilter("  Pulse label:ui TYPE:Bug  drawer ")).toEqual({
+      words: ["pulse", "drawer"],
+      labels: ["ui"],
+      types: ["bug"],
+    });
+    expect(parseFilter("x", ["story"]).types).toEqual(["story"]);
+  });
+
+  const count = (text: string, types: string[] = []) =>
+    buildRows(sample(), { filter: parseFilter(text, types) }).shown;
+
+  test("words match the key or title, all of them, any case", () => {
+    expect(count("d-7")).toBe(1);
+    expect(count("title of")).toBe(5);
+    expect(count("title d-3")).toBe(1);
+  });
+
+  test("labels must all be present; types are any of", () => {
+    expect(count("label:ui")).toBe(1);
+    expect(count("label:ui label:api")).toBe(0);
+    expect(count("type:bug")).toBe(1);
+    expect(count("", ["bug", "task"])).toBe(6);
+  });
+});
+
+describe("geometry and hit test", () => {
+  test("open columns share the width, at least the minimum; collapsed ones are narrow", () => {
+    const wide = geometry(COLUMNS, 1200);
+    const share = Math.floor((1200 - SIZES.lane - SIZES.collapsedColumn) / 3);
+    expect(wide.columns.map((b) => b.width)).toEqual([SIZES.collapsedColumn, share, share, share]);
+    expect(wide.columns[1]?.x).toBe(SIZES.lane + SIZES.collapsedColumn);
+    const narrow = geometry(COLUMNS, 400);
+    expect(narrow.columns[1]?.width).toBe(SIZES.column);
+    expect(narrow.width).toBe(SIZES.lane + SIZES.collapsedColumn + 3 * SIZES.column);
+  });
+
+  test("finds the card, the lane, a count or nothing under the pointer", () => {
+    const model = buildRows(sample());
+    const geo = geometry(model.columns, 1200);
+    const todo = geo.columns[1] as (typeof geo.columns)[number];
+    const y = (row: number) => row * SIZES.row + 5;
+    expect(hitTest(model.rows, geo, todo.x + 10, y(1))).toMatchObject({
+      kind: "card",
+      card: { key: "D-4" },
+    });
+    expect(hitTest(model.rows, geo, 5, y(2))).toMatchObject({
+      kind: "lane",
+      row: { lane: { id: NO_PARENT } },
+    });
+    expect(hitTest(model.rows, geo, SIZES.lane + 5, y(0))).toMatchObject({
+      kind: "count",
+      column: { id: "triage" },
+    });
+    expect(hitTest(model.rows, geo, todo.x + 10, y(3))).toMatchObject({ kind: "empty" });
+    expect(hitTest(model.rows, geo, todo.x + 10, y(4))).toBeNull();
+    expect(hitTest(model.rows, geo, geo.width + 1, y(0))).toBeNull();
+  });
+});
+
+describe("hovering", () => {
+  test("highlights dependencies and dependents", () => {
+    const model = buildRows(sample());
+    const lit = highlight(model, "D-3");
+    expect([...lit.dependencies]).toEqual(["D-2"]);
+    expect([...lit.dependents]).toEqual([]);
+    expect([...highlight(model, "D-2").dependents]).toEqual(["D-3", "D-7"]);
+    expect(highlight(model, null).hovered).toBeNull();
+    expect(highlight(model, "NOPE-1").hovered).toBeNull();
+  });
+
+  test("the status line names what a card needs and what needs it", () => {
+    const model = buildRows(sample());
+    expect(describeCard(model, "D-3", NOW)).toBe("D-3  Title of D-3  ·  needs D-2 ⛔");
+    expect(describeCard(model, "D-2", NOW)).toBe("D-2  Title of D-2  ·  needed by D-3, D-7");
+  });
+});
+
+describe("cards", () => {
+  test("every card state has a glyph", () => {
+    expect(GLYPHS).toEqual({
+      ready: "◌",
+      working: "●",
+      blocked: "⛔",
+      review: "◐",
+      deferred: "⏲",
+      done: "✓",
+      cancelled: "⊘",
+    });
+  });
+
+  test("badges: node, risk, not before, due and missing criteria", () => {
+    const c = card("D-1", {
+      node: "gpu-box",
+      risk: "high",
+      not_before: "2026-12-03",
+      due: "2026-11-30",
+      no_criteria: true,
+    });
+    expect(badges(c, NOW).map((b) => [b.text, b.colour])).toEqual([
+      ["node:gpu-box", "muted"],
+      ["high", "blocked"],
+      ["⏲ 3 Dec", "dim"],
+      ["⏰ 30 Nov", "blocked"],
+      ["⚠", "blocked"],
+    ]);
+  });
+
+  test("a passed not-before and the due date of a closed card aren't shown", () => {
+    const c = card("D-1", { not_before: "2026-11-01", due: "2026-12-24", state: "done" });
+    expect(badges(c, NOW)).toEqual([]);
+    expect(badges({ ...c, state: "ready" }, NOW).map((b) => b.text)).toEqual(["⏰ 24 Dec"]);
+  });
+
+  test("short dates", () => {
+    expect(shortDate(new Date(2026, 11, 1, 9, 5).toISOString(), NOW)).toBe("09:05");
+    expect(shortDate("2026-12-01", NOW)).toBe("1 Dec");
+    expect(shortDate("2027-01-02", NOW)).toBe("2 Jan 2027");
+    expect(shortDate("soon", NOW)).toBe("soon");
+  });
+
+  test("progress text", () => {
+    expect(progressText(progress(3, 7))).toBe("3/7");
+    expect(progressText(progress(0, 0))).toBe("–");
+  });
+});
+
+describe("props", () => {
+  test("the project comes from props, if it is a name", () => {
+    expect(projectFromProps({ project: "dash" })).toBe("dash");
+    expect(projectFromProps({ project: "" })).toBeNull();
+    expect(projectFromProps({ project: 3 })).toBeNull();
+    expect(projectFromProps(null)).toBeNull();
+    expect(boardPath("a b")).toBe("/v1/projects/a%20b/board");
+  });
+});
+
+// The acceptance criterion: a 300-ticket project scrolls smoothly. Scrolling
+// only draws the rows on screen (a virtual list of equal rows); what the
+// script does per frame is the visible slice, and the rows are built once per
+// board, filter or collapse.
+describe("a 300-ticket project", () => {
+  let dir: string;
+  let store: Store;
+  let data: EngineBoard;
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "board-view-"));
+    await generateFixture(dir, { projects: 1, tickets: 300, git: false });
+    store = await Store.open({ dataDir: dir });
+    const project = store.projects()[0];
+    if (!project) throw new Error("the fixture has no project");
+    data = engineBoard(store, project, FIXTURE_NOW);
+  });
+
+  afterAll(async () => {
+    await store?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("the engine's board is what the view reads", () => {
+    const view: Board = data;
+    expect(view.lanes.length).toBeGreaterThan(10);
+  });
+
+  test("every card is on exactly one row, in its lane and column", () => {
+    const model = buildRows(data);
+    const seen = new Map<string, number>();
+    for (const row of model.rows) {
+      row.cells.forEach((cell, i) => {
+        if (cell?.kind !== "card") return;
+        seen.set(cell.card.key, (seen.get(cell.card.key) ?? 0) + 1);
+        expect(cell.card.status).toBe(model.columns[i]?.id as string);
+      });
+    }
+    const collapsedCards = data.lanes.reduce(
+      (n, lane) =>
+        n +
+        data.columns
+          .filter((c) => c.collapsed)
+          .reduce((m, c) => m + (lane.cells[c.id]?.length ?? 0), 0),
+      0,
+    );
+    expect(seen.size + collapsedCards).toBe(model.total);
+    expect([...seen.values()].every((n) => n === 1)).toBe(true);
+  });
+
+  test("rows build in a few milliseconds; a frame touches only the visible rows", () => {
+    const started = performance.now();
+    for (let i = 0; i < 20; i++) buildRows(data, { filter: parseFilter(i % 2 ? "task" : "") });
+    const perBuild = (performance.now() - started) / 20;
+    expect(perBuild).toBeLessThan(10);
+
+    const model = buildRows(data);
+    expect(model.rows.length).toBeGreaterThan(100);
+    const viewport = 900;
+    const visible = Math.ceil(viewport / SIZES.row) + 1;
+    expect(visible).toBeLessThan(model.rows.length / 3);
+    // Hit-testing every pointer move is constant work.
+    const geo = geometry(model.columns, 1400);
+    const t0 = performance.now();
+    for (let y = 0; y < model.rows.length * SIZES.row; y += 7) hitTest(model.rows, geo, 600, y);
+    expect(performance.now() - t0).toBeLessThan(50);
+  });
+});
