@@ -1,6 +1,6 @@
 /** Schedule files (§5.5, §10): `schedules/<id>.md`. */
 import { z } from "zod";
-import { IdSchema } from "./common.ts";
+import { DateTimeSchema, IdSchema } from "./common.ts";
 import { checkTicketFields, ticketFieldShape } from "./ticket.ts";
 
 /** Ticket fields a template can't set: the engine assigns them when it creates the ticket. */
@@ -73,3 +73,28 @@ export type ScheduleFrontMatter = z.infer<typeof ScheduleFrontMatterSchema>;
 /** A schedule: its front matter and the template ticket's body. */
 export const ScheduleSchema = scheduleFrontMatterObject.extend({ body: z.string() });
 export type Schedule = z.infer<typeof ScheduleSchema>;
+
+/**
+ * What the scheduler last did for a schedule (§10), in `runtime/schedules.json`:
+ * the latest cron time it handled (ran, skipped, or passed while the schedule
+ * was disabled), and the cron, time zone and `enabled` it was handled with.
+ * When those change, the schedule starts again from the time of the change,
+ * so an edit never counts as missed runs.
+ */
+export const ScheduleRunSchema = z.strictObject({
+  cron: z.string(),
+  timezone: z.string(),
+  enabled: z.boolean(),
+  last_run: DateTimeSchema,
+});
+export type ScheduleRun = z.infer<typeof ScheduleRunSchema>;
+
+/** `runtime/schedules.json`: {@link ScheduleRun}s by project slug and schedule id. */
+export const ScheduleRunsFileSchema = z.record(IdSchema, z.record(IdSchema, ScheduleRunSchema));
+export type ScheduleRunsFile = z.infer<typeof ScheduleRunsFileSchema>;
+
+/**
+ * A schedule as the API shows it (§13.3): the file's fields and body, and its
+ * next cron time if it is enabled (`null` when disabled or it never runs).
+ */
+export type ScheduleView = Schedule & { next_run: string | null };

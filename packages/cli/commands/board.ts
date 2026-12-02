@@ -22,7 +22,7 @@ export const PROJECT_USAGE = `Usage: board project add <slug> --name <name> --ke
                          [--base-branch <branch>] [--default-node <node>]
                          [--max-agents <n>]`;
 
-const TICKET_FIELDS_USAGE = `  --type <epic|story|task|bug>   --title <text>
+export const TICKET_FIELDS_USAGE = `  --type <epic|story|task|bug>   --title <text>
   --body <text> | --body-file <path>
   --parent <KEY>   --depends-on <KEY,…>   --label <label,…>
   --priority <1-4>   --risk <low|medium|high>   --agent <auto|never|…>
@@ -46,7 +46,7 @@ export const WORKFLOW_USAGE = `Usage: board workflow show <project>
 validate without --file checks the project's workflow as the engine loaded
 it; with --file it checks that file as the project's workflow.toml.`;
 
-const FIELD_FLAGS = {
+export const FIELD_FLAGS = {
   type: "string",
   title: "string",
   body: "string",
@@ -62,7 +62,7 @@ const FIELD_FLAGS = {
 } as const;
 
 /** The editable fields `--clear` can set to `null` (§13.3). */
-const CLEARABLE = ["parent", "depends_on", "labels", "risk", "not_before", "due"] as const;
+export const CLEARABLE = ["parent", "depends_on", "labels", "risk", "not_before", "due"] as const;
 
 interface TicketDetail {
   project: string;
@@ -251,7 +251,7 @@ async function ticketMove(argv: readonly string[], context: CliContext): Promise
 }
 
 /** The editable ticket fields given on the command line (§13.3). */
-async function ticketFields(args: ParsedArgs): Promise<Record<string, unknown>> {
+export async function ticketFields(args: ParsedArgs): Promise<Record<string, unknown>> {
   const fields: Record<string, unknown> = {};
   setString(fields, args, "type", "type");
   setString(fields, args, "title", "title");
@@ -432,7 +432,7 @@ async function workflowValidate(args: ParsedArgs, context: CliContext): Promise<
   return valid ? 0 : 1;
 }
 
-function print(context: CliContext, json: unknown, lines: readonly string[]): void {
+export function print(context: CliContext, json: unknown, lines: readonly string[]): void {
   if (context.json) context.out(JSON.stringify(json));
   else for (const line of lines) context.out(line);
 }
@@ -455,7 +455,7 @@ function required(args: ParsedArgs, flag: string, usage: string): string {
   return value;
 }
 
-function setString(
+export function setString(
   target: Record<string, unknown>,
   args: ParsedArgs,
   flag: string,
@@ -470,7 +470,7 @@ function integer(flag: string, value: string): number {
   return Number(value);
 }
 
-function unknown(command: string, sub: string | undefined, usage: string): UsageError {
+export function unknown(command: string, sub: string | undefined, usage: string): UsageError {
   return new UsageError(
     sub === undefined ? usage : `unknown command ${command} ${sub}\n\n${usage}`,
   );

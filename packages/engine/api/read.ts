@@ -25,7 +25,8 @@ export function readRoutes(router: Router, context: ApiContext): void {
 
   router.get("/v1/pulse", () => {
     const at = now();
-    return json(pulse(store, inboxItems(store, at), context.nextRunOf ?? (() => null), at));
+    const nextRunOf = context.nextRunOf ?? context.scheduler?.nextRunOf ?? (() => null);
+    return json(pulse(store, inboxItems(store, at), nextRunOf, at));
   });
 
   router.get("/v1/inbox", ({ url }) => {

@@ -20,6 +20,7 @@ import { NodesService } from "./nodes/service.ts";
 import { Topology } from "./nodes/topology.ts";
 import { HcRuntime } from "./runtime/hc-runtime.ts";
 import type { NodeRuntime } from "./runtime/types.ts";
+import { Scheduler } from "./schedule/scheduler.ts";
 import { isNotFound } from "./store/keys.ts";
 import { Store, type StoreOptions } from "./store/store.ts";
 import { pruneStoredInbox } from "./views/inbox.ts";
@@ -95,6 +96,8 @@ export interface Engine {
   nodes: NodesService;
   /** Starts runs for ready tickets (§7.1, §7.6). */
   dispatcher: Dispatcher;
+  /** Creates tickets from recurring schedules (§10). */
+  scheduler: Scheduler;
   stop(): Promise<void>;
 }
 
@@ -124,6 +127,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     },
   });
   let nodes: NodesService | undefined;
+  const scheduler = new Scheduler({ store, now });
   try {
     // Workflows changed while the engine was stopped (§6.4), then notices
     // that no longer hold, the moves' included (§11).
@@ -135,6 +139,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     nodes = new NodesService(topology, runtime, { now });
     const server = startServer({
       store,
+      scheduler,
       humanToken,
       nodes,
       runtime,
@@ -155,12 +160,16 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       ...(options.dispatchInterval !== undefined ? { intervalMs: options.dispatchInterval } : {}),
     });
     dispatcher.start();
+    // The first check makes the runs missed while the engine was stopped (§10).
+    scheduler.start();
     return {
       store,
       server,
       nodes: started,
       dispatcher,
+      scheduler,
       stop: async () => {
+        await scheduler.stop();
         await dispatcher.stop();
         started.stop();
         await server.stop();
@@ -169,6 +178,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     };
   } catch (error) {
     nodes?.stop();
+    await scheduler.stop();
     await store.close();
     throw error;
   }

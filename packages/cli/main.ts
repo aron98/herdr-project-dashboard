@@ -17,6 +17,7 @@ import {
   workflowCommand,
 } from "./commands/board.ts";
 import { engineCommand, initCommand } from "./commands/engine.ts";
+import { scheduleCommand } from "./commands/schedule.ts";
 import { submitCommand } from "./commands/submit.ts";
 import type { CliContext } from "./context.ts";
 
@@ -29,6 +30,7 @@ Commands:
   ticket new | show | list | edit | move
   inbox [dismiss <id>]       The ranked inbox
   workflow show | validate <project>
+  schedule list | show | new | edit | enable | disable | delete
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
 
 Every command takes --json to print the engine's answer as JSON.
@@ -47,6 +49,7 @@ const COMMANDS: Record<string, Command> = {
   ticket: ticketCommand,
   inbox: inboxCommand,
   workflow: workflowCommand,
+  schedule: scheduleCommand,
   submit: submitCommand,
 };
 

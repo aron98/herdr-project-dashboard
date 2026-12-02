@@ -8,6 +8,7 @@
     "./main": "./main.ts"
   },
   "dependencies": {
-    "@herdr-board/core": "workspace:*"
+    "@herdr-board/core": "workspace:*",
+    "croner": "11.0.1"
   }
 }

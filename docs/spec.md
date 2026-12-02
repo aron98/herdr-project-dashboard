@@ -577,11 +577,13 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── runs.jsonl                run records (§7)
     ├── inbox.json                inbox notices and dismissals (§11)
     ├── entered.json              when the engine moved tickets into their states (§11)
+    ├── schedules.json            the latest cron time handled per schedule (§10)
     └── engine.lock
 ```
 
-`runtime/inbox.json` and `runtime/entered.json` are the engine's own; one
-that is invalid is reported and never written over (§5.6).
+`runtime/inbox.json`, `runtime/entered.json` and `runtime/schedules.json`
+are the engine's own; one that is invalid is reported and never written over
+(§5.6).
 
 Global configuration lives separately, in `~/.config/herdr-board/`:
 `config.toml` (§12.1) and an optional `workflow.toml` that replaces the
@@ -1453,7 +1455,26 @@ Whether the default should be `merge` or `none` is open question Q1.
   If `skip_if_open` holds and a ticket from this schedule isn't done or
   cancelled, the run is skipped and an inbox item `schedule_skipped` is raised.
 - **Missed runs:** if the engine was not running at a scheduled time, it
-  creates at most **one** ticket for the missed runs when it starts again.
+  creates at most **one** ticket for the missed runs when it starts again,
+  with the latest missed time's `{{date}}`; `skip_if_open` applies to it as
+  to any run. The engine records, per schedule, the latest cron time it
+  handled (ran, skipped, or passed while the schedule was disabled) in
+  `runtime/schedules.json`. A schedule it has no record of, or whose `cron`
+  or time zone changed or that was switched on (`enabled`), starts from the
+  time the engine sees it: neither a new schedule nor an edit counts as
+  missed runs. While that file is invalid, the records are kept in memory
+  only, and after a restart every schedule starts from then.
+- **`{{date}}`** is the run's cron time as `YYYY-MM-DD` in the schedule's
+  time zone, filled into every string of the template and its body.
+- A run that can't create its ticket (`spawn_into` isn't a state of the
+  project's workflow, the template makes an invalid ticket) and a `cron`
+  that can't be parsed are problems of the schedule's file in the engine's
+  status until the next run succeeds or the schedule changes (any of its
+  fields, its template or its body).
+- A run's record is saved right after the run: if the engine stops between
+  creating the ticket and saving the record, it makes that run again when it
+  starts, so the ticket can be created twice. The window is short, and a
+  duplicate is easier to notice and cancel than a lost run.
 - **Deferred:** `not_before` makes the guard `not_before_passed` fail until
   that date. A date without a time starts at midnight in the host's time
   zone, as schedules default to. The card shows `⏲ <date>`.
@@ -1797,7 +1818,7 @@ and wait a second before reconnecting.
 | `POST /v1/runs/:id/restart` / `cancel` | Act on a stopped or running run |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
-| `GET /v1/projects/:slug/schedules` / `POST` / `PATCH` / `DELETE` | Schedules |
+| `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `GET /v1/drafts/:id` / `POST /v1/drafts/:id/accept` / `DELETE` | Drafts |
 | `GET /v1/events?since=` / `GET /v1/events/ws` | Change feed: long poll / WebSocket |
@@ -1855,6 +1876,21 @@ with the author `human`:
   can't be counted a 503 `node_unavailable`. With a run token, `GET
   /v1/tickets/:key` and `GET /v1/projects/:slug` read the run's ticket and
   project.
+- Schedules (§5.5): `GET /v1/projects/:slug/schedules` answers
+  `{ schedules }` and `GET /v1/projects/:slug/schedules/:id` answers
+  `{ schedule }`, each with the file's fields, its `body` and `next_run`
+  (the next cron time, `null` while disabled). `POST
+  /v1/projects/:slug/schedules` takes the fields and the template's `body`
+  and answers `201 { schedule }`; `PATCH /v1/projects/:slug/schedules/:id`
+  takes a JSON merge patch and answers `{ schedule }`; the `id` can't
+  change. A schedule that breaks §5.5 (a field, a template that sets `key`,
+  `status`, `created`, `updated`, `schedule` or `discovered_from`, a `cron`
+  the engine can't parse in its time zone, a `spawn_into` that isn't a state
+  of the project's workflow) is a 400 `invalid_schedule` with
+  `details.problems`; an id in use a 409 `schedule_exists`. `DELETE
+  /v1/projects/:slug/schedules/:id` deletes the file and answers `{ id,
+  deleted: true }`; the tickets it created stay. A new or changed schedule
+  starts from the time of the write (§10).
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`.
@@ -1945,7 +1981,8 @@ is how the control node reaches the worker, for `board nodes connect` (§7.10).
 
 `board` mirrors the API: `board init`, `board project add`, `board ticket new
 | show | list | edit | move`, `board submit`, `board review submit`,
-`board draft submit`, `board plan`, `board schedule …`, `board inbox`,
+`board draft submit`, `board plan`, `board schedule list | show | new |
+edit | enable | disable | delete`, `board inbox`,
 `board workflow show | validate`, `board engine start | status | install`,
 `board nodes connect`, `board attach`, `board token rotate`, `board doctor`.
 All commands support `--json`, which prints the API's answer (or its error
@@ -1956,7 +1993,11 @@ data folder as a git repository. `board ticket move` names the reasons and
 the failed guard of a refused transition. `board workflow validate
 <project>` reports the problems the engine found in the project's
 workflow (and the global one); with `--file` it checks a file as the
-project's `workflow.toml` without changing anything.
+project's `workflow.toml` without changing anything. `board schedule new`
+and `edit` take the template's fields as `board ticket` does, and the
+schedule's own as `--cron`, `--timezone`, `--spawn-into`, `--enabled` and
+`--skip-if-open` (`true` or `false`); `enable` and `disable` switch
+`enabled`.
 
 ---
 
