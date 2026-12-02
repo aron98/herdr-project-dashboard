@@ -209,7 +209,8 @@ and dark themes (checked with `herdr-app shot`).
   `GET /v1/tickets/:key/transitions`; a rejected move springs back with a
   toast.
 - `board-ticket` dialog: Details (editable), Dependencies, History; Review and
-  Runs tabs show placeholders until M5 and M6.
+  Runs tabs show placeholders until M5 and M6. It also opens as a tab
+  (`props: {ticket, tab}`), which is how toasts open it (§3.2, D53).
 - Virtual lists for large columns.
 
 **Done when:** a 300-ticket project scrolls smoothly; every card move is
