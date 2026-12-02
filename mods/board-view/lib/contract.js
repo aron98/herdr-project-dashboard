@@ -441,6 +441,8 @@
  * @property {string | null} branch
  * @property {RunState} state
  * @property {string} [summary]
+ * @property {DateTime} [submitted_at]
+ * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at
  */

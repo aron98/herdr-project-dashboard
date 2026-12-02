@@ -46,6 +46,13 @@ export const RunSchema = z
     state: RunStateSchema,
     /** The one-line summary from `board submit`. */
     summary: z.string().optional(),
+    /**
+     * When the agent submitted its work (`board submit`, §7.6). The run stays
+     * unfinished until its agent goes idle (§7.8).
+     */
+    submitted_at: DateTimeSchema.optional(),
+    /** Why the run failed before or while starting (§7.5, §7.6), for the person. */
+    error: z.string().optional(),
     started_at: DateTimeSchema,
     ended_at: DateTimeSchema.nullable(),
   })
