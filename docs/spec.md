@@ -317,13 +317,16 @@ each mod. It copies rather than symlinks, because the app reloads a mod in
 place when its files change but not through a symlink: after an update the
 person runs `board mods install` again, and it rewrites only the files that
 changed. Running it again changes nothing that is up to date and puts the
-drawer back if it was taken out of the layout install used. It never
+drawer back if it was taken out of the layout install used.
+`--layout <name>` naming another layout moves the drawer: install takes it
+out of the old layout as uninstall would (asking about a clone it made or a
+switch), then adds it to the new one. It never
 overwrites a mod folder it didn't install, and asks before replacing a
 symlinked one. A no is remembered: install doesn't ask that question again
 (a used key, cloning or switching layouts, a symlinked mod) unless run with
 `--ask-again`. `--yes` answers yes to every question, those answered no
 before included; without a terminal and `--yes`, each answer is no and isn't
-remembered. `board mods uninstall` takes out exactly what install added:
+remembered, and the noes remembered before stay. `board mods uninstall` takes out exactly what install added:
 the copied files and those the app wrote beside them, the keys it bound (a
 taken key gets its old action back; one the person rebound since stays), and
 the drawer; a layout it cloned is deleted after asking, switching back first

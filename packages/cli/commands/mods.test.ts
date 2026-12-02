@@ -279,6 +279,28 @@ describe("board mods install", () => {
     expect((await keysOf()).global["cmd-shift-i"]).toBe("mod.open:board-inbox");
   });
 
+  test("a run that can't ask, even with --ask-again, keeps the earlier noes", async () => {
+    await symlink(join(modsDir, "board-pulse"), join(appHome, "mods", "board-pulse"));
+    // No to the symlink, no to the key.
+    await install([false, false]);
+    const recordOf = async () =>
+      JSON.parse(await readFile(join(configDir, "mods-install.json"), "utf8")).homes[appHome];
+    const declined = (await recordOf()).declined;
+    expect(Object.keys(declined.symlinks)).toEqual(["board-pulse"]);
+    expect(declined.keys).toHaveLength(1);
+    const blind = await install([undefined, undefined], "--ask-again");
+    expect(blind.questions).toHaveLength(2);
+    expect((await recordOf()).declined).toEqual(declined);
+    // So the next run still doesn't ask.
+    const again = await install([true, true]);
+    expect(again.questions).toEqual([]);
+    expect((await lstat(join(appHome, "mods", "board-pulse"))).isSymbolicLink()).toBe(true);
+    expect(await readFile(join(appHome, "keys.json"), "utf8")).toBe(KEYS_TEXT);
+    // A yes asked again does replace a no.
+    await install([true, true], "--ask-again");
+    expect((await recordOf()).declined).toBeUndefined();
+  });
+
   test("--yes takes a key the person said no to before", async () => {
     await install([false]);
     const run = await install([], "--yes");
@@ -579,6 +601,72 @@ describe("Herdr's own layout shown", () => {
   });
 });
 
+describe("--layout naming another layout than install used", () => {
+  const OTHER_TEXT = MAIN_TEXT.replace('"root"', '"other-root"');
+  beforeEach(async () => {
+    await writeFile(join(appHome, "layouts", "other.json"), OTHER_TEXT);
+  });
+
+  test("moves the drawer from the person's layout to the other one", async () => {
+    const before = await snapshot(appHome);
+    await install([true]);
+    expect(pulseOn(await layoutOf("mine"))).toHaveLength(1);
+    const run = await install([], "--layout", "other");
+    expect(run.code).toBe(0);
+    expect(run.out).toContain("- the pulse drawer: moving it from the layout mine to other");
+    expect(run.out).toContain("✓ layout other: added the pulse drawer");
+    // The old layout is byte for byte as it was before install.
+    expect(await readFile(join(appHome, "layouts", "mine.json"), "utf8")).toBe(
+      before["layouts/mine.json"] as string,
+    );
+    expect(pulseOn(await layoutOf("other"))).toHaveLength(1);
+    // Running again without --layout keeps it there.
+    const again = await install();
+    expect(again.out).toContain("✓ layout other: has the pulse drawer");
+    await uninstall();
+    expect(await snapshot(appHome)).toEqual(before);
+  });
+
+  test("from a clone install made: asks to delete it and switch back, then adds the drawer", async () => {
+    shown = "main";
+    await writeFile(join(appHome, "shared.json"), JSON.stringify({ layout: "main" }));
+    const before = await snapshot(appHome);
+    await install([true, true]);
+    expect(shown).toBe("main-board");
+    const run = await install([true], "--layout", "other");
+    expect(run.code).toBe(0);
+    expect(run.questions).toEqual([
+      `board mods install cloned Herdr's "main" layout as "main-board". Delete "main-board" and switch back to "main"?`,
+    ]);
+    expect(existsSync(join(appHome, "layouts", "main-board.json"))).toBe(false);
+    expect(shown).toBe("main");
+    expect(pulseOn(await layoutOf("other"))).toHaveLength(1);
+    await uninstall();
+    expect(await snapshot(appHome)).toEqual(before);
+  });
+
+  test("Herdr's layout whose clone install already uses isn't a move", async () => {
+    shown = "main";
+    await install([true, true]);
+    const after = await snapshot(appHome);
+    const run = await install([], "--layout", "main");
+    expect(run.questions).toEqual([]);
+    expect(run.out).toContain("✓ layout main-board: has the pulse drawer");
+    expect(await snapshot(appHome)).toEqual(after);
+  });
+
+  test("an old layout it can't take the drawer out of: says so, and changes nothing", async () => {
+    await install([true]);
+    await writeFile(join(appHome, "layouts", "mine.json"), "{ not json");
+    const run = await install([], "--layout", "other");
+    expect(run.code).toBe(1);
+    expect(run.out).toContain(
+      "✗ couldn't take the pulse drawer out of the layout mine, so it stays there",
+    );
+    expect(await readFile(join(appHome, "layouts", "other.json"), "utf8")).toBe(OTHER_TEXT);
+  });
+});
+
 describe("board mods uninstall", () => {
   test("removes exactly what install added: the home is byte for byte as before", async () => {
     const before = await snapshot(appHome);
@@ -590,6 +678,8 @@ describe("board mods uninstall", () => {
     expect(run.out).toContain('✓ key cmd-shift-i (global): back to "app.help"');
     expect(await snapshot(appHome)).toEqual(before);
     expect(existsSync(join(configDir, "mods-install.json"))).toBe(false);
+    // The record's folder, which install made, goes too.
+    expect(existsSync(configDir)).toBe(false);
   });
 
   test("a mods folder install made goes too", async () => {
@@ -666,6 +756,15 @@ describe("the command line", () => {
     expect((await board(["install", "extra"])).err[0]).toStartWith(
       "board: unexpected argument extra",
     );
+  });
+
+  test("a flag after --ask-again is still read", async () => {
+    const run = await board(["install", "--from", modsDir, "--no-check", "--ask-again", "--json"]);
+    expect(run.err).toEqual([]);
+    expect(run.code).toBe(0);
+    expect(JSON.parse(run.out[0] as string).problems).toEqual([]);
+    const help = await board(["install", "--ask-again", "--help"]);
+    expect(help.out[0]).toStartWith("Usage: board mods install | uninstall");
   });
 
   test("a flag after --yes is still read: --json and --help aren't taken as its value", async () => {

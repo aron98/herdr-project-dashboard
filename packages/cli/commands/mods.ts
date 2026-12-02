@@ -21,7 +21,8 @@ Options:
                      and switch layouts), also those answered no before
   --ask-again        Ask again what you answered no to before (install
                      remembers a no and doesn't ask it again)
-  --layout <name>    The layout for the pulse drawer (default: the one shown)
+  --layout <name>    The layout for the pulse drawer (default: the one shown,
+                     or the one install used before; another one moves it)
   --app-home <dir>   The Herdr app's home (default: HERDR_APP_HOME, else
                      ~/.config/herdr-app)
   --from <dir>       Install the mods from this folder (default: this
