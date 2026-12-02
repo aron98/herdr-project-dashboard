@@ -3,14 +3,28 @@
  * `/v1/tickets/:key`. Segments starting with `:` match one non-empty path
  * segment and are passed to the handler, decoded.
  */
+import type { Run } from "@herdr-board/core";
 import { methodNotAllowed, notFound } from "./errors.ts";
 
 export type Params = Record<string, string>;
+
+/** Who made a request (§13.2): the person with the human token, or one run with its run token. */
+export type Caller = { type: "human" } | { type: "run"; run: Run };
 
 export interface RouteContext {
   request: Request;
   url: URL;
   params: Params;
+  /** The human when left out (tests calling a handler directly). */
+  caller?: Caller;
+}
+
+export interface RouteOptions {
+  /**
+   * A run token may use the route (§13.2), for its own ticket (`:key`) and
+   * project (`:slug`) only. Other routes are for the human token.
+   */
+  runToken?: boolean;
 }
 
 export type Handler = (context: RouteContext) => Response | Promise<Response>;
@@ -19,46 +33,60 @@ interface Route {
   method: string;
   segments: string[];
   handler: Handler;
+  runToken: boolean;
+}
+
+export interface Match {
+  handler: Handler;
+  params: Params;
+  /** See {@link RouteOptions.runToken}. */
+  runToken: boolean;
 }
 
 export class Router {
   private readonly routes: Route[] = [];
 
-  add(method: string, pattern: string, handler: Handler): this {
+  add(method: string, pattern: string, handler: Handler, options: RouteOptions = {}): this {
     if (!pattern.startsWith("/")) throw new Error(`a route pattern starts with /: ${pattern}`);
-    this.routes.push({ method: method.toUpperCase(), segments: split(pattern), handler });
+    this.routes.push({
+      method: method.toUpperCase(),
+      segments: split(pattern),
+      handler,
+      runToken: options.runToken ?? false,
+    });
     return this;
   }
 
-  get(pattern: string, handler: Handler): this {
-    return this.add("GET", pattern, handler);
+  get(pattern: string, handler: Handler, options?: RouteOptions): this {
+    return this.add("GET", pattern, handler, options);
   }
-  post(pattern: string, handler: Handler): this {
-    return this.add("POST", pattern, handler);
+  post(pattern: string, handler: Handler, options?: RouteOptions): this {
+    return this.add("POST", pattern, handler, options);
   }
-  put(pattern: string, handler: Handler): this {
-    return this.add("PUT", pattern, handler);
+  put(pattern: string, handler: Handler, options?: RouteOptions): this {
+    return this.add("PUT", pattern, handler, options);
   }
-  patch(pattern: string, handler: Handler): this {
-    return this.add("PATCH", pattern, handler);
+  patch(pattern: string, handler: Handler, options?: RouteOptions): this {
+    return this.add("PATCH", pattern, handler, options);
   }
-  delete(pattern: string, handler: Handler): this {
-    return this.add("DELETE", pattern, handler);
+  delete(pattern: string, handler: Handler, options?: RouteOptions): this {
+    return this.add("DELETE", pattern, handler, options);
   }
 
   /**
    * Finds the handler for a request. Throws 404 if no route matches the path,
    * 405 if routes match the path but not the method. `HEAD` falls back to `GET`.
    */
-  match(method: string, pathname: string): { handler: Handler; params: Params } {
+  match(method: string, pathname: string): Match {
     const path = split(pathname);
     const allowed = new Set<string>();
-    let get: { handler: Handler; params: Params } | undefined;
+    let get: Match | undefined;
     for (const route of this.routes) {
       const params = matchSegments(route.segments, path);
       if (!params) continue;
-      if (route.method === method) return { handler: route.handler, params };
-      if (method === "HEAD" && route.method === "GET") get ??= { handler: route.handler, params };
+      const found = { handler: route.handler, params, runToken: route.runToken };
+      if (route.method === method) return found;
+      if (method === "HEAD" && route.method === "GET") get ??= found;
       allowed.add(route.method);
     }
     if (get) return get;

@@ -39,6 +39,14 @@ export function unauthorized(message = "a valid bearer token is required"): ApiE
   return new ApiError(401, "unauthorized", message);
 }
 
+export function forbidden(
+  message: string,
+  code = "forbidden",
+  details?: Record<string, unknown>,
+): ApiError {
+  return new ApiError(403, code, message, details);
+}
+
 export function notFound(message = "not found", details?: Record<string, unknown>): ApiError {
   return new ApiError(404, "not_found", message, details);
 }
