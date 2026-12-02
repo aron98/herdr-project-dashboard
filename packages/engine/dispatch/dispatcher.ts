@@ -1,0 +1,156 @@
+/**
+ * The dispatcher (§7.1, §7.6): whenever something relevant changes, and at
+ * least every 30 seconds, it starts runs for the ready tickets of every
+ * project, in dispatch order, while the limits allow.
+ */
+import type { NodesResponse, NodesService } from "../nodes/service.ts";
+import type { Topology } from "../nodes/topology.ts";
+import type { NodeRuntime } from "../runtime/types.ts";
+import type { Store } from "../store/store.ts";
+import { planDispatch } from "./placement.ts";
+import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
+
+/** How often the dispatcher looks at least (§7.1). */
+export const DISPATCH_INTERVAL_MS = 30_000;
+
+/** Runs one pass may start per project, so a bug can't start runs without end. */
+const MAX_STARTS_PER_PASS = 100;
+
+export interface DispatcherOptions {
+  store: Store;
+  runtime: NodeRuntime;
+  /** Node reachability (§7.3); the dispatcher uses its latest check. */
+  nodes: Pick<NodesService, "latest" | "check"> & { topology: Topology };
+  configDir: string;
+  /** `BOARD_URL` for agents; a function when it is known only once the server listens. */
+  engineUrl: string | (() => string);
+  now?: () => Date;
+  intervalMs?: number;
+  /** Errors of a pass. Logs to stderr by default. */
+  onError?: (error: unknown) => void;
+  delivery?: StartRunOptions["delivery"];
+}
+
+export class Dispatcher {
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private unsubscribe: (() => void) | undefined;
+  /** The pass under way, and whether another was asked for meanwhile. */
+  private running: Promise<StartRunResult[]> | undefined;
+  private again = false;
+  private stopped = false;
+  /** Background task deliveries (`task = "send"`). */
+  private readonly deliveries = new Set<Promise<void>>();
+  private readonly now: () => Date;
+  private readonly onError: (error: unknown) => void;
+
+  constructor(private readonly options: DispatcherOptions) {
+    this.now = options.now ?? (() => new Date());
+    this.onError = options.onError ?? ((error) => console.error("dispatcher:", error));
+  }
+
+  /** Runs a pass now, after every change, and every `intervalMs`, until {@link stop}. */
+  start(): void {
+    this.stopped = false;
+    this.unsubscribe?.();
+    this.unsubscribe = this.options.store.changes.subscribe(() => this.poke());
+    if (this.timer !== undefined) clearInterval(this.timer);
+    this.timer = setInterval(() => this.poke(), this.options.intervalMs ?? DISPATCH_INTERVAL_MS);
+    this.poke();
+  }
+
+  /** Stops; resolves once the pass under way is over. */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    if (this.timer !== undefined) clearInterval(this.timer);
+    this.timer = undefined;
+    this.again = false;
+    await this.running?.catch(() => {});
+  }
+
+  /** Asks for a pass; one under way is followed by one more. */
+  poke(): void {
+    if (this.stopped) return;
+    if (this.running) {
+      this.again = true;
+      return;
+    }
+    this.pass().catch(this.onError);
+  }
+
+  /** Resolves once every `send` task delivery started so far has settled; for tests. */
+  async delivered(): Promise<void> {
+    while (this.deliveries.size > 0) await Promise.allSettled([...this.deliveries]);
+  }
+
+  /**
+   * One pass over every project: starts runs for ready tickets in dispatch
+   * order while the limits allow (§7.2–§7.4). Passes never overlap; a pass
+   * asked for during one runs after it. Resolves with what it started.
+   */
+  pass(): Promise<StartRunResult[]> {
+    if (this.running) {
+      this.again = true;
+      return this.running;
+    }
+    const run = this.passOnce().finally(() => {
+      this.running = undefined;
+      if (this.again && !this.stopped) {
+        this.again = false;
+        this.poke();
+      }
+    });
+    this.running = run;
+    return run;
+  }
+
+  private async passOnce(): Promise<StartRunResult[]> {
+    const { store, nodes } = this.options;
+    const results: StartRunResult[] = [];
+    let reachability: NodesResponse | undefined = nodes.latest();
+    if (reachability === undefined) {
+      try {
+        reachability = await nodes.check();
+      } catch (error) {
+        this.onError(error);
+      }
+    }
+    for (const listed of store.projects()) {
+      for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
+        const project = store.project(listed.slug);
+        if (!project) break;
+        const plan = await planDispatch(store, project, {
+          topology: nodes.topology,
+          reachability,
+          now: this.now(),
+        });
+        if (!plan.next) break;
+        const result = await startRun(this.startOptions(), project, plan.next);
+        results.push(result);
+        if (result.started) this.track(result.delivered);
+        else if ("error" in result)
+          this.onError(new Error(`run ${result.run.id}: ${result.error}`));
+      }
+    }
+    return results;
+  }
+
+  private startOptions(): StartRunOptions {
+    const { store, runtime, nodes, configDir, engineUrl, delivery } = this.options;
+    return {
+      store,
+      runtime,
+      topology: nodes.topology,
+      configDir,
+      engineUrl: typeof engineUrl === "function" ? engineUrl() : engineUrl,
+      now: this.now,
+      ...(delivery ? { delivery } : {}),
+    };
+  }
+
+  private track(delivery: Promise<void>): void {
+    const tracked = delivery.catch(this.onError).finally(() => this.deliveries.delete(tracked));
+    this.deliveries.add(tracked);
+  }
+}

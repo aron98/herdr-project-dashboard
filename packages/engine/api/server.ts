@@ -3,9 +3,10 @@
  * `/v1`. Every `/v1` request needs the human token as a bearer token (§13.2);
  * errors use the shape of §13.3.
  */
-import type { NextRunOf, Project, Schedule, Ticket } from "@herdr-board/core";
+import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
 import type { Server } from "bun";
 import type { NodesService } from "../nodes/service.ts";
+import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import {
   DeletedTicketError,
@@ -16,7 +17,14 @@ import {
   UnknownTicketError,
 } from "../store/store.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
-import { ApiError, badRequest, errorResponse, notFound, unauthorized } from "./errors.ts";
+import {
+  ApiError,
+  badRequest,
+  errorResponse,
+  forbidden,
+  notFound,
+  unauthorized,
+} from "./errors.ts";
 import {
   DEFAULT_FEED_OPTIONS,
   eventRoutes,
@@ -29,7 +37,8 @@ import {
 import { healthRoutes } from "./health.ts";
 import { nodesRoutes } from "./nodes.ts";
 import { readRoutes } from "./read.ts";
-import { Router } from "./router.ts";
+import { type Caller, Router } from "./router.ts";
+import { runRoutes } from "./runs.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken, tokensEqual } from "./token.ts";
 import { writeRoutes } from "./write.ts";
@@ -62,6 +71,8 @@ export interface ServerOptions {
   now?: () => Date;
   nextRunOf?: NextRunOf<Schedule>;
   capacity?: (project: Project, ticket: Ticket) => true | string;
+  /** The node runtime, for `POST /v1/tickets/:key/submit` (§7.6). */
+  runtime?: NodeRuntime;
 }
 
 export interface EngineServer {
@@ -92,6 +103,8 @@ export interface ApiContext {
    */
   capacity?: ((project: Project, ticket: Ticket) => true | string) | undefined;
   nodes?: NodesService | undefined;
+  /** The node runtime; without it, submissions are refused (503). */
+  runtime?: NodeRuntime | undefined;
 }
 
 /** The API's routes. */
@@ -102,17 +115,24 @@ export function apiRouter(context: ApiContext): Router {
   readRoutes(router, context);
   writeRoutes(router, context);
   nodesRoutes(router, context);
+  runRoutes(router, context);
   return router;
 }
 
+/** The unfinished run a run token belongs to, if it is one (§13.2). */
+export type RunTokenLookup = (token: string) => Run | undefined;
+
 /**
  * Answers one request. Separate from the listening socket so it can be tested
- * directly; {@link startServer} uses it.
+ * directly; {@link startServer} uses it. A request carries the human token or,
+ * when `runOf` is given, a run token (§13.2), which may only use the routes
+ * marked for it, for its own ticket and project.
  */
 export function createHandler(
   router: Router,
   humanToken: string,
   onError: ErrorReporter = logError,
+  runOf?: RunTokenLookup,
 ): (request: Request) => Promise<Response> {
   return async (request) => {
     try {
@@ -122,9 +142,16 @@ export function createHandler(
       }
       const token = bearerToken(request);
       if (token === undefined) throw unauthorized();
-      if (!tokensEqual(token, humanToken)) throw unauthorized("the token is not valid");
-      const { handler, params } = router.match(request.method, url.pathname);
-      return await handler({ request, url, params });
+      let caller: Caller;
+      if (tokensEqual(token, humanToken)) caller = { type: "human" };
+      else {
+        const run = runOf?.(token);
+        if (!run) throw unauthorized("the token is not valid");
+        caller = { type: "run", run };
+      }
+      const { handler, params, runToken } = router.match(request.method, url.pathname);
+      if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
+      return await handler({ request, url, params, caller });
     } catch (error) {
       const known = storeError(error);
       if (known) return errorResponse(known);
@@ -132,6 +159,21 @@ export function createHandler(
       return errorResponse(error);
     }
   };
+}
+
+/** Refuses a run token a route it may not use, or another ticket or project (§13.2). */
+function checkRunAccess(run: Run, allowed: boolean, params: Record<string, string>): void {
+  if (!allowed) throw forbidden("a run token can't do this", "run_token_refused");
+  if (params.key !== undefined && params.key !== run.ticket) {
+    throw forbidden(`run ${run.id} may only act on its own ticket`, "run_token_refused", {
+      run: run.id,
+    });
+  }
+  if (params.slug !== undefined && params.slug !== run.project) {
+    throw forbidden(`run ${run.id} may only read its own project`, "run_token_refused", {
+      run: run.id,
+    });
+  }
 }
 
 /** The API error for an error the store throws on purpose, if it is one. */
@@ -179,8 +221,11 @@ export function startServer(options: ServerOptions): EngineServer {
     nextRunOf: options.nextRunOf,
     capacity: options.capacity,
     nodes: options.nodes,
+    runtime: options.runtime,
   });
-  const handle = createHandler(router, options.humanToken, options.onError);
+  const handle = createHandler(router, options.humanToken, options.onError, (token) =>
+    options.store.runOfToken(token),
+  );
   const server: Server<FeedSocket> = serve({
     hostname: address.hostname,
     port: address.port,

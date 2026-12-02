@@ -58,7 +58,8 @@ export type InboxTicket = Pick<Ticket, "key" | "status" | "created" | "updated">
   };
 
 /** The run fields the inbox reads; a full `Run` fits. */
-export type InboxRun = Pick<Run, "id" | "ticket" | "state" | "started_at" | "ended_at">;
+export type InboxRun = Pick<Run, "id" | "ticket" | "state" | "started_at" | "ended_at"> &
+  Partial<Pick<Run, "error">>;
 
 /** The review fields the inbox reads; a full `Review` fits. */
 export type InboxReview = Pick<Review, "ticket" | "round" | "verdict" | "submitted">;
@@ -284,7 +285,12 @@ function projectCandidates(
           kind: "agent_stopped",
           ticket: run.ticket,
           run: run.id,
-          reason: run.state === "failed" ? "the run failed" : "the run stopped without submitting",
+          reason:
+            run.state === "failed"
+              ? run.error
+                ? `the run failed: ${run.error}`
+                : "the run failed"
+              : "the run stopped without submitting",
         },
         run.ended_at ?? run.started_at,
       );

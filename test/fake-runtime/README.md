@@ -40,7 +40,9 @@ threw (`send` and `keys` hooks fail the call that ran them).
 The event sequence it produces is checked against herdr-core's recording
 (`packages/engine/runtime/fixtures/events-local.jsonl`) as the adapter reads
 it, in `runtime.test.ts`. `run.e2e.test.ts` runs a ticket from Refined to
-Agent review with it, with the engine's store, API and node checks.
+Agent review with it, with the engine's store, API and node checks;
+`dispatch.e2e.test.ts` does the same with the engine as `board-engine`
+starts it, its dispatcher, and a fake agent running `board submit`.
 
 ## `hc`: the fake binary
 

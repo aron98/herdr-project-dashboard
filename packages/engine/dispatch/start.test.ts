@@ -1,0 +1,326 @@
+/**
+ * Starting runs and the dispatcher (§7.6), and submissions (§6.3
+ * `has_submission`), with a temporary data folder and the fake runtime.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { DEFAULT_WORKFLOW, type GlobalConfig, type Run } from "@herdr-board/core";
+import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { NodesService } from "../nodes/service.ts";
+import { Topology } from "../nodes/topology.ts";
+import { Store } from "../store/store.ts";
+import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { inboxItems } from "../views/inbox.ts";
+import { Dispatcher } from "./dispatcher.ts";
+import { planDispatch } from "./placement.ts";
+import { dispatchProfile, type StartRunResult, startRun } from "./start.ts";
+import { SubmitError, submitRun, submitTarget } from "./submit.ts";
+
+const NOW = new Date("2026-12-01T12:00:00Z");
+const URL = "http://127.0.0.1:7317";
+
+let dir: string;
+let configDir: string;
+let store: Store;
+
+beforeEach(async () => {
+  dir = await tempDir();
+  configDir = await tempDir();
+});
+afterEach(async () => {
+  await store?.close();
+  await removeDir(dir);
+  await removeDir(configDir);
+});
+
+function ticketFile(key: string, fields: string[] = []): string {
+  return [
+    "---",
+    `key: ${key}`,
+    "type: task",
+    `title: Ticket ${key}`,
+    ...(fields.some((f) => f.startsWith("status:")) ? [] : ["status: refined"]),
+    ...fields,
+    "created: 2026-11-30T10:00:00Z",
+    "updated: 2026-11-30T10:00:00Z",
+    "---",
+    "Do it.",
+    "",
+  ].join("\n");
+}
+
+async function open(
+  tickets: Record<string, string[]>,
+  global: GlobalConfig = {},
+  project = "",
+): Promise<void> {
+  await mkdir(join(dir, "projects/dash/tickets"), { recursive: true });
+  await writeFile(
+    join(dir, "projects/dash/project.toml"),
+    `name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\n${project}`,
+  );
+  for (const [key, fields] of Object.entries(tickets)) {
+    await writeFile(join(dir, `projects/dash/tickets/${key}.md`), ticketFile(key, fields));
+  }
+  store = await Store.open({ dataDir: dir, global, watch: false });
+}
+
+/** The fake runtime with a worker whose git does what checkout and submit ask. */
+function fakeRuntime(topology: Topology, commits = 1, failOn?: string): FakeRuntime {
+  return new FakeRuntime({ topology }).onExec((_node, argv) => {
+    const line = argv.join(" ");
+    if (failOn && line.includes(failOn)) return { code: 128, stderr: "fatal: no route" };
+    if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+    if (line.includes("rev-parse --verify")) return { code: 1 };
+    if (line.includes("rev-list --count")) return { stdout: `${commits}\n` };
+    return {};
+  });
+}
+
+function dispatcher(runtime: FakeRuntime, topology: Topology): Dispatcher {
+  return new Dispatcher({
+    store,
+    runtime,
+    nodes: new NodesService(topology, runtime, { now: () => NOW }),
+    configDir,
+    engineUrl: URL,
+    now: () => NOW,
+    onError: () => {},
+    delivery: { timeoutMs: 200 },
+  });
+}
+
+const single = Topology.fromConfig({});
+
+describe("the dispatcher (§7.1–§7.6)", () => {
+  test("starts runs in dispatch order up to the project's limit", async () => {
+    await open(
+      { "DASH-1": ["priority: 2"], "DASH-2": ["priority: 1"], "DASH-3": ["priority: 3"] },
+      { max_agents: 2 },
+    );
+    const runtime = fakeRuntime(single);
+    const results = await dispatcher(runtime, single).pass();
+    expect(results.map((r) => [r.started, r.run.ticket])).toEqual([
+      [true, "DASH-2"],
+      [true, "DASH-1"],
+    ]);
+    expect(store.ticket("dash", "DASH-2")?.status).toBe("in_progress");
+    expect(store.ticket("dash", "DASH-3")?.status).toBe("refined");
+    expect(store.runs().map((r) => [r.ticket, r.state, r.node, r.terminal])).toEqual([
+      ["DASH-2", "working", "self", "t1"],
+      ["DASH-1", "working", "self", "t2"],
+    ]);
+    // A second pass starts nothing: the limit is reached and the others have runs.
+    expect(await dispatcher(runtime, single).pass()).toEqual([]);
+  });
+
+  test("starts on the control node by its configured name, with `[nodes.self] clone`", async () => {
+    const topology = Topology.fromConfig({ nodes: { homelab: { roles: ["control", "worker"] } } });
+    await open(
+      { "DASH-1": [] },
+      { nodes: { homelab: { roles: ["control", "worker"] } } },
+      '[nodes.self]\nclone = "/srv/dash"\n',
+    );
+    const runtime = fakeRuntime(topology);
+    const [result] = await dispatcher(runtime, topology).pass();
+    expect(result?.run).toMatchObject({ node: "homelab", state: "working" });
+    expect(runtime.callsOf("exec").some((c) => c.argv.join(" ").includes("-C /srv/dash"))).toBe(
+      true,
+    );
+  });
+
+  test("a checkout that fails fails the run with its error and leaves the ticket in progress", async () => {
+    await open({ "DASH-1": [] });
+    const runtime = fakeRuntime(single, 1, "fetch --prune");
+    const [result] = (await dispatcher(runtime, single).pass()) as StartRunResult[];
+    expect(result).toMatchObject({ started: false, run: { state: "failed" } });
+    const run = store.runs()[0] as Run;
+    expect(run.error).toContain("fetch on self failed: fatal: no route");
+    expect(run.ended_at).toBe(NOW.toISOString());
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+    expect(runtime.callsOf("start")).toEqual([]);
+    expect(
+      inboxItems(store, NOW).map((i) => [i.kind, i.ticket, (i as { reason?: string }).reason]),
+    ).toContainEqual(["agent_stopped", "DASH-1", `the run failed: ${run.error}`]);
+    // The failed run's token is revoked.
+    expect(await Bun.file(join(dir, "runtime/runs.jsonl")).text()).toEndWith(
+      `${JSON.stringify(run)}\n`,
+    );
+  });
+
+  test("a profile with the omac sandbox isn't started in this version", async () => {
+    await open({ "DASH-1": [] }, { agents: { implementer: { argv: ["agent"], sandbox: "omac" } } });
+    const runtime = fakeRuntime(single);
+    const [result] = await dispatcher(runtime, single).pass();
+    expect(result).toMatchObject({ started: false, run: { state: "failed" } });
+    expect(result?.run.error).toContain("omac sandbox");
+    expect(runtime.callsOf("start")).toEqual([]);
+  });
+
+  test("a `send` profile gets its task once the agent is idle", async () => {
+    await open({ "DASH-1": [] }, { agents: { implementer: { argv: ["agent"], task: "send" } } });
+    const runtime = fakeRuntime(single);
+    const typed: string[] = [];
+    runtime.program("agent", {
+      start: (agent) => void agent.status("idle"),
+      send: (_agent, text) => void typed.push(text),
+    });
+    const d = dispatcher(runtime, single);
+    const [result] = await d.pass();
+    expect(result?.started).toBe(true);
+    expect(runtime.callsOf("start")[0]?.argv).toEqual(["agent"]);
+    await d.delivered();
+    expect(typed).toHaveLength(1);
+    expect(typed[0]).toContain("board submit DASH-1");
+    expect(store.runs()[0]?.state).toBe("working");
+  });
+
+  test("a `send` agent that never gets idle fails its run", async () => {
+    await open({ "DASH-1": [] }, { agents: { implementer: { argv: ["agent"], task: "send" } } });
+    const runtime = fakeRuntime(single);
+    runtime.program("agent", { start: (agent) => void agent.status("working") });
+    const d = dispatcher(runtime, single);
+    await d.pass();
+    await d.delivered();
+    expect(store.runs()[0]).toMatchObject({ state: "failed" });
+    expect(store.runs()[0]?.error).toContain("the task wasn't delivered");
+  });
+
+  test("runs pass after every change and stop with the dispatcher", async () => {
+    await open({ "DASH-1": ["status: todo"] });
+    const runtime = fakeRuntime(single);
+    const d = dispatcher(runtime, single);
+    d.start();
+    await Bun.sleep(50);
+    expect(store.runs()).toEqual([]);
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "refined" }), "human");
+    const deadline = Date.now() + 2000;
+    while (store.runs().length === 0 && Date.now() < deadline) await Bun.sleep(10);
+    await d.stop();
+    expect(store.runs()).toHaveLength(1);
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+  });
+});
+
+describe("a ticket that changes after it was planned", () => {
+  test("cancels the run, leaves the ticket alone and revokes the token", async () => {
+    await open({ "DASH-1": [] });
+    const runtime = fakeRuntime(single);
+    const nodes = new NodesService(single, runtime, { now: () => NOW });
+    const plan = await planDispatch(
+      store,
+      store.project("dash") as NonNullable<ReturnType<Store["project"]>>,
+      {
+        topology: single,
+        reachability: await nodes.check(),
+        now: NOW,
+      },
+    );
+    expect(plan.next?.ticket.key).toBe("DASH-1");
+    // The person moves the ticket between the plan and the start.
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "cancelled" }), "human");
+
+    const result = await startRun(
+      { store, runtime, topology: single, configDir, engineUrl: URL, now: () => NOW },
+      store.project("dash") as NonNullable<ReturnType<Store["project"]>>,
+      plan.next as NonNullable<typeof plan.next>,
+    );
+    expect(result).toMatchObject({
+      started: false,
+      run: { state: "cancelled", ended_at: NOW.toISOString() },
+    });
+    expect((result as { reason: string }).reason).toContain("the ticket can't move");
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("cancelled");
+    expect(store.runs()).toEqual([result.run]);
+    expect(result.run.error).toBeUndefined();
+    // Nothing ran on the node, and the run's token is gone from the file.
+    expect(runtime.callsOf("exec")).toEqual([]);
+    expect(runtime.callsOf("start")).toEqual([]);
+    const lines = (await Bun.file(join(dir, "runtime/runs.jsonl")).text()).trim().split("\n");
+    expect(JSON.parse(lines[0] as string)).toHaveProperty("token_sha256");
+    expect(JSON.parse(lines.at(-1) as string)).not.toHaveProperty("token_sha256");
+    // A cancelled run raises nothing in the inbox.
+    expect(inboxItems(store, NOW).filter((i) => i.ticket === "DASH-1")).toEqual([]);
+  });
+});
+
+describe("dispatchProfile", () => {
+  test("the dispatch effect's profile, else implementer", () => {
+    expect(dispatchProfile(DEFAULT_WORKFLOW, "in_progress")).toBe("implementer");
+    expect(
+      dispatchProfile(
+        {
+          states: [
+            {
+              id: "doing",
+              name: "Doing",
+              category: "active",
+              on_enter: [{ effect: "dispatch", profile: "coder" }],
+            },
+          ],
+        },
+        "doing",
+      ),
+    ).toBe("coder");
+    expect(dispatchProfile(DEFAULT_WORKFLOW, "refined")).toBe("implementer");
+  });
+});
+
+describe("submissions (§7.6)", () => {
+  test("submitTarget: the agent's has_submission transition, else one into a review state", () => {
+    expect(submitTarget(DEFAULT_WORKFLOW, "in_progress")).toBe("agent_review");
+    expect(submitTarget(DEFAULT_WORKFLOW, "refined")).toBeUndefined();
+    expect(
+      submitTarget(
+        {
+          states: [
+            { id: "doing", name: "Doing", category: "active" },
+            { id: "check", name: "Check", category: "review" },
+          ],
+          transitions: [{ from: "doing", to: "check", actor: ["agent"] }],
+        },
+        "doing",
+      ),
+    ).toBe("check");
+  });
+
+  async function started(): Promise<{ runtime: FakeRuntime; run: Run }> {
+    await open({ "DASH-1": [], "DASH-2": [] }, { max_agents: 1 });
+    const runtime = fakeRuntime(single, 3);
+    await dispatcher(runtime, single).pass();
+    return { runtime, run: store.runs()[0] as Run };
+  }
+
+  test("moves the ticket as the agent and records the submission once", async () => {
+    const { runtime, run } = await started();
+    const result = await submitRun(store, runtime, run, "DASH-1", "Done", NOW);
+    expect(result.commits).toBe(3);
+    expect(result.ticket.status).toBe("agent_review");
+    expect(result.run).toMatchObject({ summary: "Done", submitted_at: NOW.toISOString() });
+    const again = await submitRun(store, runtime, result.run, "DASH-1", "Again", NOW).catch(
+      (e: unknown) => e,
+    );
+    expect(again).toBeInstanceOf(SubmitError);
+    expect((again as SubmitError).code).toBe("already_submitted");
+  });
+
+  test("a run can't submit another ticket", async () => {
+    const { runtime, run } = await started();
+    const error = await submitRun(store, runtime, run, "DASH-2", "Done", NOW).catch(
+      (e: unknown) => e,
+    );
+    expect((error as SubmitError).code).toBe("not_submittable");
+    expect(store.ticket("dash", "DASH-2")?.status).toBe("refined");
+  });
+
+  test("a node that can't count the commits is reported, and nothing moves", async () => {
+    const { run } = await started();
+    const broken = fakeRuntime(single, 1, "rev-list");
+    const error = await submitRun(store, broken, run, "DASH-1", "Done", NOW).catch(
+      (e: unknown) => e,
+    );
+    expect((error as SubmitError).code).toBe("node_unavailable");
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+  });
+});

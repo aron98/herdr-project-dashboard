@@ -1,0 +1,283 @@
+/**
+ * Starting an implementation run (§7.6): the run record and its token, the
+ * ticket's transition with the actor `agent`, the checkout (§7.5), the
+ * terminal (`--no-parent`, `board.*` and `herdr.*` labels, D22) and the task.
+ */
+import { randomBytes } from "node:crypto";
+import {
+  canTransition,
+  chooseNode,
+  type Project,
+  type PromptContext,
+  type ResolvedProfile,
+  type Run,
+  resolveProfile,
+  SELF_NODE,
+  type Ticket,
+  type Workflow,
+} from "@herdr-board/core";
+import { generateToken } from "../api/token.ts";
+import { RUN_LABEL } from "../nodes/service.ts";
+import type { NodeSpec, Topology } from "../nodes/topology.ts";
+import type { NodeRuntime, TerminalInfo } from "../runtime/types.ts";
+import type { Store } from "../store/store.ts";
+import { transitionContext } from "../views/tickets.ts";
+import { briefFor } from "./brief.ts";
+import { prepareCheckout } from "./checkout.ts";
+import type { DispatchCandidate } from "./placement.ts";
+import { renderTask } from "./prompts.ts";
+import { type DeliverOptions, deliverTask, runArgv } from "./task.ts";
+
+/** The labels every run terminal carries (§7.6). */
+export const TICKET_LABEL = "board.ticket";
+export const PROJECT_LABEL = "board.project";
+export const SPACE_LABEL = "herdr.space";
+export const TAB_LABEL = "herdr.tab";
+
+/** The profile an implementation run uses when the state's `dispatch` effect names none. */
+export const DEFAULT_IMPLEMENTER = "implementer";
+
+/** The labels of a run's terminal (§7.6). */
+export function runLabels(run: Pick<Run, "id" | "project" | "ticket">): Record<string, string> {
+  const ticket = run.ticket ?? "";
+  return {
+    [RUN_LABEL]: run.id,
+    [TICKET_LABEL]: ticket,
+    [PROJECT_LABEL]: run.project,
+    [SPACE_LABEL]: `board-${run.project}`,
+    [TAB_LABEL]: ticket,
+  };
+}
+
+/** The environment of a run's terminal (§7.6). */
+export function runEnv(
+  run: Pick<Run, "id" | "ticket">,
+  token: string,
+  engineUrl: string,
+): Record<string, string> {
+  return {
+    BOARD_URL: engineUrl,
+    BOARD_TOKEN: token,
+    BOARD_TICKET: run.ticket ?? "",
+    BOARD_RUN: run.id,
+  };
+}
+
+/** The profile of the `dispatch` effect of a state (§6.3), if it has one. */
+export function dispatchProfile(workflow: Pick<Workflow, "states">, state: string): string {
+  const effect = workflow.states
+    .find((s) => s.id === state)
+    ?.on_enter?.find((e) => e.effect === "dispatch");
+  return effect?.profile ?? DEFAULT_IMPLEMENTER;
+}
+
+/** A new run id: `r_` and 12 hex digits, unused in the store. */
+export function newRunId(store: Store): string {
+  for (;;) {
+    const id = `r_${randomBytes(6).toString("hex")}`;
+    if (!store.run(id)) return id;
+  }
+}
+
+export interface StartRunOptions {
+  store: Store;
+  runtime: NodeRuntime;
+  topology: Topology;
+  /** Where profiles' own prompt templates are (`~/.config/herdr-board`, §12.3). */
+  configDir: string;
+  /** `BOARD_URL` for the agent. */
+  engineUrl: string;
+  now: () => Date;
+  /** For `task = "send"` (tests shorten the wait for `idle`). */
+  delivery?: Pick<DeliverOptions, "timeoutMs" | "verbatim">;
+}
+
+export type StartRunResult =
+  /** The ticket moved and the terminal runs; `delivered` settles once a `send` task is in. */
+  | { started: true; run: Run; delivered: Promise<void> }
+  /** The ticket couldn't move (it changed since it was planned): the run was cancelled. */
+  | { started: false; run: Run; reason: string }
+  /** The ticket moved, but the run failed before its agent got the task. */
+  | { started: false; run: Run; error: string };
+
+/**
+ * Starts an implementation run for a planned ticket (§7.6):
+ *
+ * 1. records the run (`starting`) with a new run token;
+ * 2. moves the ticket to the planned `active` state as the agent; if that is
+ *    no longer allowed the run is cancelled;
+ * 3. prepares the checkout on the node (§7.5) and renders the task (§7.7);
+ * 4. starts the profile's command in a kept terminal without a parent, with
+ *    the run's labels and environment, and records it (`working`);
+ * 5. delivers the task (§7.6): in the command for `task = "argv"`, typed in
+ *    once the agent is idle for `task = "send"`, in the background.
+ *
+ * A failure after the ticket moved fails the run with its `error` and
+ * leaves the ticket where it is, which raises `agent_stopped` (§7.8).
+ */
+export async function startRun(
+  options: StartRunOptions,
+  project: Project,
+  candidate: DispatchCandidate,
+): Promise<StartRunResult> {
+  const { store, runtime, now } = options;
+  const { ticket, to, node } = candidate;
+  const profileName = dispatchProfile(project.workflow, to);
+  const token = generateToken();
+  let run: Run = await store.writeRun(
+    {
+      id: newRunId(store),
+      kind: "implement",
+      project: project.slug,
+      ticket: ticket.key,
+      profile: profileName,
+      node: node.name,
+      terminal: null,
+      worktree: null,
+      branch: null,
+      state: "starting",
+      started_at: now().toISOString(),
+      ended_at: null,
+    },
+    { token },
+  );
+  const end = async (state: "failed" | "cancelled", error?: string): Promise<Run> =>
+    store.updateRun(run.id, (current) => ({
+      ...current,
+      state,
+      ended_at: now().toISOString(),
+      ...(error !== undefined ? { error } : {}),
+    }));
+
+  // 2. The ticket moves first, so nothing else starts a run for it.
+  let moved: Ticket;
+  try {
+    moved = await store.updateTicket(
+      project.slug,
+      ticket.key,
+      (current) => {
+        const p = store.project(project.slug) ?? project;
+        const check = canTransition(
+          current,
+          to,
+          { type: "agent", ticket: current.key },
+          // Capacity was checked when the run was planned; the new run counts now.
+          transitionContext(store, p, current, true, now()),
+        );
+        if (!check.allowed) throw new TransitionRefused(check.reasons.map((r) => r.message));
+        return { ...current, status: to, updated: now().toISOString() };
+      },
+      `agent:${run.id}`,
+    );
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    run = await end("cancelled");
+    return { started: false, run, reason };
+  }
+
+  try {
+    const profile = resolveProfile(profileName, store.global, project);
+    if (!profile) throw new Error(`no agent profile named ${profileName}`);
+    if (profile.sandbox !== "none") {
+      throw new Error(`the ${profile.sandbox} sandbox (§7.9) isn't available in this version`);
+    }
+    const task = await renderTask(profile, promptContext(store, project, moved), options.configDir);
+
+    // 3. The checkout.
+    const checkout = await prepareCheckout(runtime, {
+      node: node.name,
+      aliases: nodeAliases(options.topology, node, chooseNode(moved, project, store.global).node),
+      project,
+      ticket: moved.key,
+      worktreeRoot: store.global?.worktree_root,
+      brief: briefFor(store, project, moved),
+    });
+    run = await store.updateRun(run.id, (current) => ({
+      ...current,
+      worktree: checkout.worktree,
+      branch: checkout.branch,
+    }));
+
+    // 4. The terminal.
+    const terminal: TerminalInfo = await runtime.start(node.name, runArgv(profile, task), {
+      cwd: checkout.worktree,
+      labels: runLabels(run),
+      env: runEnv(run, token, options.engineUrl),
+    });
+    run = await store.updateRun(run.id, (current) => ({
+      ...current,
+      terminal: terminal.address,
+      // The tracker (§7.8) may have seen it already.
+      state: current.state === "starting" ? "working" : current.state,
+    }));
+
+    // 5. The task.
+    const delivered = deliver(options, run, profile, task, terminal.address);
+    return { started: true, run, delivered };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    run = await end("failed", message);
+    return { started: false, run, error: message };
+  }
+}
+
+/** Delivers a `send` task in the background; a failure fails the run (§7.6). */
+function deliver(
+  options: StartRunOptions,
+  run: Run,
+  profile: ResolvedProfile,
+  task: string,
+  terminal: string,
+): Promise<void> {
+  if (profile.task === "argv") return Promise.resolve();
+  const { store, now } = options;
+  return deliverTask(options.runtime, terminal, profile, task, {
+    ...options.delivery,
+    labels: { [RUN_LABEL]: run.id },
+  }).then(
+    () => undefined,
+    async (error: unknown) => {
+      const message = `the task wasn't delivered: ${
+        error instanceof Error ? error.message : String(error)
+      }`;
+      await store.updateRun(run.id, (current) =>
+        current.ended_at !== null
+          ? undefined
+          : { ...current, state: "failed", ended_at: now().toISOString(), error: message },
+      );
+    },
+  );
+}
+
+/** What the task prompt needs (§7.7): the ticket, and the rejected review a rework run fixes. */
+function promptContext(store: Store, project: Project, ticket: Ticket): PromptContext {
+  const latest = store
+    .reviews(project.slug)
+    .filter((r) => r.ticket === ticket.key)
+    .reduce<ReturnType<Store["reviews"]>[number] | undefined>(
+      (best, r) => (best === undefined || r.round > best.round ? r : best),
+      undefined,
+    );
+  return {
+    kind: "implement",
+    ticket: { key: ticket.key, title: ticket.title },
+    project: { name: project.name },
+    ...(latest && latest.verdict === "reject"
+      ? { review: { round: latest.round, findings: latest.findings, criteria: latest.criteria } }
+      : {}),
+  };
+}
+
+/** Other names a project's `[nodes.*]` may use for the node: `self` and the name as chosen. */
+function nodeAliases(topology: Topology, node: NodeSpec, chosen: string): string[] {
+  const aliases = new Set<string>();
+  if (chosen !== node.name) aliases.add(chosen);
+  if (node === topology.control && node.name !== SELF_NODE) aliases.add(SELF_NODE);
+  return [...aliases];
+}
+
+class TransitionRefused extends Error {
+  constructor(reasons: string[]) {
+    super(`the ticket can't move: ${reasons.join("; ")}`);
+  }
+}

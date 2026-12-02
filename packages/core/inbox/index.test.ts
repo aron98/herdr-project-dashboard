@@ -223,6 +223,18 @@ describe("inbox kinds", () => {
     ]);
   });
 
+  test("agent_stopped: a run that failed to start names why", () => {
+    const failed = run("r1", "DASH-1", {
+      state: "failed",
+      ended_at: "2026-11-30T11:00:00Z",
+      error: "fetch on gpu-box failed: no route",
+    });
+    const items = inbox([project({ tickets: [ticket("DASH-1", "in_progress")], runs: [failed] })]);
+    expect(items.map((i) => i.reason)).toEqual([
+      "the run failed: fetch on gpu-box failed: no route",
+    ]);
+  });
+
   test("agent_stopped is resolved by a restart, a take-over or a cancel (§7.8)", () => {
     const stopped = run("r1", "DASH-1", { state: "stopped", ended_at: "2026-11-30T11:00:00Z" });
     // Restarted: a newer run.

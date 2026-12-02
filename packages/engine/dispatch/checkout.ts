@@ -62,6 +62,11 @@ export function ticketBranch(ticket: string): string {
   return `board/${ticket}`;
 }
 
+/** The ref a ticket's branch starts from: `base_branch` on the remote, else its default branch (D52). */
+export function baseRef(project: Pick<Project, "base_branch">): string {
+  return project.base_branch ? `origin/${project.base_branch}` : "origin/HEAD";
+}
+
 /** The project's clone path on a node, as configured (may start with `~/`). */
 export function clonePath(
   project: Pick<CheckoutRequest["project"], "slug" | "nodes">,
@@ -190,7 +195,7 @@ export async function prepareCheckout(
       await must("worktree", ["git", "-C", clone, "worktree", "add", worktree, branch]);
     } else {
       reused = false;
-      base = project.base_branch ? `origin/${project.base_branch}` : "origin/HEAD";
+      base = baseRef(project);
       await must("worktree", [
         "git",
         "-C",

@@ -37,8 +37,10 @@ export function readRoutes(router: Router, context: ApiContext): void {
 
   router.get("/v1/projects", () => json({ projects: store.projects().map(settings) }));
 
-  router.get("/v1/projects/:slug", ({ params }) =>
-    json({ project: settings(project(params.slug)) }),
+  router.get(
+    "/v1/projects/:slug",
+    ({ params }) => json({ project: settings(project(params.slug)) }),
+    { runToken: true },
   );
 
   router.get("/v1/projects/:slug/workflow", ({ params }) => {
@@ -65,10 +67,14 @@ export function readRoutes(router: Router, context: ApiContext): void {
     });
   });
 
-  router.get("/v1/tickets/:key", ({ params }) => {
-    const { project: p, ticket } = findTicket(params.key);
-    return json(ticketDetail(store, p, ticket));
-  });
+  router.get(
+    "/v1/tickets/:key",
+    ({ params }) => {
+      const { project: p, ticket } = findTicket(params.key);
+      return json(ticketDetail(store, p, ticket));
+    },
+    { runToken: true },
+  );
 
   router.get("/v1/tickets/:key/transitions", ({ params }) => {
     const { project: p, ticket } = findTicket(params.key);
