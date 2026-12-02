@@ -11,12 +11,14 @@ import {
   dependencyGraph,
   duplicateTicketTab,
   editsAfterSave,
+  escapeAction,
   fieldText,
   fieldValue,
   historyPath,
   historyText,
   keyFromProps,
   pendingEdits,
+  problemsAfterEdit,
   saveProblems,
   shortTime,
   TABS,
@@ -149,6 +151,47 @@ describe("the form", () => {
     expect(result.message).toBe("Not saved: Depends on, Due have problems");
   });
 
+  test("a problem with one entry of a list goes under the list, naming the entry", () => {
+    const error = Object.assign(new Error("the ticket is invalid"), {
+      details: {
+        problems: [
+          { field: "depends_on.1", message: "must look like PREFIX-<n>" },
+          { field: "labels.2", message: "duplicate entry a" },
+        ],
+      },
+    });
+    const sent = { depends_on: ["DASH-3", "dash-4"] };
+    const result = saveProblems(error, sent);
+    expect(result.fields.get("depends_on")).toEqual(['"dash-4": must look like PREFIX-<n>']);
+    // The change didn't send labels: the entry is named by its place.
+    expect(result.fields.get("labels")).toEqual(["entry 3: duplicate entry a"]);
+    expect(result.message).toBe("Not saved: Depends on, Labels have problems");
+    expect(result.other).toBe(false);
+  });
+
+  test("editing a field clears its problems, and only its", () => {
+    const problems = new Map([
+      ["due", ["not a date"]],
+      ["title", ["empty"]],
+    ]);
+    const left = problemsAfterEdit(problems, "due");
+    expect([...(left?.keys() ?? [])]).toEqual(["title"]);
+    // The problems of the failed save are kept as they were.
+    expect(problems.has("due")).toBe(true);
+    expect(problemsAfterEdit(problems, "labels")).toBe(problems);
+    expect(problemsAfterEdit(null, "due")).toBeNull();
+  });
+
+  test("Esc leaves a field, asks before dropping edits, and closes otherwise", () => {
+    // Inside a field it never reaches the close, edits or not.
+    expect(escapeAction({ inField: true, dirty: true, asking: false })).toBe("leave-field");
+    expect(escapeAction({ inField: true, dirty: false, asking: false })).toBe("leave-field");
+    expect(escapeAction({ inField: false, dirty: true, asking: false })).toBe("ask");
+    // Esc again while asking keeps the edits.
+    expect(escapeAction({ inField: false, dirty: true, asking: true })).toBe("keep-editing");
+    expect(escapeAction({ inField: false, dirty: false, asking: false })).toBe("close");
+  });
+
   test("other problems and other errors are said for the whole form", () => {
     const other = saveProblems(
       Object.assign(new Error("invalid"), {
@@ -157,6 +200,7 @@ describe("the form", () => {
     );
     expect(other.message).toBe("key: can't change; odd");
     expect(other.fields.size).toBe(0);
+    expect(other.other).toBe(true);
     expect(saveProblems(new Error("ticket_deleted")).message).toBe("Not saved: ticket_deleted");
   });
 });
@@ -360,13 +404,16 @@ describe("the dialog against the engine", () => {
     const client = person();
     const before = (await client.request("GET", ticketPath("DASH-3"))) as Detail;
     const file = await ticketFile("DASH-3");
-    const save = async (edits: Record<string, string>) =>
-      saveProblems(
-        await client.request("PATCH", ticketPath("DASH-3"), buildPatch(before.ticket, edits)).then(
+    const save = async (edits: Record<string, string>) => {
+      const patch = buildPatch(before.ticket, edits);
+      return saveProblems(
+        await client.request("PATCH", ticketPath("DASH-3"), patch).then(
           () => null,
           (e: unknown) => e,
         ),
+        patch,
       );
+    };
     // DASH-4 depends on DASH-3: the other way round is a cycle.
     const cycle = await save({ depends_on: "DASH-4" });
     expect([...cycle.fields.keys()]).toEqual(["depends_on"]);
@@ -374,6 +421,15 @@ describe("the dialog against the engine", () => {
     expect(cycle.message).toBe("Not saved: Depends on has a problem");
     const title = await save({ title: " " });
     expect([...title.fields.keys()]).toEqual(["title"]);
+    // A badly typed key: the engine names the entry (depends_on.0), the
+    // dialog puts it under Depends on and says which one.
+    const key = await save({ depends_on: "dash-4" });
+    expect([...key.fields.keys()]).toEqual(["depends_on"]);
+    expect(key.fields.get("depends_on")?.[0]).toStartWith('"dash-4": ');
+    expect(key.message).toBe("Not saved: Depends on has a problem");
+    const labels = await save({ labels: "a, a" });
+    expect([...labels.fields.keys()]).toEqual(["labels"]);
+    expect(labels.fields.get("labels")?.[0]).toStartWith('"a": ');
     // Nothing was written.
     expect(await ticketFile("DASH-3")).toBe(file);
   });

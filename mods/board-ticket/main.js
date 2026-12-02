@@ -38,6 +38,7 @@ import {
   dependencyGraph,
   duplicateTicketTab,
   editsAfterSave,
+  escapeAction,
   FIELD_NAMES,
   fieldText,
   historyPath,
@@ -45,6 +46,7 @@ import {
   keyFromProps,
   NODE_GLYPHS,
   pendingEdits,
+  problemsAfterEdit,
   saveProblems,
   TAB_NAMES,
   TABS,
@@ -104,6 +106,10 @@ export default class BoardTicket extends View {
     this.edits = {};
     /** @type {Map<string, string[]> | null} The engine's problems with the last save, by field. */
     this.problems = null;
+    /** Whether the last save failed for something not under a field (the footer says what). */
+    this.otherProblems = false;
+    /** Whether Esc with unsaved edits is asking to discard them. */
+    this.asking = false;
     /** @type {{ text: string; error: boolean } | null} */
     this.message = null;
     this.saving = false;
@@ -203,7 +209,11 @@ export default class BoardTicket extends View {
     if (ticket === undefined) return;
     if (text === fieldText(ticket, field)) delete this.edits[field];
     else this.edits[field] = text;
-    if (this.message !== null && !this.message.error) this.message = null;
+    this.asking = false;
+    // A problem the engine had with the field's old text no longer applies.
+    this.problems = problemsAfterEdit(this.problems, field);
+    const stale = this.problems !== null && this.problems.size === 0 && !this.otherProblems;
+    if (this.message !== null && (!this.message.error || stale)) this.message = null;
     cx.notify();
   }
 
@@ -228,6 +238,7 @@ export default class BoardTicket extends View {
         // Keep what was typed while the save was in flight.
         this.edits = editsAfterSave(sent, this.edits);
         this.problems = null;
+        this.otherProblems = false;
         if (!("body" in this.edits)) this.editingBody = false;
         this.syncedAt = null;
         await this.detail.reload();
@@ -241,8 +252,9 @@ export default class BoardTicket extends View {
         this.sync();
       } catch (error) {
         if (key !== this.key) return;
-        const problems = saveProblems(error);
+        const problems = saveProblems(error, patch);
         this.problems = problems.fields;
+        this.otherProblems = problems.other;
         this.message = { text: problems.message, error: true };
       } finally {
         this.saving = false;
@@ -254,10 +266,42 @@ export default class BoardTicket extends View {
   revert() {
     this.edits = {};
     this.problems = null;
+    this.otherProblems = false;
+    this.asking = false;
     this.message = null;
     this.editingBody = false;
     this.syncedAt = null;
     this.sync();
+  }
+
+  /**
+   * Esc, or the Esc button (§3.1). Inside a field it only leaves the field;
+   * with unsaved edits the footer asks before they are thrown away.
+   *
+   * @param {boolean} inField
+   */
+  escape(inField, cx) {
+    switch (escapeAction({ inField, dirty: this.dirty(), asking: this.asking })) {
+      case "leave-field":
+        this.handle.focus();
+        break;
+      case "ask":
+        this.asking = true;
+        break;
+      case "keep-editing":
+        this.asking = false;
+        break;
+      case "close":
+        if (this.overlay !== null) closeOverlay(this.overlay);
+        break;
+    }
+    cx.notify();
+  }
+
+  discardAndClose(cx) {
+    this.revert();
+    if (this.overlay !== null) closeOverlay(this.overlay);
+    cx.notify();
   }
 
   /** @param {TabId} tab */
@@ -318,7 +362,7 @@ export default class BoardTicket extends View {
           this.save(cx);
         } else if (e.key === "escape" && this.overlay !== null) {
           cx.stop_propagation();
-          closeOverlay(this.overlay);
+          this.escape(false, cx);
         }
       })
       .child(this.header(t, detail))
@@ -382,7 +426,7 @@ export default class BoardTicket extends View {
         ),
       )
       .when(this.overlay !== null, (el) =>
-        el.child(button(t, "esc", "Esc", () => closeOverlay(/** @type {string} */ (this.overlay)))),
+        el.child(button(t, "esc", "Esc", (_e, cx) => this.escape(false, cx))),
       );
   }
 
@@ -435,6 +479,7 @@ export default class BoardTicket extends View {
   footer(t) {
     const dirty = this.dirty();
     const message = this.message;
+    if (this.asking && dirty) return this.askFooter(t);
     if (!dirty && message === null) return div().flex_none();
     return h_flex()
       .flex_none()
@@ -464,6 +509,45 @@ export default class BoardTicket extends View {
             button(t, "save", this.saving ? "Saving…" : "Save", (_e, cx) => this.save(cx), true),
           ),
       );
+  }
+
+  /** Esc with unsaved edits: discard them and close, or keep editing. */
+  askFooter(t) {
+    return h_flex()
+      .flex_none()
+      .px(16)
+      .py(8)
+      .gap(8)
+      .items_center()
+      .border_t(1)
+      .border_color(t.border)
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .text_size(SMALL)
+          .text_color(t.blocked)
+          .child("Close and discard the unsaved changes?"),
+      )
+      .child(
+        button(t, "keep-editing", "Keep editing", (_e, cx) => {
+          this.asking = false;
+          cx.notify();
+        }),
+      )
+      .child(button(t, "discard", "Discard and close", (_e, cx) => this.discardAndClose(cx), true));
+  }
+
+  /**
+   * Wraps a field's control so Esc inside it only leaves the field and
+   * never bubbles up to the dialog's close.
+   */
+  fieldKeys(control) {
+    return control.on_key_down((e, cx) => {
+      if (e.key !== "escape") return;
+      cx.stop_propagation();
+      this.escape(true, cx);
+    });
   }
 
   // ── Details ────────────────────────────────────────────────────────────────
@@ -515,13 +599,15 @@ export default class BoardTicket extends View {
     return this.row(
       t,
       FIELD_NAMES[field],
-      div()
-        .rounded(5)
-        .border(1)
-        .border_color(problem ? t.blocked : t.input)
-        .bg(t.background)
-        .px(6)
-        .child(Input.new(this.inputs[field])),
+      this.fieldKeys(
+        div()
+          .rounded(5)
+          .border(1)
+          .border_color(problem ? t.blocked : t.input)
+          .bg(t.background)
+          .px(6)
+          .child(Input.new(this.inputs[field])),
+      ),
       field,
     );
   }
@@ -585,13 +671,15 @@ export default class BoardTicket extends View {
       .children(problems.map((p) => div().text_size(SMALL).text_color(t.blocked).child(p)))
       .child(
         this.editingBody
-          ? div()
-              .rounded(5)
-              .border(1)
-              .border_color(t.input)
-              .bg(t.background)
-              .p(6)
-              .child(Textarea.new(this.body))
+          ? this.fieldKeys(
+              div()
+                .rounded(5)
+                .border(1)
+                .border_color(problems.length > 0 ? t.blocked : t.input)
+                .bg(t.background)
+                .p(6)
+                .child(Textarea.new(this.body)),
+            )
           : text.trim() === ""
             ? div().text_color(t.dim).child("No description.")
             : div()

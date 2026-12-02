@@ -234,10 +234,15 @@ export function editsAfterSave(sent, current) {
  * (§13.3) by field, and a line for the whole form (the error's message, or
  * the problems of fields the form doesn't show).
  *
+ * The engine names a problem with one entry of a list by its path
+ * (`depends_on.0`, `labels.1`): it goes under the list's field, naming the
+ * entry by its text when the change sent says what it was.
+ *
  * @param {unknown} error A `BoardApiError` (or anything thrown).
- * @returns {{ message: string; fields: Map<string, string[]> }}
+ * @param {Record<string, unknown>} [sent] The change the save sent (`buildPatch`).
+ * @returns {{ message: string; fields: Map<string, string[]>; other: boolean }}
  */
-export function saveProblems(error) {
+export function saveProblems(error, sent = {}) {
   const e = /** @type {{ message?: unknown; details?: { problems?: unknown } } | null} */ (error);
   /** @type {Map<string, string[]>} */
   const fields = new Map();
@@ -247,8 +252,10 @@ export function saveProblems(error) {
   for (const p of problems) {
     const message = typeof p?.message === "string" ? p.message : String(p);
     const field = typeof p?.field === "string" ? p.field : null;
-    if (field !== null && field in FIELD_NAMES) {
-      fields.set(field, [...(fields.get(field) ?? []), message]);
+    const [root = "", ...rest] = field === null ? [] : field.split(".");
+    if (field !== null && root in FIELD_NAMES) {
+      const text = rest.length === 0 ? message : `${entryName(sent[root], rest)}: ${message}`;
+      fields.set(root, [...(fields.get(root) ?? []), text]);
     } else {
       other.push(field === null ? message : `${field}: ${message}`);
     }
@@ -265,7 +272,50 @@ export function saveProblems(error) {
       : fields.size > 0
         ? `Not saved: ${[...fields.keys()].map((f) => FIELD_NAMES[/** @type {Field} */ (f)]).join(", ")} ${fields.size === 1 ? "has a problem" : "have problems"}`
         : `Not saved: ${base}`;
-  return { message, fields };
+  return { message, fields, other: other.length > 0 };
+}
+
+/**
+ * Names the entry of a list a problem's path points at: `"dash-4"` (its
+ * text, when the change sent the list) or `entry 1` (counted from one).
+ *
+ * @param {unknown} list The list the change sent, if it sent it.
+ * @param {string[]} path The path below the field (`["0"]`).
+ */
+function entryName(list, path) {
+  const index = /^\d+$/.test(path[0] ?? "") ? Number(path[0]) : null;
+  if (index === null) return path.join(".");
+  const value = Array.isArray(list) ? list[index] : undefined;
+  return typeof value === "string" ? `"${value}"` : `entry ${index + 1}`;
+}
+
+/**
+ * The problems left once a field is edited again: that field's are stale,
+ * since they were about the text it had.
+ *
+ * @param {Map<string, string[]> | null} problems
+ * @param {string} field
+ * @returns {Map<string, string[]> | null}
+ */
+export function problemsAfterEdit(problems, field) {
+  if (problems === null || !problems.has(field)) return problems;
+  const left = new Map(problems);
+  left.delete(field);
+  return left;
+}
+
+/**
+ * What Esc does in the dialog (§3.1): inside a field it only leaves the
+ * field, so it never reaches the close; with unsaved edits it asks first
+ * (and while asking, Esc again keeps editing); otherwise it closes.
+ *
+ * @param {{ inField: boolean; dirty: boolean; asking: boolean }} state
+ * @returns {"leave-field" | "ask" | "keep-editing" | "close"}
+ */
+export function escapeAction({ inField, dirty, asking }) {
+  if (inField) return "leave-field";
+  if (asking) return "keep-editing";
+  return dirty ? "ask" : "close";
 }
 
 // ── Dependencies ─────────────────────────────────────────────────────────────

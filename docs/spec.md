@@ -252,8 +252,11 @@ Tabs:
 Edits on Details and Dependencies are kept until **Save** (or ⌘S), which
 sends the changed fields with `PATCH /v1/tickets/:key`; **Revert** drops
 them. The engine validates the change (§5.2), and its problems are shown
-under the fields they concern. Fields nobody is editing follow changes made
-elsewhere while the dialog is open.
+under the fields they concern (a problem with one entry of a list, such as a
+dependency, names the entry); a field's problems clear as soon as it is
+edited again. Esc inside a field leaves the field; Esc with unsaved edits
+asks, inside the dialog, whether to discard them and close. Fields nobody is
+editing follow changes made elsewhere while the dialog is open.
 
 #### Workflow editor
 
