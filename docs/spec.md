@@ -1007,7 +1007,8 @@ exists, it moves to the first `todo` state and an inbox item
 after a hand edit of a project's `workflow.toml` (§5.6), and at the engine's
 start-up for changes made while it was stopped (a global `workflow.toml`
 is read only then). While `runtime/inbox.json` is invalid, the hand-edit
-and start-up moves wait, since their notices can't be written.
+and start-up moves wait, since their notices can't be written; once the
+engine sees the file fixed by hand (or removed), it makes them.
 
 ---
 
