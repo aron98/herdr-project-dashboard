@@ -215,7 +215,8 @@ export class SpawnHcTransport implements HcTransport {
     };
   }
 
-  private spawnConnect() {
+  /** Starts `hc connect`; tests replace it to fail the pipes on purpose. */
+  protected spawnConnect(): ConnectProcess {
     return spawnOrThrow(this.bin, () =>
       Bun.spawn([this.bin, "connect"], {
         env: this.env,
@@ -227,7 +228,7 @@ export class SpawnHcTransport implements HcTransport {
   }
 }
 
-type ConnectProcess = Bun.Subprocess<"pipe", "pipe", "pipe">;
+export type ConnectProcess = Bun.Subprocess<"pipe", "pipe", "pipe">;
 
 function spawnOrThrow<T>(bin: string, spawn: () => T): T {
   try {
