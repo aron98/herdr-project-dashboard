@@ -305,6 +305,36 @@ describe("PUT /v1/projects/:slug/workflow", () => {
     expect(items.filter((i) => i.kind === "state_removed")).toHaveLength(8);
   });
 
+  test("a change that moves tickets is refused while runtime/inbox.json is invalid", async () => {
+    const inboxPath = join(dir, "runtime/inbox.json");
+    await writeFile(inboxPath, '{"dismissed": "no"}');
+    await start();
+    const workflowPath = join(dir, "projects/dash/workflow.toml");
+    const workflow = {
+      states: [
+        { id: "todo", name: "To do", category: "todo" },
+        { id: "done", name: "Done", category: "done" },
+      ],
+      transitions: [{ from: "todo", to: "done", actor: ["human"] }],
+    };
+    const error = await put<ErrorBody>("/v1/projects/dash/workflow", { workflow }, 409);
+    expect(error.error).toMatchObject({
+      code: "invalid_file",
+      details: { path: "runtime/inbox.json" },
+    });
+    // Nothing moved and nothing was written.
+    expect(store?.ticket("dash", "DASH-7")?.status).toBe("human_review");
+    expect(await Bun.file(workflowPath).exists()).toBe(false);
+    expect(await readFile(inboxPath, "utf8")).toBe('{"dismissed": "no"}');
+    expect(await isClean()).toBe(true);
+    // A change that moves nothing needs no notices, so it is made.
+    const result = await put<{ moved: unknown[] }>("/v1/projects/dash/workflow", {
+      workflow: { layout: { refined: { x: 240, y: 80 } } },
+    });
+    expect(result.moved).toEqual([]);
+    expect(await lastCommit()).toContain("projects/dash/workflow.toml: human");
+  });
+
   test("an unknown project is a 404", async () => {
     await start();
     const error = await put<ErrorBody>("/v1/projects/nope/workflow", { workflow: {} }, 404);
@@ -409,6 +439,41 @@ describe("POST /v1/projects/:slug/tickets", () => {
     const keys = results.map((r) => r.ticket.key).sort();
     expect(new Set(keys).size).toBe(8);
     expect(store?.tickets("dash")).toHaveLength(20);
+  });
+
+  test("a ticket file made by hand at the next key is kept, not overwritten (§5.6)", async () => {
+    await start();
+    // Made by hand just now, before the watcher has handled them: a valid
+    // file at the next key and an invalid one after it.
+    const hand = join(dir, "projects/dash/tickets/DASH-13.md");
+    const handText = [
+      "---",
+      "key: DASH-13",
+      "type: task",
+      "title: HAND MADE",
+      "status: todo",
+      "created: 2026-12-01T11:00:00Z",
+      "updated: 2026-12-01T11:00:00Z",
+      "---",
+      "hand body",
+      "",
+    ].join("\n");
+    await writeFile(hand, handText);
+    const invalid = join(dir, "projects/dash/tickets/DASH-14.md");
+    await writeFile(invalid, "---\nkey: DASH-14\ntype: nonsense\n---\n");
+    const created = await post<TicketDetail>(
+      "/v1/projects/dash/tickets",
+      { type: "task", title: "api" },
+      201,
+    );
+    expect(created.ticket.key).toBe("DASH-15");
+    expect(await readFile(hand, "utf8")).toBe(handText);
+    expect(await readFile(invalid, "utf8")).toBe("---\nkey: DASH-14\ntype: nonsense\n---\n");
+    expect(store?.ticket("dash", "DASH-13")).toMatchObject({ title: "HAND MADE" });
+    expect(store?.ticket("dash", "DASH-15")).toMatchObject({ title: "api" });
+    const message = await lastCommit();
+    expect(message).toContain("DASH-13: manual");
+    expect(message).toContain("DASH-15: human");
   });
 });
 

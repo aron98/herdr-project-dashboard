@@ -30,6 +30,7 @@ import {
   serialiseWorkflowFile,
   type Ticket,
   type TicketKey,
+  type Workflow,
   type WorkflowFile,
 } from "@herdr-board/core";
 import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
@@ -488,6 +489,10 @@ export class Store {
    * Creates a ticket with the project's next key, in one turn of the queue.
    * `make` builds it from the key it will get, and may throw to refuse it
    * (for example, an invalid field); the key is then not used up.
+   *
+   * A ticket file already at the next key (made by hand, and not handled yet)
+   * is handled first and keeps its key (§5.2, §5.6): the new ticket takes the
+   * next free one, so a hand-made file is never overwritten.
    */
   async createTicket(
     slug: string,
@@ -498,6 +503,7 @@ export class Store {
     this.get(slug);
     return this.serial(async () => {
       const project = this.get(slug);
+      await this.skipTakenKeys(project);
       const ticket = make(`${project.project.key_prefix}-${project.counter.current + 1}`);
       const key = await project.counter.next();
       this.counterWritten(project, key, author);
@@ -505,6 +511,21 @@ export class Store {
       await this.putTicket(slug, ticket, author);
       return ticket;
     });
+  }
+
+  /**
+   * Inside the queue: raises the counter past ticket files that already exist
+   * at the next key. Each is handled as a hand edit (§5.6), which raises the
+   * counter for a valid file; an invalid one's key is taken as used, too.
+   */
+  private async skipTakenKeys(project: LoadedProject): Promise<void> {
+    for (;;) {
+      const key = `${project.project.key_prefix}-${project.counter.current + 1}`;
+      const path = this.folder.ticket(project.project.slug, key);
+      if (!(await exists(path))) return;
+      await this.applyEdits([path]);
+      await this.observeKey(project, key, "manual");
+    }
   }
 
   /**
@@ -595,7 +616,9 @@ export class Store {
    * Replaces a project's `workflow.toml` (§6.4) after validating the
    * effective workflow it makes. Tickets in states the new workflow doesn't
    * have move to its first `todo` state, as `system`, each with a
-   * `state_removed` notice raised at `now`; the moves are returned.
+   * `state_removed` notice raised at `now`; the moves are returned. Refused
+   * while `runtime/inbox.json` is invalid if tickets would move, since their
+   * notices couldn't be written (§5.6).
    */
   async writeWorkflow(
     slug: string,
@@ -609,7 +632,15 @@ export class Store {
       await this.handleProjectEdits(slug);
       const { slug: _, workflow: __, ...settings } = this.get(slug).project;
       const text = serialiseWorkflowFile(file);
-      this.checkWorkflow(settings, text);
+      const workflow = this.checkWorkflow(settings, text);
+      const tickets = [...this.get(slug).tickets.values()];
+      if (this.inboxFile === undefined && remapTickets(tickets, workflow).length > 0) {
+        throw new StoreConflictError(
+          "invalid_file",
+          "runtime/inbox.json is invalid, so the notices of the tickets this moves can't be written; fix or remove it first",
+          { path: this.rel(this.folder.inbox) },
+        );
+      }
       await this.putFile(this.folder.workflowFile(slug), text, author);
       await this.reloadProject(slug);
       const project = this.get(slug);
@@ -676,8 +707,11 @@ export class Store {
     return serialiseProjectConfig(parsed.data);
   }
 
-  /** Throws a {@link StoreValidationError} if the effective workflow would be invalid (§6.4). */
-  private checkWorkflow(settings: ProjectConfig, projectWorkflow: string | null): void {
+  /**
+   * The effective workflow `settings` and `projectWorkflow` make; throws a
+   * {@link StoreValidationError} if it would be invalid (§6.4).
+   */
+  private checkWorkflow(settings: ProjectConfig, projectWorkflow: string | null): Workflow {
     const profiles = new Set<string>([
       ...BUILTIN_PROFILES,
       ...Object.keys(this.loadOptions.global?.agents ?? {}),
@@ -688,7 +722,7 @@ export class Store {
       project: projectWorkflow,
       profiles: [...profiles],
     });
-    if (result.ok) return;
+    if (result.ok) return result.value;
     throw new StoreValidationError(
       "invalid_workflow",
       "the workflow is invalid",

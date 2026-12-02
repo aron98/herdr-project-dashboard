@@ -1754,7 +1754,9 @@ with the author `human`:
   tickets moved to the first `todo` state because their state no longer
   exists (`{ ticket, from, to }`), each committed as `system` with a
   `state_removed` notice (§11). An effective workflow that doesn't validate
-  is a 400 `invalid_workflow` with the problems.
+  is a 400 `invalid_workflow` with the problems. A change that would move
+  tickets while `runtime/inbox.json` is invalid is a 409 `invalid_file`,
+  since their notices can't be written.
 - `POST /v1/projects/:slug/tickets` takes the editable fields (`type`,
   `title`, `body`, `parent`, `depends_on`, `labels`, `priority`, `risk`,
   `agent`, `not_before`, `due`) and optionally `status`, which must be a
@@ -1763,6 +1765,8 @@ with the author `human`:
   default workflow `todo`; `triage` is for discovered tickets), else the
   first `todo` state. It answers `201` with the ticket as `GET
   /v1/tickets/:key` does. A key is used up only by a ticket that is created.
+  A ticket file already at the next key (made by hand, even an invalid one)
+  keeps that key; the new ticket takes the next free one (§5.6).
 - `PATCH /v1/tickets/:key` takes the editable fields; `null` clears one. A
   ticket's state changes only through its transition.
 - A ticket that breaks a rule of §5.2 (a field, a parent that isn't a
