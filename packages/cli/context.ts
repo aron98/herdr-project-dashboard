@@ -1,5 +1,6 @@
 /** What a `board` command runs with: where it is, how it prints, and its fakes in tests. */
 import type { NodeRuntime, Topology } from "@herdr-board/engine";
+import type { HerdrApp } from "./mods/install.ts";
 
 export interface CliContext {
   /** The home folder, for `~` in paths. */
@@ -24,4 +25,12 @@ export interface CliContext {
   startTimeoutMs?: number;
   /** How often it asks, in ms (default 250). */
   startPollMs?: number;
+  /** Asks the person a yes/no question (`board mods`); default: on the terminal, no without one. */
+  ask?: (question: string) => Promise<boolean>;
+  /** Runs `herdr-app` (`board mods`); tests pass a fake. */
+  herdrApp?: HerdrApp;
+  /** `process.platform`; tests may pretend another. */
+  platform?: string;
+  /** How long `board mods install` waits for `layout.clone`, in ms (default 5 s). */
+  cloneWaitMs?: number;
 }

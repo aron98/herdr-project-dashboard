@@ -51,8 +51,8 @@ macOS) into the person's, adds the pulse drawer to their layout and runs
 `herdr-app check` on each mod. It copies rather than symlinks, because the
 app doesn't reload a symlinked mod when its files change: after changing a
 mod, run `board mods install` again and the app reloads what changed.
-`board mods uninstall` takes it all out again. Until the `board` command
-(M2.7) has it, run it as `bun packages/cli/commands/mods.ts install`.
+`board mods uninstall` takes it all out again. From a checkout:
+`bun packages/cli/main.ts mods install`.
 
 To try it without touching your own setup, point it at a scratch app home:
 `--app-home /tmp/herdr-app-test` (or `HERDR_APP_HOME`); `herdr-app check`

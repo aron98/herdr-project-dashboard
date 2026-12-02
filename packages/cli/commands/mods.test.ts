@@ -18,8 +18,9 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type CliOptions, main } from "../main.ts";
 import { DEFAULT_WINDOW } from "../mods/testing.ts";
-import { DEFAULT_MODS_DIR, type ModsContext, modsCommand } from "./mods.ts";
+import { DEFAULT_MODS_DIR } from "./mods.ts";
 
 let root: string;
 let appHome: string;
@@ -145,16 +146,16 @@ interface Run {
 }
 
 /** Runs `board mods …` answering each question with the next of `answers` (then no). */
-async function board(argv: string[], answers: boolean[] = [], extra: Partial<ModsContext> = {}) {
+async function board(argv: string[], answers: boolean[] = [], extra: CliOptions = {}) {
   const run: Run = { code: 0, out: [], err: [], questions: [] };
   const queue = [...answers];
-  run.code = await modsCommand(argv, {
+  run.code = await main(["mods", ...argv], {
     home: root,
     configDir,
+    cwd: root,
     env: { HERDR_APP_HOME: appHome },
     out: (t) => run.out.push(t),
     err: (t) => run.err.push(t),
-    json: argv.includes("--json"),
     ask: async (q) => {
       run.questions.push(q);
       return queue.shift() ?? false;
@@ -501,17 +502,38 @@ describe("board mods uninstall", () => {
 
 describe("the command line", () => {
   test("usage, unknown commands and options", async () => {
-    expect((await board([])).code).toBe(2);
+    const bare = await board([]);
+    expect(bare.code).toBe(2);
+    expect(bare.err[0]).toStartWith("board: Usage: board mods install | uninstall");
     expect((await board(["--help"])).out[0]).toStartWith("Usage: board mods install | uninstall");
     const unknown = await board(["frobnicate"]);
     expect(unknown.code).toBe(2);
-    expect(unknown.err[0]).toStartWith("board mods: unknown command frobnicate");
+    expect(unknown.err[0]).toStartWith("board: unknown command mods frobnicate");
     const bad = await board(["install", "--force"]);
     expect(bad.code).toBe(2);
-    expect(bad.err[0]).toStartWith("board mods: unknown option --force");
+    expect(bad.err[0]).toStartWith("board: unknown option --force");
     expect((await board(["install", "--layout"])).err[0]).toStartWith(
-      "board mods: --layout needs a value",
+      "board: --layout needs a value",
     );
+    expect((await board(["install", "extra"])).err[0]).toStartWith(
+      "board: unexpected argument extra",
+    );
+  });
+
+  test("a flag after --yes is still read: --json and --help aren't taken as its value", async () => {
+    const run = await board(["install", "--from", modsDir, "--yes", "--json"]);
+    expect(run.code).toBe(0);
+    expect(run.out).toHaveLength(1);
+    expect(JSON.parse(run.out[0] as string).problems).toEqual([]);
+    const help = await board(["install", "--yes", "--help"]);
+    expect(help.out[0]).toStartWith("Usage: board mods install | uninstall");
+    expect(existsSync(join(appHome, "mods", "board-view"))).toBe(false);
+  });
+
+  test("a relative --from is taken from the folder the command runs in", async () => {
+    const run = await board(["install", "--from", "src-mods", "--yes", "--no-check"]);
+    expect(run.code).toBe(0);
+    expect(existsSync(join(appHome, "mods", "board-pulse", "main.js"))).toBe(true);
   });
 
   test("--yes agrees to every question", async () => {

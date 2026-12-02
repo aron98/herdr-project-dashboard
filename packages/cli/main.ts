@@ -19,6 +19,7 @@ import {
 import { engineCommand, initCommand } from "./commands/engine.ts";
 import { scheduleCommand } from "./commands/schedule.ts";
 import { submitCommand } from "./commands/submit.ts";
+import { modsCommand } from "./commands/mods.ts";
 import type { CliContext } from "./context.ts";
 
 export const USAGE = `Usage: board [--json] <command> …
@@ -32,6 +33,7 @@ Commands:
   workflow show | validate <project>
   schedule list | show | new | edit | enable | disable | delete
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
+  mods install | uninstall   Put the board's mods into the Herdr app; take them out
 
 Every command takes --json to print the engine's answer as JSON.
 Run board <command> --help for a command's options.
@@ -51,6 +53,7 @@ const COMMANDS: Record<string, Command> = {
   workflow: workflowCommand,
   schedule: scheduleCommand,
   submit: submitCommand,
+  mods: modsCommand,
 };
 
 export type CliOptions = Partial<Omit<CliContext, "json">>;
@@ -71,6 +74,10 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.startTimeoutMs !== undefined ? { startTimeoutMs: options.startTimeoutMs } : {}),
     ...(options.startPollMs !== undefined ? { startPollMs: options.startPollMs } : {}),
+    ...(options.ask ? { ask: options.ask } : {}),
+    ...(options.herdrApp ? { herdrApp: options.herdrApp } : {}),
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    ...(options.cloneWaitMs !== undefined ? { cloneWaitMs: options.cloneWaitMs } : {}),
   };
   const [name, ...args] = rest;
   if (name === "--version" || name === "-v" || name === "version") {
@@ -93,11 +100,15 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
   return run(() => command(args, context), context, false);
 }
 
+/** The command options that take no value (`boolean` in args.ts). */
+export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["--yes", "--no-check"]);
+
 /**
  * Takes `--json`, `--help` and `-h` out of `argv` wherever a command would
  * read them as options: not after `--`, and not as the value of an option
- * before them. Every command option takes a value (args.ts), so a `--name`
- * without `=` takes the next argument.
+ * before them. A command option takes a value (args.ts), except those in
+ * {@link BOOLEAN_OPTIONS}, so any other `--name` without `=` takes the next
+ * argument.
  */
 export function globalFlags(argv: readonly string[]): {
   rest: string[];
@@ -118,7 +129,12 @@ export function globalFlags(argv: readonly string[]): {
     else {
       rest.push(arg);
       // An option's value is passed on as it is, whatever it looks like.
-      if (arg.startsWith("--") && !arg.includes("=") && i + 1 < argv.length) {
+      if (
+        arg.startsWith("--") &&
+        !arg.includes("=") &&
+        !BOOLEAN_OPTIONS.has(arg) &&
+        i + 1 < argv.length
+      ) {
         rest.push(argv[++i] as string);
       }
     }
