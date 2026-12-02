@@ -1236,7 +1236,8 @@ Profiles can point to their own template (§12.3).
   already rests makes the run `submitted` at once. Events of a finished run
   change nothing: a stopped run whose agent works again stays stopped.
 - A stopped or failed run leaves the ticket in `in_progress`. From the inbox,
-  the person can act on the ticket's latest implementation run:
+  the person can act on the ticket's latest implementation run (runs of
+  other kinds don't count):
   - **restart**: a run still under way is ended (its terminal killed, the run
     `cancelled`); a stopped run's agent, which still rests in the worktree,
     is killed; then a new run starts for the ticket on the same node, in the
@@ -1246,9 +1247,13 @@ Profiles can point to their own template (§12.3).
     the state an agent picks it up from (the source of the first agent
     transition into its state, `refined` in the default workflow; else the
     first `todo` state) with `agent: never`, as the person and regardless of
-    the workflow's transitions, which may have none back.
+    the workflow's transitions, which may have none back. The ticket must
+    be in an `active` state.
   - **cancel**: a run still under way is ended; a stopped or failed run
     becomes `cancelled`. The ticket stays where it is.
+
+  A run the person ended or cancelled is `cancelled` without an `error`,
+  even when the tracker saw its terminal end first.
 
   A run still starting (no terminal yet) can't be acted on. A stopped run's
   terminal is left for the person to read, except on restart.
@@ -1258,8 +1263,11 @@ Profiles can point to their own template (§12.3).
   engine lists terminals (`hc ls --json --all`) on the nodes of the
   project's unfinished runs and matches them to runs by the `board.run`
   label. Runs whose node listed no terminal for them become `failed` (or
-  `submitted`, after a submission); runs on a node that can't be listed are
-  left until it can. A live terminal resting without a submission starts the
+  `submitted`, after a submission). Whether a worker can be judged comes
+  from its machine's state (`hc machine ls`), not from the listing: herdr-core
+  answers a listing of a machine it isn't connected to from what it last
+  heard, or with nothing (spike S3). Runs on such a worker are left until it
+  is connected again, when its snapshot reconciles them. A live terminal resting without a submission starts the
   stop grace, as its turn may have been missed. At start-up, a run left
   `starting` by an engine that stopped mid-start takes its terminal if one
   carries its label, and fails otherwise. The engine reconciles before it
@@ -1956,9 +1964,10 @@ with the author `human`:
   `error`, as from the dispatcher), and the replaced one. `cancel` answers
   `{ run }`. `take-over` answers as `GET /v1/tickets/:key` with the `run`.
   An unknown run is a 404; a run still starting a 409 `run_starting`; a run
-  that isn't its ticket's latest a 409 `not_latest`; restarting a run that
-  isn't an implementation run, or whose ticket isn't in an `active` state, a
-  409 `not_restartable`; cancelling a `submitted` or `cancelled` run a 409
+  that isn't its ticket's latest implementation run a 409 `not_latest`;
+  restarting a run that isn't an implementation run, or whose ticket isn't
+  in an `active` state, a 409 `not_restartable`, and taking one over a 409
+  `cannot_take_over`; cancelling a `submitted` or `cancelled` run a 409
   `not_cancellable`; taking over in a workflow without a state to go back to
   a 409 `no_target`; a terminal that can't be killed a 503
   `node_unavailable`.
