@@ -1,8 +1,10 @@
 /**
  * `board-engine`: the engine's entry point, compiled into one binary per
  * platform (plan M10, spec §4.5). It reads the global config (§12.1), opens
- * the data folder (§5.1), loads or creates the human token (§13.2) and serves
- * the API (§13.1) until it is stopped.
+ * the data folder (§5.1), moves tickets out of states their workflow no
+ * longer has (§6.4), prunes the stored inbox (§11), loads or creates the
+ * human token (§13.2), starts the node checks (§4.3) and serves the API
+ * (§13.1) until it is stopped.
  */
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -11,8 +13,13 @@ import { CONFIG_DEFAULTS, type GlobalConfig, parseGlobalConfig } from "@herdr-bo
 import { ENGINE_VERSION } from "./api/health.ts";
 import { type EngineServer, startServer } from "./api/server.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
+import { NodesService } from "./nodes/service.ts";
+import { Topology } from "./nodes/topology.ts";
+import { HcRuntime } from "./runtime/hc-runtime.ts";
+import type { NodeRuntime } from "./runtime/types.ts";
 import { isNotFound } from "./store/keys.ts";
-import { Store } from "./store/store.ts";
+import { Store, type StoreOptions } from "./store/store.ts";
+import { pruneStoredInbox } from "./views/inbox.ts";
 
 export const USAGE = `Usage: board-engine [--version | --help]
 
@@ -67,53 +74,91 @@ export interface EngineOptions {
   bind?: string;
   /** Start-up warnings; stderr by default. */
   onWarning?: (message: string) => void;
+  /** The node runtime (§4.4); herdr-core through `hc` by default. Tests pass a fake. */
+  runtime?: (topology: Topology) => NodeRuntime;
+  /** Milliseconds between node checks (§4.3); 30 s by default. */
+  nodeCheckInterval?: number;
+  /** Options for the store, for tests (commit interval, watching). */
+  store?: Pick<StoreOptions, "commitInterval" | "watch" | "watchDebounce">;
+  /** The clock; the real one by default. */
+  now?: () => Date;
 }
 
 export interface Engine {
   store: Store;
   server: EngineServer;
+  nodes: NodesService;
   stop(): Promise<void>;
 }
 
-/** Starts the engine: config, data folder, human token, API server. */
+/**
+ * Starts the engine: config, data folder, start-up housekeeping (removed
+ * states, inbox), human token, node checks, API server.
+ */
 export async function startEngine(options: EngineOptions = {}): Promise<Engine> {
   const home = options.home ?? homedir();
+  const now = options.now ?? (() => new Date());
   const configDir = options.configDir ?? defaultConfigDir(home);
   const global = await loadGlobalConfig(configDir);
+  const topology = Topology.fromConfig(global);
   const dataDir = expandHome(global.data_dir ?? CONFIG_DEFAULTS.data_dir, home);
   const globalWorkflowPath = join(configDir, "workflow.toml");
   const store = await Store.open({
+    ...options.store,
     dataDir,
     global,
     globalWorkflow: await readOptional(globalWorkflowPath),
     globalWorkflowPath,
   });
+  let nodes: NodesService | undefined;
   try {
+    // Workflows changed while the engine was stopped (§6.4), then notices
+    // that no longer hold, the moves' included (§11).
+    const at = now();
+    await store.remapRemovedStates(at);
+    await pruneStoredInbox(store, at);
     const humanToken = await loadOrCreateHumanToken(join(configDir, "token"));
+    const runtime = options.runtime?.(topology) ?? new HcRuntime(topology);
+    nodes = new NodesService(topology, runtime, { now });
     const server = startServer({
       store,
       humanToken,
+      nodes,
+      now,
       bind: options.bind ?? global.bind ?? CONFIG_DEFAULTS.bind,
       allowPublicBind: global.allow_public_bind ?? false,
-      ...(global.tls_cert && global.tls_key
-        ? {
-            tls: { cert: expandHome(global.tls_cert, home), key: expandHome(global.tls_key, home) },
-          }
-        : {}),
+      ...tlsPaths(global, home),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
     });
+    // Only once the server is up: a refused bind starts no checks.
+    nodes.start(options.nodeCheckInterval);
+    const started = nodes;
     return {
       store,
       server,
+      nodes: started,
       stop: async () => {
+        started.stop();
         await server.stop();
         await store.close();
       },
     };
   } catch (error) {
+    nodes?.stop();
     await store.close();
     throw error;
   }
+}
+
+/**
+ * `tls_cert` and `tls_key` with `~` expanded. Only one of them set is passed
+ * on as it is, so the server refuses it (§13.1).
+ */
+function tlsPaths(global: GlobalConfig, home: string): { tls?: { cert: string; key: string } } {
+  const cert = global.tls_cert ? expandHome(global.tls_cert, home) : "";
+  const key = global.tls_key ? expandHome(global.tls_key, home) : "";
+  if (cert === "" && key === "") return {};
+  return { tls: { cert, key } };
 }
 
 async function readOptional(path: string): Promise<string | null> {

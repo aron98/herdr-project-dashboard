@@ -59,7 +59,9 @@ async function pollBatch(since?: string): Promise<ChangeBatch> {
 }
 
 const keys = (batch: ChangeBatch) =>
-  batch.changes.map((c) => `${c.kind}:${c.project}/${c.kind === "ticket" ? c.key : ""}`);
+  batch.changes.map(
+    (c) => `${c.kind}:${"project" in c ? c.project : ""}/${c.kind === "ticket" ? c.key : ""}`,
+  );
 
 test("the defaults follow the spec: 20 s long poll, 5 s to send the token", () => {
   expect(DEFAULT_FEED_OPTIONS).toEqual({ pollTimeoutMs: 20_000, wsAuthTimeoutMs: 5_000 });

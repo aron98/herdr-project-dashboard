@@ -28,12 +28,20 @@ const projectChange = z.strictObject({
   kind: z.literal("project"),
   project: IdSchema,
 });
+/**
+ * The stored inbox (`runtime/inbox.json`, §11) changed: an item was
+ * dismissed, a notice raised or pruned. Views reload the inbox.
+ */
+const inboxChange = z.strictObject({
+  kind: z.literal("inbox"),
+});
 
 /** What changed; views reload the thing named. More kinds come with later milestones. */
 export const ChangeSubjectSchema = z.discriminatedUnion("kind", [
   ticketChange,
   scheduleChange,
   projectChange,
+  inboxChange,
 ]);
 export type ChangeSubject = z.infer<typeof ChangeSubjectSchema>;
 
@@ -47,6 +55,7 @@ export const ChangeSchema = z.discriminatedUnion("kind", [
   ticketChange.extend(changeFields),
   scheduleChange.extend(changeFields),
   projectChange.extend(changeFields),
+  inboxChange.extend(changeFields),
 ]);
 export type Change = z.infer<typeof ChangeSchema>;
 

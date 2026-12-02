@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Health, InboxFile } from "@herdr-board/core";
+import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import {
   ConfigError,
@@ -11,6 +13,7 @@ import {
   main,
   startEngine,
 } from "./main.ts";
+import type { Topology } from "./nodes/topology.ts";
 import { removeDir, tempDir } from "./store/test-support.test-helpers.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -26,8 +29,25 @@ async function home(): Promise<{ home: string; configDir: string }> {
   return { home, configDir };
 }
 
+const FIXTURE = join(import.meta.dir, "../../test/fixtures/read-api");
+
+/** Tests never run the real `hc` (AGENTS.md): every engine gets a fake runtime. */
+function withFake(options: Parameters<typeof startEngine>[0] = {}) {
+  let runtime: FakeRuntime | undefined;
+  return {
+    options: {
+      ...options,
+      runtime: (topology: Topology) => {
+        runtime = new FakeRuntime({ topology });
+        return runtime;
+      },
+    } satisfies Parameters<typeof startEngine>[0],
+    runtime: () => runtime,
+  };
+}
+
 async function start(options: Parameters<typeof startEngine>[0]): Promise<Engine> {
-  const engine = await startEngine(options);
+  const engine = await startEngine(withFake(options).options);
   cleanups.push(() => engine.stop());
   return engine;
 }
@@ -83,9 +103,73 @@ describe("startEngine", () => {
   test("refuses a bind address the bind rules reject, and releases the data folder", async () => {
     const { home: h, configDir } = await home();
     await writeFile(join(configDir, "config.toml"), 'data_dir = "~/data"\n');
-    await expect(startEngine({ home: h, configDir, bind: "8.8.8.8:0" })).rejects.toThrow();
+    await expect(
+      startEngine(withFake({ home: h, configDir, bind: "8.8.8.8:0" }).options),
+    ).rejects.toThrow();
     // The engine lock was released: a second start succeeds.
     await start({ home: h, configDir, bind: "127.0.0.1:0" });
+  });
+
+  test("refuses only one of tls_cert and tls_key, and expands ~ in them", async () => {
+    const { home: h, configDir } = await home();
+    await writeFile(
+      join(configDir, "config.toml"),
+      'data_dir = "~/data"\ntls_cert = "~/certs/engine.crt"\n',
+    );
+    const error = await startEngine(withFake({ home: h, configDir, bind: "127.0.0.1:0" }).options)
+      .then(() => undefined)
+      .catch((e: unknown) => e);
+    expect((error as Error).message).toContain("tls_cert and tls_key are set together");
+    await writeFile(
+      join(configDir, "config.toml"),
+      'data_dir = "~/data"\ntls_cert = "~/certs/engine.crt"\ntls_key = "~/certs/engine.key"\n',
+    );
+    const missing = await startEngine(withFake({ home: h, configDir, bind: "127.0.0.1:0" }).options)
+      .then(() => undefined)
+      .catch((e: unknown) => e);
+    expect((missing as Error).message).toContain(join(h, "certs", "engine.crt"));
+  });
+
+  test("starts the node checks, so health knows the nodes", async () => {
+    const { home: h, configDir } = await home();
+    await writeFile(join(configDir, "config.toml"), 'data_dir = "~/data"\n');
+    const fake = withFake({ home: h, configDir, bind: "127.0.0.1:0", nodeCheckInterval: 60_000 });
+    const engine = await startEngine(fake.options);
+    cleanups.push(() => engine.stop());
+    await engine.nodes.check();
+    expect(fake.runtime()?.callsOf("machines").length).toBeGreaterThan(0);
+    const token = (await readFile(join(configDir, "token"), "utf8")).trim();
+    const health = (await (
+      await fetch(new URL("/v1/health", engine.server.url), {
+        headers: { authorization: `Bearer ${token}` },
+      })
+    ).json()) as Health;
+    expect(health.node_reachability).toBe("checked");
+    expect(health.problems.unreachable_nodes).toEqual([]);
+  });
+
+  test("moves tickets out of removed states and prunes the inbox at start-up", async () => {
+    const { home: h, configDir } = await home();
+    const data = join(h, "data");
+    await cp(FIXTURE, data, { recursive: true });
+    // Changed while the engine was stopped: only todo, doing and done are left.
+    await cp(
+      join(FIXTURE, "projects/gateway/workflow.toml"),
+      join(data, "projects/dash/workflow.toml"),
+    );
+    await writeFile(join(configDir, "config.toml"), 'data_dir = "~/data"\n');
+    const at = new Date("2026-12-01T12:00:00Z");
+    const engine = await start({ home: h, configDir, bind: "127.0.0.1:0", now: () => at });
+
+    expect(engine.store.ticket("dash", "DASH-4")?.status).toBe("todo");
+    expect(engine.store.ticket("dash", "DASH-7")?.status).toBe("todo");
+    const inbox = JSON.parse(await readFile(join(data, "runtime/inbox.json"), "utf8")) as InboxFile;
+    const notices = inbox.notices ?? [];
+    expect(
+      notices.filter((n) => n.kind === "state_removed" && n.since === at.toISOString()),
+    ).toHaveLength(8);
+    // DASH-99's ticket doesn't exist: its notice was pruned.
+    expect(notices.some((n) => n.ticket === "DASH-99")).toBe(false);
   });
 });
 
