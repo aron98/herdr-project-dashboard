@@ -18,11 +18,14 @@ import { TOAST_INBOX_KINDS } from "./contract.js";
 /** @typedef {{ name: string; args: Record<string, unknown> }} AppCommand */
 /** @typedef {{ title: string; body?: string; level: "info" | "warning"; action: AppCommand }} Toast */
 
-/** The mod that shows the inbox and the read-only ticket view. */
+/** The mod that shows the inbox. */
 export const INBOX_MOD = "board-inbox";
 
 /** The name of the tab a toast opens the inbox in. */
 export const INBOX_TAB = "Inbox";
+
+/** The mod that shows a ticket: the ticket dialog, also opened as a tab (D54). */
+export const TICKET_MOD = "board-ticket";
 
 /** The shared value (`shared()`) with the inbox items already seen ({@link Seen}). */
 export const SEEN_KEY = "herdr-board.inbox-seen";
@@ -64,7 +67,7 @@ export function ticketTab(kind) {
  * inbox as a tab named {@link INBOX_TAB} for an item without a ticket
  * (`mod.open` would toggle it, closing an inbox popup that is open). Clicked
  * again, the new tab shows the one already open and closes itself
- * (`duplicateTicketTab` in board-inbox).
+ * (`duplicateTicketTab` in board-ticket and board-inbox).
  *
  * @param {InboxItem} item
  * @returns {AppCommand}
@@ -77,7 +80,7 @@ export function openAction(item) {
     name: "tab.new",
     args: {
       name: item.ticket,
-      mod: INBOX_MOD,
+      mod: TICKET_MOD,
       props: { ticket: item.ticket, tab: ticketTab(item.kind) },
     },
   };

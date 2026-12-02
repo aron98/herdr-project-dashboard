@@ -2,29 +2,24 @@
  * board-inbox (spec §3.1 Level 1, §3.2): everything that waits on the
  * person, across projects, one line per item in the engine's ranking (§11).
  *
- * - Click a line (or Enter) to open its ticket in a read-only view; a
- *   dismissible line (`auto_done`, `schedule_skipped`, `state_removed`) has
+ * - Click a line (or Enter) to open its ticket in the ticket dialog
+ *   (`board-ticket`) on the tab the item is about; a dismissible line (`auto_done`, `schedule_skipped`, `state_removed`) has
  *   a × (or Delete) that dismisses it. With an engine that has no dismiss
  *   endpoint yet, the buttons are hidden and the view says why.
  * - New items of the kinds in §3.2 are posted as toasts whose action opens
  *   the ticket as a tab (D54; `followInboxToasts`, which the pulse drawer
  *   runs too, so toasts don't need an open inbox); an item without a
- *   ticket opens the inbox as a tab named "Inbox". A ticket or inbox tab
- *   opened again shows the one already open instead.
+ *   ticket opens the inbox as a tab named "Inbox", and an Inbox tab opened
+ *   again shows the one already open instead.
  *
  * Props, all optional:
  * - `project`: show only that project's items (the pulse's `⚑` opens this).
- * - `ticket` (and `tab`): show that ticket read-only instead of the inbox:
- *   its fields, dependencies, children and description. The `tab` prop
- *   (`details`, `review`, `runs`) is not honoured yet: the ticket dialog
- *   with its tabs comes with M4 (board-ticket), and the review rounds and
- *   runs it shows with M5 and M6. Until then every item opens this page.
  * - `client_toml`: read another `client.toml`.
  *
  * As a sidebar block, a popup (`mod.open`, palette "Board: inbox") or a tab.
  */
 
-import { h_flex, TextView, v_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { div, View } from "gpui-kit";
 import {
   checking,
@@ -45,17 +40,15 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
-  ticketViewAffects,
   tone,
   why,
 } from "./inbox.js";
 import { createBoardClient, followInboxToasts, startBoardClient } from "./lib/board-io.js";
-import { INBOX_MOD, INBOX_TAB, subject, ticketTab } from "./lib/board-toasts.js";
+import { INBOX_MOD, INBOX_TAB, subject, TICKET_MOD, ticketTab } from "./lib/board-toasts.js";
 
 /** @typedef {import("./lib/board-toasts.js").InboxEntry} InboxEntry */
-/** @typedef {import("./lib/contract.js").Ticket} Ticket */
 
-/** How long a new ticket tab waits for the app to show it before looking for a duplicate (ms). */
+/** How long a new Inbox tab waits for the app to show it before looking for a duplicate (ms). */
 const REUSE_DELAY_MS = 150;
 
 const STATUS_TEXT = {
@@ -70,8 +63,6 @@ const STATUS_TEXT = {
 export default class BoardInbox extends View {
   init(_props, cx) {
     const p = props() ?? {};
-    /** @type {string | null} */
-    this.ticketKey = typeof p.ticket === "string" ? p.ticket : null;
     /** @type {string | null} */
     this.project = typeof p.project === "string" ? p.project : null;
     /** @type {string | null} */
@@ -89,21 +80,14 @@ export default class BoardInbox extends View {
     this.now = new Date();
     this.handle = cx.focus_handle();
 
-    if (this.ticketKey !== null) {
-      this.detail = this.client.resource(`/v1/tickets/${encodeURIComponent(this.ticketKey)}`, {
-        affects: ticketViewAffects(() => this.detail?.data),
-      });
-      startBoardClient(this.client, cx);
-    } else {
-      this.inbox = this.client.resource(inboxPath(this.project));
-      const toasts = followInboxToasts(this.client);
-      this.onUpdate = () => {
-        // Another engine may answer after a reconnect: try dismissing again.
-        if (this.client.state.status !== "live") this.noDismiss = null;
-        toasts();
-      };
-      startBoardClient(this.client, cx, this.onUpdate);
-    }
+    this.inbox = this.client.resource(inboxPath(this.project));
+    const toasts = followInboxToasts(this.client);
+    this.onUpdate = () => {
+      // Another engine may answer after a reconnect: try dismissing again.
+      if (this.client.state.status !== "live") this.noDismiss = null;
+      toasts();
+    };
+    startBoardClient(this.client, cx, this.onUpdate);
 
     if (this.overlay !== null) this.handle.focus();
     if (checking()) return;
@@ -126,19 +110,18 @@ export default class BoardInbox extends View {
   }
 
   /**
-   * A toast opens its ticket (or, for an item without one, the inbox) with
-   * `tab.new`, every time it is clicked: when this view's new tab duplicates
-   * one already open, show that one and close this one
+   * A toast for an item without a ticket opens the inbox with `tab.new`,
+   * every time it is clicked: when this view's new tab duplicates an Inbox
+   * tab already open, show that one and close this one
    * (`duplicateTicketTab`). Once the app has settled the new tab, not on
    * every render. A filtered inbox is never a toast's tab.
    *
    * @param {any} cx
    */
   reuseOpenTab(cx) {
-    if (this.ticketKey === null && this.project !== null) return;
-    const name = this.ticketKey ?? INBOX_TAB;
+    if (this.project !== null) return;
     cx.timer.after(REUSE_DELAY_MS, () => {
-      const duplicate = duplicateTicketTab(spaces(), panes(), name, INBOX_MOD);
+      const duplicate = duplicateTicketTab(spaces(), panes(), INBOX_TAB, INBOX_MOD);
       if (duplicate === null) return;
       run("tab.select", { id: duplicate.keep });
       run("tab.close", { id: duplicate.close, confirmed: true });
@@ -159,10 +142,11 @@ export default class BoardInbox extends View {
     }
     if (this.overlay !== null) closeOverlay(this.overlay);
     openOverlay({
-      mod: INBOX_MOD,
+      mod: TICKET_MOD,
       kind: "dialog",
-      width: 680,
-      height: 0.8,
+      modal: true,
+      width: 760,
+      height: 0.85,
       props: {
         ticket: item.ticket,
         tab: ticketTab(item.kind),
@@ -197,12 +181,6 @@ export default class BoardInbox extends View {
   }
 
   render() {
-    return this.ticketKey !== null ? this.renderTicket() : this.renderInbox();
-  }
-
-  // ── The inbox ───────────────────────────────────────────────────────────────
-
-  renderInbox() {
     const t = theme();
     const items = this.items();
     this.selected = Math.max(0, Math.min(this.selected, items.length - 1));
@@ -400,157 +378,6 @@ export default class BoardInbox extends View {
               })
               .child("×")
           : div().w(18).flex_none(),
-      );
-  }
-
-  // ── A ticket, read-only ─────────────────────────────────────────────────────
-
-  renderTicket() {
-    const t = theme();
-    const detail = this.detail?.data;
-    return v_flex()
-      .id("board-ticket-view")
-      .track_focus(this.handle)
-      .size_full()
-      .min_h(0)
-      .bg(this.overlay !== null ? t.popover : t.surface)
-      .text_color(t.foreground)
-      .text_size(13)
-      .p(16)
-      .gap(10)
-      .on_key_down((e, cx) => {
-        if (e.key === "escape" && this.overlay !== null) {
-          cx.stop_propagation();
-          closeOverlay(this.overlay);
-        }
-      })
-      .child(
-        h_flex()
-          .flex_none()
-          .gap(10)
-          .items_center()
-          .child(
-            div()
-              .text_color(t.dim)
-              .font_semibold()
-              .child(this.ticketKey ?? ""),
-          )
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .truncate()
-              .text_size(16)
-              .font_semibold()
-              .child(detail?.ticket.title ?? ""),
-          )
-          .child(
-            div()
-              .px(6)
-              .rounded(4)
-              .bg(t.raised)
-              .text_size(11)
-              .text_color(t.muted)
-              .child("read-only"),
-          )
-          .when(this.overlay !== null, (el) => el.child(this.escButton(t))),
-      )
-      .child(
-        detail === undefined
-          ? this.placeholder(t, this.detail?.error?.message)
-          : v_flex()
-              .id("ticket-scroll")
-              .flex_1()
-              .min_h(0)
-              .overflow_y_scrollbar()
-              .gap(12)
-              .child(this.fields(t, detail))
-              .when(detail.dependencies.length > 0, (el) =>
-                el.child(this.related(t, "Depends on", detail.dependencies)),
-              )
-              .when(detail.dependents.length > 0, (el) =>
-                el.child(this.related(t, "Needed by", detail.dependents)),
-              )
-              .when(detail.children.length > 0, (el) =>
-                el.child(this.related(t, "Children", detail.children)),
-              )
-              .child(
-                detail.ticket.body.trim() === ""
-                  ? div().text_color(t.dim).child("No description.")
-                  : TextView.markdown("ticket-body", detail.ticket.body)
-                      .raw_html(false)
-                      .selectable(true),
-              ),
-      );
-  }
-
-  /** @param {{ project: string; ticket: Ticket; entered_at: string | null }} detail */
-  fields(t, detail) {
-    const tk = detail.ticket;
-    /** @type {[string, string][]} */
-    const rows = [
-      ["Status", tk.status],
-      ["Type", tk.type],
-      ["Project", detail.project],
-    ];
-    if (tk.parent) rows.push(["Parent", tk.parent]);
-    if (tk.labels && tk.labels.length > 0) rows.push(["Labels", tk.labels.join(", ")]);
-    if (tk.risk) rows.push(["Risk", tk.risk]);
-    if (tk.priority !== undefined) rows.push(["Priority", String(tk.priority)]);
-    if (tk.agent) rows.push(["Agent", tk.agent]);
-    if (tk.not_before) rows.push(["Not before", tk.not_before]);
-    if (tk.due) rows.push(["Due", tk.due]);
-    rows.push(["Updated", `${age(tk.updated, this.now)} ago`]);
-    return v_flex()
-      .flex_none()
-      .gap(3)
-      .children(
-        rows.map(([label, value]) =>
-          h_flex()
-            .gap(8)
-            .child(div().w(84).flex_none().text_color(t.muted).child(label))
-            .child(div().flex_1().min_w(0).truncate().child(value)),
-        ),
-      );
-  }
-
-  /**
-   * @param {string} label
-   * @param {{ key: string; title: string | null; status: string | null; done: boolean }[]} list
-   */
-  related(t, label, list) {
-    return v_flex()
-      .flex_none()
-      .gap(2)
-      .child(div().text_color(t.muted).child(label))
-      .children(
-        list.map((r) =>
-          h_flex()
-            .gap(8)
-            .pl(8)
-            .child(
-              div()
-                .w(14)
-                .flex_none()
-                .text_color(r.done ? t.working : t.dim)
-                .child(r.done ? "✓" : "◌"),
-            )
-            .child(div().flex_none().font_semibold().child(r.key))
-            .child(
-              div()
-                .flex_1()
-                .min_w(0)
-                .truncate()
-                .child(r.title ?? "no such ticket"),
-            )
-            .child(
-              div()
-                .flex_none()
-                .text_size(12)
-                .text_color(t.dim)
-                .child(r.status ?? ""),
-            ),
-        ),
       );
   }
 

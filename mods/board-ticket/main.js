@@ -1,0 +1,821 @@
+/**
+ * board-ticket: the ticket dialog (spec §3.1 Ticket dialog), with the tabs
+ * Details, Dependencies, Review, Runs and History.
+ *
+ * - Details: the editable fields (title, type, parent, labels, priority,
+ *   risk, agent policy, not before, due) and the markdown body, shown with
+ *   `TextView.markdown` and edited in place. Save sends the changed fields
+ *   to `PATCH /v1/tickets/:key`; the engine validates them, and its
+ *   problems are shown under the fields they concern. The state changes
+ *   only through a transition (drag the card on the board).
+ * - Dependencies: a small graph of what the ticket depends on and what
+ *   depends on it, with their states, and its children; `depends_on` is
+ *   edited here. Clicking a ticket shows it (Back returns).
+ * - Review and Runs: placeholders until the engine lists review rounds and
+ *   a ticket's runs (M6, M5).
+ * - History: the state changes, with who made them and when
+ *   (`GET /v1/tickets/:key/history`).
+ *
+ * Opened as a dialog (the board's cards, the inbox) or as a tab named after
+ * the ticket (a toast, D54). A toast's tab that finds another tab with the
+ * same name and this mod in the shown space shows that one and closes
+ * itself.
+ *
+ * Props: `{ "ticket": "DASH-42", "tab": "details" | "dependencies" | "review"
+ * | "runs" | "history", "client_toml": "/path/client.toml" }`; `tab` and
+ * `client_toml` are optional.
+ */
+
+import { h_flex, Input, InputState, Textarea, TextareaState, TextView, v_flex } from "gpui-base";
+import { div, View } from "gpui-kit";
+import { checking, closeOverlay, nextCommand, panes, props, run, spaces, theme } from "herdr";
+import { createBoardClient, startBoardClient } from "./lib/board-io.js";
+import { TICKET_MOD } from "./lib/board-toasts.js";
+import {
+  buildPatch,
+  CHOICES,
+  choiceLabel,
+  dependencyGraph,
+  duplicateTicketTab,
+  FIELD_NAMES,
+  fieldText,
+  historyPath,
+  historyText,
+  keyFromProps,
+  NODE_GLYPHS,
+  pendingEdits,
+  saveProblems,
+  shortTime,
+  TAB_NAMES,
+  TABS,
+  tabFromProps,
+  ticketPath,
+} from "./ticket.js";
+
+/** @typedef {import("./ticket.js").Field} Field */
+/** @typedef {import("./ticket.js").TabId} TabId */
+/** @typedef {import("./ticket.js").GraphNode} GraphNode */
+/** @typedef {import("./ticket.js").StatusChange} StatusChange */
+
+/** How long a new ticket tab waits for the app to show it before looking for a duplicate (ms). */
+const REUSE_DELAY_MS = 150;
+const LABEL_W = 96;
+const SMALL = 12;
+
+/** The single-line fields, and what their inputs suggest. */
+const INPUTS = /** @type {const} */ ({
+  title: "Title",
+  parent: "DASH-7",
+  labels: "area:mods, node:gpu-box",
+  depends_on: "DASH-3 DASH-4",
+  not_before: "2026-12-05",
+  due: "2026-12-20",
+});
+
+const STATUS_TEXT = {
+  starting: "Connecting…",
+  live: "Live",
+  offline: "Engine unreachable",
+  unauthorized: "Token refused",
+  unconfigured: "Not set up",
+  stopped: "Stopped",
+};
+
+export default class BoardTicket extends View {
+  init(_props, cx) {
+    const p = props() ?? {};
+    /** @type {string | null} */
+    this.key = keyFromProps(p);
+    /** @type {TabId} */
+    this.tab = tabFromProps(p);
+    /** @type {string | null} */
+    this.overlay = typeof p.overlay === "string" ? p.overlay : null;
+    this.client = createBoardClient(
+      typeof p.client_toml === "string" ? { configPath: p.client_toml } : {},
+    );
+    const sameProject = (change) =>
+      this.detail?.data === undefined || change.project === this.detail.data.project;
+    this.detail = this.client.resource(this.key === null ? null : ticketPath(this.key), {
+      affects: sameProject,
+    });
+    this.history = this.client.resource(this.historyWanted(), { affects: sameProject });
+
+    /** @type {Partial<Record<Field, string>>} The form's text where it differs from the ticket. */
+    this.edits = {};
+    /** @type {Map<string, string[]> | null} The engine's problems with the last save, by field. */
+    this.problems = null;
+    /** @type {{ text: string; error: boolean } | null} */
+    this.message = null;
+    this.saving = false;
+    this.editingBody = false;
+    /** @type {string[]} The tickets shown before this one (Dependencies' links). */
+    this.back = [];
+    /** @type {Date | null} The load of the ticket the inputs show. */
+    this.syncedAt = null;
+
+    this.handle = cx.focus_handle();
+    /** @type {Record<string, any>} */
+    this.inputs = {};
+    for (const [field, placeholder] of Object.entries(INPUTS)) {
+      const state = InputState.new({ placeholder });
+      state.on("change", (_e, cx) => this.edited(/** @type {Field} */ (field), state.value(), cx));
+      state.on("submit", (_e, cx) => this.save(cx));
+      this.inputs[field] = state;
+    }
+    this.body = TextareaState.new({ placeholder: "Markdown", rows: 18 });
+    this.body.on("change", (_e, cx) => this.edited("body", this.body.value(), cx));
+
+    if (this.overlay !== null) this.handle.focus();
+    if (checking()) return;
+    startBoardClient(this.client, cx, () => this.sync());
+    if (this.key !== null && this.overlay === null) this.reuseOpenTab(cx);
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if ((await nextCommand()) === "focus") this.handle.focus();
+        cx.notify();
+      }
+    });
+  }
+
+  async close() {
+    for (const state of Object.values(this.inputs)) state.release();
+    this.body.release();
+    await this.client.stop();
+  }
+
+  /**
+   * A toast opens its ticket with `tab.new`, every time it is clicked: when
+   * this view's new tab duplicates one already open, show that one and
+   * close this one (`duplicateTicketTab`, D54).
+   */
+  reuseOpenTab(cx) {
+    const key = this.key;
+    if (key === null) return;
+    cx.timer.after(REUSE_DELAY_MS, () => {
+      const duplicate = duplicateTicketTab(spaces(), panes(), key, TICKET_MOD);
+      if (duplicate === null) return;
+      run("tab.select", { id: duplicate.keep });
+      run("tab.close", { id: duplicate.close, confirmed: true });
+    });
+  }
+
+  // ── State ──────────────────────────────────────────────────────────────────
+
+  /** The history is read only while its tab is shown (it walks the git history). */
+  historyWanted() {
+    return this.tab === "history" && this.key !== null ? historyPath(this.key) : null;
+  }
+
+  ticket() {
+    const data = this.detail.data;
+    return data !== undefined && data.ticket.key === this.key ? data.ticket : undefined;
+  }
+
+  dirty() {
+    return Object.keys(this.edits).length > 0;
+  }
+
+  /**
+   * After a load of the ticket: edits that now match it are dropped, and
+   * the fields not being edited show the ticket as it is.
+   */
+  sync() {
+    const ticket = this.ticket();
+    if (ticket === undefined || this.detail.loadedAt === this.syncedAt) return;
+    this.syncedAt = this.detail.loadedAt;
+    this.edits = pendingEdits(ticket, this.edits);
+    for (const [field, state] of Object.entries(this.inputs)) {
+      if (field in this.edits) continue;
+      const text = fieldText(ticket, /** @type {Field} */ (field));
+      if (state.value() !== text) state.set_value(text);
+    }
+    if (!("body" in this.edits) && this.body.value() !== ticket.body) {
+      this.body.set_value(ticket.body);
+    }
+  }
+
+  /**
+   * @param {Field} field
+   * @param {string} text
+   */
+  edited(field, text, cx) {
+    const ticket = this.ticket();
+    if (ticket === undefined) return;
+    if (text === fieldText(ticket, field)) delete this.edits[field];
+    else this.edits[field] = text;
+    if (this.message !== null && !this.message.error) this.message = null;
+    cx.notify();
+  }
+
+  save(cx) {
+    const ticket = this.ticket();
+    const key = this.key;
+    if (ticket === undefined || key === null || this.saving) return;
+    const patch = buildPatch(ticket, this.edits);
+    if (Object.keys(patch).length === 0) {
+      this.revert();
+      cx.notify();
+      return;
+    }
+    this.saving = true;
+    this.message = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.client.request("PATCH", ticketPath(key), patch);
+        if (key !== this.key) return;
+        this.edits = {};
+        this.problems = null;
+        this.editingBody = false;
+        this.syncedAt = null;
+        await this.detail.reload();
+        this.message =
+          this.detail.error === null
+            ? { text: "Saved", error: false }
+            : {
+                text: `Saved, but couldn't read it again: ${this.detail.error.message}`,
+                error: true,
+              };
+        this.sync();
+      } catch (error) {
+        if (key !== this.key) return;
+        const problems = saveProblems(error);
+        this.problems = problems.fields;
+        this.message = { text: problems.message, error: true };
+      } finally {
+        this.saving = false;
+        cx.notify();
+      }
+    });
+  }
+
+  revert() {
+    this.edits = {};
+    this.problems = null;
+    this.message = null;
+    this.editingBody = false;
+    this.syncedAt = null;
+    this.sync();
+  }
+
+  /** @param {TabId} tab */
+  showTab(tab, cx) {
+    this.tab = tab;
+    this.history.moveTo(this.historyWanted());
+    cx.spawn(async (cx) => {
+      await this.history.reload();
+      cx.notify();
+    });
+  }
+
+  /** Shows another ticket, from the Dependencies tab or Back. */
+  goTo(key, cx, remember = true) {
+    if (key === this.key) return;
+    if (this.dirty()) {
+      this.message = { text: "Save or revert the changes first", error: true };
+      return;
+    }
+    if (remember && this.key !== null) this.back.push(this.key);
+    this.key = key;
+    this.revert();
+    this.detail.moveTo(ticketPath(key));
+    this.history.moveTo(this.historyWanted());
+    cx.spawn(async (cx) => {
+      await Promise.all([this.detail.reload(), this.history.reload()]);
+      this.sync();
+      cx.notify();
+    });
+  }
+
+  goBack(cx) {
+    const key = this.back.at(-1);
+    if (key === undefined || this.dirty()) {
+      if (this.dirty()) this.message = { text: "Save or revert the changes first", error: true };
+      return;
+    }
+    this.back.pop();
+    this.goTo(key, cx, false);
+  }
+
+  // ── Drawing ────────────────────────────────────────────────────────────────
+
+  render() {
+    const t = theme();
+    const detail = this.ticket() === undefined ? undefined : this.detail.data;
+    return v_flex()
+      .id("board-ticket")
+      .track_focus(this.handle)
+      .size_full()
+      .min_h(0)
+      .bg(this.overlay !== null ? t.popover : t.surface)
+      .text_color(t.foreground)
+      .text_size(13)
+      .on_key_down((e, cx) => {
+        if (e.key === "s" && (e.modifiers.platform || e.modifiers.control)) {
+          cx.stop_propagation();
+          this.save(cx);
+        } else if (e.key === "escape" && this.overlay !== null) {
+          cx.stop_propagation();
+          closeOverlay(this.overlay);
+        }
+      })
+      .child(this.header(t, detail))
+      .child(this.tabBar(t))
+      .child(
+        v_flex()
+          .id("ticket-tab")
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .px(16)
+          .py(12)
+          .child(detail === undefined ? this.placeholder(t) : this.tabContent(t, detail)),
+      )
+      .child(this.footer(t));
+  }
+
+  header(t, detail) {
+    return h_flex()
+      .flex_none()
+      .px(16)
+      .pt(14)
+      .pb(8)
+      .gap(10)
+      .items_center()
+      .when(this.back.length > 0, (el) =>
+        el.child(
+          button(t, "ticket-back", `← ${this.back.at(-1)}`, (_e, cx) => {
+            this.goBack(cx);
+            cx.notify();
+          }),
+        ),
+      )
+      .child(
+        div()
+          .flex_none()
+          .text_color(t.dim)
+          .font_semibold()
+          .child(this.key ?? "No ticket"),
+      )
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .text_size(16)
+          .font_semibold()
+          .child(detail?.ticket.title ?? ""),
+      )
+      .when(detail !== undefined, (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .px(8)
+            .py(1)
+            .rounded(10)
+            .bg(t.raised)
+            .text_size(SMALL)
+            .text_color(t.muted)
+            .child(detail.ticket.status),
+        ),
+      )
+      .when(this.overlay !== null, (el) =>
+        el.child(button(t, "esc", "Esc", () => closeOverlay(/** @type {string} */ (this.overlay)))),
+      );
+  }
+
+  tabBar(t) {
+    return h_flex()
+      .flex_none()
+      .px(12)
+      .gap(2)
+      .border_b(1)
+      .border_color(t.border)
+      .children(
+        TABS.map((tab) => {
+          const on = tab === this.tab;
+          return div()
+            .id(`tab-${tab}`)
+            .px(10)
+            .py(6)
+            .border_b(2)
+            .border_color(on ? t.accent : this.overlay !== null ? t.popover : t.surface)
+            .text_color(on ? t.foreground : t.muted)
+            .when(on, (el) => el.font_semibold())
+            .cursor_pointer()
+            .hover((s) => s.text_color(t.foreground))
+            .on_click((_e, cx) => {
+              this.showTab(tab, cx);
+              cx.notify();
+            })
+            .child(tab === "details" && this.dirty() ? `${TAB_NAMES[tab]} •` : TAB_NAMES[tab]);
+        }),
+      );
+  }
+
+  tabContent(t, detail) {
+    switch (this.tab) {
+      case "details":
+        return this.details(t, detail);
+      case "dependencies":
+        return this.dependencies(t, detail);
+      case "review":
+        return note(t, "This engine doesn't list review rounds yet.");
+      case "runs":
+        return note(t, "This engine doesn't list a ticket's runs yet.");
+      case "history":
+        return this.historyTab(t);
+      default:
+        return div();
+    }
+  }
+
+  footer(t) {
+    const dirty = this.dirty();
+    const message = this.message;
+    if (!dirty && message === null) return div().flex_none();
+    return h_flex()
+      .flex_none()
+      .px(16)
+      .py(8)
+      .gap(8)
+      .items_center()
+      .border_t(1)
+      .border_color(t.border)
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .text_size(SMALL)
+          .text_color(message?.error ? t.blocked : t.muted)
+          .child(message?.text ?? "Unsaved changes"),
+      )
+      .when(dirty, (el) =>
+        el
+          .child(
+            button(t, "revert", "Revert", (_e, cx) => {
+              this.revert();
+              cx.notify();
+            }),
+          )
+          .child(
+            button(t, "save", this.saving ? "Saving…" : "Save", (_e, cx) => this.save(cx), true),
+          ),
+      );
+  }
+
+  // ── Details ────────────────────────────────────────────────────────────────
+
+  details(t, detail) {
+    const ticket = detail.ticket;
+    return v_flex()
+      .gap(8)
+      .child(this.inputRow(t, "title"))
+      .child(this.choiceRow(t, ticket, "type"))
+      .child(this.row(t, "Status", div().text_color(t.muted).child(ticket.status)))
+      .child(this.inputRow(t, "parent"))
+      .child(this.inputRow(t, "labels"))
+      .child(this.choiceRow(t, ticket, "priority"))
+      .child(this.choiceRow(t, ticket, "risk"))
+      .child(this.choiceRow(t, ticket, "agent"))
+      .child(this.inputRow(t, "not_before"))
+      .child(this.inputRow(t, "due"))
+      .child(this.bodySection(t, ticket));
+  }
+
+  /** A label, the control, and the engine's problems with that field under it. */
+  row(t, label, control, field = null) {
+    const problems = field === null ? [] : (this.problems?.get(field) ?? []);
+    return h_flex()
+      .gap(8)
+      .items_start()
+      .child(
+        div()
+          .w(LABEL_W)
+          .flex_none()
+          .pt(4)
+          .text_color(field !== null && field in this.edits ? t.foreground : t.muted)
+          .child(label),
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(2)
+          .child(control)
+          .children(problems.map((p) => div().text_size(SMALL).text_color(t.blocked).child(p))),
+      );
+  }
+
+  /** @param {keyof typeof INPUTS} field */
+  inputRow(t, field) {
+    const problem = this.problems?.has(field) ?? false;
+    return this.row(
+      t,
+      FIELD_NAMES[field],
+      div()
+        .rounded(5)
+        .border(1)
+        .border_color(problem ? t.blocked : t.input)
+        .bg(t.background)
+        .px(6)
+        .child(Input.new(this.inputs[field])),
+      field,
+    );
+  }
+
+  /** @param {"type" | "priority" | "risk" | "agent"} field */
+  choiceRow(t, ticket, field) {
+    const value = this.edits[field] ?? fieldText(ticket, field);
+    return this.row(
+      t,
+      FIELD_NAMES[field],
+      h_flex()
+        .gap(4)
+        .flex_wrap()
+        .children(
+          CHOICES[field].map((choice) => {
+            const on = choice === value;
+            return div()
+              .id(`${field}-${choice || "unset"}`)
+              .px(8)
+              .py(2)
+              .rounded(10)
+              .border(1)
+              .border_color(on ? t.accent : t.border)
+              .bg(on ? t.selected : t.background)
+              .text_color(on ? t.foreground : t.muted)
+              .text_size(SMALL)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover))
+              .on_click((_e, cx) => this.edited(field, choice, cx))
+              .child(choiceLabel(field, choice));
+          }),
+        ),
+      field,
+    );
+  }
+
+  bodySection(t, ticket) {
+    const text = this.edits.body ?? ticket.body;
+    const problems = this.problems?.get("body") ?? [];
+    return v_flex()
+      .gap(6)
+      .pt(6)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(
+            div()
+              .flex_1()
+              .text_color("body" in this.edits ? t.foreground : t.muted)
+              .child(FIELD_NAMES.body),
+          )
+          .child(
+            button(t, "body-mode", this.editingBody ? "Preview" : "Edit", (_e, cx) => {
+              this.editingBody = !this.editingBody;
+              if (this.editingBody) this.body.focus();
+              cx.notify();
+            }),
+          ),
+      )
+      .children(problems.map((p) => div().text_size(SMALL).text_color(t.blocked).child(p)))
+      .child(
+        this.editingBody
+          ? div()
+              .rounded(5)
+              .border(1)
+              .border_color(t.input)
+              .bg(t.background)
+              .p(6)
+              .child(Textarea.new(this.body))
+          : text.trim() === ""
+            ? div().text_color(t.dim).child("No description.")
+            : div()
+                .id("body-view")
+                .cursor_pointer()
+                .on_click((e, cx) => {
+                  if (e.click_count !== 2) return;
+                  this.editingBody = true;
+                  this.body.focus();
+                  cx.notify();
+                })
+                .child(TextView.markdown("ticket-body", text).raw_html(false).selectable(true)),
+      );
+  }
+
+  // ── Dependencies ───────────────────────────────────────────────────────────
+
+  dependencies(t, detail) {
+    const graph = dependencyGraph(detail);
+    const ticket = detail.ticket;
+    return v_flex()
+      .gap(14)
+      .child(
+        h_flex()
+          .gap(0)
+          .items_center()
+          .child(this.nodeColumn(t, "Depends on", graph.left, "Nothing"))
+          .child(arrows(t, graph.left, true))
+          .child(
+            v_flex()
+              .w(150)
+              .flex_none()
+              .p(8)
+              .gap(2)
+              .rounded(6)
+              .border(2)
+              .border_color(graph.blocking > 0 ? t.blocked : t.accent)
+              .bg(t.selected)
+              .child(div().font_semibold().child(ticket.key))
+              .child(div().truncate().text_size(SMALL).child(ticket.title))
+              .child(
+                div()
+                  .text_size(SMALL)
+                  .text_color(graph.blocking > 0 ? t.blocked : t.muted)
+                  .child(
+                    graph.blocking > 0
+                      ? `${ticket.status} · waits for ${graph.blocking}`
+                      : ticket.status,
+                  ),
+              ),
+          )
+          .child(arrows(t, graph.right, false))
+          .child(this.nodeColumn(t, "Needed by", graph.right, "Nothing")),
+      )
+      .child(this.inputRow(t, "depends_on"))
+      .when(detail.children.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .gap(4)
+            .child(div().text_color(t.muted).child("Children"))
+            .children(
+              dependencyGraph({ dependencies: detail.children, dependents: [] }).left.map((n) =>
+                this.nodeBox(t, n, true),
+              ),
+            ),
+        ),
+      );
+  }
+
+  /**
+   * @param {string} title
+   * @param {GraphNode[]} nodes
+   * @param {string} empty
+   */
+  nodeColumn(t, title, nodes, empty) {
+    return v_flex()
+      .flex_1()
+      .min_w(0)
+      .gap(4)
+      .child(div().text_size(SMALL).text_color(t.muted).child(title))
+      .children(
+        nodes.length === 0
+          ? [div().text_size(SMALL).text_color(t.dim).child(empty)]
+          : nodes.map((n) => this.nodeBox(t, n, false)),
+      );
+  }
+
+  /** @param {GraphNode} n */
+  nodeBox(t, n, wide) {
+    const colour = n.state === "done" ? t.done : n.state === "missing" ? t.blocked : t.muted;
+    return h_flex()
+      .id(`node-${n.key}-${wide ? "child" : "dep"}`)
+      .h(32)
+      .px(8)
+      .gap(6)
+      .items_center()
+      .rounded(5)
+      .border(1)
+      .border_color(n.state === "done" ? t.border : colour)
+      .bg(t.background)
+      .when(n.state !== "missing", (el) =>
+        el
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => {
+            this.goTo(n.key, cx);
+            cx.notify();
+          }),
+      )
+      .child(div().w(12).flex_none().text_color(colour).child(NODE_GLYPHS[n.state]))
+      .child(div().flex_none().font_semibold().text_size(SMALL).child(n.key))
+      .child(div().flex_1().min_w(0).truncate().text_size(SMALL).child(n.title))
+      .child(
+        div()
+          .flex_none()
+          .text_size(SMALL - 1)
+          .text_color(t.dim)
+          .child(n.status),
+      );
+  }
+
+  // ── History ────────────────────────────────────────────────────────────────
+
+  historyTab(t) {
+    /** @type {{ history: StatusChange[] } | undefined} */
+    const data = this.history.data;
+    if (data === undefined) {
+      return note(t, this.history.error?.message ?? "Loading…", this.history.error !== null);
+    }
+    if (data.history.length === 0) return note(t, "No state changes known.");
+    return v_flex()
+      .gap(2)
+      .children(
+        data.history.map((change, i) => {
+          const { what, who } = historyText(change);
+          return h_flex()
+            .id(`history-${i}`)
+            .h(26)
+            .gap(10)
+            .items_center()
+            .child(
+              div()
+                .w(120)
+                .flex_none()
+                .text_size(SMALL)
+                .text_color(t.dim)
+                .child(shortTime(change.at)),
+            )
+            .child(div().flex_1().min_w(0).truncate().child(what))
+            .child(
+              div()
+                .flex_none()
+                .max_w(220)
+                .truncate()
+                .text_size(SMALL)
+                .text_color(t.muted)
+                .child(who),
+            );
+        }),
+      );
+  }
+
+  // ── Shared pieces ──────────────────────────────────────────────────────────
+
+  /** While there's no ticket to show: why. */
+  placeholder(t) {
+    if (this.key === null) return note(t, "No ticket given (props: { ticket }).", true);
+    const state = this.client.state;
+    const error = this.detail.error?.message;
+    const text =
+      error ??
+      (state.status === "live" || state.status === "starting"
+        ? "Loading…"
+        : `${STATUS_TEXT[state.status] ?? state.status}${state.error ? `: ${state.error}` : ""}`);
+    return note(t, text, error !== undefined || state.status !== "live");
+  }
+}
+
+function note(t, text, error = false) {
+  return div()
+    .py(10)
+    .text_color(error ? t.blocked : t.dim)
+    .child(text);
+}
+
+function button(t, id, label, onClick, primary = false) {
+  return div()
+    .id(id)
+    .flex_none()
+    .px(10)
+    .py(3)
+    .rounded(5)
+    .text_size(SMALL)
+    .bg(primary ? t.solid : t.raised)
+    .text_color(primary ? t.solid_foreground : t.foreground)
+    .cursor_pointer()
+    .hover((s) => (primary ? s.opacity(0.9) : s.bg(t.hover)))
+    .on_click((e, cx) => {
+      cx.stop_propagation();
+      onClick(e, cx);
+    })
+    .child(label);
+}
+
+/**
+ * The arrows between a column of tickets and this one: one per ticket,
+ * coloured by whether it blocks (dependencies not done).
+ *
+ * @param {GraphNode[]} nodes
+ * @param {boolean} dependencies
+ */
+function arrows(t, nodes, dependencies) {
+  return v_flex()
+    .w(28)
+    .flex_none()
+    .gap(4)
+    .pt(18)
+    .items_center()
+    .children(
+      nodes.map((n) =>
+        div()
+          .h(32)
+          .flex()
+          .items_center()
+          .text_color(dependencies && n.state !== "done" ? t.blocked : t.dim)
+          .child("→"),
+      ),
+    );
+}

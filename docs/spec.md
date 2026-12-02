@@ -232,18 +232,27 @@ Interactions:
 #### Ticket dialog
 
 Tabs:
-1. **Details**: title, type, status, parent, labels, risk, agent policy,
-   `notBefore`, `due`, and the markdown body (rendered with
-   `TextView.markdown`, editable).
+1. **Details**: title, type, status, parent, labels, priority, risk, agent
+   policy, `notBefore`, `due`, and the markdown body (rendered with
+   `TextView.markdown`, editable). The status is shown, not edited: it
+   changes only through a transition (drag the card on the board).
 2. **Dependencies**: a small graph of what this ticket depends on and what
-   depends on it, with their states.
+   depends on it, with their states, and its children; `depends_on` is
+   edited here. Clicking a ticket in the graph shows it in the dialog.
 3. **Review**: the review rounds. The latest round is shown first: verdict,
    risk, findings grouped by severity, the acceptance-criteria checklist, then
    a button that opens the diff. **Approve**, **Request changes** (with a
    comment) and **Cancel** are here.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
    and end time) with a button to focus or peek the terminal.
-5. **History**: status changes, with who made them and when.
+5. **History**: status changes, with who made them and when
+   (`GET /v1/tickets/:key/history`).
+
+Edits on Details and Dependencies are kept until **Save** (or ⌘S), which
+sends the changed fields with `PATCH /v1/tickets/:key`; **Revert** drops
+them. The engine validates the change (§5.2), and its problems are shown
+under the fields they concern. Fields nobody is editing follow changes made
+elsewhere while the dialog is open.
 
 #### Workflow editor
 
