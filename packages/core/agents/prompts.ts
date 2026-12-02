@@ -63,21 +63,43 @@ export function checkTemplate(template: string): TemplateIssue[] {
 
 /**
  * Renders a template. Values are put in once and never read as placeholders
- * themselves, so a ticket title like `{{board.submit}}` stays text. Runs of
- * blank lines left by empty values collapse to one. Throws a
+ * themselves, so a ticket title like `{{board.submit}}` stays text. Throws a
  * {@link TemplateError} for unknown placeholders.
+ *
+ * Only what the template itself leaves is tidied, never a value's text: a
+ * template line that holds placeholders and renders blank (every value on it
+ * empty) is dropped, and so is a blank template line right after it when the
+ * text before it already ends in a blank line. Blank lines at the start and
+ * end are dropped.
  */
 export function renderTemplate(template: string, values: PromptValues, source?: string): string {
   const issues = checkTemplate(template);
   if (issues.length > 0) throw new TemplateError(issues, source);
-  const rendered = template.replace(
-    PLACEHOLDER,
-    (_, name: string) => values[name as PromptPlaceholder],
-  );
-  return rendered
-    .replace(/[ \t]+$/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  const out: string[] = [];
+  // Whether a dropped line sits between the last kept line and this one.
+  let dropped = false;
+  const lastBlank = () => out.length === 0 || out[out.length - 1] === "";
+  for (const line of template.split("\n")) {
+    const hasPlaceholder = line.search(PLACEHOLDER) !== -1;
+    const rendered = line.replace(
+      PLACEHOLDER,
+      (_, name: string) => values[name as PromptPlaceholder],
+    );
+    if (hasPlaceholder && rendered.trim() === "") {
+      dropped = true;
+      continue;
+    }
+    if (line.trim() === "") {
+      if (dropped && lastBlank()) continue;
+      out.push("");
+      continue;
+    }
+    dropped = false;
+    out.push(rendered);
+  }
+  while (out.length > 0 && out[0] === "") out.shift();
+  while (out.length > 0 && out[out.length - 1] === "") out.pop();
+  return out.join("\n");
 }
 
 // ── Values ────────────────────────────────────────────────────────────────────

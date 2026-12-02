@@ -1561,13 +1561,21 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
   `{{ticket.key}}` and `{{ticket.title}}` are empty.
 - `{{review.findings}}` (the latest review's findings and unmet criteria) and
   `{{human.comment}}` (the comment from "Request changes", quoted) come with
-  their own heading, and are empty when there is nothing to say. Blank lines
-  left by empty values collapse to one.
+  their own heading, and are empty when there is nothing to say. A template
+  line that holds only placeholders whose values are empty is dropped, with
+  the blank line it would leave; nothing else is tidied, so a value's text
+  (its blank lines, trailing spaces and code blocks) and the rest of the
+  template stay exactly as they are.
 - `{{board.submit}}` is `board submit <KEY> --summary "<one line>"`,
   `board review submit <KEY> --file review.json` or
   `board draft submit --file draft.json`.
+- The built-in `review` and `plan` templates show the exact JSON that
+  `board review submit` and `board draft submit` take (§8.2, §9.1), with an
+  example, and have the agent write it to an untracked file in its folder
+  (`review.json`, `draft.json`).
 - Spaces inside the braces are allowed. An unknown placeholder makes the
-  template invalid. Values are put in once: a ticket title containing
+  template invalid; it is found when a run with that template starts, and
+  that run fails. Values are put in once: a ticket title containing
   `{{…}}` stays text.
 
 ### 12.4 Mods

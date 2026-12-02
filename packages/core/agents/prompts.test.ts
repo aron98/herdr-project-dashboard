@@ -56,8 +56,37 @@ board.submit=board submit DASH-42 --summary "<one line>"`);
 
   test("collapses the blank lines empty values leave, and trims", () => {
     const template =
-      "# {{ticket.key}}\n\nStart.\n\n{{review.findings}}\n\n{{human.comment}}\n\nEnd.  \n";
+      "\n# {{ticket.key}}\n\nStart.\n\n{{review.findings}}\n\n{{human.comment}}\n\nEnd.\n";
     expect(renderTemplate(template, values)).toBe("# DASH-42\n\nStart.\n\nEnd.");
+  });
+
+  test("drops a line of empty values at the start and the end", () => {
+    const template = "{{review.findings}}\n\nMiddle.\n\n{{human.comment}}\n";
+    expect(renderTemplate(template, values)).toBe("Middle.");
+  });
+
+  test("keeps a line whose text stays when its values are empty", () => {
+    expect(renderTemplate("Key: {{ticket.key}}\nNext.", { ...values, "ticket.key": "" })).toBe(
+      "Key: \nNext.",
+    );
+  });
+
+  test("never changes a value's own blank lines or trailing spaces", () => {
+    const comment = "First line  \nhard break.\n\n\n\nAfter three blank lines.  ";
+    const findings = "## Review findings\n\n- **major**: x\n  ```\n  a\n\n\n  b\n  ```";
+    const template = "Start.\n\n{{review.findings}}\n\n{{human.comment}}\n\nEnd.";
+    expect(
+      renderTemplate(template, {
+        ...values,
+        "review.findings": findings,
+        "human.comment": comment,
+      }),
+    ).toBe(`Start.\n\n${findings}\n\n${comment}\n\nEnd.`);
+  });
+
+  test("keeps a template's own blank lines and trailing spaces away from empty values", () => {
+    const template = "Code:\n\n```\na  \n\n\n\nb\n```\n\n{{ticket.key}}";
+    expect(renderTemplate(template, values)).toBe("Code:\n\n```\na  \n\n\n\nb\n```\n\nDASH-42");
   });
 
   test("rejects unknown placeholders with their lines", () => {
