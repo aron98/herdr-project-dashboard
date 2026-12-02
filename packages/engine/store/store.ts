@@ -40,7 +40,7 @@ import {
 import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
 import { type Author, History } from "./commits.ts";
-import { enteredTimes } from "./history.ts";
+import { enteredTimes, type StatusChange, statusHistory } from "./history.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
 import {
   DataFolder,
@@ -50,6 +50,7 @@ import {
   KEY_COUNTER_FILE,
   PROJECTS_DIR,
   REVIEWS_DIR,
+  TICKETS_DIR,
 } from "./layout.ts";
 import {
   type LoadedProject,
@@ -429,6 +430,18 @@ export class Store {
   /** When the ticket entered its current state, if its history says (§11). */
   enteredAt(slug: string, key: string): string | undefined {
     return this.records.get(slug)?.entered.get(key);
+  }
+
+  /**
+   * A ticket's state changes, newest first, from the data folder's git
+   * history and its current state (§3.1 Ticket dialog, History). Undefined
+   * for a ticket that isn't loaded.
+   */
+  async ticketHistory(slug: string, key: string): Promise<StatusChange[] | undefined> {
+    const ticket = this.ticket(slug, key);
+    if (ticket === undefined) return undefined;
+    const path = `${PROJECTS_DIR}/${slug}/${TICKETS_DIR}/${key}.md`;
+    return statusHistory(this.folder, slug, ticket, this.history.pendingAuthors(path));
   }
 
   /** The project's review rounds (§5.4), by ticket and round. */

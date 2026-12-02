@@ -1,6 +1,6 @@
 /**
  * The read endpoints (§13.3): pulse, inbox, projects, effective workflow,
- * board, ticket search, one ticket and its transitions.
+ * board, ticket search, one ticket, its transitions and its history.
  */
 
 import { relative } from "node:path";
@@ -88,6 +88,12 @@ export function readRoutes(router: Router, context: ApiContext): void {
         ticket,
       );
     return json(ticketTransitions(store, p, ticket, capacity, now()));
+  });
+
+  router.get("/v1/tickets/:key/history", async ({ params }) => {
+    const { project: p, ticket } = findTicket(params.key);
+    const history = (await store.ticketHistory(p.slug, ticket.key)) ?? [];
+    return json({ ticket: ticket.key, history });
   });
 
   function project(slug: string | undefined): Project {

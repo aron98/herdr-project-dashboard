@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deriveInbox } from "@herdr-board/core";
 import { inboxInput } from "../views/inbox.ts";
-import { enteredTimes } from "./history.ts";
+import { enteredTimes, statusHistory } from "./history.ts";
 import { DataFolder } from "./layout.ts";
 import { Store } from "./store.ts";
 import { removeDir, tempDir } from "./test-support.test-helpers.ts";
@@ -199,5 +199,61 @@ describe("the store and the inbox", () => {
       "human",
     );
     expect(store.enteredAt("dash", "DASH-1")).toBe("2026-11-03T00:00:00Z");
+  });
+});
+
+describe("statusHistory", () => {
+  const folder = () => new DataFolder(dir);
+  const current = (status: string, updated: string) => ({
+    key: "DASH-1",
+    status,
+    created: "2026-11-01T00:00:00Z",
+    updated,
+  });
+
+  test("one entry per committed version in another state, with its commit's authors", async () => {
+    await git("init", "-q");
+    await put("DASH-1", "todo", "2026-11-01T00:00:00Z");
+    await commit("Update DASH-1\n\nDASH-1: manual\n");
+    await put("DASH-1", "todo", "2026-11-02T00:00:00Z", "priority: 1\n");
+    await commit("Update DASH-1\n\nDASH-1: human\n");
+    await put("DASH-1", "refined", "2026-11-03T00:00:00Z");
+    await commit("Update DASH-1, DASH-2\n\nDASH-1: human, agent:r-1\nDASH-2: system\n");
+    // An invalid version is skipped.
+    await writeFile(join(dir, "projects/dash/tickets/DASH-1.md"), "not a ticket\n");
+    await commit("Update DASH-1\n\nDASH-1: manual\n");
+    await put("DASH-1", "in_progress", "2026-11-04T00:00:00Z");
+    await commit("Update DASH-1\n\nDASH-1: agent:r-2\n");
+
+    const history = await statusHistory(
+      folder(),
+      "dash",
+      current("in_progress", "2026-11-04T00:00:00Z"),
+      [],
+    );
+    expect(history).toEqual([
+      { at: "2026-11-04T00:00:00Z", from: "refined", to: "in_progress", by: ["agent:r-2"] },
+      { at: "2026-11-03T00:00:00Z", from: "todo", to: "refined", by: ["human", "agent:r-1"] },
+      { at: "2026-11-01T00:00:00Z", from: null, to: "todo", by: ["manual"] },
+    ]);
+  });
+
+  test("a state not committed yet comes first, by the pending authors", async () => {
+    await git("init", "-q");
+    await put("DASH-1", "todo", "2026-11-01T00:00:00Z");
+    await commit("Update DASH-1\n\nDASH-1: manual\n");
+    const history = await statusHistory(
+      folder(),
+      "dash",
+      current("refined", "2026-11-05T00:00:00Z"),
+      ["human"],
+    );
+    expect(history[0]).toEqual({
+      at: "2026-11-05T00:00:00Z",
+      from: "todo",
+      to: "refined",
+      by: ["human"],
+    });
+    expect(history).toHaveLength(2);
   });
 });

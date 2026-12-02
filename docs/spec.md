@@ -1840,6 +1840,7 @@ and wait a second before reconnecting.
 | `GET /v1/tickets/:key` / `PATCH` | Read / update fields and body |
 | `POST /v1/tickets/:key/transition` | `{ "to": "refined" }`; validated against actor and guards |
 | `GET /v1/tickets/:key/transitions` | Which transitions are allowed now, and why not for the others (used while dragging) |
+| `GET /v1/tickets/:key/history` | The ticket's state changes, with who made them and when (the ticket dialog's History) |
 | `POST /v1/tickets/:key/submit` | Run token: implementation finished |
 | `POST /v1/tickets/:key/reviews` | Run token: review result |
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
@@ -1986,6 +1987,16 @@ Read responses (D45), all JSON objects:
   details list the file's problems.
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
   other state in workflow order, allowed or with the reasons of §6.2.
+- `/v1/tickets/:key/history`: `{ ticket, history }`, newest first, each
+  `{ at, from, to, by }`, read from the git history of the ticket's file
+  (§5.6): one entry per committed version in another state than the version
+  before it, then the current state if it isn't committed yet. `from` is
+  `null` for the state the ticket was created in, whose `at` is `created`;
+  otherwise `at` is the new version's `updated`. `by` lists the authors the
+  commit message names for the ticket (for a change not committed yet, who
+  has changed it since), so changes within one commit batch read as one
+  change with every author of the batch. A version that can't be parsed is
+  skipped; without git history only the current state is listed.
 
 `GET /v1/nodes` checks the nodes and answers every configured node:
 
