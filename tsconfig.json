@@ -6,6 +6,8 @@
     "test/**/*.ts",
     "mods/**/*.ts",
     "mods/shared/board-client.js",
+    "mods/shared/board-toasts.js",
+    "mods/board-inbox/inbox.js",
     "mods/shared/contract.js",
     "mods/board-pulse/pulse.js",
     "mods/board-view/board.js"

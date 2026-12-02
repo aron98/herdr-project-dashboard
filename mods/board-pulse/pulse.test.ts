@@ -152,7 +152,18 @@ test("the header says when the engine can't be reached (§12.4)", () => {
   expect(engineNote(state("offline"), true)).toMatch(/unreachable/);
   expect(engineNote(state("unauthorized"), true)).toMatch(/token/);
   expect(engineNote(state("unconfigured"), true)).toMatch(/not set up/);
-  expect(engineColour("live")).toBe("dim");
+  // Grey, but not the faintest grey: `dim` hid the dot in the open drawer.
+  expect(engineColour("live")).toBe("muted");
   expect(engineColour("disconnected")).toBe("idle");
   expect(engineColour("offline")).toBe("blocked");
+});
+
+describe("the drawer's mod", () => {
+  // main.js imports Herdr's modules, so it can't load under `bun test`; its
+  // source must at least wire the shared toasts into the client it starts.
+  test("posts the inbox toasts (§3.2), so they don't need an open inbox view", async () => {
+    const main = await Bun.file(new URL("./main.js", import.meta.url)).text();
+    expect(main).toMatch(/import \{[^}]*\bfollowInboxToasts\b[^}]*\} from "\.\/lib\/board-io\.js"/);
+    expect(main).toContain("startBoardClient(this.client, cx, followInboxToasts(this.client))");
+  });
 });

@@ -744,6 +744,17 @@ describe("POST /v1/inbox/:id/dismiss", () => {
     expect(inbox.notices?.map((n) => n.ticket)).toEqual(["DASH-12"]);
   });
 
+  test("a dismissal is in the change feed, once", async () => {
+    await start();
+    const before = store?.changes.cursor();
+    await post(path);
+    await post(path);
+    const after = store?.changes.since(before);
+    expect(after?.changes.map(({ kind, project }) => ({ kind, project }))).toEqual([
+      { kind: "project", project: "dash" },
+    ]);
+  });
+
   test("other kinds can't be dismissed; unknown items are a 404", async () => {
     await start();
     const { items } = await get<{ items: InboxEntry[] }>("/v1/inbox");
