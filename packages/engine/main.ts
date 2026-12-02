@@ -111,6 +111,11 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     global,
     globalWorkflow: await readOptional(globalWorkflowPath),
     globalWorkflowPath,
+    // Moves after a hand edit of a workflow raise notices; drop the ones that
+    // no longer hold (§11), as after a workflow PUT.
+    onRemapped: async (opened, at) => {
+      await pruneStoredInbox(opened, at);
+    },
   });
   let nodes: NodesService | undefined;
   try {

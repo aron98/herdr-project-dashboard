@@ -83,6 +83,13 @@ export interface StoreOptions extends LoadOptions {
   watchDebounce?: number | undefined;
   /** Milliseconds before a failed watcher is started again. */
   watchRetry?: number | undefined;
+  /**
+   * Called after a hand edit of a workflow moved tickets out of removed
+   * states (§6.4), once that turn of the queue is over; the engine prunes
+   * the inbox then (§11). Not called for {@link Store.writeWorkflow} or
+   * {@link Store.remapRemovedStates}, whose callers prune themselves.
+   */
+  onRemapped?: ((store: Store, now: Date) => void | Promise<void>) | undefined;
 }
 
 const DEFAULT_COMMIT_INTERVAL = "30s";
@@ -1054,7 +1061,15 @@ export class Store {
     for (const slug of drafts) if (!projects.has(slug)) await this.reloadDrafts(slug);
     // A workflow edited by hand may have removed states that tickets are in (§6.4).
     const now = new Date();
-    for (const slug of workflows) await this.remapProject(slug, now);
+    let moved = 0;
+    for (const slug of workflows) moved += (await this.remapProject(slug, now)).length;
+    const onRemapped = this.loadOptions.onRemapped;
+    if (moved > 0 && onRemapped) {
+      // Queued behind this turn: awaiting it here would wait for itself.
+      void Promise.resolve()
+        .then(() => onRemapped(this, now))
+        .catch((error: unknown) => console.error("inbox after a workflow edit:", error));
+    }
   }
 
   /** Reads a project's review rounds again; each ticket whose rounds changed goes to the feed. */

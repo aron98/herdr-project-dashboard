@@ -7,8 +7,9 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Change, InboxFile } from "@herdr-board/core";
+import { pruneStoredInbox } from "../views/inbox.ts";
 import { git } from "./git.ts";
-import { Store } from "./store.ts";
+import { Store, type StoreOptions } from "./store.ts";
 import { removeDir, tempDir } from "./test-support.test-helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "../../../test/fixtures/read-api");
@@ -28,8 +29,13 @@ afterEach(async () => {
   await removeDir(dir);
 });
 
-async function open(): Promise<Store> {
-  store = await Store.open({ dataDir: dir, commitInterval: 3_600_000, watchDebounce: 20 });
+async function open(options: Partial<StoreOptions> = {}): Promise<Store> {
+  store = await Store.open({
+    dataDir: dir,
+    commitInterval: 3_600_000,
+    watchDebounce: 20,
+    ...options,
+  });
   return store;
 }
 
@@ -111,4 +117,31 @@ test("every write of runtime/inbox.json goes to the change feed as an inbox chan
   // A change that writes nothing records nothing.
   await s.updateInbox(() => undefined);
   expect(changes).toHaveLength(1);
+});
+
+test("the inbox is pruned right after a hand edit moved tickets", async () => {
+  let calls = 0;
+  const s = await open({
+    onRemapped: async (opened, at) => {
+      calls++;
+      await pruneStoredInbox(opened, at);
+    },
+  });
+  // DASH-99's ticket doesn't exist; only a prune drops its notice.
+  expect(s.inbox().notices?.some((n) => n.ticket === "DASH-99")).toBe(true);
+  await writeFile(join(dir, "projects/dash/workflow.toml"), await readFile(SMALL_WORKFLOW, "utf8"));
+  await waitFor(
+    () => s.inbox().notices?.some((n) => n.ticket === "DASH-99") === false,
+    "the prune",
+  );
+  expect(s.inbox().notices?.some((n) => n.ticket === "DASH-7")).toBe(true);
+  expect((await inboxFile()).notices?.some((n) => n.ticket === "DASH-99")).toBe(false);
+  expect(calls).toBe(1);
+  // An edit that moves nothing doesn't call it.
+  await writeFile(
+    join(dir, "projects/dash/workflow.toml"),
+    `${await readFile(SMALL_WORKFLOW, "utf8")}\n`,
+  );
+  await Bun.sleep(300);
+  expect(calls).toBe(1);
 });
