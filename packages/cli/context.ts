@@ -25,8 +25,11 @@ export interface CliContext {
   startTimeoutMs?: number;
   /** How often it asks, in ms (default 250). */
   startPollMs?: number;
-  /** Asks the person a yes/no question (`board mods`); default: on the terminal, no without one. */
-  ask?: (question: string) => Promise<boolean>;
+  /**
+   * Asks the person a yes/no question (`board mods`); default: on the terminal,
+   * and `undefined` (not asked, taken as no) without one.
+   */
+  ask?: (question: string) => Promise<boolean | undefined>;
   /** Runs `herdr-app` (`board mods`); tests pass a fake. */
   herdrApp?: HerdrApp;
   /** `process.platform`; tests may pretend another. */

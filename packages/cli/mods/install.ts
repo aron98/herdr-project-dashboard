@@ -13,7 +13,9 @@
  * What it did is recorded (`mods-install.json` in the board's config folder,
  * per app home), so running it again changes nothing, and uninstall takes out
  * exactly what install added: a key goes back to what it was, a file it
- * changed gets its original text back when nothing else changed in it.
+ * changed gets its original text back when nothing else changed in it, a
+ * layout it switched to is switched away from. A no is recorded too, so
+ * running it again doesn't ask that question again (unless `askAgain`).
  */
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
@@ -59,8 +61,13 @@ export interface ModsOptions {
   platform: string;
   /** The layout to add the drawer to, instead of the one shown. */
   layout?: string;
-  /** Asks the person a yes/no question. */
-  ask(question: string): Promise<boolean>;
+  /**
+   * Asks the person a yes/no question. `undefined` means it couldn't ask (no
+   * terminal): taken as no, but not recorded as the person's answer.
+   */
+  ask(question: string): Promise<boolean | undefined>;
+  /** Asks again what the person answered no to before (`--ask-again`, `--yes`). */
+  askAgain?: boolean;
   herdrApp: HerdrApp;
   /** Prints a line of what happened. */
   log(line: string): void;
@@ -95,8 +102,36 @@ export interface InstallRecord {
     original?: string;
     /** Set when install made the layout with `layout.clone`. */
     cloned?: { from: string };
+    /** The layout shown before install switched to this one (an existing clone). */
+    switchedFrom?: string;
   };
+  /** Questions the person answered no to; not asked again unless `askAgain`. */
+  declined?: Declined;
 }
+
+/** The person's noes. */
+interface Declined {
+  /** Herdr's layouts whose clone the person didn't want the drawer in. */
+  layouts?: string[];
+  /** Symlinked mods the person kept, with the symlink's target. */
+  symlinks?: Record<string, string>;
+  /** Used keys the person kept. */
+  keys?: { section: string; key: string; action: unknown }[];
+}
+
+/** Sets `record.declined[kind]`, leaving out what is empty. */
+function setDeclined<K extends keyof Declined>(record: InstallRecord, kind: K, value: Declined[K]) {
+  const declined: Declined = { ...record.declined, [kind]: value };
+  const empty = (v: unknown) =>
+    v === undefined || (Array.isArray(v) ? v.length === 0 : Object.keys(v as object).length === 0);
+  for (const k of Object.keys(declined) as (keyof Declined)[]) {
+    if (empty(declined[k])) delete declined[k];
+  }
+  if (Object.keys(declined).length === 0) delete record.declined;
+  else record.declined = declined;
+}
+
+const ASKED_BEFORE = "you said no before; --ask-again asks again";
 
 interface RecordFile {
   version: 1;
@@ -253,17 +288,25 @@ async function installFolders(
     await mkdir(modsFolder, { recursive: true });
     record.modsFolder = "created";
   }
+  const askedBefore = options.askAgain ? undefined : record.declined?.symlinks;
+  const symlinksKept: Record<string, string> = {};
   for (const name of names) {
     const target = join(options.appHome, "mods", name);
     const entry = await entryAt(target);
     const earlier = record.mods[name];
     let linked = earlier?.symlink;
     if (entry.kind === "symlink") {
-      const replace = await options.ask(
-        `mods/${name} is a symlink to ${entry.target}. Replace it with a copy (uninstall puts the symlink back)?`,
-      );
+      const before = askedBefore?.[name] === entry.target;
+      const replace = before
+        ? false
+        : await options.ask(
+            `mods/${name} is a symlink to ${entry.target}. Replace it with a copy (uninstall puts the symlink back)?`,
+          );
+      if (replace === false) symlinksKept[name] = entry.target;
       if (!replace) {
-        options.log(`- mods/${name}: left the symlink as it is`);
+        options.log(
+          `- mods/${name}: left the symlink as it is${before ? ` (${ASKED_BEFORE})` : ""}`,
+        );
         continue;
       }
       await rm(target);
@@ -284,6 +327,7 @@ async function installFolders(
     else if (written.length > 0) options.log(`✓ mods/${name}: updated ${written.length} file(s)`);
     else options.log(`✓ mods/${name}: up to date`);
   }
+  setDeclined(record, "symlinks", symlinksKept);
   // Mods an earlier install copied that are no longer shipped.
   for (const name of Object.keys(record.mods)) {
     if (names.includes(name)) continue;
@@ -316,15 +360,32 @@ async function installKeys(
     fail(`left keys.json alone: ${error instanceof Error ? error.message : error}`);
     return;
   }
+  const askedBefore = options.askAgain ? [] : (record.declined?.keys ?? []);
+  const kept: NonNullable<Declined["keys"]> = [];
+  const notAsked: KeyQuestion[] = [];
   const merged = await mergeKeys(
     keys,
     suggested,
     record.keys ?? EMPTY_KEYS_RECORD,
-    (q: KeyQuestion) =>
-      options.ask(
+    async (q: KeyQuestion) => {
+      const no = { section: q.section, key: q.key, action: q.suggested };
+      if (
+        askedBefore.some(
+          (d) => d.section === q.section && d.key === q.key && sameJson(d.action, q.suggested),
+        )
+      ) {
+        kept.push(no);
+        notAsked.push(q);
+        return false;
+      }
+      const answer = await options.ask(
         `The key ${q.key} (${q.section}) runs ${show(q.current)}. Use it for ${show(q.suggested)} instead?`,
-      ),
+      );
+      if (answer === false) kept.push(no);
+      return answer === true;
+    },
   );
+  setDeclined(record, "keys", kept);
   const original = record.keys?.original ?? text;
   const changed = await writeJson(path, merged.keys, formatKeys, original, parseKeys);
   if (merged.record.keys.length > 0 || merged.record.sections.length > 0) {
@@ -336,7 +397,8 @@ async function installKeys(
     options.log(`✓ key ${r.key} (${r.section}): ${show(r.action)}`);
   for (const q of merged.skipped) {
     options.log(
-      `- key ${q.key} (${q.section}): kept ${show(q.current)}; not bound to ${show(q.suggested)}`,
+      `- key ${q.key} (${q.section}): kept ${show(q.current)}; not bound to ${show(q.suggested)}` +
+        (notAsked.includes(q) ? ` (${ASKED_BEFORE})` : ""),
     );
   }
   if (changed) {
@@ -351,15 +413,12 @@ async function installLayout(
   record: InstallRecord,
   fail: (message: string) => void,
 ) {
-  if (record.layout !== undefined) {
-    const text = await readText(layoutPath(options.appHome, record.layout.name));
-    if (text !== null && hasPulse(parseLayout(text))) {
-      options.log(`✓ layout ${record.layout.name}: has the pulse drawer`);
-      return;
-    }
-    // The layout, or the drawer in it, is gone since: start afresh.
-    delete record.layout;
-  }
+  // The layout an earlier install used keeps the drawer, and its record keeps
+  // what uninstall must undo (a clone, a switch), even when the drawer was
+  // taken out since. Only a layout that is gone is forgotten.
+  if (record.layout !== undefined && (await keepLayout(options, record.layout, fail))) return;
+  delete record.layout;
+
   const shown = options.layout ?? (await shownLayout(options));
   const installed = await readText(join(options.appHome, "installed.json"));
   let installedJson: Record<string, unknown> | null = null;
@@ -374,40 +433,45 @@ async function installLayout(
     return;
   }
 
+  const declined = record.declined?.layouts ?? [];
+  const notAdded =
+    "- the pulse drawer: not added (run again with --layout <your layout> to pick one";
+  if (declined.includes(shown) && !options.askAgain) {
+    options.log(`${notAdded}; ${ASKED_BEFORE})`);
+    return;
+  }
   const clone = cloneName(shown);
   const clonePath = layoutPath(options.appHome, clone);
-  if (existsSync(clonePath)) {
-    const yes = await options.ask(
-      `Herdr's "${shown}" layout is read-only. Add the pulse drawer to your layout "${clone}" and switch to it?`,
-    );
-    if (!yes) {
-      options.log(
-        `- the pulse drawer: not added (run again with --layout <your layout> to pick one)`,
-      );
-      return;
-    }
+  const exists = existsSync(clonePath);
+  const yes = await options.ask(
+    exists
+      ? `Herdr's "${shown}" layout is read-only. Add the pulse drawer to your layout "${clone}" and switch to it?`
+      : `Herdr's "${shown}" layout is read-only, so the pulse drawer goes into a personal copy. ` +
+          `Clone it as "${clone}" (layout.clone), add the drawer there and switch to it?`,
+  );
+  if (yes !== undefined) {
+    const rest = declined.filter((name) => name !== shown);
+    setDeclined(record, "layouts", yes ? rest : [...rest, shown]);
+  }
+  if (!yes) {
+    options.log(`${notAdded})`);
+    return;
+  }
+
+  if (exists) {
     if (!(await addToLayout(options, record, clone, fail))) return;
     try {
       await doCommand(options, "layout.switch", { name: clone });
+      // Recorded even when the drawer was there already: uninstall switches back.
+      record.layout = { ...(record.layout ?? { name: clone }), switchedFrom: shown };
       options.log(`✓ switched to the layout ${clone}`);
     } catch (error) {
-      fail(
-        `${error instanceof Error ? error.message : error}; switch to ${clone} with ctrl-shift-l`,
-      );
+      const key = options.platform === "darwin" ? "cmd-shift-l" : "ctrl-shift-l";
+      fail(`${error instanceof Error ? error.message : error}; switch to ${clone} with ${key}`);
     }
     return;
   }
 
-  const yes = await options.ask(
-    `Herdr's "${shown}" layout is read-only, so the pulse drawer goes into a personal copy. ` +
-      `Clone it as "${clone}" (layout.clone), add the drawer there and switch to it?`,
-  );
-  if (!yes) {
-    options.log(
-      `- the pulse drawer: not added (run again with --layout <your layout> to pick one)`,
-    );
-    return;
-  }
   try {
     await doCommand(options, "layout.clone", { name: shown, as: clone });
   } catch (error) {
@@ -417,21 +481,69 @@ async function installLayout(
     );
     return;
   }
+  // Wait for the clone to be written whole: a file the app is still writing doesn't parse.
   const end = Date.now() + (options.cloneWaitMs ?? 5000);
-  while (!existsSync(clonePath) && Date.now() < end) await Bun.sleep(50);
-  if (!existsSync(clonePath)) {
+  let text = await readText(clonePath);
+  while (!parses(text, clone) && Date.now() < end) {
+    await Bun.sleep(50);
+    text = await readText(clonePath);
+  }
+  if (text === null) {
     fail(`layout.clone didn't write ${clonePath}`);
     return;
   }
+  // Recorded before the drawer is added, so a failure below still leaves the
+  // clone install made for uninstall, and the next install adds the drawer.
   record.layout = { name: clone, cloned: { from: shown } };
   options.log(`✓ cloned the layout ${shown} as ${clone}; the window shows it now`);
-  const text = (await readText(clonePath)) as string;
   try {
     await writeFile(clonePath, formatLayout(addPulse(parseLayout(text, clone))));
     options.log(`✓ layout ${clone}: added the pulse drawer`);
   } catch (error) {
     fail(`layout ${clone}: ${error instanceof Error ? error.message : error}`);
   }
+}
+
+function parses(text: string | null, name: string): boolean {
+  if (text === null) return false;
+  try {
+    parseLayout(text, name);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sees that the layout an earlier install recorded has the drawer, adding it
+ * again if it was taken out. False when the layout is gone.
+ */
+async function keepLayout(
+  options: ModsOptions,
+  layout: NonNullable<InstallRecord["layout"]>,
+  fail: (message: string) => void,
+): Promise<boolean> {
+  const path = layoutPath(options.appHome, layout.name);
+  const text = await readText(path);
+  if (text === null) return false;
+  let parsed: LayoutNode;
+  try {
+    parsed = parseLayout(text, layout.name);
+    if (hasPulse(parsed)) {
+      options.log(`✓ layout ${layout.name}: has the pulse drawer`);
+      return true;
+    }
+    parsed = addPulse(parsed);
+  } catch (error) {
+    // Keep the record: uninstall still has to undo what install did.
+    fail(`layout ${layout.name}: ${error instanceof Error ? error.message : error}`);
+    return true;
+  }
+  await writeFile(path, formatLayout(parsed));
+  // The text without the drawer is the person's now; a clone is deleted whole.
+  if (layout.cloned === undefined) layout.original = text;
+  options.log(`✓ layout ${layout.name}: added the pulse drawer again`);
+  return true;
 }
 
 /** Adds the drawer to the person's own layout `name`; true when it has it after. */
@@ -574,15 +686,43 @@ async function uninstallLayout(
       return;
     }
   }
-  const changed = await writeJson(path, removePulse(parsed), formatLayout, layout.original, (t) =>
-    parseLayout(t),
-  );
-  options.log(
-    changed
-      ? `✓ layout ${layout.name}: removed the pulse drawer`
-      : `✓ layout ${layout.name}: has no pulse drawer`,
-  );
+  if (layout.switchedFrom !== undefined)
+    await switchBack(options, layout.name, layout.switchedFrom, fail);
+  // Without an original text, the drawer was there before install: it stays.
+  if (layout.original !== undefined || layout.cloned !== undefined) {
+    const changed = await writeJson(path, removePulse(parsed), formatLayout, layout.original, (t) =>
+      parseLayout(t),
+    );
+    options.log(
+      changed
+        ? `✓ layout ${layout.name}: removed the pulse drawer`
+        : `✓ layout ${layout.name}: has no pulse drawer`,
+    );
+  }
   delete record.layout;
+}
+
+/** Switches the window back to `from`, after asking, if it still shows `name`. */
+async function switchBack(
+  options: ModsOptions,
+  name: string,
+  from: string,
+  fail: (message: string) => void,
+) {
+  if ((await shownLayout(options)) !== name) return;
+  const yes = await options.ask(
+    `board mods install switched the window from the layout "${from}" to "${name}". Switch back to "${from}"?`,
+  );
+  if (!yes) {
+    options.log(`- kept the layout ${name} shown`);
+    return;
+  }
+  try {
+    await doCommand(options, "layout.switch", { name: from });
+    options.log(`✓ switched back to the layout ${from}`);
+  } catch (error) {
+    fail(`${error instanceof Error ? error.message : error}; still showing the layout ${name}`);
+  }
 }
 
 async function uninstallKeys(

@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CliOptions, main } from "../main.ts";
+import { addPulse, formatLayout } from "../mods/layout.ts";
 import { DEFAULT_WINDOW } from "../mods/testing.ts";
 import { DEFAULT_MODS_DIR } from "./mods.ts";
 
@@ -31,6 +32,8 @@ let modsDir: string;
 let calls: string[][];
 let shown: string | null;
 let failCheck: string | null;
+/** How the fake `layout.clone` writes the clone; default: at once, whole. */
+let writeClone: ((path: string, text: string) => Promise<void>) | null;
 
 const KEYS = {
   global: { "cmd-t": "tab.new", "cmd-shift-i": "app.help" },
@@ -61,10 +64,9 @@ async function fakeHerdrApp(args: readonly string[], env: Readonly<Record<string
     if (name === "layout.clone") {
       const layout = JSON.parse(await readFile(join(appHome, "layouts", `${a.name}.json`), "utf8"));
       layout.cloned_from = { name: a.name, version: "1.0" };
-      await writeFile(
-        join(appHome, "layouts", `${a.as}.json`),
-        `${JSON.stringify(layout, null, 2)}\n`,
-      );
+      const path = join(appHome, "layouts", `${a.as}.json`);
+      const text = `${JSON.stringify(layout, null, 2)}\n`;
+      await (writeClone ?? writeFile)(path, text);
       shown = a.as as string;
       return { code: 0, stdout: "{}", stderr: "" };
     }
@@ -102,6 +104,7 @@ beforeEach(async () => {
   calls = [];
   shown = "mine";
   failCheck = null;
+  writeClone = null;
   await mkdir(join(appHome, "layouts"), { recursive: true });
   await mkdir(join(appHome, "mods", "agents"), { recursive: true });
   await writeFile(join(appHome, "mods", "agents", "main.js"), "// Herdr's\n");
@@ -145,8 +148,15 @@ interface Run {
   questions: string[];
 }
 
-/** Runs `board mods …` answering each question with the next of `answers` (then no). */
-async function board(argv: string[], answers: boolean[] = [], extra: CliOptions = {}) {
+/**
+ * Runs `board mods …` answering each question with the next of `answers`
+ * (then no; `undefined` is "couldn't ask").
+ */
+async function board(
+  argv: string[],
+  answers: (boolean | undefined)[] = [],
+  extra: CliOptions = {},
+) {
   const run: Run = { code: 0, out: [], err: [], questions: [] };
   const queue = [...answers];
   run.code = await main(["mods", ...argv], {
@@ -158,7 +168,7 @@ async function board(argv: string[], answers: boolean[] = [], extra: CliOptions 
     err: (t) => run.err.push(t),
     ask: async (q) => {
       run.questions.push(q);
-      return queue.shift() ?? false;
+      return queue.length > 0 ? queue.shift() : false;
     },
     herdrApp: fakeHerdrApp,
     platform: "darwin",
@@ -168,9 +178,9 @@ async function board(argv: string[], answers: boolean[] = [], extra: CliOptions 
   return run;
 }
 
-const install = (answers: boolean[] = [], ...flags: string[]) =>
+const install = (answers: (boolean | undefined)[] = [], ...flags: string[]) =>
   board(["install", "--from", modsDir, ...flags], answers);
-const uninstall = (answers: boolean[] = [], ...flags: string[]) =>
+const uninstall = (answers: (boolean | undefined)[] = [], ...flags: string[]) =>
   board(["uninstall", ...flags], answers);
 
 const layoutOf = async (name: string) =>
@@ -237,7 +247,7 @@ describe("board mods install", () => {
     expect(again.out).toContain("✓ layout mine: has the pulse drawer");
   });
 
-  test("a key the person keeps is asked about again, and nothing else changes", async () => {
+  test("a key the person keeps isn't asked about again, until --ask-again", async () => {
     const first = await install([false]);
     expect(first.code).toBe(0);
     expect(first.out).toContain(
@@ -246,9 +256,34 @@ describe("board mods install", () => {
     // Nothing of install's in keys.json: the file is as Herdr wrote it.
     expect(await readFile(join(appHome, "keys.json"), "utf8")).toBe(KEYS_TEXT);
     const after = await snapshot(appHome);
-    const again = await install([false]);
-    expect(again.questions).toHaveLength(1);
+    const again = await install([true]);
+    expect(again.questions).toEqual([]);
+    expect(again.out).toContain(
+      '- key cmd-shift-i (global): kept "app.help"; not bound to "mod.open:board-inbox" ' +
+        "(you said no before; --ask-again asks again)",
+    );
     expect(await snapshot(appHome)).toEqual(after);
+    const asked = await install([true], "--ask-again");
+    expect(asked.questions).toHaveLength(1);
+    expect((await keysOf()).global["cmd-shift-i"]).toBe("mod.open:board-inbox");
+    // Uninstall forgets the noes along with the rest.
+    await uninstall();
+    expect(existsSync(join(configDir, "mods-install.json"))).toBe(false);
+  });
+
+  test("a no without a terminal isn't remembered", async () => {
+    await install([undefined]);
+    expect(await readFile(join(appHome, "keys.json"), "utf8")).toBe(KEYS_TEXT);
+    const again = await install([true]);
+    expect(again.questions).toHaveLength(1);
+    expect((await keysOf()).global["cmd-shift-i"]).toBe("mod.open:board-inbox");
+  });
+
+  test("--yes takes a key the person said no to before", async () => {
+    await install([false]);
+    const run = await install([], "--yes");
+    expect(run.code).toBe(0);
+    expect((await keysOf()).global["cmd-shift-i"]).toBe("mod.open:board-inbox");
   });
 
   test("a free key is bound without asking", async () => {
@@ -307,6 +342,17 @@ describe("board mods install", () => {
     const linked = await snapshot(appHome);
     const kept = await install([false, false]);
     expect(kept.questions[0]).toStartWith("mods/board-pulse is a symlink to ");
+    expect((await lstat(join(appHome, "mods", "board-pulse"))).isSymbolicLink()).toBe(true);
+    await uninstall();
+    expect(await snapshot(appHome)).toEqual(linked);
+
+    // The no is remembered: not asked again while the symlink is as it was.
+    await install([false]);
+    const quiet = await install([true]);
+    expect(quiet.questions.some((q) => q.startsWith("mods/board-pulse"))).toBe(false);
+    expect(quiet.out).toContain(
+      "- mods/board-pulse: left the symlink as it is (you said no before; --ask-again asks again)",
+    );
     expect((await lstat(join(appHome, "mods", "board-pulse"))).isSymbolicLink()).toBe(true);
     await uninstall();
     expect(await snapshot(appHome)).toEqual(linked);
@@ -384,7 +430,7 @@ describe("Herdr's own layout shown", () => {
     expect(again.questions).toEqual([]);
   });
 
-  test("on no, leaves the layouts alone and doesn't switch", async () => {
+  test("on no, leaves the layouts alone and doesn't switch, nor ask again", async () => {
     const run = await install([true, false]);
     expect(run.code).toBe(0);
     expect(calls.some((c) => c[0] === "do")).toBe(false);
@@ -393,6 +439,108 @@ describe("Herdr's own layout shown", () => {
     expect(run.out).toContain(
       "- the pulse drawer: not added (run again with --layout <your layout> to pick one)",
     );
+    const again = await install([true]);
+    expect(again.questions).toEqual([]);
+    expect(again.out).toContain(
+      "- the pulse drawer: not added (run again with --layout <your layout> to pick one; " +
+        "you said no before; --ask-again asks again)",
+    );
+    expect(existsSync(join(appHome, "layouts", "main-board.json"))).toBe(false);
+    // --ask-again asks, and a yes clones.
+    const asked = await install([true], "--ask-again");
+    expect(asked.questions).toHaveLength(1);
+    expect(pulseOn(await layoutOf("main-board"))).toHaveLength(1);
+    expect(shown).toBe("main-board");
+  });
+
+  test("a drawer taken out of the clone is put back, and uninstall still deletes the clone", async () => {
+    const before = await snapshot(appHome);
+    await install([true, true]);
+    // The person takes the drawer out of the clone by hand.
+    const clone = await layoutOf("main-board");
+    const main = clone.children[1].children.find((n: { id: string }) => n.id === "main");
+    delete main.floating;
+    await writeFile(join(appHome, "layouts", "main-board.json"), JSON.stringify(clone));
+    const again = await install();
+    expect(again.code).toBe(0);
+    expect(again.questions).toEqual([]);
+    expect(again.out).toContain("✓ layout main-board: added the pulse drawer again");
+    expect(pulseOn(await layoutOf("main-board"))).toHaveLength(1);
+    const record = JSON.parse(await readFile(join(configDir, "mods-install.json"), "utf8"));
+    expect(record.homes[appHome].layout).toEqual({ name: "main-board", cloned: { from: "main" } });
+    await uninstall([true]);
+    expect(shown).toBe("main");
+    expect(await snapshot(appHome)).toEqual(before);
+  });
+
+  test("waits for layout.clone to finish writing the clone", async () => {
+    writeClone = async (path, text) => {
+      await writeFile(path, text.slice(0, 10));
+      setTimeout(() => void writeFile(path, text), 100);
+    };
+    const run = await install([true, true]);
+    expect(run.code).toBe(0);
+    expect(pulseOn(await layoutOf("main-board"))).toHaveLength(1);
+  });
+
+  test("a clone that doesn't parse is still recorded: the next install adds the drawer, uninstall deletes it", async () => {
+    const before = await snapshot(appHome);
+    let full = "";
+    writeClone = async (path, text) => {
+      full = text;
+      await writeFile(path, "{ not json");
+    };
+    const run = await install([true, true]);
+    expect(run.code).toBe(1);
+    expect(run.out.some((l) => l.startsWith("✗ layout main-board:"))).toBe(true);
+    await writeFile(join(appHome, "layouts", "main-board.json"), full);
+    const again = await install();
+    expect(again.code).toBe(0);
+    expect(again.questions).toEqual([]);
+    expect(pulseOn(await layoutOf("main-board"))).toHaveLength(1);
+    await uninstall([true]);
+    expect(await snapshot(appHome)).toEqual(before);
+  });
+
+  test("an existing clone it didn't make: uninstall asks and switches back to the layout shown before", async () => {
+    const own = `${JSON.stringify({ ...DEFAULT_WINDOW, id: "own" })}\n`;
+    await writeFile(join(appHome, "layouts", "main-board.json"), own);
+    const before = await snapshot(appHome);
+    const run = await install([true, true]);
+    expect(run.code).toBe(0);
+    expect(run.questions[1]).toBe(
+      `Herdr's "main" layout is read-only. Add the pulse drawer to your layout "main-board" and switch to it?`,
+    );
+    expect(shown).toBe("main-board");
+    expect(pulseOn(await layoutOf("main-board"))).toHaveLength(1);
+    const out = await uninstall([true]);
+    expect(out.questions).toEqual([
+      `board mods install switched the window from the layout "main" to "main-board". Switch back to "main"?`,
+    ]);
+    expect(shown).toBe("main");
+    // The person's clone is kept, as it was.
+    expect(await snapshot(appHome)).toEqual(before);
+  });
+
+  test("an existing clone with the drawer already: the switch is still undone, the drawer stays", async () => {
+    const withDrawer = formatLayout(addPulse(DEFAULT_WINDOW));
+    await writeFile(join(appHome, "layouts", "main-board.json"), withDrawer);
+    const run = await install([true, true]);
+    expect(run.out).toContain("✓ layout main-board: has the pulse drawer already");
+    expect(shown).toBe("main-board");
+    const out = await uninstall([true]);
+    expect(out.out).toContain("✓ switched back to the layout main");
+    expect(shown).toBe("main");
+    expect(await readFile(join(appHome, "layouts", "main-board.json"), "utf8")).toBe(withDrawer);
+  });
+
+  test("uninstall leaves the window on the clone it didn't make when the person says no", async () => {
+    await writeFile(join(appHome, "layouts", "main-board.json"), MAIN_TEXT);
+    await install([true, true]);
+    const out = await uninstall([false]);
+    expect(out.out).toContain("- kept the layout main-board shown");
+    expect(shown).toBe("main-board");
+    expect(pulseOn(await layoutOf("main-board"))).toBeUndefined();
   });
 
   test("without a running window, reads the layout from shared.json and says the clone needs the app", async () => {

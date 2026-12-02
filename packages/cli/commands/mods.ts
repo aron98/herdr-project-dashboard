@@ -18,7 +18,9 @@ export const MODS_USAGE = `Usage: board mods install | uninstall [options]
 
 Options:
   --yes              Answer yes to every question (take used keys, clone
-                     and switch layouts)
+                     and switch layouts), also those answered no before
+  --ask-again        Ask again what you answered no to before (install
+                     remembers a no and doesn't ask it again)
   --layout <name>    The layout for the pulse drawer (default: the one shown)
   --app-home <dir>   The Herdr app's home (default: HERDR_APP_HOME, else
                      ~/.config/herdr-app)
@@ -46,12 +48,12 @@ export const runHerdrApp: HerdrApp = async (args, env) => {
   return { code, stdout, stderr };
 };
 
-/** Asks on the terminal; without one, says so and answers no. */
-function terminalAsk(context: CliContext): (question: string) => Promise<boolean> {
+/** Asks on the terminal; without one, says so and answers no, which isn't remembered. */
+function terminalAsk(context: CliContext): (question: string) => Promise<boolean | undefined> {
   return async (question) => {
     if (!process.stdin.isTTY) {
       context.err(`${question} [y/N] no (not asked: no terminal; pass --yes to agree)`);
-      return false;
+      return undefined;
     }
     const rl = createInterface({ input: process.stdin, output: process.stderr });
     try {
@@ -73,6 +75,7 @@ export async function modsCommand(argv: readonly string[], context: CliContext):
   }
   const args = parseArgs(rest, {
     yes: "boolean",
+    "ask-again": "boolean",
     "no-check": "boolean",
     layout: "string",
     "app-home": "string",
@@ -94,6 +97,7 @@ export async function modsCommand(argv: readonly string[], context: CliContext):
     modsDir: from !== undefined ? path(from) : DEFAULT_MODS_DIR,
     platform: context.platform ?? process.platform,
     ask: args.booleans.has("yes") ? async () => true : (context.ask ?? terminalAsk(context)),
+    askAgain: args.booleans.has("ask-again") || args.booleans.has("yes"),
     herdrApp: context.herdrApp ?? runHerdrApp,
     log: (line) => {
       lines.push(line);
