@@ -178,8 +178,8 @@ export function duplicateTicketTab(spaces, panes, ticket, mod) {
  * Which changes make the read-only ticket view reload (`affects` on its
  * resource): every change before the ticket has loaded, then the changes in
  * its project. Its dependencies, dependents and children are in the same
- * project, so a change to one of them reloads it too; changes elsewhere
- * don't.
+ * project, so a change to one of them reloads it too; changes elsewhere,
+ * and inbox changes (which carry no project), don't.
  *
  * @param {() => { project: string } | undefined} loaded The loaded ticket, if any.
  * @returns {(change: import("./lib/contract.js").Change) => boolean}
@@ -187,6 +187,6 @@ export function duplicateTicketTab(spaces, panes, ticket, mod) {
 export function ticketViewAffects(loaded) {
   return (change) => {
     const detail = loaded();
-    return detail === undefined || change.project === detail.project;
+    return detail === undefined || ("project" in change && change.project === detail.project);
   };
 }

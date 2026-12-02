@@ -203,6 +203,8 @@ describe("the read-only ticket view's live reload", () => {
       true,
     );
     expect(affects(change("gateway"))).toBe(false);
+    expect(affects({ kind: "inbox", seq: 3, at: "2026-12-01T00:00:00Z" })).toBe(false);
+    expect(ticketViewAffects(() => undefined)({ kind: "inbox", seq: 3, at: "x" })).toBe(true);
   });
 });
 
