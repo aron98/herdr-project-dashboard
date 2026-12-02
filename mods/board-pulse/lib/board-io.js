@@ -16,7 +16,7 @@
 import { checking, home, notify, readTextFile, setShared, shared } from "herdr";
 import { WebSocket } from "websocket";
 import { BoardClient } from "./board-client.js";
-import { newToasts, SEEN_KEY, sameIds, toastFor } from "./board-toasts.js";
+import { inboxToastHook, SEEN_KEY } from "./board-toasts.js";
 import { CLIENT_CONFIG_DEFAULTS } from "./contract.js";
 
 export { BoardApiError, BoardClient, BoardConfigError } from "./board-client.js";
@@ -62,16 +62,26 @@ export function startBoardClient(client, cx, onUpdate) {
 }
 
 /**
- * Posts a toast for each new inbox item of the kinds in spec §3.2, once
- * across every mod that calls it (the seen ids are shared).
+ * Posts toasts for new inbox items (spec §3.2) from this mod. Safe in any
+ * live board mod, and in several at once: each toast goes out once (the seen
+ * ids are shared). Call it before {@link startBoardClient} and pass what it
+ * returns as `onUpdate`:
  *
- * @param {import("./board-toasts.js").InboxEntry[]} items The whole inbox, not filtered.
- * @param {boolean} first Whether this is the caller's first load: it only marks items as seen.
+ *   startBoardClient(this.client, cx, followInboxToasts(this.client));
+ *
+ * It follows the whole inbox, reusing the client's `/v1/inbox` resource if
+ * it has one (see `inboxToastHook`). Does nothing during `herdr-app check`.
+ *
+ * @param {BoardClient} client
+ * @returns {() => void}
  */
-export function postInboxToasts(items, first) {
-  const before = shared(SEEN_KEY);
-  const seen = Array.isArray(before) ? before.filter((id) => typeof id === "string") : [];
-  const next = newToasts(items, seen, first);
-  if (!sameIds(seen, next.seen)) setShared(SEEN_KEY, next.seen);
-  for (const item of next.toast) notify(toastFor(item));
+export function followInboxToasts(client) {
+  if (checking()) return () => {};
+  return inboxToastHook(client, {
+    getSeen: () => shared(SEEN_KEY),
+    setSeen: (seen) => setShared(SEEN_KEY, seen),
+    notify: (toast) => notify(toast),
+    now: () => Date.now(),
+    log: (message) => console.log(message),
+  });
 }

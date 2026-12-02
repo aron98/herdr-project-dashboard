@@ -2,8 +2,8 @@
 // @ts-check
 /**
  * Toasts for new inbox items (spec §3.2, D32): which items get one, what it
- * says, and the command it runs when clicked. Any mod that follows the inbox
- * can post them (`postInboxToasts` in `board-io.js`); the seen ids are shared
+ * says, and the command it runs when clicked. Any live board mod can post
+ * them (`followInboxToasts` in `board-io.js`); the seen ids are shared
  * between mods, so each toast goes out once.
  *
  * This file imports nothing, so it runs under `bun test`. Copied into each
@@ -22,8 +22,11 @@ import { TOAST_INBOX_KINDS } from "./contract.js";
 /** The mod that shows the inbox and the read-only ticket view. */
 export const INBOX_MOD = "board-inbox";
 
-/** The shared value (`shared()`) with the ids of the inbox items already seen. */
+/** The shared value (`shared()`) with the inbox items already seen ({@link Seen}). */
 export const SEEN_KEY = "herdr-board.inbox-seen";
+
+/** The whole inbox, which toasts follow. */
+export const INBOX_PATH = "/v1/inbox";
 
 /**
  * What an item is about: the ticket's key, else the project's draft or
@@ -100,36 +103,131 @@ export function toastFor(item) {
   return toast;
 }
 
+/** How long a seen id is kept after its item is gone (ms). */
+export const SEEN_GRACE_MS = 10 * 60_000;
+
+/** The shared seen list: each item id and when a mod first saw it (ms since the epoch). */
+/** @typedef {Record<string, number>} Seen */
+
 /**
- * Which items to toast, and the ids seen now.
+ * The shared seen list from `shared()`: anything else (absent, or an older
+ * format) reads as empty.
  *
- * Only kinds in `TOAST_INBOX_KINDS` get a toast; the others are only counted
- * (§3.2). A mod's first load only marks what is there as seen, so opening a
- * view doesn't replay old items. The seen ids are those still open, so the
- * list doesn't grow; an item that goes and comes back is new again.
- *
- * @param {readonly InboxEntry[]} items The whole inbox, not filtered to a project.
- * @param {readonly string[]} seen Ids seen before, by any mod.
- * @param {boolean} first Whether this is the mod's first load.
- * @returns {{ toast: InboxEntry[]; seen: string[] }}
+ * @param {unknown} value
+ * @returns {Seen}
  */
-export function newToasts(items, seen, first) {
-  const known = new Set(seen);
-  /** @type {readonly string[]} */
-  const kinds = TOAST_INBOX_KINDS;
-  const toast = first
-    ? []
-    : items.filter((item) => !known.has(item.id) && kinds.includes(item.kind));
-  return { toast, seen: items.map((item) => item.id).sort() };
+export function readSeen(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  /** @type {Seen} */
+  const seen = {};
+  for (const [id, at] of Object.entries(value)) if (typeof at === "number") seen[id] = at;
+  return seen;
 }
 
 /**
- * Whether two sorted id lists are the same, so the shared value is written
- * only when it changes (writing it redraws every mod).
+ * Which items to toast, the shared seen list after this load, and this
+ * mod's own baseline.
  *
- * @param {readonly string[]} a
- * @param {readonly string[]} b
+ * Only kinds in `TOAST_INBOX_KINDS` get a toast; the others are only counted
+ * (§3.2). A mod's first load (`baseline` null) toasts nothing and keeps what
+ * it found as its own baseline, without claiming it in the shared list:
+ * another mod whose feed hasn't caught up yet still toasts an item that
+ * arrived just before. Later loads toast what neither the shared list nor
+ * the baseline has, and merge every open id into the shared list. An id
+ * stays there while its item is open and {@link SEEN_GRACE_MS} after, so a
+ * mod that is a little behind can't drop it and make another toast it again.
+ *
+ * @param {readonly InboxEntry[]} items The whole inbox, not filtered to a project.
+ * @param {Seen} seen The shared seen list.
+ * @param {readonly string[] | null} baseline Ids from this mod's first load, null before it.
+ * @param {number} now ms since the epoch.
+ * @returns {{ toast: InboxEntry[]; seen: Seen; baseline: string[] }}
  */
-export function sameIds(a, b) {
-  return a.length === b.length && a.every((id, i) => id === b[i]);
+export function newToasts(items, seen, baseline, now) {
+  const ids = items.map((item) => item.id);
+  const open = new Set(ids);
+  if (baseline === null) return { toast: [], seen, baseline: [...ids].sort() };
+  const base = new Set(baseline);
+  /** @type {readonly string[]} */
+  const kinds = TOAST_INBOX_KINDS;
+  const toast = items.filter(
+    (item) => !Object.hasOwn(seen, item.id) && !base.has(item.id) && kinds.includes(item.kind),
+  );
+  /** @type {Seen} */
+  const next = {};
+  for (const [id, at] of Object.entries(seen)) {
+    if (open.has(id) || now - at < SEEN_GRACE_MS) next[id] = at;
+  }
+  for (const id of ids) if (!Object.hasOwn(next, id)) next[id] = now;
+  return { toast, seen: next, baseline: baseline.filter((id) => open.has(id)) };
+}
+
+/**
+ * Whether two seen lists are the same, so the shared value is written only
+ * when it changes (writing it redraws every mod).
+ *
+ * @param {Seen} a
+ * @param {Seen} b
+ */
+export function sameSeen(a, b) {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((id) => b[id] === a[id]);
+}
+
+/**
+ * @typedef {object} ToasterIo
+ * @property {() => unknown} getSeen Reads the shared seen list.
+ * @property {(seen: Seen) => void} setSeen Writes it.
+ * @property {(toast: Toast) => void} notify Posts a toast.
+ * @property {() => number} now
+ */
+
+/**
+ * One mod's toaster: call {@link update} with the whole inbox after each
+ * load. Every live board mod may run one (the pulse drawer, the inbox): the
+ * shared seen list makes each toast go out once.
+ */
+export class InboxToaster {
+  /** @param {ToasterIo} io */
+  constructor(io) {
+    this.io = io;
+    /** @type {string[] | null} */
+    this.baseline = null;
+  }
+
+  /** @param {readonly InboxEntry[]} items The whole inbox, not filtered to a project. */
+  update(items) {
+    const seen = readSeen(this.io.getSeen());
+    const next = newToasts(items, seen, this.baseline, this.io.now());
+    this.baseline = next.baseline;
+    if (!sameSeen(seen, next.seen)) this.io.setSeen(next.seen);
+    for (const item of next.toast) this.io.notify(toastFor(item));
+  }
+}
+
+/**
+ * The client side of {@link InboxToaster}: follows the whole inbox on
+ * `client` (reusing its `/v1/inbox` resource if it has one) and returns a
+ * hook to call whenever the client updates; it posts toasts once per load.
+ * A failure to post is logged, never thrown, so it can't stop the client.
+ *
+ * @param {import("./board-client.js").BoardClient} client
+ * @param {ToasterIo & { log?: (message: string) => void }} io
+ * @returns {() => void}
+ */
+export function inboxToastHook(client, io) {
+  /** @type {import("./board-client.js").Resource<{ items: InboxEntry[] }>} */
+  const inbox = client.resources.find((r) => r.path === INBOX_PATH) ?? client.resource(INBOX_PATH);
+  const toaster = new InboxToaster(io);
+  /** @type {Date | null} */
+  let loadedAt = null;
+  return () => {
+    if (inbox.data === undefined || inbox.loadedAt === loadedAt) return;
+    loadedAt = inbox.loadedAt;
+    try {
+      toaster.update(inbox.data.items);
+    } catch (error) {
+      io.log?.(`board: couldn't post inbox toasts: ${error}`);
+    }
+  };
 }

@@ -25,6 +25,37 @@
  */
 
 /**
+ * @typedef {object} Board
+ * @property {Id} project
+ * @property {Array<Column>} columns
+ * @property {Array<Lane>} lanes
+ */
+
+/**
+ * @typedef {object} Card
+ * @property {string} key
+ * @property {string} title
+ * @property {TicketType} type
+ * @property {string} status
+ * @property {CardState} state
+ * @property {boolean} dimmed
+ * @property {Priority | null} priority
+ * @property {Array<string>} labels
+ * @property {string | null} node
+ * @property {Risk | null} risk
+ * @property {string | null} not_before
+ * @property {string | null} due
+ * @property {Array<string>} depends_on
+ * @property {Array<string>} waiting_for
+ * @property {boolean} no_criteria
+ * @property {string | null} run
+ */
+
+/**
+ * @typedef {"ready" | "working" | "blocked" | "review" | "deferred" | "done" | "cancelled"} CardState
+ */
+
+/**
  * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime }} Change
  */
 
@@ -43,6 +74,14 @@
  * @typedef {object} ClientConfig
  * @property {string} [url]
  * @property {string} [token_file]
+ */
+
+/**
+ * @typedef {object} Column
+ * @property {string} id
+ * @property {string} name
+ * @property {StateCategory} category
+ * @property {boolean} collapsed
  */
 
 /**
@@ -105,6 +144,10 @@
  */
 
 /**
+ * @typedef {Partial<Record<Id, Partial<Record<TicketKey, StateEntry>>>>} EnteredFile
+ */
+
+/**
  * @typedef {object} ExternalRef
  * @property {string} adapter
  * @property {string | number} id
@@ -114,7 +157,7 @@
 /**
  * @typedef {object} FeedHello
  * @property {string} token
- * @property {string} [since]
+ * @property {string | null} [since]
  */
 
 /**
@@ -235,7 +278,23 @@
  */
 
 /**
+ * @typedef {object} Lane
+ * @property {string | null} parent
+ * @property {string | null} title
+ * @property {TicketType | null} type
+ * @property {string | null} status
+ * @property {Progress} progress
+ * @property {Record<string, Array<Card>>} cells
+ */
+
+/**
  * @typedef {Record<string, { x: number; y: number }>} Layout
+ */
+
+/**
+ * @typedef {object} NextRun
+ * @property {string} schedule
+ * @property {DateTime} at
  */
 
 /**
@@ -255,6 +314,13 @@
 
 /**
  * @typedef {number} Priority
+ */
+
+/**
+ * @typedef {object} Progress
+ * @property {number} done
+ * @property {number} total
+ * @property {number | null} percent
  */
 
 /**
@@ -304,6 +370,27 @@
 
 /**
  * @typedef {string} PromptRef
+ */
+
+/**
+ * @typedef {object} Pulse
+ * @property {Array<PulseRow>} rows
+ * @property {number} inbox
+ */
+
+/**
+ * @typedef {object} PulseRow
+ * @property {Id} project
+ * @property {Progress} progress
+ * @property {number} inbox
+ * @property {number} running
+ * @property {number} blocked
+ * @property {NextRun | null} next_run
+ * @property {PulseState} state
+ */
+
+/**
+ * @typedef {"blocked" | "needs_you" | "working" | "idle"} PulseState
  */
 
 /**
@@ -427,6 +514,12 @@
  */
 
 /**
+ * @typedef {object} StateEntry
+ * @property {Id} status
+ * @property {DateTime} at
+ */
+
+/**
  * @typedef {"argv" | "send"} TaskDelivery
  */
 
@@ -541,16 +634,60 @@ export const BLOCKING_SEVERITIES = deepFreeze([
   "blocker",
   "major"
 ]);
+export const BUILTIN_AGENT_PROFILES = deepFreeze({
+  "implementer": {
+    "argv": [
+      "claude"
+    ],
+    "task": "argv",
+    "sandbox": "none",
+    "prompt": "builtin:implement"
+  },
+  "reviewer": {
+    "argv": [
+      "claude"
+    ],
+    "task": "argv",
+    "sandbox": "none",
+    "prompt": "builtin:review"
+  },
+  "planner": {
+    "argv": [
+      "claude"
+    ],
+    "task": "argv",
+    "sandbox": "none",
+    "prompt": "builtin:plan"
+  }
+});
 export const BUILTIN_PROFILES = deepFreeze([
   "implementer",
   "reviewer",
   "planner"
+]);
+export const BUILTIN_PROMPTS = deepFreeze([
+  "implement",
+  "review",
+  "plan"
+]);
+export const CARD_STATES = deepFreeze([
+  "ready",
+  "working",
+  "blocked",
+  "review",
+  "deferred",
+  "done",
+  "cancelled"
 ]);
 export const CLIENT_CONFIG_DEFAULTS = deepFreeze({
   "path": "~/.config/herdr-board/client.toml",
   "url": "http://127.0.0.1:7317",
   "token_file": "~/.config/herdr-board/token"
 });
+export const CLIENT_CONFIG_KEYS = deepFreeze([
+  "url",
+  "token_file"
+]);
 export const CONFIG_DEFAULTS = deepFreeze({
   "data_dir": "~/.local/share/herdr-board",
   "bind": "127.0.0.1:7317",
@@ -810,6 +947,7 @@ export const EFFECTS = deepFreeze([
   "integrate",
   "cleanup"
 ]);
+export const ENGINE_URL_PATTERN = /^https?:\/\/[^/\s?#]+\/*$/;
 export const FINISHED_RUN_STATES = deepFreeze([
   "submitted",
   "failed",
@@ -890,6 +1028,15 @@ export const PARENT_TYPES = deepFreeze({
     "epic"
   ]
 });
+export const PROMPT_PLACEHOLDERS = deepFreeze([
+  "ticket.key",
+  "ticket.title",
+  "ticket.file",
+  "project.name",
+  "review.findings",
+  "human.comment",
+  "board.submit"
+]);
 export const PULSE_STATES = deepFreeze([
   "blocked",
   "needs_you",
@@ -902,6 +1049,7 @@ export const PULSE_STATE_COLOURS = deepFreeze({
   "working": "working",
   "idle": "idle"
 });
+export const REQUEST_FILE = ".board/request.md";
 export const RISKS = deepFreeze([
   "low",
   "med",
@@ -991,6 +1139,7 @@ export const TICKET_FIELD_ORDER = deepFreeze([
   "not_before",
   "due"
 ]);
+export const TICKET_FILE = ".board/ticket.md";
 export const TICKET_FRONT_MATTER_ORDER = deepFreeze({
   "fields": [
     "key",
