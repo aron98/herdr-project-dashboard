@@ -526,8 +526,8 @@ export function progressFill(progress) {
 // ── Projects ──────────────────────────────────────────────────────────────────
 
 /**
- * The project to show first: the one in props if it is a string, otherwise
- * none yet (the first project, once the list is loaded).
+ * The project to show: the one in props if it is a non-empty string,
+ * otherwise none, and the view lists the projects to pick from (D53).
  *
  * @param {unknown} props
  * @returns {string | null}
@@ -535,6 +535,29 @@ export function progressFill(progress) {
 export function projectFromProps(props) {
   const project = /** @type {{ project?: unknown } | null | undefined} */ (props)?.project;
   return typeof project === "string" && project !== "" ? project : null;
+}
+
+/**
+ * The shared value (`shared()`) with a project's collapsed lanes. Shared
+ * between every board view of the project, whatever its props (a view's
+ * `localStorage` is shared only with views of the same props), and kept
+ * across restarts.
+ *
+ * @param {string} slug
+ */
+export function collapsedKey(slug) {
+  return `herdr-board.collapsed-lanes:${slug}`;
+}
+
+/**
+ * The collapsed lanes in a shared value: a list of lane ids; anything else
+ * reads as none.
+ *
+ * @param {unknown} value
+ * @returns {Set<string>}
+ */
+export function readCollapsed(value) {
+  return new Set(Array.isArray(value) ? value.filter((id) => typeof id === "string") : []);
 }
 
 /** @param {string} slug */

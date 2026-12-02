@@ -62,6 +62,7 @@ export const SPRING_MS = 220;
  * @property {Point} press Where the button went down.
  * @property {Point} pointer Where the pointer is now.
  * @property {Point} origin The card's top left corner when pressed.
+ * @property {number} scrollY The list's scroll offset when pressed; `origin` is where the card was then.
  * @property {{ width: number; height: number }} size The card's size.
  * @property {Map<string, TargetCheck> | null} targets By state id; null until loaded (or when they couldn't be).
  * @property {string | null} over The column under the pointer, null outside the board's columns.
@@ -106,6 +107,7 @@ export function press(rows, geo, point, scrollY) {
     press: point,
     pointer: point,
     origin,
+    scrollY,
     size: { width: box.width - 2 * SIZES.gap, height: SIZES.row - 2 * SIZES.gap },
     targets: null,
     over: box.column.id,
@@ -226,10 +228,23 @@ export function springBack(drag) {
 
 /**
  * @param {Drag} drag
+ * @param {number} [scrollY] The list's scroll offset now: the list may have scrolled during the drag.
  * @returns {Drag}
  */
-export function homeward(drag) {
-  return { ...drag, ghost: drag.origin };
+export function homeward(drag, scrollY = drag.scrollY) {
+  return { ...drag, ghost: cardPlace(drag, scrollY) };
+}
+
+/**
+ * Where the dragged card is drawn now, with the list scrolled to `scrollY`
+ * (it may have scrolled since the press).
+ *
+ * @param {Drag} drag
+ * @param {number} scrollY
+ * @returns {Point}
+ */
+export function cardPlace(drag, scrollY) {
+  return { x: drag.origin.x, y: drag.origin.y + drag.scrollY - scrollY };
 }
 
 // ── The engine ───────────────────────────────────────────────────────────────

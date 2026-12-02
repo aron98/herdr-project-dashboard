@@ -11,6 +11,7 @@ import {
   boardPath,
   buildRows,
   type Card,
+  collapsedKey,
   describeCard,
   GLYPHS,
   geometry,
@@ -21,6 +22,7 @@ import {
   parseFilter,
   progressText,
   projectFromProps,
+  readCollapsed,
   SIZES,
   shortDate,
   toWritten,
@@ -373,6 +375,13 @@ describe("props", () => {
     expect(projectFromProps({ project: 3 })).toBeNull();
     expect(projectFromProps(null)).toBeNull();
     expect(boardPath("a b")).toBe("/v1/projects/a%20b/board");
+  });
+
+  test("collapsed lanes are shared per project, whatever the view's props", () => {
+    expect(collapsedKey("dash")).toBe("herdr-board.collapsed-lanes:dash");
+    expect(readCollapsed(["D-1", 3, "none"])).toEqual(new Set(["D-1", "none"]));
+    expect(readCollapsed(undefined)).toEqual(new Set());
+    expect(readCollapsed({ a: 1 })).toEqual(new Set());
   });
 });
 
