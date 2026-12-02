@@ -18,6 +18,7 @@ import {
   type PlanOptions,
   placeTicket,
   planDispatch,
+  resolveNodeNotices,
   ticketCapacity,
 } from "./placement.ts";
 
@@ -298,6 +299,90 @@ describe("planDispatch (§7.1–§7.4)", () => {
     await planDispatch(store, project(), { ...options, now: new Date(NOW.getTime() + 30_000) });
     expect(store.inbox().notices).toHaveLength(1);
     expect(stopped()).toHaveLength(1);
+  });
+
+  test("before the first node check, the ticket waits without a notice", async () => {
+    await open({ tickets: { "DASH-1": ["labels: ['node:gpu-box']"] } });
+    const plan = await planDispatch(store, project(), {
+      topology,
+      reachability: undefined,
+      now: NOW,
+    });
+    expect(plan.next).toBeUndefined();
+    expect(plan.skipped).toEqual([
+      { ticket: "DASH-1", reason: "node gpu-box hasn't been checked yet" },
+    ]);
+    expect(store.inbox().notices ?? []).toEqual([]);
+    expect(placeTicket(topology, store, project(), ticket("DASH-1"), undefined)).toMatchObject({
+      ok: false,
+      unchecked: true,
+    });
+  });
+
+  test("the notice is resolved when the node is reachable again, and raised again next spell", async () => {
+    await open({
+      tickets: {
+        "DASH-1": ["labels: ['node:gpu-box']"],
+        "DASH-2": ["labels: ['node:gpu-box']", "priority: 4"],
+      },
+      runs: [
+        run("a", { project: "web", ticket: "WEB-1", node: "gpu-box" }),
+        run("b", { project: "web", ticket: "WEB-2", node: "gpu-box" }),
+      ],
+    });
+    const stopped = () =>
+      inboxItems(store, NOW)
+        .filter((i) => i.kind === "agent_stopped")
+        .map((i) => i.ticket);
+    const down = await nodes((runtime) => runtime.machine("gpu-box", "unreachable"));
+    await planDispatch(store, project(), down.options);
+    expect(stopped()).toEqual(["DASH-1", "DASH-2"]);
+
+    // Back, but full: the tickets wait, and the inbox no longer says unreachable.
+    const up = await nodes();
+    const plan = await planDispatch(store, project(), up.options);
+    expect(plan.skipped.map((s) => s.reason)).toEqual([
+      "node gpu-box's limit of 2 agents is reached",
+      "node gpu-box's limit of 2 agents is reached",
+    ]);
+    expect(store.inbox().notices).toEqual([]);
+    expect(stopped()).toEqual([]);
+
+    // A new spell raises it again, once.
+    const later = new Date(NOW.getTime() + 60_000);
+    await planDispatch(store, project(), { ...down.options, now: later });
+    await planDispatch(store, project(), { ...down.options, now: later });
+    expect(store.inbox().notices?.map((n) => [n.ticket, n.since])).toEqual([
+      ["DASH-1", later.toISOString()],
+      ["DASH-2", later.toISOString()],
+    ]);
+  });
+
+  test("resolveNodeNotices keeps notices of other projects, unloadable tickets and still-down nodes", async () => {
+    await open({
+      tickets: { "DASH-1": ["labels: ['node:gpu-box']"], "DASH-2": ["labels: ['node:homelab']"] },
+    });
+    const notice = (p: string, key: string) => ({
+      kind: "agent_stopped" as const,
+      project: p,
+      ticket: key,
+      status: "refined",
+      reason: NODE_UNREACHABLE,
+      since: NOW.toISOString(),
+    });
+    await store.writeInbox({
+      notices: [
+        notice("dash", "DASH-1"),
+        notice("dash", "DASH-2"),
+        notice("dash", "DASH-9"),
+        notice("web", "WEB-1"),
+      ],
+      dismissed: [],
+    });
+    const { options } = await nodes((runtime) => runtime.machine("homelab", "unreachable"));
+    expect(await resolveNodeNotices(store, topology, undefined)).toBe(0);
+    expect(await resolveNodeNotices(store, topology, options.reachability, "dash")).toBe(1);
+    expect(store.inbox().notices?.map((n) => n.ticket)).toEqual(["DASH-2", "DASH-9", "WEB-1"]);
   });
 
   test("a full node: the ticket waits, others go elsewhere", async () => {

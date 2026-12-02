@@ -7,6 +7,7 @@ import {
   chooseNode,
   deriveInbox,
   type NodeChoice,
+  noticeItemId,
   type Project,
   type ReadyTicket,
   type Run,
@@ -33,12 +34,18 @@ export type Placement =
       choice: NodeChoice;
       /** Why the node can't take the run. */
       message: string;
+      /**
+       * No node check has seen the node yet (just after a start): the ticket
+       * waits, but nothing says the node is unreachable.
+       */
+      unchecked: boolean;
     };
 
 /**
  * The node a ticket's run goes to (§7.3), and whether it can take it: it is
  * in the config, has the `worker` role and was reachable at the last check
- * (`reachability`; without one, no worker is known to be reachable).
+ * (`reachability`; without one, no worker is known to be reachable, and the
+ * failure is `unchecked`).
  */
 export function placeTicket(
   topology: Topology,
@@ -49,11 +56,17 @@ export function placeTicket(
 ): Placement {
   const choice = chooseNode(ticket, project, store.global);
   const spec = findNode(topology, choice.node);
-  const fail = (message: string): Placement => ({ ok: false, node: choice.node, choice, message });
+  const fail = (message: string, unchecked = false): Placement => ({
+    ok: false,
+    node: choice.node,
+    choice,
+    message,
+    unchecked,
+  });
   if (!spec) return fail(`no node named ${choice.node} in the config`);
   if (!spec.roles.includes("worker")) return fail(`node ${spec.name} isn't a worker`);
   const seen = reachability?.nodes.find((n) => n.node === spec.name);
-  if (!seen) return fail(`node ${spec.name} hasn't been checked yet`);
+  if (!seen) return fail(`node ${spec.name} hasn't been checked yet`, true);
   if (!seen.reachable) return fail(seen.message ?? `node ${spec.name} is ${seen.state}`);
   return { ok: true, node: spec, choice };
 }
@@ -140,8 +153,9 @@ export interface PlanOptions {
  * The project's next implementation run (§7.1–§7.4): the first ready ticket
  * in dispatch order whose node is a reachable worker with room. A ticket
  * whose node can't take it stays ready and raises an `agent_stopped` item
- * with reason "node unreachable", once while it stays in its state; one
- * whose node is full waits. When the project's limit is reached, nothing
+ * with reason "node unreachable", once per spell of the node being
+ * unreachable (resolved when it is reachable again); before any node check
+ * has seen the node, the ticket only waits. One whose node is full waits. When the project's limit is reached, nothing
  * starts.
  */
 export async function planDispatch(
@@ -151,6 +165,11 @@ export async function planDispatch(
 ): Promise<DispatchPlan> {
   const { topology, reachability, now } = options;
   const skipped: DispatchSkip[] = [];
+  try {
+    await resolveNodeNotices(store, topology, reachability, project.slug);
+  } catch {
+    // An invalid runtime/inbox.json; raising a notice below reports it.
+  }
   const projectFull = capacityFor(store, topology, project, "implement", undefined);
   if (projectFull !== true) return { next: undefined, skipped, full: projectFull };
   const settings = effectiveSettings(store, project);
@@ -174,6 +193,10 @@ export async function planDispatch(
   );
   for (const candidate of ready) {
     const placement = placeTicket(topology, store, project, candidate.ticket, reachability);
+    if (!placement.ok && placement.unchecked) {
+      skipped.push({ ticket: candidate.ticket.key, reason: placement.message });
+      continue;
+    }
     if (!placement.ok) {
       let reason = placement.message;
       try {
@@ -193,6 +216,41 @@ export async function planDispatch(
     return { next: { ...candidate, node: placement.node }, skipped, full: undefined };
   }
   return { next: undefined, skipped, full: undefined };
+}
+
+/**
+ * Drops the "node unreachable" notices (of `project`, or of every project)
+ * whose ticket's node can take it again by `reachability` (§7.3): the notice
+ * is raised once per spell of the node being unreachable, and goes away when
+ * the spell ends. Notices whose ticket can't be loaded are kept. Returns how
+ * many it dropped.
+ */
+export async function resolveNodeNotices(
+  store: Store,
+  topology: Topology,
+  reachability: NodesResponse | undefined,
+  project?: string,
+): Promise<number> {
+  if (reachability === undefined) return 0;
+  const inbox = store.inbox();
+  const notices = inbox.notices ?? [];
+  const kept = notices.filter((n) => {
+    if (n.kind !== "agent_stopped" || n.reason !== NODE_UNREACHABLE) return true;
+    if (project !== undefined && n.project !== project) return true;
+    const p = store.project(n.project);
+    const ticket = p && store.ticket(n.project, n.ticket);
+    if (!p || !ticket) return true;
+    return !placeTicket(topology, store, p, ticket, reachability).ok;
+  });
+  const dropped = notices.length - kept.length;
+  if (dropped === 0) return 0;
+  const ids = new Set(kept.map(noticeItemId));
+  await store.writeInbox({
+    ...inbox,
+    notices: kept,
+    dismissed: (inbox.dismissed ?? []).filter((d) => ids.has(d.id)),
+  });
+  return dropped;
 }
 
 /**

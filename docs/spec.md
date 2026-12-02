@@ -1021,8 +1021,11 @@ The board uses the same order inside a cell.
    (the control node; it must have the `worker` role).
 
 If the chosen node is unreachable, not a worker or not in the config, the
-ticket stays ready, its card shows a warning, and an inbox item `agent_stopped` with reason "node unreachable"
-is raised once.
+ticket stays ready, its card shows a warning, and an inbox item
+`agent_stopped` with reason "node unreachable" is raised once per spell:
+the engine drops it when the node can take the ticket again, and raises a
+new one if it becomes unreachable later. Before the first node check after a
+start, the ticket only waits (D52).
 
 ### 7.4 Capacity
 
