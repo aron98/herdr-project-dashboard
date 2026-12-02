@@ -1752,9 +1752,12 @@ and wait a second before reconnecting.
   engine closes the socket with code 1008 if no valid token arrives within
   5 s, or if the first message isn't one. Tokens are never put in URLs, which
   end up in logs.
-- Run tokens are random, stored only in memory and `runtime/runs.jsonl` (with
-  restrictive permissions), and revoked when the run ends: the run's record
-  keeps its token only while the run is unfinished. A run token may use only
+- Run tokens are random. The token itself goes only into the run's
+  environment (`BOARD_TOKEN`, §7.6); the engine keeps just its SHA-256, in
+  memory and as `token_sha256` on the run's line in `runtime/runs.jsonl`
+  (with restrictive permissions), and checks a presented token against it.
+  Tokens are revoked when the run ends: the run's record keeps the hash only
+  while the run is unfinished. A run token may use only
   the endpoints listed for it, and only for its own ticket (`:key`) and
   project (`:slug`); anything else is a 403 `run_token_refused`. A token that
   is neither the human token nor an unfinished run's is a 401.

@@ -6,6 +6,7 @@
  * token, and the ticket goes to Agent review.
  */
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { main as board } from "../../packages/cli/main.ts";
@@ -191,10 +192,12 @@ test("the dispatcher takes a refined ticket to Agent review through board submit
   const log = Bun.spawnSync(["git", "-C", store.dataDir, "log", "--format=%B"]).stdout.toString();
   expect(log).toContain(`agent:${run.id}`);
 
-  // The run token is kept in runs.jsonl, readable by the engine's user only.
+  // runs.jsonl keeps only the token's hash, readable by the engine's user only.
   const runsFile = join(store.dataDir, "runtime/runs.jsonl");
   expect((await stat(runsFile)).mode & 0o777).toBe(0o600);
-  expect(await readFile(runsFile, "utf8")).toContain(token);
+  const runsText = await readFile(runsFile, "utf8");
+  expect(runsText).not.toContain(token);
+  expect(runsText).toContain(createHash("sha256").update(token).digest("hex"));
 });
 
 test("a submission without commits is refused and the ticket stays in progress", async () => {

@@ -210,8 +210,9 @@ export class Store {
    */
   private queue: Promise<unknown> = Promise.resolve();
   /**
-   * Run tokens (§13.2) of unfinished runs: the run id by the token's SHA-256,
-   * and the token by run id. Kept in memory and in `runtime/runs.jsonl`.
+   * Run tokens (§13.2) of unfinished runs, as their SHA-256 only: the run id
+   * by hash, and the hash by run id. Kept in memory and, as `token_sha256`,
+   * in `runtime/runs.jsonl`; the token itself is never stored.
    */
   private readonly tokenRuns = new Map<string, string>();
   private readonly runTokens = new Map<string, string>();
@@ -230,10 +231,11 @@ export class Store {
   ) {
     this.enteredReadable = entered !== undefined;
     for (const [i, run] of runList.entries()) {
-      const { token, ...rest } = run as Run & { token?: unknown };
+      const hash = (run as Run & { [TOKEN_HASH_FIELD]?: unknown })[TOKEN_HASH_FIELD];
+      const rest = withoutToken(run);
       runList[i] = rest;
-      if (typeof token === "string" && token !== "" && isRunInProgress(rest)) {
-        this.grantToken(rest.id, token);
+      if (typeof hash === "string" && TOKEN_HASH_PATTERN.test(hash) && isRunInProgress(rest)) {
+        this.grantHash(rest.id, hash);
       }
     }
     this.stateEntries = new Map(
@@ -486,8 +488,12 @@ export class Store {
 
   /** Inside the queue: appends the run to `runtime/runs.jsonl` and keeps its token. */
   private async putRun(run: Run, token: string | undefined): Promise<void> {
-    const kept = isRunInProgress(run) ? (token ?? this.runTokens.get(run.id)) : undefined;
-    const line = `${JSON.stringify(kept === undefined ? run : { ...run, token: kept })}\n`;
+    const kept = isRunInProgress(run)
+      ? token !== undefined
+        ? tokenHash(token)
+        : this.runTokens.get(run.id)
+      : undefined;
+    const line = `${JSON.stringify(kept === undefined ? run : { ...run, [TOKEN_HASH_FIELD]: kept })}\n`;
     await appendFile(this.folder.runs, line, { mode: RUNS_FILE_MODE });
     const index = this.runList.findIndex((r) => r.id === run.id);
     if (index === -1) this.runList.push(run);
@@ -495,17 +501,17 @@ export class Store {
     const previous = this.runTokens.get(run.id);
     if (previous !== undefined && previous !== kept) {
       this.runTokens.delete(run.id);
-      this.tokenRuns.delete(tokenHash(previous));
+      this.tokenRuns.delete(previous);
     }
-    if (kept !== undefined) this.grantToken(run.id, kept);
+    if (kept !== undefined) this.grantHash(run.id, kept);
     if (run.ticket !== null) {
       this.changes.record({ kind: "ticket", project: run.project, key: run.ticket });
     }
   }
 
-  private grantToken(id: string, token: string): void {
-    this.runTokens.set(id, token);
-    this.tokenRuns.set(tokenHash(token), id);
+  private grantHash(id: string, hash: string): void {
+    this.runTokens.set(id, hash);
+    this.tokenRuns.set(hash, id);
   }
 
   /** Notices and dismissals from `runtime/inbox.json` (§11); empty if the file is invalid. */
@@ -1504,13 +1510,28 @@ export class Store {
 /** Mode of `runtime/runs.jsonl`, which holds run tokens (§13.2). */
 export const RUNS_FILE_MODE = 0o600;
 
-/** A token's SHA-256, so looking one up takes no time that depends on its text. */
+/** The field of a run's line in `runtime/runs.jsonl` with its token's SHA-256 (§13.2). */
+export const TOKEN_HASH_FIELD = "token_sha256";
+const TOKEN_HASH_PATTERN = /^[0-9a-f]{64}$/;
+
+/**
+ * A token's SHA-256, hex. Only the hash is stored, and lookups go by it, so
+ * they take no time that depends on the token's text.
+ */
 function tokenHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+/** A run without token fields: a plain `token` is never kept, the hash only by the store. */
 function withoutToken(run: Run): Run {
-  const { token: _, ...rest } = run as Run & { token?: unknown };
+  const {
+    token: _,
+    [TOKEN_HASH_FIELD]: __,
+    ...rest
+  } = run as Run & {
+    token?: unknown;
+    [TOKEN_HASH_FIELD]?: unknown;
+  };
   return rest;
 }
 

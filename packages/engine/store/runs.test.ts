@@ -1,6 +1,7 @@
 /** Run records and run tokens (§7.8, §13.2) in `runtime/runs.jsonl`. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { readFile, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { appendFile, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Run } from "@herdr-board/core";
 import { Store } from "./store.ts";
@@ -21,6 +22,7 @@ const RUN: Run = {
   ended_at: null,
 };
 const TOKEN = "run-token-0123456789abcdef";
+const HASH = createHash("sha256").update(TOKEN).digest("hex");
 
 let dir: string;
 let store: Store;
@@ -42,7 +44,14 @@ test("a run's token works while it is unfinished, also after a restart, and neve
   expect(JSON.stringify(store.runs())).not.toContain(TOKEN);
   const path = join(dir, "runtime/runs.jsonl");
   expect((await stat(path)).mode & 0o777).toBe(0o600);
-  expect((await readFile(path, "utf8")).trim().split("\n")).toHaveLength(2);
+  // Only the token's SHA-256 is stored, never the token itself.
+  const lines = (await readFile(path, "utf8")).trim().split("\n");
+  expect(lines).toHaveLength(2);
+  for (const line of lines) {
+    expect(line).not.toContain(TOKEN);
+    expect(JSON.parse(line)).toMatchObject({ id: "r_1", token_sha256: HASH });
+    expect(JSON.parse(line)).not.toHaveProperty("token");
+  }
 
   await store.close();
   store = await Store.open({ dataDir: dir, watch: false });
@@ -59,7 +68,7 @@ test("a run that ends loses its token, in memory and in the file", async () => {
   }));
   expect(store.runOfToken(TOKEN)).toBeUndefined();
   const last = (await readFile(join(dir, "runtime/runs.jsonl"), "utf8")).trim().split("\n").at(-1);
-  expect(last).not.toContain(TOKEN);
+  expect(JSON.parse(last as string)).not.toHaveProperty("token_sha256");
 
   await store.close();
   store = await Store.open({ dataDir: dir, watch: false });
@@ -81,4 +90,18 @@ test("updateRun refuses an unknown run and an invalid one", async () => {
     "a started run has a terminal",
   );
   expect(store.run("r_1")?.state).toBe("starting");
+});
+
+test("a plain token in a run's line is neither kept nor accepted; a hash that isn't one is ignored", async () => {
+  await store.writeRun({ ...RUN, token: TOKEN } as Run);
+  expect(store.runOfToken(TOKEN)).toBeUndefined();
+  expect(await readFile(join(dir, "runtime/runs.jsonl"), "utf8")).not.toContain(TOKEN);
+
+  const other = { ...RUN, id: "r_2", token: TOKEN, token_sha256: "not-a-hash" };
+  await appendFile(join(dir, "runtime/runs.jsonl"), `${JSON.stringify(other)}\n`);
+  await store.close();
+  store = await Store.open({ dataDir: dir, watch: false });
+  expect(store.runOfToken(TOKEN)).toBeUndefined();
+  expect(store.runOfToken("not-a-hash")).toBeUndefined();
+  expect(store.run("r_2")).not.toHaveProperty("token");
 });
