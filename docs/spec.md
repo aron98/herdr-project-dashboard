@@ -288,7 +288,7 @@ a tab (`props: {project}`).
   "DASH-41 is ready for your review", clicking opens the ticket on the Review
   tab. A toast opens the ticket as a tab named after its key, not as a dialog,
   and shows that tab instead when one is already open in the space; an item
-  without a ticket opens the inbox (D53).
+  without a ticket opens the inbox (D54).
 - The pulse drawer posts the toasts, so they come without an open inbox view;
   an open inbox view posts them too, and each goes out once.
 - Notifications are sent for new inbox items of kinds `human_review`,
