@@ -20,7 +20,7 @@ import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts"
 export class RunActionError extends Error {
   override readonly name = "RunActionError";
   constructor(
-    /** `run_starting`, `not_restartable`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`. */
+    /** `run_starting`, `not_restartable`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`. */
     readonly code: string,
     message: string,
     readonly details: Record<string, unknown> = {},
@@ -46,15 +46,18 @@ export async function endRun(options: ActionOptions, run: Run): Promise<Run> {
   }
   await killAgent(runtime, run);
   return store.updateRun(run.id, (current) =>
-    // The tracker may have seen the kill first and failed the run: the person cancelled it.
+    // The tracker may have seen the kill first and failed the run: the person
+    // cancelled it, so the failure it recorded doesn't stand.
     current.state === "cancelled" || current.state === "submitted"
       ? undefined
-      : {
-          ...current,
-          state: "cancelled",
-          ended_at: current.ended_at ?? now().toISOString(),
-        },
+      : cancelled(current, current.ended_at ?? now().toISOString()),
   );
+}
+
+/** A run the person cancelled: `cancelled`, without a failure's `error`. */
+function cancelled(run: Run, endedAt: string): Run {
+  const { error: _error, ...rest } = run;
+  return { ...rest, state: "cancelled", ended_at: endedAt };
 }
 
 /** Ends a run's agent; a terminal that is already gone or finished is fine. */
@@ -91,44 +94,51 @@ export async function cancelRun(options: ActionOptions, run: Run): Promise<Run> 
   if (isRunInProgress(run)) return endRun(options, run);
   return options.store.updateRun(run.id, (current) =>
     current.state === "stopped" || current.state === "failed"
-      ? { ...current, state: "cancelled" }
+      ? cancelled(current, current.ended_at ?? options.now().toISOString())
       : undefined,
   );
 }
 
 /** The project and ticket of an implementation run that is its ticket's latest. */
-function latestOfTicket(store: Store, run: Run): { project: Project; ticket: Ticket } {
+function latestOfTicket(
+  store: Store,
+  run: Run,
+  refused: "not_restartable" | "cannot_take_over",
+): { project: Project; ticket: Ticket } {
   const project = store.project(run.project);
   const ticket = run.ticket === null ? undefined : store.ticket(run.project, run.ticket);
   if (run.kind !== "implement" || !project || !ticket) {
-    throw new RunActionError(
-      "not_restartable",
-      `run ${run.id} isn't an implementation run of a ticket`,
-      { run: run.id, kind: run.kind },
-    );
+    throw new RunActionError(refused, `run ${run.id} isn't an implementation run of a ticket`, {
+      run: run.id,
+      kind: run.kind,
+    });
   }
   const latest = store
     .runs()
-    .filter((r) => r.ticket === ticket.key && r.project === run.project)
+    .filter((r) => r.kind === "implement" && r.ticket === ticket.key && r.project === run.project)
     .reduce((a, b) => (Date.parse(b.started_at) >= Date.parse(a.started_at) ? b : a));
   if (latest.id !== run.id) {
-    throw new RunActionError("not_latest", `run ${run.id} isn't ${ticket.key}'s latest run`, {
-      run: run.id,
-      latest: latest.id,
-    });
+    throw new RunActionError(
+      "not_latest",
+      `run ${run.id} isn't ${ticket.key}'s latest implementation run`,
+      {
+        run: run.id,
+        latest: latest.id,
+      },
+    );
   }
   return { project, ticket };
 }
 
 /**
  * Restarts a ticket's latest implementation run (§7.8): ends it if it is
- * still under way (or its stopped agent, which still rests), then starts a new run for the ticket on the same node,
- * in the same worktree, with the profile of the ticket's state. The ticket
+ * still under way (or its stopped agent, which still rests), then starts a
+ * new run for the ticket on the same node, in the same worktree, with the profile of the ticket's state. The ticket
  * must still be in an `active` state; it doesn't move.
  */
 export async function restartRun(options: StartRunOptions, run: Run): Promise<StartRunResult> {
   const { store, topology } = options;
-  const { project, ticket } = latestOfTicket(store, run);
+  const { project, ticket } = latestOfTicket(store, run, "not_restartable");
   const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
   if (category !== "active") {
     throw new RunActionError(
@@ -165,7 +175,15 @@ export async function takeOver(
   run: Run,
 ): Promise<{ run: Run; ticket: Ticket }> {
   const { store, now } = options;
-  const { project, ticket } = latestOfTicket(store, run);
+  const { project, ticket } = latestOfTicket(store, run, "cannot_take_over");
+  const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+  if (category !== "active") {
+    throw new RunActionError(
+      "cannot_take_over",
+      `${ticket.key} is in ${ticket.status}, not in an active state`,
+      { run: run.id, ticket: ticket.key, status: ticket.status },
+    );
+  }
   const to = takeOverTarget(project.workflow, ticket.status);
   if (to === undefined || to === ticket.status) {
     throw new RunActionError(

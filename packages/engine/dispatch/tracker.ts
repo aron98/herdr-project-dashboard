@@ -11,7 +11,8 @@
  * events, or a worker came back), the tracker lists the terminals on the
  * nodes of the project's unfinished runs and matches them to the runs by the
  * `board.run` label. A run whose node listed no terminal for it fails; a run
- * on a node that can't be listed is left until it can.
+ * on a worker whose machine herdr-core isn't connected to (`machines()`) is
+ * left until it is, as a listing of it is stale.
  */
 import {
   isResting,
@@ -22,6 +23,7 @@ import {
   trackRun,
 } from "@herdr-board/core";
 import { RUN_LABEL } from "../nodes/service.ts";
+import type { Topology } from "../nodes/topology.ts";
 import type {
   EventCursor,
   EventStream,
@@ -39,6 +41,8 @@ export const RECONNECT_MS = 2_000;
 export interface RunTrackerOptions {
   store: Store;
   runtime: NodeRuntime;
+  /** The nodes, to tell which worker machine a run's node is (§4.3). */
+  topology: Topology;
   now?: () => Date;
   /** Errors while tracking. Logs to stderr by default. */
   onError?: (error: unknown) => void;
@@ -345,12 +349,13 @@ export class RunTracker {
     if (unfinished.length === 0) return;
     const byRun = new Map<string, TerminalInfo>();
     const listed = new Set<string>();
-    for (const node of new Set(unfinished.map((r) => r.node))) {
+    const reachable = await this.reachableNodes(new Set(unfinished.map((r) => r.node)));
+    for (const node of reachable) {
       let terminals: TerminalInfo[];
       try {
         terminals = await runtime.list(node, { [PROJECT_LABEL]: project });
       } catch {
-        // Unreachable: its runs wait until it can be listed (a new snapshot).
+        // It can't be listed: its runs wait until it can (a new snapshot).
         continue;
       }
       listed.add(node);
@@ -393,6 +398,40 @@ export class RunTracker {
         );
       }
     }
+  }
+
+  /**
+   * The nodes whose terminals can be listed now: the control node, and
+   * workers whose machine herdr-core is connected to. A listing of any other
+   * worker answers from what herdr-core last heard of it, or nothing, so its
+   * runs can't be judged by it (spike S3). Without the machines' states, only
+   * the control node.
+   */
+  private async reachableNodes(nodes: Set<string>): Promise<string[]> {
+    const { runtime, topology } = this.options;
+    let states: Map<string, string> | undefined;
+    const reachable: string[] = [];
+    for (const name of nodes) {
+      let machine: string | undefined;
+      try {
+        machine = topology.node(name).machine;
+      } catch {
+        continue; // A node the config no longer has.
+      }
+      if (machine === undefined) {
+        reachable.push(name);
+        continue;
+      }
+      if (states === undefined) {
+        try {
+          states = new Map((await runtime.machines()).map((m) => [m.name, m.state]));
+        } catch {
+          states = new Map();
+        }
+      }
+      if (states.get(machine) === "connected") reachable.push(name);
+    }
+    return reachable;
   }
 
   /** Records the terminal of a run whose start was cut short after `hc run` (an engine crash). */

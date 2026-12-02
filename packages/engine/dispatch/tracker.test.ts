@@ -74,7 +74,7 @@ function run(id: string, fields: Partial<Run> = {}): Run {
 }
 
 async function startTracker(runtime: FakeRuntime): Promise<RunTracker> {
-  tracker = new RunTracker({ store, runtime, now, reconnectMs: 5, onError: () => {} });
+  tracker = new RunTracker({ store, runtime, topology, now, reconnectMs: 5, onError: () => {} });
   await tracker.start();
   return tracker;
 }
@@ -103,12 +103,36 @@ test("a run this engine is starting is left to its start", async () => {
   expect(store.run("r_2")).toMatchObject({ terminal: terminal.address, state: "working" });
 });
 
-test("a run on a node that can't be listed is left until it can", async () => {
+test("runs on an unreachable worker are left alone, though its listing answers (stale)", async () => {
   const runtime = new FakeRuntime({ topology });
-  await store.writeRun(run("r_3", { terminal: "gpu-box/t9", state: "working" }));
-  runtime.machine("gpu-box", "unreachable");
-  await startTracker(runtime);
+  const live = await store.writeRun(run("r_3"));
+  const terminal = await runtime.start("gpu-box", ["agent"], { labels: runLabels(live) });
+  runtime.terminal(terminal.address).status("working");
+  await store.updateRun("r_3", (r) => ({ ...r, terminal: terminal.address, state: "working" }));
+  // A run whose terminal herdr-core never heard of on that worker.
+  await store.writeRun(run("r_4", { terminal: "gpu-box/t9", state: "working" }));
+  await runtime.settle();
+  runtime.machine("gpu-box", "unreachable", "no route to host");
+  // While it is away the agent ends; herdr-core still lists it as it was.
+  runtime.terminal(terminal.address).exit(1);
+  expect((await runtime.list("gpu-box")).map((t) => [t.address, t.state])).toEqual([
+    [terminal.address, "live"],
+  ]);
+
+  const t = await startTracker(runtime);
   expect(store.run("r_3")?.state).toBe("working");
+  expect(store.run("r_4")?.state).toBe("working");
+  expect(runtime.callsOf("machines").length).toBeGreaterThan(0);
+
+  // Once it is back, its snapshot reconciles both runs.
+  runtime.machine("gpu-box", "connected");
+  await runtime.settle();
+  await t.idle();
+  expect(store.run("r_3")).toMatchObject({
+    state: "failed",
+    error: "the agent's terminal ended without a submission (exit code 1)",
+  });
+  expect(store.run("r_4")?.state).toBe("failed");
 });
 
 test("actions refuse what they can't do", async () => {
@@ -126,6 +150,9 @@ test("actions refuse what they can't do", async () => {
     return "allowed";
   };
   expect(await refused(cancelRun(options, starting))).toBe("run_starting");
+  // A later run of another kind doesn't make the implementation run older.
+  await store.writeRun(run("r_review", { kind: "review", started_at: "2026-12-01T11:45:00Z" }));
+  expect(await refused(takeOver(options, store.run("r_review") as Run))).toBe("cannot_take_over");
   expect(await refused(cancelRun(options, store.run("r_old") as Run))).toBe("not_cancellable");
   expect(await refused(takeOver(options, store.run("r_old") as Run))).toBe("not_latest");
   const startOptions = { ...options, topology, configDir: dir, engineUrl: "http://x" };
@@ -141,4 +168,51 @@ test("actions refuse what they can't do", async () => {
   expect(await refused(restartRun(startOptions, store.run("r_new") as Run))).toBe(
     "not_restartable",
   );
+  expect(await refused(takeOver(options, store.run("r_new") as Run))).toBe("cannot_take_over");
+  expect(store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
+});
+
+test("the latest implementation run can be acted on despite a later run of another kind", async () => {
+  const runtime = new FakeRuntime({ topology });
+  const options = { store, runtime, now };
+  await store.writeRun(
+    run("r_impl", { terminal: "gpu-box/t1", state: "failed", ended_at: NOW.toISOString() }),
+  );
+  await store.writeRun(run("r_review", { kind: "review", started_at: "2026-12-01T11:30:00Z" }));
+  const { ticket } = await takeOver(options, store.run("r_impl") as Run);
+  expect(ticket).toMatchObject({ status: "refined", agent: "never" });
+});
+
+test("a run the person cancels keeps no failure the tracker recorded", async () => {
+  const runtime = new FakeRuntime({ topology });
+  const options = { store, runtime, now };
+  const live = await store.writeRun(run("r_5"));
+  const terminal = await runtime.start("gpu-box", ["agent"], { labels: runLabels(live) });
+  await store.updateRun("r_5", (r) => ({ ...r, terminal: terminal.address, state: "working" }));
+  // The tracker saw the kill first and failed the run.
+  const failing = runtime.kill.bind(runtime);
+  runtime.kill = async (address) => {
+    const info = await failing(address);
+    await store.updateRun("r_5", (r) => ({
+      ...r,
+      state: "failed",
+      error: "the agent's terminal ended without a submission (signal 1, killed)",
+      ended_at: NOW.toISOString(),
+    }));
+    return info;
+  };
+  const cancelledRun = await cancelRun(options, store.run("r_5") as Run);
+  expect(cancelledRun.state).toBe("cancelled");
+  expect(cancelledRun.error).toBeUndefined();
+  // A failed run the person cancels afterwards drops its error too.
+  await store.writeRun(
+    run("r_6", {
+      terminal: "gpu-box/t8",
+      state: "failed",
+      error: "boom",
+      ended_at: NOW.toISOString(),
+      started_at: "2026-12-01T11:50:00Z",
+    }),
+  );
+  expect((await cancelRun(options, store.run("r_6") as Run)).error).toBeUndefined();
 });

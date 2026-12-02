@@ -197,6 +197,18 @@ describe("nodes and failures", () => {
     expect(await runtime.machines()).toEqual([]);
   });
 
+  test("listing an unreachable worker answers with its terminals as they were (stale)", async () => {
+    const runtime = new FakeRuntime({ topology });
+    const started = await runtime.start("gpu-box", ["agent"], { labels: { "board.run": "r1" } });
+    runtime.machine("gpu-box", "unreachable", "no route to host");
+    runtime.terminal(started.address).exit(2);
+    const stale = await runtime.list("gpu-box", { "board.run": "r1" });
+    expect(stale.map((t) => t.state)).toEqual(["live"]);
+    expect(await runtime.list()).toEqual([]);
+    runtime.machine("gpu-box", "connected");
+    expect((await runtime.list("gpu-box")).map((t) => t.exitCode)).toEqual([2]);
+  });
+
   test("exec answers with the handler's result, completed", async () => {
     const runtime = new FakeRuntime().onExec((_node, argv) =>
       argv[0] === "false" ? { code: 1, stderr: "nope" } : { stdout: argv.join(" ") },

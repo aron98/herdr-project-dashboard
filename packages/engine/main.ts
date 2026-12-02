@@ -156,6 +156,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     const tracker = new RunTracker({
       store,
       runtime,
+      topology,
       now,
       ...(options.tracker ?? {}),
     });

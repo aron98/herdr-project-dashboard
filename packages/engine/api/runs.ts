@@ -157,6 +157,7 @@ export function runRoutes(router: Router, context: ApiContext): void {
 const ACTION_STATUS: Record<string, number> = {
   run_starting: 409,
   not_restartable: 409,
+  cannot_take_over: 409,
   not_cancellable: 409,
   not_latest: 409,
   no_target: 409,
