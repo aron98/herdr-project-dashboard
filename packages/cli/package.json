@@ -7,6 +7,10 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "@herdr-board/core": "workspace:*"
+    "@herdr-board/core": "workspace:*",
+    "@herdr-board/engine": "workspace:*"
+  },
+  "bin": {
+    "board": "./main.ts"
   }
 }

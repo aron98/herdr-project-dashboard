@@ -1,0 +1,307 @@
+/**
+ * `board init` and `board engine start | status` (§4.5, §13.4). The engine
+ * runs as a kept herdr-core terminal without a parent (D22), started through
+ * the node runtime (§4.4) on the control node.
+ */
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { CONFIG_DEFAULTS, type Health } from "@herdr-board/core";
+import {
+  EngineLockedError,
+  HcRuntime,
+  type NodeRuntime,
+  RuntimeError,
+  Store,
+  type TerminalInfo,
+  Topology,
+} from "@herdr-board/engine";
+import {
+  checkServeSettings,
+  expandHome,
+  loadGlobalConfig,
+  serveSettings,
+} from "@herdr-board/engine/main";
+import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
+import { CliError, EngineClient, engineUrl } from "../client.ts";
+import type { CliContext } from "../context.ts";
+
+/** The engine terminal's name (§4.5) and the label it is found by. */
+export const ENGINE_TERMINAL_NAME = "board-engine";
+export const ENGINE_LABEL = "board.engine";
+
+export const INIT_USAGE = `Usage: board init [--data-dir <path>]
+
+Creates ~/.config/herdr-board/config.toml if it is missing (with data_dir
+set) and the data folder as a git repository (§5.1).`;
+
+export const ENGINE_USAGE = `Usage: board engine start [--bin <path>]
+       board engine status
+
+start   Runs board-engine as a kept herdr-core terminal named board-engine
+        (hc run --keep --bg --no-parent) and waits until it answers.
+        --bin names the engine program (default: board-engine on the PATH).
+status  Reports the engine's terminal and its health.`;
+
+const DEFAULT_START_TIMEOUT_MS = 20_000;
+const DEFAULT_START_POLL_MS = 250;
+
+export async function initCommand(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, { "data-dir": "string" });
+  positionals(args, [], INIT_USAGE);
+  await mkdir(context.configDir, { recursive: true });
+  const configPath = join(context.configDir, "config.toml");
+  let createdConfig = false;
+  if (!(await exists(configPath))) {
+    const dataDir = args.strings.get("data-dir") ?? CONFIG_DEFAULTS.data_dir;
+    await writeFile(
+      configPath,
+      "# The board's global config (spec §12.1). Every other setting has its default.\n" +
+        `data_dir = ${JSON.stringify(dataDir)}\n`,
+      { flag: "wx" },
+    );
+    createdConfig = true;
+  } else if (args.strings.has("data-dir")) {
+    throw new CliError(`${configPath} exists already; set data_dir in it instead of --data-dir`);
+  }
+  const global = await loadGlobalConfig(context.configDir);
+  const dataDir = expandHome(global.data_dir ?? CONFIG_DEFAULTS.data_dir, context.home);
+  let engineRunning = false;
+  try {
+    // Opening the store lays the folder out and makes it a git repository.
+    const store = await Store.open({ dataDir, global, watch: false });
+    await store.close();
+  } catch (error) {
+    if (!(error instanceof EngineLockedError)) throw error;
+    // A running engine holds it: it is set up already.
+    engineRunning = true;
+  }
+  if (context.json) {
+    context.out(
+      JSON.stringify({
+        config: configPath,
+        created_config: createdConfig,
+        data_dir: dataDir,
+        engine_running: engineRunning,
+      }),
+    );
+  } else {
+    context.out(`${createdConfig ? "Created" : "Kept"} ${configPath}`);
+    context.out(
+      engineRunning
+        ? `Data folder ${dataDir} is in use by the running engine`
+        : `Data folder ${dataDir} is ready`,
+    );
+  }
+  return 0;
+}
+
+export async function engineCommand(argv: readonly string[], context: CliContext): Promise<number> {
+  const [sub, ...rest] = argv;
+  if (sub === "start") return engineStart(parseArgs(rest, { bin: "string" }), context);
+  if (sub === "status") return engineStatus(parseArgs(rest, {}), context);
+  throw new UsageError(
+    sub === undefined ? ENGINE_USAGE : `unknown command engine ${sub}\n\n${ENGINE_USAGE}`,
+  );
+}
+
+function runtimeFor(context: CliContext, topology: Topology): NodeRuntime {
+  return context.runtime?.(topology) ?? new HcRuntime(topology);
+}
+
+/** The engine's terminals on the control node, newest first. */
+async function engineTerminals(runtime: NodeRuntime): Promise<TerminalInfo[]> {
+  const terminals = await runtime.list("self", { [ENGINE_LABEL]: "1" });
+  return [...terminals].sort((a, b) => b.createdMs - a.createdMs);
+}
+
+async function engineStart(args: ParsedArgs, context: CliContext): Promise<number> {
+  positionals(args, [], ENGINE_USAGE);
+  const global = await loadGlobalConfig(context.configDir);
+  // What the engine would refuse at start-up is refused here, before a
+  // terminal starts (§13.1).
+  let address: ReturnType<typeof checkServeSettings>;
+  try {
+    address = checkServeSettings(serveSettings(global, context.home));
+  } catch (error) {
+    throw new CliError(
+      `the engine would refuse to start: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+  const runtime = runtimeFor(context, Topology.fromConfig(global));
+  const running = (await engineTerminals(runtime).catch(runtimeError)).find(
+    (t) => t.state === "live",
+  );
+  if (running) {
+    report(context, { started: false, terminal: running.address }, [
+      `board-engine is already running in terminal ${running.address}`,
+    ]);
+    return 0;
+  }
+  const bin = args.strings.get("bin") ?? ENGINE_TERMINAL_NAME;
+  const terminal = await runtime
+    .start("self", [bin], {
+      name: ENGINE_TERMINAL_NAME,
+      labels: { [ENGINE_LABEL]: "1" },
+      cwd: context.home,
+    })
+    .catch(runtimeError);
+  const host = address.hostname.includes(":") ? `[${address.hostname}]` : address.hostname;
+  const url = `${address.https ? "https" : "http"}://${host}:${address.port}`;
+  const health = await waitUntilUp(context, runtime, terminal, url, address.https);
+  report(
+    context,
+    { started: true, terminal: terminal.address, url, version: health?.version ?? null },
+    [
+      `board-engine started in terminal ${terminal.address}, listening on ${url}` +
+        (health ? ` (version ${health.version})` : ""),
+    ],
+  );
+  return 0;
+}
+
+/**
+ * Waits until the engine answers at `url`, or its terminal ends (then its
+ * output is the error). Over HTTP it asks for health with the token the
+ * engine writes on its first start; over HTTPS, whose certificate names a
+ * host rather than the bind address, it only checks that the engine answers.
+ */
+async function waitUntilUp(
+  context: CliContext,
+  runtime: NodeRuntime,
+  terminal: TerminalInfo,
+  url: string,
+  https: boolean,
+): Promise<Health | undefined> {
+  const fetcher = context.fetch ?? fetch;
+  const timeout = context.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS;
+  const poll = context.startPollMs ?? DEFAULT_START_POLL_MS;
+  const until = Date.now() + timeout;
+  const tokenPath = join(context.configDir, "token");
+  for (;;) {
+    const token = https ? undefined : await readFile(tokenPath, "utf8").catch(() => undefined);
+    try {
+      const response = await fetcher(`${url}/v1/health`, {
+        ...(token ? { headers: { authorization: `Bearer ${token.trim()}` } } : {}),
+        ...(https ? { tls: { rejectUnauthorized: false } } : {}),
+      });
+      if (response.ok) return (await response.json()) as Health;
+      // Without the token a 401 still says the engine is up.
+      if (response.status === 401 && token === undefined) return undefined;
+      if (response.status === 401) {
+        throw new CliError(`the engine at ${url} refuses the token in ${tokenPath}`);
+      }
+    } catch (error) {
+      if (error instanceof CliError) throw error;
+      // Not listening yet.
+    }
+    const now = (await runtime.list("self", { [ENGINE_LABEL]: "1" }).catch(runtimeError)).find(
+      (t) => t.address === terminal.address,
+    );
+    if (!now || now.state === "finished") {
+      const output = await runtime
+        .read(terminal.address, 50)
+        .then((r) => r.text.trim())
+        .catch(() => "");
+      const how = now?.exitCode != null ? ` with exit code ${now.exitCode}` : "";
+      throw new CliError(
+        `board-engine in terminal ${terminal.address} ended${how}${output ? `:\n${output}` : ""}`,
+      );
+    }
+    if (Date.now() >= until) {
+      throw new CliError(
+        `board-engine in terminal ${terminal.address} didn't answer at ${url} within ` +
+          `${Math.round(timeout / 1000)} s; look at the terminal (hc read ${terminal.address})`,
+      );
+    }
+    await Bun.sleep(poll);
+  }
+}
+
+async function engineStatus(args: ParsedArgs, context: CliContext): Promise<number> {
+  positionals(args, [], ENGINE_USAGE);
+  const lines: string[] = [];
+  let terminal: TerminalInfo | undefined;
+  let terminalError: string | null = null;
+  try {
+    const global = await loadGlobalConfig(context.configDir);
+    const runtime = runtimeFor(context, Topology.fromConfig(global));
+    const terminals = await engineTerminals(runtime);
+    terminal = terminals.find((t) => t.state === "live") ?? terminals[0];
+  } catch (error) {
+    terminalError = error instanceof Error ? error.message : String(error);
+  }
+  if (terminal) {
+    const ended =
+      terminal.state === "finished"
+        ? ` (ended${terminal.exitCode != null ? ` with exit code ${terminal.exitCode}` : ""})`
+        : "";
+    lines.push(`Terminal: ${terminal.address}, ${terminal.state}${ended}`);
+  } else {
+    lines.push(
+      terminalError
+        ? `Terminal: unknown (${terminalError})`
+        : "Terminal: none on this machine (start it with: board engine start)",
+    );
+  }
+  const url = await engineUrl(context);
+  let health: Health | undefined;
+  let engineError: string | null = null;
+  try {
+    health = await (await EngineClient.connect(context)).get<Health>("/v1/health");
+  } catch (error) {
+    engineError = error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error);
+  }
+  if (health) {
+    lines.push(
+      `Engine: ${health.status} at ${url}, version ${health.version}, since ${health.started_at}`,
+    );
+    lines.push(
+      health.node_reachability === "checked"
+        ? `Nodes: checked at ${health.nodes_checked_at}`
+        : "Nodes: not checked yet",
+    );
+    for (const f of health.problems.invalid_files) {
+      lines.push(`  invalid file ${f.path}${f.line ? `:${f.line}` : ""}: ${f.message}`);
+    }
+    for (const n of health.problems.unreachable_nodes) {
+      lines.push(`  node ${n.node} unreachable: ${n.message}`);
+    }
+  } else {
+    lines.push(`Engine: not answering at ${url} (${engineError})`);
+  }
+  report(
+    context,
+    {
+      terminal: terminal
+        ? { address: terminal.address, state: terminal.state, exit_code: terminal.exitCode }
+        : null,
+      terminal_error: terminalError,
+      url,
+      engine: health ?? null,
+      engine_error: engineError,
+    },
+    lines,
+  );
+  return health ? 0 : 1;
+}
+
+function report(context: CliContext, json: unknown, lines: readonly string[]): void {
+  if (context.json) context.out(JSON.stringify(json));
+  else for (const line of lines) context.out(line);
+}
+
+function runtimeError(error: unknown): never {
+  if (error instanceof RuntimeError) {
+    throw new CliError(`herdr-core: ${error.message}${error.hint ? ` (${error.hint})` : ""}`);
+  }
+  throw error;
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
