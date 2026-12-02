@@ -100,8 +100,11 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
   return run(() => command(args, context), context, false);
 }
 
-/** The command options that take no value (`boolean` in args.ts). */
-export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["--yes", "--no-check"]);
+/**
+ * The command options that take no value (`boolean` in args.ts), of every
+ * command; `flags.test.ts` checks that none is missing.
+ */
+export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["--yes", "--ask-again", "--no-check"]);
 
 /**
  * Takes `--json`, `--help` and `-h` out of `argv` wherever a command would
