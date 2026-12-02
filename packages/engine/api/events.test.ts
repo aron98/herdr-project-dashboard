@@ -183,6 +183,23 @@ describe("GET /v1/events/ws (WebSocket)", () => {
     expect(keys(await client.message(1))).toEqual(["ticket:dash/DASH-1"]);
   });
 
+  test.each([
+    ["an extra field", { token: TOKEN, client: "board-pulse" }],
+    ["since: null", { token: TOKEN, since: null }],
+    ['since: ""', { token: TOKEN, since: "" }],
+  ])("accepts a first message with %s, starting from now (D51)", async (_, first) => {
+    await store.writeTicket("dash", TICKET, "human");
+    const client = await connect();
+    client.ws.send(JSON.stringify(first));
+    expect(await client.message(1)).toEqual({
+      cursor: store.changes.cursor(),
+      changes: [],
+      reset: false,
+    });
+    await store.writeTicket("dash", { ...TICKET, key: "DASH-2" }, "human");
+    expect(keys(await client.message(2))).toEqual(["ticket:dash/DASH-2"]);
+  });
+
   test("pushes the same content as the long poll", async () => {
     const { cursor } = await pollBatch();
     const client = await connect();
