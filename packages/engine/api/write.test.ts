@@ -9,13 +9,15 @@ import {
   parseWorkflowFile,
   type Ticket,
 } from "@herdr-board/core";
+import { ticketCapacity } from "../dispatch/placement.ts";
+import { Topology } from "../nodes/topology.ts";
 import { git } from "../store/git.ts";
 import { Store, type StoreOptions } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import type { InboxEntry } from "../views/inbox.ts";
 import { type TicketDetail, transitionContext } from "../views/tickets.ts";
 import type { ErrorBody } from "./errors.ts";
-import { type ProjectSettings, projectCapacity } from "./read.ts";
+import type { ProjectSettings } from "./read.ts";
 import { type EngineServer, type ServerOptions, startServer } from "./server.ts";
 import { mergePatch } from "./write.ts";
 
@@ -669,7 +671,7 @@ describe("POST /v1/tickets/:key/transition", () => {
         s,
         project,
         ticket,
-        projectCapacity({ store: s, startedAt: START, feed: {} as never }, project),
+        ticketCapacity(s, Topology.fromConfig(s.global), project, ticket),
         clock,
       ),
     );
