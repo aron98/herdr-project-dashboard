@@ -123,7 +123,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
   });
 
   router.patch("/v1/tickets/:key", async ({ params, request }) => {
-    const { project } = findTicketOr404(store, params.key);
+    const project = ticketProjectOr404(store, params.key);
     const patch = await readObject(request);
     if ("status" in patch) {
       throw invalid("invalid_ticket", "change a ticket's state with its transition", [
@@ -150,7 +150,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
   });
 
   router.post("/v1/tickets/:key/transition", async ({ params, request }) => {
-    const { project } = findTicketOr404(store, params.key);
+    const project = ticketProjectOr404(store, params.key);
     const body = await readObject(request);
     const to = body.to;
     if (typeof to !== "string" || to === "") {
@@ -213,6 +213,18 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     await pruneStoredInbox(store, at);
     return json({ id, dismissed_at: dismissedAt });
   });
+}
+
+/**
+ * The project a ticket key belongs to, by its prefix, for a write to that
+ * ticket. The ticket itself is looked up inside the store's queue, after a
+ * pending hand edit of its file is handled, so a ticket deleted by hand is a
+ * 409 `ticket_deleted` there, not a 404 here (§5.6, §13.3).
+ */
+function ticketProjectOr404(store: Store, key: string | undefined): Project {
+  const owner = key === undefined ? undefined : store.projectOfKey(key);
+  if (owner) return owner;
+  return findTicketOr404(store, key).project;
 }
 
 function projectOr404(store: Store, slug: string | undefined): Project {

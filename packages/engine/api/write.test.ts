@@ -1,6 +1,6 @@
 /** Integration tests of the person's write endpoints (§13.3) against `test/fixtures/read-api`. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cp, readFile, writeFile } from "node:fs/promises";
+import { cp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   canTransition,
@@ -10,7 +10,7 @@ import {
   type Ticket,
 } from "@herdr-board/core";
 import { git } from "../store/git.ts";
-import { Store } from "../store/store.ts";
+import { Store, type StoreOptions } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import type { InboxEntry } from "../views/inbox.ts";
 import { type TicketDetail, transitionContext } from "../views/tickets.ts";
@@ -41,8 +41,11 @@ afterEach(async () => {
   await removeDir(dir);
 });
 
-async function start(options: Partial<ServerOptions> = {}): Promise<Store> {
-  store = await Store.open({ dataDir: dir, commitInterval: 3_600_000 });
+async function start(
+  options: Partial<ServerOptions> = {},
+  storeOptions: Partial<StoreOptions> = {},
+): Promise<Store> {
+  store = await Store.open({ dataDir: dir, commitInterval: 3_600_000, ...storeOptions });
   // The fixture itself is committed first, as `manual`.
   await store.commit();
   server = startServer({
@@ -93,6 +96,46 @@ function firstReason(error: ErrorBody): string | undefined {
 async function lastCommit(): Promise<string> {
   await store?.commit();
   return (await git(dir, ["log", "-1", "--format=%B"])).trim();
+}
+
+async function waitFor(check: () => boolean, what: string): Promise<void> {
+  const until = Date.now() + 5_000;
+  while (!check()) {
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(20);
+  }
+}
+
+/**
+ * Writes to tickets deleted by hand (§5.6, §13.3): `write` sends the write to
+ * one ticket and expects `status`. DASH-8's deletion is still pending (the
+ * watcher waits a minute), and DASH-12's is handled first, in a second store.
+ */
+async function deletedByHand(write: (key: string, status: number) => Promise<ErrorBody>) {
+  await start({}, { watchDebounce: 60_000 });
+  const pending = join(dir, "projects/dash/tickets/DASH-8.md");
+  await rm(pending);
+  const error = await write("DASH-8", 409);
+  expect(error.error).toMatchObject({
+    code: "ticket_deleted",
+    details: { path: "projects/dash/tickets/DASH-8.md" },
+  });
+  expect(await Bun.file(pending).exists()).toBe(false);
+  expect(store?.ticket("dash", "DASH-8")).toBeUndefined();
+
+  await server?.stop();
+  await store?.close();
+  await start();
+  const handled = join(dir, "projects/dash/tickets/DASH-12.md");
+  await rm(handled);
+  await waitFor(() => store?.ticket("dash", "DASH-12") === undefined, "the deletion");
+  const again = await write("DASH-12", 409);
+  expect(again.error.code).toBe("ticket_deleted");
+  expect(await Bun.file(handled).exists()).toBe(false);
+
+  // A key the engine never knew is a 404, in a project or not.
+  expect((await write("DASH-999", 404)).error.code).toBe("not_found");
+  expect((await write("NOPE-1", 404)).error.code).toBe("not_found");
 }
 
 async function isClean(): Promise<boolean> {
@@ -528,6 +571,12 @@ describe("PATCH /v1/tickets/:key", () => {
     expect(store?.ticket("dash", "DASH-3")?.depends_on).toBeUndefined();
   });
 
+  test("a ticket deleted by hand is a 409 ticket_deleted, pending or handled", async () => {
+    await deletedByHand((key, status) =>
+      patch<ErrorBody>(`/v1/tickets/${key}`, { title: "x" }, status),
+    );
+  });
+
   test("a ticket whose file is invalid on disk is refused", async () => {
     await start();
     const path = join(dir, "projects/dash/tickets/DASH-8.md");
@@ -542,6 +591,12 @@ describe("PATCH /v1/tickets/:key", () => {
 });
 
 describe("POST /v1/tickets/:key/transition", () => {
+  test("a ticket deleted by hand is a 409 ticket_deleted, pending or handled", async () => {
+    await deletedByHand((key, status) =>
+      post<ErrorBody>(`/v1/tickets/${key}/transition`, { to: "refined" }, status),
+    );
+  });
+
   test("an allowed move is made as the person and committed", async () => {
     await start();
     const at = tick(10);

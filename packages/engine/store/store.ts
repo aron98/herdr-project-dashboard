@@ -531,8 +531,10 @@ export class Store {
   /**
    * Changes a ticket in one turn of the queue: `change` gets the ticket as it
    * is now (a pending hand edit handled first, §5.6) and returns the new
-   * version, or throws to refuse. Throws {@link UnknownTicketError} for a
-   * ticket that isn't loaded, and the errors of {@link writeTicket}.
+   * version, or throws to refuse. Throws {@link DeletedTicketError} for a
+   * ticket whose file was deleted by hand (the deletion handled first if it
+   * is pending), {@link UnknownTicketError} for any other ticket that isn't
+   * loaded, and the errors of {@link writeTicket}.
    */
   async updateTicket(
     slug: string,
@@ -545,7 +547,11 @@ export class Store {
     return this.serial(async () => {
       await this.handleTicketEdits(slug, key);
       const current = this.get(slug).tickets.get(key);
-      if (!current) throw new UnknownTicketError(slug, key);
+      if (!current) {
+        const path = this.folder.ticket(slug, key);
+        if (this.deletedByHand.has(path)) throw new DeletedTicketError(this.rel(path));
+        throw new UnknownTicketError(slug, key);
+      }
       const next = change(current);
       if (next.key !== key) throw new Error(`a ticket's key can't change (${key} → ${next.key})`);
       await this.putTicket(slug, next, author);

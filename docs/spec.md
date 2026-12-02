@@ -1783,7 +1783,10 @@ with the author `human`:
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`.
 - A write to a file that is invalid on disk is a 409 `invalid_file`, to a
-  ticket deleted by hand a 409 `ticket_deleted` (§5.6).
+  ticket deleted by hand a 409 `ticket_deleted` (§5.6), whether the
+  deletion was already handled or is still pending. A write to a ticket the
+  engine never knew (a key never used, or a file deleted while the engine
+  was stopped) is a 404 `not_found`.
 
 Errors: `{ "error": { "code": "guard_failed", "message": "…", "details": {…} } }`
 with suitable HTTP status codes: among others `401 unauthorized` (with
