@@ -730,7 +730,9 @@ project, §12.2) where the values are used.
 
 `Project.workflow` is the project's effective workflow (§6.4).
 `Run.kind`: `implement | review | plan`; runs also record their `project` and,
-once submitted, the one-line `summary` from `board submit`.
+once submitted, the one-line `summary` from `board submit` and when it came
+(`submitted_at`). A run that failed before its agent got the task records why
+(`error`), which its `agent_stopped` item shows (D?).
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs,
@@ -1140,6 +1142,25 @@ sequenceDiagram
   delivered and the run fails.
 - **Environment:** the run gets `BOARD_URL`, `BOARD_TOKEN` (run-scoped),
   `BOARD_TICKET` and `BOARD_RUN`.
+- **Profile:** the run uses the profile of the `dispatch` effect of the state
+  the ticket moves to (`implementer` in the default workflow, and when the
+  state names none).
+- **Failures:** if the ticket can no longer move when the run would start
+  (it changed after it was picked), the run is `cancelled`. Once it moved, a
+  failure of the checkout, the template or `hc run` makes the run `failed`
+  with the reason in its `error`; the ticket stays in its `active` state and
+  the inbox shows `agent_stopped` (§7.8). Until the `omac` sandbox exists
+  (M12), a profile with `sandbox = "omac"` fails its runs this way.
+- **Submitting:** `board submit <KEY> --summary "<one line>"` posts to
+  `POST /v1/tickets/:key/submit` with the run token. The engine counts the
+  commits on `board/<KEY>` beyond the base (`git rev-list --count
+  origin/<base_branch>..board/<KEY>` in the run's worktree, on its node,
+  `origin/HEAD` without a `base_branch`) for `has_submission`, then moves the
+  ticket with the actor `agent`: along the transition from its state that has
+  the `has_submission` guard, else along one into a `review` state. The run
+  records `summary` and `submitted_at` and stays unfinished until its agent
+  goes idle (§7.8), so its token still works meanwhile; a second submission
+  is refused.
 
 ### 7.7 Task prompt
 
@@ -1732,7 +1753,11 @@ and wait a second before reconnecting.
   5 s, or if the first message isn't one. Tokens are never put in URLs, which
   end up in logs.
 - Run tokens are random, stored only in memory and `runtime/runs.jsonl` (with
-  restrictive permissions), and revoked when the run ends.
+  restrictive permissions), and revoked when the run ends: the run's record
+  keeps its token only while the run is unfinished. A run token may use only
+  the endpoints listed for it, and only for its own ticket (`:key`) and
+  project (`:slug`); anything else is a 403 `run_token_refused`. A token that
+  is neither the human token nor an unfinished run's is a 401.
 - **Web sessions:** the web board's sign-in page posts the human token to
   `POST /v1/session`. The engine answers with a session cookie (`HttpOnly`,
   `SameSite=Strict`, `Secure` over HTTPS, valid 30 days) and the browser never
@@ -1817,6 +1842,16 @@ with the author `human`:
   reasons }`, the reasons as the core gives them (`unknown_state`,
   `same_state`, `no_transition`, `actor_not_allowed`, `guard_failed` with
   its `guard`).
+- `POST /v1/tickets/:key/submit` (run token of the ticket's implementation
+  run, §7.6) takes `{ summary }`, a non-empty line, and answers as `GET
+  /v1/tickets/:key` with the `run` and its `commits`. The human token gets a
+  403 `run_token_required`, another run's a 403 `not_submittable`. A run that
+  has submitted already is a 409 `already_submitted`, one without a worktree
+  yet a 409 `no_worktree`, a refused move (no commits beyond the base, among
+  others) a 409 `transition_rejected` as above, and a node where the commits
+  can't be counted a 503 `node_unavailable`. With a run token, `GET
+  /v1/tickets/:key` and `GET /v1/projects/:slug` read the run's ticket and
+  project.
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`.
