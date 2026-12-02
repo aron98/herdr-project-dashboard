@@ -1462,7 +1462,10 @@ Whether the default should be `merge` or `none` is open question Q1.
   `runtime/schedules.json`. A schedule it has no record of, or whose `cron`
   or time zone changed or that was switched on (`enabled`), starts from the
   time the engine sees it: neither a new schedule nor an edit counts as
-  missed runs. While that file is invalid, the records are kept in memory
+  missed runs. The record also keeps the schedule file's modification time:
+  a file changed or replaced while the engine was stopped (deleted by hand
+  and made again with the same id, say) starts from the time the engine
+  sees it too. While that file is invalid, the records are kept in memory
   only, and after a restart every schedule starts from then.
 - **`{{date}}`** is the run's cron time as `YYYY-MM-DD` in the schedule's
   time zone, filled into every string of the template and its body.

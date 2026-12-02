@@ -8,9 +8,12 @@
  * ({@link ScheduleRun}), so a restart knows which cron times passed while the
  * engine wasn't running. A schedule it has no record of, or whose cron, time
  * zone or `enabled` changed (switched on), starts from now: neither a new
- * schedule nor an edit counts as missed runs.
+ * schedule nor an edit counts as missed runs. So does a schedule whose file
+ * was changed or replaced while the engine was stopped (its modification
+ * time isn't the one recorded): deleted by hand and made again with the same
+ * id, it is a new schedule.
  */
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { relative } from "node:path";
 import {
   DEFAULT_SCHEDULE_ENABLED,
@@ -74,6 +77,8 @@ export class Scheduler {
   /** The schedule (as {@link fingerprint}) each failed run's problem is about, by file. */
   private readonly failedWith = new Map<string, string>();
   private loaded = false;
+  /** Whether a check ran since the records were loaded: the first one looks for files replaced meanwhile. */
+  private checked = false;
   private queue: Promise<unknown> = Promise.resolve();
   /** Whether a tick is waiting in the queue, so more requests join it. */
   private pending: Promise<ScheduleOutcome[]> | undefined;
@@ -186,6 +191,8 @@ export class Scheduler {
 
   private async check(): Promise<ScheduleOutcome[]> {
     if (!this.loaded) await this.load();
+    const firstCheck = !this.checked;
+    this.checked = true;
     const now = this.now();
     const outcomes: ScheduleOutcome[] = [];
     let changed = false;
@@ -195,11 +202,17 @@ export class Scheduler {
       const after: Record<string, ScheduleRun> = {};
       const schedules = this.store.schedules(slug).sort((a, b) => (a.id < b.id ? -1 : 1));
       for (const schedule of schedules) {
-        const path = this.rel(this.store.folder.schedule(slug, schedule.id));
+        const file = this.store.folder.schedule(slug, schedule.id);
+        const path = this.rel(file);
         const timezone = this.timeZoneOf(schedule);
         const enabled = schedule.enabled ?? DEFAULT_SCHEDULE_ENABLED;
         const problem = cronProblem(schedule.cron, timezone);
-        const known = before[schedule.id];
+        const modified = await modifiedOf(file);
+        let known = before[schedule.id];
+        // Changed or replaced while the engine was stopped: a new schedule (§10).
+        if (firstCheck && known?.modified !== undefined && known.modified !== modified) {
+          known = undefined;
+        }
         if (problem) {
           this.scheduleProblems.set(path, { path, field: "cron", message: problem });
           if (known) after[schedule.id] = known;
@@ -217,12 +230,19 @@ export class Scheduler {
           (enabled && !known.enabled)
         ) {
           // New, edited or switched on: it starts from now.
-          after[schedule.id] = { ...fresh, last_run: now.toISOString() };
+          after[schedule.id] = {
+            ...fresh,
+            last_run: now.toISOString(),
+            ...(modified ? { modified } : {}),
+          };
           this.clearProblem(path);
           changed = true;
           continue;
         }
-        let record: ScheduleRun = known.enabled === enabled ? known : { ...known, enabled };
+        let record: ScheduleRun = known;
+        if (known.enabled !== enabled) record = { ...record, enabled };
+        // Seen while running: an edit of other fields keeps the schedule's runs.
+        if (modified && known.modified !== modified) record = { ...record, modified };
         if (record !== known) changed = true;
         const due = latestCronTime(schedule.cron, timezone, new Date(known.last_run), now);
         if (due) {
@@ -404,6 +424,15 @@ function sortedRuns(runs: ScheduleRunsFile): ScheduleRunsFile {
     out[slug] = sorted;
   }
   return out;
+}
+
+/** A file's modification time, or `undefined` if it can't be read. */
+async function modifiedOf(path: string): Promise<string | undefined> {
+  try {
+    return new Date((await stat(path)).mtimeMs).toISOString();
+  } catch {
+    return undefined;
+  }
 }
 
 /** A schedule's whole content, keys sorted, to tell whether it changed. */
