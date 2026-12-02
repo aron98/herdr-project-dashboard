@@ -3,7 +3,7 @@
  * `/v1`. Every `/v1` request needs the human token as a bearer token (§13.2);
  * errors use the shape of §13.3.
  */
-import type { NextRunOf, Project, Schedule } from "@herdr-board/core";
+import type { NextRunOf, Project, Schedule, Ticket } from "@herdr-board/core";
 import type { Server } from "bun";
 import type { NodesService } from "../nodes/service.ts";
 import type { Store } from "../store/store.ts";
@@ -53,7 +53,7 @@ export interface ServerOptions {
   /** See {@link ApiContext}. */
   now?: () => Date;
   nextRunOf?: NextRunOf<Schedule>;
-  capacity?: (project: Project) => true | string;
+  capacity?: (project: Project, ticket: Ticket) => true | string;
 }
 
 export interface EngineServer {
@@ -78,11 +78,11 @@ export interface ApiContext {
    */
   nextRunOf?: NextRunOf<Schedule> | undefined;
   /**
-   * The `capacity` guard (§7.4) for a project. When left out, only the
-   * project's `max_agents` limit is checked; node limits come with the node
-   * runtime (M5).
+   * The `capacity` guard (§7.4) for a ticket of a project. When left out,
+   * the project's `max_agents` and the `max_agents` of the node the ticket
+   * would run on (§7.3) are checked.
    */
-  capacity?: ((project: Project) => true | string) | undefined;
+  capacity?: ((project: Project, ticket: Ticket) => true | string) | undefined;
   nodes?: NodesService | undefined;
 }
 
