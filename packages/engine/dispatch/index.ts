@@ -2,6 +2,7 @@
  * Dispatch (§7): node choice and capacity, checkout preparation, prompt
  * templates and task delivery.
  */
+export * from "./actions.ts";
 export * from "./brief.ts";
 export * from "./checkout.ts";
 export * from "./dispatcher.ts";
@@ -10,3 +11,4 @@ export * from "./prompts.ts";
 export * from "./start.ts";
 export * from "./submit.ts";
 export * from "./task.ts";
+export * from "./tracker.ts";

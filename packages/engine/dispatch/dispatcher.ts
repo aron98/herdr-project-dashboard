@@ -3,10 +3,12 @@
  * least every 30 seconds, it starts runs for the ready tickets of every
  * project, in dispatch order, while the limits allow.
  */
+import type { Run } from "@herdr-board/core";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { restartRun } from "./actions.ts";
 import { planDispatch } from "./placement.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
@@ -77,6 +79,17 @@ export class Dispatcher {
       return;
     }
     this.pass().catch(this.onError);
+  }
+
+  /**
+   * Restarts a run (§7.8, `POST /v1/runs/:id/restart`): ends it if it is
+   * still under way and starts a new one for its ticket. Throws a
+   * `RunActionError` when the run can't be restarted.
+   */
+  async restart(run: Run): Promise<StartRunResult> {
+    const result = await restartRun(this.startOptions(), run);
+    if (result.started) this.track(result.delivered);
+    return result;
   }
 
   /** Resolves once every `send` task delivery started so far has settled; for tests. */

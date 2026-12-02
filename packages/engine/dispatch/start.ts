@@ -90,6 +90,12 @@ export interface StartRunOptions {
   now: () => Date;
   /** For `task = "send"` (tests shorten the wait for `idle`). */
   delivery?: Pick<DeliverOptions, "timeoutMs" | "verbatim">;
+  /**
+   * Restarting a stopped or failed run (§7.8): the ticket is already in the
+   * candidate's `to` state, so it doesn't move; the run is cancelled if it
+   * has left that state.
+   */
+  restart?: boolean;
 }
 
 export type StartRunResult =
@@ -152,23 +158,25 @@ export async function startRun(
   // 2. The ticket moves first, so nothing else starts a run for it.
   let moved: Ticket;
   try {
-    moved = await store.updateTicket(
-      project.slug,
-      ticket.key,
-      (current) => {
-        const p = store.project(project.slug) ?? project;
-        const check = canTransition(
-          current,
-          to,
-          { type: "agent", ticket: current.key },
-          // Capacity was checked when the run was planned; the new run counts now.
-          transitionContext(store, p, current, true, now()),
+    moved = options.restart
+      ? stillIn(store, project, ticket.key, to)
+      : await store.updateTicket(
+          project.slug,
+          ticket.key,
+          (current) => {
+            const p = store.project(project.slug) ?? project;
+            const check = canTransition(
+              current,
+              to,
+              { type: "agent", ticket: current.key },
+              // Capacity was checked when the run was planned; the new run counts now.
+              transitionContext(store, p, current, true, now()),
+            );
+            if (!check.allowed) throw new TransitionRefused(check.reasons.map((r) => r.message));
+            return { ...current, status: to, updated: now().toISOString() };
+          },
+          `agent:${run.id}`,
         );
-        if (!check.allowed) throw new TransitionRefused(check.reasons.map((r) => r.message));
-        return { ...current, status: to, updated: now().toISOString() };
-      },
-      `agent:${run.id}`,
-    );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     run = await end("cancelled");
@@ -274,6 +282,16 @@ function nodeAliases(topology: Topology, node: NodeSpec, chosen: string): string
   if (chosen !== node.name) aliases.add(chosen);
   if (node === topology.control && node.name !== SELF_NODE) aliases.add(SELF_NODE);
   return [...aliases];
+}
+
+/** The ticket of a restarted run, if it is still in `state`; throws otherwise. */
+function stillIn(store: Store, project: Project, key: string, state: string): Ticket {
+  const current = store.ticket(project.slug, key);
+  if (!current) throw new Error(`${key} no longer exists`);
+  if (current.status !== state) {
+    throw new Error(`${key} is no longer in ${state} (it is in ${current.status})`);
+  }
+  return current;
 }
 
 class TransitionRefused extends Error {
