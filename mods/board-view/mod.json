@@ -1,3 +1,12 @@
 {
-  "place": "none"
+  "place": "none",
+  "palette": [
+    {
+      "title": "Board: open project…",
+      "command": "tab.new",
+      "args": { "name": "Board", "mod": "board-view" },
+      "group": "Board",
+      "words": "board kanban project tickets"
+    }
+  ]
 }
