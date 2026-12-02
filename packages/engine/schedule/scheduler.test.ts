@@ -200,8 +200,13 @@ describe("skip_if_open", () => {
     const [first] = scheduled(s);
 
     at("2026-12-14T05:00:00Z");
+    const kinds: string[] = [];
+    const unsubscribe = s.changes.subscribe((change) => kinds.push(change.kind));
     const [outcome] = await sched.tick();
+    unsubscribe();
     expect(outcome).toMatchObject({ kind: "skipped", open: first?.key });
+    // The notice reaches the feed as an inbox change only (D55).
+    expect(kinds).toEqual(["inbox"]);
     expect(scheduled(s)).toHaveLength(1);
     expect(s.inbox().notices).toEqual([
       {
@@ -384,6 +389,58 @@ describe("problems", () => {
     // Not tried again until the next cron time.
     at("2026-12-07T06:00:00Z");
     expect(await sched.tick()).toEqual([]);
+  });
+
+  test("a failed run's problem stays until the schedule changes, in any field", async () => {
+    await writeSchedule(
+      "weekly-deps",
+      WEEKLY.replace("spawn_into: refined", "spawn_into: nowhere"),
+    );
+    const s = await open();
+    const sched = scheduler(s);
+    await sched.tick();
+    at("2026-12-07T05:00:00Z");
+    expect((await sched.tick())[0]).toMatchObject({ kind: "failed" });
+
+    // Unchanged: still a problem at later checks.
+    at("2026-12-08T05:00:00Z");
+    expect(await sched.tick()).toEqual([]);
+    expect(sched.problems()).toHaveLength(1);
+
+    // Fixing spawn_into clears it at once, without a run.
+    await s.updateSchedule("ops", "weekly-deps", (x) => ({ ...x, spawn_into: "refined" }), "human");
+    expect(await sched.tick()).toEqual([]);
+    expect(sched.problems()).toEqual([]);
+    expect(s.tickets("ops")).toEqual([]);
+    // The cron was kept, so the next run is at the next cron time.
+    at("2026-12-14T05:00:00Z");
+    expect((await sched.tick())[0]).toMatchObject({ kind: "created" });
+  });
+
+  test("a template fix clears the problem of a run whose template was invalid", async () => {
+    // Valid as a template, but filled in on 2026-12-07 its labels repeat.
+    await writeSchedule(
+      "weekly-deps",
+      WEEKLY.replace("labels: [area:deps]", 'labels: ["since:{{date}}", "since:2026-12-07"]'),
+    );
+    const s = await open();
+    const sched = scheduler(s);
+    await sched.tick();
+    at("2026-12-07T05:00:00Z");
+    expect((await sched.tick())[0]).toMatchObject({
+      kind: "failed",
+      reason: expect.stringContaining("invalid ticket"),
+    });
+    expect(sched.problems()).toHaveLength(1);
+
+    await s.updateSchedule(
+      "ops",
+      "weekly-deps",
+      (x) => ({ ...x, template: { ...x.template, labels: ["area:deps"] } }),
+      "human",
+    );
+    expect(await sched.tick()).toEqual([]);
+    expect(sched.problems()).toEqual([]);
   });
 
   test("a cron croner can't use is reported and never runs", async () => {

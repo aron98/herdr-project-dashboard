@@ -71,6 +71,8 @@ export class Scheduler {
   private runsError: unknown;
   /** Problems by schedule file (relative path): an unusable cron, a run that failed. */
   private readonly scheduleProblems = new Map<string, StoreProblem>();
+  /** The schedule (as {@link fingerprint}) each failed run's problem is about, by file. */
+  private readonly failedWith = new Map<string, string>();
   private loaded = false;
   private queue: Promise<unknown> = Promise.resolve();
   /** Whether a tick is waiting in the queue, so more requests join it. */
@@ -204,6 +206,9 @@ export class Scheduler {
           continue;
         }
         if (this.scheduleProblems.get(path)?.field === "cron") this.scheduleProblems.delete(path);
+        // A failed run's problem lasts until the schedule changes in any way (§10).
+        const failed = this.failedWith.get(path);
+        if (failed !== undefined && failed !== fingerprint(schedule)) this.clearProblem(path);
         const fresh = { cron: schedule.cron, timezone, enabled };
         if (
           !known ||
@@ -213,7 +218,7 @@ export class Scheduler {
         ) {
           // New, edited or switched on: it starts from now.
           after[schedule.id] = { ...fresh, last_run: now.toISOString() };
-          this.scheduleProblems.delete(path);
+          this.clearProblem(path);
           changed = true;
           continue;
         }
@@ -231,10 +236,14 @@ export class Scheduler {
                 path,
                 message: `schedule ${schedule.id} couldn't run at ${outcome.at}: ${outcome.reason}`,
               });
+              this.failedWith.set(path, fingerprint(schedule));
             } else {
-              this.scheduleProblems.delete(path);
+              this.clearProblem(path);
             }
-            // Recorded at once, so a crash after the run doesn't make it again.
+            // Saved straight after the run, not before it: a crash between
+            // the ticket's commit and this save makes the run again at the
+            // next start (a duplicate ticket), where saving first would lose
+            // the run instead (§10).
             after[schedule.id] = record;
             this.runs = { ...this.runs, [slug]: { ...before, ...after } };
             await this.save();
@@ -247,7 +256,7 @@ export class Scheduler {
       if (Object.keys(before).some((id) => !(id in after))) changed = true;
       for (const id of Object.keys(before)) {
         if (!(id in after)) {
-          this.scheduleProblems.delete(this.rel(this.store.folder.schedule(slug, id)));
+          this.clearProblem(this.rel(this.store.folder.schedule(slug, id)));
         }
       }
       if (Object.keys(after).length > 0) this.runs = { ...this.runs, [slug]: after };
@@ -285,12 +294,11 @@ export class Scheduler {
           schedule: schedule.id,
           since: now.toISOString(),
         };
+        // The inbox write reaches the feed as an `inbox` change (D55).
         await this.store.updateInbox((inbox) => ({
           ...inbox,
           notices: [...(inbox.notices ?? []), notice],
         }));
-        // Inbox views reload the project (D54).
-        this.store.changes.record({ kind: "project", project: slug });
         return { kind: "skipped", ...base, open: open.key };
       }
       if (!current.workflow.states.some((s) => s.id === schedule.spawn_into)) {
@@ -372,6 +380,11 @@ export class Scheduler {
     }
   }
 
+  private clearProblem(path: string): void {
+    this.scheduleProblems.delete(path);
+    this.failedWith.delete(path);
+  }
+
   private rel(path: string): string {
     return relative(this.store.dataDir, path).split("\\").join("/");
   }
@@ -391,6 +404,17 @@ function sortedRuns(runs: ScheduleRunsFile): ScheduleRunsFile {
     out[slug] = sorted;
   }
   return out;
+}
+
+/** A schedule's whole content, keys sorted, to tell whether it changed. */
+function fingerprint(schedule: Schedule): string {
+  return JSON.stringify(schedule, (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1)),
+        )
+      : value,
+  );
 }
 
 function messageOf(error: unknown): string {
