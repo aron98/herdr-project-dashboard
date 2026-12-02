@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Pulse, PulseRow } from "@herdr-board/core";
 import type { ClientState } from "../shared/board-client.js";
 import {
+  BADGE_UNKNOWN,
   BOARD_MOD,
   badgeText,
   edgeSide,
@@ -101,9 +102,18 @@ test("formatNextRun: today, this week, later", () => {
 });
 
 test("badgeText: the open inbox items, cleared at none (§3.1)", () => {
-  expect(badgeText({ rows: [], inbox: 8 })).toBe("8");
-  expect(badgeText({ rows: [], inbox: 0 })).toBeNull();
-  expect(badgeText(undefined)).toBeNull();
+  expect(badgeText({ rows: [], inbox: 8 }, "live")).toBe("8");
+  expect(badgeText({ rows: [], inbox: 0 }, "live")).toBeNull();
+  expect(badgeText(undefined, "starting")).toBeNull();
+  expect(badgeText({ rows: [], inbox: 8 }, "disconnected")).toBe("8");
+});
+
+test("badgeText: no stale count while the engine can't be reached (§3.1)", () => {
+  const pulse = { rows: [], inbox: 8 };
+  expect(badgeText(pulse, "offline")).toBe(BADGE_UNKNOWN);
+  expect(badgeText(pulse, "unauthorized")).toBe(BADGE_UNKNOWN);
+  expect(badgeText(undefined, "unconfigured")).toBe(BADGE_UNKNOWN);
+  expect(badgeText(pulse, "stopped")).toBeNull();
 });
 
 test("edgeSide mirrors rows on the right edge (spike S5)", () => {

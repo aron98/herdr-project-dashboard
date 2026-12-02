@@ -97,13 +97,24 @@ function pad(n) {
   return String(n).padStart(2, "0");
 }
 
+/** The Dock badge while the engine can't be reached: the count is unknown. */
+export const BADGE_UNKNOWN = "?";
+
 /**
- * The Dock badge (§3.1): the open inbox items, or null to clear it.
+ * The Dock badge (§3.1): the open inbox items, or null to clear it. While
+ * the engine is unreachable, refuses the token or isn't set up, a count seen
+ * earlier may be stale, so the badge shows `?` instead. During a short
+ * reconnect (`disconnected`) the last count stays.
  *
  * @param {Pulse | undefined} pulse
+ * @param {import("./lib/board-client.js").ClientStatus} status
  * @returns {string | null}
  */
-export function badgeText(pulse) {
+export function badgeText(pulse, status) {
+  if (status === "offline" || status === "unauthorized" || status === "unconfigured") {
+    return BADGE_UNKNOWN;
+  }
+  if (status === "stopped") return null;
   return pulse && pulse.inbox > 0 ? String(pulse.inbox) : null;
 }
 

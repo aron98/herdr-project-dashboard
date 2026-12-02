@@ -9,7 +9,9 @@
  *
  * - Clicking a row opens the project's board; clicking `⚑` opens the inbox
  *   filtered to the project; clicking the header opens the whole inbox.
- * - The Dock badge shows the open inbox items; `close()` clears it.
+ * - The Dock badge shows the open inbox items, or `?` while the engine is
+ *   unreachable or refuses the token; `close()` clears it.
+ * - `board-view` arrives in M4: until then a click on a project row fails.
  *
  * Props: `{ "client_toml": "/path/client.toml" }` to use another engine
  * (optional).
@@ -58,7 +60,7 @@ export default class Pulse extends View {
 
   /** Sets the Dock badge when the count changes; not on every render. */
   updateBadge() {
-    const text = badgeText(this.pulse.data);
+    const text = badgeText(this.pulse.data, this.client.state.status);
     if (text === this.badge || checking()) return;
     this.badge = text;
     setBadge(text);

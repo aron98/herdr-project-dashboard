@@ -97,7 +97,9 @@ flowchart LR
 #### Level 0: Pulse
 
 - The **Dock badge** shows the number of open inbox items (`setBadge`). It is
-  cleared when there are none.
+  cleared when there are none. While the engine can't be reached, refuses the
+  token or isn't set up, it shows `?` instead of a count that may be stale;
+  during a short reconnect it keeps the last count.
 - The **pulse drawer** floats on the right edge of the tab area (a floating
   block with `peek` on the layout's `main` block, so it doesn't cover the tab
   bar; spike S5). About 66 px peek out: per project, the `⚑` count and a
