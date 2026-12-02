@@ -190,7 +190,7 @@ committed; API p95 under 50 ms with a 5,000-ticket fixture.
 - Toasts for new inbox items (§3.2).
 - `board mods install`: copies the mod folders into
   `~/.config/herdr-app/mods/` (copies, not symlinks: the app doesn't reload a
-  symlinked mod; D?), merges suggested keys and palette entries (asking
+  symlinked mod; D57), merges suggested keys and palette entries (asking
   before replacing keys), adds the pulse drawer to a personal layout, and
   runs `herdr-app check` on each mod; `board mods uninstall` takes out
   exactly what it added.

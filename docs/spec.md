@@ -289,7 +289,7 @@ a tab (`props: {project}`).
   tab. A toast opens the ticket as a tab named after its key, not as a dialog,
   and shows that tab instead when one is already open in the space; an item
   without a ticket opens the inbox the same way, as a tab named `Inbox`
-  (D54, D?).
+  (D54, D57).
 - The pulse drawer posts the toasts, so they come without an open inbox view;
   an open inbox view posts them too, and each goes out once.
 - Notifications are sent for new inbox items of kinds `human_review`,
@@ -310,7 +310,7 @@ layouts are read-only, so the installer adds it to a personal layout. If the
 person uses the shipped `main` layout, it offers to clone it first
 (`layout.clone`) and asks before switching.
 
-The installer is `board mods install` (D?). It copies the `board-*` mod
+The installer is `board mods install` (D57). It copies the `board-*` mod
 folders into the app's `mods/` folder (`HERDR_APP_HOME` picks another app
 home), then merges the keys, adds the drawer and runs `herdr-app check` on
 each mod. It copies rather than symlinks, because the app reloads a mod in
