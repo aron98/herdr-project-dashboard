@@ -7,7 +7,7 @@
  *   a × (or Delete) that dismisses it. With an engine that has no dismiss
  *   endpoint yet, the buttons are hidden and the view says why.
  * - New items of the kinds in §3.2 are posted as toasts whose action opens
- *   the ticket as a tab (D53; `followInboxToasts`, which the pulse drawer
+ *   the ticket as a tab (D54; `followInboxToasts`, which the pulse drawer
  *   runs too, so toasts don't need an open inbox). A ticket tab opened
  *   again shows the one already open instead.
  *

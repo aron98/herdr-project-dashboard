@@ -216,7 +216,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     });
     await pruneStoredInbox(store, at);
     // Views following the feed (the pulse's ⚑, other inbox views) reload the
-    // project's inbox; the feed has no inbox kind of its own (D53).
+    // project's inbox; the feed has no inbox kind of its own (D54).
     if (project !== undefined) store.changes.record({ kind: "project", project });
     return json({ id, dismissed_at: dismissedAt });
   });
