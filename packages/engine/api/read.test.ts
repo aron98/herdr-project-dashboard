@@ -10,6 +10,9 @@ import {
   PulseSchema,
   type TargetCheck,
 } from "@herdr-board/core";
+import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { NodesService } from "../nodes/service.ts";
+import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import type { InboxEntry } from "../views/inbox.ts";
@@ -460,6 +463,23 @@ describe("GET /v1/tickets/:key/transitions", () => {
           message: "the project's limit of 2 agents is reached",
         },
       ],
+    });
+  });
+
+  test("capacity: the max_agents of the node the ticket would run on", async () => {
+    const topology = Topology.fromConfig({
+      nodes: {
+        self: { roles: ["control", "worker"], max_agents: 2 },
+        "gpu-box": { roles: ["worker"] },
+      },
+    });
+    await start({ nodes: new NodesService(topology, new FakeRuntime({ topology })) });
+    const check = byTarget(await get<Transitions>("/v1/tickets/DASH-4/transitions")).get(
+      "in_progress",
+    );
+    expect(check).toMatchObject({
+      allowed: false,
+      reasons: [{ guard: "capacity", message: "node self's limit of 2 agents is reached" }],
     });
   });
 

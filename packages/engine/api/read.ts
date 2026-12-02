@@ -4,11 +4,12 @@
  */
 
 import { relative } from "node:path";
-import { isRunInProgress, type Project, type Ticket, type TicketType } from "@herdr-board/core";
+import type { Project, Ticket, TicketType } from "@herdr-board/core";
+import { ticketCapacity } from "../dispatch/placement.ts";
+import { Topology } from "../nodes/topology.ts";
 import { board } from "../views/board.ts";
 import { inboxEntries, inboxItems } from "../views/inbox.ts";
 import { pulse } from "../views/pulse.ts";
-import { effectiveSettings } from "../views/settings.ts";
 import { searchTickets, ticketDetail, ticketTransitions, unknownTypes } from "../views/tickets.ts";
 import { badRequest, json, notFound } from "./errors.ts";
 import type { Router } from "./router.ts";
@@ -78,7 +79,14 @@ export function readRoutes(router: Router, context: ApiContext): void {
 
   router.get("/v1/tickets/:key/transitions", ({ params }) => {
     const { project: p, ticket } = findTicket(params.key);
-    const capacity = context.capacity?.(p) ?? projectCapacity(context, p);
+    const capacity =
+      context.capacity?.(p, ticket) ??
+      ticketCapacity(
+        store,
+        context.nodes?.topology ?? Topology.fromConfig(store.global),
+        p,
+        ticket,
+      );
     return json(ticketTransitions(store, p, ticket, capacity, now()));
   });
 
@@ -117,18 +125,4 @@ function listParam(url: URL, name: string): string[] {
     .flatMap((v) => v.split(","))
     .map((v) => v.trim())
     .filter((v) => v !== "");
-}
-
-/**
- * The `capacity` guard's project limit (§7.4): implementation runs in progress
- * against `max_agents`. Node limits come with the node runtime (M5).
- */
-function projectCapacity(context: ApiContext, project: Project): true | string {
-  const limit = effectiveSettings(context.store, project).maxAgents;
-  const running = context.store
-    .runs()
-    .filter(
-      (r) => r.project === project.slug && r.kind === "implement" && isRunInProgress(r),
-    ).length;
-  return running < limit || `the project's limit of ${limit} agents is reached`;
 }

@@ -15,6 +15,7 @@ export interface EffectiveSettings {
   humanReview: HumanReviewPolicy;
   dueWarning: string;
   maxAgents: number;
+  maxReviewers: number;
 }
 
 export function effectiveSettings(store: Store, project: Project): EffectiveSettings {
@@ -25,6 +26,7 @@ export function effectiveSettings(store: Store, project: Project): EffectiveSett
     humanReview: project.review?.human ?? global?.review?.human ?? CONFIG_DEFAULTS.review.human,
     dueWarning: project.due_warning ?? global?.due_warning ?? CONFIG_DEFAULTS.due_warning,
     maxAgents: project.max_agents ?? global?.max_agents ?? CONFIG_DEFAULTS.max_agents,
+    maxReviewers: project.max_reviewers ?? global?.max_reviewers ?? CONFIG_DEFAULTS.max_reviewers,
   };
 }
 
