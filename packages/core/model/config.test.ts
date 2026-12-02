@@ -161,6 +161,7 @@ describe("agent profiles", () => {
     ["an unknown task delivery", { argv: ["x"], task: "stdin" }],
     ["an unknown sandbox", { argv: ["x"], sandbox: "docker" }],
     ["an empty builtin prompt", { argv: ["x"], prompt: "builtin:" }],
+    ["an unknown builtin prompt", { argv: ["x"], prompt: "builtin:triage" }],
     ["an absolute prompt path", { argv: ["x"], prompt: "/etc/prompt.md" }],
     ["a prompt path in the home folder", { argv: ["x"], prompt: "~/x.md" }],
     ["a prompt path that climbs out", { argv: ["x"], prompt: "../../etc/passwd" }],
