@@ -274,32 +274,36 @@ function follow(view: "inbox" | "pulse") {
   return { inbox, toasts };
 }
 
-/** Moves DASH-8 to human review. */
-async function moveToReview() {
-  const ticket = store.ticket("dash", "DASH-8");
-  if (!ticket) throw new Error("the fixture has DASH-8");
-  // A stand-in for `board ticket move DASH-8 human_review` until the CLI and
-  // the write endpoints exist (#33, #35): the engine's own write, which
-  // `POST /v1/tickets/:key/transition` will make, and its change feed entry.
-  await store.writeTicket(
-    "dash",
-    { ...ticket, status: "human_review", updated: new Date().toISOString() },
-    "human",
-  );
+/** A client for the person's own requests, as the CLI makes them. */
+function person() {
+  return new BoardClient(io, { defaults: { ...CLIENT_CONFIG_DEFAULTS, path: "~/client.toml" } });
 }
 
-const DASH_8_REVIEW: Toast = {
-  title: "DASH-8 is ready for your review",
-  body: "Badge flickers",
-  level: "info",
-  action: {
-    name: "tab.new",
-    args: { name: "DASH-8", mod: "board-inbox", props: { ticket: "DASH-8", tab: "review" } },
-  },
-};
+/** An hour from now: within `due_warning`, so DASH-1 becomes a `due` item. */
+const soon = () => new Date(Date.now() + 60 * 60_000).toISOString();
 
-const inReview = (inbox: { data?: { items: InboxEntry[] } }) =>
-  inbox.data?.items.some((i) => i.ticket === "DASH-8" && i.kind === "human_review") ?? false;
+/** What `board ticket edit DASH-1 --due <when>` sends (§13.3). */
+async function setDue(due: string) {
+  await person().request("PATCH", "/v1/tickets/DASH-1", { due });
+}
+
+const TITLE_1 = "Board";
+
+function dueToast(due: string): Toast {
+  return {
+    title: `DASH-1: due ${due}`,
+    body: TITLE_1,
+    level: "info",
+    action: {
+      name: "tab.new",
+      args: { name: "DASH-1", mod: "board-inbox", props: { ticket: "DASH-1", tab: "details" } },
+    },
+  };
+}
+
+type Followed = { data?: { items: InboxEntry[] } };
+const has = (inbox: Followed, ticket: string, kind: InboxKind) =>
+  inbox.data?.items.some((i) => i.ticket === ticket && i.kind === kind) ?? false;
 
 describe("the inbox against the engine", () => {
   test("loads the ranked items with titles, without toasting what is already there", async () => {
@@ -316,53 +320,99 @@ describe("the inbox against the engine", () => {
     expect(toasts).toEqual([]);
   });
 
-  test("a change to a ticket shows within 2 s, with a toast", async () => {
+  test("a change made through the API shows within 2 s", async () => {
     const { inbox, toasts } = follow("inbox");
     await until(() => inbox.data !== undefined, "the first load", 3000);
-    expect(inReview(inbox)).toBe(false);
+    expect(has(inbox, "DASH-7", "human_review")).toBe(true);
     const changed = Date.now();
-    await moveToReview();
-    await until(() => inReview(inbox), "the new item", 2000);
+    // `board ticket move DASH-7 done`: the person approves the review.
+    const moved = (await person().request("POST", "/v1/tickets/DASH-7/transition", {
+      to: "done",
+    })) as { ticket: { status: string } };
+    expect(moved.ticket.status).toBe("done");
+    await until(() => !has(inbox, "DASH-7", "human_review"), "the item to go", 2000);
+    expect(Date.now() - changed).toBeLessThan(2000);
+    expect(toasts).toEqual([]);
+  });
+
+  test("a new item of a §3.2 kind shows within 2 s, with a toast", async () => {
+    const { inbox, toasts } = follow("inbox");
+    await until(() => inbox.data !== undefined, "the first load", 3000);
+    expect(has(inbox, "DASH-1", "due")).toBe(false);
+    const due = soon();
+    const changed = Date.now();
+    await setDue(due);
+    await until(() => has(inbox, "DASH-1", "due"), "the new item", 2000);
     expect(Date.now() - changed).toBeLessThan(2000);
     await until(() => toasts.length > 0, "the toast", 500);
-    expect(toasts).toEqual([DASH_8_REVIEW]);
+    expect(toasts).toEqual([dueToast(due)]);
   });
 
-  test("toasts don't need an open inbox: the pulse posts them too", async () => {
+  test("toasts don't need an open inbox: the pulse drawer posts them", async () => {
     const { inbox, toasts } = follow("pulse");
     await until(() => inbox.data !== undefined, "the first load", 3000);
-    await moveToReview();
+    const due = soon();
+    await setDue(due);
     await until(() => toasts.length > 0, "the toast", 2000);
-    expect(toasts).toEqual([DASH_8_REVIEW]);
+    expect(toasts).toEqual([dueToast(due)]);
   });
 
-  test("dismissing: an engine without the endpoint says so; one with it drops the item", async () => {
-    client = new BoardClient(io, {
-      defaults: { ...CLIENT_CONFIG_DEFAULTS, path: "~/client.toml" },
-    });
+  test("dismissing an informational item drops it", async () => {
+    client = person();
     const before = (await client.get(inboxPath(null))) as { items: InboxEntry[] };
     const notice = before.items.find((i) => i.ticket === "DASH-12");
     if (!notice) throw new Error("the fixture has a state_removed notice for DASH-12");
+    expect(notice.kind).toBe("state_removed");
     expect(isDismissible(notice.kind)).toBe(true);
-    const error = await client.request("POST", dismissPath(notice.id)).then(
+    const done = (await client.request("POST", dismissPath(notice.id))) as {
+      id: string;
+      dismissed_at: string;
+    };
+    expect(done.id).toBe(notice.id);
+    expect(Number.isNaN(Date.parse(done.dismissed_at))).toBe(false);
+    const after = (await client.get(inboxPath(null))) as { items: InboxEntry[] };
+    expect(after.items.map((i) => i.id)).toEqual(
+      before.items.filter((i) => i.id !== notice.id).map((i) => i.id),
+    );
+  });
+
+  test("a followed inbox drops a dismissed item, without a toast", async () => {
+    const { inbox, toasts } = follow("inbox");
+    await until(() => inbox.data !== undefined, "the first load", 3000);
+    const notice = inbox.data?.items.find((i) => i.ticket === "DASH-12");
+    if (!notice) throw new Error("the fixture has a state_removed notice for DASH-12");
+    await person().request("POST", dismissPath(notice.id));
+    await until(
+      () => !(inbox.data?.items.some((i) => i.id === notice.id) ?? true),
+      "the item to go",
+      2000,
+    );
+    expect(toasts).toEqual([]);
+  });
+
+  test("dismissing what can't be dismissed, or is gone, fails as the view expects", async () => {
+    client = person();
+    const items = ((await client.get(inboxPath(null))) as { items: InboxEntry[] }).items;
+    const review = items.find((i) => i.kind === "human_review");
+    if (!review) throw new Error("the fixture has a human_review item");
+    const refused = await client.request("POST", dismissPath(review.id)).then(
       () => null,
       (e: unknown) => e,
     );
-    const after = (await client.get(inboxPath(null))) as { items: InboxEntry[] };
-    if (error === null) {
-      // An engine with M2.5 (#33).
-      expect(after.items.some((i) => i.id === notice.id)).toBe(false);
-    } else {
-      // This engine has no dismiss endpoint yet: the view hides the buttons.
-      expect(dismissOutcome(error)).toBe("unsupported");
-      expect(after.items.some((i) => i.id === notice.id)).toBe(true);
-    }
+    expect(refused).toMatchObject({ status: 409, code: "not_dismissible" });
+    expect(dismissOutcome(refused)).toBe("failed");
+    const gone = await client.request("POST", dismissPath("auto_done:dash:DASH-99")).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(gone).toMatchObject({ status: 404 });
+    expect(dismissOutcome(gone)).toBe("gone");
+    const still = ((await client.get(inboxPath(null))) as { items: InboxEntry[] }).items;
+    expect(still.map((i) => i.id)).toEqual(items.map((i) => i.id));
   });
 
   test("a project's inbox has only its items", async () => {
-    client = new BoardClient(io, {
-      defaults: { ...CLIENT_CONFIG_DEFAULTS, path: "~/client.toml" },
-    });
+    client = person();
     const all = (await client.get(inboxPath(null))) as { items: InboxEntry[] };
     const dash = (await client.get(inboxPath("dash"))) as { items: InboxEntry[] };
     expect(dash.items.length).toBeGreaterThan(0);
