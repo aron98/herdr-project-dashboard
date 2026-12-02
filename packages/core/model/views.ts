@@ -104,6 +104,13 @@ export const CardSchema = z.strictObject({
   risk: RiskSchema.nullable(),
   not_before: z.string().nullable(),
   due: z.string().nullable(),
+  /**
+   * Whether `not_before` is still ahead (§10): the `⏲` badge. Decided by the
+   * engine, where a date alone starts at midnight in the host's time zone (D39).
+   */
+  deferred: z.boolean(),
+  /** Whether `due` has passed (§10): the `⏰` badge turns red. Decided as `deferred`. */
+  overdue: z.boolean(),
   depends_on: z.array(z.string()),
   /** Dependencies that aren't done (D37), for highlighting and the ⛔ reason. */
   waiting_for: z.array(z.string()),

@@ -1946,7 +1946,10 @@ Read responses (D45), all JSON objects:
   editor shows it read-only, §3.1), and whether the global file is in use.
 - `/v1/projects/:slug/board`: `{ project, columns, lanes }`; each lane has
   its parent (`null` for No parent), progress and `cells`, the cards per
-  column in dispatch order; a card has its state (§3.1) and badges.
+  column in dispatch order; a card has its state (§3.1) and badges, with
+  whether `not_before` is still ahead (`deferred`) and `due` has passed
+  (`overdue`), decided by the engine in its host's time zone (D39), so the
+  views don't read a date alone in their own.
 - `/v1/projects/:slug/tickets`: `{ tickets }` in key order, front matter
   without the body. `status` and `type` take one or more values (commas or
   repeated); `q` matches words in the key, title, labels and body, ignoring

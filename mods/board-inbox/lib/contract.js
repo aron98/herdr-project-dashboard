@@ -45,6 +45,8 @@
  * @property {Risk | null} risk
  * @property {string | null} not_before
  * @property {string | null} due
+ * @property {boolean} deferred
+ * @property {boolean} overdue
  * @property {Array<string>} depends_on
  * @property {Array<string>} waiting_for
  * @property {boolean} no_criteria
@@ -488,6 +490,7 @@
  * @property {string} timezone
  * @property {boolean} enabled
  * @property {DateTime} last_run
+ * @property {DateTime} [modified]
  */
 
 /**
