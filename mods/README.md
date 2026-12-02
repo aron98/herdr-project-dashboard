@@ -51,6 +51,7 @@ macOS) into the person's, adds the pulse drawer to their layout and runs
 `herdr-app check` on each mod. It copies rather than symlinks, because the
 app doesn't reload a symlinked mod when its files change: after changing a
 mod, run `board mods install` again and the app reloads what changed.
+Install remembers a no and doesn't ask it again; `--ask-again` asks again.
 `board mods uninstall` takes it all out again. From a checkout:
 `bun packages/cli/main.ts mods install`.
 

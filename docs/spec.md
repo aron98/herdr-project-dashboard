@@ -316,17 +316,21 @@ home), then merges the keys, adds the drawer and runs `herdr-app check` on
 each mod. It copies rather than symlinks, because the app reloads a mod in
 place when its files change but not through a symlink: after an update the
 person runs `board mods install` again, and it rewrites only the files that
-changed. Running it again changes nothing that is up to date, and asks
-again only about a used key the person kept. It never overwrites a
-mod folder it didn't install, and asks before replacing a symlinked one.
-`--yes` answers yes to every question; without a terminal and `--yes`, each
-answer is no. `board mods uninstall` takes out exactly what install added:
+changed. Running it again changes nothing that is up to date and puts the
+drawer back if it was taken out of the layout install used. It never
+overwrites a mod folder it didn't install, and asks before replacing a
+symlinked one. A no is remembered: install doesn't ask that question again
+(a used key, cloning or switching layouts, a symlinked mod) unless run with
+`--ask-again`. `--yes` answers yes to every question, those answered no
+before included; without a terminal and `--yes`, each answer is no and isn't
+remembered. `board mods uninstall` takes out exactly what install added:
 the copied files and those the app wrote beside them, the keys it bound (a
 taken key gets its old action back; one the person rebound since stays), and
 the drawer; a layout it cloned is deleted after asking, switching back first
-if it is shown. A file whose only change was install's gets its original text
-back. Install records what it did in `~/.config/herdr-board/mods-install.json`,
-per app home.
+if it is shown, and when it switched to a clone the person had already, it
+asks to switch back to the layout shown before. A file whose only change was
+install's gets its original text back. Install records what it did, and the
+noes, in `~/.config/herdr-board/mods-install.json`, per app home.
 
 ### 3.4 Web board
 
