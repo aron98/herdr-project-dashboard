@@ -8,8 +8,9 @@
  *   endpoint yet, the buttons are hidden and the view says why.
  * - New items of the kinds in §3.2 are posted as toasts whose action opens
  *   the ticket as a tab (D54; `followInboxToasts`, which the pulse drawer
- *   runs too, so toasts don't need an open inbox). A ticket tab opened
- *   again shows the one already open instead.
+ *   runs too, so toasts don't need an open inbox); an item without a
+ *   ticket opens the inbox as a tab named "Inbox". A ticket or inbox tab
+ *   opened again shows the one already open instead.
  *
  * Props, all optional:
  * - `project`: show only that project's items (the pulse's `⚑` opens this).
@@ -44,11 +45,12 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
+  ticketViewAffects,
   tone,
   why,
 } from "./inbox.js";
 import { createBoardClient, followInboxToasts, startBoardClient } from "./lib/board-io.js";
-import { INBOX_MOD, subject, ticketTab } from "./lib/board-toasts.js";
+import { INBOX_MOD, INBOX_TAB, subject, ticketTab } from "./lib/board-toasts.js";
 
 /** @typedef {import("./lib/board-toasts.js").InboxEntry} InboxEntry */
 /** @typedef {import("./lib/contract.js").Ticket} Ticket */
@@ -89,8 +91,7 @@ export default class BoardInbox extends View {
 
     if (this.ticketKey !== null) {
       this.detail = this.client.resource(`/v1/tickets/${encodeURIComponent(this.ticketKey)}`, {
-        affects: (change) =>
-          this.detail?.data === undefined || change.project === this.detail.data.project,
+        affects: ticketViewAffects(() => this.detail?.data),
       });
       startBoardClient(this.client, cx);
     } else {
@@ -106,7 +107,7 @@ export default class BoardInbox extends View {
 
     if (this.overlay !== null) this.handle.focus();
     if (checking()) return;
-    if (this.ticketKey !== null && this.overlay === null) this.reuseOpenTab(cx);
+    if (this.overlay === null) this.reuseOpenTab(cx);
     // Ages move on.
     cx.timer.every(60_000, (cx) => {
       this.now = new Date();
@@ -125,18 +126,19 @@ export default class BoardInbox extends View {
   }
 
   /**
-   * A toast opens its ticket with `tab.new`, every time it is clicked: when
-   * this view's new tab duplicates one already open, show that one and
-   * close this one (`duplicateTicketTab`). Once the app has settled the new
-   * tab, not on every render.
+   * A toast opens its ticket (or, for an item without one, the inbox) with
+   * `tab.new`, every time it is clicked: when this view's new tab duplicates
+   * one already open, show that one and close this one
+   * (`duplicateTicketTab`). Once the app has settled the new tab, not on
+   * every render. A filtered inbox is never a toast's tab.
    *
    * @param {any} cx
    */
   reuseOpenTab(cx) {
-    const key = this.ticketKey;
-    if (key === null) return;
+    if (this.ticketKey === null && this.project !== null) return;
+    const name = this.ticketKey ?? INBOX_TAB;
     cx.timer.after(REUSE_DELAY_MS, () => {
-      const duplicate = duplicateTicketTab(spaces(), panes(), key, INBOX_MOD);
+      const duplicate = duplicateTicketTab(spaces(), panes(), name, INBOX_MOD);
       if (duplicate === null) return;
       run("tab.select", { id: duplicate.keep });
       run("tab.close", { id: duplicate.close, confirmed: true });
