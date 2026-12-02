@@ -10,6 +10,10 @@
  * - Cards in dispatch order inside each cell, with glyph, key, title and
  *   badges; blocked cards dimmed. Hovering a card highlights what it depends
  *   on and what depends on it, and the status line spells it out.
+ * - Dragging a card to another column asks the engine for that transition
+ *   (`drag.js`): while dragging, the columns the engine won't allow now are
+ *   dimmed; a rejected move springs back and a toast says why. The board
+ *   changes only when it is read again after the engine made the move.
  * - Toolbar: project switcher, filter (`text label:<name> type:<type>`, and
  *   type chips).
  *
@@ -35,7 +39,7 @@ import {
   v_virtual_list,
 } from "gpui-base";
 import { div, View } from "gpui-kit";
-import { checking, props, settings, theme } from "herdr";
+import { checking, notify, props, settings, theme } from "herdr";
 import {
   badges,
   boardPath,
@@ -57,17 +61,33 @@ import {
   WORKING_FRAMES,
   zoomOf,
 } from "./board.js";
+import {
+  dropAction,
+  dropped,
+  homeward,
+  loadTargets,
+  movePointer,
+  press,
+  requestMove,
+  SPRING_MS,
+  springBack,
+  targetReason,
+  targetState,
+} from "./drag.js";
 import { createBoardClient, startBoardClient } from "./lib/board-io.js";
 
 /** @typedef {import("./board.js").Board} Board */
 /** @typedef {import("./board.js").Card} Card */
 /** @typedef {import("./board.js").Row} Row */
+/** @typedef {import("./drag.js").Drag} Drag */
 
 const TEXT = 13;
 const SMALL = 11.5;
 const TOOLBAR_H = 40;
 const STATUS_H = 24;
 const TYPES = ["epic", "story", "task", "bug"];
+/** Columns the dragged card can't go to now. */
+const DIMMED = 0.35;
 
 const STATUS_TEXT = {
   starting: "Connecting…",
@@ -107,6 +127,12 @@ export default class BoardView extends View {
     /** The last rows and what they were built from; null after a collapse. */
     /** @type {{ key: unknown[]; model: import("./board.js").RowModel } | null} */
     this.cache = null;
+    /** @type {Drag | null} The card being dragged, or moved by the engine. */
+    this.drag = null;
+    /** Bumped whenever a drag starts or is dropped, so late answers of an older one are ignored. */
+    this.dragToken = 0;
+    /** The release that ended a drag isn't a click on what is under it. */
+    this.suppressClick = false;
 
     this.list = VirtualListScrollHandle.new();
     this.filter = InputState.new({ placeholder: "Filter: text  label:name  type:bug" });
@@ -137,6 +163,8 @@ export default class BoardView extends View {
     this.board.moveTo(boardPath(slug));
     this.columnToggles = new Set();
     this.hovered = null;
+    this.drag = null;
+    this.dragToken++;
     this.loadCollapsed();
     this.list.scroll_to_item(0);
     cx.notify();
@@ -187,12 +215,119 @@ export default class BoardView extends View {
     return model;
   }
 
-  /** The hit under a pointer event on the list's area. */
-  hitAt(event, model, geo) {
+  /** A pointer event's position on the list's area, in written px; null without one. */
+  pointOf(event) {
     const local = event.local_position;
     if (!local) return null;
-    const { x, y } = toWritten({ x: local.x, y: local.y }, zoomOf(settings()));
-    return hitTest(model.rows, geo, x, y + this.list.offset().y);
+    return toWritten({ x: local.x, y: local.y }, zoomOf(settings()));
+  }
+
+  /** The hit under a pointer event on the list's area. */
+  hitAt(event, model, geo) {
+    const point = this.pointOf(event);
+    if (point === null) return null;
+    return hitTest(model.rows, geo, point.x, point.y + this.list.offset().y);
+  }
+
+  // ── Dragging ───────────────────────────────────────────────────────────────
+
+  /** The button went down on the list's area: maybe the start of a drag. */
+  pressAt(event, model, geo) {
+    this.suppressClick = false;
+    // One card at a time: a dropped one waits for the engine. A drag whose
+    // release the view never saw (outside the window) is replaced.
+    if (this.drag !== null && (this.drag.phase === "moving" || this.drag.phase === "returning")) {
+      return;
+    }
+    const point = this.pointOf(event);
+    if (point === null) return;
+    this.drag = press(model.rows, geo, point, this.list.offset().y);
+  }
+
+  /** The pointer moved anywhere in the window while the button is down on a card. */
+  dragTo(event, geo, listHeight, cx) {
+    const drag = this.drag;
+    if (drag === null || (drag.phase !== "pressed" && drag.phase !== "dragging")) return;
+    const point = this.pointOf(event);
+    if (point === null) return;
+    const { drag: next, started } = movePointer(drag, point, geo, listHeight);
+    this.drag = next;
+    if (next.phase === "pressed") return;
+    this.hovered = null;
+    if (started) this.loadTargets(next.card.key, cx);
+    cx.notify();
+  }
+
+  /** Asks the engine where the card may go; until it answers, no column is dimmed. */
+  loadTargets(key, cx) {
+    const token = ++this.dragToken;
+    cx.spawn(async (cx) => {
+      let targets = null;
+      try {
+        targets = await loadTargets(this.client, key);
+      } catch {
+        return; // Nothing dimmed; the engine still decides on the drop.
+      }
+      if (token !== this.dragToken || this.drag === null) return;
+      this.drag = { ...this.drag, targets };
+      cx.notify();
+    });
+  }
+
+  /** The button was released anywhere in the window. */
+  drop(event, geo, listHeight, model, cx) {
+    let drag = this.drag;
+    if (drag === null || (drag.phase !== "pressed" && drag.phase !== "dragging")) return;
+    const point = this.pointOf(event);
+    if (point !== null) drag = movePointer(drag, point, geo, listHeight).drag;
+    const action = dropAction(drag);
+    if (action.kind === "click") {
+      this.drag = null;
+      return;
+    }
+    this.suppressClick = true;
+    if (action.kind === "cancel") {
+      this.returnCard(drag, cx);
+      return;
+    }
+    const token = ++this.dragToken;
+    this.drag = dropped(drag);
+    cx.notify();
+    const key = drag.card.key;
+    const from = model.columns.find((c) => c.id === drag.from)?.name ?? drag.from;
+    cx.spawn(async (cx) => {
+      const result = await requestMove(this.client, key, action.to);
+      if (token !== this.dragToken) return;
+      if (result.ok) {
+        // The card moves when the board is read again, not before.
+        await this.board.reload();
+        if (token !== this.dragToken) return;
+        this.drag = null;
+        cx.notify();
+        return;
+      }
+      if (!checking()) {
+        notify({ title: `${key} stays in ${from}`, body: result.message, level: "error" });
+      }
+      if (this.drag !== null) this.returnCard(this.drag, cx);
+    });
+  }
+
+  /** The ghost springs back to the card, then the drag ends. */
+  returnCard(drag, cx) {
+    const token = ++this.dragToken;
+    this.drag = springBack(drag);
+    cx.notify();
+    cx.timer.after(16, (cx) => {
+      if (token !== this.dragToken || this.drag === null) return;
+      this.drag = homeward(this.drag);
+      cx.notify();
+    });
+    cx.timer.after(SPRING_MS + 40, (cx) => {
+      if (token !== this.dragToken) return;
+      this.drag = null;
+      cx.notify();
+    });
   }
 
   // ── Drawing ────────────────────────────────────────────────────────────────
@@ -371,12 +506,15 @@ export default class BoardView extends View {
   }
 
   statusLine(t, model) {
+    const dragText = model === null ? null : this.dragText(model);
     const text =
-      model !== null && this.hovered !== null
-        ? describeCard(model, this.hovered, new Date())
-        : model !== null && model.rows.length === 0 && !isFilterEmpty(this.currentFilter())
-          ? "No card matches the filter"
-          : "Hover a card to see what it needs and what needs it; click a lane or column header to collapse it";
+      dragText !== null
+        ? dragText
+        : model !== null && this.hovered !== null
+          ? describeCard(model, this.hovered, new Date())
+          : model !== null && model.rows.length === 0 && !isFilterEmpty(this.currentFilter())
+            ? "No card matches the filter"
+            : "Hover a card to see what it needs and what needs it; click a lane or column header to collapse it";
     return div()
       .h(STATUS_H)
       .flex_none()
@@ -384,10 +522,28 @@ export default class BoardView extends View {
       .flex()
       .items_center()
       .text_size(SMALL)
-      .text_color(this.hovered === null ? t.dim : t.foreground)
+      .text_color(this.hovered === null && dragText === null ? t.dim : t.foreground)
       .border_b(1)
       .border_color(t.border)
       .child(div().truncate().child(text));
+  }
+
+  /** What the status line says during a drag; null outside one. */
+  dragText(model) {
+    const drag = this.drag;
+    if (drag === null || drag.phase === "pressed") return null;
+    const name = (id) => model.columns.find((c) => c.id === id)?.name ?? id;
+    const key = drag.card.key;
+    if (drag.phase === "returning") return `${key} stays in ${name(drag.from)}`;
+    if (drag.phase === "moving") return `Moving ${key} to ${name(drag.over ?? "")}…`;
+    if (drag.over === null || drag.over === drag.from) {
+      return `Drop ${key} on another column to move it`;
+    }
+    const state = targetState(drag, drag.over);
+    if (state === "invalid") {
+      return `${key} can't go to ${name(drag.over)}: ${targetReason(drag, drag.over)}`;
+    }
+    return `Drop to move ${key} to ${name(drag.over)}`;
   }
 
   currentFilter() {
@@ -480,6 +636,7 @@ export default class BoardView extends View {
       .w(geo.width)
       .h(listHeight)
       .on_mouse_move((event, cx) => {
+        if (this.drag !== null && this.drag.phase !== "pressed") return;
         const hit = this.hitAt(event, model, geo);
         const key = hit?.kind === "card" ? hit.card.key : null;
         if (key === this.hovered) return;
@@ -488,6 +645,7 @@ export default class BoardView extends View {
       })
       .on_hover((hovered, cx) => {
         if (hovered || this.hovered === null) return;
+        if (this.drag !== null && this.drag.phase !== "pressed") return;
         this.hovered = null;
         cx.notify();
       })
@@ -502,7 +660,15 @@ export default class BoardView extends View {
         this.hovered = null;
         cx.notify();
       })
+      .on_mouse_down("left", (event) => this.pressAt(event, model, geo))
+      .on_window_mouse_move((event, cx) => this.dragTo(event, geo, listHeight, cx))
+      .on_window_mouse_up("left", (event, cx) => this.drop(event, geo, listHeight, model, cx))
       .on_mouse_up("left", (event, cx) => {
+        // The release of a drag is the drop's; the window handler deals with it.
+        if (this.suppressClick || (this.drag !== null && this.drag.phase !== "pressed")) {
+          this.suppressClick = false;
+          return;
+        }
         const hit = this.hitAt(event, model, geo);
         if (hit === null) return;
         if (hit.kind === "lane" || (hit.kind === "count" && hit.row.lane.collapsed)) {
@@ -513,7 +679,10 @@ export default class BoardView extends View {
         this.hovered = null;
         cx.notify();
       })
-      .child(list);
+      .child(list)
+      .when(this.drag !== null && this.drag.phase !== "pressed", (el) =>
+        el.child(ghost(t, this.drag)),
+      );
 
     return div()
       .size_full()
@@ -581,6 +750,7 @@ export default class BoardView extends View {
             (n, lane) => n + (lane.cells[column.id]?.length ?? 0),
             0,
           );
+          const target = targetState(this.drag, column.id);
           return h_flex()
             .id(`column-${column.id}`)
             .w(width)
@@ -591,6 +761,8 @@ export default class BoardView extends View {
             .items_center()
             .border_r(1)
             .border_color(t.border)
+            .when(target === "invalid", (el) => el.opacity(DIMMED))
+            .when(target === "allowed" && this.drag?.over === column.id, (el) => el.bg(t.selected))
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .tooltip(
@@ -632,7 +804,17 @@ export default class BoardView extends View {
         row.cells.map((cell, index) => {
           const box = geo.columns[index];
           const width = box?.width ?? SIZES.column;
-          const base = div().w(width).h_full().flex_none().border_r(1).border_color(t.border);
+          const target = box === undefined ? "none" : targetState(this.drag, box.column.id);
+          const base = div()
+            .w(width)
+            .h_full()
+            .flex_none()
+            .border_r(1)
+            .border_color(t.border)
+            .when(target === "invalid", (el) => el.opacity(DIMMED))
+            .when(target === "allowed" && this.drag?.over === box?.column.id, (el) =>
+              el.bg(t.selected),
+            );
           if (cell === null) return base;
           if (cell.kind === "count") {
             return base
@@ -643,7 +825,11 @@ export default class BoardView extends View {
               .text_color(cell.count === 0 ? t.dim : t.muted)
               .child(cell.count === 0 ? "·" : String(cell.count));
           }
-          return base.p(SIZES.gap).child(card(t, cell.card, lit, now));
+          const lifted =
+            this.drag !== null &&
+            this.drag.phase !== "pressed" &&
+            this.drag.card.key === cell.card.key;
+          return base.p(SIZES.gap).child(card(t, cell.card, lit, now, lifted));
         }),
       );
   }
@@ -700,8 +886,11 @@ export default class BoardView extends View {
   }
 }
 
-/** A card: glyph, key, title, badges; dimmed when blocked, lit when related to the hovered one. */
-function card(t, c, lit, now) {
+/**
+ * A card: glyph, key, title, badges; dimmed when blocked, lit when related to
+ * the hovered one, faded while it is dragged (`lifted`).
+ */
+function card(t, c, lit, now, lifted = false) {
   const hovered = lit.hovered === c.key;
   const dependency = lit.dependencies.has(c.key);
   const dependent = lit.dependents.has(c.key);
@@ -720,7 +909,8 @@ function card(t, c, lit, now) {
     .bg(hovered ? t.hover : dependency || dependent ? t.selected : t.background)
     .border(1)
     .border_color(border)
-    .when(c.dimmed && !hovered, (el) => el.opacity(0.5))
+    .when(c.dimmed && !hovered && !lifted, (el) => el.opacity(0.5))
+    .when(lifted, (el) => el.opacity(0.3).border_dashed())
     .child(c.state === "working" ? glyph.frames(WORKING_FRAMES, 300) : glyph)
     .child(div().flex_none().text_color(t.muted).text_size(SMALL).child(c.key))
     .child(div().flex_1().truncate().child(c.title))
@@ -733,6 +923,48 @@ function card(t, c, lit, now) {
           .child(b.text),
       ),
     );
+}
+
+/**
+ * The dragged card, following the pointer. While the engine answers it waits
+ * over the target; when the move is refused it springs back (a native
+ * transition of `left` and `top`).
+ *
+ * @param {Drag} drag
+ */
+function ghost(t, drag) {
+  const c = drag.card;
+  const settled = drag.phase === "moving" || drag.phase === "returning";
+  return h_flex()
+    .id("drag-ghost")
+    .absolute()
+    .left(drag.ghost.x)
+    .top(drag.ghost.y)
+    .w(drag.size.width)
+    .h(drag.size.height)
+    .px(6)
+    .gap(6)
+    .items_center()
+    .rounded(4)
+    .bg(t.raised)
+    .border(1)
+    .border_color(t.accent)
+    .shadow_md()
+    .opacity(drag.phase === "moving" ? 0.7 : 0.95)
+    .when(settled, (el) =>
+      el
+        .transition("left", { duration: SPRING_MS, easing: "ease-out" })
+        .transition("top", { duration: SPRING_MS, easing: "ease-out" }),
+    )
+    .child(
+      div()
+        .flex_none()
+        .w(14)
+        .text_color(t[GLYPH_COLOURS[c.state]] ?? t.muted)
+        .child(GLYPHS[c.state]),
+    )
+    .child(div().flex_none().text_color(t.muted).text_size(SMALL).child(c.key))
+    .child(div().flex_1().truncate().child(c.title));
 }
 
 function progressBar(t, fill) {
