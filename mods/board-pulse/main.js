@@ -11,6 +11,8 @@
  *   filtered to the project; clicking the header opens the whole inbox.
  * - The Dock badge shows the open inbox items, or `?` while the engine is
  *   unreachable or refuses the token; `close()` clears it.
+ * - New inbox items of the kinds in §3.2 are posted as toasts
+ *   (`followInboxToasts`), so they don't need an open inbox view.
  * - `board-view` arrives in M4: until then a click on a project row fails.
  *
  * Props: `{ "client_toml": "/path/client.toml" }` to use another engine
@@ -20,7 +22,7 @@
 import { h_flex, v_flex } from "gpui-base";
 import { div, View } from "gpui-kit";
 import { checking, openOverlay, placement, props, run, setBadge, theme } from "herdr";
-import { createBoardClient, startBoardClient } from "./lib/board-io.js";
+import { createBoardClient, followInboxToasts, startBoardClient } from "./lib/board-io.js";
 import {
   badgeText,
   edgeSide,
@@ -50,7 +52,9 @@ export default class Pulse extends View {
     this.pulse = this.client.resource("/v1/pulse");
     /** @type {string | null} What the Dock badge shows now. */
     this.badge = null;
-    startBoardClient(this.client, cx);
+    // The drawer is always shown, so it posts the inbox toasts (§3.2); the
+    // inbox view posts them too while open, and each goes out once.
+    startBoardClient(this.client, cx, followInboxToasts(this.client));
   }
 
   async close() {

@@ -184,11 +184,13 @@ export function engineNote(state, loaded) {
 
 /**
  * The header dot's theme colour: what the engine connection looks like.
+ * Grey when live (§3.1) in `muted`, not `dim`: `dim` is the theme's faintest
+ * text colour, and an 8 px dot in it all but vanished in the open drawer.
  *
  * @param {import("./lib/board-client.js").ClientStatus} status
  */
 export function engineColour(status) {
-  if (status === "live") return "dim";
+  if (status === "live") return "muted";
   if (status === "starting" || status === "disconnected") return "idle";
   return "blocked";
 }
