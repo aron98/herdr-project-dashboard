@@ -23,8 +23,12 @@
     "packages/cli": {
       "name": "@herdr-board/cli",
       "version": "0.0.0",
+      "bin": {
+        "board": "./main.ts",
+      },
       "dependencies": {
         "@herdr-board/core": "workspace:*",
+        "@herdr-board/engine": "workspace:*",
       },
     },
     "packages/core": {

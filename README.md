@@ -39,7 +39,12 @@ bun run typecheck   # TypeScript, strict
 bun test
 bun run bench       # read endpoints at 50 projects and 5,000 tickets (spec N1, N5)
 bun run build:binaries  # compile board-engine for Linux x64, Linux arm64, macOS arm64
+bun packages/cli/main.ts --help   # the board CLI from a checkout
 ```
+
+In a checkout, `board engine start --bin <path>` names the engine program
+when `board-engine` isn't on the `PATH` (for example a script that runs
+`bun packages/engine/main.ts`).
 
 `bun run bench` generates a data folder of 50 projects and 5,000 tickets
 (`packages/engine/perf/fixture.ts`), starts the engine on it and times every

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseGlobalConfig } from "./global-config-file.ts";
+import { parseClientConfig, parseGlobalConfig } from "./global-config-file.ts";
 
 describe("parseGlobalConfig", () => {
   test("reads a valid config.toml without filling in defaults", () => {
@@ -25,5 +25,20 @@ describe("parseGlobalConfig", () => {
       expect(paths).toContain("bind");
       expect(paths).toContain("tls_key");
     }
+  });
+});
+
+describe("parseClientConfig", () => {
+  test("reads both keys, and an empty file as an empty config", () => {
+    expect(
+      parseClientConfig('url = "http://100.64.0.1:7317"\ntoken_file = "~/.config/t"\n'),
+    ).toEqual({ ok: true, value: { url: "http://100.64.0.1:7317", token_file: "~/.config/t" } });
+    expect(parseClientConfig("")).toEqual({ ok: true, value: {} });
+  });
+
+  test("reports a url with a path and unknown keys", () => {
+    const result = parseClientConfig('url = "http://host:1/v1"\nextra = 1\n');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.issues.map((i) => i.path)).toContain("url");
   });
 });

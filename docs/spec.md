@@ -465,8 +465,8 @@ max_agents = 4
   herdr-core answers; a worker when the control node's herdr-core knows its
   machine and is connected to it (`hc machine ls`). When the control node's
   herdr-core doesn't answer, no node is reachable. Until the first check,
-  reachability is unknown, and `/v1/health` says so. Starting the checks
-  with the engine comes with the engine's start-up (M2.7).
+  reachability is unknown, and `/v1/health` says so. The checks start
+  once the engine listens.
 - Workers need to reach the control node's API. In the remote-control
   topology, that is the same private network the clients use.
 
@@ -510,8 +510,18 @@ command lines, and so tests can use a fake runtime.
 
 **On the person's own computer** (single node, or control and workers):
 `board engine start` starts the engine as a kept herdr-core terminal
-(`hc run --keep --bg --no-parent --name board-engine -- board-engine`). The
-Herdr app shows it like any terminal; `board engine status` reports on it.
+(`hc run --keep --bg --no-parent --name board-engine -- board-engine`)
+through the node runtime, labelled `board.engine`, and waits until it
+answers; a second start while it runs does nothing. Before it starts the
+terminal, it checks the global config's `bind`, `allow_public_bind`,
+`tls_cert` and `tls_key` as the engine would (§13.1) and refuses what the
+engine would refuse; if the terminal ends first, its output is the error.
+The Herdr app shows it like any terminal; `board engine status` reports on
+it (the terminal, and the engine's health at the client's address).
+
+At start-up the engine moves tickets out of states their workflow no longer
+has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
+(§4.3).
 
 **On an always-on node** (remote control):
 1. `board engine install --on <node>` copies the compiled engine binary to the
@@ -993,7 +1003,12 @@ keeps the default states. This keeps the effective workflow easy to predict.
 
 **Existing tickets after a workflow change:** if a ticket's state no longer
 exists, it moves to the first `todo` state and an inbox item
-`state_removed` explains why.
+`state_removed` explains why. This happens on a workflow `PUT` (§13.3),
+after a hand edit of a project's `workflow.toml` (§5.6), and at the engine's
+start-up for changes made while it was stopped (a global `workflow.toml`
+is read only then). While `runtime/inbox.json` is invalid, the hand-edit
+and start-up moves wait, since their notices can't be written; once the
+engine sees the file fixed by hand (or removed), it makes them.
 
 ---
 
@@ -1549,6 +1564,12 @@ otherwise, one without `sandbox` gets `none`, and one without `prompt` gets the
 built-in template of its run's kind (`builtin:implement`, `builtin:review` or
 `builtin:plan`).
 
+A leading `~` in `data_dir`, `tls_cert` and `tls_key` is the control node's
+home folder; in `worktree_root` and a project's `clone` paths (§12.2) it is
+the home folder of the node the path is on, asked of that node. Prompt
+paths can't use `~` (§12.3), and `client.toml`'s `token_file` (§12.4) is
+expanded on the client's machine.
+
 ### 12.2 Per project: `projects/<slug>/project.toml`
 
 ```toml
@@ -1667,8 +1688,10 @@ and wait a second before reconnecting.
   - Both answer with batches `{ cursor, changes, reset }`. A change names what
     changed (`{ seq, at, kind: "ticket", project, key }`,
     `{ seq, at, kind: "schedule", project, id }` or `{ seq, at, kind:
-    "project", project }` when a project is reloaded, loaded or unloaded;
-    more kinds come with later milestones) and the view reloads it. Edits
+    "project", project }` when a project is reloaded, loaded or unloaded,
+    `{ seq, at, kind: "inbox" }` when `runtime/inbox.json` changes (an item
+    dismissed, a notice raised or pruned); more kinds come with later
+    milestones) and the view reloads it. Edits
     made by hand (§5.6) reach the feed like the engine's own changes.
     Without `since`, the long poll answers at once with the current cursor
     and no changes. The engine keeps
@@ -1887,7 +1910,15 @@ is how the control node reaches the worker, for `board nodes connect` (§7.10).
 `board draft submit`, `board plan`, `board schedule …`, `board inbox`,
 `board workflow show | validate`, `board engine start | status | install`,
 `board nodes connect`, `board attach`, `board token rotate`, `board doctor`.
-All commands support `--json`.
+All commands support `--json`, which prints the API's answer (or its error
+body) as JSON. The CLI finds the engine through `BOARD_URL` and
+`BOARD_TOKEN` (set in agent runs, §7.6), else `client.toml` (§12.4).
+`board init` creates `config.toml` with `data_dir` if it is missing and the
+data folder as a git repository. `board ticket move` names the reasons and
+the failed guard of a refused transition. `board workflow validate
+<project>` reports the problems the engine found in the project's
+workflow (and the global one); with `--file` it checks a file as the
+project's `workflow.toml` without changing anything.
 
 ---
 

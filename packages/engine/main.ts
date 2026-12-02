@@ -1,18 +1,27 @@
 /**
  * `board-engine`: the engine's entry point, compiled into one binary per
  * platform (plan M10, spec §4.5). It reads the global config (§12.1), opens
- * the data folder (§5.1), loads or creates the human token (§13.2) and serves
- * the API (§13.1) until it is stopped.
+ * the data folder (§5.1), moves tickets out of states their workflow no
+ * longer has (§6.4), prunes the stored inbox (§11), loads or creates the
+ * human token (§13.2), starts the node checks (§4.3) and serves the API
+ * (§13.1) until it is stopped.
  */
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DEFAULTS, type GlobalConfig, parseGlobalConfig } from "@herdr-board/core";
+import { type ResolvedBind, resolveBind } from "./api/bind.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { type EngineServer, startServer } from "./api/server.ts";
+import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
+import { NodesService } from "./nodes/service.ts";
+import { Topology } from "./nodes/topology.ts";
+import { HcRuntime } from "./runtime/hc-runtime.ts";
+import type { NodeRuntime } from "./runtime/types.ts";
 import { isNotFound } from "./store/keys.ts";
-import { Store } from "./store/store.ts";
+import { Store, type StoreOptions } from "./store/store.ts";
+import { pruneStoredInbox } from "./views/inbox.ts";
 
 export const USAGE = `Usage: board-engine [--version | --help]
 
@@ -67,53 +76,116 @@ export interface EngineOptions {
   bind?: string;
   /** Start-up warnings; stderr by default. */
   onWarning?: (message: string) => void;
+  /** The node runtime (§4.4); herdr-core through `hc` by default. Tests pass a fake. */
+  runtime?: (topology: Topology) => NodeRuntime;
+  /** Milliseconds between node checks (§4.3); 30 s by default. */
+  nodeCheckInterval?: number;
+  /** Options for the store, for tests (commit interval, watching). */
+  store?: Pick<StoreOptions, "commitInterval" | "watch" | "watchDebounce">;
+  /** The clock; the real one by default. */
+  now?: () => Date;
 }
 
 export interface Engine {
   store: Store;
   server: EngineServer;
+  nodes: NodesService;
   stop(): Promise<void>;
 }
 
-/** Starts the engine: config, data folder, human token, API server. */
+/**
+ * Starts the engine: config, data folder, start-up housekeeping (removed
+ * states, inbox), human token, node checks, API server.
+ */
 export async function startEngine(options: EngineOptions = {}): Promise<Engine> {
   const home = options.home ?? homedir();
+  const now = options.now ?? (() => new Date());
   const configDir = options.configDir ?? defaultConfigDir(home);
   const global = await loadGlobalConfig(configDir);
+  const topology = Topology.fromConfig(global);
   const dataDir = expandHome(global.data_dir ?? CONFIG_DEFAULTS.data_dir, home);
   const globalWorkflowPath = join(configDir, "workflow.toml");
   const store = await Store.open({
+    ...options.store,
     dataDir,
     global,
     globalWorkflow: await readOptional(globalWorkflowPath),
     globalWorkflowPath,
+    now,
+    // Moves after a hand edit of a workflow raise notices; drop the ones that
+    // no longer hold (§11), as after a workflow PUT.
+    onRemapped: async (opened, at) => {
+      await pruneStoredInbox(opened, at);
+    },
   });
+  let nodes: NodesService | undefined;
   try {
+    // Workflows changed while the engine was stopped (§6.4), then notices
+    // that no longer hold, the moves' included (§11).
+    const at = now();
+    await store.remapRemovedStates(at);
+    await pruneStoredInbox(store, at);
     const humanToken = await loadOrCreateHumanToken(join(configDir, "token"));
+    const runtime = options.runtime?.(topology) ?? new HcRuntime(topology);
+    nodes = new NodesService(topology, runtime, { now });
     const server = startServer({
       store,
       humanToken,
-      bind: options.bind ?? global.bind ?? CONFIG_DEFAULTS.bind,
-      allowPublicBind: global.allow_public_bind ?? false,
-      ...(global.tls_cert && global.tls_key
-        ? {
-            tls: { cert: expandHome(global.tls_cert, home), key: expandHome(global.tls_key, home) },
-          }
-        : {}),
+      nodes,
+      now,
+      ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
     });
+    // Only once the server is up: a refused bind starts no checks.
+    nodes.start(options.nodeCheckInterval);
+    const started = nodes;
     return {
       store,
       server,
+      nodes: started,
       stop: async () => {
+        started.stop();
         await server.stop();
         await store.close();
       },
     };
   } catch (error) {
+    nodes?.stop();
     await store.close();
     throw error;
   }
+}
+
+/** Where and how the engine serves the API, from the global config (§12.1, §13.1). */
+export interface ServeSettings {
+  bind: string;
+  allowPublicBind: boolean;
+  /** `tls_cert` and `tls_key` with `~` expanded; only one of them set is kept, so it is refused. */
+  tls?: { cert: string; key: string };
+}
+
+export function serveSettings(global: GlobalConfig, home: string, bind?: string): ServeSettings {
+  const cert = global.tls_cert ? expandHome(global.tls_cert, home) : "";
+  const key = global.tls_key ? expandHome(global.tls_key, home) : "";
+  return {
+    bind: bind ?? global.bind ?? CONFIG_DEFAULTS.bind,
+    allowPublicBind: global.allow_public_bind ?? false,
+    ...(cert !== "" || key !== "" ? { tls: { cert, key } } : {}),
+  };
+}
+
+/**
+ * Checks the settings as the server will (§13.1), without listening: throws
+ * a `BindError` or `TlsError` for what the engine would refuse at start-up.
+ * Returns the address and whether it serves HTTPS.
+ */
+export function checkServeSettings(settings: ServeSettings): ResolvedBind & { https: boolean } {
+  const https = loadTls(settings.tls) !== undefined;
+  const address = resolveBind(settings.bind, {
+    allowPublicBind: settings.allowPublicBind,
+    tls: https,
+  });
+  return { ...address, https };
 }
 
 async function readOptional(path: string): Promise<string | null> {

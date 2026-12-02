@@ -1,0 +1,27 @@
+/** What a `board` command runs with: where it is, how it prints, and its fakes in tests. */
+import type { NodeRuntime, Topology } from "@herdr-board/engine";
+
+export interface CliContext {
+  /** The home folder, for `~` in paths. */
+  home: string;
+  /** `~/.config/herdr-board`: `config.toml`, `client.toml`, `token`. */
+  configDir: string;
+  /** The folder the command was run from, for relative paths such as `--bin`. */
+  cwd: string;
+  /** The environment (`BOARD_URL`, `BOARD_TOKEN`). */
+  env: Readonly<Record<string, string | undefined>>;
+  /** Prints to standard output; one call per line or block, without the final newline. */
+  out(text: string): void;
+  /** Prints to standard error. */
+  err(text: string): void;
+  /** Whether `--json` was given: print the API's answers as JSON. */
+  json: boolean;
+  /** The node runtime (§4.4); herdr-core through `hc` by default. Tests pass a fake. */
+  runtime?: (topology: Topology) => NodeRuntime;
+  /** `fetch`; tests may replace it. */
+  fetch?: typeof fetch;
+  /** How long `board engine start` waits for the engine to answer, in ms (default 20 s). */
+  startTimeoutMs?: number;
+  /** How often it asks, in ms (default 250). */
+  startPollMs?: number;
+}

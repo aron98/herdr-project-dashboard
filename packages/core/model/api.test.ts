@@ -29,6 +29,11 @@ describe("API wire types", () => {
     expect(
       ChangeBatchSchema.safeParse({ ...batch, changes: [{ ...change, key: "dash-7" }] }).success,
     ).toBe(false);
+    const inbox = { kind: "inbox" as const, seq: 4, at: change.at };
+    expect(ChangeBatchSchema.parse({ ...batch, changes: [inbox] }).changes).toEqual([inbox]);
+    expect(
+      ChangeBatchSchema.safeParse({ ...batch, changes: [{ ...inbox, project: "dash" }] }).success,
+    ).toBe(false);
   });
 
   test("the WebSocket's first message (§13.2)", () => {

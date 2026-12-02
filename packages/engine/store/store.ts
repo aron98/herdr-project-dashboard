@@ -83,6 +83,15 @@ export interface StoreOptions extends LoadOptions {
   watchDebounce?: number | undefined;
   /** Milliseconds before a failed watcher is started again. */
   watchRetry?: number | undefined;
+  /**
+   * Called after a hand edit of a workflow moved tickets out of removed
+   * states (§6.4), once that turn of the queue is over; the engine prunes
+   * the inbox then (§11). Not called for {@link Store.writeWorkflow} or
+   * {@link Store.remapRemovedStates}, whose callers prune themselves.
+   */
+  onRemapped?: ((store: Store, now: Date) => void | Promise<void>) | undefined;
+  /** The clock for moves the store makes by itself (after hand edits); the real one by default. */
+  now?: (() => Date) | undefined;
 }
 
 const DEFAULT_COMMIT_INTERVAL = "30s";
@@ -163,6 +172,8 @@ export class Store {
   /** Every change made through the store (§13.1), for the change feed. */
   readonly changes = new ChangeLog();
   private watcher: FolderWatcher | undefined;
+  /** Watches `runtime/` for a hand fix of an invalid `inbox.json`. */
+  private runtimeWatcher: FolderWatcher | undefined;
   /**
    * The text of each file as the store last read or wrote it, by absolute
    * path. A file on disk that differs was edited by hand (§5.6).
@@ -256,7 +267,10 @@ export class Store {
       for (const loaded of projects.values()) store.learn(loaded.texts);
       // Commit whatever changed while the engine wasn't running, as `manual`.
       history.schedule();
-      if (options.watch ?? true) store.watcher = store.startWatcher();
+      if (options.watch ?? true) {
+        store.watcher = store.startWatcher();
+        store.runtimeWatcher = store.startRuntimeWatcher();
+      }
       return store;
     } catch (error) {
       // Nothing may commit in a folder this process no longer holds.
@@ -276,6 +290,7 @@ export class Store {
     if (this.watchRetryTimer) clearTimeout(this.watchRetryTimer);
     try {
       await this.watcher?.close();
+      await this.runtimeWatcher?.close();
       await this.history.close();
     } finally {
       this.lock.release();
@@ -445,6 +460,8 @@ export class Store {
   private async putInbox(inbox: InboxFile): Promise<void> {
     await writeFileAtomic(this.folder.inbox, `${JSON.stringify(inbox, null, 2)}\n`);
     this.inboxFile = inbox;
+    // Open views reload the inbox (§13.1): a dismissal, a notice or a prune.
+    this.changes.record({ kind: "inbox" });
   }
 
   /**
@@ -655,42 +672,73 @@ export class Store {
       }
       await this.putFile(this.folder.workflowFile(slug), text, author);
       await this.reloadProject(slug);
-      const project = this.get(slug);
-      const moves = remapTickets([...project.tickets.values()], project.project.workflow);
-      const at = now.toISOString();
-      const done: StateMove[] = [];
-      for (const candidate of moves) {
-        try {
-          // A pending hand edit comes first, and the move is decided from what
-          // it left: it may have moved the ticket into a state the new
-          // workflow has, or deleted it.
-          await this.handleTicketEdits(slug, candidate.key);
-          const ticket = this.get(slug).tickets.get(candidate.key);
-          if (!ticket) continue;
-          const move = remapTickets([ticket], project.project.workflow)[0];
-          if (!move) continue;
-          await this.putTicket(slug, { ...ticket, status: move.to, updated: at }, "system");
-          done.push(move);
-        } catch (error) {
-          // A ticket whose file is invalid or was deleted by hand stays as it is.
-          if (error instanceof InvalidFileError || error instanceof DeletedTicketError) continue;
-          throw error;
-        }
-      }
-      if (done.length > 0 && this.inboxFile !== undefined) {
-        const notices: InboxNotice[] = done.map((move) => ({
-          kind: move.kind,
-          project: slug,
-          ticket: move.key,
-          status: move.to,
-          reason: move.reason,
-          since: at,
-        }));
-        const inbox = this.inboxFile;
-        await this.putInbox({ ...inbox, notices: [...(inbox.notices ?? []), ...notices] });
-      }
-      return done;
+      return this.remapProject(slug, now);
     });
+  }
+
+  /**
+   * Moves every loaded ticket whose state its project's workflow no longer
+   * has to the first `todo` state, as `system`, with a `state_removed`
+   * notice raised at `now` (§6.4). The engine calls it at start-up, for
+   * workflow files changed while it was stopped; hand edits of a workflow
+   * while it runs are remapped as they are reloaded. Nothing moves while
+   * `runtime/inbox.json` is invalid, since the notices couldn't be written;
+   * the tickets stay in their unknown state until a later start or edit.
+   */
+  async remapRemovedStates(now: Date): Promise<StateMove[]> {
+    this.check();
+    return this.serial(async () => {
+      const moved: StateMove[] = [];
+      for (const slug of [...this.loaded.keys()])
+        moved.push(...(await this.remapProject(slug, now)));
+      return moved;
+    });
+  }
+
+  /**
+   * Inside the queue: moves a project's tickets in states its workflow
+   * doesn't have (§6.4) and writes their notices. Tickets whose file is
+   * invalid or deleted by hand stay as they are. Does nothing while
+   * `runtime/inbox.json` is invalid.
+   */
+  private async remapProject(slug: string, now: Date): Promise<StateMove[]> {
+    const project = this.loaded.get(slug);
+    if (!project || this.inboxFile === undefined) return [];
+    const moves = remapTickets([...project.tickets.values()], project.project.workflow);
+    if (moves.length === 0) return [];
+    const at = now.toISOString();
+    const done: StateMove[] = [];
+    for (const candidate of moves) {
+      try {
+        // A pending hand edit comes first, and the move is decided from what
+        // it left: it may have moved the ticket into a state the new
+        // workflow has, or deleted it.
+        await this.handleTicketEdits(slug, candidate.key);
+        const ticket = this.get(slug).tickets.get(candidate.key);
+        if (!ticket) continue;
+        const move = remapTickets([ticket], project.project.workflow)[0];
+        if (!move) continue;
+        await this.putTicket(slug, { ...ticket, status: move.to, updated: at }, "system");
+        done.push(move);
+      } catch (error) {
+        // A ticket whose file is invalid or was deleted by hand stays as it is.
+        if (error instanceof InvalidFileError || error instanceof DeletedTicketError) continue;
+        throw error;
+      }
+    }
+    if (done.length > 0 && this.inboxFile !== undefined) {
+      const notices: InboxNotice[] = done.map((move) => ({
+        kind: move.kind,
+        project: slug,
+        ticket: move.key,
+        status: move.to,
+        reason: move.reason,
+        since: at,
+      }));
+      const inbox = this.inboxFile;
+      await this.putInbox({ ...inbox, notices: [...(inbox.notices ?? []), ...notices] });
+    }
+    return done;
   }
 
   /** Inside the queue: the text of `project.toml` for `config`, if it is valid with the workflow. */
@@ -879,6 +927,58 @@ export class Store {
     this.editError = error;
   }
 
+  private now(): Date {
+    return this.loadOptions.now?.() ?? new Date();
+  }
+
+  /**
+   * Reads `runtime/inbox.json` again while it is invalid (the watcher calls
+   * this when the file changes). Once it is valid (or gone, which is an empty
+   * inbox), the moves that waited for it run (§6.4): tickets in states their
+   * workflow no longer has go to the first `todo` state with their notices,
+   * and {@link StoreOptions.onRemapped} is called. Returns those moves.
+   */
+  async reloadInbox(): Promise<StateMove[]> {
+    if (this.closed) return [];
+    const now = this.now();
+    const moved = await this.serial(async () => {
+      if (this.closed || this.inboxFile !== undefined) return [];
+      const reported: StoreProblem[] = [];
+      const inbox = await loadInboxFile(this.folder, (p) => reported.push(p));
+      this.clearProblems(this.rel(this.folder.inbox));
+      for (const p of reported) this.addProblem(p);
+      if (inbox === undefined) return [];
+      this.inboxFile = inbox;
+      this.changes.record({ kind: "inbox" });
+      const done: StateMove[] = [];
+      for (const slug of [...this.loaded.keys()])
+        done.push(...(await this.remapProject(slug, now)));
+      return done;
+    });
+    if (moved.length > 0) await this.loadOptions.onRemapped?.(this, now);
+    return moved;
+  }
+
+  private startRuntimeWatcher(): FolderWatcher | undefined {
+    try {
+      return new FolderWatcher({
+        dir: this.folder.runtime,
+        debounce: this.loadOptions.watchDebounce ?? DEFAULT_WATCH_DEBOUNCE,
+        onChange: async (paths) => {
+          if (!paths.includes(this.folder.inbox) || this.inboxFile !== undefined) return;
+          await this.reloadInbox().catch((error: unknown) =>
+            console.error("runtime/inbox.json:", error),
+          );
+        },
+        onError: (error) => console.error("watching runtime/:", error),
+      });
+    } catch (error) {
+      // Without it, a fixed inbox.json is read at the next start.
+      console.error("watching runtime/:", error);
+      return undefined;
+    }
+  }
+
   /**
    * Starts watching `projects/` for hand edits. If watching fails, the failure
    * is a problem until a new watcher starts, which is tried every
@@ -989,12 +1089,15 @@ export class Store {
   private async reloadPaths(paths: readonly string[]): Promise<void> {
     if (this.closed) return;
     const projects = new Set<string>();
+    const workflows = new Set<string>();
     const files: { slug: string; kind: string; path: string }[] = [];
     for (const path of paths) {
       const where = this.locate(path);
       if (!where) continue;
       if (where.kind === "project") projects.add(where.slug);
       else files.push({ ...where, path });
+      if (this.rel(path) === `${PROJECTS_DIR}/${where.slug}/workflow.toml`)
+        workflows.add(where.slug);
     }
     for (const slug of projects) await this.reloadProject(slug);
     const reviews = new Set<string>();
@@ -1016,6 +1119,17 @@ export class Store {
     }
     for (const slug of reviews) if (!projects.has(slug)) await this.reloadReviews(slug);
     for (const slug of drafts) if (!projects.has(slug)) await this.reloadDrafts(slug);
+    // A workflow edited by hand may have removed states that tickets are in (§6.4).
+    const now = this.now();
+    let moved = 0;
+    for (const slug of workflows) moved += (await this.remapProject(slug, now)).length;
+    const onRemapped = this.loadOptions.onRemapped;
+    if (moved > 0 && onRemapped) {
+      // Queued behind this turn: awaiting it here would wait for itself.
+      void Promise.resolve()
+        .then(() => onRemapped(this, now))
+        .catch((error: unknown) => console.error("inbox after a workflow edit:", error));
+    }
   }
 
   /** Reads a project's review rounds again; each ticket whose rounds changed goes to the feed. */

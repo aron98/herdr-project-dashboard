@@ -1,0 +1,477 @@
+/**
+ * The commands that mirror the API (§13.3, §13.4): `project add`,
+ * `ticket new | show | list | edit | move`, `inbox`, `workflow show | validate`.
+ * Each prints the API's answer with `--json`, and a short text otherwise.
+ */
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  BUILTIN_PROFILES,
+  type Health,
+  loadWorkflow,
+  type Project,
+  type Ticket,
+  type Workflow,
+} from "@herdr-board/core";
+import { loadGlobalConfig } from "@herdr-board/engine/main";
+import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
+import { CliError, EngineClient } from "../client.ts";
+import type { CliContext } from "../context.ts";
+
+export const PROJECT_USAGE = `Usage: board project add <slug> --name <name> --key-prefix <PREFIX> --repo <url>
+                         [--base-branch <branch>] [--default-node <node>]
+                         [--max-agents <n>]`;
+
+const TICKET_FIELDS_USAGE = `  --type <epic|story|task|bug>   --title <text>
+  --body <text> | --body-file <path>
+  --parent <KEY>   --depends-on <KEY,…>   --label <label,…>
+  --priority <1-4>   --risk <low|medium|high>   --agent <auto|never|…>
+  --not-before <date>   --due <date>`;
+
+export const TICKET_USAGE = `Usage: board ticket new <project> --title <text> [fields] [--status <todo state>]
+       board ticket show <KEY>
+       board ticket list <project> [--status <s,…>] [--type <t,…>] [--query <words>]
+       board ticket edit <KEY> [fields] [--clear <field,…>]
+       board ticket move <KEY> <state>
+
+Fields:
+${TICKET_FIELDS_USAGE}`;
+
+export const INBOX_USAGE = `Usage: board inbox [--project <slug>]
+       board inbox dismiss <id>`;
+
+export const WORKFLOW_USAGE = `Usage: board workflow show <project>
+       board workflow validate <project> [--file <workflow.toml>]
+
+validate without --file checks the project's workflow as the engine loaded
+it; with --file it checks that file as the project's workflow.toml.`;
+
+const FIELD_FLAGS = {
+  type: "string",
+  title: "string",
+  body: "string",
+  "body-file": "string",
+  parent: "string",
+  "depends-on": "list",
+  label: "list",
+  priority: "string",
+  risk: "string",
+  agent: "string",
+  "not-before": "string",
+  due: "string",
+} as const;
+
+/** The editable fields `--clear` can set to `null` (§13.3). */
+const CLEARABLE = ["parent", "depends_on", "labels", "risk", "not_before", "due"] as const;
+
+interface TicketDetail {
+  project: string;
+  ticket: Ticket;
+  entered_at: string | null;
+}
+
+/** A ticket as the list gives it: front matter without the body. */
+interface TicketRow {
+  key: string;
+  status: string;
+  type: string;
+  priority?: number;
+  title: string;
+}
+
+interface InboxEntry {
+  id: string;
+  kind: string;
+  project: string;
+  ticket: string | null;
+  rank: number;
+  title: string | null;
+  dismissible?: boolean;
+}
+
+export async function projectCommand(
+  argv: readonly string[],
+  context: CliContext,
+): Promise<number> {
+  const [sub, ...rest] = argv;
+  if (sub !== "add") throw unknown("project", sub, PROJECT_USAGE);
+  const args = parseArgs(rest, {
+    name: "string",
+    "key-prefix": "string",
+    repo: "string",
+    "base-branch": "string",
+    "default-node": "string",
+    "max-agents": "string",
+  });
+  const [slug] = positionals(args, ["the project's slug"], PROJECT_USAGE);
+  const settings: Record<string, unknown> = {
+    slug,
+    name: required(args, "name", PROJECT_USAGE),
+    key_prefix: required(args, "key-prefix", PROJECT_USAGE),
+    repo: required(args, "repo", PROJECT_USAGE),
+  };
+  setString(settings, args, "base-branch", "base_branch");
+  setString(settings, args, "default-node", "default_node");
+  const maxAgents = args.strings.get("max-agents");
+  if (maxAgents !== undefined) settings.max_agents = integer("--max-agents", maxAgents);
+  const client = await EngineClient.connect(context);
+  const { project } = await client.post<{ project: Project }>("/v1/projects", settings);
+  print(context, { project }, [`Created project ${project.slug} (${project.key_prefix})`]);
+  return 0;
+}
+
+export async function ticketCommand(argv: readonly string[], context: CliContext): Promise<number> {
+  const [sub, ...rest] = argv;
+  if (sub === "new") return ticketNew(rest, context);
+  if (sub === "show") return ticketShow(rest, context);
+  if (sub === "list") return ticketList(rest, context);
+  if (sub === "edit") return ticketEdit(rest, context);
+  if (sub === "move") return ticketMove(rest, context);
+  throw unknown("ticket", sub, TICKET_USAGE);
+}
+
+async function ticketNew(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, { ...FIELD_FLAGS, status: "string" });
+  const [project] = positionals(args, ["the project"], TICKET_USAGE);
+  const fields = await ticketFields(args);
+  if (fields.title === undefined) throw new UsageError(`--title is required\n\n${TICKET_USAGE}`);
+  fields.type ??= "task";
+  setString(fields, args, "status", "status");
+  const client = await EngineClient.connect(context);
+  const detail = await client.post<TicketDetail>(
+    `/v1/projects/${encodeURIComponent(project as string)}/tickets`,
+    fields,
+  );
+  print(context, detail, [`Created ${detail.ticket.key} in ${detail.ticket.status}`]);
+  return 0;
+}
+
+async function ticketShow(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, {});
+  const [key] = positionals(args, ["the ticket's key"], TICKET_USAGE);
+  const client = await EngineClient.connect(context);
+  const detail = await client.get<TicketDetail>(`/v1/tickets/${encodeURIComponent(key as string)}`);
+  print(context, detail, showTicket(detail));
+  return 0;
+}
+
+function showTicket(detail: TicketDetail): string[] {
+  const t = detail.ticket;
+  const lines = [`${t.key}  ${t.title}`];
+  const facts: [string, unknown][] = [
+    ["project", detail.project],
+    ["status", t.status],
+    ["type", t.type],
+    ["priority", t.priority],
+    ["risk", t.risk],
+    ["agent", t.agent],
+    ["parent", t.parent],
+    ["depends on", t.depends_on?.join(", ")],
+    ["labels", t.labels?.join(", ")],
+    ["not before", t.not_before],
+    ["due", t.due],
+    ["created", t.created],
+    ["updated", t.updated],
+    ["in state since", detail.entered_at],
+  ];
+  for (const [name, value] of facts) {
+    if (value !== undefined && value !== null && value !== "") lines.push(`${name}: ${value}`);
+  }
+  if (t.body.trim() !== "") lines.push("", t.body.replace(/\n+$/, ""));
+  return lines;
+}
+
+async function ticketList(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, { status: "list", type: "list", query: "string" });
+  const [project] = positionals(args, ["the project"], TICKET_USAGE);
+  const query = new URLSearchParams();
+  const status = args.lists.get("status");
+  if (status) query.set("status", status.join(","));
+  const type = args.lists.get("type");
+  if (type) query.set("type", type.join(","));
+  const q = args.strings.get("query");
+  if (q !== undefined) query.set("q", q);
+  const search = query.size > 0 ? `?${query}` : "";
+  const client = await EngineClient.connect(context);
+  const result = await client.get<{ tickets: TicketRow[] }>(
+    `/v1/projects/${encodeURIComponent(project as string)}/tickets${search}`,
+  );
+  const rows = result.tickets.map((t) => [
+    t.key,
+    t.status,
+    t.type,
+    String(t.priority ?? ""),
+    t.title,
+  ]);
+  print(
+    context,
+    result,
+    rows.length === 0 ? ["No tickets"] : table(["KEY", "STATUS", "TYPE", "PRIO", "TITLE"], rows),
+  );
+  return 0;
+}
+
+async function ticketEdit(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, { ...FIELD_FLAGS, clear: "list" });
+  const [key] = positionals(args, ["the ticket's key"], TICKET_USAGE);
+  const fields = await ticketFields(args);
+  for (const name of args.lists.get("clear") ?? []) {
+    const field = name.replaceAll("-", "_");
+    if (!(CLEARABLE as readonly string[]).includes(field)) {
+      throw new UsageError(`--clear takes ${CLEARABLE.join(", ")}; not ${name}`);
+    }
+    if (field in fields) throw new UsageError(`${name} is both set and cleared`);
+    fields[field] = null;
+  }
+  if (Object.keys(fields).length === 0) {
+    throw new UsageError(`nothing to change\n\n${TICKET_USAGE}`);
+  }
+  const client = await EngineClient.connect(context);
+  const detail = await client.patch<TicketDetail>(
+    `/v1/tickets/${encodeURIComponent(key as string)}`,
+    fields,
+  );
+  print(context, detail, [`Updated ${detail.ticket.key}`]);
+  return 0;
+}
+
+async function ticketMove(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, {});
+  const [key, to] = positionals(args, ["the ticket's key", "the state"], TICKET_USAGE);
+  const client = await EngineClient.connect(context);
+  const before = await client.get<TicketDetail>(`/v1/tickets/${encodeURIComponent(key as string)}`);
+  const detail = await client.post<TicketDetail>(
+    `/v1/tickets/${encodeURIComponent(key as string)}/transition`,
+    { to },
+  );
+  print(context, detail, [
+    `${detail.ticket.key}: ${before.ticket.status} → ${detail.ticket.status}`,
+  ]);
+  return 0;
+}
+
+/** The editable ticket fields given on the command line (§13.3). */
+async function ticketFields(args: ParsedArgs): Promise<Record<string, unknown>> {
+  const fields: Record<string, unknown> = {};
+  setString(fields, args, "type", "type");
+  setString(fields, args, "title", "title");
+  setString(fields, args, "parent", "parent");
+  setString(fields, args, "risk", "risk");
+  setString(fields, args, "agent", "agent");
+  setString(fields, args, "not-before", "not_before");
+  setString(fields, args, "due", "due");
+  const body = args.strings.get("body");
+  const bodyFile = args.strings.get("body-file");
+  if (body !== undefined && bodyFile !== undefined) {
+    throw new UsageError("give --body or --body-file, not both");
+  }
+  if (body !== undefined) fields.body = body;
+  if (bodyFile !== undefined) {
+    fields.body = await readFile(bodyFile, "utf8").catch((error: unknown) => {
+      throw new CliError(
+        `can't read ${bodyFile}: ${error instanceof Error ? error.message : error}`,
+      );
+    });
+  }
+  const dependsOn = args.lists.get("depends-on");
+  if (dependsOn !== undefined) fields.depends_on = dependsOn;
+  const labels = args.lists.get("label");
+  if (labels !== undefined) fields.labels = labels;
+  const priority = args.strings.get("priority");
+  if (priority !== undefined) fields.priority = integer("--priority", priority);
+  return fields;
+}
+
+export async function inboxCommand(argv: readonly string[], context: CliContext): Promise<number> {
+  if (argv[0] === "dismiss") {
+    const args = parseArgs(argv.slice(1), {});
+    const [id] = positionals(args, ["the item's id"], INBOX_USAGE);
+    const client = await EngineClient.connect(context);
+    const result = await client.post<{ id: string; dismissed_at: string }>(
+      `/v1/inbox/${encodeURIComponent(id as string)}/dismiss`,
+    );
+    print(context, result, [`Dismissed ${result.id}`]);
+    return 0;
+  }
+  const args = parseArgs(argv, { project: "string" });
+  positionals(args, [], INBOX_USAGE);
+  const project = args.strings.get("project");
+  const client = await EngineClient.connect(context);
+  const result = await client.get<{ items: InboxEntry[] }>(
+    `/v1/inbox${project === undefined ? "" : `?project=${encodeURIComponent(project)}`}`,
+  );
+  const rows = result.items.map((i) => [i.kind, i.ticket ?? i.project, i.title ?? "", i.id]);
+  print(
+    context,
+    result,
+    rows.length === 0 ? ["Inbox is empty"] : table(["KIND", "TICKET", "TITLE", "ID"], rows),
+  );
+  return 0;
+}
+
+export async function workflowCommand(
+  argv: readonly string[],
+  context: CliContext,
+): Promise<number> {
+  const [sub, ...rest] = argv;
+  if (sub === "show") {
+    const args = parseArgs(rest, {});
+    const [slug] = positionals(args, ["the project"], WORKFLOW_USAGE);
+    const client = await EngineClient.connect(context);
+    const result = await client.get<{ workflow: Workflow; customised: boolean; global: boolean }>(
+      `/v1/projects/${encodeURIComponent(slug as string)}/workflow`,
+    );
+    print(context, result, showWorkflow(slug as string, result));
+    return 0;
+  }
+  if (sub === "validate") return workflowValidate(parseArgs(rest, { file: "string" }), context);
+  throw unknown("workflow", sub, WORKFLOW_USAGE);
+}
+
+function showWorkflow(
+  slug: string,
+  view: { workflow: Workflow; customised: boolean; global: boolean },
+): string[] {
+  const source = view.customised
+    ? "the project's workflow.toml"
+    : view.global
+      ? "the global workflow.toml"
+      : "the default workflow";
+  const lines = [`Workflow of ${slug} (from ${source})`, "", "States:"];
+  lines.push(
+    ...table(
+      ["ID", "NAME", "CATEGORY", "ON ENTER"],
+      view.workflow.states.map((s) => [
+        s.id,
+        s.name,
+        s.category,
+        (s.on_enter ?? [])
+          .map((e) => ("profile" in e ? `${e.effect}(${e.profile})` : e.effect))
+          .join(", "),
+      ]),
+    ).map((l) => `  ${l}`),
+  );
+  lines.push("", "Transitions:");
+  lines.push(
+    ...table(
+      ["FROM", "TO", "ACTOR", "GUARDS"],
+      view.workflow.transitions.map((t) => [
+        t.from,
+        t.to,
+        t.actor.join(", "),
+        (t.guards ?? []).join(", "),
+      ]),
+    ).map((l) => `  ${l}`),
+  );
+  return lines;
+}
+
+/**
+ * Without `--file`: the engine's view. A project whose workflow is invalid
+ * on disk keeps its last valid one, or isn't loaded; either way health lists
+ * the problem. With `--file`: the file as the project's `workflow.toml`, with
+ * the global `workflow.toml` and the profiles of this machine's config.
+ */
+async function workflowValidate(args: ParsedArgs, context: CliContext): Promise<number> {
+  const [slug] = positionals(args, ["the project"], WORKFLOW_USAGE);
+  const file = args.strings.get("file");
+  const problems: string[] = [];
+  if (file !== undefined) {
+    const text = await readFile(file, "utf8").catch((error: unknown) => {
+      throw new CliError(`can't read ${file}: ${error instanceof Error ? error.message : error}`);
+    });
+    const global = await loadGlobalConfig(context.configDir);
+    const globalWorkflow = await readFile(join(context.configDir, "workflow.toml"), "utf8").catch(
+      () => null,
+    );
+    let projectAgents: string[] = [];
+    try {
+      const client = await EngineClient.connect(context);
+      const { project } = await client.get<{ project: Project }>(
+        `/v1/projects/${encodeURIComponent(slug as string)}`,
+      );
+      projectAgents = Object.keys(project.agents ?? {});
+    } catch {
+      // Without the engine, only the global profiles count.
+    }
+    const result = loadWorkflow({
+      global: globalWorkflow,
+      project: text,
+      profiles: [...BUILTIN_PROFILES, ...Object.keys(global.agents ?? {}), ...projectAgents],
+    });
+    if (!result.ok) {
+      for (const p of result.problems) {
+        problems.push(`${p.source}${p.path ? ` ${p.path}` : ""}: ${p.message}`);
+      }
+    }
+  } else {
+    const client = await EngineClient.connect(context);
+    const health = await client.get<Health>("/v1/health");
+    const dir = `projects/${slug}`;
+    for (const f of health.problems.invalid_files) {
+      const ours =
+        f.path === dir ||
+        f.path === `${dir}/project.toml` ||
+        f.path === `${dir}/workflow.toml` ||
+        (!f.path.startsWith("projects/") && f.path.endsWith("workflow.toml"));
+      if (ours) problems.push(`${f.path}${f.field ? ` ${f.field}` : ""}: ${f.message}`);
+    }
+    if (problems.length === 0) {
+      // A project that isn't loaded and has no problem doesn't exist: a 404.
+      await client.get(`/v1/projects/${encodeURIComponent(slug as string)}/workflow`);
+    }
+  }
+  const valid = problems.length === 0;
+  print(
+    context,
+    { project: slug, valid, problems },
+    valid
+      ? [`The workflow of ${slug} is valid`]
+      : [`The workflow of ${slug} is invalid:`, ...problems.map((p) => `  - ${p}`)],
+  );
+  return valid ? 0 : 1;
+}
+
+function print(context: CliContext, json: unknown, lines: readonly string[]): void {
+  if (context.json) context.out(JSON.stringify(json));
+  else for (const line of lines) context.out(line);
+}
+
+/** Rows as aligned columns; the last column isn't padded. */
+export function table(header: readonly string[], rows: readonly (readonly string[])[]): string[] {
+  const all = [header, ...rows];
+  const widths = header.map((_, i) => Math.max(...all.map((r) => (r[i] ?? "").length)));
+  return all.map((r) =>
+    r
+      .map((cell, i) => (i === r.length - 1 ? cell : cell.padEnd(widths[i] ?? 0)))
+      .join("  ")
+      .trimEnd(),
+  );
+}
+
+function required(args: ParsedArgs, flag: string, usage: string): string {
+  const value = args.strings.get(flag);
+  if (value === undefined) throw new UsageError(`--${flag} is required\n\n${usage}`);
+  return value;
+}
+
+function setString(
+  target: Record<string, unknown>,
+  args: ParsedArgs,
+  flag: string,
+  field: string,
+): void {
+  const value = args.strings.get(flag);
+  if (value !== undefined) target[field] = value;
+}
+
+function integer(flag: string, value: string): number {
+  if (!/^-?\d+$/.test(value)) throw new UsageError(`${flag} takes a whole number, not ${value}`);
+  return Number(value);
+}
+
+function unknown(command: string, sub: string | undefined, usage: string): UsageError {
+  return new UsageError(
+    sub === undefined ? usage : `unknown command ${command} ${sub}\n\n${usage}`,
+  );
+}
