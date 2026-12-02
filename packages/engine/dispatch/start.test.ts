@@ -13,7 +13,8 @@ import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { Dispatcher } from "./dispatcher.ts";
-import { dispatchProfile, type StartRunResult } from "./start.ts";
+import { planDispatch } from "./placement.ts";
+import { dispatchProfile, type StartRunResult, startRun } from "./start.ts";
 import { SubmitError, submitRun, submitTarget } from "./submit.ts";
 
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -199,6 +200,48 @@ describe("the dispatcher (§7.1–§7.6)", () => {
     await d.stop();
     expect(store.runs()).toHaveLength(1);
     expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+  });
+});
+
+describe("a ticket that changes after it was planned", () => {
+  test("cancels the run, leaves the ticket alone and revokes the token", async () => {
+    await open({ "DASH-1": [] });
+    const runtime = fakeRuntime(single);
+    const nodes = new NodesService(single, runtime, { now: () => NOW });
+    const plan = await planDispatch(
+      store,
+      store.project("dash") as NonNullable<ReturnType<Store["project"]>>,
+      {
+        topology: single,
+        reachability: await nodes.check(),
+        now: NOW,
+      },
+    );
+    expect(plan.next?.ticket.key).toBe("DASH-1");
+    // The person moves the ticket between the plan and the start.
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "cancelled" }), "human");
+
+    const result = await startRun(
+      { store, runtime, topology: single, configDir, engineUrl: URL, now: () => NOW },
+      store.project("dash") as NonNullable<ReturnType<Store["project"]>>,
+      plan.next as NonNullable<typeof plan.next>,
+    );
+    expect(result).toMatchObject({
+      started: false,
+      run: { state: "cancelled", ended_at: NOW.toISOString() },
+    });
+    expect((result as { reason: string }).reason).toContain("the ticket can't move");
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("cancelled");
+    expect(store.runs()).toEqual([result.run]);
+    expect(result.run.error).toBeUndefined();
+    // Nothing ran on the node, and the run's token is gone from the file.
+    expect(runtime.callsOf("exec")).toEqual([]);
+    expect(runtime.callsOf("start")).toEqual([]);
+    const lines = (await Bun.file(join(dir, "runtime/runs.jsonl")).text()).trim().split("\n");
+    expect(JSON.parse(lines[0] as string)).toHaveProperty("token_sha256");
+    expect(JSON.parse(lines.at(-1) as string)).not.toHaveProperty("token_sha256");
+    // A cancelled run raises nothing in the inbox.
+    expect(inboxItems(store, NOW).filter((i) => i.ticket === "DASH-1")).toEqual([]);
   });
 });
 
