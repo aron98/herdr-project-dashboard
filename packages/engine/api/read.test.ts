@@ -200,6 +200,9 @@ describe("projects", () => {
     const gateway = await get<typeof dash>("/v1/projects/gateway/workflow");
     expect(gateway.customised).toBe(true);
     expect(gateway.workflow.states.map((s) => s.id)).toEqual(["todo", "doing", "done"]);
+    // The profiles the editor offers for effects: built-in ones and the project's own.
+    const { profiles } = await get<{ profiles: string[] }>("/v1/projects/dash/workflow");
+    expect(profiles).toEqual(expect.arrayContaining(["implementer", "reviewer"]));
     await get<ErrorBody>("/v1/projects/nope/workflow", 404);
   });
 });

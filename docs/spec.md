@@ -154,7 +154,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `human_review` | `◐` | A ticket entered the human review state |
 | `agent_blocked` | `⛔` | An agent run reports `blocked` (it is asking something) |
 | `agent_stopped` | `✕` | A run ended without submitting, or failed |
-| `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state (§6.4; informational) |
+| `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state or the one chosen in the workflow editor (§6.4; informational) |
 | `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, so it stays in `human_review` (§8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
@@ -282,7 +282,9 @@ a tab (`props: {project}`).
     in place. Its id is derived from the name (lower case, other characters
     as `_`, a `_2` suffix when taken: "QA review" is `qa_review`) and can't
     change once tickets use it, including tickets moved there from a deleted
-    state. A new state is a `todo` state and goes after the last state of its
+    state, or once another file refers to it (a schedule's `spawn_into`,
+    §5.5). Deleting a state a schedule refers to is allowed, and the editor
+    warns that the schedule's runs will fail until it is changed. A new state is a `todo` state and goes after the last state of its
     category in board order.
   - Draw a transition by dragging from one box's edge to another. Dragging to
     the same box isn't allowed.
@@ -290,7 +292,8 @@ a tab (`props: {project}`).
     category, board order, `hidden_on_board`, `collapsed`, `on_enter` effects
     (state); actors, guards (transition).
   - Delete with the Delete key or the side panel. A state that tickets are in
-    can only be deleted after choosing where those tickets go.
+    can only be deleted after choosing where those tickets go; the save sends
+    that choice (`moves`, §13.3).
 - **Validation:** runs on every change with the rules of §6.4. Problems are
   listed under the canvas and marked on the boxes and arrows they concern.
   Saving is disabled while there are problems.
@@ -1070,8 +1073,9 @@ keeps the default states. This keeps the effective workflow easy to predict.
   guards, like `agent_review → human_review` above.
 
 **Existing tickets after a workflow change:** if a ticket's state no longer
-exists, it moves to the first `todo` state and an inbox item
-`state_removed` explains why. This happens on a workflow `PUT` (§13.3),
+exists, it moves to the first `todo` state (or, on a `PUT` from the
+workflow editor, where the person chose when deleting the state, §3.1) and
+an inbox item `state_removed` explains why. This happens on a workflow `PUT` (§13.3),
 after a hand edit of a project's `workflow.toml` (§5.6), and at the engine's
 start-up for changes made while it was stopped (a global `workflow.toml`
 is read only then). While `runtime/inbox.json` is invalid, the hand-edit
@@ -2109,12 +2113,16 @@ with the author `human`:
   workflow invalid (an effect's profile removed) are a 400
   `invalid_workflow`. The engine writes `project.toml` afresh, so comments in
   it aren't kept.
-- `PUT /v1/projects/:slug/workflow` takes `{ workflow }`, the sections of a
-  `workflow.toml` (§6.4), and answers as `GET` does, plus `moved`: the
-  tickets moved to the first `todo` state because their state no longer
-  exists (`{ ticket, from, to }`), each committed as `system` with a
-  `state_removed` notice (§11). An effective workflow that doesn't validate
-  is a 400 `invalid_workflow` with the problems. A change that would move
+- `PUT /v1/projects/:slug/workflow` takes `{ workflow, moves? }`: the
+  sections of a `workflow.toml` (§6.4) and, optionally, where the tickets of
+  deleted states go, as the workflow editor chose (§3.1): an object from a
+  state id the new workflow doesn't have to one it has. It answers as `GET`
+  does, plus `moved`: the tickets moved because their state no longer exists
+  (`{ ticket, from, to }`), to the state `moves` names for theirs, else to
+  the first `todo` state, each committed as `system` with a `state_removed`
+  notice (§11). An effective workflow that doesn't validate is a 400
+  `invalid_workflow` with the problems; so is a move from a state the
+  workflow still has, or to one it doesn't (`field` under `moves`). A change that would move
   tickets while `runtime/inbox.json` is invalid is a 409 `invalid_file`,
   since their notices can't be written.
 - `POST /v1/projects/:slug/tickets` takes the editable fields (`type`,
@@ -2274,9 +2282,11 @@ Read responses (D45), all JSON objects:
   draft's: its prompt's first line). An unknown `project` is a 404.
 - `/v1/projects`, `/v1/projects/:slug`: `{ projects }`, `{ project }`, the
   settings as in `project.toml` with the `slug`.
-- `/v1/projects/:slug/workflow`: `{ project, workflow, customised, global }`:
-  the effective workflow, whether the project has its own file (otherwise the
-  editor shows it read-only, §3.1), and whether the global file is in use.
+- `/v1/projects/:slug/workflow`: `{ project, workflow, customised, global,
+  profiles }`: the effective workflow, whether the project has its own file
+  (otherwise the editor shows it read-only, §3.1), whether the global file
+  is in use, and the names of the agent profiles the project can use (§12.1, §12.2),
+  which the editor offers for effects.
 - `/v1/projects/:slug/board`: `{ project, columns, lanes }`; each lane has
   its parent (`null` for No parent), progress and `cells`, the cards per
   column in dispatch order; a card has its state (§3.1) and badges, with

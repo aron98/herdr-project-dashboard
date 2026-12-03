@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { DISMISSIBLE_INBOX_KINDS, INBOX_KINDS } from "../model/inbox.ts";
 import type { Workflow } from "../model/workflow.ts";
 import { DEFAULT_WORKFLOW } from "./default.ts";
-import { firstTodoState, remapTickets } from "./remap.ts";
+import { checkChosenMoves, firstTodoState, remapTickets } from "./remap.ts";
 
 describe("remapTickets", () => {
   test("leaves tickets in existing states alone", () => {
@@ -60,5 +60,38 @@ describe("remapTickets", () => {
     expect(firstTodoState(wf)).toBeUndefined();
     expect(remapTickets([], wf)).toEqual([]);
     expect(() => remapTickets([{ key: "A-1", status: "gone" }], wf)).toThrow("no todo state");
+  });
+});
+
+describe("remapTickets with chosen moves", () => {
+  const tickets = [
+    { key: "DASH-1", status: "qa" },
+    { key: "DASH-2", status: "blocked" },
+  ];
+
+  test("moves a removed state's tickets where the editor chose", () => {
+    const moves = remapTickets(tickets, DEFAULT_WORKFLOW, { qa: "agent_review" });
+    expect(moves.map((m) => [m.key, m.to])).toEqual([
+      ["DASH-1", "agent_review"],
+      ["DASH-2", "triage"],
+    ]);
+    expect(moves[0]?.reason).toBe(
+      "state qa no longer exists in the workflow; moved to agent_review",
+    );
+  });
+
+  test("a chosen state the workflow doesn't have falls back to the first todo state", () => {
+    expect(remapTickets(tickets, DEFAULT_WORKFLOW, { qa: "nowhere" })[0]?.to).toBe("triage");
+  });
+
+  test("checkChosenMoves names moves from existing states and to missing ones", () => {
+    expect(checkChosenMoves({ qa: "done" }, DEFAULT_WORKFLOW)).toEqual([]);
+    expect(checkChosenMoves({ todo: "done", qa: "nowhere" }, DEFAULT_WORKFLOW)).toEqual([
+      { path: "moves.todo", message: "state todo still exists" },
+      {
+        path: "moves.qa",
+        message: "tickets of qa can't go to nowhere: it isn't a state of the workflow",
+      },
+    ]);
   });
 });

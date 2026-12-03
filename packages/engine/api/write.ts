@@ -101,7 +101,13 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       );
     }
     const at = now();
-    const moved = await store.writeWorkflow(slug, parsed.data, "human", at);
+    const moved = await store.writeWorkflow(
+      slug,
+      parsed.data,
+      "human",
+      at,
+      chosenMoves(body.moves),
+    );
     // The moves raised notices; drop the ones that no longer hold (§11).
     if (moved.length > 0) await pruneStoredInbox(store, at);
     return json({
@@ -379,6 +385,21 @@ function projectOr404(store: Store, slug: string | undefined): Project {
 
 function detail(store: Store, slug: string, ticket: Ticket) {
   return ticketDetail(store, projectOr404(store, slug), ticket);
+}
+
+/**
+ * The `moves` of a workflow `PUT` (§13.3): deleted state id → the state its
+ * tickets go to, as the workflow editor chose them (§3.1). Optional.
+ */
+function chosenMoves(value: unknown): Record<string, string> {
+  if (value === undefined || value === null) return {};
+  const entries = typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : null;
+  if (entries === null || entries.some(([, to]) => typeof to !== "string")) {
+    throw invalid("invalid_workflow", "the ticket moves are invalid", [
+      { field: "moves", message: "moves maps a deleted state's id to the id of a state" },
+    ]);
+  }
+  return Object.fromEntries(entries) as Record<string, string>;
 }
 
 function invalid(code: string, message: string, problems: readonly WriteProblem[]): ApiError {

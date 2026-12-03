@@ -4,7 +4,7 @@
  */
 
 import { relative } from "node:path";
-import type { Project, Ticket, TicketType } from "@herdr-board/core";
+import { type Project, profileNames, type Ticket, type TicketType } from "@herdr-board/core";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { Store } from "../store/store.ts";
@@ -138,6 +138,8 @@ export function workflowView(store: Store, p: Project) {
     customised: store.hasProjectWorkflow(p.slug),
     /** Whether the global `workflow.toml` replaces parts of the built-in one (§6.4). */
     global: store.hasGlobalWorkflow,
+    /** The agent profiles the project can use, for the editor's effects (§3.1, §6.4). */
+    profiles: profileNames(store.global, p),
   };
 }
 

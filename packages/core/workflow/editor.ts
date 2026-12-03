@@ -38,8 +38,15 @@ export interface WorkflowEditor {
   readonly moves: Readonly<Record<string, string>>;
   /** The effective agent profile names, for validating effects (§6.4). */
   readonly profiles: readonly string[];
+  /** What other files refer to each state by id (a schedule's `spawn_into`), by state id. */
+  readonly references: Readonly<Record<string, readonly string[]>>;
   /** The problems validation found; saving is allowed only when there are none. */
   readonly problems: readonly EditorProblem[];
+  /**
+   * What saving would break elsewhere without making the workflow invalid:
+   * references to states that no longer exist. They don't disable saving.
+   */
+  readonly warnings: readonly EditorProblem[];
 }
 
 export type EditErrorCode =
@@ -63,6 +70,12 @@ export interface EditorOptions {
   tickets?: Readonly<Record<string, number>>;
   /** The effective agent profile names. */
   profiles: readonly string[];
+  /**
+   * What refers to states by id outside the workflow, by state id, such as
+   * `schedule nightly` for a schedule's `spawn_into` (§5.5). Their ids don't
+   * change on a rename, like those tickets use.
+   */
+  references?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** Starts editing `workflow` (the effective workflow of a project). */
@@ -72,7 +85,11 @@ export function createEditor(workflow: Workflow, options: EditorOptions): Workfl
     tickets: { ...options.tickets },
     moves: {},
     profiles: [...options.profiles],
+    references: Object.fromEntries(
+      Object.entries(options.references ?? {}).map(([id, what]) => [id, [...what]]),
+    ),
     problems: [],
+    warnings: [],
   });
 }
 
@@ -107,9 +124,24 @@ export function ticketCount(editor: WorkflowEditor, id: string): number {
   return count;
 }
 
-/** Whether a state's id can't change any more, because tickets use it (§3.1). */
+/**
+ * Whether a state's id can't change any more: tickets use it (§3.1), or another
+ * file refers to it, such as a schedule's `spawn_into`.
+ */
 export function isIdLocked(editor: WorkflowEditor, id: string): boolean {
-  return ticketCount(editor, id) > 0;
+  return ticketCount(editor, id) > 0 || (editor.references[id]?.length ?? 0) > 0;
+}
+
+/**
+ * The body of `PUT /v1/projects/:slug/workflow` (§13.3): the workflow file and
+ * where the tickets of deleted states go.
+ */
+export function saveBody(editor: WorkflowEditor): {
+  workflow: WorkflowFile;
+  moves: Record<string, string>;
+} {
+  const moves = Object.fromEntries(ticketMoves(editor).map(({ from, to }) => [from, to]));
+  return { workflow: toWorkflowFile(editor), moves };
 }
 
 /** The ticket moves the deleted states need: tickets of `from` go to `to`. */
@@ -186,10 +218,11 @@ export function addState(editor: WorkflowEditor, state: NewState): EditResult {
 }
 
 /**
- * Renames a state. Its id follows the new name while no tickets use it; once
- * they do, only the name changes (§3.1). The same name keeps the id, so an id
- * that wasn't derived from its name (`todo` for "To do") isn't changed by it. A changed id is changed in the
- * transitions and the layout too.
+ * Renames a state. Its id follows the new name while nothing uses it; once
+ * tickets or another file (a schedule's `spawn_into`) do, only the name
+ * changes (§3.1, {@link isIdLocked}). The same name keeps the id, so an id
+ * that wasn't derived from its name (`todo` for "To do") isn't changed by it.
+ * A changed id is changed in the transitions and the layout too.
  */
 export function renameState(editor: WorkflowEditor, id: string, name: string): EditResult {
   const index = stateIndex(editor, id);
@@ -393,7 +426,13 @@ function edit(editor: WorkflowEditor, change: (workflow: Workflow) => void): Edi
 function withValidation(editor: WorkflowEditor): WorkflowEditor {
   const result = validateWorkflow(editor.workflow, { profiles: editor.profiles });
   const problems = result.ok ? [] : result.problems.map((p) => locate(editor.workflow, p));
-  return { ...editor, problems };
+  const ids = new Set(editor.workflow.states.map((s) => s.id));
+  const warnings = Object.entries(editor.references)
+    .filter(([id]) => !ids.has(id))
+    .flatMap(([id, what]) =>
+      what.map((w) => ({ path: "", message: `${w} refers to ${id}, which no longer exists` })),
+    );
+  return { ...editor, problems, warnings };
 }
 
 /** Names the state or transition a problem's path points into. */
