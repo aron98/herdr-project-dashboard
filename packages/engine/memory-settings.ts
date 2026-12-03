@@ -1,6 +1,6 @@
 /**
  * Runtime settings that keep the engine's memory under N5's budget (spec
- * §16, D?). Bun reads them from the environment only when the process
+ * §16, D77). Bun reads them from the environment only when the process
  * starts, so the engine applies them by replacing itself (`execve`: the same
  * process id, terminal and output) once, before it loads anything else.
  *
