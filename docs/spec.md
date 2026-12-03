@@ -1100,7 +1100,8 @@ A planning run (§9.1) counts against `max_agents`. Runs count while they
 are unfinished (`starting`, `working`, `blocked`). When the project's limit
 is reached, nothing of the project starts. When only the chosen node is
 full, that ticket waits and the next ready ticket, on another node, may
-start (D52).
+start (D52). The person's restart of a run (§7.8) starts a run too, and is
+held to the same limits; the run it replaces doesn't count, as it ends.
 
 ### 7.5 Preparing the code
 
@@ -1242,7 +1243,9 @@ Profiles can point to their own template (§12.3).
     `cancelled`); a stopped run's agent, which still rests in the worktree,
     is killed; then a new run starts for the ticket on the same node, in the
     same worktree, with the profile of the ticket's state. The ticket must
-    still be in an `active` state, and doesn't move.
+    still be in an `active` state, and doesn't move. The limits (§7.4) must
+    leave room for the new run, not counting the run it replaces; else
+    nothing is ended or started.
   - **take over**: a run still under way is ended; the ticket moves back to
     the state an agent picks it up from (the source of the first agent
     transition into its state, `refined` in the default workflow; else the
@@ -1257,6 +1260,13 @@ Profiles can point to their own template (§12.3).
 
   A run still starting (no terminal yet) can't be acted on. A stopped run's
   terminal is left for the person to read, except on restart.
+
+  Actions on one ticket's runs take turns, and each acts on the run as the
+  one before left it: of two restarts at once (a double click), the second
+  finds the run no longer the latest and is refused. A restart and the
+  dispatcher take turns too, so they can't both take the last free place.
+  During start-up the actions wait until the runs left from before are
+  reconciled.
 - **Reconciliation:** at start-up and whenever a subscription starts with a
   snapshot (a new subscription after an `events` connection loss, a
   herdr-core restart, dropped events, a worker that connected again), the
@@ -1271,7 +1281,12 @@ Profiles can point to their own template (§12.3).
   stop grace, as its turn may have been missed. At start-up, a run left
   `starting` by an engine that stopped mid-start takes its terminal if one
   carries its label, and fails otherwise. The engine reconciles before it
-  starts dispatching.
+  starts dispatching. A run on a node the config no longer has fails (or
+  is `submitted`, after a submission) with an `error` that says so: its
+  terminal can no longer be listed, followed or killed, and it would
+  otherwise count against `max_agents` for good. When a project is
+  removed, its runs are no longer followed and their stop graces end; they
+  keep their states.
 - Finished run terminals are left alone, so the person can read them. They
   are removed by `cleanup`.
 
@@ -1967,7 +1982,8 @@ with the author `human`:
   that isn't its ticket's latest implementation run a 409 `not_latest`;
   restarting a run that isn't an implementation run, or whose ticket isn't
   in an `active` state, a 409 `not_restartable`, and taking one over a 409
-  `cannot_take_over`; cancelling a `submitted` or `cancelled` run a 409
+  `cannot_take_over`; restarting when the limits (§7.4) leave no room for
+  the new run a 409 `at_capacity`; cancelling a `submitted` or `cancelled` run a 409
   `not_cancellable`; taking over in a workflow without a state to go back to
   a 409 `no_target`; a terminal that can't be killed a 503
   `node_unavailable`.
