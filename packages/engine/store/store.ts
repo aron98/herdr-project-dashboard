@@ -22,6 +22,7 @@ import {
   type ProjectConfig,
   ProjectConfigSchema,
   type Review,
+  ReviewSchema,
   type Run,
   RunSchema,
   remapTickets,
@@ -63,7 +64,14 @@ import {
   type StoreProblem,
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
-import { loadDrafts, loadEnteredFile, loadInboxFile, loadReviews, loadRuns } from "./records.ts";
+import {
+  loadDrafts,
+  loadEnteredFile,
+  loadInboxFile,
+  loadReviews,
+  loadRuns,
+  ROUND_FILE,
+} from "./records.ts";
 import { FolderWatcher, slashPath } from "./watch.ts";
 
 /** What the store keeps per project besides {@link LoadedProject}. */
@@ -457,6 +465,51 @@ export class Store {
   reviews(slug: string): Review[] {
     this.get(slug);
     return [...(this.records.get(slug)?.reviews ?? [])];
+  }
+
+  /**
+   * Stores a ticket's next review round as `reviews/<KEY>/round-<n>.json`
+   * (§5.4, §8.2) and commits it as `author`. The round is one after the
+   * highest the ticket has, counting files on disk that aren't valid, so a
+   * round is never written over; `build` makes the review for it, and
+   * throws to refuse.
+   */
+  async addReview(
+    slug: string,
+    key: string,
+    build: (round: number) => Review,
+    author: Author,
+  ): Promise<Review> {
+    this.check();
+    this.get(slug);
+    return this.serial(async () => {
+      const records = this.records.get(slug);
+      if (!records) throw new UnknownProjectError(slug);
+      const dir = this.folder.ticketReviews(slug, key);
+      let round = 0;
+      for (const r of records.reviews) if (r.ticket === key && r.round > round) round = r.round;
+      for (const name of await readdir(dir).catch(() => [] as string[])) {
+        const n = Number(ROUND_FILE.exec(name)?.[1] ?? 0);
+        if (n > round) round = n;
+      }
+      const review = ReviewSchema.parse(build(round + 1));
+      if (review.ticket !== key || review.round !== round + 1) {
+        throw new Error(
+          `a review of ${key} round ${round + 1} can't be ${review.ticket} round ${review.round}`,
+        );
+      }
+      await mkdir(dir, { recursive: true });
+      await this.putFile(
+        this.folder.review(slug, key, review.round),
+        `${JSON.stringify(review, null, 2)}\n`,
+        author,
+      );
+      records.reviews = [...records.reviews, review].sort((a, b) =>
+        a.ticket < b.ticket ? -1 : a.ticket > b.ticket ? 1 : a.round - b.round,
+      );
+      this.changes.record({ kind: "ticket", project: slug, key });
+      return review;
+    });
   }
 
   /** The project's drafts (§9.1). */

@@ -93,6 +93,7 @@ function fakeRuntime(topology: Topology): FakeRuntime {
       const line = argv.join(" ");
       if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
       if (argv[0] === "test") return { code: 0 };
+      if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
       if (line.includes("rev-parse --verify")) return { code: 1 };
       if (line.includes("rev-list --count")) return { stdout: "1\n" };
       return {};
@@ -211,8 +212,8 @@ test("an engine stopped and started again during a run recovers it", async () =>
   const run = second.engine.store.run(runId);
   expect(run?.ended_at).not.toBeNull();
   expect(second.engine.store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
-  // No second run was started for the ticket.
-  expect(second.engine.store.runs()).toHaveLength(1);
+  // No second implementation run was started for the ticket (its review run may be).
+  expect(second.engine.store.runs().filter((r) => r.kind === "implement")).toHaveLength(1);
 });
 
 test("a run whose terminal ended while the engine was stopped fails at start-up", async () => {

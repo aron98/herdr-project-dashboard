@@ -253,4 +253,17 @@ Findings:
     expect(brief).not.toContain("## Latest review");
     expect(brief.endsWith("Do it.\n")).toBe(true);
   });
+
+  test("a review run's brief names the submitted commit and the diff (§8.2)", () => {
+    const brief = ticketBrief({
+      ticket: ticket("DASH-1"),
+      project: { slug: "dash", name: "Dashboard" },
+      branch: "board/DASH-1",
+      dependencies: [],
+      diff: { base: "3f2c1a0", head: "9e8d7b6" },
+    });
+    expect(brief).toContain(
+      "- Branch: board/DASH-1\n- Commit: 9e8d7b6\n- Diff: `git diff 3f2c1a0 9e8d7b6`\n",
+    );
+  });
 });

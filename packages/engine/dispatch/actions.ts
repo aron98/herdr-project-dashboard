@@ -91,7 +91,7 @@ function cancelled(run: Run, endedAt: string): Run {
 }
 
 /** Ends a run's agent; a terminal that is already gone or finished is fine. */
-async function killAgent(runtime: ActionOptions["runtime"], run: Run): Promise<void> {
+export async function killAgent(runtime: ActionOptions["runtime"], run: Run): Promise<void> {
   if (run.terminal === null) return;
   try {
     await runtime.kill(run.terminal);

@@ -4,7 +4,7 @@
  * what they do to a real clone.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { GlobalConfig } from "@herdr-board/core";
 import { type FakeCall, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
@@ -17,6 +17,8 @@ import {
   clonePath,
   prepareCheckout,
   preparePlanCheckout,
+  prepareReviewCheckout,
+  type ReviewCheckoutRequest,
   removePlanWorktree,
   worktreeOfBranch,
 } from "./checkout.ts";
@@ -214,6 +216,71 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
   });
 });
 
+describe("prepareReviewCheckout (§8.2) with the fake runtime", () => {
+  const review: ReviewCheckoutRequest = {
+    ...request,
+    brief: ({ base, head }) => `# DASH-1\n${base}..${head}\n`,
+  };
+
+  test("a fetch, the branch's head, the merge base, then a detached worktree of its own", async () => {
+    const runtime = new FakeRuntime({ topology }).onExec((_name, argv) => {
+      const line = argv.join(" ");
+      if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: HOME };
+      if (line.includes("rev-parse")) return { stdout: "9e8d7b6\n" };
+      if (line.includes("merge-base")) return { stdout: "3f2c1a0\n" };
+      return {};
+    });
+    const checkout = await prepareReviewCheckout(runtime, review);
+    expect(checkout).toEqual({
+      node: "gpu-box",
+      clone: "/home/dev/src/dash",
+      worktree: "/home/dev/.herdr-board/worktrees/dash/DASH-1-review",
+      branch: "board/DASH-1",
+      base: { ref: "origin/main", commit: "3f2c1a0" },
+      head: "9e8d7b6",
+    });
+    const wt = "/home/dev/.herdr-board/worktrees/dash/DASH-1-review";
+    expect(execs(runtime)).toEqual([
+      ["sh", "-c", 'printf "%s" "$HOME"'],
+      ["test", "-e", "/home/dev/src/dash/.git"],
+      ["git", "-C", "/home/dev/src/dash", "fetch", "--prune", "origin"],
+      [
+        "git",
+        "-C",
+        "/home/dev/src/dash",
+        "rev-parse",
+        "--verify",
+        "refs/heads/board/DASH-1^{commit}",
+      ],
+      ["git", "-C", "/home/dev/src/dash", "merge-base", "origin/main", "9e8d7b6"],
+      ["git", "-C", "/home/dev/src/dash", "worktree", "remove", "--force", wt],
+      ["git", "-C", "/home/dev/src/dash", "worktree", "prune"],
+      ["git", "-C", "/home/dev/src/dash", "worktree", "add", "--detach", wt, "9e8d7b6"],
+      ["sh", wt, "/.board/ticket.md"],
+      ["sh", wt, ".board/ticket.md", "# DASH-1\n3f2c1a0..9e8d7b6\n"],
+    ]);
+  });
+
+  test("without a clone or the ticket's branch on the node, it fails", async () => {
+    const noClone = scripted({ cloned: false, branch: false, worktrees: "" });
+    const error = await prepareReviewCheckout(noClone, review).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect(error).toMatchObject({ step: "clone", unreachable: false });
+    expect(execs(noClone).some((argv) => argv.includes("clone"))).toBe(false);
+
+    const noBranch = new FakeRuntime({ topology }).onExec((_name, argv) =>
+      argv.join(" ").includes("rev-parse")
+        ? { code: 128, stderr: "fatal: Needed a single revision" }
+        : argv[0] === "sh"
+          ? { stdout: HOME }
+          : {},
+    );
+    const missing = await prepareReviewCheckout(noBranch, review).catch((e: unknown) => e);
+    expect(missing).toMatchObject({ step: "worktree" });
+    expect((missing as Error).message).toContain("Needed a single revision");
+  });
+});
+
 describe("prepareCheckout (§7.5) running git on this machine", () => {
   let root: string;
   let home: string;
@@ -249,7 +316,8 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
   }
 
   beforeEach(async () => {
-    root = await tempDir();
+    // Resolved, as git reports it (on macOS the temporary folder is behind a symlink).
+    root = await realpath(await tempDir());
     home = join(root, "home");
     origin = join(root, "origin");
     await must(["mkdir", "-p", home, origin]);
@@ -326,5 +394,72 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
     expect(
       await must(["git", "-C", checkout.clone, "worktree", "list", "--porcelain"]),
     ).not.toContain("plan-r_abc");
+  });
+
+  test("a review worktree is detached at the submitted commit; a commit in it doesn't move the branch", async () => {
+    const runtime = new FakeRuntime({ topology }).onExec((_node, argv, options) =>
+      sh(argv, options.cwd),
+    );
+    const project = { slug: "dash", repo: origin, base_branch: "main", nodes: {} };
+    const work = await prepareCheckout(runtime, { ...request, project });
+    await must(["git", "-C", work.worktree, "commit", "-q", "--allow-empty", "-m", "Work"]);
+    const head = (await must(["git", "-C", work.worktree, "rev-parse", "HEAD"])).trim();
+    const main = (await must(["git", "-C", origin, "rev-parse", "main"])).trim();
+
+    const briefs: { base: string; head: string }[] = [];
+    const review = await prepareReviewCheckout(runtime, {
+      ...request,
+      project,
+      brief: (diff) => {
+        briefs.push(diff);
+        return "# Review DASH-1\n";
+      },
+    });
+    expect(review).toMatchObject({
+      worktree: join(home, ".herdr-board/worktrees/dash/DASH-1-review"),
+      branch: "board/DASH-1",
+      base: { ref: "origin/main", commit: main },
+      head,
+    });
+    expect(briefs).toEqual([{ base: main, head }]);
+    expect(await readFile(join(review.worktree, ".board/ticket.md"), "utf8")).toBe(
+      "# Review DASH-1\n",
+    );
+    expect((await must(["git", "-C", review.worktree, "rev-parse", "HEAD"])).trim()).toBe(head);
+    expect((await must(["git", "-C", review.worktree, "branch", "--show-current"])).trim()).toBe(
+      "",
+    );
+    expect(await must(["git", "-C", review.worktree, "status", "--porcelain"])).toBe("");
+
+    // A commit in the review worktree doesn't move the ticket's branch.
+    await must(["git", "-C", review.worktree, "commit", "-q", "--allow-empty", "-m", "Sneaky"]);
+    expect((await must(["git", "-C", work.worktree, "rev-parse", "board/DASH-1"])).trim()).toBe(
+      head,
+    );
+
+    // The next round replaces the review worktree, at the new head.
+    await must(["git", "-C", work.worktree, "commit", "-q", "--allow-empty", "-m", "Rework"]);
+    const reworked = (await must(["git", "-C", work.worktree, "rev-parse", "HEAD"])).trim();
+    const again = await prepareReviewCheckout(runtime, {
+      ...request,
+      project,
+      brief: () => "# Round 2\n",
+    });
+    expect(again.head).toBe(reworked);
+    expect((await must(["git", "-C", again.worktree, "rev-parse", "HEAD"])).trim()).toBe(reworked);
+    expect(await must(["git", "-C", again.worktree, "log", "-1", "--format=%s"])).toBe("Rework\n");
+
+    // The implementer commits after its submission: the review reads the
+    // commit it submitted, not the branch's head.
+    await must(["git", "-C", work.worktree, "commit", "-q", "--allow-empty", "-m", "After"]);
+    const third = await prepareReviewCheckout(runtime, {
+      ...request,
+      project,
+      commit: reworked,
+      brief: () => "# Round 3\n",
+    });
+    expect(third.head).toBe(reworked);
+    expect((await must(["git", "-C", third.worktree, "rev-parse", "HEAD"])).trim()).toBe(reworked);
+    expect(await must(["git", "-C", third.worktree, "log", "-1", "--format=%s"])).toBe("Rework\n");
   });
 });

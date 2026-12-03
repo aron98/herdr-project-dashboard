@@ -35,7 +35,8 @@ interface Schema<T> {
       };
 }
 
-const ROUND_FILE = /^round-([1-9][0-9]*)\.json$/;
+/** `round-<n>.json`, a review round's file name (§5.4). */
+export const ROUND_FILE = /^round-([1-9][0-9]*)\.json$/;
 
 /** A project's review rounds (§5.4), from `reviews/<KEY>/round-<n>.json`. */
 export async function loadReviews(
