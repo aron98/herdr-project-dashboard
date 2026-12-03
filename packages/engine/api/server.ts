@@ -107,9 +107,14 @@ export interface ServerOptions {
   delivery?: StartRunOptions["delivery"];
 }
 
-/** Starts a run again (`POST /v1/runs/:id/restart`, §7.8); the dispatcher. */
+/**
+ * Starts runs outside a pass, in the dispatcher's turn (D60): a run again
+ * (`POST /v1/runs/:id/restart`, §7.8) and a planning run
+ * (`POST /v1/projects/:slug/plan`, §9.1). The dispatcher.
+ */
 export interface RunStarter {
   restart(run: Run): Promise<StartRunResult>;
+  plan(project: Project, prompt: string): Promise<StartRunResult>;
 }
 
 /**

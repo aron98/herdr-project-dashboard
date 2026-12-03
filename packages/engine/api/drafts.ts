@@ -20,9 +20,7 @@ import {
   type Run,
 } from "@herdr-board/core";
 import { removePlanWorktree } from "../dispatch/checkout.ts";
-import { PlanError, startPlanRun } from "../dispatch/plan.ts";
-import type { NodesResponse } from "../nodes/service.ts";
-import { Topology } from "../nodes/topology.ts";
+import { PlanError } from "../dispatch/plan.ts";
 import type { Store } from "../store/store.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
 import type { Router } from "./router.ts";
@@ -38,8 +36,6 @@ const PLAN_STATUS: Record<PlanError["code"], number> = {
 export function draftRoutes(router: Router, context: ApiContext): void {
   const { store } = context;
   const now = () => context.now?.() ?? new Date();
-  /** Planning runs start one at a time, so two can't both pass the capacity check. */
-  let starting: Promise<unknown> = Promise.resolve();
   /** Runs whose draft is being written, so one run can't submit two at once. */
   const submitting = new Set<string>();
 
@@ -51,37 +47,14 @@ export function draftRoutes(router: Router, context: ApiContext): void {
     if (typeof prompt !== "string" || prompt.trim() === "") {
       throw badRequest("invalid_request", "a planning run needs a prompt", { field: "prompt" });
     }
-    const { runtime, configDir, engineUrl } = context;
-    if (!runtime || configDir === undefined || engineUrl === undefined) {
-      throw new ApiError(503, "unavailable", "the engine has no node runtime to start runs");
+    const dispatcher = context.dispatcher;
+    if (!dispatcher || !context.runtime) {
+      throw new ApiError(503, "unavailable", "the engine can't start runs");
     }
-    const topology = context.nodes?.topology ?? Topology.fromConfig(store.global);
-    let reachability: NodesResponse | undefined = context.nodes?.latest();
-    if (reachability === undefined && context.nodes) {
-      reachability = await context.nodes.check().catch(() => undefined);
-    }
-    const start = starting.then(() =>
-      startPlanRun(
-        {
-          store,
-          runtime,
-          topology,
-          configDir,
-          engineUrl: engineUrl(),
-          now,
-          reachability,
-          ...(context.delivery ? { delivery: context.delivery } : {}),
-        },
-        store.project(project.slug) ?? project,
-        prompt,
-      ),
-    );
-    starting = start.catch(() => {});
     try {
-      const result = await start;
-      if (result.started) {
-        result.delivered.catch((error: unknown) => console.error(`run ${result.run.id}:`, error));
-      }
+      // In the dispatcher's turn, so the capacity check can't race a pass
+      // or a restart (§7.4, D60).
+      const result = await dispatcher.plan(project, prompt);
       return json({ run: result.run }, 201);
     } catch (error) {
       if (error instanceof PlanError) {
@@ -107,13 +80,14 @@ export function draftRoutes(router: Router, context: ApiContext): void {
           ...(run.submitted_at !== undefined ? { submitted_at: run.submitted_at } : {}),
         });
       }
-      const tickets = parseTickets(await readJson(request));
-      const project = store.project(run.project);
-      if (!project) throw notFound(`unknown project: ${run.project}`, { project: run.project });
-      const problems = checkDraft(tickets, store.tickets(project.slug));
-      if (problems.length > 0) throw invalidDraft(problems);
+      // Set before the first await, so two submissions at once can't both pass.
       submitting.add(run.id);
       try {
+        const tickets = parseTickets(await readJson(request));
+        const project = store.project(run.project);
+        if (!project) throw notFound(`unknown project: ${run.project}`, { project: run.project });
+        const problems = checkDraft(tickets, store.tickets(project.slug));
+        if (problems.length > 0) throw invalidDraft(problems);
         const at = now();
         const prompt = run.prompt ?? "";
         const draft: Draft = {

@@ -3,13 +3,14 @@
  * least every 30 seconds, it starts runs for the ready tickets of every
  * project, in dispatch order, while the limits allow.
  */
-import type { Run } from "@herdr-board/core";
+import type { Project, Run } from "@herdr-board/core";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { restartRun } from "./actions.ts";
 import { planDispatch } from "./placement.ts";
+import { startPlanRun } from "./plan.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 /** How often the dispatcher looks at least (§7.1). */
@@ -44,8 +45,8 @@ export class Dispatcher {
   private again = false;
   private stopped = false;
   /**
-   * Passes and restarts take turns, so each checks the limits (§7.4) with the
-   * runs the one before started.
+   * Passes, restarts and planning starts take turns, so each checks the
+   * limits (§7.4) with the runs the one before started (D60).
    */
   private turn: Promise<unknown> = Promise.resolve();
   /** Background task deliveries (`task = "send"`). */
@@ -100,6 +101,21 @@ export class Dispatcher {
     return result;
   }
 
+  /**
+   * Starts a planning run for `prompt` (§9.1, `POST /v1/projects/:slug/plan`)
+   * in the dispatcher's turn, so its capacity check can't race a pass or a
+   * restart. Throws a `PlanError` when the run can't start.
+   */
+  async plan(project: Project, prompt: string): Promise<StartRunResult> {
+    const result = await this.inTurn(async () => {
+      const reachability = await this.reachability();
+      const current = this.options.store.project(project.slug) ?? project;
+      return startPlanRun({ ...this.startOptions(), reachability }, current, prompt);
+    });
+    if (result.started) this.track(result.delivered);
+    return result;
+  }
+
   /** Resolves once every `send` task delivery started so far has settled; for tests. */
   async delivered(): Promise<void> {
     while (this.deliveries.size > 0) await Promise.allSettled([...this.deliveries]);
@@ -136,14 +152,7 @@ export class Dispatcher {
   private async passOnce(): Promise<StartRunResult[]> {
     const { store, nodes } = this.options;
     const results: StartRunResult[] = [];
-    let reachability: NodesResponse | undefined = nodes.latest();
-    if (reachability === undefined) {
-      try {
-        reachability = await nodes.check();
-      } catch (error) {
-        this.onError(error);
-      }
-    }
+    const reachability = await this.reachability();
     for (const listed of store.projects()) {
       for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
         const project = store.project(listed.slug);
@@ -162,6 +171,19 @@ export class Dispatcher {
       }
     }
     return results;
+  }
+
+  /** The latest node check (§7.3), or a new one when there is none yet. */
+  private async reachability(): Promise<NodesResponse | undefined> {
+    const { nodes } = this.options;
+    const latest = nodes.latest();
+    if (latest !== undefined) return latest;
+    try {
+      return await nodes.check();
+    } catch (error) {
+      this.onError(error);
+      return undefined;
+    }
   }
 
   private startOptions(): StartRunOptions {

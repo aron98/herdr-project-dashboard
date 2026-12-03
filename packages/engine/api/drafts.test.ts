@@ -8,6 +8,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Draft, DraftTicket, GlobalConfig, Run, Ticket } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { Dispatcher } from "../dispatch/dispatcher.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
@@ -24,6 +25,7 @@ let store: Store;
 let server: EngineServer;
 let runtime: FakeRuntime;
 let nodes: NodesService;
+let dispatcher: Dispatcher;
 
 const TICKET_7 = (deps = "") =>
   [
@@ -48,7 +50,11 @@ function git(fail?: string) {
   };
 }
 
-async function open(global: GlobalConfig = {}, ticket7 = TICKET_7()): Promise<void> {
+async function open(
+  global: GlobalConfig = {},
+  ticket7 = TICKET_7(),
+  more: Record<string, string> = {},
+): Promise<void> {
   dir = await tempDir();
   configDir = await tempDir();
   await mkdir(join(dir, "projects/dash/tickets"), { recursive: true });
@@ -57,6 +63,9 @@ async function open(global: GlobalConfig = {}, ticket7 = TICKET_7()): Promise<vo
     'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\nbase_branch = "main"\n',
   );
   await writeFile(join(dir, "projects/dash/tickets/DASH-7.md"), ticket7);
+  for (const [key, file] of Object.entries(more)) {
+    await writeFile(join(dir, `projects/dash/tickets/${key}.md`), file);
+  }
   const config: GlobalConfig = {
     worktree_root: "/work",
     agents: { planner: { argv: ["fake-planner"] } },
@@ -66,6 +75,15 @@ async function open(global: GlobalConfig = {}, ticket7 = TICKET_7()): Promise<vo
   const topology = Topology.fromConfig(config);
   runtime = new FakeRuntime({ topology }).onExec(git());
   nodes = new NodesService(topology, runtime, { now: () => NOW });
+  dispatcher = new Dispatcher({
+    store,
+    runtime,
+    nodes,
+    configDir,
+    engineUrl: () => server.url.origin,
+    now: () => NOW,
+    onError: () => {},
+  });
   server = startServer({
     store,
     humanToken: TOKEN,
@@ -74,6 +92,7 @@ async function open(global: GlobalConfig = {}, ticket7 = TICKET_7()): Promise<vo
     nodes,
     configDir,
     now: () => NOW,
+    dispatcher,
   });
 }
 
@@ -82,6 +101,7 @@ beforeEach(() => {
   configDir = "";
 });
 afterEach(async () => {
+  await dispatcher?.stop();
   await server?.stop();
   await store?.close();
   if (dir) await removeDir(dir);
@@ -210,6 +230,70 @@ describe("POST /v1/projects/:slug/plan", () => {
     );
     expect(error.error.code).toBe("at_capacity");
     expect(store.runs()).toHaveLength(1);
+  });
+
+  test("takes turns with dispatcher passes and restarts, so only one of them gets the last slot", async () => {
+    const ticket = (key: string, status: string) =>
+      [
+        "---",
+        `key: ${key}`,
+        "type: task",
+        `title: Ticket ${key}`,
+        `status: ${status}`,
+        "created: 2026-11-30T10:00:00Z",
+        "updated: 2026-11-30T10:00:00Z",
+        "---",
+        "Do it.",
+        "",
+      ].join("\n");
+    await open({ max_agents: 1 }, TICKET_7(), {
+      "DASH-8": ticket("DASH-8", "refined"),
+      "DASH-9": ticket("DASH-9", "in_progress"),
+    });
+    const failed = await store.writeRun({
+      id: "r_old",
+      kind: "implement",
+      project: "dash",
+      ticket: "DASH-9",
+      profile: "implementer",
+      node: "self",
+      terminal: null,
+      worktree: "/work/dash/DASH-9",
+      branch: "board/DASH-9",
+      state: "failed",
+      error: "it stopped",
+      started_at: "2026-12-01T11:00:00Z",
+      ended_at: "2026-12-01T11:30:00Z",
+    });
+    // Hold every run's recording, so that each start has checked the limits
+    // before any of them is recorded, unless they take turns.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const writeRun = store.writeRun.bind(store);
+    store.writeRun = async (...args) => {
+      await held;
+      return writeRun(...args);
+    };
+    const planned = fetch(new URL("/v1/projects/dash/plan", server.url), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "Plan it" }),
+    });
+    await Bun.sleep(20);
+    const passed = dispatcher.pass();
+    const restarted = dispatcher.restart(failed).catch((error: unknown) => error);
+    await Bun.sleep(20);
+    release();
+    const response = await planned;
+    await passed;
+    const restart = await restarted;
+    expect(response.status).toBe(201);
+    const active = store.runs().filter((r) => r.state === "starting" || r.state === "working");
+    expect(active.map((r) => r.kind)).toEqual(["plan"]);
+    expect(store.ticket("dash", "DASH-8")?.status).toBe("refined");
+    expect(restart).toMatchObject({ code: "at_capacity" });
   });
 
   test("a checkout that fails fails the run with its error", async () => {
