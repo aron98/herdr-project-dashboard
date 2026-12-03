@@ -5,8 +5,10 @@
 import {
   type AcceptanceCriterion,
   allowedTransitions,
+  type Decision,
   extractAcceptanceCriteria,
   type Project,
+  type Review,
   type TargetCheck,
   TICKET_TYPES,
   type Ticket,
@@ -80,6 +82,10 @@ export interface TicketDetail {
   dependents: Related[];
   /** Its children (tickets naming it as `parent`), in key order. */
   children: Related[];
+  /** Its review rounds (§5.4), oldest first (the Review tab shows the latest first). */
+  reviews: Review[];
+  /** The person's decisions in human review (§8.4), oldest first. */
+  decisions: Decision[];
 }
 
 export function ticketDetail(store: Store, project: Project, ticket: Ticket): TicketDetail {
@@ -110,6 +116,8 @@ export function ticketDetail(store: Store, project: Project, ticket: Ticket): Ti
     dependencies: (ticket.depends_on ?? []).map(related),
     dependents: byKeyOrder(tickets.filter((t) => (t.depends_on ?? []).includes(ticket.key))),
     children: byKeyOrder(tickets.filter((t) => t.parent === ticket.key)),
+    reviews: store.reviews(project.slug).filter((r) => r.ticket === ticket.key),
+    decisions: store.decisions(project.slug).filter((d) => d.ticket === ticket.key),
   };
 }
 

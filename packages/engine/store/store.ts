@@ -10,6 +10,8 @@ import {
   BUILTIN_PROFILES,
   type ChosenMoves,
   checkChosenMoves,
+  type Decision,
+  DecisionSchema,
   type Draft,
   durationMs,
   type EnteredFile,
@@ -67,6 +69,9 @@ import {
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
 import {
+  byTicketAndNumber,
+  DECISION_FILE,
+  loadDecisions,
   loadDrafts,
   loadEnteredFile,
   loadInboxFile,
@@ -79,6 +84,8 @@ import { FolderWatcher, slashPath } from "./watch.ts";
 /** What the store keeps per project besides {@link LoadedProject}. */
 interface ProjectRecords {
   reviews: Review[];
+  /** Human decisions (§8.4), by ticket and number. */
+  decisions: Decision[];
   drafts: Draft[];
   /** When each ticket entered its current state, where known (§11). */
   entered: Map<string, string>;
@@ -511,6 +518,55 @@ export class Store {
       );
       this.changes.record({ kind: "ticket", project: slug, key });
       return review;
+    });
+  }
+
+  /** The project's human decisions (§5.4, §8.4), by ticket and number. */
+  decisions(slug: string): Decision[] {
+    this.get(slug);
+    return [...(this.records.get(slug)?.decisions ?? [])];
+  }
+
+  /**
+   * Stores a ticket's next human decision as `reviews/<KEY>/decision-<n>.json`
+   * (§5.4, §8.4) and commits it as `author`. The number is one after the
+   * highest the ticket has, counting files on disk that aren't valid, so a
+   * decision is never written over; `build` makes the decision for it.
+   */
+  async addDecision(
+    slug: string,
+    key: string,
+    build: (number: number) => Decision,
+    author: Author,
+  ): Promise<Decision> {
+    this.check();
+    this.get(slug);
+    return this.serial(async () => {
+      const records = this.records.get(slug);
+      if (!records) throw new UnknownProjectError(slug);
+      const dir = this.folder.ticketReviews(slug, key);
+      let number = 0;
+      for (const d of records.decisions)
+        if (d.ticket === key && d.number > number) number = d.number;
+      for (const name of await readdir(dir).catch(() => [] as string[])) {
+        const n = Number(DECISION_FILE.exec(name)?.[1] ?? 0);
+        if (n > number) number = n;
+      }
+      const decision = DecisionSchema.parse(build(number + 1));
+      if (decision.ticket !== key || decision.number !== number + 1) {
+        throw new Error(
+          `decision ${number + 1} of ${key} can't be ${decision.ticket}'s decision ${decision.number}`,
+        );
+      }
+      await mkdir(dir, { recursive: true });
+      await this.putFile(
+        this.folder.decision(slug, key, decision.number),
+        `${JSON.stringify(decision, null, 2)}\n`,
+        author,
+      );
+      records.decisions = [...records.decisions, decision].sort(byTicketAndNumber);
+      this.changes.record({ kind: "ticket", project: slug, key });
+      return decision;
     });
   }
 
@@ -1603,20 +1659,24 @@ export class Store {
     }
   }
 
-  /** Reads a project's review rounds again; each ticket whose rounds changed goes to the feed. */
+  /**
+   * Reads a project's review rounds and human decisions again; each ticket
+   * whose rounds or decisions changed goes to the feed.
+   */
   private async reloadReviews(slug: string): Promise<void> {
     const records = this.records.get(slug);
     if (!records) return;
     this.clearProblems(`${PROJECTS_DIR}/${slug}/${REVIEWS_DIR}/`);
-    const before = new Map<string, string>();
-    for (const r of records.reviews) {
-      before.set(r.ticket, `${before.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
-    }
-    records.reviews = await loadReviews(this.folder, slug, (p) => this.addProblem(p));
-    const after = new Map<string, string>();
-    for (const r of records.reviews) {
-      after.set(r.ticket, `${after.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
-    }
+    const byTicket = (list: readonly { ticket: string }[]) => {
+      const map = new Map<string, string>();
+      for (const r of list) map.set(r.ticket, `${map.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
+      return map;
+    };
+    const before = byTicket([...records.reviews, ...records.decisions]);
+    const report = (p: StoreProblem) => this.addProblem(p);
+    records.reviews = await loadReviews(this.folder, slug, report);
+    records.decisions = await loadDecisions(this.folder, slug, report);
+    const after = byTicket([...records.reviews, ...records.decisions]);
     const keys = new Set([...before.keys(), ...after.keys()]);
     for (const key of [...keys].sort()) {
       if (before.get(key) !== after.get(key)) {
@@ -2028,6 +2088,7 @@ async function loadRecords(
   }
   return {
     reviews: await loadReviews(folder, slug, report),
+    decisions: await loadDecisions(folder, slug, report),
     drafts: await loadDrafts(folder, slug, report),
     entered,
   };

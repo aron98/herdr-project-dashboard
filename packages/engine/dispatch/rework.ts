@@ -1,14 +1,17 @@
 /**
- * Rework runs (§8.3): after a rejected review with rounds left, the system
- * moves the ticket back to its `active` state (`in_progress` in the default
- * workflow), and the dispatcher starts a rework run there with the profile
- * of the ticket's latest implementation run, on its node and in the same
+ * Rework runs (§8.3, §8.4): after a rejected review with rounds left, the
+ * system moves the ticket back to its `active` state (`in_progress` in the
+ * default workflow); after "Request changes" in human review, the person
+ * does. The dispatcher then starts a rework run there with the profile of
+ * the ticket's latest implementation run, on its node and in the same
  * worktree. Its `.board/ticket.md` and task include the review's findings
- * (§7.5, §7.7).
+ * and the person's comment (§7.5, §7.7).
  */
 import {
   chooseNode,
   isRunInProgress,
+  latestDecision,
+  latestReview,
   type Project,
   type Run,
   reworkNeeded,
@@ -32,7 +35,7 @@ export interface ReworkCandidate extends DispatchCandidate {
 }
 
 /**
- * The project's next rework run (§8.3): the first ticket, in key order, that
+ * The project's next rework run (§8.3, §8.4): the first ticket, in key order, that
  * needs one ({@link reworkNeeded}) and has no other run under way, whose
  * node (its latest implementation run's, §7.3 without one) is a reachable
  * worker with room (§7.4). An implementation agent resting after its
@@ -47,14 +50,13 @@ export function planRework(
   const settings = effectiveSettings(store, project);
   const runs = store.runs().filter((r) => r.project === project.slug);
   const reviews = store.reviews(project.slug);
+  const decisions = store.decisions(project.slug);
   for (const ticket of store.tickets(project.slug)) {
-    const latest = reviews
-      .filter((r) => r.ticket === ticket.key)
-      .reduce<(typeof reviews)[number] | undefined>(
-        (best, r) => (best === undefined || r.round > best.round ? r : best),
-        undefined,
-      );
-    if (!reworkNeeded(ticket, project.workflow, runs, latest, settings.maxRounds)) continue;
+    const latest = latestReview(reviews, ticket.key);
+    const decision = latestDecision(decisions, ticket.key);
+    if (!reworkNeeded(ticket, project.workflow, runs, latest, settings.maxRounds, decision)) {
+      continue;
+    }
     const own = runs.filter((r) => r.ticket === ticket.key && isRunInProgress(r));
     const replaced = own.filter((r) => r.kind === "implement" && r.submitted_at !== undefined);
     // Another run under way (one not yet submitted, or one still starting) waits.

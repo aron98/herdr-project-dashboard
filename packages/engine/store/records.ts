@@ -1,12 +1,14 @@
 /**
- * Records the engine reads besides tickets and schedules (§5.1): review rounds
- * and drafts in each project's folder, and the run records and inbox file in
+ * Records the engine reads besides tickets and schedules (§5.1): review rounds,
+ * human decisions and drafts in each project's folder, and the run records and inbox file in
  * `runtime/`. A file or line that can't be used is skipped and reported
  * (§5.6); it never stops the engine.
  */
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import {
+  type Decision,
+  DecisionSchema,
   type Draft,
   DraftSchema,
   type EnteredFile,
@@ -67,6 +69,43 @@ export async function loadReviews(
   return reviews.sort((a, b) =>
     a.ticket < b.ticket ? -1 : a.ticket > b.ticket ? 1 : a.round - b.round,
   );
+}
+
+/** `decision-<n>.json`, a human decision's file name (§5.4, §8.4). */
+export const DECISION_FILE = /^decision-([1-9][0-9]*)\.json$/;
+
+/** A project's human decisions (§5.4, §8.4), from `reviews/<KEY>/decision-<n>.json`. */
+export async function loadDecisions(
+  folder: DataFolder,
+  slug: string,
+  report: Report,
+): Promise<Decision[]> {
+  const decisions: Decision[] = [];
+  const keys = (await entries(folder.reviews(slug))).filter((e) => e.isDirectory());
+  for (const key of keys.map((e) => e.name).sort()) {
+    const dir = folder.ticketReviews(slug, key);
+    for (const name of (await entries(dir)).filter((e) => e.isFile()).map((e) => e.name)) {
+      const number = DECISION_FILE.exec(name);
+      if (!number) continue;
+      const path = join(dir, name);
+      const decision = await readJsonFile(folder, path, DecisionSchema, report);
+      if (!decision) continue;
+      if (decision.ticket !== key || decision.number !== Number(number[1])) {
+        report({
+          path: relative(folder.root, path),
+          message: `a decision file is reviews/<KEY>/decision-<n>.json for its ticket and number (${decision.ticket}, ${decision.number})`,
+        });
+        continue;
+      }
+      decisions.push(decision);
+    }
+  }
+  return decisions.sort(byTicketAndNumber);
+}
+
+/** Decisions by ticket, then number. */
+export function byTicketAndNumber(a: Decision, b: Decision): number {
+  return a.ticket < b.ticket ? -1 : a.ticket > b.ticket ? 1 : a.number - b.number;
 }
 
 /** A project's drafts (§9.1), from `drafts/<id>.json`. */

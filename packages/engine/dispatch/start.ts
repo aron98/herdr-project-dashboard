@@ -7,10 +7,13 @@ import { randomBytes } from "node:crypto";
 import {
   canTransition,
   chooseNode,
+  latestDecision,
+  latestReview,
   type Project,
   type PromptContext,
   type ResolvedProfile,
   type Run,
+  requestedChanges,
   resolveProfile,
   SELF_NODE,
   type Ticket,
@@ -267,15 +270,18 @@ export function deliver(
   );
 }
 
-/** What the task prompt needs (§7.7): the ticket, and the rejected review a rework run fixes. */
+/**
+ * What the task prompt needs (§7.7): the ticket, the rejected review a
+ * rework run fixes, and the person's comment from "Request changes" (§8.4)
+ * when it is the latest word on the ticket.
+ */
 function promptContext(store: Store, project: Project, ticket: Ticket): PromptContext {
-  const latest = store
-    .reviews(project.slug)
-    .filter((r) => r.ticket === ticket.key)
-    .reduce<ReturnType<Store["reviews"]>[number] | undefined>(
-      (best, r) => (best === undefined || r.round > best.round ? r : best),
-      undefined,
-    );
+  const latest = latestReview(store.reviews(project.slug), ticket.key);
+  const comment = requestedChanges(
+    ticket.key,
+    latest,
+    latestDecision(store.decisions(project.slug), ticket.key),
+  );
   return {
     kind: "implement",
     ticket: { key: ticket.key, title: ticket.title },
@@ -283,6 +289,7 @@ function promptContext(store: Store, project: Project, ticket: Ticket): PromptCo
     ...(latest && latest.verdict === "reject"
       ? { review: { round: latest.round, findings: latest.findings, criteria: latest.criteria } }
       : {}),
+    ...(comment ? { comment } : {}),
   };
 }
 
