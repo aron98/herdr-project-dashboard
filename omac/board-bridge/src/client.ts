@@ -1,0 +1,352 @@
+/**
+ * The `board` commands inside the sandbox (spec §7.9): `submit`,
+ * `review submit`, `ticket new`, `draft submit` and `ticket show`, with the
+ * same arguments as the `board` CLI (§13.4). They call the sidecar through
+ * omac's facade (`OMAC_BOARD_BRIDGE_BASE`, `OMAC_FACADE_TOKEN`), never the
+ * engine, and hold no board token: the sidecar adds the run's.
+ */
+import { readFile } from "node:fs/promises";
+
+export const USAGE = `Usage: board [--json] <command> …   (board-bridge, inside an omac sandbox)
+
+Commands:
+  submit <KEY> --summary "<one line>"         Finish an implementation run
+  review submit <KEY> --file review.json      Submit a review
+  draft submit --file draft.json              Submit a planning run's draft
+  ticket new [<project>] --discovered-from <KEY> --title <text> [fields]
+                                              Report a problem found on the way
+  ticket show <KEY>                           Read a ticket
+
+Fields for ticket new:
+  --type <epic|story|task|bug>   --body <text> | --body-file <path>
+  --parent <KEY>   --depends-on <KEY,…>   --label <label,…>
+  --priority <1-4>   --risk <low|medium|high>
+
+Only these commands work in the sandbox; the engine gets them through the
+board-bridge omac skill.`;
+
+export interface ClientContext {
+  env: Record<string, string | undefined>;
+  out: (text: string) => void;
+  err: (text: string) => void;
+  fetch?: typeof fetch;
+  readFile?: (path: string) => Promise<string>;
+}
+
+/** A command that failed: the message, and the exit code (2 for usage). */
+export class ClientError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode = 1,
+    readonly body?: unknown,
+  ) {
+    super(message);
+    this.name = "ClientError";
+  }
+}
+
+type FlagKind = "string" | "list";
+
+interface Args {
+  positionals: string[];
+  flags: Map<string, string>;
+  lists: Map<string, string[]>;
+}
+
+function usage(message: string): ClientError {
+  return new ClientError(`${message}\n\n${USAGE}`, 2);
+}
+
+/** `--name value` and `--name=value`; `--` ends the flags; unknown flags are refused. */
+export function parseArgs(argv: readonly string[], spec: Readonly<Record<string, FlagKind>>): Args {
+  const args: Args = { positionals: [], flags: new Map(), lists: new Map() };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    if (arg === "--") {
+      args.positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (!arg.startsWith("-") || arg === "-") {
+      args.positionals.push(arg);
+      continue;
+    }
+    const eq = arg.indexOf("=");
+    const name = arg.startsWith("--") ? arg.slice(2, eq === -1 ? undefined : eq) : "";
+    const kind = spec[name];
+    if (kind === undefined) throw usage(`unknown option ${eq === -1 ? arg : arg.slice(0, eq)}`);
+    const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
+    if (value === undefined) throw usage(`--${name} needs a value`);
+    if (kind === "string") {
+      if (args.flags.has(name)) throw usage(`--${name} is given twice`);
+      args.flags.set(name, value);
+    } else {
+      const items = value
+        .split(",")
+        .map((v) => v.trim())
+        .filter((v) => v !== "");
+      args.lists.set(name, [...(args.lists.get(name) ?? []), ...items]);
+    }
+  }
+  return args;
+}
+
+function positionals(args: Args, min: number, max: number, what: string): string[] {
+  if (args.positionals.length < min) throw usage(`missing ${what}`);
+  if (args.positionals.length > max) {
+    throw usage(`unexpected argument ${args.positionals[max]}`);
+  }
+  return args.positionals;
+}
+
+/** A client of the sidecar, through omac's facade. */
+export class BridgeClient {
+  constructor(
+    readonly base: string,
+    private readonly facadeToken: string | undefined,
+    private readonly fetcher: typeof fetch = fetch,
+  ) {}
+
+  static fromEnv(context: ClientContext): BridgeClient {
+    const base = context.env.OMAC_BOARD_BRIDGE_BASE;
+    if (!base) {
+      throw new ClientError(
+        "OMAC_BOARD_BRIDGE_BASE is not set: this board command works only inside an omac " +
+          "sandbox with the board-bridge skill",
+      );
+    }
+    return new BridgeClient(
+      base.replace(/\/+$/, ""),
+      context.env.OMAC_FACADE_TOKEN,
+      context.fetch ?? fetch,
+    );
+  }
+
+  async call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (this.facadeToken) headers["x-omac-facade-token"] = this.facadeToken;
+    if (body !== undefined) headers["content-type"] = "application/json";
+    let response: Response;
+    try {
+      response = await this.fetcher(`${this.base}${path}`, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch (error) {
+      throw new ClientError(
+        `can't reach board-bridge at ${this.base}: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+    const text = await response.text();
+    let json: unknown;
+    try {
+      json = text === "" ? {} : JSON.parse(text);
+    } catch {
+      const reason = response.headers.get("x-omac-reason");
+      throw new ClientError(
+        `board-bridge answered ${response.status}${reason ? ` (${reason})` : ""} with no JSON`,
+      );
+    }
+    if (response.ok) return json as T;
+    const error = (json as { error?: { code?: unknown; message?: unknown } }).error;
+    const message =
+      typeof error?.message === "string"
+        ? error.message
+        : `board-bridge answered ${response.status}`;
+    throw new ClientError(
+      typeof error?.code === "string" ? `${message} (${error.code})` : message,
+      1,
+      json,
+    );
+  }
+}
+
+interface TicketDetail {
+  project: string;
+  ticket: { key: string; title: string; status: string; body?: string } & Record<string, unknown>;
+}
+
+/** Runs one in-sandbox `board` command; resolves with the exit code. */
+export async function runClient(argv: readonly string[], context: ClientContext): Promise<number> {
+  const json = argv.includes("--json");
+  const help = argv.includes("--help") || argv.includes("-h");
+  const rest = argv.filter((a) => a !== "--json" && a !== "--help" && a !== "-h");
+  if (help || rest.length === 0) {
+    context.out(USAGE);
+    return 0;
+  }
+  const print = (answer: unknown, lines: string[]) =>
+    context.out(json ? JSON.stringify(answer) : lines.join("\n"));
+  try {
+    const [command, sub, ...args] = rest;
+    if (command === "submit") return await submit(rest.slice(1), context, print);
+    if (command === "review" && sub === "submit") return await reviewSubmit(args, context, print);
+    if (command === "draft" && sub === "submit") return await draftSubmit(args, context, print);
+    if (command === "ticket" && sub === "new") return await ticketNew(args, context, print);
+    if (command === "ticket" && sub === "show") return await ticketShow(args, context, print);
+    throw usage(`board ${rest.slice(0, 2).join(" ")} isn't available in the sandbox`);
+  } catch (error) {
+    if (!(error instanceof ClientError)) throw error;
+    if (json && error.body !== undefined) context.out(JSON.stringify(error.body));
+    else context.err(`board: ${error.message}`);
+    return error.exitCode;
+  }
+}
+
+type Print = (answer: unknown, lines: string[]) => void;
+
+async function submit(argv: readonly string[], context: ClientContext, print: Print) {
+  const args = parseArgs(argv, { summary: "string" });
+  const [key] = positionals(args, 1, 1, "the ticket's key");
+  const summary = args.flags.get("summary");
+  if (summary === undefined || summary.trim() === "") throw usage("--summary is required");
+  const answer = await BridgeClient.fromEnv(context).call<{
+    ticket: { key: string; status: string };
+    commits: number;
+  }>("POST", `/v1/tickets/${encodeURIComponent(key as string)}/submit`, { summary });
+  const { ticket, commits } = answer;
+  print(answer, [
+    `Submitted ${ticket.key}: now ${ticket.status} (${commits} commit${commits === 1 ? "" : "s"})`,
+  ]);
+  return 0;
+}
+
+async function readJsonFile(path: string, context: ClientContext): Promise<unknown> {
+  const read = context.readFile ?? ((p: string) => readFile(p, "utf8"));
+  let text: string;
+  try {
+    text = await read(path);
+  } catch (error) {
+    throw new ClientError(`can't read ${path}: ${error instanceof Error ? error.message : error}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new ClientError(`${path} is not JSON: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+async function reviewSubmit(argv: readonly string[], context: ClientContext, print: Print) {
+  const args = parseArgs(argv, { file: "string" });
+  const [key] = positionals(args, 1, 1, "the ticket's key");
+  const file = args.flags.get("file");
+  if (file === undefined) throw usage("--file is required");
+  const review = await readJsonFile(file, context);
+  const answer = await BridgeClient.fromEnv(context).call<{
+    ticket?: { key: string; status: string };
+  }>("POST", `/v1/tickets/${encodeURIComponent(key as string)}/reviews`, review);
+  print(answer, [
+    answer.ticket
+      ? `Review of ${answer.ticket.key} submitted: now ${answer.ticket.status}`
+      : `Review of ${key} submitted`,
+  ]);
+  return 0;
+}
+
+async function draftSubmit(argv: readonly string[], context: ClientContext, print: Print) {
+  const args = parseArgs(argv, { file: "string" });
+  positionals(args, 0, 0, "");
+  const file = args.flags.get("file");
+  if (file === undefined) throw usage("--file is required");
+  const draft = await readJsonFile(file, context);
+  const client = BridgeClient.fromEnv(context);
+  // The run is the sidecar's; it refuses a draft for any other.
+  const { run } = await client.call<{ run: string }>("GET", "/status");
+  const answer = await client.call<{ draft?: { id: string } }>(
+    "POST",
+    `/v1/runs/${encodeURIComponent(run)}/draft`,
+    draft,
+  );
+  print(answer, [answer.draft ? `Draft ${answer.draft.id} submitted` : "Draft submitted"]);
+  return 0;
+}
+
+const TICKET_NEW_FLAGS = {
+  "discovered-from": "string",
+  type: "string",
+  title: "string",
+  body: "string",
+  "body-file": "string",
+  parent: "string",
+  "depends-on": "list",
+  label: "list",
+  priority: "string",
+  risk: "string",
+} as const;
+
+async function ticketNew(argv: readonly string[], context: ClientContext, print: Print) {
+  const args = parseArgs(argv, TICKET_NEW_FLAGS);
+  const [given] = positionals(args, 0, 1, "the project");
+  const from = args.flags.get("discovered-from");
+  if (from === undefined) {
+    throw usage("--discovered-from <KEY> is required: an agent run creates discovered tickets");
+  }
+  const title = args.flags.get("title");
+  if (title === undefined || title.trim() === "") throw usage("--title is required");
+  const fields: Record<string, unknown> = {
+    type: args.flags.get("type") ?? "task",
+    title,
+    discovered_from: from,
+  };
+  for (const [flag, field] of [
+    ["parent", "parent"],
+    ["risk", "risk"],
+  ] as const) {
+    const value = args.flags.get(flag);
+    if (value !== undefined) fields[field] = value;
+  }
+  const body = args.flags.get("body");
+  const bodyFile = args.flags.get("body-file");
+  if (body !== undefined && bodyFile !== undefined) {
+    throw usage("give --body or --body-file, not both");
+  }
+  if (body !== undefined) fields.body = body;
+  if (bodyFile !== undefined) {
+    const read = context.readFile ?? ((p: string) => readFile(p, "utf8"));
+    fields.body = await read(bodyFile).catch((error: unknown) => {
+      throw new ClientError(
+        `can't read ${bodyFile}: ${error instanceof Error ? error.message : error}`,
+      );
+    });
+  }
+  const dependsOn = args.lists.get("depends-on");
+  if (dependsOn !== undefined) fields.depends_on = dependsOn;
+  const labels = args.lists.get("label");
+  if (labels !== undefined) fields.labels = labels;
+  const priority = args.flags.get("priority");
+  if (priority !== undefined) {
+    if (!/^[0-9]+$/.test(priority)) throw usage(`--priority must be a number: ${priority}`);
+    fields.priority = Number(priority);
+  }
+  const client = BridgeClient.fromEnv(context);
+  // Without a project, the ticket it was discovered from names it.
+  const project =
+    given ??
+    (await client.call<TicketDetail>("GET", `/v1/tickets/${encodeURIComponent(from)}`)).project;
+  const answer = await client.call<TicketDetail>(
+    "POST",
+    `/v1/projects/${encodeURIComponent(project)}/tickets`,
+    fields,
+  );
+  print(answer, [`Created ${answer.ticket.key} (${answer.ticket.status}): ${answer.ticket.title}`]);
+  return 0;
+}
+
+async function ticketShow(argv: readonly string[], context: ClientContext, print: Print) {
+  const args = parseArgs(argv, {});
+  const [key] = positionals(args, 1, 1, "the ticket's key");
+  const detail = await BridgeClient.fromEnv(context).call<TicketDetail>(
+    "GET",
+    `/v1/tickets/${encodeURIComponent(key as string)}`,
+  );
+  const t = detail.ticket;
+  const lines = [`${t.key}  ${t.title}`, `project: ${detail.project}`];
+  for (const name of ["status", "type", "priority", "risk", "parent", "labels", "depends_on"]) {
+    const value = t[name];
+    if (value === undefined || value === null || value === "") continue;
+    lines.push(`${name.replace("_", " ")}: ${Array.isArray(value) ? value.join(", ") : value}`);
+  }
+  if (typeof t.body === "string" && t.body.trim() !== "") lines.push("", t.body.trimEnd());
+  print(detail, lines);
+  return 0;
+}
