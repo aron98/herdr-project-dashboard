@@ -24,9 +24,15 @@
  * same name and this mod in the shown space shows that one and closes
  * itself.
  *
+ * With `{ "draft": "<id>" }` instead of a ticket it shows the draft view
+ * (spec §9.1, `draft-panel.js`): a planning run's breakdown as a checkbox
+ * tree with editable titles, bodies and dependencies, and Accept and
+ * Discard. The inbox opens a `draft` item this way.
+ *
  * Props: `{ "ticket": "DASH-42", "tab": "details" | "dependencies" | "review"
- * | "runs" | "history", "client_toml": "/path/client.toml" }`; `tab` and
- * `client_toml` are optional.
+ * | "runs" | "history", "client_toml": "/path/client.toml" }` or `{ "draft":
+ * "2026-11-29-pulse", "client_toml": … }`; `tab` and `client_toml` are
+ * optional.
  */
 
 import { h_flex, Input, InputState, Textarea, TextareaState, TextView, v_flex } from "gpui-base";
@@ -43,6 +49,8 @@ import {
   terminals,
   theme,
 } from "herdr";
+import { draftFromProps } from "./draft.js";
+import { DraftPanel } from "./draft-panel.js";
 import { goToAgent, peekCommand, runsPath } from "./lib/board-agent.js";
 import { createBoardClient, startBoardClient, takeAgentRoute } from "./lib/board-io.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
@@ -151,9 +159,19 @@ export default class BoardTicket extends View {
     this.body = TextareaState.new({ placeholder: "Markdown", rows: 18 });
     this.body.on("change", (_e, cx) => this.edited("body", this.body.value(), cx));
 
+    const draft = draftFromProps(p);
+    /** @type {DraftPanel | null} The draft view, when the props name a draft. */
+    this.draftPanel =
+      draft === null || this.key !== null
+        ? null
+        : new DraftPanel(draft, this.client, { overlay: this.overlay, handle: this.handle });
+
     if (this.overlay !== null) this.handle.focus();
     if (checking()) return;
-    startBoardClient(this.client, cx, () => this.sync());
+    startBoardClient(this.client, cx, () => {
+      this.sync();
+      this.draftPanel?.sync();
+    });
     if (this.key !== null && this.overlay === null) this.reuseOpenTab(cx);
     cx.spawn(async (cx) => {
       for (;;) {
@@ -166,6 +184,7 @@ export default class BoardTicket extends View {
   async close() {
     for (const state of Object.values(this.inputs)) state.release();
     this.body.release();
+    this.draftPanel?.release();
     await this.client.stop();
   }
 
@@ -375,6 +394,7 @@ export default class BoardTicket extends View {
 
   render() {
     const t = theme();
+    if (this.draftPanel !== null) return this.draftPanel.render(t);
     const detail = this.ticket() === undefined ? undefined : this.detail.data;
     return v_flex()
       .id("board-ticket")

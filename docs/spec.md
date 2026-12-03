@@ -165,7 +165,8 @@ line: glyph, ticket key, title, why it is here, and age.
 | `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
 
 Actions per item:
-- **Open**: opens the ticket dialog on the right tab.
+- **Open**: opens the ticket dialog on the right tab; a `draft` item opens
+  the draft view (below) in the same dialog.
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
 - **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`,
@@ -263,6 +264,23 @@ marked `•`; text that stands for the same value (`a,b` for `a, b`) is no
 edit. Esc inside a field leaves the field; Esc with unsaved edits
 asks, inside the dialog, whether to discard them and close. Fields nobody is
 editing follow changes made elsewhere while the dialog is open.
+
+#### Draft view
+
+The ticket mod shows a draft (§9.1) instead of a ticket when opened with
+`props: {draft}`. The proposed tickets are a tree, parents above their
+children, each line with a checkbox, its type, title and what it depends on
+(a ticket of the draft by its title, an existing ticket by its key).
+Clicking a line opens its title, dependencies (refs of the draft or keys,
+separated by spaces or commas) and markdown body for editing under it. A
+parent's checkbox doesn't change its children's; **Check all** and
+**Uncheck all** set every box, and **Revert** goes back to the stored
+draft. **Accept** (or ⌘Enter)
+creates the checked tickets, sending the edited tree when anything was
+changed; the engine's problems are shown on the tickets they concern.
+**Discard** asks inside the view first. Esc with edits not yet accepted asks
+before closing, as in the ticket dialog. A draft accepted or discarded
+elsewhere reads as gone, with only Close, even after the view had loaded it.
 
 #### Workflow editor
 
