@@ -1557,7 +1557,7 @@ shows (`terminal.peek`).
    its latest submission); one that fails or stops shows as `agent_stopped`
    and isn't started again by itself (D65). A review run that hasn't
    submitted when its ticket leaves the state (the person moved it) is ended
-   as `cancelled`, freeing its slot (D?).
+   as `cancelled`, freeing its slot (D73).
 2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
    `board review submit <KEY> --file review.json`.
 3. The engine validates it:
@@ -1569,7 +1569,7 @@ shows (`terminal.peek`).
    - `criteria` has an entry for each item of the ticket's acceptance
      criteria, with its text (case and white space don't matter); a review
      that leaves one out is refused, naming it, so the reviewer can submit
-     again (D?).
+     again (D73).
 4. The engine stores the review as `round-<n>.json` and takes the first
    `system` transition from the ticket's state whose guards hold (§6.4), as
    the actor `system`. A ticket it closes (a `done` state) gets an
@@ -1588,7 +1588,7 @@ Finding severities: `blocker`, `major`, `minor`, `nit`.
   within the limits (§7.4), the ticket not moving. An implementation agent
   still resting after its submission (§7.8) ends as `submitted` first. Each
   rejected round gets one rework run; one that fails or stops shows as
-  `agent_stopped` and isn't started again by itself (D?).
+  `agent_stopped` and isn't started again by itself (D73).
 - `[review] max_rounds` (default 3, §12) limits the loop. After the last rejected
   round, the ticket goes to `human_review` with an inbox item
   `review_exhausted`.
