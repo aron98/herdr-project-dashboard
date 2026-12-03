@@ -473,6 +473,7 @@
  * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at
+ * @property {DateTime} [cleaned_at]
  */
 
 /**
@@ -753,7 +754,8 @@ export const CONFIG_DEFAULTS = deepFreeze({
   },
   "integrate": {
     "mode": "merge"
-  }
+  },
+  "keep_worktrees": "7d"
 });
 export const CROSS_SECTION = deepFreeze({
   "sections": [

@@ -131,6 +131,8 @@ export const CONFIG_DEFAULTS = {
   max_discovered_per_run: 5,
   review: { human: "risk", max_rounds: 3 },
   integrate: { mode: "merge" },
+  /** How long a done or cancelled ticket keeps its worktree (`cleanup`, §6.3). */
+  keep_worktrees: "7d",
 } as const;
 
 /** Settings the global config sets and each project may override (§12). */

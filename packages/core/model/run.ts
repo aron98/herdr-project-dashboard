@@ -65,6 +65,11 @@ export const RunSchema = z
     error: z.string().optional(),
     started_at: DateTimeSchema,
     ended_at: DateTimeSchema.nullable(),
+    /**
+     * When the `cleanup` effect removed the run's worktree and finished
+     * terminal (§6.3, §12.2), so it isn't done again.
+     */
+    cleaned_at: DateTimeSchema.optional(),
   })
   .superRefine((run, ctx) => {
     if (run.kind !== "plan" && run.ticket === null) {

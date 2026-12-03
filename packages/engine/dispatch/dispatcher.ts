@@ -3,7 +3,9 @@
  * least every 30 seconds, it starts runs for the ready tickets of every
  * project, in dispatch order, while the limits allow; rework runs for
  * tickets a review sent back (§8.3); and review runs for tickets that
- * entered a state with a `review` effect (§8.2).
+ * entered a state with a `review` effect (§8.2). It also moves on tickets a
+ * stored review left behind (§8.2 step 4) and cleans up the worktrees of
+ * tickets closed for `keep_worktrees` (§6.3).
  */
 import type { Project, Run } from "@herdr-board/core";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
@@ -11,9 +13,11 @@ import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { restartRun } from "./actions.ts";
+import { cleanupWorktrees } from "./cleanup.ts";
+import { integrateOptions } from "./integrate.ts";
 import { planDispatch } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
-import { endStrandedReviews, planReview, startReviewRun } from "./review.ts";
+import { endStrandedReviews, planReview, settleReviews, startReviewRun } from "./review.ts";
 import { planRework, startReworkRun } from "./rework.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
@@ -166,6 +170,17 @@ export class Dispatcher {
         } catch (error) {
           this.onError(error);
         }
+        // A review stored without its move (the engine stopped between the two).
+        try {
+          await settleReviews(
+            store,
+            current,
+            this.now(),
+            integrateOptions(store, this.options.runtime, nodes.topology),
+          );
+        } catch (error) {
+          this.onError(error);
+        }
       }
       // Rework runs (§8.3) come before new tickets: they finish work under way.
       for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
@@ -205,6 +220,15 @@ export class Dispatcher {
         if (result.started) this.track(result.delivered);
         else if ("error" in result)
           this.onError(new Error(`run ${result.run.id}: ${result.error}`));
+      }
+      // Worktrees of tickets closed for `keep_worktrees` (§6.3).
+      const closed = store.project(listed.slug);
+      if (closed && !this.stopped) {
+        await cleanupWorktrees(
+          { store, runtime: this.options.runtime, now: this.now, reachability },
+          closed,
+          this.onError,
+        );
       }
     }
     return results;
