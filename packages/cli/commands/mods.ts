@@ -50,7 +50,9 @@ export const runHerdrApp: HerdrApp = async (args, env) => {
 };
 
 /** Asks on the terminal; without one, says so and answers no, which isn't remembered. */
-function terminalAsk(context: CliContext): (question: string) => Promise<boolean | undefined> {
+export function terminalAsk(
+  context: CliContext,
+): (question: string) => Promise<boolean | undefined> {
   return async (question) => {
     if (!process.stdin.isTTY) {
       context.err(`${question} [y/N] no (not asked: no terminal; pass --yes to agree)`);

@@ -9,6 +9,7 @@ import { ENGINE_VERSION } from "@herdr-board/engine";
 import { defaultConfigDir } from "@herdr-board/engine/main";
 import { UsageError } from "./args.ts";
 import { CliError } from "./client.ts";
+import { attachCommand } from "./commands/attach.ts";
 import {
   inboxCommand,
   projectCommand,
@@ -18,6 +19,7 @@ import {
 } from "./commands/board.ts";
 import { engineCommand, initCommand } from "./commands/engine.ts";
 import { modsCommand } from "./commands/mods.ts";
+import { nodesCommand } from "./commands/nodes.ts";
 import { scheduleCommand } from "./commands/schedule.ts";
 import { submitCommand } from "./commands/submit.ts";
 import type { CliContext } from "./context.ts";
@@ -33,6 +35,8 @@ Commands:
   workflow show | validate <project>
   schedule list | show | new | edit | enable | disable | delete
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
+  attach <KEY>               The ticket's agent terminal here (ctrl+\\ detaches)
+  nodes connect              Show the workers' agents in the Herdr app here
   mods install | uninstall   Put the board's mods into the Herdr app; take them out
 
 Every command takes --json to print the engine's answer as JSON.
@@ -53,6 +57,8 @@ const COMMANDS: Record<string, Command> = {
   workflow: workflowCommand,
   schedule: scheduleCommand,
   submit: submitCommand,
+  attach: attachCommand,
+  nodes: nodesCommand,
   mods: modsCommand,
 };
 
@@ -78,6 +84,9 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.herdrApp ? { herdrApp: options.herdrApp } : {}),
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
     ...(options.cloneWaitMs !== undefined ? { cloneWaitMs: options.cloneWaitMs } : {}),
+    ...(options.exec ? { exec: options.exec } : {}),
+    ...(options.terminal ? { terminal: options.terminal } : {}),
+    ...(options.webSocket ? { webSocket: options.webSocket } : {}),
   };
   const [name, ...args] = rest;
   if (name === "--version" || name === "-v" || name === "version") {
