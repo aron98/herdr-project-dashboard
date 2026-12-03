@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { GlobalConfig, Run } from "@herdr-board/core";
+import type { GlobalConfig, Review, ReviewSubmission, Run } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
@@ -14,7 +14,9 @@ import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { Dispatcher } from "./dispatcher.ts";
-import { planReview, reviewNode, reviewSince } from "./review.ts";
+import { planReview, reviewNode, reviewSince, submitReview } from "./review.ts";
+import { planRework } from "./rework.ts";
+import { submitRun } from "./submit.ts";
 
 const NOW = new Date("2026-12-01T12:00:00Z");
 const GLOBAL: GlobalConfig = {
@@ -98,6 +100,7 @@ function fakeRuntime(failOn?: string): FakeRuntime {
       return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };
     }
     if (line.includes("merge-base")) return { stdout: "3f2c1a0\n" };
+    if (line.includes("rev-list --count")) return { stdout: "2\n" };
     return {};
   });
 }
@@ -330,5 +333,309 @@ describe("review runs (§8.2)", () => {
     expect(calls.indexOf("kill big-box/t8")).toBeLessThan(removed);
     expect(calls.indexOf("kill big-box/t9")).toBeGreaterThan(-1);
     expect(calls.indexOf("kill big-box/t9")).toBeLessThan(removed);
+  });
+});
+
+/** A review run of DASH-1 in the review worktree, under way since 11:10. */
+function reviewRun(id: string, terminal: string, submitted: boolean): Run {
+  return {
+    id,
+    kind: "review",
+    project: "dash",
+    ticket: "DASH-1",
+    profile: "reviewer",
+    node: "big-box",
+    terminal,
+    worktree: "/home/dev/.herdr-board/worktrees/dash/DASH-1-review",
+    branch: "board/DASH-1",
+    base: "main@3f2c1a0",
+    head: "board/DASH-1@9e8d7b6",
+    state: "working",
+    ...(submitted ? { submitted_at: "2026-12-01T11:20:00Z" } : {}),
+    started_at: "2026-12-01T11:10:00Z",
+    ended_at: null,
+  };
+}
+
+describe("review slots (§7.4, §8.2)", () => {
+  test("a reviewer resting after its review doesn't hold back its ticket's next round", async () => {
+    await open({ "DASH-1": "agent_review" }, { ...GLOBAL, max_reviewers: 1 });
+    await implemented("DASH-1");
+    await store.writeRun(reviewRun("r_rev_1", "big-box/t8", true));
+    // The ticket went back for rework and came back into review.
+    for (const [status, at] of [
+      ["in_progress", "2026-12-01T11:30:00Z"],
+      ["agent_review", "2026-12-01T11:40:00Z"],
+    ] as const) {
+      await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status, updated: at }), "system");
+    }
+    const results = await dispatcher(fakeRuntime()).pass();
+    expect(results.map((r) => [r.started, r.run.kind, r.run.ticket])).toEqual([
+      [true, "review", "DASH-1"],
+    ]);
+    expect(store.run("r_rev_1")?.state).toBe("submitted");
+  });
+
+  test("another ticket's resting reviewer still counts", async () => {
+    await open(
+      { "DASH-1": "agent_review", "DASH-2": "agent_review" },
+      { ...GLOBAL, max_reviewers: 1 },
+    );
+    await implemented("DASH-2");
+    await store.writeRun(reviewRun("r_rev_1", "big-box/t8", true));
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "human_review" }), "system");
+    expect(await dispatcher(fakeRuntime()).pass()).toEqual([]);
+    expect(store.run("r_rev_1")?.state).toBe("working");
+  });
+
+  test("a reviewer whose ticket the person moved out of review ends, freeing its slot", async () => {
+    await open(
+      { "DASH-1": "agent_review", "DASH-2": "agent_review" },
+      { ...GLOBAL, max_reviewers: 1 },
+    );
+    await implemented("DASH-2");
+    await store.writeRun(reviewRun("r_rev_1", "big-box/t8", false));
+    const runtime = fakeRuntime();
+    const d = dispatcher(runtime);
+    // While DASH-1 is in review, its reviewer works and DASH-2 waits.
+    expect(await d.pass()).toEqual([]);
+    expect(store.run("r_rev_1")?.state).toBe("working");
+
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "human_review" }), "human");
+    const results = await d.pass();
+    expect(store.run("r_rev_1")).toMatchObject({ state: "cancelled", ended_at: NOW.toISOString() });
+    expect(runtime.callsOf("kill").map((c) => c.terminal)).toEqual(["big-box/t8"]);
+    expect(results.map((r) => [r.started, r.run.ticket])).toEqual([[true, "DASH-2"]]);
+  });
+
+  test("a reviewer resting after its review is left to finish when its ticket moves on", async () => {
+    await open({ "DASH-1": "done" });
+    await store.writeRun(reviewRun("r_rev_1", "big-box/t8", true));
+    const runtime = fakeRuntime();
+    await dispatcher(runtime).pass();
+    expect(store.run("r_rev_1")?.state).toBe("working");
+    expect(runtime.callsOf("kill")).toEqual([]);
+  });
+});
+
+const ACCEPTED: ReviewSubmission = {
+  verdict: "pass",
+  risk: "low",
+  criteria: [],
+  findings: [],
+};
+
+/** A rejected review of DASH-1, round `round`, submitted at `submitted`. */
+function rejected(round: number, submitted = "2026-12-01T11:30:00Z"): (n: number) => Review {
+  return () => ({
+    ticket: "DASH-1",
+    round,
+    run: `r_rev_${round}`,
+    profile: "reviewer",
+    base: "main@3f2c1a0",
+    head: "board/DASH-1@9e8d7b6",
+    verdict: "reject",
+    risk: "med",
+    criteria: [],
+    findings: [{ severity: "major", file: "src/a.ts", line: 3, title: "Off by one" }],
+    submitted,
+  });
+}
+
+const implementRuns = (): Run[] => store.runs().filter((r) => r.kind === "implement");
+
+describe("rework runs (§8.3)", () => {
+  test("a rejected ticket gets one rework run, with the same profile, node and worktree", async () => {
+    await open(
+      { "DASH-1": "in_progress" },
+      { ...GLOBAL, agents: { careful: { argv: ["careful"] } } },
+    );
+    await store.writeRun({
+      id: "r_impl_DASH-1",
+      kind: "implement",
+      project: "dash",
+      ticket: "DASH-1",
+      profile: "careful",
+      node: "big-box",
+      terminal: "big-box/t1",
+      worktree: "/home/dev/.herdr-board/worktrees/dash/DASH-1",
+      branch: "board/DASH-1",
+      // Its agent still rests in the worktree after submitting (§7.8).
+      state: "working",
+      submitted_at: "2026-12-01T11:00:00Z",
+      head: "board/DASH-1@9e8d7b6",
+      started_at: "2026-12-01T10:00:00Z",
+      ended_at: null,
+    });
+    await store.addReview("dash", "DASH-1", rejected(1), "agent:r_rev_1");
+    const runtime = fakeRuntime();
+    const d = dispatcher(runtime);
+    const results = await d.pass();
+    expect(results.map((r) => [r.started, r.run.kind, "error" in r ? r.error : ""])).toEqual([
+      [true, "implement", ""],
+    ]);
+    const rework = results[0]?.run as Run;
+    expect(rework).toMatchObject({
+      profile: "careful",
+      node: "big-box",
+      worktree: "/home/dev/.herdr-board/worktrees/dash/DASH-1",
+      state: "working",
+    });
+    // The resting agent ended as submitted, before the new one started.
+    expect(store.run("r_impl_DASH-1")).toMatchObject({ state: "submitted" });
+    const ops = runtime.calls.map((c) => (c.op === "kill" ? `kill ${c.terminal}` : c.op));
+    expect(ops.indexOf("kill big-box/t1")).toBeLessThan(ops.indexOf("start"));
+    // The ticket didn't move, and its brief has the findings.
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+    const brief = runtime
+      .callsOf("exec")
+      .map((c) => c.argv.join(" "))
+      .find((l) => l.includes("# DASH-1: Ticket DASH-1"));
+    expect(brief).toContain("Latest review (round 1: reject)");
+    expect(brief).toContain("Off by one");
+
+    // One per rejected round, even once it has ended.
+    await store.updateRun(rework.id, (r) => ({
+      ...r,
+      state: "failed",
+      ended_at: NOW.toISOString(),
+    }));
+    expect(await d.pass()).toEqual([]);
+    expect(implementRuns()).toHaveLength(2);
+  });
+
+  test("a rework run keeps to max_agents and waits for an unreachable node", async () => {
+    await open({ "DASH-1": "in_progress" }, { ...GLOBAL, max_agents: 1 });
+    await implemented("DASH-1");
+    await store.addReview("dash", "DASH-1", rejected(1), "agent:r_rev_1");
+    await store.writeRun({
+      ...reviewRun("r_other", "gpu-box/t3", false),
+      kind: "implement",
+      ticket: "DASH-9",
+      node: "gpu-box",
+    });
+    const runtime = fakeRuntime();
+    expect(await dispatcher(runtime).pass()).toEqual([]);
+
+    await store.updateRun("r_other", (r) => ({
+      ...r,
+      state: "cancelled",
+      ended_at: NOW.toISOString(),
+    }));
+    runtime.machine("big-box", "unreachable");
+    expect(await dispatcher(runtime).pass()).toEqual([]);
+    runtime.machine("big-box", "connected");
+    const project = store.project("dash");
+    if (!project) throw new Error("no project");
+    const reachability = await new NodesService(topology, runtime, { now: () => NOW }).check();
+    expect(planRework(store, project, { topology, reachability })?.ticket.key).toBe("DASH-1");
+  });
+
+  test("no rework run after the last round, or for a ticket set to agent: never", async () => {
+    await open({ "DASH-1": "human_review", "DASH-2": "in_progress" });
+    await implemented("DASH-1");
+    for (let round = 1; round <= 3; round++) {
+      await store.addReview("dash", "DASH-1", rejected(round), "agent:r_rev");
+    }
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "in_progress" }), "human");
+    await store.updateTicket("dash", "DASH-2", (t) => ({ ...t, agent: "never" }), "human");
+    expect(await dispatcher(fakeRuntime()).pass()).toEqual([]);
+  });
+});
+
+describe("the review loop end to end (plan M6 flowchart)", () => {
+  /** The time now: each step is a minute after the one before. */
+  let clock = NOW;
+  const tick = (): Date => {
+    clock = new Date(clock.getTime() + 60_000);
+    return clock;
+  };
+  /** A dispatcher whose passes each happen a minute later. */
+  function clocked(runtime: FakeRuntime): Dispatcher {
+    clock = NOW;
+    return new Dispatcher({
+      store,
+      runtime,
+      nodes: new NodesService(topology, runtime, { now: () => clock }),
+      configDir,
+      engineUrl: "http://127.0.0.1:7317",
+      now: tick,
+      onError: () => {},
+      delivery: { timeoutMs: 200 },
+    });
+  }
+  /** Submits DASH-1's open implementation run, as `board submit` does. */
+  async function submitImplementation(runtime: FakeRuntime): Promise<void> {
+    const run = implementRuns().find((r) => r.submitted_at === undefined) as Run;
+    await submitRun(store, runtime, run, "DASH-1", "Done", tick());
+    // Its agent goes idle and the tracker ends it (§7.8).
+    await store.updateRun(run.id, (r) => ({
+      ...r,
+      state: "submitted",
+      ended_at: tick().toISOString(),
+    }));
+  }
+  /** Submits DASH-1's open review run, as `board review submit` does. */
+  async function review(body: Partial<ReviewSubmission>) {
+    const run = reviewRuns().find((r) => r.submitted_at === undefined) as Run;
+    return submitReview(store, run, "DASH-1", { ...ACCEPTED, ...body }, tick());
+  }
+
+  test("reject, rework, then a low-risk pass closes the ticket under policy risk", async () => {
+    await open({ "DASH-1": "refined" });
+    const runtime = fakeRuntime();
+    const d = clocked(runtime);
+    await d.pass();
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+    await submitImplementation(runtime);
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
+
+    await d.pass();
+    expect(reviewRuns()).toHaveLength(1);
+    const first = await review({
+      verdict: "reject",
+      risk: "med",
+      findings: [{ severity: "major", title: "Off by one" }],
+    });
+    expect(first.ticket.status).toBe("in_progress");
+
+    // The rework run starts, with the findings; the first reviewer rests.
+    await d.pass();
+    expect(implementRuns()).toHaveLength(2);
+    await submitImplementation(runtime);
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
+
+    // Round 2 replaces the resting reviewer and passes.
+    await d.pass();
+    expect(reviewRuns()).toHaveLength(2);
+    const second = await review({ verdict: "pass", risk: "low" });
+    expect(second.review.round).toBe(2);
+    expect(second.ticket.status).toBe("done");
+    expect(inboxItems(store, clock).map((i) => i.kind)).toContain("auto_done");
+    // Nothing more starts.
+    expect(await d.pass()).toEqual([]);
+  });
+
+  test("rejected in every round, the ticket goes to human review with review_exhausted", async () => {
+    await open({ "DASH-1": "refined" }, { ...GLOBAL, review: { max_rounds: 2 } });
+    const runtime = fakeRuntime();
+    const d = clocked(runtime);
+    await d.pass();
+    for (let round = 1; round <= 2; round++) {
+      await submitImplementation(runtime);
+      await d.pass();
+      const result = await review({
+        verdict: "reject",
+        findings: [{ severity: "blocker", title: "No" }],
+      });
+      expect(result.ticket.status).toBe(round < 2 ? "in_progress" : "human_review");
+      await d.pass();
+    }
+    expect(implementRuns()).toHaveLength(2);
+    expect(
+      inboxItems(store, NOW)
+        .filter((i) => i.ticket === "DASH-1")
+        .map((i) => i.kind),
+    ).toEqual(["review_exhausted"]);
   });
 });

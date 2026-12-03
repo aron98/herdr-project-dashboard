@@ -12,6 +12,7 @@ import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { inboxItems } from "../views/inbox.ts";
 import { DEFAULT_FEED_OPTIONS } from "./events.ts";
 import { type ApiContext, apiRouter, createHandler } from "./server.ts";
 
@@ -63,7 +64,7 @@ beforeEach(async () => {
   );
   await writeFile(join(dir, "projects/dash/tickets/DASH-1.md"), ticket("DASH-1", "agent_review"));
   await writeFile(join(dir, "projects/dash/tickets/DASH-2.md"), ticket("DASH-2", "agent_review"));
-  store = await Store.open({ dataDir: dir, watch: false });
+  await openStore();
   await store.writeRun(
     {
       ...RUN_BASE,
@@ -91,6 +92,11 @@ beforeEach(async () => {
     },
     { token: REVIEWER },
   );
+});
+
+/** Opens the store on `dir` and the API on it. */
+async function openStore(): Promise<void> {
+  store = await Store.open({ dataDir: dir, watch: false });
   submitted = [];
   const context: ApiContext = {
     store,
@@ -106,7 +112,18 @@ beforeEach(async () => {
     () => {},
     (t) => store.runOfToken(t),
   );
-});
+}
+
+/** Sets the project's `[review]` settings (§12.2) and opens the store again. */
+async function reviewSettings(settings: string): Promise<void> {
+  await writeFile(
+    join(dir, "projects/dash/project.toml"),
+    `name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\nbase_branch = "main"\n[review]\n${settings}\n`,
+  );
+  await store.close();
+  await openStore();
+}
+
 afterEach(async () => {
   await store.close();
   await removeDir(dir);
@@ -157,16 +174,17 @@ describe("submitting a review", () => {
       submitted: NOW.toISOString(),
     };
     expect(body.review).toEqual(expected);
-    expect(body.ticket).toMatchObject({ key: "DASH-1", status: "agent_review" });
+    // A low-risk pass closes the ticket under the default policy, `risk` (§8.4).
+    expect(body.ticket).toMatchObject({ key: "DASH-1", status: "done" });
     expect(body.run).toMatchObject({ id: "r_rev", submitted_at: NOW.toISOString() });
     expect(submitted).toEqual(["r_rev"]);
 
     const file = join(dir, "projects/dash/reviews/DASH-1/round-1.json");
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(expected);
     expect(store.reviews("dash")).toEqual([expected]);
-    // The run stays unfinished until its agent rests (§7.8); the ticket doesn't move here.
+    // The run stays unfinished until its agent rests (§7.8).
     expect(store.run("r_rev")?.state).toBe("working");
-    expect(store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("done");
 
     // Committed as the run.
     await store.commit();
@@ -308,5 +326,133 @@ describe("a reviewer token can only submit a review (§8.1, §13.2)", () => {
     }));
     const { status } = await call("/v1/tickets/DASH-1/reviews", REVIEWER, PASS);
     expect(status).toBe(401);
+  });
+});
+
+describe("after the verdict (§8.2 step 4, §8.3, §8.4)", () => {
+  const submit = (review: Partial<ReviewSubmission>) =>
+    call("/v1/tickets/DASH-1/reviews", REVIEWER, { ...PASS, ...review });
+  const items = (kind: string) =>
+    inboxItems(store, NOW).filter((i) => i.kind === kind && i.ticket === "DASH-1");
+
+  /** Earlier rejected rounds of DASH-1, so the next is round `n + 1`. */
+  async function rejectedRounds(n: number): Promise<void> {
+    for (let round = 1; round <= n; round++) {
+      await store.addReview(
+        "dash",
+        "DASH-1",
+        (r) => ({
+          ticket: "DASH-1",
+          round: r,
+          run: `r_old_${round}`,
+          profile: "reviewer",
+          base: "main@3f2c1a0",
+          head: "board/DASH-1@1111111",
+          verdict: "reject",
+          risk: "med",
+          criteria: [{ text: "Answers 200", met: false }],
+          findings: [],
+          submitted: "2026-12-01T09:00:00Z",
+        }),
+        "system",
+      );
+    }
+  }
+
+  test("policy risk: a low-risk pass closes the ticket with an auto_done item", async () => {
+    const { body } = await submit({ risk: "low" });
+    expect(body.ticket).toMatchObject({ status: "done" });
+    expect(items("auto_done")).toHaveLength(1);
+    expect(items("auto_done")[0]).toMatchObject({ since: NOW.toISOString() });
+    expect(items("human_review")).toEqual([]);
+    // Moved by the system.
+    await store.commit();
+    const log = Bun.spawnSync(["git", "-C", dir, "log", "-1", "--format=%B"]).stdout.toString();
+    expect(log).toContain("system");
+  });
+
+  test("policy risk: a higher-risk pass goes to human review", async () => {
+    for (const risk of ["med", "high"] as const) {
+      await store.updateTicket(
+        "dash",
+        "DASH-1",
+        (t) => ({ ...t, status: "agent_review" }),
+        "human",
+      );
+      await store.updateRun("r_rev", (r) => {
+        const { submitted_at: _s, ...rest } = r;
+        return rest as Run;
+      });
+      const { body } = await submit({ risk });
+      expect(body.ticket).toMatchObject({ status: "human_review" });
+      expect(items("human_review")).toHaveLength(1);
+    }
+    expect(items("auto_done")).toEqual([]);
+  });
+
+  test("policy risk: the ticket's own higher risk keeps a low-risk pass from closing it", async () => {
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, risk: "high" }), "human");
+    const { body } = await submit({ risk: "low" });
+    expect(body.ticket).toMatchObject({ status: "human_review" });
+  });
+
+  test("policy always: even a low-risk pass goes to human review", async () => {
+    await reviewSettings('human = "always"');
+    const { body } = await submit({ risk: "low" });
+    expect(body.ticket).toMatchObject({ status: "human_review" });
+    expect(items("human_review")).toHaveLength(1);
+    expect(items("auto_done")).toEqual([]);
+  });
+
+  test("policy never: even a high-risk pass closes the ticket, with an auto_done item", async () => {
+    await reviewSettings('human = "never"');
+    const { body } = await submit({ risk: "high" });
+    expect(body.ticket).toMatchObject({ status: "done" });
+    expect(items("auto_done")).toHaveLength(1);
+  });
+
+  test("a reject with rounds left sends the ticket back to in_progress", async () => {
+    const { body } = await submit({
+      verdict: "reject",
+      findings: [{ severity: "major", title: "No test" }],
+    });
+    expect(body.review).toMatchObject({ round: 1, verdict: "reject" });
+    expect(body.ticket).toMatchObject({ status: "in_progress" });
+    expect(items("review_exhausted")).toEqual([]);
+  });
+
+  test("a pass turned into a reject counts as a reject", async () => {
+    const { body } = await submit({ findings: [{ severity: "blocker", title: "Crashes" }] });
+    expect(body.ticket).toMatchObject({ status: "in_progress" });
+  });
+
+  test("the last rejected round goes to human review with review_exhausted", async () => {
+    await rejectedRounds(2);
+    const { body } = await submit({ verdict: "reject" });
+    expect(body.review).toMatchObject({ round: 3, verdict: "reject" });
+    expect(body.ticket).toMatchObject({ status: "human_review" });
+    expect(items("review_exhausted")).toHaveLength(1);
+    expect(items("human_review")).toEqual([]);
+  });
+
+  test("max_rounds is the project's", async () => {
+    await reviewSettings("max_rounds = 1");
+    const { body } = await submit({ verdict: "reject" });
+    expect(body.ticket).toMatchObject({ status: "human_review" });
+    expect(items("review_exhausted")).toHaveLength(1);
+  });
+
+  test("a review without an entry for each acceptance criterion is refused", async () => {
+    const { status, body } = await submit({ criteria: [] });
+    expect(status).toBe(400);
+    expect(errorCode(body)).toBe("invalid_review");
+    expect((body.error as { details: unknown }).details).toEqual({
+      problems: [
+        { field: "criteria", message: "no entry for the acceptance criterion: Answers 200" },
+      ],
+    });
+    expect(store.reviews("dash")).toEqual([]);
+    expect(store.run("r_rev")?.submitted_at).toBeUndefined();
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
   });
 });

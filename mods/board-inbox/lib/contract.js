@@ -215,7 +215,7 @@
  */
 
 /**
- * @typedef {"deps_done" | "not_before_passed" | "capacity" | "has_submission" | "review_passed" | "review_failed" | "review_exhausted" | "low_risk" | "not_low_risk" | "auto_done_allowed" | "agent_allowed"} Guard
+ * @typedef {"deps_done" | "not_before_passed" | "capacity" | "has_submission" | "review_passed" | "review_failed" | "review_exhausted" | "low_risk" | "not_low_risk" | "auto_done_allowed" | "not_auto_done_allowed" | "agent_allowed"} Guard
  */
 
 /**
@@ -913,7 +913,7 @@ export const DEFAULT_WORKFLOW = deepFreeze({
       ],
       "guards": [
         "review_passed",
-        "not_low_risk"
+        "not_auto_done_allowed"
       ]
     },
     {
@@ -934,7 +934,6 @@ export const DEFAULT_WORKFLOW = deepFreeze({
       ],
       "guards": [
         "review_passed",
-        "low_risk",
         "auto_done_allowed"
       ]
     },
@@ -1013,6 +1012,7 @@ export const GUARDS = deepFreeze([
   "low_risk",
   "not_low_risk",
   "auto_done_allowed",
+  "not_auto_done_allowed",
   "agent_allowed"
 ]);
 export const HEALTH_STATUSES = deepFreeze([

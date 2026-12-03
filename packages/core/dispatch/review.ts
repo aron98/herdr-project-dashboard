@@ -3,6 +3,7 @@
  * profile, and the round a submitted review becomes.
  */
 import {
+  type CriterionResult,
   enforceVerdict,
   type Review,
   type ReviewSubmission,
@@ -73,12 +74,36 @@ export type ReviewCheck =
   | { ok: true; submission: ReviewSubmission }
   | { ok: false; problems: ReviewProblem[] };
 
+/** A criterion's text as compared (§8.2): case and runs of white space don't matter. */
+function criterionKey(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/**
+ * The ticket's acceptance criteria (their texts, `expected`) that the
+ * submitted `criteria` don't name (§8.2): each needs an entry with the same
+ * text, apart from case and white space.
+ */
+export function missingCriteria(
+  expected: readonly string[],
+  criteria: readonly Pick<CriterionResult, "text">[],
+): string[] {
+  const named = new Set(criteria.map((c) => criterionKey(c.text)));
+  return expected.filter((text) => !named.has(criterionKey(text)));
+}
+
 /**
  * Checks what a reviewer submitted against the schema of §5.4: `verdict`
  * `pass` or `reject`, `risk` `low`, `med` or `high`, the criteria and the
- * findings with their severities. A `ticket` in it must be `key`.
+ * findings with their severities. A `ticket` in it must be `key`. The
+ * criteria must have an entry for each of the ticket's acceptance criteria
+ * (`expected`, their texts; §8.2).
  */
-export function checkReviewSubmission(body: unknown, key: string): ReviewCheck {
+export function checkReviewSubmission(
+  body: unknown,
+  key: string,
+  expected: readonly string[] = [],
+): ReviewCheck {
   const parsed = ReviewSubmissionSchema.safeParse(body);
   if (!parsed.success) {
     return {
@@ -95,6 +120,16 @@ export function checkReviewSubmission(body: unknown, key: string): ReviewCheck {
       problems: [
         { field: "ticket", message: `the review is of ${parsed.data.ticket}, not ${key}` },
       ],
+    };
+  }
+  const missing = missingCriteria(expected, parsed.data.criteria);
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      problems: missing.map((text) => ({
+        field: "criteria",
+        message: `no entry for the acceptance criterion: ${text}`,
+      })),
     };
   }
   return { ok: true, submission: parsed.data };
@@ -124,4 +159,28 @@ export function completeReview(submission: ReviewSubmission, record: ReviewRecor
     findings: enforced.findings,
     submitted: record.submitted,
   };
+}
+
+/**
+ * Whether `ticket` needs a rework run now (§8.3): it is in an `active` state,
+ * isn't `agent: never`, its latest review (`latest`) is a `reject` with
+ * rounds left (`maxRounds`), and none of its implementation runs started
+ * since that review was submitted, so each rejected round gets one rework
+ * run. One that fails or stops isn't started again by itself (§7.8).
+ */
+export function reworkNeeded(
+  ticket: Pick<Ticket, "key" | "status"> & Partial<Pick<Ticket, "agent">>,
+  workflow: Pick<Workflow, "states">,
+  runs: readonly Pick<Run, "kind" | "ticket" | "started_at">[],
+  latest: Pick<Review, "ticket" | "round" | "verdict" | "submitted"> | null | undefined,
+  maxRounds: number,
+): boolean {
+  if (workflow.states.find((s) => s.id === ticket.status)?.category !== "active") return false;
+  if (ticket.agent === "never") return false;
+  if (!latest || latest.ticket !== ticket.key || latest.verdict !== "reject") return false;
+  if (latest.round >= maxRounds) return false;
+  const since = Date.parse(latest.submitted);
+  return !runs.some(
+    (r) => r.kind === "implement" && r.ticket === ticket.key && !(Date.parse(r.started_at) < since),
+  );
 }

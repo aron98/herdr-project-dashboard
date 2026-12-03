@@ -10,6 +10,7 @@ import {
   checkGuard,
   notBeforePassed,
   type Requester,
+  systemTransition,
   type TransitionCheck,
   type TransitionContext,
   type TransitionTicket,
@@ -246,14 +247,14 @@ describe("canTransition: guards", () => {
   });
 
   test("an or of two transitions: either one's guards allow it", () => {
-    // agent_review → human_review: review_passed + not_low_risk, or review_exhausted.
+    // agent_review → human_review: review_passed + not_auto_done_allowed, or review_exhausted.
     const t = ticket({ status: "agent_review" });
     const passedMed = context({ review: { verdict: "pass", risk: "med", round: 1 } });
     const exhausted = context({ review: { verdict: "reject", risk: "low", round: 3 } });
     const passedLow = context({ review: { verdict: "pass", risk: "low", round: 1 } });
     expect(canTransition(t, "human_review", system, passedMed)).toMatchObject({
       allowed: true,
-      transition: { guards: ["review_passed", "not_low_risk"] },
+      transition: { guards: ["review_passed", "not_auto_done_allowed"] },
     });
     expect(canTransition(t, "human_review", system, exhausted)).toMatchObject({
       allowed: true,
@@ -262,8 +263,8 @@ describe("canTransition: guards", () => {
     expect(reasons(canTransition(t, "human_review", system, passedLow))).toEqual([
       {
         code: "guard_failed",
-        guard: "not_low_risk",
-        message: "the review and the ticket are low risk",
+        guard: "not_auto_done_allowed",
+        message: "the project's review policy closes the ticket itself",
       },
       {
         code: "guard_failed",
@@ -425,16 +426,59 @@ describe("canTransition: guards", () => {
     }
   });
 
-  test("auto_done_allowed follows the project's human review policy", () => {
-    const check = (humanReview: TransitionContext["humanReview"]) =>
-      viaTransition("auto_done_allowed", {}, { humanReview });
-    expect(check("risk").allowed).toBe(true);
-    expect(check("never").allowed).toBe(true);
-    expect(reasons(check("always"))).toEqual([
+  test("auto_done_allowed follows the project's human review policy (§8.4)", () => {
+    const low = { review: { verdict: "pass", risk: "low", round: 1 } } as const;
+    const med = { review: { verdict: "pass", risk: "med", round: 1 } } as const;
+    const check = (
+      humanReview: TransitionContext["humanReview"],
+      extra: Partial<TransitionContext>,
+      t: Partial<TransitionTicket> = {},
+    ) => viaTransition("auto_done_allowed", t, { humanReview, ...extra });
+    // `never`: whatever the risk.
+    expect(check("never", low).allowed).toBe(true);
+    expect(check("never", med).allowed).toBe(true);
+    // `risk`: only when the review and the ticket are low risk.
+    expect(check("risk", low).allowed).toBe(true);
+    expect(reasons(check("risk", med))).toEqual([
+      {
+        code: "guard_failed",
+        guard: "auto_done_allowed",
+        message: "the project's review policy asks for a human review: the review's risk is med",
+      },
+    ]);
+    expect(reasons(check("risk", low, { risk: "high" }))).toEqual([
+      {
+        code: "guard_failed",
+        guard: "auto_done_allowed",
+        message: "the project's review policy asks for a human review: the ticket's risk is high",
+      },
+    ]);
+    // `always`: never.
+    expect(reasons(check("always", low))).toEqual([
       {
         code: "guard_failed",
         guard: "auto_done_allowed",
         message: "the project's review policy always asks for a human review",
+      },
+    ]);
+  });
+
+  test("not_auto_done_allowed is its negation", () => {
+    const low = { review: { verdict: "pass", risk: "low", round: 1 } } as const;
+    const high = { review: { verdict: "pass", risk: "high", round: 1 } } as const;
+    const check = (
+      humanReview: TransitionContext["humanReview"],
+      extra: Partial<TransitionContext>,
+    ) => viaTransition("not_auto_done_allowed", {}, { humanReview, ...extra }).allowed;
+    expect(check("never", high)).toBe(false);
+    expect(check("risk", low)).toBe(false);
+    expect(check("risk", high)).toBe(true);
+    expect(check("always", low)).toBe(true);
+    expect(reasons(viaTransition("not_auto_done_allowed", {}, { humanReview: "never" }))).toEqual([
+      {
+        code: "guard_failed",
+        guard: "not_auto_done_allowed",
+        message: "the project's review policy closes the ticket itself",
       },
     ]);
   });
@@ -463,6 +507,7 @@ describe("canTransition: guards", () => {
         "low_risk",
         "not_before_passed",
         "not_low_risk",
+        "not_auto_done_allowed",
         "review_exhausted",
         "review_failed",
         "review_passed",
@@ -491,17 +536,28 @@ describe("canTransition: the default workflow after a review", () => {
     expect(after("pass", "high", 1)).toEqual(["human_review"]);
   });
 
-  test("with human = always, a low-risk pass has no system move", () => {
-    expect(after("pass", "low", 1, "always")).toEqual([]);
+  test("with human = always, every pass goes to human review", () => {
+    expect(after("pass", "low", 1, "always")).toEqual(["human_review"]);
+    expect(after("pass", "high", 1, "always")).toEqual(["human_review"]);
   });
 
-  test("with human = never, a higher-risk pass still goes to human review", () => {
-    // TODO(#54): §8.4 says a passing review closes the ticket under `never`, but
-    // the default workflow's agent_review → done needs low_risk as well. This
-    // documents the current behaviour until M6.2 settles it.
+  test("with human = never, every pass closes the ticket (§8.4)", () => {
     expect(after("pass", "low", 1, "never")).toEqual(["done"]);
-    expect(after("pass", "med", 1, "never")).toEqual(["human_review"]);
-    expect(after("pass", "high", 1, "never")).toEqual(["human_review"]);
+    expect(after("pass", "med", 1, "never")).toEqual(["done"]);
+    expect(after("pass", "high", 1, "never")).toEqual(["done"]);
+  });
+
+  test("a ticket's own higher risk keeps a low-risk pass from closing it under risk", () => {
+    const ctx = context({ review: { verdict: "pass", risk: "low", round: 1 } });
+    const high = ticket({ status: "agent_review", risk: "high" });
+    expect(systemTransition(high, ctx)?.to).toBe("human_review");
+  });
+
+  test("a reject with rounds left under any policy goes back to in_progress", () => {
+    for (const policy of ["risk", "always", "never"] as const) {
+      expect(after("reject", "low", 2, policy)).toEqual(["in_progress"]);
+      expect(after("reject", "high", 3, policy)).toEqual(["human_review"]);
+    }
   });
 
   test("a reject goes back to in_progress until the rounds run out", () => {
@@ -607,7 +663,20 @@ describe("properties", () => {
       fc.property(arbTicket, arbContext, (t, ctx) => {
         const holds = (g: Guard) => checkGuard(g, t, ctx) === true;
         expect(holds("low_risk")).toBe(!holds("not_low_risk"));
+        expect(holds("auto_done_allowed")).toBe(!holds("not_auto_done_allowed"));
         expect(holds("review_failed") && holds("review_exhausted")).toBe(false);
+      }),
+    );
+  });
+
+  test("after any review, a ticket in agent_review has exactly one system move (§8.2)", () => {
+    fc.assert(
+      fc.property(arbTicket, arbContext, (t, ctx) => {
+        if (!ctx.review) return;
+        const inReview = { ...t, status: "agent_review" };
+        const allowed = allowedTransitions(inReview, system, ctx).filter((c) => c.allowed);
+        expect(allowed).toHaveLength(1);
+        expect(systemTransition(inReview, ctx)?.to).toBe(allowed[0]?.to);
       }),
     );
   });
@@ -620,5 +689,33 @@ describe("properties", () => {
         }
       }),
     );
+  });
+});
+
+describe("systemTransition", () => {
+  test("is the first system transition whose guards hold, in file order", () => {
+    const workflow: Workflow = {
+      states: [
+        { id: "review", name: "Review", category: "review" },
+        { id: "a", name: "A", category: "done" },
+        { id: "b", name: "B", category: "done" },
+      ],
+      transitions: [
+        { from: "review", to: "a", actor: ["human"] },
+        { from: "review", to: "a", actor: ["system"], guards: ["review_failed"] },
+        { from: "*", to: "b", actor: ["system"], guards: ["review_passed"] },
+        { from: "review", to: "a", actor: ["system"], guards: ["review_passed"] },
+      ],
+    };
+    const t = ticket({ status: "review" });
+    const pass = context({ workflow, review: { verdict: "pass", risk: "high", round: 1 } });
+    expect(systemTransition(t, pass)).toMatchObject({ from: "*", to: "b" });
+    const reject = context({ workflow, review: { verdict: "reject", risk: "low", round: 1 } });
+    expect(systemTransition(t, reject)).toMatchObject({ from: "review", to: "a" });
+  });
+
+  test("is undefined when no system transition's guards hold", () => {
+    expect(systemTransition(ticket({ status: "agent_review" }), context())).toBeUndefined();
+    expect(systemTransition(ticket({ status: "todo" }), context())).toBeUndefined();
   });
 });

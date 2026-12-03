@@ -5,10 +5,12 @@ import { DEFAULT_WORKFLOW } from "../workflow/default.ts";
 import {
   checkReviewSubmission,
   completeReview,
+  missingCriteria,
   nextReviewRound,
   type ReviewRecord,
   reviewNeeded,
   reviewProfile,
+  reworkNeeded,
 } from "./review.ts";
 
 const ENTERED = "2026-12-01T10:00:00.000Z";
@@ -207,5 +209,73 @@ describe("completeReview: the pass-to-reject rule (§8.2)", () => {
       approved_by: "human",
     } as ReviewSubmission;
     expect(completeReview(sneaky, record)).toEqual(completeReview(pass(), record));
+  });
+});
+
+describe("checkReviewSubmission: the ticket's acceptance criteria (§8.2)", () => {
+  const body: ReviewSubmission = {
+    verdict: "pass",
+    risk: "low",
+    criteria: [{ text: "Answers  200", met: true }],
+    findings: [],
+  };
+
+  test("every criterion needs an entry with its text, apart from case and white space", () => {
+    expect(missingCriteria(["answers 200"], body.criteria)).toEqual([]);
+    expect(missingCriteria(["Answers 200", "Logs it"], body.criteria)).toEqual(["Logs it"]);
+    expect(missingCriteria([], [])).toEqual([]);
+  });
+
+  test("a review without an entry for a criterion is invalid, a pass or a reject", () => {
+    for (const verdict of ["pass", "reject"] as const) {
+      expect(
+        checkReviewSubmission({ ...body, verdict, criteria: [] }, "DASH-1", ["Answers 200"]),
+      ).toEqual({
+        ok: false,
+        problems: [
+          { field: "criteria", message: "no entry for the acceptance criterion: Answers 200" },
+        ],
+      });
+    }
+    expect(checkReviewSubmission(body, "DASH-1", ["Answers 200"]).ok).toBe(true);
+    // A ticket without criteria asks for none; extra entries are fine.
+    expect(checkReviewSubmission(body, "DASH-1", []).ok).toBe(true);
+  });
+});
+
+describe("reworkNeeded (§8.3)", () => {
+  const REVIEWED = "2026-12-01T12:00:00.000Z";
+  const reject = { ticket: "DASH-1", round: 1, verdict: "reject", submitted: REVIEWED } as const;
+  const ticket = { key: "DASH-1", status: "in_progress" };
+  const impl = (started_at: string): Pick<Run, "kind" | "ticket" | "started_at"> => ({
+    kind: "implement",
+    ticket: "DASH-1",
+    started_at,
+  });
+
+  test("a rejected ticket back in its active state needs one rework run", () => {
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [impl(ENTERED)], reject, 3)).toBe(true);
+    // Once one has started since the review, no other.
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [impl(REVIEWED)], reject, 3)).toBe(false);
+    // A review run is no rework run.
+    const review = { ...impl(REVIEWED), kind: "review" as const };
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [review], reject, 3)).toBe(true);
+  });
+
+  test("not without rounds left, after a pass, without a review, or outside an active state", () => {
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], { ...reject, round: 3 }, 3)).toBe(false);
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], { ...reject, verdict: "pass" }, 3)).toBe(
+      false,
+    );
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], null, 3)).toBe(false);
+    for (const status of ["refined", "agent_review", "human_review", "done"]) {
+      expect(reworkNeeded({ ...ticket, status }, DEFAULT_WORKFLOW, [], reject, 3)).toBe(false);
+    }
+  });
+
+  test("not for a ticket set to agent: never", () => {
+    expect(reworkNeeded({ ...ticket, agent: "never" }, DEFAULT_WORKFLOW, [], reject, 3)).toBe(
+      false,
+    );
   });
 });

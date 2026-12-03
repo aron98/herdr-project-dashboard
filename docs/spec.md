@@ -161,7 +161,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `draft` | `✎` | A breakdown proposal is ready for acceptance |
 | `due` | `⏰` | A due date is close and the ticket isn't done |
 | `schedule_skipped` | `⏲` | A recurring run was skipped because the previous ticket is open |
-| `auto_done` | `✓` | A low-risk ticket was closed without human review (informational; can be reopened) |
+| `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
 
 Actions per item:
 - **Open**: opens the ticket dialog on the right tab.
@@ -988,7 +988,8 @@ Guards:
 | `review_exhausted` | The latest verdict is `reject` and no rounds are left |
 | `low_risk` | The latest review's risk is `low` and the ticket's own `risk` isn't higher |
 | `not_low_risk` | Negation of `low_risk` |
-| `auto_done_allowed` | The project's review policy allows closing low-risk tickets without a human (§8.4) |
+| `auto_done_allowed` | The project's review policy closes the ticket without a human (§8.4): always under `never`, under `risk` when `low_risk` holds, never under `always` |
+| `not_auto_done_allowed` | Negation of `auto_done_allowed` |
 | `agent_allowed` | The ticket's `agent` isn't `never` |
 
 Effects, attached to states:
@@ -1018,8 +1019,8 @@ stateDiagram-v2
     refined --> in_progress : agent or human<br/>deps_done, not_before_passed, capacity
     in_progress --> agent_review : agent submits<br/>has_submission
     agent_review --> in_progress : system<br/>review_failed
-    agent_review --> human_review : system<br/>review_passed + not_low_risk,<br/>or review_exhausted
-    agent_review --> done : system<br/>review_passed + low_risk + auto_done_allowed
+    agent_review --> human_review : system<br/>review_passed + not_auto_done_allowed,<br/>or review_exhausted
+    agent_review --> done : system<br/>review_passed + auto_done_allowed
     human_review --> done : human approves
     human_review --> in_progress : human requests changes
     done --> in_progress : human reopens
@@ -1549,11 +1550,14 @@ shows (`terminal.peek`).
    `.board/ticket.md` has the ticket with its acceptance criteria, the
    submitted commit and the command that shows the diff (from where the
    branch left `base_branch`), and nothing of the implementer's summary or
-   earlier reviews. Review runs count against `max_reviewers` (§7.4). A
-   ticket gets one review run each time it enters the state (when the
-   engine has no record of the entry, §11, since its latest submission);
-   one that fails or stops shows as `agent_stopped` and isn't started again
-   by itself (D65).
+   earlier reviews. Review runs count against `max_reviewers` (§7.4), except
+   a reviewer resting after its review when its own ticket's next round is
+   due, since that round ends it. A ticket gets one review run each time it
+   enters the state (when the engine has no record of the entry, §11, since
+   its latest submission); one that fails or stops shows as `agent_stopped`
+   and isn't started again by itself (D65). A review run that hasn't
+   submitted when its ticket leaves the state (the person moved it) is ended
+   as `cancelled`, freeing its slot (D73).
 2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
    `board review submit <KEY> --file review.json`.
 3. The engine validates it:
@@ -1561,9 +1565,15 @@ shows (`terminal.peek`).
    - `pass` is invalid if any finding is `blocker` or `major`, or any
      criterion is `met: false`. The engine turns such a result into `reject`
      and notes why in `verdict_note`;
-   - `risk` is `low`, `med` or `high`.
-4. The engine stores the review as `round-<n>.json` and takes the `system`
-   transition its guards allow (§6.4).
+   - `risk` is `low`, `med` or `high`;
+   - `criteria` has an entry for each item of the ticket's acceptance
+     criteria, with its text (case and white space don't matter); a review
+     that leaves one out is refused, naming it, so the reviewer can submit
+     again (D73).
+4. The engine stores the review as `round-<n>.json` and takes the first
+   `system` transition from the ticket's state whose guards hold (§6.4), as
+   the actor `system`. A ticket it closes (a `done` state) gets an
+   `auto_done` inbox item (§8.4).
 
 Finding severities: `blocker`, `major`, `minor`, `nit`.
 
@@ -1571,7 +1581,14 @@ Finding severities: `blocker`, `major`, `minor`, `nit`.
 
 - On `reject`, the ticket goes back to `in_progress`, and a rework run starts
   with the same profile, in the same worktree. `.board/ticket.md` then includes
-  the findings.
+  the findings. The dispatcher starts it (§7.1, before new tickets) when the
+  ticket is in an `active` state, isn't `agent: never`, its latest review is
+  a `reject` with rounds left and none of its implementation runs started
+  since that review: the profile and node of its latest implementation run,
+  within the limits (§7.4), the ticket not moving. An implementation agent
+  still resting after its submission (§7.8) ends as `submitted` first. Each
+  rejected round gets one rework run; one that fails or stops shows as
+  `agent_stopped` and isn't started again by itself (D73).
 - `[review] max_rounds` (default 3, §12) limits the loop. After the last rejected
   round, the ticket goes to `human_review` with an inbox item
   `review_exhausted`.
@@ -1582,9 +1599,12 @@ Configured per project (§12.2), `[review] human = …`:
 
 | Value | Behaviour |
 |---|---|
-| `risk` (default) | Human review unless the review passed **and** the risk is `low`. Low-risk tickets are closed with an informational `auto_done` inbox item and can be reopened. |
+| `risk` (default) | Human review unless the review passed **and** the risk is `low` (the review's, and the ticket's own `risk` isn't higher). Low-risk tickets are closed with an informational `auto_done` inbox item and can be reopened. |
 | `always` | Every ticket goes to human review after a passing agent review. |
-| `never` | A passing agent review closes the ticket. Not recommended; shown with a warning in the project's settings. |
+| `never` | A passing agent review closes the ticket, whatever its risk, with an `auto_done` inbox item. Not recommended; shown with a warning in the project's settings. |
+
+The default workflow follows the policy through the `auto_done_allowed`
+guard (§6.3); a rejected review goes by the rounds (§8.3) under every policy.
 
 In human review, the person sees, in this order: the reviewer's findings, the
 acceptance criteria checklist, then the diff. **Approve** moves the ticket to
