@@ -11,9 +11,9 @@ async function signIn(page: Page, token = E2E_TOKEN): Promise<void> {
 
 test("signing in with the human token opens the board and survives a reload", async ({ page }) => {
   await signIn(page);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Herdr Board");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
   await page.reload();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Herdr Board");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
 });
 
 test("the browser keeps a session cookie scripts can't read, never the token", async ({
@@ -21,7 +21,7 @@ test("the browser keeps a session cookie scripts can't read, never the token", a
   context,
 }) => {
   await signIn(page);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Herdr Board");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
   const [cookie] = await context.cookies();
   expect(cookie?.name).toBe("board_session");
   expect(cookie?.httpOnly).toBe(true);
@@ -57,7 +57,7 @@ test("a page on another origin can't change anything with the session", async ({
   request,
 }) => {
   await signIn(page);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Herdr Board");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
   const board = new URL(baseURL ?? "");
   // Another site's page, served by Playwright itself.
   const other = "http://other.example/";

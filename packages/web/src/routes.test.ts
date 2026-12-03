@@ -1,0 +1,53 @@
+import { describe, expect, test } from "bun:test";
+import {
+  agentPath,
+  boardPath,
+  draftPath,
+  homePath,
+  parseRoute,
+  SETTINGS_PATH,
+  ticketPath,
+  workflowPath,
+} from "./routes.ts";
+
+function route(href: string) {
+  const url = new URL(href, "http://board");
+  return parseRoute(url.pathname, url.search);
+}
+
+describe("parseRoute", () => {
+  test("Home is the start page, its inbox filtered by ?project=", () => {
+    expect(route("/")).toEqual({ page: "home", project: null });
+    expect(route("/?project=dash")).toEqual({ page: "home", project: "dash" });
+    expect(route("/?project=")).toEqual({ page: "home", project: null });
+  });
+
+  test("every path builder round-trips", () => {
+    expect(route(homePath("my proj"))).toEqual({ page: "home", project: "my proj" });
+    expect(route(boardPath("dash"))).toEqual({ page: "board", project: "dash" });
+    expect(route(workflowPath("dash"))).toEqual({ page: "workflow", project: "dash" });
+    expect(route(ticketPath("DASH-1"))).toEqual({ page: "ticket", key: "DASH-1", tab: null });
+    expect(route(ticketPath("DASH-1", "review"))).toEqual({
+      page: "ticket",
+      key: "DASH-1",
+      tab: "review",
+    });
+    expect(route(draftPath("d1"))).toEqual({ page: "draft", id: "d1" });
+    expect(route(agentPath("r/1"))).toEqual({ page: "agent", run: "r/1" });
+    expect(route(SETTINGS_PATH)).toEqual({ page: "settings" });
+  });
+
+  test("details is the default tab; unknown tabs are ignored", () => {
+    expect(ticketPath("DASH-1", "details")).toBe("/tickets/DASH-1");
+    expect(route("/tickets/DASH-1?tab=nope")).toEqual({ page: "ticket", key: "DASH-1", tab: null });
+  });
+
+  test("anything else is unknown", () => {
+    expect(route("/nope")).toEqual({ page: "unknown", path: "/nope" });
+    expect(route("/projects/dash/extra")).toEqual({
+      page: "unknown",
+      path: "/projects/dash/extra",
+    });
+    expect(route("/tickets")).toEqual({ page: "unknown", path: "/tickets" });
+  });
+});

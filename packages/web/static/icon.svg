@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img">
+  <title>Herdr Board</title>
+  <rect width="512" height="512" fill="#151b23"/>
+  <g fill="none" stroke-width="28" stroke-linecap="round">
+    <rect x="112" y="128" width="72" height="256" rx="18" stroke="#3fb950"/>
+    <rect x="220" y="128" width="72" height="176" rx="18" stroke="#d29922"/>
+    <rect x="328" y="128" width="72" height="112" rx="18" stroke="#58a6ff"/>
+  </g>
+</svg>

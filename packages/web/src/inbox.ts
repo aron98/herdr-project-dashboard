@@ -1,0 +1,180 @@
+/**
+ * How the inbox reads on the web (§3.1 Level 1), with the same glyphs,
+ * wording and tones as the inbox mod (`mods/board-inbox/inbox.js`), and
+ * which new items are announced (§3.2, §3.4). Types only from the core, so
+ * its schemas stay out of the page.
+ */
+import type { InboxItem, InboxKind } from "@herdr-board/core";
+import { agentPath, draftPath, homePath, type TicketTab, ticketPath } from "./routes.ts";
+
+/** An inbox item as `GET /v1/inbox` sends it, with the ticket's (or draft's) title. */
+export type InboxEntry = InboxItem & { title: string | null };
+
+/** The glyph of each kind (§3.1). */
+export const GLYPHS: Readonly<Record<InboxKind, string>> = {
+  human_review: "◐",
+  agent_blocked: "⛔",
+  agent_stopped: "✕",
+  state_removed: "⇄",
+  integration_failed: "⚠",
+  review_exhausted: "↻",
+  triage: "＋",
+  draft: "✎",
+  due: "⏰",
+  schedule_skipped: "⏲",
+  auto_done: "✓",
+};
+
+/** Why an item is here, when the engine gives no reason of its own. */
+const WHY: Readonly<Record<InboxKind, string>> = {
+  human_review: "waits for your review",
+  agent_blocked: "the agent is asking something",
+  agent_stopped: "the run ended without submitting",
+  state_removed: "its state left the workflow",
+  integration_failed: "didn't integrate cleanly",
+  review_exhausted: "the review rounds ran out",
+  triage: "discovered by an agent",
+  draft: "a breakdown is ready to accept",
+  due: "due soon",
+  schedule_skipped: "a scheduled run was skipped",
+  auto_done: "closed without human review",
+};
+
+/** Only informational kinds can be dismissed (§3.1); as the core's `DISMISSIBLE_INBOX_KINDS`. */
+export const DISMISSIBLE_KINDS: readonly InboxKind[] = [
+  "auto_done",
+  "schedule_skipped",
+  "state_removed",
+];
+
+/** New items of these kinds are announced (§3.2); as the core's `TOAST_INBOX_KINDS`. */
+export const NOTIFY_KINDS: readonly InboxKind[] = [
+  "human_review",
+  "agent_blocked",
+  "agent_stopped",
+  "review_exhausted",
+  "due",
+];
+
+export function isDismissible(kind: InboxKind): boolean {
+  return DISMISSIBLE_KINDS.includes(kind);
+}
+
+/** How urgent an item looks: stuck, waiting on the person, or informational. */
+export function tone(kind: InboxKind): "blocked" | "needs" | "info" {
+  if (kind === "agent_blocked" || kind === "agent_stopped" || kind === "integration_failed") {
+    return "blocked";
+  }
+  return isDismissible(kind) ? "info" : "needs";
+}
+
+/** The line's "why it is here": the engine's reason, else the kind's. */
+export function why(item: Pick<InboxItem, "kind" | "reason">): string {
+  return item.reason ?? WHY[item.kind] ?? item.kind;
+}
+
+/** A short age: `now`, `5m`, `3h`, `2d`, `6w`. */
+export function age(since: string, now: Date): string {
+  const ms = now.getTime() - Date.parse(since);
+  if (!Number.isFinite(ms)) return "";
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 14) return `${days}d`;
+  return `${Math.floor(days / 7)}w`;
+}
+
+/** What an item is about: the ticket's key, else the project's draft or planning run. */
+export function subject(item: InboxItem): string {
+  if (item.ticket !== null) return item.ticket;
+  if (item.draft != null) return `${item.project} draft`;
+  if (item.run != null) return `${item.project} planning`;
+  return item.project;
+}
+
+/** The ticket tab an item opens on (§3.2): Review for review items, Runs for agent items. */
+export function ticketTab(kind: InboxKind): TicketTab {
+  if (kind === "human_review" || kind === "review_exhausted" || kind === "integration_failed") {
+    return "review";
+  }
+  if (kind === "agent_blocked" || kind === "agent_stopped") return "runs";
+  return "details";
+}
+
+/**
+ * Where **Open** goes (§3.1): the ticket on the right tab, a draft's page,
+ * or, for a planning run, the project's inbox.
+ */
+export function openPath(item: InboxItem): string {
+  if (item.ticket !== null) return ticketPath(item.ticket, ticketTab(item.kind));
+  if (item.draft != null) return draftPath(item.draft);
+  return homePath(item.project);
+}
+
+/** Where **Go to agent** goes, for an `agent_blocked` item that names its run (§7.10). */
+export function agentLink(item: InboxItem): string | null {
+  return item.kind === "agent_blocked" && item.run != null ? agentPath(item.run) : null;
+}
+
+export function dismissPath(id: string): string {
+  return `/v1/inbox/${encodeURIComponent(id)}/dismiss`;
+}
+
+/** A notification: such as "DASH-41 is ready for your review", with the title as body. */
+export interface Notice {
+  id: string;
+  title: string;
+  body: string | null;
+  level: "info" | "warning";
+  href: string;
+}
+
+/** The notice for a new item, worded as the mods' toasts (§3.2). */
+export function noticeFor(item: InboxEntry): Notice {
+  const who = subject(item);
+  const titles: Partial<Record<InboxKind, string>> = {
+    human_review: `${who} is ready for your review`,
+    agent_blocked: `${who}: the agent is asking something`,
+    agent_stopped:
+      item.reason === "the run failed" ? `${who}: the run failed` : `${who}: the agent stopped`,
+    review_exhausted: `${who}: the review rounds ran out`,
+    due: `${who}: ${item.reason ?? "due soon"}`,
+  };
+  return {
+    id: item.id,
+    title: titles[item.kind] ?? `${who}: ${why(item)}`,
+    body: item.title,
+    level: item.kind === "human_review" || item.kind === "due" ? "info" : "warning",
+    href: openPath(item),
+  };
+}
+
+/**
+ * Finds the new items to announce in each load of the whole inbox. The first
+ * load is the baseline and announces nothing: only what arrives while the
+ * page is open is new (§3.4). Each item is announced once, even if it goes
+ * and comes back while the page stays open.
+ */
+export class NewItems {
+  private seen: Set<string> | null = null;
+
+  /** The items of a notifying kind (§3.2) that no earlier load had. */
+  update(items: readonly InboxEntry[]): InboxEntry[] {
+    if (this.seen === null) {
+      this.seen = new Set(items.map((item) => item.id));
+      return [];
+    }
+    const seen = this.seen;
+    const fresh = items.filter((item) => !seen.has(item.id) && NOTIFY_KINDS.includes(item.kind));
+    for (const item of items) seen.add(item.id);
+    return fresh;
+  }
+}
+
+/** The tab title with the open inbox count (§3.4): `(3) Herdr Board`. */
+export function titleWithCount(base: string, count: number | null): string {
+  return count !== null && count > 0 ? `(${count}) ${base}` : base;
+}

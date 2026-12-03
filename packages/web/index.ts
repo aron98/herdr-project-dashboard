@@ -8,9 +8,12 @@ export {
   ASSETS_DIR,
   buildWebBundle,
   buildWebBundleSync,
+  ICON,
   INDEX,
   indexHtml,
+  MANIFEST,
   mediaType,
+  STATIC_FILES,
   type WebBundle,
   type WebFile,
 } from "./bundle.ts";
