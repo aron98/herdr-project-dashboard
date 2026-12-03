@@ -101,6 +101,10 @@ export class DataFolder {
   ticketReviews(slug: string, key: string): string {
     return join(this.reviews(slug), key);
   }
+  /** One review round, `reviews/<KEY>/round-<n>.json` (§5.4). */
+  review(slug: string, key: string, round: number): string {
+    return join(this.ticketReviews(slug, key), `round-${round}.json`);
+  }
   drafts(slug: string): string {
     return join(this.project(slug), DRAFTS_DIR);
   }
