@@ -57,6 +57,16 @@ export function isDismissible(kind) {
 }
 
 /**
+ * Whether an item offers "Go to agent" (§3.1 Level 1, §7.10): an
+ * `agent_blocked` item that names its run and ticket.
+ *
+ * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined }} item
+ */
+export function canGoToAgent(item) {
+  return item.kind === "agent_blocked" && typeof item.run === "string" && item.ticket !== null;
+}
+
+/**
  * How urgent a kind looks: `blocked` (something is stuck), `needs` (waits on
  * the person) or `info`. The view uses the theme's `blocked`, `done` and
  * `muted` colours for them, as the pulse does for its rows.

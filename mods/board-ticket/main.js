@@ -11,8 +11,11 @@
  * - Dependencies: a small graph of what the ticket depends on and what
  *   depends on it, with their states, and its children; `depends_on` is
  *   edited here. Clicking a ticket shows it (Back returns).
- * - Review and Runs: placeholders until the engine lists review rounds and
- *   a ticket's runs (M6, M5).
+ * - Review: a placeholder until the engine lists review rounds (M6).
+ * - Runs: the ticket's runs, newest first (profile, node, state, start and
+ *   end time), each with "Go to agent" (§7.10: `agent.focus` when the app
+ *   shows its terminal, else a pane with `board attach <KEY>`) and "Peek"
+ *   (`terminal.peek`) when the app shows it.
  * - History: the state changes, with who made them and when
  *   (`GET /v1/tickets/:key/history`).
  *
@@ -28,8 +31,20 @@
 
 import { h_flex, Input, InputState, Textarea, TextareaState, TextView, v_flex } from "gpui-base";
 import { div, View } from "gpui-kit";
-import { checking, closeOverlay, nextCommand, panes, props, run, spaces, theme } from "herdr";
-import { createBoardClient, startBoardClient } from "./lib/board-io.js";
+import {
+  agents,
+  checking,
+  closeOverlay,
+  nextCommand,
+  panes,
+  props,
+  run,
+  spaces,
+  terminals,
+  theme,
+} from "herdr";
+import { goToAgent, peekCommand, runsPath } from "./lib/board-agent.js";
+import { createBoardClient, startBoardClient, takeAgentRoute } from "./lib/board-io.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
 import {
   buildPatch,
@@ -49,6 +64,8 @@ import {
   NODE_GLYPHS,
   pendingEdits,
   problemsAfterEdit,
+  runsNewestFirst,
+  runText,
   saveProblems,
   TAB_NAMES,
   TABS,
@@ -103,6 +120,7 @@ export default class BoardTicket extends View {
       affects: sameProject,
     });
     this.history = this.client.resource(this.historyWanted(), { affects: sameProject });
+    this.runs = this.client.resource(this.runsWanted(), { affects: sameProject });
 
     /** @type {Partial<Record<Field, string>>} The form's text where it differs from the ticket. */
     this.edits = {};
@@ -172,6 +190,11 @@ export default class BoardTicket extends View {
   /** The history is read only while its tab is shown (it walks the git history). */
   historyWanted() {
     return this.tab === "history" && this.key !== null ? historyPath(this.key) : null;
+  }
+
+  /** The runs are read while their tab is shown. */
+  runsWanted() {
+    return this.tab === "runs" && this.key !== null ? runsPath(this.key) : null;
   }
 
   ticket() {
@@ -311,8 +334,9 @@ export default class BoardTicket extends View {
   showTab(tab, cx) {
     this.tab = tab;
     this.history.moveTo(this.historyWanted());
+    this.runs.moveTo(this.runsWanted());
     cx.spawn(async (cx) => {
-      await this.history.reload();
+      await Promise.all([this.history.reload(), this.runs.reload()]);
       cx.notify();
     });
   }
@@ -329,8 +353,9 @@ export default class BoardTicket extends View {
     this.revert();
     this.detail.moveTo(ticketPath(key));
     this.history.moveTo(this.historyWanted());
+    this.runs.moveTo(this.runsWanted());
     cx.spawn(async (cx) => {
-      await Promise.all([this.detail.reload(), this.history.reload()]);
+      await Promise.all([this.detail.reload(), this.history.reload(), this.runs.reload()]);
       this.sync();
       cx.notify();
     });
@@ -472,7 +497,7 @@ export default class BoardTicket extends View {
       case "review":
         return note(t, "This engine doesn't list review rounds yet.");
       case "runs":
-        return note(t, "This engine doesn't list a ticket's runs yet.");
+        return this.runsTab(t);
       case "history":
         return this.historyTab(t);
       default:
@@ -806,6 +831,85 @@ export default class BoardTicket extends View {
   }
 
   // ── History ────────────────────────────────────────────────────────────────
+
+  runsTab(t) {
+    const data = this.runs.data;
+    if (data === undefined) {
+      return note(t, this.runs.error?.message ?? "Loading…", this.runs.error !== null);
+    }
+    const runs = runsNewestFirst(data);
+    if (runs.length === 0) return note(t, "No agent has worked on this ticket yet.");
+    const app = { terminals: terminals(), agents: agents() };
+    return v_flex()
+      .gap(6)
+      .children(
+        runs.map((r) => {
+          const text = runText(r);
+          const route = goToAgent(r, app);
+          const peek = peekCommand(r, app);
+          return v_flex()
+            .id(`run-${r.id}`)
+            .gap(2)
+            .py(4)
+            .border_b(1)
+            .border_color(t.border)
+            .child(
+              h_flex()
+                .gap(10)
+                .items_center()
+                .child(div().w(18).flex_none().text_color(t[text.colour]).child(text.glyph))
+                .child(div().flex_1().min_w(0).truncate().child(text.what))
+                .child(
+                  div().flex_none().text_size(SMALL).text_color(t[text.colour]).child(text.state),
+                )
+                .child(div().flex_none().text_size(SMALL).text_color(t.dim).child(text.when))
+                .when(peek !== null, (el) =>
+                  el.child(
+                    button(t, `peek-${r.id}`, "Peek", () => {
+                      if (peek === null) return;
+                      this.leave();
+                      run(peek.name, peek.args);
+                    }),
+                  ),
+                )
+                .when(route.kind !== "none", (el) =>
+                  el.child(
+                    button(t, `agent-${r.id}`, "Go to agent", (_e, cx) => {
+                      this.goToAgent(route);
+                      cx.notify();
+                    }),
+                  ),
+                ),
+            )
+            .when(text.note !== "", (el) =>
+              el.child(
+                div()
+                  .pl(28)
+                  .text_size(SMALL)
+                  .text_color(r.error ? t.blocked : t.muted)
+                  .child(text.note),
+              ),
+            );
+        }),
+      );
+  }
+
+  /**
+   * Goes to a run's agent (§7.10), closing the dialog so the terminal is
+   * seen.
+   *
+   * @param {import("./lib/board-agent.js").AgentRoute} route
+   */
+  goToAgent(route) {
+    if (route.kind !== "none") this.leave();
+    const problem = takeAgentRoute(route);
+    if (problem !== null) this.message = { text: problem, error: true };
+  }
+
+  /** Closes the dialog, when it is one, so what opens next isn't under it. */
+  leave() {
+    if (this.overlay !== null) closeOverlay(this.overlay);
+  }
 
   historyTab(t) {
     /** @type {{ history: StatusChange[] } | undefined} */

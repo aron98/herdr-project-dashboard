@@ -53,6 +53,7 @@ function card(key: string, overrides: Partial<Card> = {}): Card {
     waiting_for: [],
     no_criteria: false,
     run: null,
+    node_warning: null,
     ...overrides,
   };
 }
@@ -334,6 +335,14 @@ describe("cards", () => {
       ["⏰ 30 Nov", "blocked"],
       ["⚠", "blocked"],
     ]);
+  });
+
+  test("a node that can't take the ticket warns (§7.3)", () => {
+    const c = card("D-1", { node_warning: "node unreachable" });
+    expect(badges(c, NOW)).toEqual([
+      { text: "⚠ node", colour: "blocked", tip: "node unreachable" },
+    ]);
+    expect(badges({ ...c, state: "done" }, NOW)).toEqual([]);
   });
 
   test("a passed not-before and the due date of a closed card aren't shown", () => {

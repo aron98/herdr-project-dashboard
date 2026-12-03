@@ -21,6 +21,8 @@ import {
   markedTabs,
   pendingEdits,
   problemsAfterEdit,
+  runsNewestFirst,
+  runText,
   saveProblems,
   shortTime,
   TABS,
@@ -590,5 +592,68 @@ describe("the dialog's live reload against the engine", () => {
       await client.stop();
       await running;
     }
+  });
+});
+
+describe("runs tab", () => {
+  const run = {
+    id: "r_1",
+    kind: "implement" as const,
+    project: "dash",
+    ticket: "DASH-42",
+    profile: "implementer",
+    node: "gpu-box",
+    terminal: "gpu-box/t7",
+    worktree: "/w",
+    branch: "board/DASH-42",
+    state: "working" as const,
+    started_at: "2026-12-01T09:00:00",
+    ended_at: null,
+  };
+
+  test("a run's line: profile, node, state, start and end", () => {
+    expect(runText(run)).toEqual({
+      glyph: "●",
+      colour: "working",
+      what: "implementation · implementer on gpu-box",
+      state: "working",
+      when: "2026-12-01 09:00",
+      note: "",
+    });
+    const ended = {
+      ...run,
+      state: "submitted" as const,
+      ended_at: "2026-12-01T10:30:00",
+      summary: "Did it",
+    };
+    expect(runText(ended)).toMatchObject({
+      glyph: "✓",
+      colour: "done",
+      when: "2026-12-01 09:00 – 10:30",
+      note: "Did it",
+    });
+    const failed = {
+      ...run,
+      kind: "review" as const,
+      profile: "reviewer",
+      state: "failed" as const,
+      ended_at: "2026-12-02T08:00:00",
+      error: "hc run failed",
+    };
+    expect(runText(failed)).toMatchObject({
+      glyph: "✕",
+      colour: "blocked",
+      what: "review · reviewer on gpu-box",
+      when: "2026-12-01 09:00 – 2026-12-02 08:00",
+      note: "hc run failed",
+    });
+  });
+
+  test("newest first", () => {
+    expect(runsNewestFirst({ runs: [{ id: "a" }, { id: "b" }] }).map((r) => r.id)).toEqual([
+      "b",
+      "a",
+    ]);
+    expect(runsNewestFirst(undefined)).toEqual([]);
   });
 });

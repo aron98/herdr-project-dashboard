@@ -14,6 +14,7 @@ import { BoardClient, type ClientIo } from "../shared/board-client.js";
 import { type InboxEntry, inboxToastHook, type Toast } from "../shared/board-toasts.js";
 import {
   age,
+  canGoToAgent,
   dismissOutcome,
   dismissPath,
   duplicateTicketTab,
@@ -444,5 +445,16 @@ describe("the inbox against the engine", () => {
     expect(dash.items.length).toBeGreaterThan(0);
     expect(dash.items.every((i) => i.project === "dash")).toBe(true);
     expect(dash.items).toEqual(all.items.filter((i) => i.project === "dash"));
+  });
+});
+
+describe("go to agent", () => {
+  test("only an agent_blocked item that names its run and ticket offers it", () => {
+    const item = { kind: "agent_blocked" as const, ticket: "DASH-42", run: "r_1" };
+    expect(canGoToAgent(item)).toBe(true);
+    expect(canGoToAgent({ ...item, run: null })).toBe(false);
+    expect(canGoToAgent({ ...item, run: undefined })).toBe(false);
+    expect(canGoToAgent({ ...item, ticket: null })).toBe(false);
+    expect(canGoToAgent({ ...item, kind: "agent_stopped" })).toBe(false);
   });
 });

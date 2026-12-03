@@ -6,6 +6,8 @@
  *   (`board-ticket`) on the tab the item is about; a dismissible line (`auto_done`, `schedule_skipped`, `state_removed`) has
  *   a × (or Delete) that dismisses it. With an engine that has no dismiss
  *   endpoint yet, the buttons are hidden and the view says why.
+ * - An `agent_blocked` line has "Go to agent" (or `g`): the agent's
+ *   terminal, natively or attached through the engine (§7.10).
  * - New items of the kinds in §3.2 are posted as toasts whose action opens
  *   the ticket as a tab (D54; `followInboxToasts`, which the pulse drawer
  *   runs too, so toasts don't need an open inbox); an item without a
@@ -22,6 +24,7 @@
 import { h_flex, v_flex } from "gpui-base";
 import { div, View } from "gpui-kit";
 import {
+  agents,
   checking,
   closeOverlay,
   nextCommand,
@@ -30,10 +33,12 @@ import {
   props,
   run,
   spaces,
+  terminals,
   theme,
 } from "herdr";
 import {
   age,
+  canGoToAgent,
   dismissOutcome,
   dismissPath,
   duplicateTicketTab,
@@ -43,7 +48,13 @@ import {
   tone,
   why,
 } from "./inbox.js";
-import { createBoardClient, followInboxToasts, startBoardClient } from "./lib/board-io.js";
+import { findRun, goToAgent, runsPath } from "./lib/board-agent.js";
+import {
+  createBoardClient,
+  followInboxToasts,
+  startBoardClient,
+  takeAgentRoute,
+} from "./lib/board-io.js";
 import { INBOX_MOD, INBOX_TAB, subject, TICKET_MOD, ticketTab } from "./lib/board-toasts.js";
 
 /** @typedef {import("./lib/board-toasts.js").InboxEntry} InboxEntry */
@@ -156,6 +167,34 @@ export default class BoardInbox extends View {
   }
 
   /**
+   * "Go to agent" (§7.10): looks up the item's run for its terminal, then
+   * focuses it natively or attaches through the engine.
+   *
+   * @param {InboxEntry} item
+   * @param {any} cx
+   */
+  goToAgent(item, cx) {
+    const { run: id, ticket } = item;
+    if (!canGoToAgent(item) || typeof id !== "string" || ticket === null) return;
+    this.message = null;
+    cx.spawn(async (cx) => {
+      try {
+        const found = findRun(await this.client.get(runsPath(ticket)), id);
+        if (found === undefined) {
+          this.message = `${subject(item)}: its run is gone.`;
+        } else {
+          const route = goToAgent(found, { terminals: terminals(), agents: agents() });
+          if (route.kind !== "none" && this.overlay !== null) closeOverlay(this.overlay);
+          this.message = takeAgentRoute(route);
+        }
+      } catch (error) {
+        this.message = `Couldn't find ${subject(item)}'s run: ${error?.message ?? error}`;
+      }
+      cx.notify();
+    });
+  }
+
+  /**
    * @param {InboxEntry} item
    * @param {any} cx
    */
@@ -204,6 +243,9 @@ export default class BoardInbox extends View {
         else if (k === "enter") {
           const item = items[this.selected];
           if (item) this.open(item);
+        } else if (k === "g") {
+          const item = items[this.selected];
+          if (item) this.goToAgent(item, cx);
         } else if (k === "delete" || k === "backspace" || k === "x") {
           const item = items[this.selected];
           if (item) this.dismiss(item, cx);
@@ -360,6 +402,26 @@ export default class BoardInbox extends View {
           .text_size(12)
           .text_color(t.dim)
           .child(age(item.since, this.now)),
+      )
+      .when(canGoToAgent(item), (el) =>
+        el.child(
+          div()
+            .id(`agent-${item.id}`)
+            .flex_none()
+            .px(6)
+            .rounded(4)
+            .text_size(12)
+            .text_color(t.muted)
+            .bg(t.raised)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.selected = i;
+              this.goToAgent(item, cx);
+            })
+            .child("Go to agent"),
+        ),
       )
       .child(
         dismissible
