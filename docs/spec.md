@@ -137,7 +137,8 @@ The columns in detail (D38):
 
 - Above the rows, an **Inbox** row shows the total `⚑` count and a dot for
   the connection to the engine (grey when live, red when it can't be reached,
-  with a short note why); clicking it opens the whole inbox.
+  with a short note why, naming the address it tried); clicking it opens the
+  whole inbox.
 - Clicking a row opens that project's board as a tab (`board-view`). Clicking
   `⚑` opens the inbox (`board-inbox`) as a dialog, filtered to the project.
 - The drawer's row colour is the project's most urgent state:
@@ -600,9 +601,25 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    `public_url`, else its `bind` address (a loopback or unspecified one is
    refused).
 4. Moving from single node to remote control: `board engine move --to <node>`
-   stops the local engine, copies the data folder to the node (it is a git
-   repo, so this is a push), starts the engine there, and updates the client
-   config.
+   (with `install`'s `--bin`, `--bind` and `--url`) installs the engine on
+   the node as `install` does, stops the local engine, copies the data
+   folder to the node, starts the engine there, and updates the client
+   config. The history is pushed as a git bundle the node clones; the
+   uncommitted `runtime/` (run records, inbox, state entries, schedules,
+   attach sessions; not the lock) is copied with it, and so is the global
+   `workflow.toml` when the node has none. The engine stops when its
+   terminal is hung up (SIGHUP, as on SIGINT and SIGTERM) and commits what
+   is pending; `move` then opens the data folder once, which commits what
+   changed while nothing watched and shows that no engine holds it any more.
+   It refuses, before stopping anything, while runs are in progress (their
+   agents run under the local herdr-core), when the node's data folder holds
+   projects with another history, or when the node's `workflow.toml`
+   differs. A node folder without projects (an engine `install` started)
+   is moved aside, never deleted. The copy is assembled next to the target
+   and moved into place, and running `move` again once the node holds the
+   history copies nothing. The local data folder is kept as it was. While
+   the mods can't reach the engine, the pulse names the address they tried
+   (§3.1).
 
 **Upgrades:** `board engine install --on <node>` with a newer binary replaces
 it and restarts the engine; only the engine's own terminal is ended. Runs are
@@ -2368,7 +2385,7 @@ is how the control node reaches the worker, for `board nodes connect` (§7.10).
 `board draft submit | show | accept | discard`, `board plan`,
 `board schedule list | show | new |
 edit | enable | disable | delete`, `board inbox`,
-`board workflow show | validate`, `board engine start | status | install`,
+`board workflow show | validate`, `board engine start | status | install | move`,
 `board nodes connect`, `board attach`, `board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error

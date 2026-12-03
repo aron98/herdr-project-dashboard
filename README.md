@@ -51,6 +51,9 @@ when `board-engine` isn't on the `PATH` (for example a script that runs
 over SSH (spec §4.5): it compiles the binary for the node's platform from the
 checkout (or takes `--bin`), starts it there as a kept herdr-core terminal,
 adds a startup entry and points this machine's `client.toml` at it.
+`board engine move --to <node>` does the same and moves an existing
+single-node setup there: it stops the local engine and copies the data
+folder (git history and `runtime/`) before starting the engine on the node.
 
 `bun run bench` generates a data folder of 50 projects and 5,000 tickets
 (`packages/engine/perf/fixture.ts`), starts the engine on it and times every
