@@ -16,8 +16,10 @@ import { browserFeed, type FeedState } from "./feed.ts";
 import { Home } from "./home.tsx";
 import { type InboxEntry, NewItems, type Notice, noticeFor, titleWithCount } from "./inbox.ts";
 import { showBrowserNotification } from "./notify.ts";
-import { parseRoute, type Route } from "./routes.ts";
+import { parseRoute, type Route, SETTINGS_PATH } from "./routes.ts";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
+import { SettingsPage } from "./settings-page.tsx";
+import { WorkflowPage } from "./workflow-page.tsx";
 
 /** The tab title without the count. */
 export const TITLE = "Herdr Board";
@@ -40,6 +42,10 @@ export function App() {
     return next;
   }, []);
   const signedIn = state === "signed-in";
+  const endSession = useCallback(async () => {
+    await signOut().catch(() => {});
+    await recheck();
+  }, [recheck]);
   return (
     <div class="shell">
       <header class="bar">
@@ -47,16 +53,12 @@ export function App() {
           Herdr Board
         </a>
         {signedIn && (
-          <button
-            type="button"
-            class="sign-out"
-            onClick={async () => {
-              await signOut().catch(() => {});
-              await recheck();
-            }}
-          >
-            Sign out
-          </button>
+          <nav class="bar-links">
+            <a href={SETTINGS_PATH}>Settings</a>
+            <button type="button" class="sign-out" onClick={endSession}>
+              Sign out
+            </button>
+          </nav>
         )}
       </header>
       {state === "checking" && (
@@ -79,7 +81,7 @@ export function App() {
           </button>
         </Page>
       )}
-      {signedIn && <Board onSessionEnded={recheck} />}
+      {signedIn && <Board onSessionEnded={recheck} signOut={endSession} />}
     </div>
   );
 }
@@ -257,7 +259,13 @@ function useOverview(
 }
 
 /** The signed-in board: the connection bar, the page, and the toasts. */
-function Board({ onSessionEnded }: { onSessionEnded: () => Promise<SessionState> }) {
+function Board({
+  onSessionEnded,
+  signOut,
+}: {
+  onSessionEnded: () => Promise<SessionState>;
+  signOut: () => Promise<void>;
+}) {
   const [route, navigate] = useRoute();
   const { feed, revision, retry, restart } = useFeed();
   const now = useNow();
@@ -335,6 +343,19 @@ function Board({ onSessionEnded }: { onSessionEnded: () => Promise<SessionState>
               toast={toast}
               navigate={navigate}
               onSessionEnded={onSessionEnded}
+            />
+          ) : route.page === "workflow" ? (
+            <WorkflowPage
+              project={route.project}
+              revision={revision}
+              onSessionEnded={onSessionEnded}
+            />
+          ) : route.page === "settings" ? (
+            <SettingsPage
+              revision={revision}
+              now={now}
+              onSessionEnded={onSessionEnded}
+              signOut={signOut}
             />
           ) : (
             <NotHere />

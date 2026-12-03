@@ -1,8 +1,9 @@
 /**
  * The server Playwright tests against: the engine's API server with an empty
- * temporary data folder, a fresh build of the web board and the fake node
- * runtime (`test/fake-runtime`). Run by `playwright.config.ts`; never touches
- * the person's own config or data, and never runs the real `hc`.
+ * temporary data folder, a fresh build of the web board, and two nodes on a
+ * fake node runtime (`test/fake-runtime`): `self`, and `gpu-box`, which is
+ * unreachable. Run by `playwright.config.ts`; never touches the person's own
+ * config or data, and never runs the real `hc`.
  *
  * Next to it, on the following port, a fixture makes runs with fake
  * terminals for the agent page (`fixture.ts`):
@@ -20,7 +21,7 @@ import { join } from "node:path";
 import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runtime.ts";
 // By path: the engine depends on this package, so this package can't depend
 // on the engine without a cycle in the workspace's node_modules.
-import { Store, startServer } from "../../engine/index.ts";
+import { NodesService, Store, startServer, Topology } from "../../engine/index.ts";
 import { buildWebBundle } from "../bundle.ts";
 import { type FixtureRun, type FixtureTerminal, fixturePort } from "./fixture.ts";
 import { E2E_TOKEN } from "./token.ts";
@@ -28,9 +29,20 @@ import { E2E_TOKEN } from "./token.ts";
 const port = Number(process.argv[2] ?? "7399");
 const dataDir = await mkdtemp(join(tmpdir(), "herdr-board-e2e-"));
 const store = await Store.open({ dataDir });
-const runtime = new FakeRuntime();
+const topology = Topology.fromConfig({
+  nodes: {
+    self: { roles: ["control", "worker"] },
+    "gpu-box": { roles: ["worker"], max_agents: 4 },
+  },
+});
+const runtime = new FakeRuntime({ topology }).machine(
+  "gpu-box",
+  "unreachable",
+  "it is switched off",
+);
 const server = startServer({
   store,
+  nodes: new NodesService(topology, runtime, { onError: () => {} }),
   humanToken: E2E_TOKEN,
   bind: `127.0.0.1:${port}`,
   web: await buildWebBundle(),
