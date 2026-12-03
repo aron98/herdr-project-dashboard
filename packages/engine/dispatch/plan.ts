@@ -29,8 +29,8 @@ export const PLANNER_PROFILE = "planner";
 export class PlanError extends Error {
   override readonly name = "PlanError";
   constructor(
-    /** `node_unavailable` (503) or `capacity_reached` (409). */
-    readonly code: "node_unavailable" | "capacity_reached",
+    /** `node_unavailable` (503) or `at_capacity` (409). */
+    readonly code: "node_unavailable" | "at_capacity",
     message: string,
     readonly details: Record<string, unknown> = {},
   ) {
@@ -50,7 +50,7 @@ export interface StartPlanOptions extends StartRunOptions {
  *    `default_node`, else the global one; the node must be a reachable
  *    worker, else a {@link PlanError} `node_unavailable`;
  * 2. checks the project's `max_agents`, which planning runs count against,
- *    and the node's (§7.4), else a {@link PlanError} `capacity_reached`;
+ *    and the node's (§7.4), else a {@link PlanError} `at_capacity`;
  * 3. records the run (`starting`) with its prompt and a new run token;
  * 4. prepares its worktree with `.board/request.md` and renders the task;
  * 5. starts the profile's command there, with the run's labels and
@@ -78,7 +78,7 @@ export async function startPlanRun(
   const node = placement.node;
   const capacity = capacityFor(store, topology, project, "plan", node.name);
   if (capacity !== true) {
-    throw new PlanError("capacity_reached", `can't start a planning run: ${capacity}`, {
+    throw new PlanError("at_capacity", `can't start a planning run: ${capacity}`, {
       project: project.slug,
       node: node.name,
     });

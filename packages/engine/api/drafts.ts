@@ -32,7 +32,7 @@ import { createStatus } from "./write.ts";
 /** HTTP status of each {@link PlanError} code. */
 const PLAN_STATUS: Record<PlanError["code"], number> = {
   node_unavailable: 503,
-  capacity_reached: 409,
+  at_capacity: 409,
 };
 
 export function draftRoutes(router: Router, context: ApiContext): void {
@@ -130,6 +130,8 @@ export function draftRoutes(router: Router, context: ApiContext): void {
           summary: `draft ${draft.id}: ${count(tickets)}`,
           submitted_at: at.toISOString(),
         }));
+        // A planner already resting is `submitted` now (§7.8).
+        context.tracker?.submitted(run.id);
         return json({ draft, run: updated }, 201);
       } finally {
         submitting.delete(run.id);

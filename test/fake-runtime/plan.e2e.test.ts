@@ -124,8 +124,15 @@ test("a prompt becomes an accepted epic with stories, tasks and dependencies", a
     });
   expect(await person(["plan", "dash", "Build the pulse drawer\n\nWith a Dock badge."])).toBe(0);
   expect(await exited).toBe(0);
-  const run = engine.store.runs()[0];
+  let run = engine.store.runs()[0];
   expect(run).toMatchObject({ kind: "plan", ticket: null, profile: "planner" });
+  // The planner rests after submitting: the tracker marks the run submitted (§7.8).
+  const deadline = Date.now() + 5000;
+  while (engine.store.runs()[0]?.state !== "submitted" && Date.now() < deadline) {
+    await Bun.sleep(10);
+  }
+  run = engine.store.runs()[0];
+  expect(run?.state).toBe("submitted");
   const day = (run?.started_at ?? "").slice(0, 10);
   expect(output).toEqual([`Submitted draft ${day}-build-the-pulse-drawer with 6 tickets`]);
 

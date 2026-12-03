@@ -208,7 +208,7 @@ describe("POST /v1/projects/:slug/plan", () => {
       { prompt: "Another" },
       409,
     );
-    expect(error.error.code).toBe("capacity_reached");
+    expect(error.error.code).toBe("at_capacity");
     expect(store.runs()).toHaveLength(1);
   });
 
