@@ -1,0 +1,150 @@
+/**
+ * Discovered tickets (§9.2): tickets an agent run finds while it works and
+ * reports with `board ticket new --discovered-from <KEY>`. They start in
+ * triage, a probable duplicate becomes a comment on the open ticket it
+ * duplicates, and one run may discover at most `max_discovered_per_run`.
+ */
+import { CONFIG_DEFAULTS } from "../model/config.ts";
+import type { Workflow } from "../model/workflow.ts";
+
+/**
+ * A title reduced to what decides a duplicate: Unicode compatibility forms
+ * folded (NFKC), lower case, and every run of characters that aren't letters
+ * or digits a single space, trimmed. "Fix: the  Login-page!" and "fix the
+ * login page" are the same.
+ */
+export function normaliseTitle(title: string): string {
+  return title
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/** What {@link findDuplicate} needs of a ticket. */
+export interface DiscoveryTicket {
+  key: string;
+  title: string;
+  status: string;
+}
+
+/**
+ * The open ticket of the project whose normalised title is the same as
+ * `title`'s, if any: a probable duplicate (§9.2). A ticket is open unless its
+ * state is a `done` or `cancelled` one; a ticket in a state the workflow
+ * doesn't have counts as open. The lowest key wins when several match. A
+ * title that normalises to nothing matches nothing.
+ */
+export function findDuplicate<T extends DiscoveryTicket>(
+  tickets: readonly T[],
+  workflow: Pick<Workflow, "states">,
+  title: string,
+): T | undefined {
+  const wanted = normaliseTitle(title);
+  if (wanted === "") return undefined;
+  const closed = new Set(
+    workflow.states
+      .filter((s) => s.category === "done" || s.category === "cancelled")
+      .map((s) => s.id),
+  );
+  return tickets
+    .filter((t) => !closed.has(t.status) && normaliseTitle(t.title) === wanted)
+    .sort((a, b) => keyNumber(a.key) - keyNumber(b.key))[0];
+}
+
+function keyNumber(key: string): number {
+  return Number(key.slice(key.lastIndexOf("-") + 1));
+}
+
+/**
+ * The state a discovered ticket starts in, whatever the request says: the
+ * first `todo` state whose `on_enter` has `notify` (`triage` in the default
+ * workflow, §6.4), so the person sees it in the inbox, else the first `todo`
+ * state. `undefined` for a workflow without `todo` states.
+ */
+export function discoveryState(workflow: Pick<Workflow, "states">): string | undefined {
+  const todo = workflow.states.filter((s) => s.category === "todo");
+  const notifying = todo.find((s) => (s.on_enter ?? []).some((e) => e.effect === "notify"));
+  return (notifying ?? todo[0])?.id;
+}
+
+/** What {@link discoveredByRun} needs of a run. */
+export interface DiscoveryRun {
+  ticket: string | null;
+  started_at: string;
+}
+
+/**
+ * The tickets a run has discovered: those that name the run's ticket as
+ * `discovered_from` and were created since the run started. Only one run of
+ * a ticket is unfinished at a time and only a run creates discovered
+ * tickets, so these are the run's own; counting them from the tickets keeps
+ * the count right across an engine restart. Duplicates turned into comments
+ * created no ticket and don't count.
+ */
+export function discoveredByRun(
+  tickets: readonly { discovered_from?: string | null | undefined; created: string }[],
+  run: DiscoveryRun,
+): number {
+  if (run.ticket === null) return 0;
+  const since = Date.parse(run.started_at);
+  return tickets.filter((t) => t.discovered_from === run.ticket && Date.parse(t.created) >= since)
+    .length;
+}
+
+/** `max_discovered_per_run` of a project (§12.2), else the global one (§12.1), else 5. */
+export function maxDiscoveredPerRun(
+  project: { max_discovered_per_run?: number | undefined } | undefined,
+  global: { max_discovered_per_run?: number | undefined } | undefined,
+): number {
+  return (
+    project?.max_discovered_per_run ??
+    global?.max_discovered_per_run ??
+    CONFIG_DEFAULTS.max_discovered_per_run
+  );
+}
+
+/** One comment for {@link withDiscoveryComment}. */
+export interface DiscoveryComment {
+  /** When it was added, an ISO date-time. */
+  at: string;
+  /** The run that discovered it. */
+  run: string;
+  /** The ticket the run was working on. */
+  from: string;
+  /** The discovered ticket's title and body. */
+  title: string;
+  body: string;
+}
+
+const COMMENTS_HEADING = /^ {0,3}##[ \t]+comments[ \t]*#*[ \t]*$/im;
+
+/**
+ * A ticket's body with a probable duplicate added as a comment (§9.2): an
+ * entry at the end of the body, under a `## Comments` heading that is added
+ * if the body has none. The discovered title and body are quoted (`> `), so
+ * no heading, checklist item or fence in them changes the ticket's own
+ * sections; the level-2 heading ends the `## Acceptance criteria` checklist
+ * before the entries (§5.2).
+ */
+export function withDiscoveryComment(body: string, comment: DiscoveryComment): string {
+  const lines = [
+    `### ${comment.at}: ${comment.from} (run ${comment.run})`,
+    "",
+    ...quote(`**${oneLine(comment.title)}**`),
+  ];
+  const text = comment.body.replace(/\r\n?/g, "\n").replace(/^\n+|\n+$/g, "");
+  if (text !== "") lines.push(">", ...quote(text));
+  const entry = `${lines.join("\n")}\n`;
+  const trimmed = body.replace(/\s+$/, "");
+  const heading = COMMENTS_HEADING.test(body) ? "" : "## Comments\n\n";
+  return trimmed === "" ? `${heading}${entry}` : `${trimmed}\n\n${heading}${entry}`;
+}
+
+function quote(text: string): string[] {
+  return text.split("\n").map((line) => (line === "" ? ">" : `> ${line}`));
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
