@@ -36,8 +36,13 @@ export interface CliContext {
   platform?: string;
   /** How long `board mods install` waits for `layout.clone`, in ms (default 5 s). */
   cloneWaitMs?: number;
-  /** Runs a program on this machine (`ssh`, `hc machine add`); tests pass a fake. */
+  /** Runs a program on this machine (`ssh`); tests pass a fake. */
   exec?: Exec;
+  /**
+   * Adds a machine to this machine's herdr-core (`hc machine add`, through
+   * the adapter); resolves with the exit code. Tests pass a fake.
+   */
+  addMachine?: (target: string, name: string) => Promise<number>;
   /** The terminal `board attach` runs in; this process's by default. */
   terminal?: AttachTerminal;
   /** Opens a WebSocket (`board attach`); tests may replace it. */

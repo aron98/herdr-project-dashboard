@@ -85,6 +85,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
     ...(options.cloneWaitMs !== undefined ? { cloneWaitMs: options.cloneWaitMs } : {}),
     ...(options.exec ? { exec: options.exec } : {}),
+    ...(options.addMachine ? { addMachine: options.addMachine } : {}),
     ...(options.terminal ? { terminal: options.terminal } : {}),
     ...(options.webSocket ? { webSocket: options.webSocket } : {}),
   };

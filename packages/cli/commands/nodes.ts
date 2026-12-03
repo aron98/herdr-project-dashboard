@@ -13,7 +13,7 @@
  */
 import { appendFile, chmod, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { HcRuntime, type NodeRuntime, Topology } from "@herdr-board/engine";
+import { addMachine, HcRuntime, type NodeRuntime, Topology } from "@herdr-board/engine";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
 import type { CliContext, Exec } from "../context.ts";
@@ -43,8 +43,8 @@ export interface WorkerPlan {
   node: string;
   /** The machine's name on the control node; this machine's herdr-core uses it too. */
   machine: string;
-  /** `hc machine add` with these arguments. */
-  add: string[];
+  /** How this machine's ssh reaches it: `hc machine add --name <machine> <target>`. */
+  target: string;
   /** The SSH config entry it needs, if any. */
   entry: string | null;
 }
@@ -132,15 +132,15 @@ async function connect(context: CliContext, jumpOption: string | undefined): Pro
       timeoutMs: 20_000,
     });
     if (direct.code === 0) {
-      plans.push({ node: worker.node, machine, add: ["--name", machine, target], entry: null });
+      plans.push({ node: worker.node, machine, target, entry: null });
     } else if (hosts.has(machine.toLowerCase())) {
       // An entry of the person's own: it is used as it is.
-      plans.push({ node: worker.node, machine, add: ["--name", machine, machine], entry: null });
+      plans.push({ node: worker.node, machine, target: machine, entry: null });
     } else {
       plans.push({
         node: worker.node,
         machine,
-        add: ["--name", machine, machine],
+        target: machine,
         entry: sshEntry(machine, target, jump),
       });
     }
@@ -182,19 +182,28 @@ async function connect(context: CliContext, jumpOption: string | undefined): Pro
   // 4. hc machine add, with the person's yes.
   const ready = plans.filter((p) => p.entry === null || entriesAdded);
   if (ready.length === 0) return 0;
-  const commands = ready.map((p) => ["hc", "machine", "add", ...p.add]);
+  const commands = ready.map((p) => `hc machine add --name ${p.machine} ${p.target}`);
   say(`\nTo add the workers to this machine's herdr-core:\n`);
-  say(commands.map((c) => `  ${c.join(" ")}`).join("\n"));
+  say(commands.map((c) => `  ${c}`).join("\n"));
   if (!(await ask(`Run ${commands.length === 1 ? "it" : `these ${commands.length}`} now?`))) {
     say("No machines added.");
     return 0;
   }
+  const add = context.addMachine ?? ((target: string, name: string) => addMachine(target, name));
   let failed = 0;
-  for (const command of commands) {
-    const result = await exec(command, { interactive: true });
-    if (result.code !== 0) {
+  for (const plan of ready) {
+    let code: number;
+    try {
+      code = await add(plan.target, plan.machine);
+    } catch (error) {
+      context.err(`board: ${error instanceof Error ? error.message : String(error)}`);
+      code = 127;
+    }
+    if (code !== 0) {
       failed++;
-      context.err(`board: ${command.join(" ")} failed (exit ${result.code})`);
+      context.err(
+        `board: hc machine add --name ${plan.machine} ${plan.target} failed (exit ${code})`,
+      );
     }
   }
   if (failed > 0) return 1;

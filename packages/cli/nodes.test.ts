@@ -58,6 +58,7 @@ function cli(setup: Setup = {}) {
   const err: string[] = [];
   const asked: string[] = [];
   const ran: { argv: readonly string[]; interactive: boolean }[] = [];
+  const added: string[] = [];
   const answers = [...(setup.answers ?? [])];
   const reachable = new Set(setup.reachable ?? ["homelab"]);
   const runtime = new FakeRuntime();
@@ -71,6 +72,10 @@ function cli(setup: Setup = {}) {
     ask: async (question: string) => {
       asked.push(question);
       return answers.shift();
+    },
+    addMachine: async (target: string, name: string) => {
+      added.push(`${name} ${target}`);
+      return 0;
     },
     exec: async (
       argv: readonly string[],
@@ -89,7 +94,7 @@ function cli(setup: Setup = {}) {
     err: (t: string) => err.push(t),
   };
   const run = () => main(["nodes", "connect", ...(setup.args ?? [])], options);
-  const hcAdds = () => ran.filter((r) => r.argv[0] === "hc").map((r) => r.argv.join(" "));
+  const hcAdds = () => added;
   return { run, out, err, asked, ran, hcAdds, text: () => out.join("\n") };
 }
 
@@ -119,11 +124,8 @@ test("checks the key login, prints ProxyJump entries, and adds them and the mach
     "# Added by board nodes connect\nHost server\n  HostName server\n  Port 2222\n  ProxyJump homelab\n",
   );
   expect((await stat(sshConfig())).mode & 0o777).toBe(0o600);
-  expect(t.hcAdds()).toEqual([
-    "hc machine add --name gpu-box dev@10.0.0.7",
-    "hc machine add --name server server",
-  ]);
-  expect(t.ran.filter((r) => r.argv[0] === "hc").every((r) => r.interactive)).toBe(true);
+  expect(t.hcAdds()).toEqual(["gpu-box dev@10.0.0.7", "server server"]);
+  expect(t.text()).toContain("hc machine add --name server server");
 });
 
 test("never edits ~/.ssh/config without a yes (§7.10)", async () => {
@@ -171,7 +173,7 @@ test("skips workers this machine's herdr-core knows, and uses the person's own H
   expect(t.ran[0]?.argv.at(-2)).toBe("dev@homelab");
   expect(t.text()).toContain("gpu-box: skipped, this machine's herdr-core knows gpu-box");
   expect(t.asked).toEqual(["Run it now?"]);
-  expect(t.hcAdds()).toEqual(["hc machine add --name server server"]);
+  expect(t.hcAdds()).toEqual(["server server"]);
   expect(await readConfig()).toBe("Host server\n  HostName 192.168.1.9\n");
 });
 
