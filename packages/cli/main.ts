@@ -21,6 +21,7 @@ import { draftCommand, planCommand } from "./commands/draft.ts";
 import { engineCommand, initCommand } from "./commands/engine.ts";
 import { modsCommand } from "./commands/mods.ts";
 import { nodesCommand } from "./commands/nodes.ts";
+import { reviewCommand } from "./commands/review.ts";
 import { scheduleCommand } from "./commands/schedule.ts";
 import { submitCommand } from "./commands/submit.ts";
 import type { CliContext } from "./context.ts";
@@ -40,6 +41,7 @@ Commands:
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
   attach <KEY>               The ticket's agent terminal here (ctrl+\\ detaches)
   nodes connect              Show the workers' agents in the Herdr app here
+  review submit <KEY> --file …  Submit a review (a review run's agent)
   mods install | uninstall   Put the board's mods into the Herdr app; take them out
 
 Every command takes --json to print the engine's answer as JSON.
@@ -64,6 +66,7 @@ const COMMANDS: Record<string, Command> = {
   nodes: nodesCommand,
   plan: planCommand,
   draft: draftCommand,
+  review: reviewCommand,
   mods: modsCommand,
 };
 

@@ -45,7 +45,9 @@ The event sequence it produces is checked against herdr-core's recording
 it, in `runtime.test.ts`. `run.e2e.test.ts` runs a ticket from Refined to
 Agent review with it, with the engine's store, API and node checks;
 `dispatch.e2e.test.ts` does the same with the engine as `board-engine`
-starts it, its dispatcher, and a fake agent running `board submit`. `track.e2e.test.ts` tracks runs (§7.8): the
+starts it, its dispatcher, and a fake agent running `board submit`. `review.e2e.test.ts` goes on from there: the
+dispatcher starts a review run in its own worktree, and a fake reviewer
+runs `board review submit` (§8.2). `track.e2e.test.ts` tracks runs (§7.8): the
 engine is stopped and started again during a run and recovers it, statuses
 become run states and inbox items, the stop grace stops an idle agent, the
 person restarts, cancels and takes over runs, and changes lost while
