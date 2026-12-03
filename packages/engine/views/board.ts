@@ -30,6 +30,7 @@ import {
   type Ticket,
   unfinishedDependencies,
 } from "@herdr-board/core";
+import { NODE_UNREACHABLE } from "../dispatch/placement.ts";
 import type { Store } from "../store/store.ts";
 
 export function board(store: Store, project: Project, now: Date): Board {
@@ -39,6 +40,7 @@ export function board(store: Store, project: Project, now: Date): Board {
   const categories = new Map(workflow.states.map((s) => [s.id, s.category]));
   const isDone = (t: Ticket) => categories.get(t.status) === "done";
   const runs = latestRunsInProgress(store.runs().filter((r) => r.project === project.slug));
+  const nodeWarnings = nodeWarningsOf(store, project.slug, byKey);
 
   const columns: Column[] = workflow.states
     .filter((s) => !s.hidden_on_board)
@@ -101,6 +103,7 @@ export function board(store: Store, project: Project, now: Date): Board {
         waiting_for: waiting,
         no_criteria: extractAcceptanceCriteria(ticket.body) === null,
         run: run?.id ?? null,
+        node_warning: nodeWarnings.get(ticket.key) ?? null,
       });
     }
   }
@@ -129,6 +132,25 @@ function overdue(due: string | null | undefined, now: Date): boolean {
   if (due == null) return false;
   const at = dueTime(due);
   return at !== null && at <= now.getTime();
+}
+
+/**
+ * The "node unreachable" notices (§7.3) still open, by ticket: raised in the
+ * state the ticket is still in. The dispatcher drops them when the node can
+ * take the ticket again.
+ */
+function nodeWarningsOf(
+  store: Store,
+  project: string,
+  byKey: ReadonlyMap<string, Ticket>,
+): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const notice of store.inbox().notices ?? []) {
+    if (notice.kind !== "agent_stopped" || notice.reason !== NODE_UNREACHABLE) continue;
+    if (notice.project !== project || notice.status !== byKey.get(notice.ticket)?.status) continue;
+    result.set(notice.ticket, notice.reason);
+  }
+  return result;
 }
 
 /** Each ticket's latest run that is still in progress. */

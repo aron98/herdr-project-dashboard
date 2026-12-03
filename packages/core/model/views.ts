@@ -118,6 +118,11 @@ export const CardSchema = z.strictObject({
   no_criteria: z.boolean(),
   /** The id of the ticket's run in progress, if any (for "go to agent", §7.10). */
   run: z.string().nullable(),
+  /**
+   * Why the ticket's node can't take it (§7.3), such as "node unreachable",
+   * while its inbox item is open: a warning badge. Null otherwise.
+   */
+  node_warning: z.string().nullable(),
 });
 export type Card = z.infer<typeof CardSchema>;
 
