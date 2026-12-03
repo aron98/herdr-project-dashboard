@@ -103,8 +103,12 @@ export class FakeTerminal {
   readonly typed: string[] = [];
   /** What it has printed, line by line; `read` returns it. */
   readonly screen: string[] = [];
+  /** Sizes attached sessions asked for with `resize`, in order. */
+  readonly resizes: { cols: number; rows: number }[] = [];
   /** @internal Attached sessions' data listeners. */
   readonly painters = new Set<(data: Uint8Array) => void>();
+  /** @internal Ends the attached sessions; called when the program ends. */
+  readonly detachers = new Set<() => void>();
 
   constructor(
     private readonly runtime: FakeRuntime,
@@ -594,6 +598,12 @@ export class FakeRuntime implements NodeRuntime {
     };
     target.painters.add(paint);
     const decoder = new TextDecoder();
+    const detach = () => {
+      target.painters.delete(paint);
+      target.detachers.delete(detach);
+      resolveClosed();
+    };
+    target.detachers.add(detach);
     return {
       onData: (listener) => {
         painters.push(listener);
@@ -602,11 +612,10 @@ export class FakeRuntime implements NodeRuntime {
         if (options.observe) return;
         target.typed.push(typeof data === "string" ? data : decoder.decode(data));
       },
-      resize: () => {},
-      close: () => {
-        target.painters.delete(paint);
-        resolveClosed();
+      resize: (cols, rows) => {
+        if (!options.observe) target.resizes.push({ cols, rows });
       },
+      close: detach,
       closed,
     };
   }
@@ -651,6 +660,8 @@ export class FakeRuntime implements NodeRuntime {
     record.signal = how.signal;
     record.reason = how.reason;
     record.finishedMs = this.now();
+    // Attached streams end with the program, as `hc attach` does.
+    for (const detach of [...terminal.detachers]) detach();
     this.emit(terminal, {
       type: "finished",
       exitCode: how.exitCode,

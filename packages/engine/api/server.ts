@@ -4,7 +4,7 @@
  * errors use the shape of §13.3.
  */
 import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
-import type { Server } from "bun";
+import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { StartRunResult } from "../dispatch/start.ts";
 import type { NodesService } from "../nodes/service.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
@@ -19,6 +19,15 @@ import {
   UnknownScheduleError,
   UnknownTicketError,
 } from "../store/store.ts";
+import {
+  type AttachLogger,
+  type AttachSocket,
+  attachRoutes,
+  attachUpgrade,
+  attachWebSocket,
+  fileAttachLogger,
+  newAttachSocket,
+} from "./attach.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
 import {
   ApiError,
@@ -82,6 +91,11 @@ export interface ServerOptions {
   /** See {@link ApiContext}. */
   dispatcher?: RunStarter;
   tracker?: SubmissionListener;
+  /**
+   * Where attach sessions are logged (§7.10); by default
+   * `runtime/attach.jsonl` in the data folder, and standard error.
+   */
+  attachLog?: AttachLogger;
 }
 
 /** Starts a run again (`POST /v1/runs/:id/restart`, §7.8); the dispatcher. */
@@ -150,6 +164,7 @@ export function apiRouter(context: ApiContext): Router {
   scheduleRoutes(router, context);
   nodesRoutes(router, context);
   runRoutes(router, context);
+  attachRoutes(router);
   return router;
 }
 
@@ -266,20 +281,39 @@ export function startServer(options: ServerOptions): EngineServer {
   const handle = createHandler(router, options.humanToken, options.onError, (token) =>
     options.store.runOfToken(token),
   );
-  const server: Server<FeedSocket> = serve({
+  const sockets = webSockets(
+    feedWebSocket(options.store.changes, options.humanToken, feed),
+    attachWebSocket({
+      store: options.store,
+      humanToken: options.humanToken,
+      runtime: options.runtime,
+      authTimeoutMs: feed.wsAuthTimeoutMs,
+      log: options.attachLog ?? fileAttachLogger(options.store.dataDir),
+      ...(options.now ? { now: options.now } : {}),
+    }),
+  );
+  const server: Server<SocketData> = serve({
     hostname: address.hostname,
     port: address.port,
     ...(tls ? { tls } : {}),
     // Long enough for a long poll; Bun's default of 10 s would cut it off.
     idleTimeout: Math.max(10, Math.ceil(feed.pollTimeoutMs / 1000) + 10),
     fetch: (request, server) => {
-      // The WebSocket authenticates with its first message, not a header (§13.2).
-      if (isFeedUpgrade(request, new URL(request.url).pathname)) {
+      // WebSockets authenticate with their first message, not a header (§13.2).
+      const pathname = new URL(request.url).pathname;
+      if (isFeedUpgrade(request, pathname)) {
         if (server.upgrade(request, { data: newFeedSocket() })) return undefined;
+      }
+      const runId = attachUpgrade(request, pathname);
+      if (runId !== undefined) {
+        const client = server.requestIP(request)?.address ?? null;
+        if (server.upgrade(request, { data: newAttachSocket(runId, request, client) })) {
+          return undefined;
+        }
       }
       return handle(request);
     },
-    websocket: feedWebSocket(options.store.changes, options.humanToken, feed),
+    websocket: sockets,
     error: serverErrorHook(options.onError),
   });
   const port = server.port ?? address.port;
@@ -301,10 +335,42 @@ export function serverErrorHook(onError: ErrorReporter = logError): (error: Erro
   };
 }
 
+/** What the server keeps for each WebSocket: a change feed or an attach. */
+type SocketData = FeedSocket | AttachSocket;
+
+/** The largest message a client may send: a paste into an attached terminal. */
+const WS_MAX_PAYLOAD = 1024 * 1024;
+
+/** One set of `websocket` handlers for both kinds of socket. */
+function webSockets(
+  feed: WebSocketHandler<FeedSocket>,
+  attach: WebSocketHandler<AttachSocket>,
+): WebSocketHandler<SocketData> {
+  type Ws = ServerWebSocket<SocketData>;
+  const asFeed = (ws: Ws) => ws as ServerWebSocket<FeedSocket>;
+  const asAttach = (ws: Ws) => ws as ServerWebSocket<AttachSocket>;
+  return {
+    maxPayloadLength: WS_MAX_PAYLOAD,
+    closeOnBackpressureLimit: true,
+    open(ws) {
+      if (ws.data.kind === "feed") feed.open?.(asFeed(ws));
+      else attach.open?.(asAttach(ws));
+    },
+    message(ws, message) {
+      if (ws.data.kind === "feed") return feed.message?.(asFeed(ws), message);
+      return attach.message?.(asAttach(ws), message);
+    },
+    close(ws, code, reason) {
+      if (ws.data.kind === "feed") feed.close?.(asFeed(ws), code, reason);
+      else attach.close?.(asAttach(ws), code, reason);
+    },
+  };
+}
+
 /** `Bun.serve`, with a certificate or key OpenSSL refuses reported as a `TlsError`. */
-function serve(options: Parameters<typeof Bun.serve<FeedSocket>>[0]): Server<FeedSocket> {
+function serve(options: Parameters<typeof Bun.serve<SocketData>>[0]): Server<SocketData> {
   try {
-    return Bun.serve<FeedSocket>(options);
+    return Bun.serve<SocketData>(options);
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
     if (typeof code === "string" && code.startsWith("ERR_OSSL")) {
