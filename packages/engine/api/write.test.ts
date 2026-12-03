@@ -351,6 +351,54 @@ describe("PUT /v1/projects/:slug/workflow", () => {
     expect(items.filter((i) => i.kind === "state_removed")).toHaveLength(8);
   });
 
+  test("tickets of deleted states go where the editor chose (moves)", async () => {
+    await start();
+    const workflow = {
+      states: [
+        { id: "todo", name: "To do", category: "todo" },
+        { id: "doing", name: "Doing", category: "active" },
+        { id: "done", name: "Done", category: "done" },
+      ],
+      transitions: [
+        { from: "todo", to: "doing", actor: ["human"] },
+        { from: "doing", to: "done", actor: ["human"] },
+      ],
+    };
+    const moves = { in_progress: "doing", human_review: "done" };
+    const dash = await put<{ moved: { ticket: string; from: string; to: string }[] }>(
+      "/v1/projects/dash/workflow",
+      { workflow, moves },
+    );
+    expect(dash.moved).toContainEqual({ ticket: "DASH-2", from: "in_progress", to: "doing" });
+    expect(dash.moved).toContainEqual({ ticket: "DASH-7", from: "human_review", to: "done" });
+    // States without a chosen target still go to the first todo state.
+    expect(dash.moved).toContainEqual({ ticket: "DASH-4", from: "refined", to: "todo" });
+    expect(store?.ticket("dash", "DASH-6")?.status).toBe("doing");
+    const notices = (await inboxFile()).notices ?? [];
+    expect(notices.find((n) => n.ticket === "DASH-7" && n.status === "done")?.reason).toBe(
+      "state human_review no longer exists in the workflow; moved to done",
+    );
+  });
+
+  test("invalid moves are refused and nothing changes", async () => {
+    await start();
+    const workflow = {
+      states: [
+        { id: "todo", name: "To do", category: "todo" },
+        { id: "done", name: "Done", category: "done" },
+      ],
+      transitions: [{ from: "todo", to: "done", actor: ["human"] }],
+    };
+    for (const moves of [{ todo: "done" }, { refined: "nowhere" }, ["todo"], { refined: 3 }]) {
+      const error = await put<ErrorBody>("/v1/projects/dash/workflow", { workflow, moves }, 400);
+      expect(error.error.code).toBe("invalid_workflow");
+      const problems = error.error.details?.problems as { field?: string }[];
+      expect(problems.every((p) => p.field?.startsWith("moves"))).toBe(true);
+    }
+    expect(store?.hasProjectWorkflow("dash")).toBe(false);
+    expect(store?.ticket("dash", "DASH-4")?.status).toBe("refined");
+  });
+
   test("pending hand edits of tickets are handled before they are moved", async () => {
     // The watcher waits a minute, so both edits are still pending at the PUT;
     // each move is decided from the ticket as the person left it.

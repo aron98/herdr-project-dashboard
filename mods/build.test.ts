@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { build, libFiles, modFolders, outdated } from "./build.ts";
+import { build, bundleFiles, libFiles, MOD_BUNDLES, modFolders, outdated } from "./build.ts";
 
 describe("the committed mods", () => {
   test("have up-to-date lib/ folders and contract (run: bun run build:mods)", async () => {
@@ -19,6 +19,42 @@ describe("the committed mods", () => {
       "contract.js",
     ]);
     expect((await modFolders()).length).toBeGreaterThan(0);
+  });
+});
+
+describe("bundles", () => {
+  test("board-workflow gets the workflow editor's model, which runs without structuredClone", async () => {
+    const [bundle] = MOD_BUNDLES["board-workflow"] ?? [];
+    if (!bundle) throw new Error("no bundle for board-workflow");
+    const files = await bundleFiles(bundle);
+    expect([...files.keys()]).toEqual(["workflow-editor.js", "workflow-editor.d.ts"]);
+    const code = files.get("workflow-editor.js") as string;
+    expect(code).not.toContain("structuredClone");
+    // The app's script runtime has no structuredClone: load the bundle without it.
+    const dir = await mkdtemp(join(tmpdir(), "herdr-board-bundle-"));
+    try {
+      await writeFile(join(dir, "editor.js"), code);
+      const original = globalThis.structuredClone;
+      Reflect.deleteProperty(globalThis, "structuredClone");
+      try {
+        const m = await import(join(dir, "editor.js"));
+        const { DEFAULT_WORKFLOW } = await import("@herdr-board/core");
+        const editor = m.createEditor(DEFAULT_WORKFLOW, { profiles: ["implementer", "reviewer"] });
+        const added = m.addState(editor, { name: "QA review" });
+        expect(added.ok).toBe(true);
+        expect(m.editorGraph(added.editor).boxes).toHaveLength(9);
+        // A new todo state reaches no done state yet: validation marks it.
+        expect(m.canSave(added.editor)).toBe(false);
+        expect(added.editor.problems.map((p: { state?: string }) => p.state)).toContain(
+          "qa_review",
+        );
+        expect(m.validateWorkflow(DEFAULT_WORKFLOW, { profiles: [] }).ok).toBe(false);
+      } finally {
+        globalThis.structuredClone = original;
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

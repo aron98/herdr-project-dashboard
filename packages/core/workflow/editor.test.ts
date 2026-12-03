@@ -16,6 +16,7 @@ import {
   isIdLocked,
   moveState,
   renameState,
+  saveBody,
   setBoardOrder,
   ticketCount,
   ticketMoves,
@@ -465,5 +466,36 @@ describe("toWorkflowFile", () => {
     e = ok(renameState(e, "refined", "Ready"));
     const parsed = parseWorkflowFile(serialiseWorkflowFile(toWorkflowFile(e)), "project");
     expect(parsed).toEqual({ ok: true, value: toWorkflowFile(e) });
+  });
+});
+
+describe("references from other files", () => {
+  const referenced = () =>
+    createEditor(DEFAULT_WORKFLOW, {
+      profiles: PROFILES,
+      references: { refined: ["schedule nightly"] },
+    });
+
+  test("a state a schedule spawns into keeps its id when renamed", () => {
+    const e = ok(renameState(referenced(), "refined", "Ready"));
+    expect(isIdLocked(e, "refined")).toBe(true);
+    expect(state(e, "refined")?.name).toBe("Ready");
+    expect(ids(e)).not.toContain("ready");
+    expect(e.warnings).toEqual([]);
+  });
+
+  test("deleting it warns about the reference without disabling saving", () => {
+    const e = ok(deleteState(referenced(), "refined"));
+    expect(e.warnings).toEqual([
+      { path: "", message: "schedule nightly refers to refined, which no longer exists" },
+    ]);
+  });
+});
+
+describe("saveBody", () => {
+  test("carries the workflow file and the chosen moves of the deleted states", () => {
+    const e = ok(deleteState(editor({ refined: 3, qa: 0 }), "refined", { ticketsTo: "todo" }));
+    expect(saveBody(e)).toEqual({ workflow: toWorkflowFile(e), moves: { refined: "todo" } });
+    expect(saveBody(editor()).moves).toEqual({});
   });
 });

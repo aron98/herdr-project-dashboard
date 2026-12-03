@@ -8,6 +8,8 @@ import { access, appendFile, chmod, mkdir, readdir, readFile, rm, stat } from "n
 import { join, relative, resolve, sep } from "node:path";
 import {
   BUILTIN_PROFILES,
+  type ChosenMoves,
+  checkChosenMoves,
   type Draft,
   durationMs,
   type EnteredFile,
@@ -840,16 +842,19 @@ export class Store {
   /**
    * Replaces a project's `workflow.toml` (§6.4) after validating the
    * effective workflow it makes. Tickets in states the new workflow doesn't
-   * have move to its first `todo` state, as `system`, each with a
-   * `state_removed` notice raised at `now`; the moves are returned. Refused
-   * while `runtime/inbox.json` is invalid if tickets would move, since their
-   * notices couldn't be written (§5.6).
+   * have move where `chosen` says for their state (the workflow editor's
+   * choice, §3.1), else to its first `todo` state, as `system`, each with a
+   * `state_removed` notice raised at `now`; the moves are returned. A chosen
+   * move from a state the workflow still has, or to one it doesn't, is an
+   * `invalid_workflow`. Refused while `runtime/inbox.json` is invalid if
+   * tickets would move, since their notices couldn't be written (§5.6).
    */
   async writeWorkflow(
     slug: string,
     file: WorkflowFile,
     author: Author,
     now: Date,
+    chosen: ChosenMoves = {},
   ): Promise<StateMove[]> {
     this.check();
     this.get(slug);
@@ -858,8 +863,16 @@ export class Store {
       const { slug: _, workflow: __, ...settings } = this.get(slug).project;
       const text = serialiseWorkflowFile(file);
       const workflow = this.checkWorkflow(settings, text);
+      const wrong = checkChosenMoves(chosen, workflow);
+      if (wrong.length > 0) {
+        throw new StoreValidationError(
+          "invalid_workflow",
+          "the ticket moves are invalid",
+          wrong.map((p) => ({ field: p.path, message: p.message })),
+        );
+      }
       const tickets = [...this.get(slug).tickets.values()];
-      if (this.inboxFile === undefined && remapTickets(tickets, workflow).length > 0) {
+      if (this.inboxFile === undefined && remapTickets(tickets, workflow, chosen).length > 0) {
         throw new StoreConflictError(
           "invalid_file",
           "runtime/inbox.json is invalid, so the notices of the tickets this moves can't be written; fix or remove it first",
@@ -868,7 +881,7 @@ export class Store {
       }
       await this.putFile(this.folder.workflowFile(slug), text, author);
       await this.reloadProject(slug);
-      return this.remapProject(slug, now);
+      return this.remapProject(slug, now, chosen);
     });
   }
 
@@ -897,10 +910,14 @@ export class Store {
    * invalid or deleted by hand stay as they are. Does nothing while
    * `runtime/inbox.json` is invalid.
    */
-  private async remapProject(slug: string, now: Date): Promise<StateMove[]> {
+  private async remapProject(
+    slug: string,
+    now: Date,
+    chosen: ChosenMoves = {},
+  ): Promise<StateMove[]> {
     const project = this.loaded.get(slug);
     if (!project || this.inboxFile === undefined) return [];
-    const moves = remapTickets([...project.tickets.values()], project.project.workflow);
+    const moves = remapTickets([...project.tickets.values()], project.project.workflow, chosen);
     if (moves.length === 0) return [];
     const at = now.toISOString();
     const done: StateMove[] = [];
@@ -912,7 +929,7 @@ export class Store {
         await this.handleTicketEdits(slug, candidate.key);
         const ticket = this.get(slug).tickets.get(candidate.key);
         if (!ticket) continue;
-        const move = remapTickets([ticket], project.project.workflow)[0];
+        const move = remapTickets([ticket], project.project.workflow, chosen)[0];
         if (!move) continue;
         await this.putTicket(slug, { ...ticket, status: move.to, updated: at }, "system");
         done.push(move);

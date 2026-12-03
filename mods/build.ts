@@ -4,7 +4,10 @@
  * a `lib/` with:
  *
  * - `contract.js`: JSDoc types and constants generated from `packages/core`;
- * - the shared modules from `mods/shared/` (the engine client and its wiring).
+ * - the shared modules from `mods/shared/` (the engine client and its wiring);
+ * - for the mods that ask in {@link MOD_BUNDLES}, parts of `packages/core`
+ *   bundled with what they import (the workflow editor's model for
+ *   `board-workflow`), next to a `.d.ts` that gives them their types.
  *
  * The files are committed, so a checkout's mods work as they are;
  * `mods/build.test.ts` fails when they are out of date.
@@ -14,7 +17,7 @@
  */
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import * as core from "@herdr-board/core";
 import { generateContract } from "@herdr-board/core/contract";
 
@@ -24,6 +27,37 @@ export const SHARED_DIR = join(MODS_DIR, "shared");
 export const LIB = "lib";
 
 const GENERATOR = "mods/build.ts";
+
+/** A part of `packages/core` bundled into a mod's `lib/` (as `<name>.js` and `<name>.d.ts`). */
+export interface Bundle {
+  name: string;
+  /** The entry, by its export of `@herdr-board/core` (`@herdr-board/core/workflow-editor`). */
+  module: string;
+}
+
+/** The bundles each mod gets, by mod folder name. */
+export const MOD_BUNDLES: Readonly<Record<string, readonly Bundle[]>> = {
+  "board-workflow": [{ name: "workflow-editor", module: "@herdr-board/core/workflow-editor" }],
+};
+
+/** A bundle's files: the code, and types that point at its source for `tsc`. */
+export async function bundleFiles(bundle: Bundle): Promise<Map<string, string>> {
+  const result = await Bun.build({
+    entrypoints: [Bun.resolveSync(bundle.module, MODS_DIR)],
+    target: "browser",
+    format: "esm",
+    minify: true,
+  });
+  const output = result.outputs[0];
+  if (!result.success || output === undefined) {
+    throw new Error(`can't bundle ${bundle.module}: ${result.logs.join("\n")}`);
+  }
+  const header = `// Bundled by ${GENERATOR} from ${bundle.module}; do not edit.\n`;
+  return new Map([
+    [`${bundle.name}.js`, header + (await output.text())],
+    [`${bundle.name}.d.ts`, `${header}export * from "${bundle.module}";\n`],
+  ]);
+}
 
 /** The mod folders: those with a `mod.json`. */
 export async function modFolders(modsDir: string = MODS_DIR): Promise<string[]> {
@@ -52,17 +86,29 @@ export async function libFiles(sharedDir: string = SHARED_DIR): Promise<Map<stri
  * the shared modules' types refer to.
  */
 export async function outdated(modsDir: string = MODS_DIR, sharedDir: string = SHARED_DIR) {
+  return [...(await staleFiles(modsDir, sharedDir)).keys()];
+}
+
+/** The generated files that are missing or differ, by path relative to `modsDir`, with their text. */
+async function staleFiles(modsDir: string, sharedDir: string): Promise<Map<string, string>> {
   const files = await libFiles(sharedDir);
-  const stale: string[] = [];
+  const stale = new Map<string, string>();
   const contract = join(sharedDir, "contract.js");
-  if (!existsSync(contract) || (await readFile(contract, "utf8")) !== files.get("contract.js")) {
-    stale.push(relative(modsDir, contract));
+  const contractText = files.get("contract.js") as string;
+  if (!existsSync(contract) || (await readFile(contract, "utf8")) !== contractText) {
+    stale.set(relative(modsDir, contract), contractText);
   }
+  const bundles = new Map<string, Map<string, string>>();
   for (const mod of await modFolders(modsDir)) {
-    for (const [name, text] of files) {
+    const modFiles = new Map(files);
+    for (const bundle of MOD_BUNDLES[basename(mod)] ?? []) {
+      if (!bundles.has(bundle.name)) bundles.set(bundle.name, await bundleFiles(bundle));
+      for (const [name, text] of bundles.get(bundle.name) ?? []) modFiles.set(name, text);
+    }
+    for (const [name, text] of modFiles) {
       const path = join(mod, LIB, name);
       const current = existsSync(path) ? await readFile(path, "utf8") : undefined;
-      if (current !== text) stale.push(relative(modsDir, path));
+      if (current !== text) stale.set(relative(modsDir, path), text);
     }
   }
   return stale;
@@ -70,14 +116,12 @@ export async function outdated(modsDir: string = MODS_DIR, sharedDir: string = S
 
 /** Writes every mod's `lib/`. Returns the files it changed, relative to `modsDir`. */
 export async function build(modsDir: string = MODS_DIR, sharedDir: string = SHARED_DIR) {
-  const files = await libFiles(sharedDir);
-  const stale = await outdated(modsDir, sharedDir);
-  for (const path of stale) {
-    const name = path.split("/").at(-1) as string;
+  const stale = await staleFiles(modsDir, sharedDir);
+  for (const [path, text] of stale) {
     await mkdir(join(modsDir, path, ".."), { recursive: true });
-    await writeFile(join(modsDir, path), files.get(name) as string);
+    await writeFile(join(modsDir, path), text);
   }
-  return stale;
+  return [...stale.keys()];
 }
 
 if (import.meta.main) {

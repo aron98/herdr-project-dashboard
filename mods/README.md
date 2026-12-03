@@ -28,6 +28,13 @@ Mods can't import from outside their folder at run time, so every mod folder
   `startBoardClient(client, cx, followInboxToasts(client))`; the ids already
   seen are shared between mods, so each toast goes out once.
 
+- `lib/workflow-editor.js` (only `board-workflow`): the workflow editor's
+  model from `packages/core/workflow` (`layoutWorkflow`, the edit
+  operations, `validateWorkflow`), bundled with what it imports (zod) by
+  `Bun.build`, with a `.d.ts` that points `tsc` at the source. Which mod gets
+  which bundle is `MOD_BUNDLES` in `build.ts`. The app's script runtime has
+  no `structuredClone`, so code bundled for a mod must not use it.
+
 Edit the sources in `shared/`, never the copies, then run
 `bun run build:mods`. The copies are committed; `mods/build.test.ts` fails
 when they are out of date.

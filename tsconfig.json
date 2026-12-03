@@ -13,7 +13,8 @@
     "mods/board-pulse/pulse.js",
     "mods/board-view/board.js",
     "mods/board-view/drag.js",
-    "mods/board-ticket/ticket.js"
+    "mods/board-ticket/ticket.js",
+    "mods/board-workflow/workflow.js"
   ],
   "exclude": ["**/node_modules", "**/dist", "packages/web/src", "packages/web/e2e/**/*.e2e.ts"],
   "compilerOptions": {
