@@ -1,49 +1,394 @@
 /**
  * The web board's shell (§3.4): the sign-in page until the browser has a
- * session (§13.2), then the board. The pages (Home, Board, Ticket, Draft,
- * Agent, Workflow, Settings) come with the later M11 issues.
+ * session (§13.2), then the pages. Signed in, it follows the change feed
+ * (`/v1/events/ws`) for every page, keeps the pulse and the inbox loaded,
+ * says when the connection drops, and announces new inbox items with an
+ * in-page toast, the tab title's count and, over HTTPS, the browser's
+ * notifications.
  */
-import { useEffect, useState } from "preact/hooks";
+import type { Pulse } from "@herdr-board/core";
+import type { ComponentChildren } from "preact";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { ApiFailure, api } from "./api.ts";
+import { browserFeed, type FeedState } from "./feed.ts";
+import { Home } from "./home.tsx";
+import { type InboxEntry, NewItems, type Notice, noticeFor, titleWithCount } from "./inbox.ts";
+import { showBrowserNotification } from "./notify.ts";
+import { parseRoute, type Route } from "./routes.ts";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
+
+/** The tab title without the count. */
+export const TITLE = "Herdr Board";
+
+/** How long a toast stays (ms). */
+const TOAST_MS = 8_000;
+/** The most toasts shown at once; older ones make way. */
+const MAX_TOASTS = 3;
+/** How often ages are redrawn (ms). */
+const CLOCK_MS = 30_000;
 
 export function App() {
   const [state, setState] = useState<SessionState | "checking">("checking");
   useEffect(() => {
     checkSession().then(setState);
   }, []);
+  const recheck = useCallback(async () => {
+    const next = await checkSession();
+    setState(next);
+    return next;
+  }, []);
   const signedIn = state === "signed-in";
   return (
     <div class="shell">
       <header class="bar">
-        <span class="brand">Herdr Board</span>
+        <a class="brand" href="/">
+          Herdr Board
+        </a>
         {signedIn && (
           <button
             type="button"
             class="sign-out"
             onClick={async () => {
               await signOut().catch(() => {});
-              setState(await checkSession());
+              await recheck();
             }}
           >
             Sign out
           </button>
         )}
       </header>
-      <main class="page" data-testid="page">
-        {state === "checking" && <p>Connecting to the engine…</p>}
-        {state === "signed-out" && <SignIn onSignedIn={() => setState("signed-in")} />}
-        {typeof state === "object" && (
+      {state === "checking" && (
+        <Page>
+          <p>Connecting to the engine…</p>
+        </Page>
+      )}
+      {state === "signed-out" && (
+        <Page>
+          <SignIn onSignedIn={() => setState("signed-in")} />
+        </Page>
+      )}
+      {typeof state === "object" && (
+        <Page>
           <p role="alert" class="problem">
             {state.error}
           </p>
+          <button type="button" onClick={recheck}>
+            Try again
+          </button>
+        </Page>
+      )}
+      {signedIn && <Board onSessionEnded={recheck} />}
+    </div>
+  );
+}
+
+function Page({ children }: { children: ComponentChildren }) {
+  return (
+    <main class="page" data-testid="page">
+      {children}
+    </main>
+  );
+}
+
+/** Follows the address bar: links within the board change the page without a reload. */
+function useRoute(): [Route, (href: string) => void] {
+  const read = () => parseRoute(window.location.pathname, window.location.search);
+  const [route, setRoute] = useState<Route>(read);
+  const navigate = useCallback((href: string) => {
+    const url = new URL(href, window.location.href);
+    if (url.origin !== window.location.origin) {
+      window.location.assign(url.href);
+      return;
+    }
+    if (url.pathname + url.search !== window.location.pathname + window.location.search) {
+      window.history.pushState(null, "", url.pathname + url.search + url.hash);
+    }
+    setRoute(parseRoute(url.pathname, url.search));
+    window.scrollTo(0, 0);
+  }, []);
+  useEffect(() => {
+    const onPop = () => setRoute(read());
+    const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = (event.target as Element | null)?.closest?.("a[href]");
+      if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute("download")) {
+        return;
+      }
+      if (link.origin !== window.location.origin) return;
+      event.preventDefault();
+      navigate(link.href);
+    };
+    window.addEventListener("popstate", onPop);
+    document.addEventListener("click", onClick);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      document.removeEventListener("click", onClick);
+    };
+  }, [navigate]);
+  return [route, navigate];
+}
+
+/** The change feed, as its state and a counter that goes up with every change. */
+function useFeed(): {
+  feed: FeedState;
+  revision: number;
+  retry: () => void;
+  restart: () => void;
+} {
+  const [feed, setFeed] = useState<FeedState>({ status: "connecting", retryAt: null });
+  const [revision, setRevision] = useState(0);
+  const live = useRef<ReturnType<typeof browserFeed> | null>(null);
+  useEffect(() => {
+    const client = browserFeed({
+      onChange: () => setRevision((r) => r + 1),
+      onState: setFeed,
+    });
+    live.current = client;
+    client.start();
+    const online = () => client.retry();
+    const offline = () => client.wentOffline();
+    const visible = () => {
+      if (document.visibilityState === "visible") client.retry();
+    };
+    window.addEventListener("online", online);
+    window.addEventListener("offline", offline);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.removeEventListener("online", online);
+      window.removeEventListener("offline", offline);
+      document.removeEventListener("visibilitychange", visible);
+      client.stop();
+      live.current = null;
+    };
+  }, []);
+  const retry = useCallback(() => live.current?.retry(), []);
+  const restart = useCallback(() => live.current?.restart(), []);
+  return { feed, revision, retry, restart };
+}
+
+/** A clock for ages and next runs. */
+function useNow(): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), CLOCK_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
+}
+
+interface Overview {
+  pulse: Pulse | null;
+  inbox: InboxEntry[] | null;
+  error: string | null;
+}
+
+/** The pulse and the whole inbox, `signed-out`, or why they couldn't be loaded. */
+async function fetchOverview(): Promise<
+  { pulse: Pulse; inbox: InboxEntry[] } | "signed-out" | string
+> {
+  try {
+    const [pulse, inbox] = await Promise.all([
+      api<Pulse>("/v1/pulse"),
+      api<{ items: InboxEntry[] }>("/v1/inbox"),
+    ]);
+    return { pulse, inbox: inbox.items };
+  } catch (error) {
+    if (error instanceof ApiFailure && error.signedOut) return "signed-out";
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/**
+ * The pulse and the whole inbox, loaded at the start and again whenever
+ * `revision` changes. Loads never overlap: a change during a load starts one
+ * more after it. Calls `onItems` with each loaded inbox.
+ */
+function useOverview(
+  revision: number,
+  onItems: (items: InboxEntry[]) => void,
+  onSessionEnded: () => void,
+): Overview & { reload: () => void } {
+  const [overview, setOverview] = useState<Overview>({ pulse: null, inbox: null, error: null });
+  const loading = useRef(false);
+  const again = useRef(false);
+  const mounted = useRef(true);
+  const callbacks = useRef({ onItems, onSessionEnded });
+  callbacks.current = { onItems, onSessionEnded };
+  const load = useCallback(async () => {
+    if (loading.current) {
+      again.current = true;
+      return;
+    }
+    loading.current = true;
+    try {
+      do {
+        again.current = false;
+        const result = await fetchOverview();
+        if (!mounted.current) return;
+        if (result === "signed-out") {
+          callbacks.current.onSessionEnded();
+          return;
+        }
+        if (typeof result === "string") {
+          setOverview((current) => ({ ...current, error: result }));
+        } else {
+          setOverview({ ...result, error: null });
+          callbacks.current.onItems(result.inbox);
+        }
+      } while (again.current);
+    } finally {
+      loading.current = false;
+    }
+  }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // Reload on every change the feed reports.
+  useEffect(() => {
+    load();
+  }, [revision, load]);
+  return { ...overview, reload: load };
+}
+
+/** The signed-in board: the connection bar, the page, and the toasts. */
+function Board({ onSessionEnded }: { onSessionEnded: () => Promise<SessionState> }) {
+  const [route, navigate] = useRoute();
+  const { feed, revision, retry, restart } = useFeed();
+  const now = useNow();
+  const [toasts, setToasts] = useState<Notice[]>([]);
+  const newItems = useRef(new NewItems());
+
+  const closeToast = useCallback((id: string) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id));
+  }, []);
+  const announce = useCallback(
+    (items: InboxEntry[]) => {
+      const fresh = newItems.current.update(items).map(noticeFor);
+      if (fresh.length === 0) return;
+      setToasts((current) => [...current, ...fresh].slice(-MAX_TOASTS));
+      for (const notice of fresh) {
+        showBrowserNotification(notice, navigate);
+        window.setTimeout(() => closeToast(notice.id), TOAST_MS);
+      }
+    },
+    [navigate, closeToast],
+  );
+  const overview = useOverview(revision, announce, onSessionEnded);
+
+  // The feed was closed for an ended session: ask the engine. Signed out,
+  // the shell shows the sign-in page; still signed in, the feed starts over.
+  useEffect(() => {
+    if (feed.status !== "ended") return;
+    onSessionEnded().then((state) => {
+      if (state === "signed-in") restart();
+    });
+  }, [feed.status, onSessionEnded, restart]);
+
+  const count = overview.pulse?.inbox ?? null;
+  useEffect(() => {
+    document.title = titleWithCount(TITLE, count);
+  }, [count]);
+  useEffect(
+    () => () => {
+      document.title = TITLE;
+    },
+    [],
+  );
+
+  return (
+    <>
+      <ConnectionBar feed={feed} retry={retry} />
+      <Page>
+        {route.page === "home" ? (
+          <Home
+            pulse={overview.pulse}
+            inbox={overview.inbox}
+            error={overview.error}
+            project={route.project}
+            now={now}
+            reload={overview.reload}
+          />
+        ) : (
+          <NotHere />
         )}
-        {signedIn && (
-          <>
-            <h1>Herdr Board</h1>
-            <p>The web board is starting up.</p>
-          </>
-        )}
-      </main>
+      </Page>
+      <Toasts toasts={toasts} open={navigate} close={closeToast} />
+    </>
+  );
+}
+
+/** A page this version of the web board doesn't have. */
+function NotHere() {
+  return (
+    <>
+      <h1>Not here yet</h1>
+      <p>
+        This page isn't part of the web board in this version. <a href="/">Go home</a>.
+      </p>
+    </>
+  );
+}
+
+/** The thin bar that says the connection dropped (§3.4); nothing while live. */
+function ConnectionBar({ feed, retry }: { feed: FeedState; retry: () => void }) {
+  if (feed.status === "live" || feed.status === "ended" || feed.status === "connecting") {
+    return null;
+  }
+  const offline = feed.status === "offline";
+  return (
+    <div class={`connection ${feed.status}`} role="status" data-testid="connection">
+      <span>
+        {offline
+          ? "No connection. The page updates again when it is back."
+          : "Connection lost. Reconnecting…"}
+      </span>
+      {!offline && (
+        <button type="button" class="connection-retry" onClick={retry}>
+          Retry now
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Toasts({
+  toasts,
+  open,
+  close,
+}: {
+  toasts: Notice[];
+  open: (href: string) => void;
+  close: (id: string) => void;
+}) {
+  return (
+    <div class="toasts" aria-live="polite" data-testid="toasts">
+      {toasts.map((toast) => (
+        <div key={toast.id} class={`toast ${toast.level}`} role="status">
+          <button
+            type="button"
+            class="toast-open"
+            onClick={() => {
+              close(toast.id);
+              open(toast.href);
+            }}
+          >
+            <strong>{toast.title}</strong>
+            {toast.body && <span>{toast.body}</span>}
+          </button>
+          <button
+            type="button"
+            class="toast-close"
+            aria-label="Close"
+            onClick={() => close(toast.id)}
+          >
+            ×
+          </button>
+        </div>
+      ))}
     </div>
   );
 }
