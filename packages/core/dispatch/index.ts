@@ -12,6 +12,7 @@ import type { Run, RunKind } from "../model/run.ts";
 import { NODE_LABEL_PREFIX, type Ticket } from "../model/ticket.ts";
 import { canTransition, type TransitionContext } from "../workflow/transitions.ts";
 
+export * from "./review.ts";
 export * from "./tracking.ts";
 
 // ── Eligibility (§7.1) and order (§7.2) ───────────────────────────────────────
@@ -214,6 +215,11 @@ export interface TicketBriefInput {
   branch: string;
   /** The ticket's dependencies: key, title and state; a missing ticket has no title. */
   dependencies: { key: string; title: string | null; status: string | null }[];
+  /**
+   * For a review run (§8.2): the diff it reviews, as commits. The brief then
+   * names the command that shows it.
+   */
+  diff?: { base: string; head: string } | undefined;
   /** The latest review round, if any. */
   review?: Pick<Review, "round" | "verdict" | "findings" | "criteria" | "verdict_note"> | null;
 }
@@ -223,7 +229,7 @@ export interface TicketBriefInput {
  * dependencies' titles and the latest review's findings, if any.
  */
 export function ticketBrief(input: TicketBriefInput): string {
-  const { ticket, project, branch, dependencies, review } = input;
+  const { ticket, project, branch, dependencies, review, diff } = input;
   const facts = [
     `- Project: ${project.name} (${project.slug})`,
     `- Type: ${ticket.type}`,
@@ -233,6 +239,7 @@ export function ticketBrief(input: TicketBriefInput): string {
     ...(ticket.due != null ? [`- Due: ${ticket.due}`] : []),
     ...(ticket.parent != null ? [`- Parent: ${ticket.parent}`] : []),
     `- Branch: ${branch}`,
+    ...(diff ? [`- Commit: ${diff.head}`, `- Diff: \`git diff ${diff.base} ${diff.head}\``] : []),
   ];
   const parts = [`# ${ticket.key}: ${ticket.title}`, facts.join("\n"), ticket.body.trim()];
   if (dependencies.length > 0) {

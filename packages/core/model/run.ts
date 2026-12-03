@@ -53,6 +53,12 @@ export const RunSchema = z
     submitted_at: DateTimeSchema.optional(),
     /** A planning run's request: the person's prompt (§9.1), written to `.board/request.md`. */
     prompt: z.string().optional(),
+    /**
+     * A review run's diff (§8.2): the base and the submitted commit it
+     * reviews, each `<branch>@<commit>` as in the review file (§5.4).
+     */
+    base: z.string().min(1).optional(),
+    head: z.string().min(1).optional(),
     /** Why the run failed before or while starting (§7.5, §7.6), for the person. */
     error: z.string().optional(),
     started_at: DateTimeSchema,
