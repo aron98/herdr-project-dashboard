@@ -79,7 +79,7 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime }} Change
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "draft"; project: Id; id: string; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime }} Change
  */
 
 /**
@@ -90,7 +90,7 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "inbox" }} ChangeSubject
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "draft"; project: Id; id: string } | { kind: "inbox" }} ChangeSubject
  */
 
 /**
@@ -467,6 +467,7 @@
  * @property {RunState} state
  * @property {string} [summary]
  * @property {DateTime} [submitted_at]
+ * @property {string} [prompt]
  * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at

@@ -781,7 +781,8 @@ validate but don't fill in defaults: defaults are layered (built-in < global <
 project, §12.2) where the values are used.
 
 `Project.workflow` is the project's effective workflow (§6.4).
-`Run.kind`: `implement | review | plan`; runs also record their `project` and,
+`Run.kind`: `implement | review | plan`; a planning run records its
+`prompt` (§9.1); runs also record their `project` and,
 once submitted, the one-line `summary` from `board submit` and when it came
 (`submitted_at`). A run that failed before its agent got the task records why
 (`error`), which its `agent_stopped` item shows (D56).
@@ -1568,6 +1569,55 @@ Whether the default should be `merge` or `none` is open question Q1.
 4. **Accept** creates the checked tickets in `todo`, keeping their structure.
    **Discard** deletes the draft.
 
+Details:
+
+- **Where it runs:** on the node a ticket without labels would go to
+  (§7.3: the project's `default_node`, else the global one), which must be a
+  reachable worker. The engine prepares the clone and fetches as for any run
+  (§7.5), then adds a worktree of the run's own,
+  `<worktree_root>/<project>/plan-<run id>`, detached at the base (no
+  branch), and writes `.board/request.md` (the prompt) into it, excluded
+  from git like `.board/ticket.md`. The run's terminal has no `board.ticket`
+  label and the tab `plan`; `BOARD_TICKET` is empty, and `BOARD_URL` is
+  the engine's URL as that node reaches it, as for any run (§7.6). The
+  run records its `prompt`. A planning run counts against `max_agents`
+  (§7.4): when the project or the node is full, `board plan` is refused (409
+  `at_capacity`) instead of waiting. It starts in the dispatcher's turn,
+  as passes and restarts do, so no two of them can take the same free
+  slot. A failure after the run is
+  recorded fails it, as for an implementation run (§7.6); so does a
+  worker that couldn't reach the engine's loopback address.
+- **The draft:** `board draft submit --file draft.json` posts the file's
+  `{ tickets }` with the run token. Each ticket has `ref` (unique in the
+  draft, an id), `type`, `title`, `body` (the description and its
+  `## Acceptance criteria`), and optionally `depends_on` (refs, or keys of
+  the project's tickets), `labels`, `priority`, `checked` (default `true`)
+  and `children` (the parent-type rule of §5.2 applies). A key the project
+  doesn't have, or a cycle among the dependencies, is refused (400
+  `invalid_draft` with the problems), so the planner can fix it and submit
+  again. A run submits one draft; it is stored as
+  `drafts/<date>-<first words of the prompt>.json` (`-2`, `-3`… when taken),
+  with its `id`, `project`, `run`, `prompt` and `created`.
+- **Accept** may carry the person's edited `tickets`; otherwise the stored
+  ones are used. The checked tickets are created in the first `todo` state
+  that doesn't notify (as `POST /v1/projects/:slug/tickets` does without a
+  `status`), parents before children, as the person. A ticket whose parent
+  is unchecked goes under its nearest checked ancestor (the type rule
+  always allows it); a dependency on an unchecked ticket is replaced by
+  that ticket's own dependencies, so the order still holds. Accepting
+  **never creates a dependency cycle**: the new tickets are checked with
+  their keys against all the project's tickets, including any that already
+  name one of those keys, and a cycle through a new ticket refuses the
+  whole accept (400 `invalid_draft`, naming the cycle from that ticket)
+  without using up a key. A cycle the project already has among its own
+  tickets (a hand edit, §5.6) isn't the draft's doing and doesn't refuse
+  it. Accept deletes the draft. If writing a ticket fails partway, the
+  tickets already written are deleted again (their keys stay used up) and
+  the draft stays, so accepting again can't create them twice; if even
+  that fails, the draft is deleted instead.
+- After an accept or a discard, the engine removes the planning run's
+  worktree (a failure is only logged).
+
 ### 9.2 Discovered tickets
 
 - An agent run may create tickets with
@@ -1869,6 +1919,8 @@ and wait a second before reconnecting.
     changed (`{ seq, at, kind: "ticket", project, key }`,
     `{ seq, at, kind: "schedule", project, id }` or `{ seq, at, kind:
     "project", project }` when a project is reloaded, loaded or unloaded,
+    `{ seq, at, kind: "draft", project, id }` when a draft appears, changes
+    or goes (§9.1),
     `{ seq, at, kind: "inbox" }` when `runtime/inbox.json` changes (an item
     dismissed, a notice raised or pruned); more kinds come with later
     milestones) and the view reloads it. Edits
@@ -1959,6 +2011,7 @@ and wait a second before reconnecting.
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
+| `POST /v1/drafts` | Run token of a planning run: submit its draft (`board draft submit`) |
 | `GET /v1/drafts/:id` / `POST /v1/drafts/:id/accept` / `DELETE` | Drafts |
 | `GET /v1/events?since=` / `GET /v1/events/ws` | Change feed: long poll / WebSocket |
 
@@ -2045,6 +2098,21 @@ with the author `human`:
   `not_cancellable`; taking over in a workflow without a state to go back to
   a 409 `no_target`; a terminal that can't be killed a 503
   `node_unavailable`.
+- Planning runs and drafts (§9.1): `POST /v1/projects/:slug/plan` takes
+  `{ prompt }` (not blank) and answers `201 { run }`, a run that failed to
+  start included (its `state` and `error` say so); a full project or node
+  is a 409 `at_capacity`, a node that can't take it a 503
+  `node_unavailable`. `POST /v1/drafts` (run token of a planning run) takes
+  `{ tickets }` and answers `201 { draft, run }`; the human token gets a 403
+  `run_token_required`, another run's a 403 `not_submittable`, a second
+  submission a 409 `already_submitted`, an invalid draft a 400
+  `invalid_draft` with `details.problems`. `GET /v1/drafts/:id` answers
+  `{ draft }`. `POST /v1/drafts/:id/accept` takes an empty body or
+  `{ tickets }` (the edited tree) and answers `{ draft, project, tickets,
+  keys }` (the new tickets in order, and the key each ref got); a draft
+  with nothing checked, or that would make a cycle, is a 400
+  `invalid_draft`. `DELETE /v1/drafts/:id` answers `{ id, deleted: true }`.
+  An unknown draft is a 404.
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`.
@@ -2152,7 +2220,8 @@ is how the control node reaches the worker, for `board nodes connect` (§7.10).
 
 `board` mirrors the API: `board init`, `board project add`, `board ticket new
 | show | list | edit | move`, `board submit`, `board review submit`,
-`board draft submit`, `board plan`, `board schedule list | show | new |
+`board draft submit | show | accept | discard`, `board plan`,
+`board schedule list | show | new |
 edit | enable | disable | delete`, `board inbox`,
 `board workflow show | validate`, `board engine start | status | install`,
 `board nodes connect`, `board attach`, `board token rotate`, `board doctor`,
@@ -2169,7 +2238,10 @@ project's `workflow.toml` without changing anything. `board schedule new`
 and `edit` take the template's fields as `board ticket` does, and the
 schedule's own as `--cron`, `--timezone`, `--spawn-into`, `--enabled` and
 `--skip-if-open` (`true` or `false`); `enable` and `disable` switch
-`enabled`.
+`enabled`. `board plan <project> "<prompt>"` (or `--prompt-file`) starts a
+planning run; `board draft show <id>` prints a draft as a checkbox tree,
+`board draft accept <id>` accepts it (with `--file`, the edited tickets of
+that file), and `board draft discard <id>` discards it (§9.1).
 
 ---
 

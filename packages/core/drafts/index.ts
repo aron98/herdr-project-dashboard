@@ -1,0 +1,246 @@
+/**
+ * Accepting a draft (§9.1): the checked tickets of a breakdown become real
+ * tickets in a `todo` state, keeping their structure and dependencies, and
+ * never with a dependency cycle. Pure functions; the engine assigns the keys
+ * and writes the files.
+ */
+
+import { findCycle, findCycleThrough, type GraphTicket } from "../graph/index.ts";
+import { TICKET_KEY_PATTERN, type TicketType } from "../model/common.ts";
+import type { DraftTicket } from "../model/draft.ts";
+import { type Ticket, TicketSchema } from "../model/ticket.ts";
+
+/** What is wrong with a draft, as a write's problems (§13.3). */
+export interface DraftProblem {
+  field?: string;
+  message: string;
+}
+
+export type DraftResult<T> = { ok: true; value: T } | { ok: false; problems: DraftProblem[] };
+
+/** A checked ticket of a draft, as Accept creates it, still named by refs. */
+export interface AcceptedDraftTicket {
+  ref: string;
+  type: TicketType;
+  title: string;
+  body: string;
+  labels?: string[] | undefined;
+  priority?: number | undefined;
+  /** The ref of its nearest checked ancestor, or `null`. */
+  parent: string | null;
+  /** Refs of other checked tickets and keys of existing tickets, without repeats. */
+  depends_on: string[];
+}
+
+/** Every ticket of a draft tree, parents before their children. */
+export function draftTicketsInOrder(
+  roots: readonly DraftTicket[],
+): { ticket: DraftTicket; parent: DraftTicket | null }[] {
+  const out: { ticket: DraftTicket; parent: DraftTicket | null }[] = [];
+  const walk = (tickets: readonly DraftTicket[], parent: DraftTicket | null) => {
+    for (const ticket of tickets) {
+      out.push({ ticket, parent });
+      walk(ticket.children ?? [], ticket);
+    }
+  };
+  walk(roots, null);
+  return out;
+}
+
+function isChecked(ticket: DraftTicket): boolean {
+  return ticket.checked ?? true;
+}
+
+function isKey(dep: string): boolean {
+  return TICKET_KEY_PATTERN.test(dep);
+}
+
+/**
+ * The tickets Accept creates (§9.1): the checked ones, parents before their
+ * children. A ticket whose parent is unchecked goes under its nearest
+ * checked ancestor, which the type rule of §5.2 always allows (a task or bug
+ * may sit under a story or an epic, a story under an epic). A dependency on
+ * an unchecked ticket is replaced by that ticket's own dependencies, so the
+ * order the planner gave still holds without it.
+ */
+export function acceptedDraftTickets(
+  roots: readonly DraftTicket[],
+): DraftResult<AcceptedDraftTicket[]> {
+  const all = draftTicketsInOrder(roots);
+  const byRef = new Map(all.map(({ ticket }) => [ticket.ref, ticket]));
+  const parentOf = new Map(all.map(({ ticket, parent }) => [ticket.ref, parent]));
+
+  /** The checked refs and keys `dep` stands for, through unchecked tickets. */
+  const resolve = (dep: string, seen: Set<string>): string[] => {
+    if (isKey(dep)) return [dep];
+    const ticket = byRef.get(dep);
+    if (!ticket || seen.has(dep)) return [];
+    if (isChecked(ticket)) return [dep];
+    seen.add(dep);
+    return (ticket.depends_on ?? []).flatMap((d) => resolve(d, seen));
+  };
+
+  const accepted: AcceptedDraftTicket[] = [];
+  for (const { ticket } of all) {
+    if (!isChecked(ticket)) continue;
+    let parent = parentOf.get(ticket.ref) ?? null;
+    while (parent && !isChecked(parent)) parent = parentOf.get(parent.ref) ?? null;
+    const deps = (ticket.depends_on ?? []).flatMap((d) => resolve(d, new Set([ticket.ref])));
+    accepted.push({
+      ref: ticket.ref,
+      type: ticket.type,
+      title: ticket.title,
+      body: ticket.body,
+      ...(ticket.labels !== undefined ? { labels: ticket.labels } : {}),
+      ...(ticket.priority !== undefined ? { priority: ticket.priority } : {}),
+      parent: parent?.ref ?? null,
+      depends_on: [...new Set(deps)].filter((d) => d !== ticket.ref),
+    });
+  }
+  if (accepted.length === 0) {
+    return { ok: false, problems: [{ field: "tickets", message: "no ticket is checked" }] };
+  }
+  return { ok: true, value: accepted };
+}
+
+/**
+ * Checks a draft against its project (§9.1): every key it depends on names a
+ * ticket of the project, and its dependencies, checked or not, have no
+ * cycle. The planner hears of both when it submits.
+ */
+export function checkDraft(
+  roots: readonly DraftTicket[],
+  existing: Iterable<GraphTicket>,
+): DraftProblem[] {
+  const problems: DraftProblem[] = [];
+  const keys = new Set([...existing].map((t) => t.key));
+  const all = draftTicketsInOrder(roots).map(({ ticket }) => ticket);
+  for (const ticket of all) {
+    for (const dep of ticket.depends_on ?? []) {
+      if (isKey(dep) && !keys.has(dep)) {
+        problems.push({
+          field: `${ticket.ref}.depends_on`,
+          message: `no ticket ${dep} in the project`,
+        });
+      }
+    }
+  }
+  // Refs and keys can't clash: refs are lower case, keys upper case.
+  const cycle = findCycle(all.map((t) => ({ key: t.ref, depends_on: t.depends_on ?? [] })));
+  if (cycle) {
+    problems.push({
+      field: `${cycle[0]}.depends_on`,
+      message: `the dependencies have a cycle: ${cycle.join(" → ")}`,
+    });
+  }
+  return problems;
+}
+
+export interface DraftTicketsOptions {
+  /** The keys the new tickets get, one per accepted ticket, in order. */
+  keys: readonly string[];
+  /** The `todo` state they start in. */
+  status: string;
+  /** `created` and `updated`. */
+  at: string;
+  /** The project's tickets as they are now. */
+  existing: Iterable<GraphTicket>;
+}
+
+/**
+ * The accepted tickets as {@link Ticket}s with their keys: refs in `parent`
+ * and `depends_on` become keys. Refused if a ticket is invalid (§5.2), a
+ * dependency names no ticket of the project, or the new tickets would be
+ * on a dependency cycle once they are in, whatever the existing tickets
+ * already point at. A cycle among existing tickets only isn't refused.
+ */
+export function draftTickets(
+  accepted: readonly AcceptedDraftTicket[],
+  options: DraftTicketsOptions,
+): DraftResult<Ticket[]> {
+  if (options.keys.length !== accepted.length) {
+    throw new Error(`${accepted.length} tickets need as many keys, not ${options.keys.length}`);
+  }
+  const keyOf = new Map(accepted.map((t, i) => [t.ref, options.keys[i] as string]));
+  const existing = [...options.existing];
+  const known = new Set([...existing.map((t) => t.key), ...keyOf.values()]);
+  const problems: DraftProblem[] = [];
+  const tickets: Ticket[] = [];
+  for (const t of accepted) {
+    const key = keyOf.get(t.ref) as string;
+    const depends = t.depends_on.map((d) => keyOf.get(d) ?? d);
+    for (const dep of depends) {
+      if (!known.has(dep)) {
+        problems.push({ field: `${t.ref}.depends_on`, message: `no ticket ${dep} in the project` });
+      }
+    }
+    const candidate = {
+      key,
+      type: t.type,
+      title: t.title,
+      status: options.status,
+      ...(t.parent !== null ? { parent: keyOf.get(t.parent) } : {}),
+      ...(depends.length > 0 ? { depends_on: depends } : {}),
+      ...(t.labels !== undefined && t.labels.length > 0 ? { labels: t.labels } : {}),
+      ...(t.priority !== undefined ? { priority: t.priority } : {}),
+      created: options.at,
+      updated: options.at,
+      body: t.body,
+    };
+    const parsed = TicketSchema.safeParse(candidate);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        problems.push({
+          field: [t.ref, ...issue.path.map(String)].join("."),
+          message: issue.message,
+        });
+      }
+      continue;
+    }
+    tickets.push(parsed.data);
+  }
+  if (problems.length > 0) return { ok: false, problems };
+  const fresh = new Set(keyOf.values());
+  // Only a cycle through a new ticket is the draft's doing: one the project
+  // already has (a hand edit, §5.6) doesn't refuse it.
+  const cycle = findCycleThrough(
+    [...existing.filter((e) => !fresh.has(e.key)), ...tickets],
+    options.keys,
+  );
+  if (cycle) {
+    return {
+      ok: false,
+      problems: [
+        {
+          field: "depends_on",
+          message: `the dependencies would have a cycle: ${cycle.join(" → ")}`,
+        },
+      ],
+    };
+  }
+  return { ok: true, value: tickets };
+}
+
+/**
+ * A new draft's id (§5.1): the date and the first words of the prompt, such
+ * as `2026-11-29-pulse-drawer`, with `-2`, `-3`… when `taken`.
+ */
+export function newDraftId(prompt: string, at: Date, taken: (id: string) => boolean): string {
+  const words = prompt
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(" ")
+    .filter((w) => w !== "")
+    .slice(0, 4)
+    .join("-")
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  const base = `${at.toISOString().slice(0, 10)}-${words || "plan"}`;
+  if (!taken(base)) return base;
+  for (let n = 2; ; n++) {
+    const id = `${base}-${n}`;
+    if (!taken(id)) return id;
+  }
+}

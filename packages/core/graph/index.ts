@@ -118,6 +118,25 @@ export function findCycle(tickets: Iterable<GraphTicket>): string[] | null {
   return null;
 }
 
+/**
+ * Finds a cycle in `depends_on` that goes through one of `keys`, as
+ * {@link findCycle} does, starting at that key; cycles elsewhere are left
+ * alone. Returns `null` when there is none.
+ */
+export function findCycleThrough(
+  tickets: Iterable<GraphTicket>,
+  keys: Iterable<string>,
+): string[] | null {
+  const graph = dependencies(tickets);
+  for (const key of keys) {
+    for (const dep of graph.get(key) ?? []) {
+      const back = path(graph, dep, key);
+      if (back) return [key, ...back];
+    }
+  }
+  return null;
+}
+
 export type DependsOnCheck = { ok: true } | { ok: false; cycle: string[]; reason: string };
 
 /**

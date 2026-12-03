@@ -280,7 +280,7 @@ function ticketFields(
  * Without it, the first `todo` state that doesn't notify (`triage` is for
  * discovered tickets, §6.4), else the first `todo` state.
  */
-function createStatus(project: Project, status: unknown): string {
+export function createStatus(project: Project, status: unknown): string {
   const todo = project.workflow.states.filter((s) => s.category === "todo");
   if (status === undefined || status === null) {
     const quiet = todo.find((s: State) => !(s.on_enter ?? []).some((e) => e.effect === "notify"));

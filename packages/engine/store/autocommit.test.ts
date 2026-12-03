@@ -389,7 +389,10 @@ describe("hand edits", () => {
     start = s.changes.cursor();
     await put("projects/dash/drafts/d1.json", DRAFT);
     await waitFor(() => s.drafts("dash").length === 1, "the draft");
-    expect(s.changes.since(start).changes).toMatchObject([{ kind: "project", project: "dash" }]);
+    expect(s.changes.since(start).changes).toMatchObject([
+      { kind: "draft", project: "dash", id: "d1" },
+      { kind: "project", project: "dash" },
+    ]);
     await rm(join(dir, "projects/dash/drafts/d1.json"));
     await waitFor(() => s.drafts("dash").length === 0, "the draft's removal");
   });

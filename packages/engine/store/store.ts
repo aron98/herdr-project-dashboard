@@ -143,6 +143,13 @@ export class UnknownScheduleError extends Error {
   }
 }
 
+export class UnknownDraftError extends Error {
+  constructor(readonly id: string) {
+    super(`unknown draft: ${id}`);
+    this.name = "UnknownDraftError";
+  }
+}
+
 /** One problem with a value the store was asked to write. */
 export interface WriteProblem {
   /** The field, as a dotted path, if the problem is in one. */
@@ -456,6 +463,15 @@ export class Store {
   drafts(slug: string): Draft[] {
     this.get(slug);
     return [...(this.records.get(slug)?.drafts ?? [])];
+  }
+
+  /** A draft by id, in any project (§9.1, §13.3). */
+  draft(id: string): Draft | undefined {
+    for (const records of this.records.values()) {
+      const draft = records.drafts.find((d) => d.id === id);
+      if (draft) return draft;
+    }
+    return undefined;
   }
 
   /** Every run record (§7.8), of all projects. */
@@ -866,6 +882,176 @@ export class Store {
       await this.putInbox({ ...inbox, notices: [...(inbox.notices ?? []), ...notices] });
     }
     return done;
+  }
+
+  /**
+   * Writes a new draft (§9.1), `drafts/<id>.json`. Refused with a 409
+   * `draft_exists` if a draft with its id exists in any project, or a file
+   * at its path (a hand edit is handled first, §5.6).
+   */
+  async createDraft(draft: Draft, author: Author): Promise<Draft> {
+    this.check();
+    const slug = draft.project;
+    this.get(slug);
+    checkDraftId(draft.id);
+    return this.serial(async () => {
+      const path = this.folder.draft(slug, draft.id);
+      await this.applyEdits([path]);
+      if (this.draft(draft.id) || (await exists(path))) {
+        throw new StoreConflictError("draft_exists", `draft ${draft.id} already exists`, {
+          draft: draft.id,
+        });
+      }
+      await mkdir(this.folder.drafts(slug), { recursive: true });
+      await this.putFile(path, `${JSON.stringify(draft, null, 2)}\n`, author);
+      const records = this.records.get(slug);
+      if (records)
+        records.drafts = [...records.drafts, draft].sort((a, b) => (a.id < b.id ? -1 : 1));
+      this.changes.record({ kind: "draft", project: slug, id: draft.id });
+      return draft;
+    });
+  }
+
+  /**
+   * Deletes a draft's file, even one that is invalid on disk (Discard, §9.1).
+   * Throws {@link UnknownDraftError} if there is neither a loaded draft nor a
+   * file.
+   */
+  async deleteDraft(slug: string, id: string, author: Author): Promise<void> {
+    this.check();
+    this.get(slug);
+    checkDraftId(id);
+    await this.serial(async () => {
+      const path = this.folder.draft(slug, id);
+      await this.applyEdits([path]);
+      const records = this.records.get(slug);
+      if (!records?.drafts.some((d) => d.id === id) && !(await exists(path))) {
+        throw new UnknownDraftError(id);
+      }
+      await this.removeDraft(slug, id, author);
+    });
+  }
+
+  /**
+   * Accepts a draft (§9.1) in one turn of the queue: `accept` gets the draft
+   * as it is now (a pending hand edit handled first, §5.6) and says how many
+   * tickets it makes; `make` builds them from the keys they will get, and
+   * may throw to refuse (no key is then used up). The tickets are written
+   * in order, then the draft's file is deleted. A write that fails takes
+   * back the tickets written before it, and the draft stays, so a retry
+   * can't make them twice. Throws
+   * {@link UnknownDraftError} for a draft that isn't loaded and
+   * {@link InvalidFileError} for one whose file is invalid on disk.
+   */
+  async acceptDraft(
+    slug: string,
+    id: string,
+    accept: (draft: Draft) => { count: number; make: (keys: TicketKey[]) => Ticket[] },
+    author: Author,
+  ): Promise<Ticket[]> {
+    this.check();
+    this.get(slug);
+    checkDraftId(id);
+    return this.serial(async () => {
+      const path = this.folder.draft(slug, id);
+      await this.applyEdits([path]);
+      if (this.found.has(this.rel(path))) throw new InvalidFileError(this.rel(path));
+      const draft = this.records.get(slug)?.drafts.find((d) => d.id === id);
+      if (!draft) throw new UnknownDraftError(id);
+      const { count, make } = accept(draft);
+      const project = this.get(slug);
+      const keys = await this.freeKeys(project, count);
+      const tickets = make(keys);
+      if (tickets.map((t) => t.key).join() !== keys.join()) {
+        throw new Error(`the new tickets' keys are ${keys.join(", ")}`);
+      }
+      const tried: TicketKey[] = [];
+      try {
+        for (const ticket of tickets) {
+          const key = await project.counter.next();
+          this.counterWritten(project, key, author);
+          if (key !== ticket.key)
+            throw new Error(`the new ticket's key is ${key}, not ${ticket.key}`);
+          tried.push(key);
+          await this.putTicket(slug, ticket, author);
+        }
+      } catch (error) {
+        // Take back what was written, so a retried accept can't make the
+        // tickets twice (their keys stay used up). If that fails too, the
+        // draft goes instead: some of its tickets exist.
+        try {
+          await this.unwriteTickets(slug, tried, author);
+        } catch (rollback) {
+          await this.removeDraft(slug, id, author).catch(() => {});
+          throw new Error(
+            `${error instanceof Error ? error.message : String(error)}; taking back the ` +
+              `tickets written failed too (${rollback instanceof Error ? rollback.message : String(rollback)}), ` +
+              `so draft ${id} is deleted`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
+      await this.removeDraft(slug, id, author);
+      return tickets;
+    });
+  }
+
+  /**
+   * Inside the queue: deletes tickets just written by a draft's accept that
+   * failed partway, last first, and forgets them. Their keys stay used up.
+   */
+  private async unwriteTickets(slug: string, keys: readonly TicketKey[], author: Author) {
+    const project = this.get(slug);
+    const entered = this.records.get(slug)?.entered;
+    for (const key of [...keys].reverse()) {
+      const path = this.folder.ticket(slug, key);
+      await rm(path, { force: true });
+      this.known.delete(path);
+      const had = project.tickets.delete(key);
+      entered?.delete(key);
+      await this.recordEntry(slug, key, undefined);
+      this.history.record({ path: this.rel(path), author });
+      if (had) this.changes.record({ kind: "ticket", project: slug, key });
+    }
+  }
+
+  /**
+   * Inside the queue: the next `count` keys, none of them a ticket file
+   * already (each one found is handled as a hand edit and keeps its key, as
+   * in {@link skipTakenKeys}). The counter doesn't move.
+   */
+  private async freeKeys(project: LoadedProject, count: number): Promise<TicketKey[]> {
+    const prefix = project.project.key_prefix;
+    for (;;) {
+      await this.skipTakenKeys(project);
+      const first = project.counter.current + 1;
+      const keys: TicketKey[] = [];
+      let taken: TicketKey | undefined;
+      for (let n = first; n < first + count; n++) {
+        const key = `${prefix}-${n}`;
+        if (await exists(this.folder.ticket(project.project.slug, key))) {
+          taken = key;
+          break;
+        }
+        keys.push(key);
+      }
+      if (taken === undefined) return keys;
+      await this.applyEdits([this.folder.ticket(project.project.slug, taken)]);
+      await this.observeKey(project, taken, "manual");
+    }
+  }
+
+  /** Inside the queue: deletes a draft's file and forgets it. */
+  private async removeDraft(slug: string, id: string, author: Author): Promise<void> {
+    const path = this.folder.draft(slug, id);
+    await rm(path, { force: true });
+    this.known.delete(path);
+    this.found.delete(this.rel(path));
+    this.history.record({ path: this.rel(path), author });
+    const records = this.records.get(slug);
+    if (records) records.drafts = records.drafts.filter((d) => d.id !== id);
+    this.changes.record({ kind: "draft", project: slug, id });
   }
 
   /**
@@ -1374,7 +1560,14 @@ export class Store {
     const records = this.records.get(slug);
     if (!records) return;
     this.clearProblems(`${PROJECTS_DIR}/${slug}/${DRAFTS_DIR}/`);
+    const before = new Map(records.drafts.map((d) => [d.id, JSON.stringify(d)]));
     records.drafts = await loadDrafts(this.folder, slug, (p) => this.addProblem(p));
+    const after = new Map(records.drafts.map((d) => [d.id, JSON.stringify(d)]));
+    for (const id of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+      if (before.get(id) !== after.get(id))
+        this.changes.record({ kind: "draft", project: slug, id });
+    }
+    // Its problems may have changed (§13.3 health).
     this.changes.record({ kind: "project", project: slug });
   }
 
@@ -1651,6 +1844,10 @@ function withoutToken(run: Run): Run {
 }
 
 /** A schedule id names its file, so it must be an id (no `/` or `..`). */
+function checkDraftId(id: string): void {
+  if (!ID_PATTERN.test(id)) throw new UnknownDraftError(id);
+}
+
 function checkScheduleId(id: string): void {
   if (!ID_PATTERN.test(id)) {
     throw new StoreValidationError("invalid_schedule", "invalid schedule id", [

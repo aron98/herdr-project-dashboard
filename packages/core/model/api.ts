@@ -28,6 +28,12 @@ const projectChange = z.strictObject({
   kind: z.literal("project"),
   project: IdSchema,
 });
+/** A draft (§9.1) appeared, changed or went away (accepted or discarded). */
+const draftChange = z.strictObject({
+  kind: z.literal("draft"),
+  project: IdSchema,
+  id: z.string().min(1),
+});
 /**
  * The stored inbox (`runtime/inbox.json`, §11) changed: an item was
  * dismissed, a notice raised or pruned. Views reload the inbox.
@@ -41,6 +47,7 @@ export const ChangeSubjectSchema = z.discriminatedUnion("kind", [
   ticketChange,
   scheduleChange,
   projectChange,
+  draftChange,
   inboxChange,
 ]);
 export type ChangeSubject = z.infer<typeof ChangeSubjectSchema>;
@@ -55,6 +62,7 @@ export const ChangeSchema = z.discriminatedUnion("kind", [
   ticketChange.extend(changeFields),
   scheduleChange.extend(changeFields),
   projectChange.extend(changeFields),
+  draftChange.extend(changeFields),
   inboxChange.extend(changeFields),
 ]);
 export type Change = z.infer<typeof ChangeSchema>;

@@ -37,15 +37,20 @@ export const TAB_LABEL = "herdr.tab";
 /** The profile an implementation run uses when the state's `dispatch` effect names none. */
 export const DEFAULT_IMPLEMENTER = "implementer";
 
-/** The labels of a run's terminal (§7.6). */
+/** The tab of a planning run, which has no ticket (§9.1). */
+export const PLAN_TAB = "plan";
+
+/**
+ * The labels of a run's terminal (§7.6). A planning run has no ticket: it
+ * has no `board.ticket` label, and its tab is `plan`.
+ */
 export function runLabels(run: Pick<Run, "id" | "project" | "ticket">): Record<string, string> {
-  const ticket = run.ticket ?? "";
   return {
     [RUN_LABEL]: run.id,
-    [TICKET_LABEL]: ticket,
+    ...(run.ticket !== null ? { [TICKET_LABEL]: run.ticket } : {}),
     [PROJECT_LABEL]: run.project,
     [SPACE_LABEL]: `board-${run.project}`,
-    [TAB_LABEL]: ticket,
+    [TAB_LABEL]: run.ticket ?? PLAN_TAB,
   };
 }
 
@@ -232,7 +237,7 @@ export async function startRun(
 }
 
 /** Delivers a `send` task in the background; a failure fails the run (§7.6). */
-function deliver(
+export function deliver(
   options: StartRunOptions,
   run: Run,
   profile: ResolvedProfile,
@@ -279,7 +284,7 @@ function promptContext(store: Store, project: Project, ticket: Ticket): PromptCo
 }
 
 /** Other names a project's `[nodes.*]` may use for the node: `self` and the name as chosen. */
-function nodeAliases(topology: Topology, node: NodeSpec, chosen: string): string[] {
+export function nodeAliases(topology: Topology, node: NodeSpec, chosen: string): string[] {
   const aliases = new Set<string>();
   if (chosen !== node.name) aliases.add(chosen);
   if (node === topology.control && node.name !== SELF_NODE) aliases.add(SELF_NODE);

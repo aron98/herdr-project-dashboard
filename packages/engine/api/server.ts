@@ -16,6 +16,7 @@ import {
   InvalidFileError,
   StoreConflictError,
   StoreValidationError,
+  UnknownDraftError,
   UnknownProjectError,
   UnknownScheduleError,
   UnknownTicketError,
@@ -30,6 +31,7 @@ import {
   newAttachSocket,
 } from "./attach.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
+import { draftRoutes } from "./drafts.ts";
 import {
   ApiError,
   badRequest,
@@ -102,9 +104,14 @@ export interface ServerOptions {
   web?: WebBundle;
 }
 
-/** Starts a run again (`POST /v1/runs/:id/restart`, §7.8); the dispatcher. */
+/**
+ * Starts runs outside a pass, in the dispatcher's turn (D60): a run again
+ * (`POST /v1/runs/:id/restart`, §7.8) and a planning run
+ * (`POST /v1/projects/:slug/plan`, §9.1). The dispatcher.
+ */
 export interface RunStarter {
   restart(run: Run): Promise<StartRunResult>;
+  plan(project: Project, prompt: string): Promise<StartRunResult>;
 }
 
 /**
@@ -151,7 +158,7 @@ export interface ApiContext {
    */
   capacity?: ((project: Project, ticket: Ticket) => true | string) | undefined;
   nodes?: NodesService | undefined;
-  /** The node runtime; without it, submissions and run actions are refused (503). */
+  /** The node runtime; without it, submissions, run actions and planning runs are refused (503). */
   runtime?: NodeRuntime | undefined;
   /** Restarts runs; without it, restarts are refused (503). */
   dispatcher?: RunStarter | undefined;
@@ -169,6 +176,7 @@ export function apiRouter(context: ApiContext): Router {
   nodesRoutes(router, context);
   runRoutes(router, context);
   attachRoutes(router);
+  draftRoutes(router, context);
   return router;
 }
 
@@ -239,6 +247,9 @@ function storeError(error: unknown): ApiError | undefined {
   }
   if (error instanceof UnknownScheduleError) {
     return notFound(error.message, { project: error.slug, schedule: error.id });
+  }
+  if (error instanceof UnknownDraftError) {
+    return notFound(error.message, { draft: error.id });
   }
   if (error instanceof UnknownTicketError) {
     return notFound(error.message, { ticket: error.key });

@@ -51,6 +51,8 @@ export const RunSchema = z
      * unfinished until its agent goes idle (§7.8).
      */
     submitted_at: DateTimeSchema.optional(),
+    /** A planning run's request: the person's prompt (§9.1), written to `.board/request.md`. */
+    prompt: z.string().optional(),
     /** Why the run failed before or while starting (§7.5, §7.6), for the person. */
     error: z.string().optional(),
     started_at: DateTimeSchema,
