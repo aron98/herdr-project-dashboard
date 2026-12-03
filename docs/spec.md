@@ -1655,13 +1655,30 @@ Details:
 
 ### 9.2 Discovered tickets
 
-- An agent run may create tickets with
-  `board ticket new --discovered-from <KEY>`. They are always created in
-  `triage`, whatever the request says, and linked with `discovered_from`.
+- An implementation run may create tickets with
+  `board ticket new --discovered-from <KEY>`, where `<KEY>` is its own
+  ticket (the project may be left out: it is that ticket's). They are always
+  created in `triage`, whatever the request says, and linked with
+  `discovered_from`. In a custom workflow, "triage" is the first `todo` state
+  whose `on_enter` has `notify`, else the first `todo` state. The ticket is
+  committed as the run (`agent:<run>`), and its state raises a `triage` inbox
+  item (§11). Only a run token sets `discovered_from`.
 - Before creating one, the engine compares the title with open tickets of the
-  project. A probable duplicate (same normalised title) is added as a comment
-  to the existing ticket instead.
-- A run may create at most `max_discovered_per_run` (default 5, §12) tickets.
+  project (those not in a `done` or `cancelled` state, tickets the run
+  discovered earlier included). A probable duplicate (same normalised title:
+  Unicode compatibility forms folded, lower case, every run of characters
+  that aren't letters or digits one space, trimmed) is added as a comment
+  to the existing ticket instead, the one with the lowest key if several
+  match. The comment is an entry at the end of that ticket's body, under a
+  `## Comments` heading added if the body has none: a `###` line with the
+  time, the run's ticket and the run, then the discovered title (bold) and
+  body, quoted with `> ` so nothing in them changes the ticket's own
+  sections or its acceptance criteria. The ticket's state doesn't change.
+- A run may create at most `max_discovered_per_run` (default 5, §12) tickets;
+  0 allows none. The engine counts the tickets whose `discovered_from` is the
+  run's ticket and that were created since the run started, so the count
+  holds across a restart. Duplicates added as comments create no ticket and
+  don't count, and are still added once the limit is reached.
 
 ---
 
@@ -2097,9 +2114,17 @@ with the author `human`:
   /v1/tickets/:key` does. A key is used up only by a ticket that is created.
   A ticket file already at the next key (made by hand, even an invalid one)
   keeps that key; the new ticket takes the next free one (§5.6).
-  With a run token it creates a discovered ticket (§9.2): the body must
-  name the run's ticket as `discovered_from`, and the ticket starts in
-  `triage` whatever `status` says.
+  With a run token it creates a discovered ticket (§9.2): only an
+  implementation run's token may (another run's is a 403
+  `run_token_refused`), the body must name the run's ticket as
+  `discovered_from` (left out, a 400 `invalid_ticket`; another ticket, a 403
+  `run_token_refused`), and the ticket starts in `triage` whatever `status`
+  says. The answer then has `duplicate`: `false` with the `201`; for a
+  probable duplicate, `200` with the existing ticket, now carrying the
+  comment, and `duplicate: true`. A run that has created
+  `max_discovered_per_run` tickets gets a 409 `discovery_limit_reached`
+  whose details are `{ run, limit }`. With the human token,
+  `discovered_from` is a 400 `invalid_ticket`.
 - `POST /v1/runs/:id/bridge` takes `{ code }`, the one-time code of an
   unfinished `omac` run (§7.9), and answers `{ token }`, the run's token. A
   code works once: a wrong or used code, or a finished run, is a 403
@@ -2303,7 +2328,10 @@ edit | enable | disable | delete`, `board inbox`,
 `board nodes connect`, `board attach`, `board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
-body) as JSON. The CLI finds the engine through `BOARD_URL` and
+body) as JSON. `board ticket new [<project>] --discovered-from <KEY>`
+creates a discovered ticket with a run's token (§9.2), finding the project
+from `<KEY>` when it is left out, and says when the engine added it to a
+duplicate as a comment instead. The CLI finds the engine through `BOARD_URL` and
 `BOARD_TOKEN` (set in agent runs, §7.6), else `client.toml` (§12.4).
 `board init` creates `config.toml` with `data_dir` if it is missing and the
 data folder as a git repository. `board ticket move` names the reasons and
