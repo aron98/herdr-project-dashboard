@@ -52,12 +52,17 @@ export async function engineUrl(context: CliContext): Promise<string> {
   return (config.url ?? CLIENT_CONFIG_DEFAULTS.url).replace(/\/+$/, "");
 }
 
+/** The token file `client.toml` names, else `~/.config/herdr-board/token`. */
+export async function tokenFile(context: CliContext): Promise<string> {
+  const config = await loadClientConfig(context.configDir);
+  return expandHome(config.token_file ?? CLIENT_CONFIG_DEFAULTS.token_file, context.home);
+}
+
 /** The token to send: `BOARD_TOKEN`, else the token file `client.toml` names. */
 export async function engineToken(context: CliContext): Promise<string> {
   const fromEnv = context.env.BOARD_TOKEN;
   if (fromEnv) return fromEnv;
-  const config = await loadClientConfig(context.configDir);
-  const path = expandHome(config.token_file ?? CLIENT_CONFIG_DEFAULTS.token_file, context.home);
+  const path = await tokenFile(context);
   let token: string;
   try {
     token = (await readFile(path, "utf8")).trim();
