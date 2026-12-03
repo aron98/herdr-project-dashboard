@@ -13,8 +13,20 @@
  *   }
  *   async close() { await this.client.stop(); }
  */
-import { checking, home, notify, readTextFile, setShared, shared } from "herdr";
+import {
+  checking,
+  home,
+  notify,
+  panes,
+  readTextFile,
+  run,
+  setShared,
+  shared,
+  spaces,
+  terminals,
+} from "herdr";
 import { WebSocket } from "websocket";
+import { projectNames } from "./board-agent.js";
 import { BoardClient } from "./board-client.js";
 import { inboxToastHook, SEEN_KEY } from "./board-toasts.js";
 import { CLIENT_CONFIG_DEFAULTS } from "./contract.js";
@@ -84,4 +96,40 @@ export function followInboxToasts(client) {
     now: () => Date.now(),
     log: (message) => console.log(message),
   });
+}
+
+/**
+ * Takes a "Go to agent" route (`goToAgent` in `board-agent.js`, §7.10): runs
+ * its command, and after attaching through the engine posts a toast that
+ * suggests `board nodes connect`. Returns why nothing could be done, or null.
+ *
+ * @param {import("./board-agent.js").AgentRoute} route
+ * @returns {string | null}
+ */
+export function takeAgentRoute(route) {
+  if (route.kind === "none") return route.reason;
+  run(route.command.name, route.command.args);
+  if (route.kind === "attach") {
+    notify({ title: "Attached through the board engine", body: route.hint, level: "info" });
+  }
+  return null;
+}
+
+/**
+ * Names the spaces and tabs run terminals appear in after their project and
+ * ticket (§7.6, `spaceRenames` in `board-agent.js`). Call it from `render`,
+ * which runs again whenever the app's spaces or terminals change; each
+ * rename goes out once per `namer`. Waits for the projects (`GET
+ * /v1/projects`) so a space gets the project's name, not its slug. Does
+ * nothing during `herdr-app check`.
+ *
+ * @param {import("./board-agent.js").SpaceNamer} namer
+ * @param {unknown} projects The answer of `GET /v1/projects`, or undefined while loading.
+ */
+export function nameRunSpaces(namer, projects) {
+  if (projects === undefined || checking()) return;
+  const app = { terminals: terminals(), panes: panes(), spaces: spaces() };
+  for (const command of namer.next(app, projectNames(projects))) {
+    run(command.name, command.args);
+  }
 }
