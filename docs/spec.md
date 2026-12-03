@@ -624,6 +624,7 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── inbox.json                inbox notices and dismissals (§11)
     ├── entered.json              when the engine moved tickets into their states (§11)
     ├── schedules.json            the latest cron time handled per schedule (§10)
+    ├── attach.jsonl              attach sessions: who, which run, when, how long (§7.10)
     └── engine.lock
 ```
 
@@ -1190,7 +1191,12 @@ sequenceDiagram
   `idle` within 5 minutes, or its terminal ends first, the task isn't
   delivered and the run fails.
 - **Environment:** the run gets `BOARD_URL`, `BOARD_TOKEN` (run-scoped),
-  `BOARD_TICKET` and `BOARD_RUN`.
+  `BOARD_TICKET` and `BOARD_RUN`. `BOARD_URL` is the
+  engine's URL as the run's node reaches it: the node's `engine_url`, else
+  the global `public_url` (§12.1), else the address the engine listens on.
+  A run on another node than the control node whose URL would be a
+  loopback address fails with an `error` that says to set one of them,
+  since its agent couldn't reach the engine.
 - **Profile:** the run uses the profile of the `dispatch` effect of the state
   the ticket moves to (`implementer` in the default workflow, and when the
   state names none).
@@ -1404,7 +1410,15 @@ flowchart LR
   runs `hc machine add` for each after confirmation. It never edits
   `~/.ssh/config` without asking. It first checks that the client logs in to
   the control node with a key: herdr-core can't use connections that ask for
-  a password (spike S6).
+  a password (spike S6). The control node is the host of the engine's URL,
+  or `--jump <host>`; on the control node itself there is nothing to do.
+  A worker needs an entry when the client can't log in to the target the
+  control node uses (from `GET /v1/nodes`) directly with a key, and the
+  person's `~/.ssh/config` has no `Host` of its name; the entry uses the
+  machine's name on the control node, so terminal addresses match. Workers
+  the client's herdr-core already knows, and ones the control node reaches
+  with a command (`--via`), are skipped with a note. Without a terminal to
+  ask in, the answer is no.
 - herdr-core can relay some operations on a known terminal address through
   the control node (`hc read`, `get`, `send` and `attach` on
   `homelab/<worker>/<t>`), but not listing, events or starting terminals, and
@@ -1418,9 +1432,18 @@ flowchart LR
   raw terminal stream in both directions, plus resize messages. The engine
   opens the stream with the node runtime's `attach`; herdr-core's attach works
   across the control node to a worker (spike S6). Authentication as for all
-  WebSockets (§13.2).
-- On connect, the engine first sends the recent history (`read`, default 2,000
-  lines), then the live stream.
+  WebSockets (§13.2): the first message is
+  `{"token": "…", "cols": 80, "rows": 24}` (the size defaults to 80 × 24).
+  A run token, or anything but the human token, closes it with 1008.
+- On connect, the engine answers with one text message,
+  `{"type": "attached", "run", "ticket", "terminal", "history"}`, then sends the
+  recent history (`read`, default 2,000 lines) and the live stream as binary
+  messages. The client sends keys as binary messages (or
+  `{"type": "input", "data": "…"}`) and a new size as
+  `{"type": "resize", "cols": …, "rows": …}`. When the terminal ends, the
+  engine closes the socket with 1000; an unknown run closes it with 4404, a
+  run without a live terminal with 4409, and a stream the node runtime can't
+  open with 4503. Closing the socket detaches; the agent keeps running.
 - The web board shows it in a terminal view in the browser, so an agent can be
   answered from a phone.
 - `board attach <KEY>` does the same in any terminal (detach with `ctrl+\`).
@@ -1442,7 +1465,8 @@ terminal address is among the app's agents, it uses the native path.
 - The attach endpoint has the same bind rules as the rest of the API
   (§13.1).
 - Every attach session is logged by the engine (which client, which run,
-  when, how long). The content isn't logged.
+  when, how long), and so is every refused attach: on standard error and in
+  `runtime/attach.jsonl` (mode `0600`). The content isn't logged.
 
 ---
 
@@ -1654,6 +1678,7 @@ bind = "127.0.0.1:7317"         # see §13.1
 allow_public_bind = false       # allow a public bind address (§13.1)
 tls_cert = ""                   # HTTPS certificate and key (§13.1); empty = plain HTTP
 tls_key = ""
+# public_url = "https://homelab.tailnet.example:7317"  # the engine's URL for agents (BOARD_URL, §7.6); default: the bind address
 default_node = "self"           # "self" = the control node itself
 max_agents = 3
 max_reviewers = 2
@@ -1692,6 +1717,7 @@ roles = ["control", "worker"]
 roles = ["worker"]
 runtime = "gpu-box"             # name in `hc machine ls` on the control node
 max_agents = 4
+engine_url = "https://homelab.tailnet.example:7317"  # optional: BOARD_URL for agents here (§7.6)
 
 [inbox.weights]
 agent_blocked = 100
