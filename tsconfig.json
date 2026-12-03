@@ -5,6 +5,7 @@
     "packages/*/**/*.tsx",
     "test/**/*.ts",
     "mods/**/*.ts",
+    "omac/**/*.ts",
     "mods/shared/board-client.js",
     "mods/shared/board-toasts.js",
     "mods/board-inbox/inbox.js",

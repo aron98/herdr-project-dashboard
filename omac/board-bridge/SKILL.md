@@ -1,0 +1,86 @@
+---
+name: board-bridge
+description: >-
+  The board commands of the Herdr Project Dashboard inside an omac sandbox.
+  Use it in an agent run the board engine started, whenever its task says to
+  run board submit, board review submit, board draft submit,
+  board ticket new --discovered-from or board ticket show: finish an
+  implementation, submit a review or a planning draft, report a newly found
+  problem as a ticket, or read a ticket.
+license: MIT
+compatibility: >-
+  omac with sidecar approvals; Bun to build the binary (install/install.sh).
+  Needs no network access from the sandbox: calls go through omac's facade.
+---
+
+# board-bridge
+
+You are an agent run of the Herdr Project Dashboard, working in an omac
+sandbox. The sandbox can't reach the board engine, so its `board` commands
+go through this skill: the sidecar outside the sandbox holds your run's
+token and forwards your calls. You never see that token, and you don't need
+one.
+
+## Running `board`
+
+Run `scripts/board` in this skill's folder, with the same arguments as the
+`board` your task names. For example, with this skill in
+`~/.claude/skills/board-bridge`:
+
+```sh
+~/.claude/skills/board-bridge/scripts/board submit DASH-42 --summary "Add the export button"
+```
+
+If `board` on your `PATH` fails to reach the engine, use this one instead.
+
+| Command | What it does |
+|---|---|
+| `board submit <KEY> --summary "<one line>"` | Finish an implementation run: the ticket moves on to review |
+| `board review submit <KEY> --file review.json` | Submit a review (the JSON your task shows) |
+| `board draft submit --file draft.json` | Submit a planning run's draft |
+| `board ticket new [<project>] --discovered-from <KEY> --title <text> [--type <task\|bug\|…>] [--body <text> \| --body-file <path>] [--label <a,b>] [--priority <1-4>] [--risk <low\|medium\|high>]` | Report a problem you found that is outside your ticket; it goes to triage |
+| `board ticket show <KEY>` | Read a ticket |
+
+Add `--json` to print the engine's answer as JSON. Only these commands work;
+any other `board` command, and any other request to the sidecar, is refused
+with `bridge_refused`.
+
+## Calling the sidecar directly
+
+The commands above are the way to go. If the binary is missing, the same
+calls work with `curl`; the paths are the engine's API:
+
+```sh
+curl -sS -X POST -H "X-Omac-Facade-Token: $OMAC_FACADE_TOKEN" \
+  -H "Content-Type: application/json" -d '{"summary":"Add the export button"}' \
+  "$OMAC_BOARD_BRIDGE_BASE/v1/tickets/DASH-42/submit"
+```
+
+| Method and path | Body |
+|---|---|
+| `GET /status` | none: `{ ok, run, ready, problem }` |
+| `GET /v1/tickets/<KEY>` | none |
+| `POST /v1/tickets/<KEY>/submit` | `{ "summary": "…" }` |
+| `POST /v1/tickets/<KEY>/reviews` | the review JSON |
+| `POST /v1/projects/<project>/tickets` | ticket fields with `"discovered_from": "<KEY>"` |
+| `POST /v1/drafts` | the draft JSON, `{ "tickets": [ … ] }` |
+
+## When it fails
+
+- `bridge_unavailable`: the sidecar couldn't get your run's token from the
+  engine; the message says why. Tell the person in your terminal.
+- `bridge_refused`: not one of the operations above.
+- Any other error comes from the engine (for example `transition_rejected`
+  when there are no commits to submit). Read its message and fix the cause.
+
+## Setting it up (for the person)
+
+```sh
+cd omac/board-bridge && install/install.sh   # builds bin/board-bridge with Bun
+# copy the folder to a skills root such as ~/.agents/skills/board-bridge, then
+omac register board-bridge
+```
+
+The board engine starts sandboxed runs with `omac-herdr start` and puts
+`BOARD_URL`, `BOARD_RUN` and a one-time `BOARD_BRIDGE_CODE` in the run's
+environment, never the run token (spec §7.9).

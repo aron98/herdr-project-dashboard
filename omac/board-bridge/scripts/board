@@ -1,0 +1,5 @@
+#!/bin/sh
+# The in-sandbox `board` command (spec §7.9): runs the board-bridge binary
+# that install/install.sh compiled next to this skill.
+here=$(cd "$(dirname "$0")" && pwd)
+exec "$here/../bin/board-bridge" "$@"

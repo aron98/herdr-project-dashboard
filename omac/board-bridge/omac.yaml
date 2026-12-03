@@ -1,0 +1,37 @@
+name: board-bridge
+type: skill
+version: 0.12.0
+description: Lets a sandboxed agent run of the Herdr Project Dashboard reach the board engine (submit, review submit, ticket new, draft submit, ticket show).
+author: herdr-project-dashboard
+
+sidecar:
+  command: ["bin/board-bridge", "sidecar"]
+  mount: board-bridge
+  protocols: [http]
+  # Set by the board engine in the run's terminal (spec §7.6, §7.9). The
+  # sidecar spends BOARD_BRIDGE_CODE on the run token before it answers.
+  env_passthrough: [BOARD_URL, BOARD_RUN, BOARD_BRIDGE_CODE]
+  health:
+    path: /status
+    timeout_ms: 10000
+  limits:
+    max_body_bytes: 1048576
+  # The five operations run without a prompt: the run token limits them to
+  # the run's own ticket, and the sidecar refuses every other route.
+  approvals:
+    endpoints:
+      - match: "GET /status"
+        approval: none
+      - match: "GET /v1/tickets/{key}"
+        approval: none
+      - match: "POST /v1/tickets/{key}/submit"
+        approval: none
+      - match: "POST /v1/tickets/{key}/reviews"
+        approval: none
+      - match: "POST /v1/projects/{slug}/tickets"
+        approval: none
+      - match: "POST /v1/drafts"
+        approval: none
+  install_scripts:
+    macos: install/install.sh
+    linux: install/install.sh

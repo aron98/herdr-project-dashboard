@@ -14,3 +14,6 @@ mods/*/*.d.ts
 # Playwright output (bun run test:web)
 test-results/
 playwright-report/
+
+# board-bridge's compiled binary (omac/board-bridge/install/install.sh)
+omac/board-bridge/bin/
