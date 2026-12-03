@@ -526,8 +526,8 @@ export function progressFill(progress) {
 // ── Projects ──────────────────────────────────────────────────────────────────
 
 /**
- * The project to show first: the one in props if it is a string, otherwise
- * none yet (the first project, once the list is loaded).
+ * The project to show: the one in props if it is a non-empty string,
+ * otherwise none, and the view lists the projects to pick from (D53).
  *
  * @param {unknown} props
  * @returns {string | null}
@@ -535,6 +535,63 @@ export function progressFill(progress) {
 export function projectFromProps(props) {
   const project = /** @type {{ project?: unknown } | null | undefined} */ (props)?.project;
   return typeof project === "string" && project !== "" ? project : null;
+}
+
+/**
+ * The shared value (`shared()`) with a project's collapsed lanes. Shared
+ * between every board view of the project, whatever its props (a view's
+ * `localStorage` is shared only with views of the same props), and kept
+ * across restarts.
+ *
+ * @param {string} slug
+ */
+export function collapsedKey(slug) {
+  return `herdr-board.collapsed-lanes:${slug}`;
+}
+
+/**
+ * The collapsed lanes in a shared value: a list of lane ids; anything else
+ * reads as none.
+ *
+ * @param {unknown} value
+ * @returns {Set<string>}
+ */
+export function readCollapsed(value) {
+  return new Set(Array.isArray(value) ? value.filter((id) => typeof id === "string") : []);
+}
+
+/**
+ * A stable signature of the collapsed lanes in a shared value: the sorted
+ * lane ids. The app's `shared()` hands out a new copy on every call, so a
+ * change is seen by comparing signatures, never values.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function collapsedSignature(value) {
+  return JSON.stringify([...readCollapsed(value)].sort());
+}
+
+/**
+ * What a board view read its collapsed lanes from: the project and the
+ * signature of the shared value.
+ *
+ * @typedef {{ slug: string | null; signature: string }} CollapsedSource
+ */
+
+/**
+ * The collapsed lanes to load when the project or the shared value changed
+ * since `last`; null when nothing changed, so a render doesn't rebuild rows.
+ *
+ * @param {CollapsedSource | null} last
+ * @param {string | null} slug
+ * @param {unknown} value
+ * @returns {{ source: CollapsedSource; lanes: Set<string> } | null}
+ */
+export function collapsedChange(last, slug, value) {
+  const signature = collapsedSignature(value);
+  if (last !== null && last.slug === slug && last.signature === signature) return null;
+  return { source: { slug, signature }, lanes: readCollapsed(value) };
 }
 
 /** @param {string} slug */

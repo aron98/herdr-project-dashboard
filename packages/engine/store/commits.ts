@@ -138,6 +138,15 @@ export class History {
     this.schedule();
   }
 
+  /** Who has changed `path` since the last commit, in the order they did; empty if nobody. */
+  pendingAuthors(path: string): Author[] {
+    const authors: Author[] = [];
+    for (const { author } of this.pending.get(path)?.changes ?? []) {
+      if (!authors.includes(author)) authors.push(author);
+    }
+    return authors;
+  }
+
   /** Makes sure a commit happens within the interval, even with nothing recorded. */
   schedule(): void {
     if (this.closed || this.timer) return;

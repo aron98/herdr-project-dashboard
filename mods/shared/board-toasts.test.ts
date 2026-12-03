@@ -14,6 +14,7 @@ import {
   type Seen,
   sameSeen,
   subject,
+  TICKET_MOD,
   type Toast,
   ticketTab,
   toastFor,
@@ -59,7 +60,7 @@ describe("openAction", () => {
       name: "tab.new",
       args: {
         name: "DASH-41",
-        mod: INBOX_MOD,
+        mod: TICKET_MOD,
         props: { ticket: "DASH-41", tab: "review" },
       },
     });

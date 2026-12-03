@@ -7,9 +7,12 @@
  *   column header collapses or opens it.
  * - Swimlanes per parent with progress, in key order, "No parent" last.
  *   Clicking a lane's header collapses it; a collapsed lane shows counts.
+ *   Collapsed lanes are kept per project in shared state, so every board
+ *   view of the project shows the same.
  * - Cards in dispatch order inside each cell, with glyph, key, title and
  *   badges; blocked cards dimmed. Hovering a card highlights what it depends
- *   on and what depends on it, and the status line spells it out.
+ *   on and what depends on it, and the status line spells it out. Clicking
+ *   a card opens the ticket dialog (`board-ticket`).
  * - Dragging a card to another column asks the engine for that transition
  *   (`drag.js`): while dragging, the columns the engine won't allow now are
  *   dimmed; a rejected move springs back and a toast says why. The board
@@ -39,11 +42,14 @@ import {
   v_virtual_list,
 } from "gpui-base";
 import { div, View } from "gpui-kit";
-import { checking, notify, props, settings, theme } from "herdr";
+import { checking, notify, openOverlay, props, setShared, settings, shared, theme } from "herdr";
 import {
   badges,
   boardPath,
   buildRows,
+  collapsedChange,
+  collapsedKey,
+  collapsedSignature,
   describeCard,
   GLYPH_COLOURS,
   GLYPHS,
@@ -75,6 +81,7 @@ import {
   targetState,
 } from "./drag.js";
 import { createBoardClient, startBoardClient } from "./lib/board-io.js";
+import { TICKET_MOD } from "./lib/board-toasts.js";
 
 /** @typedef {import("./board.js").Board} Board */
 /** @typedef {import("./board.js").Card} Card */
@@ -101,6 +108,8 @@ export default class BoardView extends View {
   init(_props, cx) {
     const p = props();
     const configPath = p?.client_toml;
+    /** @type {string | null} */
+    this.configPath = typeof configPath === "string" ? configPath : null;
     this.client = createBoardClient(typeof configPath === "string" ? { configPath } : {});
     /** @type {string | null} */
     this.slug = projectFromProps(p);
@@ -114,6 +123,12 @@ export default class BoardView extends View {
 
     /** @type {Set<string>} */
     this.collapsedLanes = new Set();
+    /**
+     * The project and shared value the collapsed lanes were read from, to see
+     * another view's change.
+     * @type {import("./board.js").CollapsedSource | null}
+     */
+    this.collapsedSource = null;
     /** @type {Set<string>} */
     this.columnToggles = new Set();
     /** @type {Set<string>} */
@@ -174,16 +189,18 @@ export default class BoardView extends View {
     });
   }
 
-  /** Collapsed lanes are remembered per project. */
+  /**
+   * Collapsed lanes are remembered per project in shared state, so every
+   * board view of the project (whatever its props) shows the same; read
+   * again when another view changed them.
+   */
   loadCollapsed() {
-    this.collapsedLanes = new Set();
-    if (this.slug === null) return;
-    try {
-      const saved = JSON.parse(localStorage.getItem(`collapsed:${this.slug}`) ?? "[]");
-      if (Array.isArray(saved)) this.collapsedLanes = new Set(saved.map(String));
-    } catch {
-      // A broken value: start with every lane open.
-    }
+    const value = this.slug === null || checking() ? undefined : shared(collapsedKey(this.slug));
+    const change = collapsedChange(this.collapsedSource, this.slug, value);
+    if (change === null) return;
+    this.collapsedSource = change.source;
+    this.collapsedLanes = change.lanes;
+    this.cache = null;
   }
 
   toggleLane(id) {
@@ -191,8 +208,27 @@ export default class BoardView extends View {
     else this.collapsedLanes.add(id);
     this.cache = null;
     if (this.slug !== null && !checking()) {
-      localStorage.setItem(`collapsed:${this.slug}`, JSON.stringify([...this.collapsedLanes]));
+      const value = [...this.collapsedLanes].sort();
+      this.collapsedSource = { slug: this.slug, signature: collapsedSignature(value) };
+      setShared(collapsedKey(this.slug), value);
     }
+  }
+
+  /** Opens the ticket dialog on a card. */
+  openTicket(key) {
+    if (checking()) return;
+    openOverlay({
+      mod: TICKET_MOD,
+      kind: "dialog",
+      modal: true,
+      width: 760,
+      height: 0.85,
+      props: {
+        ticket: key,
+        tab: "details",
+        ...(this.configPath !== null && { client_toml: this.configPath }),
+      },
+    });
   }
 
   toggleColumn(id) {
@@ -241,6 +277,8 @@ export default class BoardView extends View {
     }
     const point = this.pointOf(event);
     if (point === null) return;
+    // A late answer for the targets of the drag replaced here is ignored.
+    if (this.drag !== null) this.dragToken++;
     this.drag = press(model.rows, geo, point, this.list.offset().y);
   }
 
@@ -303,6 +341,13 @@ export default class BoardView extends View {
         await this.board.reload();
         if (token !== this.dragToken) return;
         this.drag = null;
+        if (this.board.error !== null && !checking()) {
+          notify({
+            title: `${key} moved, but the board couldn't be read again`,
+            body: this.board.error.message,
+            level: "warning",
+          });
+        }
         cx.notify();
         return;
       }
@@ -320,7 +365,7 @@ export default class BoardView extends View {
     cx.notify();
     cx.timer.after(16, (cx) => {
       if (token !== this.dragToken || this.drag === null) return;
-      this.drag = homeward(this.drag);
+      this.drag = homeward(this.drag, this.list.offset().y);
       cx.notify();
     });
     cx.timer.after(SPRING_MS + 40, (cx) => {
@@ -334,6 +379,7 @@ export default class BoardView extends View {
 
   render() {
     const t = theme();
+    this.loadCollapsed();
     const board = this.board.data;
     const model = board === undefined ? null : this.model(board);
     return v_flex()
@@ -514,7 +560,7 @@ export default class BoardView extends View {
           ? describeCard(model, this.hovered, new Date())
           : model !== null && model.rows.length === 0 && !isFilterEmpty(this.currentFilter())
             ? "No card matches the filter"
-            : "Hover a card to see what it needs and what needs it; click a lane or column header to collapse it";
+            : "Hover a card to see what it needs and what needs it; click it to open it; click a lane or column header to collapse it";
     return div()
       .h(STATUS_H)
       .flex_none()
@@ -671,6 +717,10 @@ export default class BoardView extends View {
         }
         const hit = this.hitAt(event, model, geo);
         if (hit === null) return;
+        if (hit.kind === "card") {
+          this.openTicket(hit.card.key);
+          return;
+        }
         if (hit.kind === "lane" || (hit.kind === "count" && hit.row.lane.collapsed)) {
           this.toggleLane(hit.row.lane.id);
         } else if (hit.kind === "count") {

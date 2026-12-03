@@ -127,3 +127,122 @@ async function catFiles(
   }
   return result;
 }
+
+/** One change of a ticket's state (§3.1 Ticket dialog, History). */
+export interface StatusChange {
+  /**
+   * When. Exact (`exact`) for the state the ticket was created in (its
+   * `created`) and for a change into its current state that the engine made
+   * (its record in `runtime/entered.json`, §11). Otherwise the `updated` time
+   * of the first version in the new state: commits are batched (§5.6), so a
+   * later edit in the same batch moves it on, and the change happened at or
+   * before it.
+   */
+  at: string;
+  exact: boolean;
+  /** The state before; `null` for the state the ticket was created in. */
+  from: string | null;
+  to: string;
+  /**
+   * Who changed the ticket in that commit (§5.6), in the order the commit
+   * message lists them; for a change not committed yet, who has changed it
+   * since. Empty when nobody is known.
+   */
+  by: string[];
+}
+
+/**
+ * A ticket's state changes, newest first, from the committed versions of its
+ * file (§5.6), plus its current state when that isn't committed yet
+ * (`current`, by `pending`). `entered` is when the engine moved the ticket
+ * into its current state, if it did (§11); it times that change exactly.
+ * Commits are batched, so changes within one batch
+ * show as one, with every author of the batch; a version that can't be
+ * parsed is skipped. A folder that isn't a git repository, or a git that
+ * can't run, gives only the current state.
+ */
+export async function statusHistory(
+  folder: DataFolder,
+  slug: string,
+  current: Pick<Ticket, "key" | "status" | "created" | "updated">,
+  pending: readonly string[],
+  entered?: string,
+): Promise<StatusChange[]> {
+  const path = `${PROJECTS_DIR}/${slug}/${TICKETS_DIR}/${current.key}.md`;
+  const log = await git(folder.root, [
+    "log",
+    "--format=%x01%H%n%B%x02",
+    "--no-renames",
+    "--",
+    path,
+  ]);
+  /** Oldest first. */
+  const commits: { hash: string; by: string[] }[] = [];
+  if (log !== undefined) {
+    for (const entry of new TextDecoder().decode(log).split("\u0002")) {
+      const start = entry.indexOf("\u0001");
+      if (start < 0) continue;
+      const [hash = "", ...message] = entry.slice(start + 1).split("\n");
+      commits.unshift({ hash, by: authorsIn(message, current.key) });
+    }
+  }
+  const versions =
+    commits.length === 0
+      ? []
+      : ((await catFiles(
+          folder.root,
+          commits.map((c) => `${c.hash}:${path}`),
+        )) ?? []);
+
+  const changes: StatusChange[] = [];
+  let state: string | null = null;
+  const step = (version: Pick<Ticket, "status" | "created" | "updated">, by: string[]) => {
+    if (version.status === state) return;
+    changes.push({
+      at: state === null ? version.created : version.updated,
+      exact: state === null,
+      from: state,
+      to: version.status,
+      by,
+    });
+    state = version.status;
+  };
+  for (const [i, commit] of commits.entries()) {
+    const text = versions[i];
+    const parsed = text === undefined ? undefined : parseTicket(text);
+    if (parsed?.ok) step(parsed.value, commit.by);
+  }
+  step(current, [...pending]);
+  const last = changes.at(-1);
+  if (last && entered !== undefined && timesLastChange(changes, entered)) {
+    last.at = entered;
+    last.exact = true;
+  }
+  return changes.reverse();
+}
+
+/**
+ * Whether the engine's record of when the ticket entered its current state
+ * is the time of the last change (oldest first): after the change before it,
+ * and not after the version that has the new state. A record older than that
+ * belongs to an earlier stay in the state.
+ */
+function timesLastChange(changes: readonly StatusChange[], entered: string): boolean {
+  const last = changes.at(-1);
+  if (last === undefined || last.from === null) return false;
+  const at = Date.parse(entered);
+  const before = changes.at(-2);
+  return at <= Date.parse(last.at) && (before === undefined || at >= Date.parse(before.at));
+}
+
+/** The authors a commit message names for `key`: its line `KEY: human, agent:r-1` (§5.6). */
+function authorsIn(message: readonly string[], key: string): string[] {
+  const prefix = `${key}: `;
+  const line = message.find((l) => l.startsWith(prefix));
+  if (line === undefined) return [];
+  return line
+    .slice(prefix.length)
+    .split(",")
+    .map((a) => a.trim())
+    .filter((a) => a !== "");
+}

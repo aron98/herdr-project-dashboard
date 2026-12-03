@@ -3,6 +3,7 @@ export * from "./atomic.ts";
 export * from "./changes.ts";
 export * from "./commits.ts";
 export * from "./git.ts";
+export type { StatusChange } from "./history.ts";
 export * from "./keys.ts";
 export * from "./layout.ts";
 export * from "./load.ts";

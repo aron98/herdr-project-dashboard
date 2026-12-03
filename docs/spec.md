@@ -232,18 +232,33 @@ Interactions:
 #### Ticket dialog
 
 Tabs:
-1. **Details**: title, type, status, parent, labels, risk, agent policy,
-   `notBefore`, `due`, and the markdown body (rendered with
-   `TextView.markdown`, editable).
+1. **Details**: title, type, status, parent, labels, priority, risk, agent
+   policy, `notBefore`, `due`, and the markdown body (rendered with
+   `TextView.markdown`, editable). The status is shown, not edited: it
+   changes only through a transition (drag the card on the board).
 2. **Dependencies**: a small graph of what this ticket depends on and what
-   depends on it, with their states.
+   depends on it, with their states, and its children; `depends_on` is
+   edited here. Clicking a ticket in the graph shows it in the dialog.
 3. **Review**: the review rounds. The latest round is shown first: verdict,
    risk, findings grouped by severity, the acceptance-criteria checklist, then
    a button that opens the diff. **Approve**, **Request changes** (with a
    comment) and **Cancel** are here.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
    and end time) with a button to focus or peek the terminal.
-5. **History**: status changes, with who made them and when.
+5. **History**: status changes, with who made them and when
+   (`GET /v1/tickets/:key/history`). A time git can only bound (commits are
+   batched, §5.6) reads as `≤ time`: the change was made at or before it.
+
+Edits on Details and Dependencies are kept until **Save** (or ⌘S), which
+sends the changed fields with `PATCH /v1/tickets/:key`; **Revert** drops
+them. The engine validates the change (§5.2), and its problems are shown
+under the fields they concern (a problem with one entry of a list, such as a
+dependency, names the entry); a field's problems clear as soon as it is
+edited again. A tab holding an edited field, or one with a problem, is
+marked `•`; text that stands for the same value (`a,b` for `a, b`) is no
+edit. Esc inside a field leaves the field; Esc with unsaved edits
+asks, inside the dialog, whether to discard them and close. Fields nobody is
+editing follow changes made elsewhere while the dialog is open.
 
 #### Workflow editor
 
@@ -1840,6 +1855,7 @@ and wait a second before reconnecting.
 | `GET /v1/tickets/:key` / `PATCH` | Read / update fields and body |
 | `POST /v1/tickets/:key/transition` | `{ "to": "refined" }`; validated against actor and guards |
 | `GET /v1/tickets/:key/transitions` | Which transitions are allowed now, and why not for the others (used while dragging) |
+| `GET /v1/tickets/:key/history` | The ticket's state changes, with who made them and when (the ticket dialog's History) |
 | `POST /v1/tickets/:key/submit` | Run token: implementation finished |
 | `POST /v1/tickets/:key/reviews` | Run token: review result |
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
@@ -1986,6 +2002,20 @@ Read responses (D45), all JSON objects:
   details list the file's problems.
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
   other state in workflow order, allowed or with the reasons of §6.2.
+- `/v1/tickets/:key/history`: `{ ticket, history }`, newest first, each
+  `{ at, exact, from, to, by }`, read from the git history of the ticket's
+  file (§5.6): one entry per committed version in another state than the
+  version before it, then the current state if it isn't committed yet.
+  `from` is `null` for the state the ticket was created in, whose `at` is
+  `created`. The change into the current state, when the engine made it, is
+  timed by the engine's record of it (`runtime/entered.json`, §11). Otherwise
+  `at` is the new version's `updated`: a later edit in the same commit batch
+  moves that on, so the change was made at or before `at`, and `exact` is
+  `false` (the dialog shows it as `≤ time`). `by` lists the authors the
+  commit message names for the ticket (for a change not committed yet, who
+  has changed it since), so changes within one commit batch read as one
+  change with every author of the batch. A version that can't be parsed is
+  skipped; without git history only the current state is listed.
 
 `GET /v1/nodes` checks the nodes and answers every configured node:
 

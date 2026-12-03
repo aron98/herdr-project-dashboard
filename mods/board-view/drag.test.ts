@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { type EngineServer, Store, startServer } from "@herdr-board/engine";
 import { type Board, buildRows, type Card, geometry, SIZES } from "./board.js";
 import {
+  cardPlace,
   columnAt,
   DRAG_THRESHOLD,
   type Drag,
@@ -248,6 +249,18 @@ describe("dropping", () => {
     expect(back.phase).toBe("returning");
     expect(back.ghost).toEqual(drag.ghost);
     expect(homeward(back).ghost).toEqual(drag.origin);
+  });
+
+  test("the list scrolled during the drag: the ghost springs back to where the card is now", () => {
+    const drag = dragTo(doing);
+    expect(drag.scrollY).toBe(0);
+    const back = springBack(dropped(drag));
+    // Scrolled down one row: the card is drawn a row higher.
+    expect(homeward(back, SIZES.row).ghost).toEqual({
+      x: drag.origin.x,
+      y: drag.origin.y - SIZES.row,
+    });
+    expect(cardPlace(drag, SIZES.row).y).toBe(drag.origin.y - SIZES.row);
   });
 
   test("the toast says why: the engine's reasons, else the error's message", () => {

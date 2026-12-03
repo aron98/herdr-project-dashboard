@@ -12,6 +12,7 @@ import {
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
 import { git } from "../store/git.ts";
+import type { StatusChange } from "../store/history.ts";
 import { Store, type StoreOptions } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import type { InboxEntry } from "../views/inbox.ts";
@@ -723,6 +724,75 @@ describe("POST /v1/tickets/:key/transition", () => {
     const missing = await post<ErrorBody>("/v1/tickets/DASH-4/transition", {}, 400);
     expect(missing.error.code).toBe("invalid_request");
     await post<ErrorBody>("/v1/tickets/DASH-404/transition", { to: "todo" }, 404);
+  });
+});
+
+describe("GET /v1/tickets/:key/history", () => {
+  type History = { ticket: string; history: StatusChange[] };
+
+  test("state changes, newest first, with who made them and when", async () => {
+    await start();
+    // The fixture was committed as `manual`, in its first state.
+    tick(10);
+    await post("/v1/tickets/DASH-12/transition", { to: "refined" });
+    // A later edit in the same commit batch moves the version's `updated` on.
+    const edited = tick(25);
+    await patch("/v1/tickets/DASH-12", { title: "Renamed" });
+    await store?.commit();
+    const second = tick(10);
+    await post("/v1/tickets/DASH-12/transition", { to: "cancelled" });
+    // Not committed yet: the pending change and its author, timed exactly by
+    // the engine's record; the change before only by its version, at or
+    // after the change.
+    const result = await get<History>("/v1/tickets/DASH-12/history");
+    expect(result).toEqual({
+      ticket: "DASH-12",
+      history: [
+        {
+          at: second.toISOString(),
+          exact: true,
+          from: "refined",
+          to: "cancelled",
+          by: ["human"],
+        },
+        { at: edited.toISOString(), exact: false, from: "todo", to: "refined", by: ["human"] },
+        { at: "2026-11-20T10:00:00Z", exact: true, from: null, to: "todo", by: ["manual"] },
+      ],
+    });
+    // Committed, the same.
+    await store?.commit();
+    expect(await get<History>("/v1/tickets/DASH-12/history")).toEqual(result);
+  });
+
+  test("the change into the current state is timed by the transition, not a later edit", async () => {
+    await start();
+    const moved = tick(10);
+    await post("/v1/tickets/DASH-12/transition", { to: "refined" });
+    tick(25);
+    await patch("/v1/tickets/DASH-12", { title: "Renamed" });
+    await store?.commit();
+    const { history } = await get<History>("/v1/tickets/DASH-12/history");
+    expect(history[0]).toMatchObject({ at: moved.toISOString(), exact: true, to: "refined" });
+  });
+
+  test("a field edit isn't a state change; an unknown ticket is a 404", async () => {
+    await start();
+    await patch("/v1/tickets/DASH-4", { title: "Renamed" });
+    await store?.commit();
+    const result = await get<History>("/v1/tickets/DASH-4/history");
+    expect(result.history).toEqual([
+      { at: "2026-11-20T10:00:00Z", exact: true, from: null, to: "refined", by: ["manual"] },
+    ]);
+    await get<ErrorBody>("/v1/tickets/DASH-999/history", 404);
+  });
+
+  test("without git history, only the current state", async () => {
+    await start();
+    await rm(join(dir, ".git"), { recursive: true, force: true });
+    const result = await get<History>("/v1/tickets/DASH-12/history");
+    expect(result.history).toEqual([
+      { at: "2026-11-20T10:00:00Z", exact: true, from: null, to: "todo", by: [] },
+    ]);
   });
 });
 
