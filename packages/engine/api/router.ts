@@ -8,8 +8,14 @@ import { methodNotAllowed, notFound } from "./errors.ts";
 
 export type Params = Record<string, string>;
 
-/** Who made a request (§13.2): the person with the human token, or one run with its run token. */
-export type Caller = { type: "human" } | { type: "run"; run: Run };
+/**
+ * Who made a request (§13.2): the person, with the human token or the web
+ * board's session cookie (`session` is the session's key), or one run with
+ * its run token.
+ */
+export type Caller =
+  | { type: "human"; via?: "token" | "session"; session?: string }
+  | { type: "run"; run: Run };
 
 export interface RouteContext {
   request: Request;

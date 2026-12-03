@@ -15,13 +15,21 @@ export function isTempFile(name: string): boolean {
   return name.startsWith(".") && name.endsWith(TEMP_SUFFIX);
 }
 
-/** Writes `data` to `path` atomically. The folder must exist. */
-export async function writeFileAtomic(path: string, data: string | Uint8Array): Promise<void> {
+/**
+ * Writes `data` to `path` atomically. The folder must exist. The file gets
+ * `0644` less the umask, or exactly `mode` when it is given (`0600` for secrets).
+ */
+export async function writeFileAtomic(
+  path: string,
+  data: string | Uint8Array,
+  mode?: number,
+): Promise<void> {
   const dir = dirname(path);
   const temp = join(dir, `.${basename(path)}.${randomBytes(6).toString("hex")}${TEMP_SUFFIX}`);
   try {
-    const file = await open(temp, "wx", 0o644);
+    const file = await open(temp, "wx", mode ?? 0o644);
     try {
+      if (mode !== undefined) await file.chmod(mode);
       await file.writeFile(data);
       await file.sync();
     } finally {

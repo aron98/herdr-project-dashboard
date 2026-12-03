@@ -8,6 +8,7 @@ export * from "./read.ts";
 export * from "./router.ts";
 export * from "./runs.ts";
 export * from "./server.ts";
+export * from "./session.ts";
 export * from "./tls.ts";
 export * from "./token.ts";
 export * from "./web.ts";
