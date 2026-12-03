@@ -96,7 +96,6 @@ async function open(
     bind: "127.0.0.1:0",
     runtime,
     nodes,
-    configDir,
     now: () => NOW,
     dispatcher,
     ...(onError ? { onError } : {}),

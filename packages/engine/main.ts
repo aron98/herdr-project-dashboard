@@ -176,7 +176,6 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       humanToken,
       nodes,
       runtime,
-      configDir,
       now,
       dispatcher,
       tracker,
