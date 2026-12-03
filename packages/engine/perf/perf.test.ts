@@ -5,6 +5,7 @@
  * endpoint. `bun run bench` runs the full benchmark.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { MEMORY_SETTINGS } from "../memory-settings.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import {
   type BenchResult,
@@ -45,4 +46,12 @@ test("the engine stays under 200 MB at 5,000 tickets (N5)", () => {
   expect(result.memory.peakRss).toBeGreaterThan(0);
   expect(result.memory.peakRss).toBeLessThan(MEMORY_BUDGET_BYTES);
   expect(budgetMisses(result)).toEqual([]);
+});
+
+test("the benchmark runs the engine with its memory settings, as board-engine does", () => {
+  // A setting already in this environment is the engine's to keep.
+  const expected = Object.fromEntries(
+    Object.entries(MEMORY_SETTINGS).map(([name, value]) => [name, process.env[name] ?? value]),
+  );
+  expect(result.settings).toEqual(expected);
 });

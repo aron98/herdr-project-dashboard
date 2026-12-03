@@ -90,6 +90,7 @@ describe("budgetMisses", () => {
     worstP95: p95,
     memory: { rss: peakRss, peakRss, heapUsed: 0 },
     startupMs: 0,
+    settings: {},
   });
 
   test("none within budget", () => {

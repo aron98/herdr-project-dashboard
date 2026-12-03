@@ -1,10 +1,12 @@
 /**
  * The engine as its own process, for the benchmark (`bench.ts`): opens the
  * store on a data folder and serves the API, so its memory is the engine's
- * alone (N5).
+ * alone (N5). Like `board-engine` (`bin.ts`), it first applies the engine's
+ * memory settings (`memory-settings.ts`), restarting itself with them.
  *
  * Usage: `bun engine-process.ts <dataDir> <token> <now>`. Prints one JSON line,
- * `{"url", "startupMs"}`, once it serves. Then it answers commands on stdin,
+ * `{"url", "startupMs", "settings"}`, once it serves; `settings` are the
+ * memory settings it runs with. Then it answers commands on stdin,
  * one per line, with one JSON line each:
  *
  * - `memory`: `{"rss", "peakRss", "heapUsed"}` in bytes, after a garbage
@@ -15,9 +17,12 @@
  *
  * It exits when stdin closes.
  */
-import { startServer } from "../api/server.ts";
-import { Store } from "../store/store.ts";
-import { engineMemory } from "./memory.ts";
+import { applyMemorySettings, MEMORY_SETTINGS } from "../memory-settings.ts";
+
+applyMemorySettings();
+const { startServer } = await import("../api/server.ts");
+const { Store } = await import("../store/store.ts");
+const { engineMemory } = await import("./memory.ts");
 
 const [dataDir, token, now] = Bun.argv.slice(2);
 if (!dataDir || !token) {
@@ -34,7 +39,12 @@ const server = startServer({
   bind: "127.0.0.1:0",
   ...(at ? { now: () => at } : {}),
 });
-console.log(JSON.stringify({ url: server.url.href, startupMs: performance.now() - started }));
+const settings = Object.fromEntries(
+  Object.keys(MEMORY_SETTINGS).map((name) => [name, process.env[name] ?? null]),
+);
+console.log(
+  JSON.stringify({ url: server.url.href, startupMs: performance.now() - started, settings }),
+);
 
 const decoder = new TextDecoder();
 let buffered = "";

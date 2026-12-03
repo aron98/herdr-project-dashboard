@@ -56,6 +56,8 @@ export interface BenchResult {
   worstP95: number;
   memory: EngineMemory;
   startupMs: number;
+  /** The engine's memory settings (`memory-settings.ts`) as it ran; `null` if unset. */
+  settings: Record<string, string | null>;
 }
 
 interface Endpoint {
@@ -116,7 +118,11 @@ export async function runBenchmark(options: BenchOptions): Promise<BenchResult> 
   );
   const lines = lineReader(child.stdout);
   try {
-    const ready = JSON.parse(await lines.next()) as { url: string; startupMs: number };
+    const ready = JSON.parse(await lines.next()) as {
+      url: string;
+      startupMs: number;
+      settings: Record<string, string | null>;
+    };
     const base = new URL(ready.url);
     child.stdin.write(`changes ${FEED_CHANGES}\n`);
     await child.stdin.flush();
@@ -161,6 +167,7 @@ export async function runBenchmark(options: BenchOptions): Promise<BenchResult> 
       worstP95: Math.max(...timings.map((t) => t.p95)),
       memory,
       startupMs: ready.startupMs,
+      settings: ready.settings,
     };
   } finally {
     child.stdin.end();
@@ -201,6 +208,9 @@ export function formatResult(result: BenchResult): string {
     `all requests p95 ${result.p95.toFixed(1)} ms; worst endpoint p95 ${result.worstP95.toFixed(1)} ms (budget ${P95_BUDGET_MS} ms)`,
     `engine memory: ${mb(result.memory.rss)} resident, peak ${mb(result.memory.peakRss)}, heap ${mb(result.memory.heapUsed)} (budget ${mb(MEMORY_BUDGET_BYTES)})`,
     `engine start-up (store open and server start): ${result.startupMs.toFixed(0)} ms`,
+    `engine settings: ${Object.entries(result.settings)
+      .map(([name, value]) => `${name}=${value ?? "(unset)"}`)
+      .join(" ")}`,
   ].join("\n");
 }
 
