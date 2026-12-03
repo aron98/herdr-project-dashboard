@@ -4,6 +4,8 @@
  */
 import {
   type CriterionResult,
+  type Decision,
+  type DecisionKind,
   enforceVerdict,
   type Review,
   type ReviewSubmission,
@@ -11,7 +13,13 @@ import {
 } from "../model/review.ts";
 import type { Run } from "../model/run.ts";
 import type { Ticket } from "../model/ticket.ts";
-import type { Workflow } from "../model/workflow.ts";
+import type { StateCategory, Workflow } from "../model/workflow.ts";
+import {
+  canTransition,
+  type TransitionContext,
+  type TransitionProblem,
+  type TransitionTicket,
+} from "../workflow/transitions.ts";
 
 /** The profile of the `review` effect of a state (§6.3); `undefined` when it has none. */
 export function reviewProfile(
@@ -161,26 +169,132 @@ export function completeReview(submission: ReviewSubmission, record: ReviewRecor
   };
 }
 
+/** A ticket's latest review round of `reviews` (any tickets), if it has one. */
+export function latestReview<T extends Pick<Review, "ticket" | "round">>(
+  reviews: readonly T[],
+  key: string,
+): T | undefined {
+  return reviews.reduce<T | undefined>(
+    (best, r) => (r.ticket === key && (best === undefined || r.round > best.round) ? r : best),
+    undefined,
+  );
+}
+
+/** A ticket's latest human decision of `decisions` (any tickets), if it has one. */
+export function latestDecision<T extends Pick<Decision, "ticket" | "number">>(
+  decisions: readonly T[],
+  key: string,
+): T | undefined {
+  return decisions.reduce<T | undefined>(
+    (best, d) => (d.ticket === key && (best === undefined || d.number > best.number) ? d : best),
+    undefined,
+  );
+}
+
+type TriggerReview = Pick<Review, "ticket" | "round" | "verdict" | "submitted">;
+type TriggerDecision = Pick<Decision, "ticket" | "decision" | "at"> &
+  Partial<Pick<Decision, "comment">>;
+
 /**
- * Whether `ticket` needs a rework run now (§8.3): it is in an `active` state,
- * isn't `agent: never`, its latest review (`latest`) is a `reject` with
- * rounds left (`maxRounds`), and none of its implementation runs started
- * since that review was submitted, so each rejected round gets one rework
- * run. One that fails or stops isn't started again by itself (§7.8).
+ * The person's comment from "Request changes" (§8.4) that the ticket's next
+ * implementation run works on: its latest decision (`decision`) is
+ * `changes` and no review came after it. `undefined` otherwise.
+ */
+export function requestedChanges(
+  key: string,
+  review: Pick<Review, "ticket" | "submitted"> | null | undefined,
+  decision: TriggerDecision | null | undefined,
+): string | undefined {
+  if (!decision || decision.ticket !== key || decision.decision !== "changes") return undefined;
+  if (review && review.ticket === key && Date.parse(review.submitted) > Date.parse(decision.at)) {
+    return undefined;
+  }
+  return decision.comment ?? "";
+}
+
+/**
+ * What a rework run (§8.3, §8.4) would answer, and since when: the person's
+ * "Request changes" (`comment`) when it is newer than the latest review,
+ * else a rejected review with rounds left (`maxRounds`). `undefined` when
+ * neither asks for one.
+ */
+export function reworkReason(
+  key: string,
+  review: TriggerReview | null | undefined,
+  maxRounds: number,
+  decision?: TriggerDecision | null,
+): { since: string; comment?: string } | undefined {
+  const comment = requestedChanges(key, review, decision);
+  if (comment !== undefined && decision) return { since: decision.at, comment };
+  if (!review || review.ticket !== key || review.verdict !== "reject") return undefined;
+  if (review.round >= maxRounds) return undefined;
+  return { since: review.submitted };
+}
+
+/**
+ * Whether `ticket` needs a rework run now (§8.3, §8.4): it is in an `active`
+ * state, isn't `agent: never`, and either the person requested changes
+ * (its latest decision, `decision`, is `changes` and newer than its latest
+ * review) or its latest review (`latest`) is a `reject` with rounds left
+ * (`maxRounds`); and none of its implementation runs started since then, so
+ * each rejected round and each request gets one rework run. One that fails
+ * or stops isn't started again by itself (§7.8).
  */
 export function reworkNeeded(
   ticket: Pick<Ticket, "key" | "status"> & Partial<Pick<Ticket, "agent">>,
   workflow: Pick<Workflow, "states">,
   runs: readonly Pick<Run, "kind" | "ticket" | "started_at">[],
-  latest: Pick<Review, "ticket" | "round" | "verdict" | "submitted"> | null | undefined,
+  latest: TriggerReview | null | undefined,
   maxRounds: number,
+  decision?: TriggerDecision | null,
 ): boolean {
   if (workflow.states.find((s) => s.id === ticket.status)?.category !== "active") return false;
   if (ticket.agent === "never") return false;
-  if (!latest || latest.ticket !== ticket.key || latest.verdict !== "reject") return false;
-  if (latest.round >= maxRounds) return false;
-  const since = Date.parse(latest.submitted);
+  const reason = reworkReason(ticket.key, latest, maxRounds, decision);
+  if (!reason) return false;
+  const since = Date.parse(reason.since);
   return !runs.some(
     (r) => r.kind === "implement" && r.ticket === ticket.key && !(Date.parse(r.started_at) < since),
   );
+}
+
+/** The state category each decision moves a ticket to (§8.4). */
+export const DECISION_CATEGORIES: Readonly<Record<DecisionKind, StateCategory>> = {
+  approve: "done",
+  changes: "active",
+  cancel: "cancelled",
+};
+
+export type DecisionMove =
+  | { allowed: true; to: string }
+  | { allowed: false; reasons: TransitionProblem[] };
+
+/**
+ * Where a human decision moves `ticket` (§8.4): the first state, in workflow
+ * order, of the decision's category ({@link DECISION_CATEGORIES}) that the
+ * person may move it to now. Without one, the reasons of every such state;
+ * `no_transition` when the workflow has no state of that category.
+ */
+export function decisionMove(
+  ticket: TransitionTicket,
+  decision: DecisionKind,
+  context: TransitionContext,
+): DecisionMove {
+  const category = DECISION_CATEGORIES[decision];
+  const targets = context.workflow.states.filter(
+    (s) => s.category === category && s.id !== ticket.status,
+  );
+  const reasons: TransitionProblem[] = [];
+  for (const state of targets) {
+    const check = canTransition(ticket, state.id, { type: "human" }, context);
+    if (check.allowed) return { allowed: true, to: state.id };
+    reasons.push(...check.reasons);
+  }
+  if (reasons.length === 0) {
+    reasons.push({
+      code: "no_transition",
+      message: `the workflow has no ${category} state to move ${ticket.key} to`,
+    });
+  }
+  return { allowed: false, reasons };
 }

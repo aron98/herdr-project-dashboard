@@ -93,3 +93,45 @@ export function enforceVerdict<T extends ReviewSubmission>(
     verdict_note: `pass turned into reject: ${reasons.join("; ")}`,
   };
 }
+
+// ── Human decisions (§8.4) ────────────────────────────────────────────────────
+
+/** What the person decides in human review (§8.4, §13.3 `POST /v1/tickets/:key/decision`). */
+export const DECISIONS = ["approve", "changes", "cancel"] as const;
+export const DecisionKindSchema = z.enum(DECISIONS);
+export type DecisionKind = z.infer<typeof DecisionKindSchema>;
+
+/** The body of `POST /v1/tickets/:key/decision`; "changes" needs a comment (§8.4). */
+export const DecisionRequestSchema = z
+  .strictObject({
+    decision: DecisionKindSchema,
+    comment: z.string().optional(),
+  })
+  .superRefine((request, ctx) => {
+    if (request.decision === "changes" && !request.comment?.trim()) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Request changes takes a comment: what to change",
+        path: ["comment"],
+      });
+    }
+  });
+export type DecisionRequest = z.infer<typeof DecisionRequestSchema>;
+
+/**
+ * A stored human decision (§5.4, §8.4), `reviews/<KEY>/decision-<n>.json`:
+ * what the person decided, with their comment, on which review round (`null`
+ * without one), and the move it made.
+ */
+export const DecisionSchema = z.looseObject({
+  ticket: TicketKeySchema,
+  /** The `<n>` of its file: one after the ticket's highest. */
+  number: z.int().positive(),
+  decision: DecisionKindSchema,
+  comment: z.string().optional(),
+  round: z.int().positive().nullable(),
+  from: IdSchema,
+  to: IdSchema,
+  at: DateTimeSchema,
+});
+export type Decision = z.infer<typeof DecisionSchema>;

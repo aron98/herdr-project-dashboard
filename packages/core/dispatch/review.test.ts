@@ -2,15 +2,21 @@ import { describe, expect, test } from "bun:test";
 import type { ReviewSubmission } from "../model/review.ts";
 import type { Run } from "../model/run.ts";
 import { DEFAULT_WORKFLOW } from "../workflow/default.ts";
+import type { TransitionContext } from "../workflow/transitions.ts";
 import {
   checkReviewSubmission,
   completeReview,
+  decisionMove,
+  latestDecision,
+  latestReview,
   missingCriteria,
   nextReviewRound,
   type ReviewRecord,
+  requestedChanges,
   reviewNeeded,
   reviewProfile,
   reworkNeeded,
+  reworkReason,
 } from "./review.ts";
 
 const ENTERED = "2026-12-01T10:00:00.000Z";
@@ -277,5 +283,126 @@ describe("reworkNeeded (§8.3)", () => {
     expect(reworkNeeded({ ...ticket, agent: "never" }, DEFAULT_WORKFLOW, [], reject, 3)).toBe(
       false,
     );
+  });
+});
+
+describe("Request changes (§8.4)", () => {
+  const REVIEWED = "2026-12-01T12:00:00.000Z";
+  const DECIDED = "2026-12-01T13:00:00.000Z";
+  const exhausted = { ticket: "DASH-1", round: 3, verdict: "reject", submitted: REVIEWED } as const;
+  const changes = {
+    ticket: "DASH-1",
+    decision: "changes",
+    comment: "Use the event feed.",
+    at: DECIDED,
+  } as const;
+  const ticket = { key: "DASH-1", status: "in_progress" };
+  const impl = (started_at: string): Pick<Run, "kind" | "ticket" | "started_at"> => ({
+    kind: "implement",
+    ticket: "DASH-1",
+    started_at,
+  });
+
+  test("after review_exhausted, the person's request starts one rework run", () => {
+    // No rounds left: the review alone asks for nothing.
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [impl(ENTERED)], exhausted, 3)).toBe(false);
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [impl(ENTERED)], exhausted, 3, changes)).toBe(
+      true,
+    );
+    expect(reworkReason("DASH-1", exhausted, 3, changes)).toEqual({
+      since: DECIDED,
+      comment: "Use the event feed.",
+    });
+    // One run since the request is its rework run; an older one isn't.
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [impl(REVIEWED)], exhausted, 3, changes)).toBe(
+      true,
+    );
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [impl(DECIDED)], exhausted, 3, changes)).toBe(
+      false,
+    );
+  });
+
+  test("after a passing review, or without any review, too", () => {
+    const pass = { ...exhausted, round: 1, verdict: "pass" } as const;
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], pass, 3, changes)).toBe(true);
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], null, 3, changes)).toBe(true);
+  });
+
+  test("a review after the request answers it; approve and cancel ask for nothing", () => {
+    const later = { ...exhausted, round: 4, submitted: "2026-12-01T14:00:00.000Z" };
+    expect(requestedChanges("DASH-1", later, changes)).toBeUndefined();
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], later, 3, changes)).toBe(false);
+    for (const decision of ["approve", "cancel"] as const) {
+      expect(requestedChanges("DASH-1", exhausted, { ...changes, decision })).toBeUndefined();
+    }
+    expect(requestedChanges("DASH-1", exhausted, changes)).toBe("Use the event feed.");
+    expect(requestedChanges("DASH-2", exhausted, changes)).toBeUndefined();
+  });
+
+  test("not outside an active state or for agent: never", () => {
+    for (const status of ["human_review", "done", "cancelled"]) {
+      expect(reworkNeeded({ ...ticket, status }, DEFAULT_WORKFLOW, [], exhausted, 3, changes)).toBe(
+        false,
+      );
+    }
+    expect(
+      reworkNeeded({ ...ticket, agent: "never" }, DEFAULT_WORKFLOW, [], exhausted, 3, changes),
+    ).toBe(false);
+  });
+
+  test("latestReview and latestDecision pick the ticket's highest", () => {
+    const reviews = [
+      { ticket: "DASH-1", round: 2 },
+      { ticket: "DASH-2", round: 5 },
+      { ticket: "DASH-1", round: 1 },
+    ];
+    expect(latestReview(reviews, "DASH-1")).toEqual({ ticket: "DASH-1", round: 2 });
+    expect(latestReview(reviews, "DASH-3")).toBeUndefined();
+    const decisions = [
+      { ticket: "DASH-1", number: 1 },
+      { ticket: "DASH-1", number: 3 },
+      { ticket: "DASH-2", number: 7 },
+    ];
+    expect(latestDecision(decisions, "DASH-1")).toEqual({ ticket: "DASH-1", number: 3 });
+  });
+});
+
+describe("decisionMove (§8.4)", () => {
+  const context: TransitionContext = {
+    workflow: DEFAULT_WORKFLOW,
+    now: new Date("2026-12-01T12:00:00Z"),
+    statusOf: () => undefined,
+    capacity: true,
+    review: null,
+    maxRounds: 3,
+    humanReview: "risk",
+  };
+  const ticket = { key: "DASH-1", status: "human_review" };
+
+  test("approve, changes and cancel move to the done, active and cancelled state", () => {
+    expect(decisionMove(ticket, "approve", context)).toEqual({ allowed: true, to: "done" });
+    expect(decisionMove(ticket, "changes", context)).toEqual({ allowed: true, to: "in_progress" });
+    expect(decisionMove(ticket, "cancel", context)).toEqual({ allowed: true, to: "cancelled" });
+  });
+
+  test("without a human transition there, the reasons", () => {
+    const move = decisionMove({ ...ticket, status: "agent_review" }, "approve", context);
+    expect(move.allowed).toBe(false);
+    if (move.allowed) return;
+    expect(move.reasons.map((r) => r.code)).toEqual(["actor_not_allowed"]);
+  });
+
+  test("a workflow without a state of that category says so", () => {
+    const workflow = {
+      ...DEFAULT_WORKFLOW,
+      states: DEFAULT_WORKFLOW.states.filter((s) => s.category !== "cancelled"),
+    };
+    const move = decisionMove(ticket, "cancel", { ...context, workflow });
+    expect(move).toEqual({
+      allowed: false,
+      reasons: [
+        { code: "no_transition", message: "the workflow has no cancelled state to move DASH-1 to" },
+      ],
+    });
   });
 });

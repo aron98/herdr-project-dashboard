@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { enforceVerdict, passViolations, ReviewSchema, ReviewSubmissionSchema } from "./review.ts";
+import {
+  DecisionRequestSchema,
+  DecisionSchema,
+  enforceVerdict,
+  passViolations,
+  ReviewSchema,
+  ReviewSubmissionSchema,
+} from "./review.ts";
 
 /** The example of §5.4. */
 const example = {
@@ -93,5 +100,43 @@ describe("enforceVerdict (§8.2)", () => {
     };
     expect(passViolations(review)).toEqual([]);
     expect(enforceVerdict(review).verdict).toBe("pass");
+  });
+});
+
+describe("human decisions (§5.4, §8.4)", () => {
+  test("a request: approve and cancel need no comment, changes does", () => {
+    expect(DecisionRequestSchema.safeParse({ decision: "approve" }).success).toBe(true);
+    expect(DecisionRequestSchema.safeParse({ decision: "cancel", comment: "" }).success).toBe(true);
+    expect(
+      DecisionRequestSchema.safeParse({ decision: "changes", comment: "Fix the test" }).success,
+    ).toBe(true);
+    for (const comment of [undefined, "", "  \n"]) {
+      const parsed = DecisionRequestSchema.safeParse({ decision: "changes", comment });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues[0]?.path).toEqual(["comment"]);
+    }
+  });
+
+  test("a request refuses another decision and other fields", () => {
+    expect(DecisionRequestSchema.safeParse({ decision: "merge" }).success).toBe(false);
+    expect(DecisionRequestSchema.safeParse({ decision: "approve", to: "done" }).success).toBe(
+      false,
+    );
+  });
+
+  test("a stored decision", () => {
+    const decision = {
+      ticket: "DASH-42",
+      number: 1,
+      decision: "changes",
+      comment: "Use the event feed.",
+      round: 3,
+      from: "human_review",
+      to: "in_progress",
+      at: "2026-12-01T13:00:00Z",
+    } as const;
+    expect(DecisionSchema.parse(decision)).toEqual(decision);
+    expect(DecisionSchema.safeParse({ ...decision, round: null }).success).toBe(true);
+    expect(DecisionSchema.safeParse({ ...decision, number: 0 }).success).toBe(false);
   });
 });

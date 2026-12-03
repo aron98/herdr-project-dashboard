@@ -127,6 +127,28 @@
  */
 
 /**
+ * @typedef {object} Decision
+ * @property {TicketKey} ticket
+ * @property {number} number
+ * @property {DecisionKind} decision
+ * @property {string} [comment]
+ * @property {number | null} round
+ * @property {Id} from
+ * @property {Id} to
+ * @property {DateTime} at
+ */
+
+/**
+ * @typedef {"approve" | "changes" | "cancel"} DecisionKind
+ */
+
+/**
+ * @typedef {object} DecisionRequest
+ * @property {DecisionKind} decision
+ * @property {string} [comment]
+ */
+
+/**
  * @typedef {object} Draft
  * @property {string} id
  * @property {Id} project
@@ -763,6 +785,16 @@ export const CROSS_SECTION = deepFreeze({
     "transitions"
   ]
 });
+export const DECISIONS = deepFreeze([
+  "approve",
+  "changes",
+  "cancel"
+]);
+export const DECISION_CATEGORIES = deepFreeze({
+  "approve": "done",
+  "changes": "active",
+  "cancel": "cancelled"
+});
 export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "agent_blocked": 100,
   "human_review": 80,
@@ -976,6 +1008,13 @@ export const DEFAULT_WORKFLOW = deepFreeze({
     },
     {
       "from": "refined",
+      "to": "cancelled",
+      "actor": [
+        "human"
+      ]
+    },
+    {
+      "from": "human_review",
       "to": "cancelled",
       "actor": [
         "human"
