@@ -172,7 +172,11 @@ export function engineNote(state, loaded) {
     case "disconnected":
       return "Reconnecting…";
     case "offline":
-      return "Board engine unreachable";
+      // Says where, so an engine moved elsewhere (§4.5) or a stale
+      // client.toml shows at once.
+      return state.url
+        ? `Board engine unreachable at ${hostOf(state.url)}`
+        : "Board engine unreachable";
     case "unauthorized":
       return "Board engine refused the token";
     case "unconfigured":
@@ -180,6 +184,15 @@ export function engineNote(state, loaded) {
     case "stopped":
       return "Stopped";
   }
+}
+
+/**
+ * `host:port` of an engine URL such as `http://homelab:7317`.
+ *
+ * @param {string} url
+ */
+function hostOf(url) {
+  return url.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
 }
 
 /**
