@@ -1,31 +1,110 @@
 /**
  * The server Playwright tests against: the engine's API server with an empty
- * temporary data folder and a fresh build of the web board. Run by
- * `playwright.config.ts`; never touches the person's own config or data.
+ * temporary data folder, a fresh build of the web board and the fake node
+ * runtime (`test/fake-runtime`). Run by `playwright.config.ts`; never touches
+ * the person's own config or data, and never runs the real `hc`.
+ *
+ * Next to it, on the following port, a fixture makes runs with fake
+ * terminals for the agent page (`fixture.ts`):
+ * - `POST /runs` `{project, ticket, history?}` starts a terminal that echoes
+ *   what is typed, prints `history`, and records a working run with it;
+ * - `POST /runs/:id/print` `{text}`: the agent prints;
+ * - `POST /runs/:id/exit`: the agent exits;
+ * - `GET /runs/:id`: what was typed and the sizes asked for.
  *
  *   bun packages/web/e2e/serve.ts <port>
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runtime.ts";
 // By path: the engine depends on this package, so this package can't depend
 // on the engine without a cycle in the workspace's node_modules.
 import { Store, startServer } from "../../engine/index.ts";
 import { buildWebBundle } from "../bundle.ts";
+import { type FixtureRun, type FixtureTerminal, fixturePort } from "./fixture.ts";
 import { E2E_TOKEN } from "./token.ts";
 
 const port = Number(process.argv[2] ?? "7399");
 const dataDir = await mkdtemp(join(tmpdir(), "herdr-board-e2e-"));
 const store = await Store.open({ dataDir });
+const runtime = new FakeRuntime();
 const server = startServer({
   store,
   humanToken: E2E_TOKEN,
   bind: `127.0.0.1:${port}`,
   web: await buildWebBundle(),
+  runtime,
 });
 console.log(`web board e2e server on ${server.url.href}`);
 
+const terminals = new Map<string, FakeTerminal>();
+let runs = 0;
+
+/** Starts an agent terminal that echoes what is typed, as a shell would. */
+async function startRun(body: { project: string; ticket: string; history?: string }) {
+  const id = `r_e2e${++runs}`;
+  const info = await runtime.start("self", ["fake-agent"], { labels: { "board.run": id } });
+  const terminal = runtime.terminal(info.address);
+  const typed = terminal.typed;
+  typed.push = (...items: string[]) => {
+    const length = Array.prototype.push.apply(typed, items);
+    for (const item of items) if (terminal.live) terminal.print(item.replace(/\r/g, "\r\n"));
+    return length;
+  };
+  if (body.history) terminal.print(body.history);
+  await store.writeRun({
+    id,
+    kind: "implement",
+    project: body.project,
+    ticket: body.ticket,
+    profile: "implementer",
+    node: "self",
+    terminal: info.address,
+    worktree: `/tmp/e2e/${body.ticket}`,
+    branch: `board/${body.ticket}`,
+    state: "working",
+    started_at: new Date().toISOString(),
+    ended_at: null,
+  });
+  terminals.set(id, terminal);
+  return { run: id, terminal: info.address } satisfies FixtureRun;
+}
+
+const fixture = Bun.serve({
+  hostname: "127.0.0.1",
+  port: fixturePort(port),
+  fetch: async (request) => {
+    const url = new URL(request.url);
+    const [, first, id, action] = url.pathname.split("/");
+    if (first !== "runs") return new Response("not found", { status: 404 });
+    if (id === undefined && request.method === "POST") {
+      return Response.json(
+        await startRun((await request.json()) as Parameters<typeof startRun>[0]),
+      );
+    }
+    const terminal = id === undefined ? undefined : terminals.get(id);
+    if (!terminal) return new Response("no such run", { status: 404 });
+    if (action === undefined && request.method === "GET") {
+      return Response.json({
+        typed: [...terminal.typed],
+        resizes: [...terminal.resizes],
+      } satisfies FixtureTerminal);
+    }
+    if (action === "print" && request.method === "POST") {
+      terminal.print(((await request.json()) as { text: string }).text);
+      return Response.json({});
+    }
+    if (action === "exit" && request.method === "POST") {
+      terminal.exit(0);
+      return Response.json({});
+    }
+    return new Response("not found", { status: 404 });
+  },
+});
+
 async function shutdown(): Promise<void> {
+  fixture.stop(true);
   await server.stop();
   await store.close();
   await rm(dataDir, { recursive: true, force: true });
