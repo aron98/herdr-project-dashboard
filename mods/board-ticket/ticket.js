@@ -438,3 +438,23 @@ export function duplicateTicketTab(spaces, panes, ticket, mod) {
   const other = space.tabs.find((t) => t.id !== mine.id && t.name === ticket && withView.has(t.id));
   return other ? { keep: other.id, close: mine.id } : null;
 }
+
+// ── Live reload ──────────────────────────────────────────────────────────────
+
+/**
+ * Which changes make the dialog reload the ticket and its history
+ * (`affects` on their resources): every change before the ticket has
+ * loaded, then the changes in its project. Its dependencies, dependents
+ * and children are in the same project, so a change to one of them reloads
+ * it too; changes elsewhere, and inbox changes (which carry no project),
+ * don't.
+ *
+ * @param {() => { project: string } | undefined} loaded The loaded ticket, if any.
+ * @returns {(change: import("./lib/contract.js").Change) => boolean}
+ */
+export function ticketViewAffects(loaded) {
+  return (change) => {
+    const detail = loaded();
+    return detail === undefined || ("project" in change && change.project === detail.project);
+  };
+}

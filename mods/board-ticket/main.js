@@ -52,6 +52,7 @@ import {
   TABS,
   tabFromProps,
   ticketPath,
+  ticketViewAffects,
 } from "./ticket.js";
 
 /** @typedef {import("./ticket.js").Field} Field */
@@ -95,8 +96,7 @@ export default class BoardTicket extends View {
     this.client = createBoardClient(
       typeof p.client_toml === "string" ? { configPath: p.client_toml } : {},
     );
-    const sameProject = (change) =>
-      this.detail?.data === undefined || change.project === this.detail.data.project;
+    const sameProject = ticketViewAffects(() => this.detail?.data);
     this.detail = this.client.resource(this.key === null ? null : ticketPath(this.key), {
       affects: sameProject,
     });

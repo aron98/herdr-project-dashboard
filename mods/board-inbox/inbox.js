@@ -146,22 +146,23 @@ export function dismissOutcome(error) {
  */
 
 /**
- * When a ticket view (or the inbox) opens as a tab that duplicates one
- * already open (a toast clicked twice, or two toasts for one ticket): the
- * tab to show instead and the new one to close, else null.
+ * When the inbox opens as a tab that duplicates one already open (a toast
+ * for an item without a ticket clicked twice, D57): the tab to show
+ * instead and the new one to close, else null. board-ticket does the same
+ * for a ticket's tab.
  *
  * A toast's action is a fixed app command (`tab.new`), so it can't look
  * for an open tab first; the new view does, as it starts. Its tab is the
  * shown space's active one (a new tab takes focus, and a tab's mods start
  * when it is first shown). The others are tabs in that space named after
- * the ticket with a `board-inbox` pane; the first of them is kept. Tabs in
+ * it with a `board-inbox` pane; the first of them is kept. Tabs in
  * other spaces are left alone, so closing the duplicate never closes a
  * space.
  *
  * @param {readonly SpaceLike[]} spaces
  * @param {readonly PaneLike[]} panes
- * @param {string} ticket The tab's name: the ticket's key, or `Inbox` for the inbox.
- * @param {string} mod The ticket view's mod (`board-inbox`).
+ * @param {string} ticket The tab's name (`Inbox`).
+ * @param {string} mod The view's mod (`board-inbox`).
  * @returns {{ keep: string; close: string } | null}
  */
 export function duplicateTicketTab(spaces, panes, ticket, mod) {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLIENT_CONFIG_DEFAULTS } from "@herdr-board/core";
 import { type EngineServer, Store, startServer } from "@herdr-board/engine";
-import { BoardClient } from "../shared/board-client.js";
+import { BoardClient, type ClientIo, type Resource } from "../shared/board-client.js";
 import type { Ticket } from "../shared/contract.js";
 import {
   buildPatch,
@@ -24,6 +24,7 @@ import {
   TABS,
   tabFromProps,
   ticketPath,
+  ticketViewAffects,
 } from "./ticket.js";
 
 const TICKET: Ticket = {
@@ -202,6 +203,28 @@ describe("the form", () => {
     expect(other.fields.size).toBe(0);
     expect(other.other).toBe(true);
     expect(saveProblems(new Error("ticket_deleted")).message).toBe("Not saved: ticket_deleted");
+  });
+});
+
+describe("the live reload", () => {
+  const change = (project: string) =>
+    ({ kind: "ticket", project, key: "X-1", seq: 1, at: "2026-12-01T00:00:00Z" }) as const;
+
+  test("reloads on any change before the ticket has loaded", () => {
+    const affects = ticketViewAffects(() => undefined);
+    expect(affects(change("dash"))).toBe(true);
+    expect(affects(change("gateway"))).toBe(true);
+    expect(affects({ kind: "inbox", seq: 3, at: "x" })).toBe(true);
+  });
+
+  test("then only on changes in the ticket's project", () => {
+    const affects = ticketViewAffects(() => ({ project: "dash" }));
+    expect(affects(change("dash"))).toBe(true);
+    expect(affects({ kind: "project", project: "dash", seq: 2, at: "2026-12-01T00:00:00Z" })).toBe(
+      true,
+    );
+    expect(affects(change("gateway"))).toBe(false);
+    expect(affects({ kind: "inbox", seq: 3, at: "2026-12-01T00:00:00Z" })).toBe(false);
   });
 });
 
@@ -440,5 +463,98 @@ describe("the dialog against the engine", () => {
       history: { from: string | null; to: string }[];
     };
     expect(result.history.at(-1)).toMatchObject({ from: null, to: "refined" });
+  });
+});
+
+/** The app's side with the change feed: this machine's files, `fetch` and WebSocket. */
+const liveIo: ClientIo = {
+  readTextFile: async (path) => {
+    const file = Bun.file(path);
+    return (await file.exists()) ? file.text() : null;
+  },
+  home: () => root,
+  fetch: (url, options) => fetch(url, options),
+  connectWebSocket: async (url) => {
+    const ws = new WebSocket(url);
+    const queue: string[] = [];
+    const waiting: Array<{ resolve: (m: string) => void; reject: (e: Error) => void }> = [];
+    let closed = false;
+    ws.onmessage = (event) => {
+      const next = waiting.shift();
+      if (next) next.resolve(String(event.data));
+      else queue.push(String(event.data));
+    };
+    ws.onclose = () => {
+      closed = true;
+      for (const w of waiting.splice(0)) w.reject(new Error("closed"));
+    };
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error("can't connect"));
+    });
+    return {
+      read: () => {
+        const message = queue.shift();
+        if (message !== undefined) return Promise.resolve(message);
+        if (closed) return Promise.reject(new Error("closed"));
+        return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+      },
+      write: async (data) => ws.send(data),
+      close: async () => ws.close(),
+    };
+  },
+};
+
+async function until(condition: () => boolean, what: string, timeoutMs: number) {
+  const end = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await Bun.sleep(5);
+  }
+}
+
+describe("the dialog's live reload against the engine", () => {
+  test("reloads when its project changes (a dependency's title), not for another project", async () => {
+    const client = new BoardClient(liveIo, {
+      defaults: CLIENT_CONFIG_DEFAULTS,
+      configPath: join(root, "client.toml"),
+      backoffMs: [20],
+    });
+    type Live = { project: string; dependencies: { key: string; title: string | null }[] };
+    const detail: Resource<Live> = client.resource<Live>(ticketPath("DASH-5"), {
+      affects: ticketViewAffects(() => detail.data),
+    });
+    let loads = 0;
+    let loadedAt: Date | null = null;
+    const running = client.run({
+      sleep: (ms) => Bun.sleep(ms),
+      notify: () => {
+        if (detail.loadedAt !== loadedAt) {
+          loadedAt = detail.loadedAt;
+          loads++;
+        }
+      },
+    });
+    try {
+      await until(() => detail.data !== undefined, "the first load", 3000);
+      expect(detail.data?.project).toBe("dash");
+      const first = loads;
+
+      // Another project: no reload.
+      await person().request("PATCH", ticketPath("GW-1"), { title: "Elsewhere" });
+      await Bun.sleep(300);
+      expect(loads).toBe(first);
+      // The same project: DASH-5's dependency, DASH-6, gets a new title.
+      await person().request("PATCH", ticketPath("DASH-6"), { title: "Renamed dependency" });
+      await until(
+        () => detail.data?.dependencies.some((d) => d.title === "Renamed dependency") ?? false,
+        "the dependency's new title",
+        2000,
+      );
+      expect(loads).toBe(first + 1);
+    } finally {
+      await client.stop();
+      await running;
+    }
   });
 });
