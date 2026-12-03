@@ -137,6 +137,22 @@ test("board ticket new finds the project from the ticket it was discovered from"
   expect(s.calls[2]?.url).toBe(`${BASE}/v1/projects/dash/tickets`);
 });
 
+test("board ticket new says when the engine added a duplicate as a comment (§9.2)", async () => {
+  const s = sandbox(() =>
+    Response.json({
+      project: "dash",
+      duplicate: true,
+      ticket: { key: "DASH-2", title: "Fix the login page", status: "todo" },
+    }),
+  );
+  expect(
+    await s.board("ticket", "new", "dash", "--discovered-from", "DASH-1", "--title", "fix login"),
+  ).toBe(0);
+  expect(s.out).toEqual([
+    "DASH-2 has the same title; added as a comment to it: Fix the login page",
+  ]);
+});
+
 test("board ticket show prints the ticket, and --json the answer", async () => {
   const detail = {
     project: "dash",
