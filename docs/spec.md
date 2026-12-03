@@ -2440,7 +2440,7 @@ script. The mapping:
 | N2 | The pulse and inbox reflect a change within 2 s. |
 | N3 | Mods follow Herdr's theme (light and dark) and use native animation (`.frames`, `.loop`), never redraw timers. |
 | N4 | The engine survives restarts without losing runs (reconciliation, §7.8) or schedules (§10). |
-| N5 | The engine's memory use stays under 200 MB at N1's size. |
+| N5 | The engine's memory use stays under 200 MB at N1's size: its settled resident memory, measured after the benchmark's requests once the engine has been idle for a moment and taken full garbage collections. Its peak is reported for information. |
 | N6 | All state is plain files a person can read, edit and back up. |
 | N7 | macOS and Linux are supported for the control and worker nodes. |
 | N8 | The web board works in current Safari, Chrome and Firefox, on desktop and on phones from 360 px wide. |

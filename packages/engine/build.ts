@@ -13,7 +13,7 @@ import packageJson from "./package.json" with { type: "json" };
 export const TARGETS = ["linux-x64", "linux-arm64", "darwin-arm64"] as const;
 export type Target = (typeof TARGETS)[number];
 
-export const ENTRY = join(import.meta.dir, "main.ts");
+export const ENTRY = join(import.meta.dir, "bin.ts");
 const ROOT = resolve(import.meta.dir, "..", "..");
 
 /** The binary's file name for a target, for example `board-engine-linux-x64`. */

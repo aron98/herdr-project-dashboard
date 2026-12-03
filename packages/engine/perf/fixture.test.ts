@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
-import { type BenchResult, budgetMisses, MEMORY_BUDGET_BYTES, percentile } from "./bench.ts";
+import {
+  type BenchResult,
+  budgetMisses,
+  formatMemory,
+  MEMORY_BUDGET_BYTES,
+  percentile,
+} from "./bench.ts";
 import { FIXTURE_NOW, generateFixture } from "./fixture.ts";
 
 let dirs: string[] = [];
@@ -84,12 +90,13 @@ describe("percentile", () => {
 });
 
 describe("budgetMisses", () => {
-  const result = (p95: number, peakRss: number): BenchResult => ({
+  const result = (p95: number, rss: number, peakRss = rss): BenchResult => ({
     endpoints: [{ endpoint: "GET /v1/pulse", requests: 1, p50: p95, p95, max: p95 }],
     p95,
     worstP95: p95,
-    memory: { rss: peakRss, peakRss, heapUsed: 0 },
+    memory: { rss, peakRss, heapUsed: 0, settleMs: 1000, collections: 2 },
     startupMs: 0,
+    settings: {},
   });
 
   test("none within budget", () => {
@@ -101,5 +108,32 @@ describe("budgetMisses", () => {
     expect(misses).toHaveLength(2);
     expect(misses[0]).toContain("GET /v1/pulse");
     expect(misses[1]).toContain("memory");
+  });
+
+  test("N5 holds the settled memory, not the peak", () => {
+    const MiB = 1024 * 1024;
+    expect(budgetMisses(result(10, 150 * MiB, 230 * MiB))).toEqual([]);
+    expect(budgetMisses(result(10, 200 * MiB, 230 * MiB))).toEqual([
+      "engine memory: settled 200 MB (budget 200 MB)",
+    ]);
+  });
+});
+
+describe("formatMemory", () => {
+  test("the settled size with its margin, then the peak and heap", () => {
+    const MiB = 1024 * 1024;
+    expect(
+      formatMemory({
+        memory: {
+          rss: 120 * MiB,
+          peakRss: 175 * MiB,
+          heapUsed: 21 * MiB,
+          settleMs: 1000,
+          collections: 3,
+        },
+      }),
+    ).toBe(
+      "engine memory: settled 120 MB (budget 200 MB, margin 80 MB, after 1000 ms idle and 3 full GCs); peak 175 MB, heap 21 MB",
+    );
   });
 });

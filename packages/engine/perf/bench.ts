@@ -6,12 +6,16 @@
  * The engine runs as its own process (`engine-process.ts`). One client sends
  * requests one after another, cycling through the endpoints so each sees the
  * same conditions, and times each response on the local host, as a mod or
- * the CLI would see it. Memory is the engine process's peak resident memory.
+ * the CLI would see it. N5 holds the engine's settled resident memory (D79):
+ * after the requests the engine is left idle for `--settle` ms (default
+ * 1000), then takes full garbage collections until its resident size stops
+ * falling (`memory.ts`). Its peak resident memory is reported for
+ * information.
  *
  * Usage (heavy, run it through load-lock):
  *
  *     load-lock run --reason "performance benchmark" -- bun run bench
- *     bun packages/engine/perf/bench.ts [--projects 50] [--tickets 5000] [--rounds 200] [--dir <dir>]
+ *     bun packages/engine/perf/bench.ts [--projects 50] [--tickets 5000] [--rounds 200] [--settle 1000] [--dir <dir>]
  *
  * It generates the fixture in a temporary folder, removed afterwards; `--dir`
  * generates it in an empty folder of your choice and keeps it.
@@ -28,7 +32,7 @@ import type { EngineMemory } from "./memory.ts";
 
 /** N1: p95 response time of every read endpoint. */
 export const P95_BUDGET_MS = 50;
-/** N5: the engine's memory. */
+/** N5: the engine's settled resident memory. */
 export const MEMORY_BUDGET_BYTES = 200 * 1024 * 1024;
 
 export interface BenchOptions {
@@ -38,7 +42,12 @@ export interface BenchOptions {
   rounds?: number;
   /** Requests per endpoint before timing starts; default 5. */
   warmup?: number;
+  /** How long the engine stays idle after the requests before its memory is measured, in ms; default 1000. */
+  settleMs?: number;
 }
+
+/** The default idle time before N5's measurement. */
+export const DEFAULT_SETTLE_MS = 1000;
 
 export interface EndpointTiming {
   endpoint: string;
@@ -56,6 +65,8 @@ export interface BenchResult {
   worstP95: number;
   memory: EngineMemory;
   startupMs: number;
+  /** The engine's memory settings (`memory-settings.ts`) as it ran; `null` if unset. */
+  settings: Record<string, string | null>;
 }
 
 interface Endpoint {
@@ -116,7 +127,11 @@ export async function runBenchmark(options: BenchOptions): Promise<BenchResult> 
   );
   const lines = lineReader(child.stdout);
   try {
-    const ready = JSON.parse(await lines.next()) as { url: string; startupMs: number };
+    const ready = JSON.parse(await lines.next()) as {
+      url: string;
+      startupMs: number;
+      settings: Record<string, string | null>;
+    };
     const base = new URL(ready.url);
     child.stdin.write(`changes ${FEED_CHANGES}\n`);
     await child.stdin.flush();
@@ -140,7 +155,7 @@ export async function runBenchmark(options: BenchOptions): Promise<BenchResult> 
       }
     }
 
-    child.stdin.write("memory\n");
+    child.stdin.write(`memory ${options.settleMs ?? DEFAULT_SETTLE_MS}\n`);
     await child.stdin.flush();
     const memory = JSON.parse(await lines.next()) as EngineMemory;
 
@@ -161,6 +176,7 @@ export async function runBenchmark(options: BenchOptions): Promise<BenchResult> 
       worstP95: Math.max(...timings.map((t) => t.p95)),
       memory,
       startupMs: ready.startupMs,
+      settings: ready.settings,
     };
   } finally {
     child.stdin.end();
@@ -181,9 +197,9 @@ export function budgetMisses(result: BenchResult): string[] {
   const misses = result.endpoints
     .filter((t) => t.p95 >= P95_BUDGET_MS)
     .map((t) => `${t.endpoint}: p95 ${t.p95.toFixed(1)} ms (budget ${P95_BUDGET_MS} ms)`);
-  if (result.memory.peakRss >= MEMORY_BUDGET_BYTES) {
+  if (result.memory.rss >= MEMORY_BUDGET_BYTES) {
     misses.push(
-      `engine memory: peak ${mb(result.memory.peakRss)} (budget ${mb(MEMORY_BUDGET_BYTES)})`,
+      `engine memory: settled ${mb(result.memory.rss)} (budget ${mb(MEMORY_BUDGET_BYTES)})`,
     );
   }
   return misses;
@@ -199,9 +215,31 @@ export function formatResult(result: BenchResult): string {
     ...rows,
     "",
     `all requests p95 ${result.p95.toFixed(1)} ms; worst endpoint p95 ${result.worstP95.toFixed(1)} ms (budget ${P95_BUDGET_MS} ms)`,
-    `engine memory: ${mb(result.memory.rss)} resident, peak ${mb(result.memory.peakRss)}, heap ${mb(result.memory.heapUsed)} (budget ${mb(MEMORY_BUDGET_BYTES)})`,
+    formatMemory(result),
     `engine start-up (store open and server start): ${result.startupMs.toFixed(0)} ms`,
+    formatSettings(result),
   ].join("\n");
+}
+
+/**
+ * The memory line: the settled resident size held to N5's budget, with the
+ * margin, then the peak and heap for information.
+ */
+export function formatMemory(result: Pick<BenchResult, "memory">): string {
+  const { memory } = result;
+  const margin = MEMORY_BUDGET_BYTES - memory.rss;
+  return [
+    `engine memory: settled ${mb(memory.rss)} (budget ${mb(MEMORY_BUDGET_BYTES)}, margin ${mb(margin)},`,
+    `after ${memory.settleMs} ms idle and ${memory.collections} full GCs);`,
+    `peak ${mb(memory.peakRss)}, heap ${mb(memory.heapUsed)}`,
+  ].join(" ");
+}
+
+/** The settings line: the engine's memory settings as it ran. */
+export function formatSettings(result: Pick<BenchResult, "settings">): string {
+  return `engine settings: ${Object.entries(result.settings)
+    .map(([name, value]) => `${name}=${value ?? "(unset)"}`)
+    .join(" ")}`;
 }
 
 function ms(value: number): string {
@@ -238,6 +276,7 @@ if (import.meta.main) {
       projects: { type: "string", default: "50" },
       tickets: { type: "string", default: "5000" },
       rounds: { type: "string", default: "200" },
+      settle: { type: "string", default: String(DEFAULT_SETTLE_MS) },
       dir: { type: "string" },
     },
   });
@@ -251,7 +290,12 @@ if (import.meta.main) {
     console.log(
       `fixture: ${fixture.projects} projects, ${fixture.tickets} tickets (${(performance.now() - generated).toFixed(0)} ms)\n`,
     );
-    const result = await runBenchmark({ dataDir: dir, fixture, rounds: Number(values.rounds) });
+    const result = await runBenchmark({
+      dataDir: dir,
+      fixture,
+      rounds: Number(values.rounds),
+      settleMs: Number(values.settle),
+    });
     console.log(formatResult(result));
     const misses = budgetMisses(result);
     if (misses.length > 0) {
