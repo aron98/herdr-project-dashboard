@@ -118,7 +118,7 @@ test("the five operations are forwarded with the run token, and only their body"
     ["POST", "/v1/tickets/DASH-42/submit", { summary: "done" }],
     ["POST", "/v1/tickets/DASH-42/reviews", { verdict: "pass" }],
     ["POST", "/v1/projects/dash/tickets", { title: "Found", discovered_from: "DASH-42" }],
-    ["POST", "/v1/runs/r_0123456789ab/draft", { tickets: [] }],
+    ["POST", "/v1/drafts", { tickets: [] }],
     ["GET", "/v1/tickets/DASH-42", undefined],
   ];
   for (const [method, path, body] of cases) {
@@ -181,13 +181,11 @@ test("any other operation is refused and never reaches the engine", async () => 
   expect(e.calls).toEqual([]);
 });
 
-test("ticket new needs discovered_from, and a draft only the sidecar's own run", async () => {
+test("ticket new needs discovered_from, and bodies must be JSON objects", async () => {
   const e = engine();
   const b = bridge(e.fetcher);
   const noFrom = await b.handle(request("POST", "/v1/projects/dash/tickets", { title: "x" }));
   expect(noFrom.status).toBe(403);
-  const otherRun = await b.handle(request("POST", "/v1/runs/r_ffffffffffff/draft", {}));
-  expect(otherRun.status).toBe(403);
   const notJson = await b.handle(request("POST", "/v1/tickets/DASH-42/submit", "summary=x"));
   expect(notJson.status).toBe(400);
   const array = await b.handle(request("POST", "/v1/tickets/DASH-42/submit", "[]"));

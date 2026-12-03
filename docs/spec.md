@@ -1370,7 +1370,7 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   refuses everything else with a 403 `bridge_refused`. Its routes are the
   engine's own paths (§13.3): `POST /v1/tickets/:key/submit`,
   `POST /v1/tickets/:key/reviews`, `POST /v1/projects/:slug/tickets` (only
-  with `discovered_from`), `POST /v1/runs/:id/draft` (only its own run) and
+  with `discovered_from`), `POST /v1/drafts` and
   `GET /v1/tickets/:key`, plus `GET /status` for omac's health check. It
   forwards only the body, and passes back only the status and the body.
   omac's approvals let exactly these routes through without a prompt.
@@ -2021,7 +2021,6 @@ and wait a second before reconnecting.
 | `GET /v1/tickets/:key/history` | The ticket's state changes, with who made them and when (the ticket dialog's History) |
 | `POST /v1/tickets/:key/submit` | Run token: implementation finished |
 | `POST /v1/tickets/:key/reviews` | Run token: review result |
-| `POST /v1/runs/:id/draft` | Run token of the planning run `:id`: its draft (§9.1) |
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |

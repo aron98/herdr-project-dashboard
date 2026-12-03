@@ -12,8 +12,6 @@
 export const TICKET_KEY = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
 /** A project slug, as `ID_PATTERN` in packages/core/model/common.ts. */
 export const PROJECT_SLUG = /^[a-z0-9][a-z0-9_-]*$/;
-/** A run id (`r_` and hex digits from the engine, §7.6). */
-export const RUN_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export type Operation = "submit" | "review_submit" | "ticket_new" | "draft_submit" | "ticket_show";
 
@@ -36,7 +34,7 @@ export const ROUTES: readonly Route[] = [
     method: "POST",
     segments: ["v1", "projects", PROJECT_SLUG, "tickets"],
   },
-  { operation: "draft_submit", method: "POST", segments: ["v1", "runs", RUN_ID, "draft"] },
+  { operation: "draft_submit", method: "POST", segments: ["v1", "drafts"] },
   { operation: "ticket_show", method: "GET", segments: ["v1", "tickets", TICKET_KEY] },
 ];
 

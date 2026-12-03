@@ -250,13 +250,8 @@ async function draftSubmit(argv: readonly string[], context: ClientContext, prin
   if (file === undefined) throw usage("--file is required");
   const draft = await readJsonFile(file, context);
   const client = BridgeClient.fromEnv(context);
-  // The run is the sidecar's; it refuses a draft for any other.
-  const { run } = await client.call<{ run: string }>("GET", "/status");
-  const answer = await client.call<{ draft?: { id: string } }>(
-    "POST",
-    `/v1/runs/${encodeURIComponent(run)}/draft`,
-    draft,
-  );
+  // The engine knows the planning run from the token the sidecar adds.
+  const answer = await client.call<{ draft?: { id: string } }>("POST", "/v1/drafts", draft);
   print(answer, [answer.draft ? `Draft ${answer.draft.id} submitted` : "Draft submitted"]);
   return 0;
 }

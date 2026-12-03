@@ -62,21 +62,18 @@ test("board submit posts the summary through the facade, with no board token", a
 test("board review submit and draft submit send the file's JSON", async () => {
   const s = sandbox(
     (call) =>
-      call.url.endsWith("/status")
-        ? Response.json({ ok: true, run: "r_1", ready: true, problem: null })
-        : Response.json(
-            call.url.endsWith("/draft")
-              ? { draft: { id: "d1" } }
-              : { ticket: { key: "DASH-1", status: "human_review" } },
-          ),
+      Response.json(
+        call.url.endsWith("/v1/drafts")
+          ? { draft: { id: "d1" } }
+          : { ticket: { key: "DASH-1", status: "human_review" } },
+      ),
     { "review.json": '{"verdict":"pass"}', "draft.json": '{"tickets":[]}', "bad.json": "{" },
   );
   expect(await s.board("review", "submit", "DASH-1", "--file", "review.json")).toBe(0);
   expect(await s.board("draft", "submit", "--file=draft.json")).toBe(0);
   expect(s.calls.map((c) => [c.method, c.url, c.body])).toEqual([
     ["POST", `${BASE}/v1/tickets/DASH-1/reviews`, { verdict: "pass" }],
-    ["GET", `${BASE}/status`, undefined],
-    ["POST", `${BASE}/v1/runs/r_1/draft`, { tickets: [] }],
+    ["POST", `${BASE}/v1/drafts`, { tickets: [] }],
   ]);
   expect(s.out).toEqual(["Review of DASH-1 submitted: now human_review", "Draft d1 submitted"]);
   expect(await s.board("review", "submit", "DASH-1", "--file", "bad.json")).toBe(1);

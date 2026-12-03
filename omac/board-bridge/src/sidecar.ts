@@ -182,9 +182,6 @@ export class Bridge {
           "an agent run creates only discovered tickets: give --discovered-from <KEY>",
         );
       }
-      if (match.operation === "draft_submit" && match.params[0] !== runId) {
-        return errorResponse(403, "bridge_refused", `a draft can only be submitted for ${runId}`);
-      }
       body = read.text;
     }
     return this.forward(request.method, match.path, token, body);

@@ -22,7 +22,7 @@ test("each operation matches its method and path", () => {
   });
   expect(matchRoute("POST", "/v1/tickets/DASH-42/reviews")?.operation).toBe("review_submit");
   expect(matchRoute("POST", "/v1/projects/dash/tickets")?.operation).toBe("ticket_new");
-  expect(matchRoute("POST", "/v1/runs/r_0123456789ab/draft")?.params).toEqual(["r_0123456789ab"]);
+  expect(matchRoute("POST", "/v1/drafts")?.operation).toBe("draft_submit");
   expect(matchRoute("GET", "/v1/tickets/DASH-42")?.operation).toBe("ticket_show");
 });
 
@@ -44,6 +44,11 @@ test("anything else matches nothing", () => {
     ["GET", "/v1/inbox"],
     ["POST", "/v1/projects"],
     ["POST", "/v1/drafts/d1/accept"],
+    ["GET", "/v1/drafts/d1"],
+    ["DELETE", "/v1/drafts/d1"],
+    ["GET", "/v1/drafts"],
+    ["POST", "/v1/runs/r_1/draft"],
+    ["POST", "/v1/projects/dash/plan"],
     ["GET", "/v1/tickets/DASH-42/"],
     ["GET", "/v1/tickets/dash-42"],
     ["GET", "/v1/tickets/DASH-0"],

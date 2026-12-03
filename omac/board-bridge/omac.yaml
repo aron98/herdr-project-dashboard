@@ -30,7 +30,7 @@ sidecar:
         approval: none
       - match: "POST /v1/projects/{slug}/tickets"
         approval: none
-      - match: "POST /v1/runs/{id}/draft"
+      - match: "POST /v1/drafts"
         approval: none
   install_scripts:
     macos: install/install.sh

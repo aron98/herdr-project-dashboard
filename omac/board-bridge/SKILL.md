@@ -63,7 +63,7 @@ curl -sS -X POST -H "X-Omac-Facade-Token: $OMAC_FACADE_TOKEN" \
 | `POST /v1/tickets/<KEY>/submit` | `{ "summary": "…" }` |
 | `POST /v1/tickets/<KEY>/reviews` | the review JSON |
 | `POST /v1/projects/<project>/tickets` | ticket fields with `"discovered_from": "<KEY>"` |
-| `POST /v1/runs/<run>/draft` | the draft JSON; `<run>` is `run` from `/status` |
+| `POST /v1/drafts` | the draft JSON, `{ "tickets": [ … ] }` |
 
 ## When it fails
 
