@@ -36,8 +36,13 @@ export interface CliContext {
   platform?: string;
   /** How long `board mods install` waits for `layout.clone`, in ms (default 5 s). */
   cloneWaitMs?: number;
-  /** Runs a program on this machine (`ssh`); tests pass a fake. */
+  /** Runs a program on this machine (`ssh`, `scp`); tests pass a fake. */
   exec?: Exec;
+  /**
+   * Compiles the engine for a node's platform (`board engine install`
+   * without `--bin`); resolves with the binary's path. Tests pass a fake.
+   */
+  buildEngine?: (target: "linux-x64" | "linux-arm64" | "darwin-arm64") => Promise<string>;
   /**
    * Adds a machine to this machine's herdr-core (`hc machine add`, through
    * the adapter); resolves with the exit code. Tests pass a fake.
@@ -57,11 +62,11 @@ export interface ExecResult {
 
 /**
  * Runs `argv`. `interactive` gives it this terminal (it may ask the person
- * something), so its output isn't captured.
+ * something), so its output isn't captured; `input` is its standard input.
  */
 export type Exec = (
   argv: readonly string[],
-  options?: { interactive?: boolean; timeoutMs?: number },
+  options?: { interactive?: boolean; timeoutMs?: number; input?: string },
 ) => Promise<ExecResult>;
 
 /** The terminal `board attach` shows an agent's terminal in. */

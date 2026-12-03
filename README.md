@@ -47,6 +47,11 @@ In a checkout, `board engine start --bin <path>` names the engine program
 when `board-engine` isn't on the `PATH` (for example a script that runs
 `bun packages/engine/main.ts`).
 
+`board engine install --on <node>` puts the engine on an always-on machine
+over SSH (spec §4.5): it compiles the binary for the node's platform from the
+checkout (or takes `--bin`), starts it there as a kept herdr-core terminal,
+adds a startup entry and points this machine's `client.toml` at it.
+
 `bun run bench` generates a data folder of 50 projects and 5,000 tickets
 (`packages/engine/perf/fixture.ts`), starts the engine on it and times every
 read endpoint; it fails when an endpoint's p95 reaches 50 ms or the engine's

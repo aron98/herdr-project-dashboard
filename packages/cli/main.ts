@@ -32,6 +32,7 @@ export const USAGE = `Usage: board [--json] <command> …
 Commands:
   init                       Create the config and the data folder
   engine start | status      Run the engine as a herdr-core terminal; report on it
+  engine install --on <node> Put the engine on an always-on node; connect to it
   project add <slug> …       Create a project
   ticket new | show | list | edit | move
   inbox [dismiss <id>]       The ranked inbox
@@ -96,6 +97,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
     ...(options.cloneWaitMs !== undefined ? { cloneWaitMs: options.cloneWaitMs } : {}),
     ...(options.exec ? { exec: options.exec } : {}),
+    ...(options.buildEngine ? { buildEngine: options.buildEngine } : {}),
     ...(options.addMachine ? { addMachine: options.addMachine } : {}),
     ...(options.terminal ? { terminal: options.terminal } : {}),
     ...(options.webSocket ? { webSocket: options.webSocket } : {}),
