@@ -273,12 +273,14 @@ children, each line with a checkbox, its type, title and what it depends on
 (a ticket of the draft by its title, an existing ticket by its key).
 Clicking a line opens its title, dependencies (refs of the draft or keys,
 separated by spaces or commas) and markdown body for editing under it. A
-parent's checkbox doesn't change its children's. **Accept** (or ⌘Enter)
+parent's checkbox doesn't change its children's; **Check all** and
+**Uncheck all** set every box, and **Revert** goes back to the stored
+draft. **Accept** (or ⌘Enter)
 creates the checked tickets, sending the edited tree when anything was
 changed; the engine's problems are shown on the tickets they concern.
 **Discard** asks inside the view first. Esc with edits not yet accepted asks
 before closing, as in the ticket dialog. A draft accepted or discarded
-elsewhere reads as gone.
+elsewhere reads as gone, with only Close, even after the view had loaded it.
 
 #### Workflow editor
 
