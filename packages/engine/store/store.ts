@@ -528,20 +528,35 @@ export class Store {
   }
 
   /**
-   * Stores a ticket's next human decision as `reviews/<KEY>/decision-<n>.json`
-   * (§5.4, §8.4) and commits it as `author`. The number is one after the
-   * highest the ticket has, counting files on disk that aren't valid, so a
-   * decision is never written over; `build` makes the decision for it.
+   * Moves a ticket by a person's decision and stores the decision as
+   * `reviews/<KEY>/decision-<n>.json` (§5.4, §8.4), as one write committed as
+   * `author`: `change` makes the ticket's new version from the current one
+   * (a pending hand edit handled first, §5.6), or throws to refuse, and
+   * `build` makes the decision from its number and the ticket before and
+   * after. The decision file is written first, so a decision is never lost
+   * while its move is kept. The number is one after the highest the ticket
+   * has, counting files on disk that aren't valid, so a decision is never
+   * written over. Throws as {@link updateTicket} does.
    */
-  async addDecision(
+  async decideTicket(
     slug: string,
     key: string,
-    build: (number: number) => Decision,
+    change: (current: Ticket) => Ticket,
+    build: (number: number, before: Ticket, after: Ticket) => Decision,
     author: Author,
-  ): Promise<Decision> {
+  ): Promise<{ ticket: Ticket; decision: Decision }> {
     this.check();
     this.get(slug);
     return this.serial(async () => {
+      await this.handleTicketEdits(slug, key);
+      const current = this.get(slug).tickets.get(key);
+      if (!current) {
+        const path = this.folder.ticket(slug, key);
+        if (this.deletedByHand.has(path)) throw new DeletedTicketError(this.rel(path));
+        throw new UnknownTicketError(slug, key);
+      }
+      const next = change(current);
+      if (next.key !== key) throw new Error(`a ticket's key can't change (${key} → ${next.key})`);
       const records = this.records.get(slug);
       if (!records) throw new UnknownProjectError(slug);
       const dir = this.folder.ticketReviews(slug, key);
@@ -552,7 +567,7 @@ export class Store {
         const n = Number(DECISION_FILE.exec(name)?.[1] ?? 0);
         if (n > number) number = n;
       }
-      const decision = DecisionSchema.parse(build(number + 1));
+      const decision = DecisionSchema.parse(build(number + 1, current, next));
       if (decision.ticket !== key || decision.number !== number + 1) {
         throw new Error(
           `decision ${number + 1} of ${key} can't be ${decision.ticket}'s decision ${decision.number}`,
@@ -565,8 +580,8 @@ export class Store {
         author,
       );
       records.decisions = [...records.decisions, decision].sort(byTicketAndNumber);
-      this.changes.record({ kind: "ticket", project: slug, key });
-      return decision;
+      await this.putTicket(slug, next, author);
+      return { ticket: next, decision };
     });
   }
 

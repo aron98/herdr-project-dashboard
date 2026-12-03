@@ -330,29 +330,21 @@ export function writeRoutes(router: Router, context: ApiContext): void {
         }
       }
     }
-    let from = "";
-    const ticket = await store.updateTicket(
+    const round = latestReview(store.reviews(project.slug), key)?.round ?? null;
+    // The rework run after "changes" (§8.4) starts from the decision, which
+    // is stored with the move.
+    const { ticket, decision } = await store.decideTicket(
       project.slug,
       key,
-      (current) => {
-        from = current.status;
-        return decided(current);
-      },
-      "human",
-    );
-    const round = latestReview(store.reviews(project.slug), ticket.key)?.round ?? null;
-    // The rework run after "changes" (§8.4) starts from this record.
-    const decision = await store.addDecision(
-      project.slug,
-      ticket.key,
-      (number) => ({
-        ticket: ticket.key,
+      decided,
+      (number, current, next) => ({
+        ticket: current.key,
         number,
         decision: kind,
         ...(comment !== undefined ? { comment } : {}),
         round,
-        from,
-        to: ticket.status,
+        from: current.status,
+        to: next.status,
         at: at.toISOString(),
       }),
       "human",

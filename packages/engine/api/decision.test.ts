@@ -14,6 +14,7 @@ import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
+import { git } from "../store/git.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { DEFAULT_FEED_OPTIONS } from "./events.ts";
@@ -260,6 +261,17 @@ describe("Request changes", () => {
     ]);
     const { body } = await call("/v1/tickets/DASH-1", undefined, { method: "GET" });
     expect((body.decisions as Decision[]).map((d) => d.comment)).toEqual([COMMENT]);
+  });
+
+  test("the move and the decision are one commit", async () => {
+    await store.commit();
+    await call("/v1/tickets/DASH-1/decision", { decision: "changes", comment: COMMENT });
+    await store.commit();
+    const files = await git(dir, ["show", "--name-only", "--format=", "HEAD"]);
+    expect(files.trim().split("\n").sort()).toEqual([
+      "projects/dash/reviews/DASH-1/decision-1.json",
+      "projects/dash/tickets/DASH-1.md",
+    ]);
   });
 
   test("needs a comment", async () => {
