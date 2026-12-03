@@ -1204,6 +1204,8 @@ sequenceDiagram
   on another node than the control node fails with an `error` that says to
   set one of them, since its agent couldn't reach the engine. A URL the
   person sets is used as it is, a loopback one too (an SSH tunnel).
+  A run in an `omac` sandbox (§7.9) gets `BOARD_BRIDGE_CODE` instead of
+  `BOARD_TOKEN`, so the token never enters the sandbox.
 - **Profile:** the run uses the profile of the `dispatch` effect of the state
   the ticket moves to (`implementer` in the default workflow, and when the
   state names none).
@@ -1358,8 +1360,23 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   the run token, which the engine hands to it when the run starts
   (`POST /v1/runs/:id/bridge`, a one-time code passed in the run's
   environment). The sandbox never sees the run token.
+- omac passes `BOARD_URL`, `BOARD_RUN` and the one-time `BOARD_BRIDGE_CODE`
+  from the run's terminal to the sidecar (`env_passthrough`). The sidecar
+  spends the code before it answers anything, so the code is used up before
+  the agent could read it from its own environment. If the exchange fails,
+  the sidecar still starts and answers every operation with a 503
+  `bridge_unavailable` that says why.
 - The sidecar forwards only those five operations, adds the run token, and
-  refuses everything else.
+  refuses everything else with a 403 `bridge_refused`. Its routes are the
+  engine's own paths (§13.3): `POST /v1/tickets/:key/submit`,
+  `POST /v1/tickets/:key/reviews`, `POST /v1/projects/:slug/tickets` (only
+  with `discovered_from`), `POST /v1/runs/:id/draft` (only its own run) and
+  `GET /v1/tickets/:key`, plus `GET /status` for omac's health check. It
+  forwards only the body, and passes back only the status and the body.
+  omac's approvals let exactly these routes through without a prompt.
+- The skill's sidecar and its in-sandbox `board` are one binary compiled with
+  Bun by the skill's install script; the person builds it before
+  `omac register board-bridge`.
 - When the run ends, the engine revokes the run token, so the sidecar can no
   longer act for it.
 
@@ -1952,7 +1969,8 @@ and wait a second before reconnecting.
 - HTTP requests send tokens as `Authorization: Bearer <token>`. Every `/v1`
   request needs a valid token (or session cookie), `GET /v1/health` and
   unknown paths included, except `POST /v1/session`, which carries the token
-  in its body, and WebSocket upgrades, which authenticate with the token in
+  in its body, `POST /v1/runs/:id/bridge`, which carries the run's one-time
+  code in its body (§7.9), and WebSocket upgrades, which authenticate with the token in
   their first message (below) or, for the web board, with its session cookie
   from the engine's own origin (web sessions, below). The token is checked before the path, so a request without one
   gets `401` even for a path that doesn't exist, and learns nothing about
@@ -2003,6 +2021,7 @@ and wait a second before reconnecting.
 | `GET /v1/tickets/:key/history` | The ticket's state changes, with who made them and when (the ticket dialog's History) |
 | `POST /v1/tickets/:key/submit` | Run token: implementation finished |
 | `POST /v1/tickets/:key/reviews` | Run token: review result |
+| `POST /v1/runs/:id/draft` | Run token of the planning run `:id`: its draft (§9.1) |
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
@@ -2046,6 +2065,13 @@ with the author `human`:
   /v1/tickets/:key` does. A key is used up only by a ticket that is created.
   A ticket file already at the next key (made by hand, even an invalid one)
   keeps that key; the new ticket takes the next free one (§5.6).
+  With a run token it creates a discovered ticket (§9.2): the body must
+  name the run's ticket as `discovered_from`, and the ticket starts in
+  `triage` whatever `status` says.
+- `POST /v1/runs/:id/bridge` takes `{ code }`, the one-time code of an
+  unfinished `omac` run (§7.9), and answers `{ token }`, the run's token. A
+  code works once: a wrong or used code, or a finished run, is a 403
+  `bridge_code_refused`.
 - `PATCH /v1/tickets/:key` takes the editable fields; `null` clears one. A
   ticket's state changes only through its transition.
 - A ticket that breaks a rule of §5.2 (a field, a parent that isn't a
