@@ -6,6 +6,7 @@
  */
 import type { Run } from "@herdr-board/core";
 import { cancelRun, RunActionError, takeOver } from "../dispatch/actions.ts";
+import { integrateOptions } from "../dispatch/integrate.ts";
 import { submitReview } from "../dispatch/review.ts";
 import { SubmitError, submitRun } from "../dispatch/submit.ts";
 import { ticketDetail } from "../views/tickets.ts";
@@ -103,7 +104,14 @@ export function runRoutes(router: Router, context: ApiContext): void {
       }
       submitting.add(run.id);
       try {
-        const result = await submitReview(store, run, params.key as string, body, now());
+        const result = await submitReview(
+          store,
+          integrateOptions(store, context.runtime, context.nodes?.topology),
+          run,
+          params.key as string,
+          body,
+          now(),
+        );
         context.tracker?.submitted(run.id);
         const project = store.project(run.project);
         return json({
