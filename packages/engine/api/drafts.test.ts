@@ -537,7 +537,7 @@ describe("accepting and discarding drafts", () => {
     }>("POST", `/v1/drafts/${draft.id}/accept`, {}, 400);
     expect(error.error.code).toBe("invalid_draft");
     expect(error.error.details.problems[0]?.message).toBe(
-      "the dependencies would have a cycle: DASH-7 → DASH-9 → DASH-7",
+      "the dependencies would have a cycle: DASH-9 → DASH-7 → DASH-9",
     );
     expect(store.tickets("dash").map((t) => t.key)).toEqual(["DASH-7"]);
     expect(store.drafts("dash")).toHaveLength(1);

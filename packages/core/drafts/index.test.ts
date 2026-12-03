@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { findCycle, type GraphTicket } from "../graph/index.ts";
+import { findCycle, findCycleThrough, type GraphTicket } from "../graph/index.ts";
 import type { DraftTicket } from "../model/draft.ts";
 import {
   acceptedDraftTickets,
@@ -165,9 +165,33 @@ describe("draftTickets", () => {
       problems: [
         {
           field: "depends_on",
-          message: "the dependencies would have a cycle: DASH-7 → DASH-10 → DASH-7",
+          message: "the dependencies would have a cycle: DASH-10 → DASH-7 → DASH-10",
         },
       ],
+    });
+  });
+
+  test("a cycle the project already has doesn't refuse a draft that isn't on it", () => {
+    // DASH-1 and DASH-2 depend on each other (a hand edit); `rows` depends
+    // on DASH-1, so it waits on the cycle but isn't on it.
+    const existing: GraphTicket[] = [
+      { key: "DASH-1", depends_on: ["DASH-2"] },
+      { key: "DASH-2", depends_on: ["DASH-1"] },
+      { key: "DASH-7" },
+    ];
+    const keys = ["DASH-8", "DASH-9", "DASH-10", "DASH-11"];
+    const result = draftTickets(accepted(tree), { keys, status: "todo", at: AT, existing });
+    expect(result.ok).toBe(true);
+    // A cycle the draft closes is still refused, and named from the new key.
+    const closing = draftTickets(accepted(tree), {
+      keys,
+      status: "todo",
+      at: AT,
+      existing: [...existing.slice(0, 2), { key: "DASH-7", depends_on: ["DASH-10"] }],
+    });
+    expect(closing).toMatchObject({
+      ok: false,
+      problems: [{ message: "the dependencies would have a cycle: DASH-10 → DASH-7 → DASH-10" }],
     });
   });
 
@@ -263,15 +287,20 @@ describe("accepting a draft never creates a dependency cycle", () => {
           const after = findCycle([...existing, ...result.value]);
           expect(after === null || before !== null).toBe(true);
           if (before === null) expect(after).toBeNull();
+          expect(findCycleThrough([...existing, ...result.value], keys)).toBeNull();
           // Every new ticket's parent and dependencies are known keys.
           const known = new Set([...existing.map((e) => e.key), ...keys]);
           for (const t of result.value) {
             for (const dep of t.depends_on ?? []) expect(known.has(dep)).toBe(true);
             if (t.parent) expect(keys).toContain(t.parent);
           }
-        } else if (before === null) {
-          // Refused only for a real cycle the new tickets would close.
-          expect(result.problems[0]?.message).toContain("cycle");
+        } else {
+          // Refused only for a cycle the new tickets would close, also in a
+          // project that already has one elsewhere: it starts at a new key.
+          const message = result.problems[0]?.message ?? "";
+          expect(message).toContain("cycle");
+          const first = message.slice(message.indexOf(": ") + 2).split(" → ")[0] as string;
+          expect(keys).toContain(first);
         }
       }),
       { numRuns: 500 },

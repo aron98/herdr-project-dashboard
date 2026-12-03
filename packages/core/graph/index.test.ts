@@ -6,6 +6,7 @@ import {
   dependenciesDone,
   dispatchOrder,
   findCycle,
+  findCycleThrough,
   type OrderTicket,
   unblockCounts,
   unfinishedDependencies,
@@ -123,6 +124,41 @@ describe("findCycle", () => {
         const cycle = findCycle(tickets);
         expect(cycle !== null).toBe(hasCycleRef(tickets));
         if (cycle) {
+          expect(cycle[0]).toBe(cycle.at(-1) as string);
+          const byKey = new Map(tickets.map((t) => [t.key, t]));
+          for (let i = 0; i + 1 < cycle.length; i++) {
+            expect(byKey.get(cycle[i] as string)?.depends_on).toContain(cycle[i + 1] as string);
+          }
+        }
+      }),
+    );
+  });
+});
+
+describe("findCycleThrough", () => {
+  const tickets = [
+    ticket("A-1", { depends_on: ["A-2"] }),
+    ticket("A-2", { depends_on: ["A-1"] }),
+    ticket("A-3", { depends_on: ["A-4"] }),
+    ticket("A-4", { depends_on: ["A-3"] }),
+    ticket("A-5", { depends_on: ["A-1"] }),
+  ];
+
+  test("finds only a cycle through one of the keys, starting at it", () => {
+    expect(findCycleThrough(tickets, ["A-4"])).toEqual(["A-4", "A-3", "A-4"]);
+    expect(findCycleThrough(tickets, ["A-5"])).toBeNull();
+    expect(findCycleThrough(tickets, [])).toBeNull();
+  });
+
+  test("property: through every key, it finds a cycle exactly when findCycle does, and it is real", () => {
+    fc.assert(
+      fc.property(graphArb, fc.array(fc.nat()), (tickets, picks) => {
+        const all = tickets.map((t) => t.key);
+        expect(findCycleThrough(tickets, all) !== null).toBe(findCycle(tickets) !== null);
+        const keys = picks.map((p) => all[p % all.length] as string);
+        const cycle = findCycleThrough(tickets, keys);
+        if (cycle) {
+          expect(keys).toContain(cycle[0] as string);
           expect(cycle[0]).toBe(cycle.at(-1) as string);
           const byKey = new Map(tickets.map((t) => [t.key, t]));
           for (let i = 0; i + 1 < cycle.length; i++) {

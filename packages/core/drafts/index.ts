@@ -5,7 +5,7 @@
  * and writes the files.
  */
 
-import { findCycle, type GraphTicket } from "../graph/index.ts";
+import { findCycle, findCycleThrough, type GraphTicket } from "../graph/index.ts";
 import { TICKET_KEY_PATTERN, type TicketType } from "../model/common.ts";
 import type { DraftTicket } from "../model/draft.ts";
 import { type Ticket, TicketSchema } from "../model/ticket.ts";
@@ -150,9 +150,9 @@ export interface DraftTicketsOptions {
 /**
  * The accepted tickets as {@link Ticket}s with their keys: refs in `parent`
  * and `depends_on` become keys. Refused if a ticket is invalid (§5.2), a
- * dependency names no ticket of the project, or the project's dependencies
- * would have a cycle once the new tickets are in, whatever the existing
- * tickets already point at.
+ * dependency names no ticket of the project, or the new tickets would be
+ * on a dependency cycle once they are in, whatever the existing tickets
+ * already point at. A cycle among existing tickets only isn't refused.
  */
 export function draftTickets(
   accepted: readonly AcceptedDraftTicket[],
@@ -201,7 +201,12 @@ export function draftTickets(
   }
   if (problems.length > 0) return { ok: false, problems };
   const fresh = new Set(keyOf.values());
-  const cycle = findCycle([...existing.filter((e) => !fresh.has(e.key)), ...tickets]);
+  // Only a cycle through a new ticket is the draft's doing: one the project
+  // already has (a hand edit, §5.6) doesn't refuse it.
+  const cycle = findCycleThrough(
+    [...existing.filter((e) => !fresh.has(e.key)), ...tickets],
+    options.keys,
+  );
   if (cycle) {
     return {
       ok: false,
