@@ -23,11 +23,11 @@ import {
   dependencyNames,
   draftEdited,
   draftFieldText,
-  draftGone,
   draftPath,
   draftProblems,
   draftRows,
   draftViewAffects,
+  draftViewState,
   isChecked,
   setAllChecked,
   setDraftField,
@@ -104,8 +104,13 @@ export class DraftPanel {
 
   /** @returns {Draft | undefined} */
   stored() {
-    const data = this.draft.data;
-    return data !== undefined && data.draft.id === this.id ? data.draft : undefined;
+    const view = this.view();
+    return view.kind === "ready" ? view.draft : undefined;
+  }
+
+  /** What the view shows: a draft gone elsewhere reads as gone (§3.1). */
+  view() {
+    return draftViewState(this.draft, this.id);
   }
 
   dirty() {
@@ -399,11 +404,10 @@ export class DraftPanel {
       return note(t, this.message?.text ?? "Done");
     }
     if (stored === undefined || this.tickets === null) {
-      const error = this.draft.error;
-      if (error !== null && draftGone(error)) {
-        return note(t, "This draft is gone: it was accepted or discarded.");
-      }
-      return note(t, error?.message ?? "Loading…", error !== null);
+      const view = this.view();
+      if (view.kind === "gone") return note(t, "This draft is gone: it was accepted or discarded.");
+      if (view.kind === "failed") return note(t, view.message, true);
+      return note(t, "Loading…");
     }
     const tickets = this.tickets;
     return v_flex()
@@ -550,7 +554,10 @@ export class DraftPanel {
 
   /** @param {Draft | undefined} stored */
   footer(t, stored) {
-    if (stored === undefined && !this.finished && this.message === null) return div().flex_none();
+    const gone = this.view().kind === "gone";
+    if (stored === undefined && !this.finished && !gone && this.message === null) {
+      return div().flex_none();
+    }
     const message = this.message;
     const dirty = this.dirty();
     /** @type {{ text: string; error: boolean } | null} */

@@ -260,7 +260,10 @@ export function acceptedText(answer) {
  */
 export function problemTicket(tickets, field) {
   const parts = field.split(".");
-  if (parts[0] === "tickets" && /^\d+$/.test(parts[1] ?? "")) {
+  if (parts[0] === "tickets") {
+    // `tickets` alone (such as "no ticket is checked") names no ticket, even
+    // when a ticket's ref is literally `tickets`.
+    if (!/^\d+$/.test(parts[1] ?? "")) return null;
     /** @type {readonly DraftTicket[] | undefined} */
     let list = tickets;
     /** @type {DraftTicket | undefined} */
@@ -331,6 +334,28 @@ export function draftProblems(error, tickets) {
 export function draftGone(error) {
   const status = /** @type {{ status?: unknown } | null} */ (error)?.status;
   return status === 404;
+}
+
+/**
+ * What the view shows of its draft resource: `gone` once a load answers 404
+ * (accepted or discarded elsewhere), even though the resource keeps the
+ * draft it loaded before; `ready` with the stored draft; else `failed` or
+ * `loading`.
+ *
+ * @param {{ data?: { draft: Draft } | undefined; error?: unknown }} resource
+ * @param {string} id The draft the view is for.
+ * @returns {{ kind: "gone" } | { kind: "ready"; draft: Draft } | { kind: "failed"; message: string } | { kind: "loading" }}
+ */
+export function draftViewState(resource, id) {
+  const error = resource.error ?? null;
+  if (error !== null && draftGone(error)) return { kind: "gone" };
+  const draft = resource.data?.draft;
+  if (draft !== undefined && draft.id === id) return { kind: "ready", draft };
+  if (error !== null) {
+    const message = /** @type {{ message?: unknown }} */ (error).message;
+    return { kind: "failed", message: typeof message === "string" ? message : String(error) };
+  }
+  return { kind: "loading" };
 }
 
 /**

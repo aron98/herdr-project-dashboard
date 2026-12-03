@@ -21,6 +21,7 @@ import {
   draftProblems,
   draftRows,
   draftViewAffects,
+  draftViewState,
   isChecked,
   parseRefs,
   problemTicket,
@@ -164,6 +165,18 @@ describe("accept's answer and problems", () => {
     expect(problemTicket(TREE, "tickets")).toBeNull();
   });
 
+  test("a problem with the tickets as a whole names no ticket, even one with ref `tickets`", () => {
+    const tree: DraftTicket[] = [{ ref: "tickets", type: "task", title: "Odd", body: "" }];
+    expect(problemTicket(tree, "tickets")).toBeNull();
+    expect(problemTicket(tree, "tickets.0.title")).toEqual({ ref: "tickets", rest: "title" });
+    const error = new BoardApiError(400, "invalid_draft", "the draft is invalid", {
+      problems: [{ field: "tickets", message: "no ticket is checked" }],
+    });
+    const problems = draftProblems(error, tree);
+    expect(problems.byRef.size).toBe(0);
+    expect(problems.message).toBe("the draft is invalid: no ticket is checked");
+  });
+
   test("puts the engine's problems on their tickets", () => {
     const error = new BoardApiError(400, "invalid_draft", "the draft is invalid", {
       problems: [
@@ -182,6 +195,29 @@ describe("accept's answer and problems", () => {
   test("a 404 means the draft is gone", () => {
     expect(draftGone(new BoardApiError(404, "not_found", "unknown draft: d1"))).toBe(true);
     expect(draftGone(new BoardApiError(0, "unreachable", "down"))).toBe(false);
+  });
+
+  test("the view shows a draft gone on a 404, even with the draft it loaded before", () => {
+    const draft = { id: "d1", tickets: TREE } as Draft;
+    const gone = new BoardApiError(404, "not_found", "unknown draft: d1");
+    expect(draftViewState({ data: undefined, error: null }, "d1")).toEqual({ kind: "loading" });
+    expect(draftViewState({ data: { draft }, error: null }, "d1")).toEqual({
+      kind: "ready",
+      draft,
+    });
+    expect(draftViewState({ data: { draft }, error: gone }, "d1")).toEqual({ kind: "gone" });
+    expect(draftViewState({ data: undefined, error: gone }, "d1")).toEqual({ kind: "gone" });
+    // Offline keeps showing the draft; with nothing loaded it says why.
+    const down = new BoardApiError(0, "unreachable", "down");
+    expect(draftViewState({ data: { draft }, error: down }, "d1")).toEqual({
+      kind: "ready",
+      draft,
+    });
+    expect(draftViewState({ data: undefined, error: down }, "d1")).toEqual({
+      kind: "failed",
+      message: "down",
+    });
+    expect(draftViewState({ data: { draft }, error: null }, "d2")).toEqual({ kind: "loading" });
   });
 
   test("reloads only on its own draft's changes", () => {
@@ -288,14 +324,28 @@ describe("the draft view against the engine", () => {
 
   test("Discard deletes the draft, and the view then finds it gone", async () => {
     const client = person();
+    const view = client.resource<{ draft: Draft }>(draftPath(ID), {
+      affects: draftViewAffects(ID),
+    });
+    await view.reload();
+    expect(draftViewState(view, ID).kind).toBe("ready");
     await client.request("DELETE", draftPath(ID));
     expect(store.draft(ID)).toBeUndefined();
-    let error: unknown;
-    try {
-      await client.request("GET", draftPath(ID));
-    } catch (e) {
-      error = e;
-    }
-    expect(draftGone(error)).toBe(true);
+    await view.reload();
+    // The resource keeps the draft it loaded while a reload fails …
+    expect(view.data?.draft.id).toBe(ID);
+    // … but the view shows it gone.
+    expect(draftViewState(view, ID)).toEqual({ kind: "gone" });
+  });
+
+  test("a draft accepted elsewhere reads as gone in an open view", async () => {
+    const view = person().resource<{ draft: Draft }>(draftPath(ID), {
+      affects: draftViewAffects(ID),
+    });
+    await view.reload();
+    expect(draftViewState(view, ID).kind).toBe("ready");
+    await person().request("POST", acceptPath(ID));
+    await view.reload();
+    expect(draftViewState(view, ID)).toEqual({ kind: "gone" });
   });
 });
