@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./index.ts",
-    "./main": "./main.ts"
+    "./main": "./main.ts",
+    "./build": "./build.ts"
   },
   "dependencies": {
     "@herdr-board/core": "workspace:*",

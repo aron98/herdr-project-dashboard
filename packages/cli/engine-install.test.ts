@@ -1,0 +1,395 @@
+/**
+ * `board engine install --on <node>` (§4.5) against a pretend node: a
+ * temporary home folder whose scripts run in the real `sh`, with fake
+ * `hc`, `uname`, `loginctl` and `systemctl` on its PATH. `ssh <node> sh -s`
+ * runs the script there; `scp` copies into it.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { clientUrl, startScript, targetFor } from "./commands/engine-install.ts";
+import type { ExecResult } from "./context.ts";
+import { main } from "./main.ts";
+
+const FAKE_HC = `#!/bin/sh
+d="$HOME/.hc"; mkdir -p "$d"
+echo "$*" >> "$d/log"
+case "$1" in
+  --version) echo "hc 0.1.22" ;;
+  keep) exit 0 ;;
+  kill)
+    if [ "$2" = board-engine ] && [ -f "$d/engine" ]; then rm -f "$d/engine"; exit 0; fi
+    exit 1 ;;
+  rm) exit 0 ;;
+  run)
+    for a; do bin="$a"; done
+    if [ -f "$d/engine" ]; then echo "the name board-engine is taken" >&2; exit 1; fi
+    if grep -q BROKEN "$bin"; then echo "board-engine: bind refused" > "$d/output"; exit 0; fi
+    "$bin" --version > "$d/engine" || exit 1
+    mkdir -p "$HOME/.config/herdr-board"
+    [ -f "$HOME/.config/herdr-board/token" ] || echo "human-token-1" > "$HOME/.config/herdr-board/token"
+    echo '{"address":"t9"}' ;;
+  ls)
+    if [ -f "$d/engine" ]; then s=live; else s=finished; fi
+    echo "{\\"terminals\\":[{\\"address\\":\\"t5\\",\\"state\\":\\"live\\"},{\\"address\\":\\"t9\\",\\"name\\":\\"board-engine\\",\\"state\\":\\"$s\\"}]}" ;;
+  read) cat "$d/output" 2>/dev/null ;;
+esac
+`;
+const FAKE_UNAME = `#!/bin/sh
+case "$1" in
+  -s) cat "$HOME/.fake/os" ;;
+  -m) cat "$HOME/.fake/arch" ;;
+esac
+`;
+const FAKE_LOGINCTL = `#!/bin/sh
+cat "$HOME/.fake/linger" 2>/dev/null || echo no
+`;
+const FAKE_SYSTEMCTL = `#!/bin/sh
+echo "$*" >> "$HOME/.fake/systemctl"
+`;
+
+let root: string;
+let nodeHome: string;
+let fakeBin: string;
+let home: string;
+let configDir: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "board-install-"));
+  nodeHome = join(root, "node");
+  fakeBin = join(root, "fakebin");
+  home = join(root, "laptop");
+  configDir = join(home, ".config/herdr-board");
+  await mkdir(join(nodeHome, ".fake"), { recursive: true });
+  await mkdir(home, { recursive: true });
+  await mkdir(fakeBin);
+  const fakes = {
+    hc: FAKE_HC,
+    uname: FAKE_UNAME,
+    loginctl: FAKE_LOGINCTL,
+    systemctl: FAKE_SYSTEMCTL,
+  };
+  for (const [name, text] of Object.entries(fakes)) {
+    await writeFile(join(fakeBin, name), text, { mode: 0o755 });
+  }
+  await setNode({ os: "Linux", arch: "x86_64", linger: "yes" });
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+async function setNode(facts: { os?: string; arch?: string; linger?: string }): Promise<void> {
+  for (const [key, value] of Object.entries(facts)) {
+    await writeFile(join(nodeHome, ".fake", key), `${value}\n`);
+  }
+}
+
+/** A pretend engine binary that reports `version`. */
+async function engineBinary(version: string, extra = ""): Promise<string> {
+  const path = join(root, `board-engine-${version}`);
+  await writeFile(path, `#!/bin/sh\n${extra}echo ${version}\n`);
+  await chmod(path, 0o755);
+  return path;
+}
+
+const node = (path: string) => join(nodeHome, path);
+const hcLog = async () => (await readFile(node(".hc/log"), "utf8").catch(() => "")).trim();
+
+function cli(args: string[]) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const ran: { argv: readonly string[]; input?: string }[] = [];
+  const built: string[] = [];
+  const exec = async (
+    argv: readonly string[],
+    opts: { input?: string } = {},
+  ): Promise<ExecResult> => {
+    ran.push({ argv, ...(opts.input !== undefined ? { input: opts.input } : {}) });
+    if (argv[0] === "scp") {
+      const [from, to] = argv.slice(-2) as [string, string];
+      const target = node(to.slice(to.indexOf(":") + 1));
+      await Bun.write(target, Bun.file(from));
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    expect(argv.slice(0, 5)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
+    expect(argv.slice(5)).toEqual(["homelab", "sh", "-s"]);
+    const proc = Bun.spawn(["/bin/sh", "-s"], {
+      cwd: nodeHome,
+      env: {
+        HOME: nodeHome,
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+      },
+      stdin: new TextEncoder().encode(opts.input ?? ""),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { code, stdout, stderr };
+  };
+  // The engine answers when the pretend hc says it runs, with the node's token.
+  const fetcher = (async (url: string, init?: RequestInit) => {
+    expect(url).toBe("http://100.64.0.5:7317/v1/health");
+    const version = await readFile(node(".hc/engine"), "utf8").catch(() => null);
+    if (version === null) throw new TypeError("connection refused");
+    const token = (await readFile(node(".config/herdr-board/token"), "utf8")).trim();
+    const headers = new Headers(init?.headers);
+    if (headers.get("authorization") !== `Bearer ${token}`) {
+      return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+    }
+    return Response.json({ status: "ok", version: version.trim() });
+  }) as unknown as typeof fetch;
+  const run = () =>
+    main(["engine", "install", "--on", "homelab", ...args], {
+      home,
+      configDir,
+      cwd: root,
+      env: {},
+      out: (t) => out.push(t),
+      err: (t) => err.push(t),
+      exec,
+      fetch: fetcher,
+      startTimeoutMs: 2_000,
+      startPollMs: 10,
+      buildEngine: async (target) => {
+        built.push(target);
+        return engineBinary("0.0.0");
+      },
+    });
+  return { run, out, err, ran, built, text: () => out.join("\n") };
+}
+
+describe("board engine install --on <node>", () => {
+  test("copies the binary, creates the config, starts the engine and makes this machine its client", async () => {
+    const bin = await engineBinary("1.2.3");
+    const t = cli(["--bin", bin, "--bind", "100.64.0.5:7317"]);
+    expect(await t.run()).toBe(0);
+    expect(t.err).toEqual([]);
+
+    // The binary, executable, where the start script runs it.
+    expect(await readFile(node(".local/bin/board-engine"), "utf8")).toBe(
+      await readFile(bin, "utf8"),
+    );
+    expect((await lstat(node(".local/bin/board-engine"))).mode & 0o111).not.toBe(0);
+    expect(await readFile(node(".config/herdr-board/config.toml"), "utf8")).toContain(
+      'bind = "100.64.0.5:7317"',
+    );
+    // Started as a kept terminal without a parent, labelled as `board engine start` does.
+    expect(await hcLog()).toContain(
+      `run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd ${nodeHome} -- ${nodeHome}/.local/bin/board-engine`,
+    );
+    // The startup entry: a systemd user unit, enabled, running the start script.
+    const unit = await readFile(node(".config/systemd/user/board-engine.service"), "utf8");
+    expect(unit).toContain("ExecStart=/bin/sh %h/.local/bin/board-engine-start");
+    expect(unit).toContain("WantedBy=default.target");
+    expect(
+      await readlink(node(".config/systemd/user/default.target.wants/board-engine.service")),
+    ).toBe("../board-engine.service");
+    expect(await readFile(node(".local/bin/board-engine-start"), "utf8")).toBe(
+      startScript(join(fakeBin, "hc")),
+    );
+
+    // The token, printed once and kept here; client.toml points at the node.
+    expect(t.text()).toContain("Human token (shown once");
+    expect(t.text()).toContain("human-token-1");
+    expect(await readFile(join(configDir, "homelab.token"), "utf8")).toBe("human-token-1\n");
+    expect((await lstat(join(configDir, "homelab.token"))).mode & 0o777).toBe(0o600);
+    const client = await readFile(join(configDir, "client.toml"), "utf8");
+    expect(client).toContain('url = "http://100.64.0.5:7317"');
+    expect(client).toContain('token_file = "~/.config/herdr-board/homelab.token"');
+  });
+
+  test("installing twice changes nothing: no copy, no restart, no token shown", async () => {
+    const bin = await engineBinary("1.2.3");
+    expect(await cli(["--bin", bin, "--bind", "100.64.0.5:7317"]).run()).toBe(0);
+    const config = await readFile(node(".config/herdr-board/config.toml"), "utf8");
+    const log = await hcLog();
+    const client = await readFile(join(configDir, "client.toml"), "utf8");
+
+    const again = cli(["--bin", bin]);
+    expect(await again.run()).toBe(0);
+    expect(again.ran.some((r) => r.argv[0] === "scp")).toBe(false);
+    expect(await hcLog()).toBe(log);
+    expect(again.text()).toContain("board-engine 1.2.3 is running on homelab");
+    expect(again.text()).not.toContain("human-token-1");
+    expect(await readFile(node(".config/herdr-board/config.toml"), "utf8")).toBe(config);
+    expect(await readFile(join(configDir, "client.toml"), "utf8")).toBe(client);
+    expect(again.text()).toContain("Kept");
+  });
+
+  test("an upgrade replaces the binary and restarts only the engine's terminal", async () => {
+    expect(
+      await cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]).run(),
+    ).toBe(0);
+    const before = await hcLog();
+    const t = cli(["--bin", await engineBinary("1.3.0"), "--json"]);
+    expect(await t.run()).toBe(0);
+    const report = JSON.parse(t.out.at(-1) as string);
+    expect(report).toMatchObject({
+      version: "1.3.0",
+      binary: "replaced",
+      config: "kept",
+      engine: "restarted",
+      token: null,
+    });
+    expect((await readFile(node(".hc/engine"), "utf8")).trim()).toBe("1.3.0");
+    // Agent runs are other terminals: nothing but board-engine is kept off, killed or removed.
+    const commands = (await hcLog()).slice(before.length).trim().split("\n");
+    expect(commands.slice(0, 3)).toEqual([
+      "keep board-engine --off",
+      "kill board-engine",
+      "rm board-engine",
+    ]);
+    expect(
+      commands.filter((c) => /^(kill|rm|keep|send|keys) /.test(c) && !c.includes("board-engine")),
+    ).toEqual([]);
+  });
+
+  test("a binary that doesn't run on the node leaves the installed one alone", async () => {
+    expect(
+      await cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]).run(),
+    ).toBe(0);
+    const t = cli([
+      "--bin",
+      await engineBinary("9.9.9", "echo 'exec format error' >&2; exit 126\n"),
+    ]);
+    expect(await t.run()).toBe(1);
+    expect(t.err.join("\n")).toContain("doesn't run on homelab (linux-x64)");
+    expect(t.err.join("\n")).toContain("exec format error");
+    expect(await readFile(node(".local/bin/board-engine"), "utf8")).toContain("1.2.3");
+    expect((await readFile(node(".hc/engine"), "utf8")).trim()).toBe("1.2.3");
+  });
+
+  test("an engine that ends at start-up reports its output", async () => {
+    const t = cli([
+      "--bin",
+      await engineBinary("1.2.3", "# BROKEN\n"),
+      "--bind",
+      "100.64.0.5:7317",
+    ]);
+    expect(await t.run()).toBe(1);
+    expect(t.err.join("\n")).toContain(
+      "board-engine on homelab ended:\nboard-engine: bind refused",
+    );
+  });
+
+  test("compiles the engine for the node's platform without --bin", async () => {
+    await setNode({ arch: "aarch64" });
+    const t = cli(["--bind", "100.64.0.5:7317"]);
+    expect(await t.run()).toBe(0);
+    expect(t.built).toEqual(["linux-arm64"]);
+  });
+
+  test("macOS gets a launchd agent and no lingering check", async () => {
+    await setNode({ os: "Darwin", arch: "arm64", linger: "no" });
+    const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]);
+    expect(await t.run()).toBe(0);
+    const plist = await readFile(node("Library/LaunchAgents/dev.herdr.board-engine.plist"), "utf8");
+    expect(plist).toContain(`<string>${nodeHome}/.local/bin/board-engine-start</string>`);
+    expect(plist).toContain("<key>RunAtLoad</key>");
+    expect(await lstat(node(".config/systemd")).catch(() => null)).toBeNull();
+  });
+
+  describe("refuses", () => {
+    test("without --on", async () => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await main(["engine", "install"], {
+        home,
+        configDir,
+        out: (t) => out.push(t),
+        err: (t) => err.push(t),
+      });
+      expect(code).toBe(2);
+      expect(err.join("\n")).toContain("needs --on <node>");
+    });
+
+    test("a node without herdr-core", async () => {
+      await rm(join(fakeBin, "hc"));
+      const t = cli(["--bin", await engineBinary("1.2.3")]);
+      expect(await t.run()).toBe(1);
+      expect(t.err.join("\n")).toContain("herdr-core isn't installed on homelab");
+    });
+
+    test("a Linux node without lingering", async () => {
+      await setNode({ linger: "no" });
+      const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]);
+      expect(await t.run()).toBe(1);
+      expect(t.err.join("\n")).toContain("sudo loginctl enable-linger");
+      expect(t.ran.some((r) => r.argv[0] === "scp")).toBe(false);
+    });
+
+    test("an unsupported platform", async () => {
+      await setNode({ os: "Darwin", arch: "x86_64" });
+      const t = cli(["--bin", await engineBinary("1.2.3")]);
+      expect(await t.run()).toBe(1);
+      expect(t.err.join("\n")).toContain("Darwin on x86_64");
+    });
+
+    test("a node without a config and no --bind", async () => {
+      const t = cli(["--bin", await engineBinary("1.2.3")]);
+      expect(await t.run()).toBe(1);
+      expect(t.err.join("\n")).toContain("--bind");
+      expect(await lstat(node(".config/herdr-board/config.toml")).catch(() => null)).toBeNull();
+    });
+
+    test("a --bind the engine would refuse", async () => {
+      const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "8.8.8.8:7317"]);
+      expect(await t.run()).toBe(1);
+      expect(t.err.join("\n")).toContain("bind 8.8.8.8:7317");
+    });
+
+    test("--bind when the node has a config", async () => {
+      await mkdir(node(".config/herdr-board"), { recursive: true });
+      await writeFile(node(".config/herdr-board/config.toml"), 'bind = "100.64.0.5:7317"\n');
+      const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.6:7317"]);
+      expect(await t.run()).toBe(1);
+      expect(t.err.join("\n")).toContain("exists already");
+    });
+  });
+});
+
+describe("targetFor", () => {
+  test("maps uname to the build targets", () => {
+    expect(targetFor("Linux", "x86_64")).toBe("linux-x64");
+    expect(targetFor("Linux", "aarch64")).toBe("linux-arm64");
+    expect(targetFor("Darwin", "arm64")).toBe("darwin-arm64");
+    expect(targetFor("Darwin", "x86_64")).toBeUndefined();
+    expect(targetFor("FreeBSD", "amd64")).toBeUndefined();
+  });
+});
+
+describe("clientUrl", () => {
+  test("--url wins, then public_url, then the bind address", () => {
+    const global = { bind: "100.64.0.5:7317", public_url: "https://homelab.tailnet.example:7317" };
+    expect(clientUrl("homelab", global, "http://100.64.0.9:7317/")).toBe("http://100.64.0.9:7317");
+    expect(clientUrl("homelab", global, undefined)).toBe("https://homelab.tailnet.example:7317");
+    expect(clientUrl("homelab", { bind: "100.64.0.5:7317" }, undefined)).toBe(
+      "http://100.64.0.5:7317",
+    );
+    expect(
+      clientUrl(
+        "homelab",
+        { bind: "192.168.1.5:7317", tls_cert: "~/c.pem", tls_key: "~/k.pem" },
+        undefined,
+      ),
+    ).toBe("https://192.168.1.5:7317");
+  });
+
+  test("refuses addresses this machine can't use", () => {
+    expect(() => clientUrl("homelab", {}, undefined)).toThrow("can't reach");
+    expect(() =>
+      clientUrl(
+        "homelab",
+        { bind: "0.0.0.0:7317", allow_public_bind: true, tls_cert: "c", tls_key: "k" },
+        undefined,
+      ),
+    ).toThrow("every address");
+    expect(() => clientUrl("homelab", {}, "http://homelab:7317/board")).toThrow("without a path");
+  });
+});

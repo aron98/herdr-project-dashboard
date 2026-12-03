@@ -300,7 +300,11 @@ export const spawnExec: Exec = async (argv, options = {}) => {
   let proc: Bun.Subprocess;
   try {
     proc = Bun.spawn([...argv], {
-      stdin: options.interactive ? "inherit" : "ignore",
+      stdin: options.interactive
+        ? "inherit"
+        : options.input !== undefined
+          ? new TextEncoder().encode(options.input)
+          : "ignore",
       stdout: options.interactive ? "inherit" : "pipe",
       stderr: options.interactive ? "inherit" : "pipe",
     });

@@ -1,0 +1,650 @@
+/**
+ * `board engine install --on <node>` (§4.5): puts the engine on an always-on
+ * node over SSH and makes this machine a client of it.
+ *
+ * 1. Asks the node what it is (OS and CPU), whether herdr-core is installed,
+ *    whether programs outlive a logout there (lingering, on Linux), and what
+ *    engine binary and config it has.
+ * 2. Copies the compiled engine to `~/.local/bin/board-engine` there, unless
+ *    the same binary is there already; a new one is tried (`--version`)
+ *    before it replaces the old.
+ * 3. Creates the node's global config if it is missing.
+ * 4. Writes `~/.local/bin/board-engine-start` there, which starts the engine
+ *    as a kept herdr-core terminal, and a startup entry that runs it at boot
+ *    (a systemd user unit on Linux, a launchd agent on macOS).
+ * 5. Starts (or, after an upgrade, restarts) the engine unless the same
+ *    version answers already, and waits until it answers. Only the engine's
+ *    own terminal is touched: agent runs are other terminals (§7.8).
+ * 6. Copies the human token to this machine, printing it the first time,
+ *    and writes `client.toml` (§12.4) with the engine's address.
+ *
+ * Running it again with nothing changed changes nothing.
+ */
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import {
+  CONFIG_DEFAULTS,
+  type GlobalConfig,
+  type Health,
+  parseGlobalConfig,
+} from "@herdr-board/core";
+import { ENGINE_VERSION } from "@herdr-board/engine";
+import { expandHome, resolveBind } from "@herdr-board/engine/main";
+import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
+import { CliError } from "../client.ts";
+import type { CliContext, Exec, ExecResult } from "../context.ts";
+import { spawnExec } from "./nodes.ts";
+
+export const INSTALL_USAGE = `Usage: board engine install --on <node> [--bin <path>] [--bind <ip:port>] [--url <url>]
+
+Installs the engine on an always-on node over SSH (spec §4.5) and makes this
+machine a client of it: copies the binary to ~/.local/bin/board-engine there,
+checks herdr-core and lingering, creates the node's config if it is missing,
+starts the engine as a kept herdr-core terminal, adds a startup entry
+(systemd user unit or launchd agent), copies the human token here (printed
+the first time) and writes ~/.config/herdr-board/client.toml. Run it again
+with a newer binary to upgrade: the engine restarts, agent runs keep going.
+
+--on    The node, as ssh reaches it (a host, user@host or a Host from
+        ~/.ssh/config); it must log in with a key.
+--bin   The engine binary for the node's platform (from bun run
+        build:binaries or a release); default: compiled from this checkout.
+--bind  Where the engine listens, when the node has no config yet (a
+        Tailscale or, with TLS, private address; spec §13.1).
+--url   The engine's address from this machine; default: the config's
+        public_url, else its bind address.`;
+
+/** The SSH options for every call: never ask for a password (spike S6). */
+const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
+/** The node's paths, from its home folder. */
+const BIN = ".local/bin/board-engine";
+const START_SCRIPT = ".local/bin/board-engine-start";
+const CONFIG = ".config/herdr-board/config.toml";
+const TOKEN = ".config/herdr-board/token";
+const SYSTEMD_UNIT = ".config/systemd/user/board-engine.service";
+const SYSTEMD_WANTS = ".config/systemd/user/default.target.wants/board-engine.service";
+export const LAUNCHD_LABEL = "dev.herdr.board-engine";
+const LAUNCHD_AGENT = `Library/LaunchAgents/${LAUNCHD_LABEL}.plist`;
+
+const DEFAULT_WAIT_MS = 30_000;
+const DEFAULT_POLL_MS = 1_000;
+
+/** The platforms the engine is built for (packages/engine/build.ts). */
+export type EngineTarget = "linux-x64" | "linux-arm64" | "darwin-arm64";
+
+/** What the probe found on the node. */
+export interface NodeFacts {
+  home: string;
+  os: string;
+  arch: string;
+  /** herdr-core's `hc`, with its full path; empty when it isn't installed. */
+  hc: string;
+  /** Linux: `loginctl`'s `Linger` for the user. */
+  linger: string;
+  /** The SHA-256 of the installed engine binary; empty when there is none. */
+  engineSha256: string;
+  configExists: boolean;
+}
+
+/** The engine target for a node's `uname -s` and `uname -m`. */
+export function targetFor(os: string, arch: string): EngineTarget | undefined {
+  if (os === "Linux" && (arch === "x86_64" || arch === "amd64")) return "linux-x64";
+  if (os === "Linux" && (arch === "aarch64" || arch === "arm64")) return "linux-arm64";
+  if (os === "Darwin" && arch === "arm64") return "darwin-arm64";
+  return undefined;
+}
+
+/** Quotes a string for `sh`. */
+export function shQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * The node's start script: ends the engine terminal an earlier start left
+ * (after a reboot herdr-core has given it a shell, after an upgrade it runs
+ * the old binary) and starts the engine as a kept terminal without a parent,
+ * as `board engine start` does. Other terminals are left alone.
+ */
+export function startScript(hc: string): string {
+  return `#!/bin/sh
+# Written by \`board engine install\` (spec §4.5), which replaces it on every
+# install; the startup entry runs it at boot. Starts board-engine as a kept
+# herdr-core terminal named board-engine, after ending the one an earlier
+# start left (after a reboot it holds a shell, after an upgrade the old
+# binary). Agent runs are other terminals and are left alone.
+PATH="$HOME/.local/bin:$PATH"
+export PATH
+HC=${shQuote(hc)}
+"$HC" keep board-engine --off >/dev/null 2>&1
+"$HC" kill board-engine >/dev/null 2>&1
+"$HC" rm board-engine >/dev/null 2>&1
+exec "$HC" run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd "$HOME" -- "$HOME/${BIN}"
+`;
+}
+
+/**
+ * The systemd user unit: runs the start script once at boot (lingering
+ * starts the user's manager without a login). `KillMode=process` and
+ * `RemainAfterExit` leave the herdr-core it may start running.
+ */
+export function systemdUnit(): string {
+  return `# Written by \`board engine install\` (spec §4.5).
+[Unit]
+Description=Herdr board engine, as a kept herdr-core terminal
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+KillMode=process
+ExecStart=/bin/sh %h/${START_SCRIPT}
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+/** The launchd agent: runs the start script at login. */
+export function launchdAgent(home: string): string {
+  const script = xmlEscape(`${home}/${START_SCRIPT}`);
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by board engine install (spec §4.5). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>${script}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>AbandonProcessGroup</key>
+  <true/>
+</dict>
+</plist>
+`;
+}
+
+/** The global config `install` creates on a node without one (§12.1). */
+export function nodeConfig(bind: string): string {
+  return (
+    "# The board's global config (spec §12.1), written by board engine install.\n" +
+    "# Every other setting has its default.\n" +
+    `data_dir = ${JSON.stringify(CONFIG_DEFAULTS.data_dir)}\n` +
+    `bind = ${JSON.stringify(bind)}\n`
+  );
+}
+
+/** Runs shell scripts on the node and copies files to it, over SSH. */
+class Node {
+  constructor(
+    readonly name: string,
+    private readonly exec: Exec,
+  ) {}
+
+  /** Runs `script` with the node's `sh`; returns what it printed. */
+  async sh(script: string, what: string): Promise<string> {
+    const result = await this.run(script);
+    if (result.code !== 0) throw new CliError(`${what} on ${this.name} failed: ${why(result)}`);
+    return result.stdout;
+  }
+
+  run(script: string): Promise<ExecResult> {
+    return this.exec(["ssh", ...SSH_OPTIONS, this.name, "sh", "-s"], {
+      input: script,
+      timeoutMs: 60_000,
+    });
+  }
+
+  /** Copies a local file to a path from the node's home folder. */
+  async copy(local: string, path: string): Promise<void> {
+    const result = await this.exec(["scp", "-q", ...SSH_OPTIONS, local, `${this.name}:${path}`], {
+      timeoutMs: 600_000,
+    });
+    if (result.code !== 0) {
+      throw new CliError(`copying ${local} to ${this.name} failed: ${why(result)}`);
+    }
+  }
+}
+
+function why(result: ExecResult): string {
+  const text = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-5).join("\n");
+  return text || `exit code ${result.code}`;
+}
+
+const PROBE = `PATH="$HOME/.local/bin:$PATH"
+echo "home=$HOME"
+echo "os=$(uname -s)"
+echo "arch=$(uname -m)"
+echo "hc=$(command -v hc || true)"
+if [ "$(uname -s)" = Linux ]; then
+  echo "linger=$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null || true)"
+fi
+f="$HOME/${BIN}"
+if [ -f "$f" ]; then
+  echo "engine_sha256=$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)"
+fi
+if [ -f "$HOME/${CONFIG}" ]; then echo "config=yes"; else echo "config=no"; fi
+`;
+
+async function probe(node: Node): Promise<NodeFacts> {
+  const result = await node.run(PROBE);
+  if (result.code !== 0) {
+    throw new CliError(
+      `can't run commands on ${node.name} over SSH: ${why(result)}\n` +
+        `board engine install logs in with a key (for example: ssh-copy-id ${node.name}).`,
+    );
+  }
+  const facts = new Map<string, string>();
+  for (const line of result.stdout.split("\n")) {
+    const at = line.indexOf("=");
+    if (at > 0) facts.set(line.slice(0, at), line.slice(at + 1).trim());
+  }
+  const home = facts.get("home") ?? "";
+  if (!home.startsWith("/")) throw new CliError(`${node.name} didn't say its home folder`);
+  return {
+    home,
+    os: facts.get("os") ?? "",
+    arch: facts.get("arch") ?? "",
+    hc: facts.get("hc") ?? "",
+    linger: facts.get("linger") ?? "",
+    engineSha256: facts.get("engine_sha256") ?? "",
+    configExists: facts.get("config") === "yes",
+  };
+}
+
+export async function engineInstall(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, { on: "string", bin: "string", bind: "string", url: "string" });
+  positionals(args, [], INSTALL_USAGE);
+  const name = args.strings.get("on");
+  if (!name) throw new UsageError(`engine install needs --on <node>\n\n${INSTALL_USAGE}`);
+  const say = (text: string) => {
+    if (!context.json) context.out(text);
+  };
+  const node = new Node(name, context.exec ?? spawnExec);
+
+  // 1. The node.
+  const facts = await probe(node);
+  const target = targetFor(facts.os, facts.arch);
+  if (!target) {
+    throw new CliError(
+      `${name} is ${facts.os} on ${facts.arch}; the engine is built for Linux x64, ` +
+        "Linux arm64 and macOS arm64",
+    );
+  }
+  if (!facts.hc) {
+    throw new CliError(
+      `herdr-core isn't installed on ${name} (no hc on the PATH there); install it first`,
+    );
+  }
+  if (facts.os === "Linux" && facts.linger !== "yes") {
+    throw new CliError(
+      `${name} ends a user's programs when they log out (systemd lingering is off), which ` +
+        `would stop the engine; turn it on there with: sudo loginctl enable-linger $(id -un)`,
+    );
+  }
+  say(`${name}: ${target}, herdr-core at ${facts.hc}`);
+
+  // 2. The binary.
+  const bin = await engineBinary(args, context, target, say);
+  const binSha256 = createHash("sha256")
+    .update(await readFile(bin))
+    .digest("hex");
+  let version: string;
+  const binaryChanged = binSha256 !== facts.engineSha256;
+  if (binaryChanged) {
+    await node.sh(`mkdir -p "$HOME/.local/bin"\nrm -f "$HOME/${BIN}.new"\n`, "making ~/.local/bin");
+    await node.copy(bin, `${BIN}.new`);
+    // Tried before it replaces the old: a binary for another platform fails here.
+    const tried = await node.run(`chmod 755 "$HOME/${BIN}.new"\n"$HOME/${BIN}.new" --version\n`);
+    if (tried.code !== 0) {
+      await node.run(`rm -f "$HOME/${BIN}.new"\n`);
+      throw new CliError(`${bin} doesn't run on ${name} (${target}): ${why(tried)}`);
+    }
+    version = tried.stdout.trim();
+    // A running engine keeps the file it started from.
+    await node.sh(`mv -f "$HOME/${BIN}.new" "$HOME/${BIN}"\n`, "replacing the engine binary");
+    say(`${facts.engineSha256 ? "Replaced" : "Copied"} ~/${BIN} on ${name} (version ${version})`);
+  } else {
+    version = (await node.sh(`"$HOME/${BIN}" --version\n`, "running board-engine")).trim();
+    say(`~/${BIN} on ${name} is this binary already (version ${version})`);
+  }
+
+  // 3. The node's config.
+  const global = await nodeGlobalConfig(node, facts, args.strings.get("bind"));
+  if (!facts.configExists) say(`Created ~/${CONFIG} on ${name}`);
+  const url = clientUrl(name, global, args.strings.get("url"));
+
+  // 4. Start script and startup entry.
+  const startup = facts.os === "Darwin" ? LAUNCHD_AGENT : SYSTEMD_UNIT;
+  await node.sh(startupFiles(facts), "writing the start script and startup entry");
+  say(
+    facts.os === "Darwin"
+      ? `Startup entry: ~/${startup} (a launchd agent; it runs at login, so keep ${name} logged in)`
+      : `Startup entry: ~/${startup} (a systemd user unit, enabled)`,
+  );
+
+  // 5. The engine.
+  const fetcher = context.fetch ?? fetch;
+  let token = await remoteToken(node);
+  const answering = token ? await health(fetcher, url, token) : undefined;
+  const restart = binaryChanged || answering?.version !== version;
+  if (restart) {
+    await node.sh(`sh "$HOME/${START_SCRIPT}"\n`, "starting board-engine");
+    token = await waitUntilUp(context, node, url, version, facts.hc);
+    say(
+      `${answering ? "Restarted" : "Started"} board-engine ${version} on ${name}, answering at ${url}`,
+    );
+  } else {
+    say(`board-engine ${version} is running on ${name}, answering at ${url}`);
+  }
+  if (!token) throw new CliError(`can't read ~/${TOKEN} on ${name}`);
+
+  // 6. Token and client config on this machine.
+  const local = await writeClientFiles(context, name, url, token);
+  if (local.tokenChanged) {
+    say(`Human token (shown once; kept in ${local.tokenPath}):\n  ${token}`);
+  }
+  say(`${local.clientChanged ? "Wrote" : "Kept"} ${local.clientPath} (url = ${url})`);
+  if (context.json) {
+    context.out(
+      JSON.stringify({
+        node: name,
+        target,
+        version,
+        binary: binaryChanged ? (facts.engineSha256 ? "replaced" : "copied") : "unchanged",
+        config: facts.configExists ? "kept" : "created",
+        startup: `~/${startup}`,
+        engine: restart ? (answering ? "restarted" : "started") : "running",
+        url,
+        token: local.tokenChanged ? token : null,
+        token_file: local.tokenPath,
+        client_config: local.clientChanged ? "written" : "kept",
+      }),
+    );
+  }
+  return 0;
+}
+
+/** The binary to install: `--bin`, else one compiled from this checkout for the target. */
+async function engineBinary(
+  args: ParsedArgs,
+  context: CliContext,
+  target: EngineTarget,
+  say: (text: string) => void,
+): Promise<string> {
+  const given = args.strings.get("bin");
+  if (given !== undefined) return resolve(context.cwd, expandHome(given, context.home));
+  say(`Compiling board-engine ${ENGINE_VERSION} for ${target} …`);
+  return (context.buildEngine ?? compileEngine)(target);
+}
+
+/** Compiles the engine for `target` into a temporary folder (packages/engine/build.ts). */
+async function compileEngine(target: EngineTarget): Promise<string> {
+  const { build } = await import("@herdr-board/engine/build");
+  const outdir = await mkdtemp(join(tmpdir(), "board-engine-"));
+  const [path] = await build({ version: ENGINE_VERSION, targets: [target], outdir });
+  if (!path) throw new CliError(`compiling board-engine for ${target} gave no binary`);
+  return path;
+}
+
+/** Reads the node's config, or creates it with `--bind`. */
+async function nodeGlobalConfig(
+  node: Node,
+  facts: NodeFacts,
+  bind: string | undefined,
+): Promise<GlobalConfig> {
+  let text: string;
+  if (facts.configExists) {
+    if (bind !== undefined) {
+      throw new CliError(
+        `~/${CONFIG} on ${node.name} exists already; set bind in it instead of --bind`,
+      );
+    }
+    text = await node.sh(`cat "$HOME/${CONFIG}"\n`, `reading ~/${CONFIG}`);
+  } else {
+    if (bind === undefined) {
+      throw new CliError(
+        `${node.name} has no ~/${CONFIG}; name the address the engine listens on there with ` +
+          "--bind (for example its Tailscale address, --bind 100.64.0.5:7317)",
+      );
+    }
+    try {
+      // Without TLS: a config that sets it is written by hand first.
+      resolveBind(bind, { tls: false });
+    } catch (error) {
+      throw new CliError(error instanceof Error ? error.message : String(error));
+    }
+    text = nodeConfig(bind);
+    // Created only if it is still missing.
+    await node.sh(
+      `mkdir -p "$HOME/.config/herdr-board"\n` +
+        `[ -f "$HOME/${CONFIG}" ] || cat > "$HOME/${CONFIG}" <<'BOARD_EOF'\n${text}BOARD_EOF\n`,
+      `creating ~/${CONFIG}`,
+    );
+  }
+  const parsed = parseGlobalConfig(text);
+  if (!parsed.ok) {
+    const issues = parsed.issues.map((i) => (i.path ? `${i.path}: ${i.message}` : i.message));
+    throw new CliError(`~/${CONFIG} on ${node.name}: ${issues.join("; ")}`);
+  }
+  return parsed.value;
+}
+
+/** The engine's address from this machine: `--url`, else `public_url`, else `bind`. */
+export function clientUrl(node: string, global: GlobalConfig, given: string | undefined): string {
+  const explicit = given ?? global.public_url;
+  if (explicit !== undefined) {
+    let parsed: URL;
+    try {
+      parsed = new URL(explicit);
+    } catch {
+      throw new CliError(`${explicit} isn't a URL`);
+    }
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.pathname !== "/" ||
+      parsed.search !== "" ||
+      parsed.hash !== ""
+    ) {
+      throw new CliError(`${explicit} must be http(s)://host:port, without a path`);
+    }
+    return parsed.origin;
+  }
+  const bind = global.bind ?? CONFIG_DEFAULTS.bind;
+  // The TLS files are the node's: the engine there checks them.
+  const https = Boolean(global.tls_cert && global.tls_key);
+  let host: string;
+  let port: number;
+  try {
+    const address = resolveBind(bind, {
+      allowPublicBind: global.allow_public_bind ?? false,
+      tls: https,
+    });
+    host = address.hostname;
+    port = address.port;
+    if (address.scope === "loopback") throw new Error("loopback");
+  } catch {
+    throw new CliError(
+      `the engine on ${node} listens on ${bind}, which this machine can't reach as it is; ` +
+        "name its address from here with --url (or set public_url in its config)",
+    );
+  }
+  if (host === "0.0.0.0" || host === "::") {
+    throw new CliError(
+      `the engine on ${node} listens on every address (${bind}); name the one to use from ` +
+        "here with --url (or set public_url in its config)",
+    );
+  }
+  const shown = host.includes(":") ? `[${host}]` : host;
+  return `${https ? "https" : "http"}://${shown}:${port}`;
+}
+
+function startupFiles(facts: NodeFacts): string {
+  const lines = [
+    "set -e",
+    `mkdir -p "$HOME/.local/bin"`,
+    `cat > "$HOME/${START_SCRIPT}.new" <<'BOARD_EOF'`,
+    `${startScript(facts.hc)}BOARD_EOF`,
+    `chmod 755 "$HOME/${START_SCRIPT}.new"`,
+    `mv -f "$HOME/${START_SCRIPT}.new" "$HOME/${START_SCRIPT}"`,
+  ];
+  if (facts.os === "Darwin") {
+    lines.push(
+      `mkdir -p "$HOME/Library/LaunchAgents"`,
+      `cat > "$HOME/${LAUNCHD_AGENT}" <<'BOARD_EOF'`,
+      `${launchdAgent(facts.home)}BOARD_EOF`,
+    );
+  } else {
+    // Enabled as `systemctl --user enable` would, which also works while
+    // this login has no user manager to talk to.
+    lines.push(
+      `mkdir -p "$HOME/.config/systemd/user/default.target.wants"`,
+      `cat > "$HOME/${SYSTEMD_UNIT}" <<'BOARD_EOF'`,
+      `${systemdUnit()}BOARD_EOF`,
+      `ln -sf ../board-engine.service "$HOME/${SYSTEMD_WANTS}"`,
+      "systemctl --user daemon-reload >/dev/null 2>&1 || true",
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** The node's human token, once the engine has written it. */
+async function remoteToken(node: Node): Promise<string | undefined> {
+  const result = await node.run(`cat "$HOME/${TOKEN}" 2>/dev/null || true\n`);
+  const token = result.code === 0 ? result.stdout.trim() : "";
+  return token === "" ? undefined : token;
+}
+
+async function health(
+  fetcher: typeof fetch,
+  url: string,
+  token: string,
+): Promise<Health | undefined> {
+  try {
+    const response = await fetcher(`${url}/v1/health`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    return response.ok ? ((await response.json()) as Health) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Waits until the engine answers at `url` with `version`, or its terminal
+ * ends (then its output is the error). Returns the human token.
+ */
+async function waitUntilUp(
+  context: CliContext,
+  node: Node,
+  url: string,
+  version: string,
+  hc: string,
+): Promise<string> {
+  const fetcher = context.fetch ?? fetch;
+  const timeout = context.startTimeoutMs ?? DEFAULT_WAIT_MS;
+  const poll = context.startPollMs ?? DEFAULT_POLL_MS;
+  const until = Date.now() + timeout;
+  let token: string | undefined;
+  let last = "";
+  for (;;) {
+    token ??= await remoteToken(node);
+    if (token) {
+      try {
+        const response = await fetcher(`${url}/v1/health`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        if (response.ok) {
+          const answer = (await response.json()) as Health;
+          if (answer.version === version) return token;
+          last = `version ${answer.version} answers`;
+        } else {
+          last = `HTTP ${response.status}`;
+        }
+      } catch (error) {
+        last = error instanceof Error ? error.message : String(error);
+      }
+    } else {
+      last = `no ~/${TOKEN} yet`;
+    }
+    const ended = await engineEnded(node, hc);
+    if (ended !== undefined) {
+      throw new CliError(`board-engine on ${node.name} ended${ended ? `:\n${ended}` : ""}`);
+    }
+    if (Date.now() >= until) {
+      throw new CliError(
+        `board-engine on ${node.name} didn't answer at ${url} within ` +
+          `${Math.round(timeout / 1000)} s (${last}); look at its terminal there ` +
+          "(hc read board-engine)",
+      );
+    }
+    await Bun.sleep(poll);
+  }
+}
+
+/** The engine terminal's output if it has ended; `undefined` while it runs. */
+async function engineEnded(node: Node, hc: string): Promise<string | undefined> {
+  const listed = await node.run(`${shQuote(hc)} ls --all --label board.engine=1 --json\n`);
+  if (listed.code !== 0) return undefined;
+  let terminals: { address?: string; name?: string; state?: string }[];
+  try {
+    terminals = (JSON.parse(listed.stdout) as { terminals?: typeof terminals }).terminals ?? [];
+  } catch {
+    return undefined;
+  }
+  const engine = terminals.filter((t) => t.name === "board-engine");
+  if (engine.some((t) => t.state !== "finished")) return undefined;
+  const address = engine.at(-1)?.address;
+  if (!address) return "";
+  const read = await node.run(`${shQuote(hc)} read ${shQuote(address)} 2>&1 | tail -n 30\n`);
+  return read.stdout.trim();
+}
+
+/** Writes the token file and `client.toml` on this machine where they differ. */
+async function writeClientFiles(
+  context: CliContext,
+  node: string,
+  url: string,
+  token: string,
+): Promise<{
+  tokenPath: string;
+  tokenChanged: boolean;
+  clientPath: string;
+  clientChanged: boolean;
+}> {
+  await mkdir(context.configDir, { recursive: true });
+  const tokenPath = join(context.configDir, `${node.replace(/[^A-Za-z0-9._-]/g, "_")}.token`);
+  const tokenChanged = (await readOptional(tokenPath))?.trim() !== token;
+  if (tokenChanged) await writeFile(tokenPath, `${token}\n`, { mode: 0o600 });
+  const fromHome = relative(context.home, tokenPath);
+  const tokenFile = fromHome.startsWith("..") || fromHome === "" ? tokenPath : `~/${fromHome}`;
+  const clientPath = join(context.configDir, "client.toml");
+  const client =
+    `# Written by board engine install --on ${node} (spec §4.5, §12.4).\n` +
+    `url = ${JSON.stringify(url)}\n` +
+    `token_file = ${JSON.stringify(tokenFile)}\n`;
+  const clientChanged = (await readOptional(clientPath)) !== client;
+  if (clientChanged) await writeFile(clientPath, client);
+  return { tokenPath, tokenChanged, clientPath, clientChanged };
+}
+
+async function readOptional(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function xmlEscape(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}

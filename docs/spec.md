@@ -573,25 +573,38 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
 (§4.3).
 
 **On an always-on node** (remote control):
-1. `board engine install --on <node>` copies the compiled engine binary to the
-   node (`~/.local/bin/board-engine`), checks that herdr-core is installed and
-   that the node keeps programs running after logout (lingering on Linux), and
-   creates the global config there if missing.
+1. `board engine install --on <node>` works over SSH with a key (`<node>` is
+   a host, `user@host` or a `Host` from `~/.ssh/config`). It copies the
+   compiled engine binary to the node (`~/.local/bin/board-engine`; `--bin`
+   names it, else it is compiled from the checkout for the node's platform),
+   tries it there (`--version`) before it replaces an installed one, checks
+   that herdr-core is installed and that the node keeps programs running
+   after logout (lingering on Linux), and creates the global config there if
+   missing, with the address the engine listens on (`--bind`, required then).
 2. It starts the engine there as a kept herdr-core terminal, as above. The
    terminal survives SSH disconnects and is restarted as a shell after a crash
-   or reboot, so `install` also adds a startup entry (a systemd user unit on
-   Linux, a launchd agent on macOS) that runs `board engine start` at boot.
-3. It prints the human token once and writes the client config on the
-   person's computer (`~/.config/herdr-board/client.toml`, §12.4) with the
-   node's private address.
+   or reboot, so `install` also writes a start script
+   (`~/.local/bin/board-engine-start`: it ends the engine terminal an earlier
+   start left and starts the engine as `board engine start` does, since the
+   node has no `board`) and a startup entry that runs it at boot (a systemd
+   user unit on Linux, enabled; a launchd agent on macOS, which runs at
+   login). If the same version answers already, nothing is restarted.
+3. It copies the human token to the person's computer
+   (`~/.config/herdr-board/<node>.token`), printing it the first time, and
+   writes the client config there (`~/.config/herdr-board/client.toml`,
+   §12.4) with the node's private address: `--url`, else the node config's
+   `public_url`, else its `bind` address (a loopback or unspecified one is
+   refused).
 4. Moving from single node to remote control: `board engine move --to <node>`
    stops the local engine, copies the data folder to the node (it is a git
    repo, so this is a push), starts the engine there, and updates the client
    config.
 
 **Upgrades:** `board engine install --on <node>` with a newer binary replaces
-it and restarts the engine. Runs are not affected: they are separate
-terminals, and the engine reconciles them at start-up (§7.8).
+it and restarts the engine; only the engine's own terminal is ended. Runs are
+not affected: they are separate terminals, and the engine reconciles them at
+start-up (§7.8). Running `install` again with nothing changed changes
+nothing.
 
 ---
 

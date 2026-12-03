@@ -31,6 +31,8 @@ import { Store, type StoreOptions } from "./store/store.ts";
 import { pruneStoredInbox } from "./views/inbox.ts";
 import { embeddedWebBundle } from "./web-bundle.ts" with { type: "macro" };
 
+export { resolveBind };
+
 /** The web board (§3.4), built when this module is bundled or loaded. */
 const WEB_BUNDLE: WebBundle = embeddedWebBundle();
 
