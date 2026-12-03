@@ -4,7 +4,7 @@
  * what they do to a real clone.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { GlobalConfig } from "@herdr-board/core";
 import { type FakeCall, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
@@ -316,7 +316,8 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
   }
 
   beforeEach(async () => {
-    root = await tempDir();
+    // Resolved, as git reports it (on macOS the temporary folder is behind a symlink).
+    root = await realpath(await tempDir());
     home = join(root, "home");
     origin = join(root, "origin");
     await must(["mkdir", "-p", home, origin]);
