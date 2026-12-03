@@ -2,29 +2,38 @@
  * The write endpoints for the person (§13.3), with the human token: create
  * and change projects and tickets, move tickets (actor `human`, §6.2),
  * replace a project's workflow (validated, §6.4) and dismiss inbox items.
+ * An implementation run's token creates discovered tickets (§9.2).
  *
  * Every write goes through the store's queue (§5.6) and is committed with the
- * author `human`; tickets a workflow change moves are committed as `system`.
+ * author `human`; tickets a workflow change moves are committed as `system`,
+ * and discovered tickets (or their comments) as the run.
  */
 import {
   canTransition,
   checkDependsOn,
+  discoveredByRun,
+  discoveryState,
   dismissInboxItem,
+  findDuplicate,
   isValidParentType,
+  maxDiscoveredPerRun,
   type Project,
   type ProjectConfig,
+  type Run,
   type State,
   type Ticket,
   TicketSchema,
   type TicketType,
   WorkflowFileSchema,
+  withDiscoveryComment,
 } from "@herdr-board/core";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
+import type { Author } from "../store/commits.ts";
 import type { Store, WriteProblem } from "../store/store.ts";
 import { inboxItems, prunedInbox, pruneStoredInbox } from "../views/inbox.ts";
 import { ticketDetail, transitionContext } from "../views/tickets.ts";
-import { ApiError, badRequest, json, notFound, readJson } from "./errors.ts";
+import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
 import { findTicketOr404, settings, workflowView } from "./read.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
@@ -101,26 +110,23 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     });
   });
 
-  router.post("/v1/projects/:slug/tickets", async ({ params, request }) => {
-    const project = projectOr404(store, params.slug);
-    const body = await readObject(request);
-    const at = now().toISOString();
-    const ticket = await store.createTicket(
-      project.slug,
-      (key) => {
-        const current = projectOr404(store, project.slug);
-        const status = createStatus(current, body.status);
-        // `null` leaves a field out, as it clears one in a change.
-        const fields = Object.fromEntries(
-          Object.entries(ticketFields(body, ["status"])).filter(([, v]) => v !== null),
-        );
-        const draft = { ...fields, key, status, body: fields.body ?? "", created: at, updated: at };
-        return checkTicket(store, current, draft, undefined);
-      },
-      "human",
-    );
-    return json(detail(store, project.slug, ticket), 201);
-  });
+  router.post(
+    "/v1/projects/:slug/tickets",
+    async ({ params, request, caller }) => {
+      const project = projectOr404(store, params.slug);
+      const body = await readObject(request);
+      if (caller?.type === "run") {
+        return discoveredTicket(store, project.slug, body, caller.run, now());
+      }
+      if ("discovered_from" in body) {
+        throw invalid("invalid_ticket", "only an agent run creates discovered tickets", [
+          { field: "discovered_from", message: "set by an agent run's token (§9.2)" },
+        ]);
+      }
+      return createdTicket(store, project.slug, body, now());
+    },
+    { runToken: true },
+  );
 
   router.patch("/v1/tickets/:key", async ({ params, request }) => {
     const project = ticketProjectOr404(store, params.key);
@@ -214,6 +220,143 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     });
     return json({ id, dismissed_at: dismissedAt });
   });
+}
+
+/** A ticket the person creates (§13.3), in the state they name or the default one. */
+async function createdTicket(
+  store: Store,
+  slug: string,
+  body: Record<string, unknown>,
+  at: Date,
+): Promise<Response> {
+  const created = at.toISOString();
+  const ticket = await store.createTicket(
+    slug,
+    (key) => {
+      const current = projectOr404(store, slug);
+      const status = createStatus(current, body.status);
+      const draft = { ...newFields(body, ["status"]), key, status, created, updated: created };
+      return checkTicket(store, current, draft, undefined);
+    },
+    "human",
+  );
+  return json(detail(store, slug, ticket), 201);
+}
+
+/** Thrown inside the store's queue when a discovered ticket is a probable duplicate. */
+class DuplicateFound {
+  constructor(readonly key: string) {}
+}
+
+/**
+ * A ticket an implementation run discovered (§9.2): `discovered_from` must
+ * name the run's ticket, and it starts in the triage state whatever `status`
+ * says. A probable duplicate of an open ticket (same normalised title) is
+ * added to that ticket as a comment instead, and answers `200` with that
+ * ticket and `duplicate: true`. A run that has already discovered
+ * `max_discovered_per_run` tickets is refused with a 409
+ * `discovery_limit_reached`. The checks run in the store's queue with the
+ * write, so two requests at once can't both pass them.
+ */
+async function discoveredTicket(
+  store: Store,
+  slug: string,
+  body: Record<string, unknown>,
+  caller: Run,
+  at: Date,
+): Promise<Response> {
+  if (caller.kind !== "implement") {
+    throw forbidden(`a ${caller.kind} run can't create tickets`, "run_token_refused", {
+      run: caller.id,
+    });
+  }
+  const from = body.discovered_from;
+  if (from === undefined || from === null) {
+    throw invalid("invalid_ticket", "a run creates discovered tickets only", [
+      { field: "discovered_from", message: `required: the run's ticket, ${caller.ticket}` },
+    ]);
+  }
+  if (from !== caller.ticket) {
+    throw forbidden(
+      `run ${caller.id} discovers tickets only from its own ticket, ${caller.ticket}`,
+      "run_token_refused",
+      { run: caller.id },
+    );
+  }
+  // An implementation run always has a ticket (§5.3), and `from` names it.
+  const fromKey = caller.ticket as string;
+  const author: Author = `agent:${caller.id}`;
+  const created = at.toISOString();
+  try {
+    const ticket = await store.createTicket(
+      slug,
+      (key) => {
+        const current = projectOr404(store, slug);
+        const run = store.run(caller.id) ?? caller;
+        const status = discoveryState(current.workflow);
+        if (status === undefined) {
+          throw new Error(`project ${slug}'s workflow has no todo state`);
+        }
+        const draft = {
+          ...newFields(body, ["status", "discovered_from"]),
+          key,
+          status,
+          discovered_from: fromKey,
+          created,
+          updated: created,
+        };
+        const ticket = checkTicket(store, current, draft, undefined);
+        const tickets = store.tickets(slug);
+        const duplicate = findDuplicate(tickets, current.workflow, ticket.title);
+        if (duplicate) throw new DuplicateFound(duplicate.key);
+        const limit = maxDiscoveredPerRun(current, store.global);
+        const count = discoveredByRun(tickets, run);
+        if (count >= limit) {
+          throw new ApiError(
+            409,
+            "discovery_limit_reached",
+            `run ${run.id} has discovered ${count} tickets, its limit (max_discovered_per_run = ${limit})`,
+            { run: run.id, limit },
+          );
+        }
+        return ticket;
+      },
+      author,
+    );
+    return json({ ...detail(store, slug, ticket), duplicate: false }, 201);
+  } catch (error) {
+    if (!(error instanceof DuplicateFound)) throw error;
+    const title = typeof body.title === "string" ? body.title : "";
+    const text = typeof body.body === "string" ? body.body : "";
+    const ticket = await store.updateTicket(
+      slug,
+      error.key,
+      (current) => ({
+        ...current,
+        body: withDiscoveryComment(current.body, {
+          at: created,
+          run: caller.id,
+          from: fromKey,
+          title,
+          body: text,
+        }),
+        updated: created,
+      }),
+      author,
+    );
+    return json({ ...detail(store, slug, ticket), duplicate: true });
+  }
+}
+
+/** The fields of a new ticket's request: editable ones and `also`; `null` leaves one out. */
+function newFields(
+  body: Record<string, unknown>,
+  also: readonly string[],
+): Record<string, unknown> {
+  const fields = Object.fromEntries(
+    Object.entries(ticketFields(body, also)).filter(([, v]) => v !== null),
+  );
+  return { ...fields, body: fields.body ?? "" };
 }
 
 /**
