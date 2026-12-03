@@ -45,7 +45,7 @@ bun packages/cli/main.ts --help   # the board CLI from a checkout
 
 In a checkout, `board engine start --bin <path>` names the engine program
 when `board-engine` isn't on the `PATH` (for example a script that runs
-`bun packages/engine/main.ts`).
+`bun packages/engine/bin.ts`).
 
 `board engine install --on <node>` puts the engine on an always-on machine
 over SSH (spec §4.5): it compiles the binary for the node's platform from the
@@ -64,7 +64,7 @@ with an empty temporary data folder; install the browsers once with
 in memory and `bun build --compile` embeds it in the binary, so there is no
 separate build step.
 
-`bun run build:binaries` compiles the engine (`packages/engine/main.ts`) with
+`bun run build:binaries` compiles the engine (`packages/engine/bin.ts`) with
 `bun build --compile` into `dist/board-engine-<os>-<arch>`; `--target
 linux-x64` builds one, `--tag v0.10.0` sets the version it reports. Pushing a
 `v*` tag runs the [release workflow](.github/workflows/release.yml), which

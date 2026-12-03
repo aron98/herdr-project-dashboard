@@ -1,6 +1,6 @@
 /**
- * `board-engine`: the engine's entry point, compiled into one binary per
- * platform (plan M10, spec §4.5). It reads the global config (§12.1), opens
+ * `board-engine`: the engine, compiled into one binary per platform (plan
+ * M10, spec §4.5) from `bin.ts`, which runs {@link main}. It reads the global config (§12.1), opens
  * the data folder (§5.1), moves tickets out of states their workflow no
  * longer has (§6.4), prunes the stored inbox (§11), loads or creates the
  * human token (§13.2), starts the node checks (§4.3), serves the API
@@ -302,8 +302,4 @@ export async function main(argv: readonly string[]): Promise<number> {
   console.log(`board-engine: ${signal}, stopping`);
   await engine.stop();
   return 0;
-}
-
-if (import.meta.main) {
-  process.exit(await main(process.argv.slice(2)));
 }

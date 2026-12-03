@@ -13,12 +13,13 @@ describe("build targets", () => {
     ]);
   });
 
-  test("compiles main.ts for the Bun target with the version defined", () => {
+  test("compiles bin.ts for the Bun target with the version defined", () => {
     const args = buildArgs("linux-arm64", "0.10.1", "/out/board-engine-linux-arm64");
     expect(args).toContain("--compile");
     expect(args).toContain("--target=bun-linux-arm64");
     expect(args).toContain('--define=BOARD_ENGINE_VERSION="0.10.1"');
     expect(args).toContain(ENTRY);
+    expect(ENTRY.endsWith("/bin.ts")).toBe(true);
     expect(args).toContain("--outfile=/out/board-engine-linux-arm64");
   });
 });
