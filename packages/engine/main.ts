@@ -39,8 +39,8 @@ const WEB_BUNDLE: WebBundle = embeddedWebBundle();
 export const USAGE = `Usage: board-engine [--version | --help]
 
 Runs the Herdr board engine: reads ~/.config/herdr-board/config.toml, opens
-the data folder and serves the API until it gets SIGINT or SIGTERM. Start it
-with \`board engine start\`.`;
+the data folder and serves the API until it gets SIGINT, SIGTERM or SIGHUP.
+Start it with \`board engine start\`.`;
 
 export class ConfigError extends Error {
   constructor(
@@ -298,6 +298,9 @@ export async function main(argv: readonly string[]): Promise<number> {
   const signal = await new Promise<string>((resolve) => {
     process.once("SIGINT", () => resolve("SIGINT"));
     process.once("SIGTERM", () => resolve("SIGTERM"));
+    // `hc kill` hangs the terminal up first (§4.5): stop as cleanly, so
+    // pending changes are committed (§5.6).
+    process.once("SIGHUP", () => resolve("SIGHUP"));
   });
   console.log(`board-engine: ${signal}, stopping`);
   await engine.stop();
