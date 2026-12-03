@@ -1,8 +1,9 @@
 /**
  * Builds the web board (§3.4) with `Bun.build` into static files held in
- * memory: `index.html` plus hashed scripts and styles under `assets/`. The
- * engine embeds the result in its binary through a Bun macro
- * (`packages/engine/web-bundle.ts`), so nothing is written to disk.
+ * memory: `index.html` plus hashed scripts and styles under `assets/`, and
+ * the web app manifest and its icon. The engine embeds the result in its
+ * binary through a Bun macro (`packages/engine/web-bundle.ts`), so nothing is
+ * written to disk.
  */
 import { join } from "node:path";
 
@@ -23,6 +24,15 @@ export const INDEX = "index.html";
 export const ASSETS_DIR = "assets";
 
 const ENTRY = join(import.meta.dir, "src", "main.tsx");
+
+/** Files served as they are, at the top level: the web app manifest and its icon (§3.4). */
+const STATIC_DIR = join(import.meta.dir, "static");
+
+/** The web app manifest, so the board can be added to a phone's home screen (§3.4). */
+export const MANIFEST = "manifest.webmanifest";
+/** The board's icon: the manifest's, the tab's and the notifications'. */
+export const ICON = "icon.svg";
+export const STATIC_FILES: readonly string[] = [MANIFEST, ICON];
 
 /** Builds the web board. Throws with Bun's messages when the build fails. */
 export async function buildWebBundle(): Promise<WebBundle> {
@@ -51,6 +61,9 @@ export async function buildWebBundle(): Promise<WebBundle> {
     files[path] = { type: mediaType(path), body: await output.text() };
     if (output.kind === "entry-point" && path.endsWith(".js")) scripts.push(path);
     if (path.endsWith(".css")) styles.push(path);
+  }
+  for (const name of STATIC_FILES) {
+    files[name] = { type: mediaType(name), body: await Bun.file(join(STATIC_DIR, name)).text() };
   }
   files[INDEX] = { type: mediaType(INDEX), body: indexHtml(scripts, styles) };
   return { files };
@@ -84,7 +97,12 @@ export function indexHtml(scripts: readonly string[], styles: readonly string[])
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="color-scheme" content="light dark">',
+    '<meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">',
+    '<meta name="theme-color" content="#151b23" media="(prefers-color-scheme: dark)">',
     "<title>Herdr Board</title>",
+    `<link rel="manifest" href="/${MANIFEST}">`,
+    `<link rel="icon" href="/${ICON}" type="image/svg+xml">`,
+    `<link rel="apple-touch-icon" href="/${ICON}">`,
     ...styles.map((path) => `<link rel="stylesheet" href="/${path}">`),
     ...scripts.map((path) => `<script type="module" src="/${path}"></script>`),
     "</head>",
@@ -103,6 +121,7 @@ export function mediaType(path: string): string {
   if (path.endsWith(".js")) return "text/javascript; charset=utf-8";
   if (path.endsWith(".css")) return "text/css; charset=utf-8";
   if (path.endsWith(".json")) return "application/json; charset=utf-8";
+  if (path.endsWith(".webmanifest")) return "application/manifest+json; charset=utf-8";
   if (path.endsWith(".svg")) return "image/svg+xml";
   return "application/octet-stream";
 }

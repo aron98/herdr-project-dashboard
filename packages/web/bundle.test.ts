@@ -3,9 +3,12 @@ import {
   ASSETS_DIR,
   buildWebBundle,
   buildWebBundleSync,
+  ICON,
   INDEX,
   indexHtml,
+  MANIFEST,
   mediaType,
+  STATIC_FILES,
   type WebBundle,
   type WebFile,
 } from "./bundle.ts";
@@ -25,13 +28,15 @@ describe("buildWebBundle", () => {
     const assets = paths.filter((p) => p !== INDEX);
     expect(assets.some((p) => /^assets\/main-[a-z0-9]+\.js$/.test(p))).toBe(true);
     expect(assets.some((p) => /^assets\/main-[a-z0-9]+\.css$/.test(p))).toBe(true);
-    for (const path of assets) expect(path.startsWith(`${ASSETS_DIR}/`)).toBe(true);
+    for (const path of assets) {
+      if (!STATIC_FILES.includes(path)) expect(path.startsWith(`${ASSETS_DIR}/`)).toBe(true);
+    }
   });
 
-  test("index.html loads every built script and style, and nothing else", () => {
+  test("index.html links every built file, and nothing else", () => {
     const html = bundle.files[INDEX]?.body ?? "";
-    const referenced = [...html.matchAll(/(?:src|href)="\/([^"]+)"/g)].map((m) => m[1]);
-    expect(referenced.sort()).toEqual(
+    const referenced = new Set([...html.matchAll(/(?:src|href)="\/([^"]+)"/g)].map((m) => m[1]));
+    expect([...referenced].sort()).toEqual(
       Object.keys(bundle.files)
         .filter((p) => p !== INDEX)
         .sort(),
@@ -69,6 +74,32 @@ describe("buildWebBundle", () => {
   });
 });
 
+describe("the web app manifest (§3.4)", () => {
+  test("is served with its icon and linked from the page", () => {
+    expect(bundle.files[MANIFEST]?.type).toBe("application/manifest+json; charset=utf-8");
+    expect(bundle.files[ICON]?.type).toBe("image/svg+xml");
+    const html = bundle.files[INDEX]?.body ?? "";
+    expect(html).toContain(`<link rel="manifest" href="/${MANIFEST}">`);
+    expect(html).toContain(`<link rel="icon" href="/${ICON}" type="image/svg+xml">`);
+  });
+
+  test("makes the board installable: a name, the start page, standalone, an icon", () => {
+    const manifest = JSON.parse(bundle.files[MANIFEST]?.body ?? "{}") as {
+      name?: string;
+      short_name?: string;
+      start_url?: string;
+      display?: string;
+      icons?: { src: string }[];
+    };
+    expect(manifest.name).toBe("Herdr Board");
+    expect(manifest.short_name).toBeTruthy();
+    expect(manifest.start_url).toBe("/");
+    expect(manifest.display).toBe("standalone");
+    for (const icon of manifest.icons ?? []) expect(icon.src).toBe(`/${ICON}`);
+    expect(manifest.icons?.length).toBeGreaterThan(0);
+  });
+});
+
 describe("buildWebBundleSync", () => {
   test("builds the same files in a child process, for the engine's macro", () => {
     const sync = buildWebBundleSync();
@@ -94,6 +125,7 @@ describe("mediaType", () => {
     ["assets/a.js", "text/javascript; charset=utf-8"],
     ["assets/a.css", "text/css; charset=utf-8"],
     ["manifest.json", "application/json; charset=utf-8"],
+    ["manifest.webmanifest", "application/manifest+json; charset=utf-8"],
     ["assets/a.svg", "image/svg+xml"],
     ["assets/a.bin", "application/octet-stream"],
   ])("%s is %s", (path, type) => {
