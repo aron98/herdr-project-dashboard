@@ -13,7 +13,9 @@
  *   unreachable or refuses the token; `close()` clears it.
  * - New inbox items of the kinds in §3.2 are posted as toasts
  *   (`followInboxToasts`), so they don't need an open inbox view.
- * - `board-view` arrives in M4: until then a click on a project row fails.
+ * - Run terminals' spaces and tabs are named after the project and ticket
+ *   (§7.6, `nameRunSpaces`): the drawer is always there, so they are named
+ *   without an open board.
  *
  * Props: `{ "client_toml": "/path/client.toml" }` to use another engine
  * (optional).
@@ -22,7 +24,13 @@
 import { h_flex, v_flex } from "gpui-base";
 import { div, View } from "gpui-kit";
 import { checking, openOverlay, placement, props, run, setBadge, theme } from "herdr";
-import { createBoardClient, followInboxToasts, startBoardClient } from "./lib/board-io.js";
+import { SpaceNamer } from "./lib/board-agent.js";
+import {
+  createBoardClient,
+  followInboxToasts,
+  nameRunSpaces,
+  startBoardClient,
+} from "./lib/board-io.js";
 import {
   badgeText,
   edgeSide,
@@ -50,6 +58,11 @@ export default class Pulse extends View {
     this.client = createBoardClient(typeof configPath === "string" ? { configPath } : {});
     /** @type {import("./lib/board-client.js").Resource<Pulse>} */
     this.pulse = this.client.resource("/v1/pulse");
+    /** Project names, for the spaces of run terminals. */
+    this.projects = this.client.resource("/v1/projects", {
+      affects: (change) => change.kind === "project",
+    });
+    this.namer = new SpaceNamer();
     /** @type {string | null} What the Dock badge shows now. */
     this.badge = null;
     // The drawer is always shown, so it posts the inbox toasts (§3.2); the
@@ -72,6 +85,7 @@ export default class Pulse extends View {
 
   render() {
     this.updateBadge();
+    nameRunSpaces(this.namer, this.projects.data);
     const t = theme();
     const side = edgeSide(placement());
     const rows = rowViews(this.pulse.data, new Date());

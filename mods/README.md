@@ -16,7 +16,12 @@ Mods can't import from outside their folder at run time, so every mod folder
   WebSocket with the long poll as fallback, and keeps the view's data in
   resources that reload when the feed names a change.
 - `lib/board-io.js`: wires the client to the app (`createBoardClient`,
-  `startBoardClient`, `followInboxToasts`).
+  `startBoardClient`, `followInboxToasts`, `takeAgentRoute`,
+  `nameRunSpaces`).
+- `lib/board-agent.js`: "Go to agent" (§7.10): whether the app shows a
+  run's terminal (found by its `board.run` label) and so focuses it
+  natively, or opens a pane with `board attach <KEY>`; and the renames that
+  name run terminals' spaces and tabs after their project and ticket (§7.6).
 - `lib/board-toasts.js`: toasts for new inbox items (spec §3.2): which kinds,
   what they say and the command they run. Every live board mod (the pulse
   drawer, the inbox) posts them with

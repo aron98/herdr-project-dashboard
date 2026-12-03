@@ -12,7 +12,12 @@
  * - Cards in dispatch order inside each cell, with glyph, key, title and
  *   badges; blocked cards dimmed. Hovering a card highlights what it depends
  *   on and what depends on it, and the status line spells it out. Clicking
- *   a card opens the ticket dialog (`board-ticket`).
+ *   a card opens the ticket dialog (`board-ticket`). Double-clicking a card
+ *   with a run in progress (`●`, or the `⛔` of a blocked run) goes to the
+ *   agent (§7.10): natively when the app shows its terminal, else in a pane
+ *   with `board attach <KEY>`.
+ * - Run terminals' spaces and tabs are named after the project and ticket
+ *   (§7.6, `nameRunSpaces`).
  * - Dragging a card to another column asks the engine for that transition
  *   (`drag.js`): while dragging, the columns the engine won't allow now are
  *   dimmed; a rejected move springs back and a toast says why. The board
@@ -42,7 +47,18 @@ import {
   v_virtual_list,
 } from "gpui-base";
 import { div, View } from "gpui-kit";
-import { checking, notify, openOverlay, props, setShared, settings, shared, theme } from "herdr";
+import {
+  agents,
+  checking,
+  notify,
+  openOverlay,
+  props,
+  setShared,
+  settings,
+  shared,
+  terminals,
+  theme,
+} from "herdr";
 import {
   badges,
   boardPath,
@@ -80,7 +96,13 @@ import {
   targetReason,
   targetState,
 } from "./drag.js";
-import { createBoardClient, startBoardClient } from "./lib/board-io.js";
+import { findRun, goToAgent, runsPath, SpaceNamer } from "./lib/board-agent.js";
+import {
+  createBoardClient,
+  nameRunSpaces,
+  startBoardClient,
+  takeAgentRoute,
+} from "./lib/board-io.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
 
 /** @typedef {import("./board.js").Board} Board */
@@ -95,6 +117,12 @@ const STATUS_H = 24;
 const TYPES = ["epic", "story", "task", "bug"];
 /** Columns the dragged card can't go to now. */
 const DIMMED = 0.35;
+/**
+ * How long a click on a card with a run waits for a second click before it
+ * opens the ticket (ms): the dialog would otherwise take the double-click's
+ * second press.
+ */
+const DOUBLE_CLICK_MS = 300;
 
 const STATUS_TEXT = {
   starting: "Connecting…",
@@ -118,8 +146,12 @@ export default class BoardView extends View {
     });
     /** @type {import("./lib/board-client.js").Resource<Board>} */
     this.board = this.client.resource(this.slug === null ? null : boardPath(this.slug), {
-      affects: (change) => change.project === this.slug,
+      // The inbox's "node unreachable" notices warn on cards (§7.3).
+      affects: (change) => change.kind === "inbox" || change.project === this.slug,
     });
+    this.namer = new SpaceNamer();
+    /** Bumped by every click on a card, so a delayed open is dropped by a second click. */
+    this.clickToken = 0;
 
     /** @type {Set<string>} */
     this.collapsedLanes = new Set();
@@ -212,6 +244,50 @@ export default class BoardView extends View {
       this.collapsedSource = { slug: this.slug, signature: collapsedSignature(value) };
       setShared(collapsedKey(this.slug), value);
     }
+  }
+
+  /**
+   * A click on a card: opens the ticket; on a card with a run, after
+   * waiting for a second click, which goes to the agent instead.
+   *
+   * @param {Card} card
+   * @param {number} clicks The event's `click_count`.
+   * @param {any} cx
+   */
+  clickCard(card, clicks, cx) {
+    const token = ++this.clickToken;
+    if (card.run === null) return this.openTicket(card.key);
+    if (clicks >= 2) return this.goToAgent(card, cx);
+    cx.timer.after(DOUBLE_CLICK_MS, () => {
+      if (token === this.clickToken) this.openTicket(card.key);
+    });
+  }
+
+  /**
+   * Goes to the agent of a card's run (§7.10): its terminal, from the
+   * ticket's runs, natively or attached through the engine.
+   *
+   * @param {Card} card
+   * @param {any} cx
+   */
+  goToAgent(card, cx) {
+    const id = card.run;
+    if (id === null || checking()) return;
+    cx.spawn(async () => {
+      let problem;
+      try {
+        const found = findRun(await this.client.get(runsPath(card.key)), id);
+        problem =
+          found === undefined
+            ? "Its run has ended."
+            : takeAgentRoute(goToAgent(found, { terminals: terminals(), agents: agents() }));
+      } catch (error) {
+        problem = `Couldn't read its runs: ${error?.message ?? error}`;
+      }
+      if (problem !== null) {
+        notify({ title: `Can't go to ${card.key}'s agent`, body: problem, level: "warning" });
+      }
+    });
   }
 
   /** Opens the ticket dialog on a card. */
@@ -380,6 +456,7 @@ export default class BoardView extends View {
   render() {
     const t = theme();
     this.loadCollapsed();
+    nameRunSpaces(this.namer, this.projects.data);
     const board = this.board.data;
     const model = board === undefined ? null : this.model(board);
     return v_flex()
@@ -718,7 +795,7 @@ export default class BoardView extends View {
         const hit = this.hitAt(event, model, geo);
         if (hit === null) return;
         if (hit.kind === "card") {
-          this.openTicket(hit.card.key);
+          this.clickCard(hit.card, event.click_count ?? 1, cx);
           return;
         }
         if (hit.kind === "lane" || (hit.kind === "count" && hit.row.lane.collapsed)) {

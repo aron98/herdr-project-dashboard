@@ -71,6 +71,7 @@
  * @property {Array<string>} waiting_for
  * @property {boolean} no_criteria
  * @property {string | null} run
+ * @property {string | null} node_warning
  */
 
 /**

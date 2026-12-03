@@ -77,3 +77,36 @@ describe("deferred and due", () => {
     });
   });
 });
+
+describe("node warning", () => {
+  test("an open 'node unreachable' notice warns on the card until the ticket moves on", async () => {
+    await ticket("OPS-1", "refined", "");
+    await ticket("OPS-2", "refined", "");
+    store ??= await Store.open({ dataDir: dir, commitInterval: 3_600_000, watch: false });
+    await store.writeInbox({
+      notices: [
+        {
+          kind: "agent_stopped",
+          project: "ops",
+          ticket: "OPS-1",
+          status: "refined",
+          reason: "node unreachable",
+          since: "2026-12-03T08:00:00Z",
+        },
+        // Raised in a state the ticket has left: resolved.
+        {
+          kind: "agent_stopped",
+          project: "ops",
+          ticket: "OPS-2",
+          status: "in_progress",
+          reason: "node unreachable",
+          since: "2026-12-03T08:00:00Z",
+        },
+      ],
+      dismissed: [],
+    });
+    const c = await cards(new Date(MIDNIGHT));
+    expect(c.get("OPS-1")?.node_warning).toBe("node unreachable");
+    expect(c.get("OPS-2")?.node_warning).toBeNull();
+  });
+});

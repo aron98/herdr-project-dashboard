@@ -198,8 +198,9 @@ No parent     │ ...
 - **Inside a cell**, cards are ordered by dispatch order (§7.2), so the top
   card in *Refined* is the next one an agent picks up.
 - **Card**: glyph, key, title (one line, truncated), and badges for
-  `node:<name>`, `risk`, `⏲ notBefore` and `⏰ due`, and a warning badge
-  without acceptance criteria (§5.2). Blocked cards are dimmed.
+  `node:<name>`, `risk`, `⏲ notBefore` and `⏰ due`, a warning badge while
+  the ticket's node can't take it (§7.3), and a warning badge without
+  acceptance criteria (§5.2). Blocked cards are dimmed.
 
 | Glyph | Card state |
 |---|---|
@@ -222,8 +223,10 @@ Interactions:
   validates it (actor and guards). Invalid drop targets are shown dimmed while
   dragging. If the engine rejects the move, the card springs back and a toast
   says why.
-- **Click** opens the ticket dialog. **Double-click on a `●` card** goes to the
-  agent (§7.10).
+- **Click** opens the ticket dialog. **Double-click on a card with a run in
+  progress** (`●`, or the `⛔` of a blocked run) goes to the agent (§7.10);
+  a click on such a card waits a moment for a second click before it opens
+  the dialog (D66).
 - **Hovering a card** highlights its dependencies and dependents.
 - Toolbar: project switcher, filter (text, label, type), "New ticket",
   "New from prompt" (§9.1), and "Workflow" (opens the editor). Opened
@@ -1178,9 +1181,11 @@ sequenceDiagram
   `herdr.space=board-<project>` and `herdr.tab=<KEY>`, so that a Herdr app
   connected to that worker (§7.10) shows it in a space per project and a tab
   per ticket (confirmed in spike S2). The app names such spaces after the
-  folder and tabs by number; the board mod renames the ones it finds
+  folder and tabs by number; the board mods rename the ones nobody named
   (`space.rename`, `tab.rename`) to the project name and ticket key, because
-  the engine can't control the app (it may run on another node).
+  the engine can't control the app (it may run on another node). The pulse
+  drawer does it, so it happens without an open board, and so does the
+  board view; a name the person gave stays (D66).
 - **Task delivery:** the profile decides how the agent gets its task: `argv`
   (appended as the last argument) or `send` (typed in with `hc send` once the
   agent reports `idle`). `hc send` wraps the text in `<hc from="…">` tags,
@@ -1457,8 +1462,14 @@ flowchart LR
 | Herdr app | No | Opens a pane running `board attach <KEY>`, and suggests `board nodes connect` |
 | Web board | n/a | Opens the attach view |
 
-The board mod finds out with `machines()` and `agents()`: if the run's
-terminal address is among the app's agents, it uses the native path.
+The board mods find the run's terminal among the app's terminals
+(`terminals()`) by its `board.run` label, else by the run's address: the
+app may name the control node's machines differently (`homelab/t7` for the
+engine's `t7`). If that terminal is among the app's agents (`agents()`),
+they use the native path (D66). "Go to agent" is offered on the inbox's
+`agent_blocked` items, on a double-click of a card with a run in progress,
+and on the ticket dialog's Runs tab, which also peeks at a terminal the app
+shows (`terminal.peek`).
 
 **Security:**
 - Attaching is a **human-only** action: run tokens can never attach, because

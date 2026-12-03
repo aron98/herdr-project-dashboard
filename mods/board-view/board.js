@@ -62,6 +62,7 @@ const RISK_COLOURS = /** @type {const} */ ({ low: "dim", med: "muted", high: "bl
 /**
  * A card's badges (§3.1 Level 2): `node:<name>`, risk, `⏲ notBefore` while it
  * is in the future, `⏰ due` while the card isn't closed (red once passed),
+ * a warning while the ticket's node can't take it (§7.3, `node_warning`),
  * and a warning without acceptance criteria (§5.2). Whether `notBefore` is
  * ahead and `due` passed is the engine's (`deferred`, `overdue`): a date
  * alone counts from midnight in its host's time zone (D39), not this one's.
@@ -92,6 +93,9 @@ export function badges(card, now) {
       colour: late ? "blocked" : "muted",
       tip: late ? `overdue since ${when}` : `due ${when}`,
     });
+  }
+  if (card.node_warning != null && !closed) {
+    result.push({ text: "⚠ node", colour: "blocked", tip: card.node_warning });
   }
   if (card.no_criteria && !closed) {
     result.push({ text: "⚠", colour: "blocked", tip: "no acceptance criteria" });

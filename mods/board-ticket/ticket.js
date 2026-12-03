@@ -452,6 +452,70 @@ export function shortTime(iso) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+// ── Runs ─────────────────────────────────────────────────────────────────────
+
+/** A run's glyph by its state, as cards and the pulse show them (§3.1). */
+export const RUN_GLYPHS = Object.freeze({
+  starting: "◌",
+  working: "●",
+  blocked: "⛔",
+  submitted: "✓",
+  stopped: "✕",
+  failed: "✕",
+  cancelled: "⊘",
+});
+
+/** The theme colour (`theme()` key) of a run's state. */
+export const RUN_COLOURS = Object.freeze({
+  starting: "muted",
+  working: "working",
+  blocked: "blocked",
+  submitted: "done",
+  stopped: "blocked",
+  failed: "blocked",
+  cancelled: "dim",
+});
+
+/** What each kind of run is called on the Runs tab. */
+const RUN_KIND_NAMES = Object.freeze({
+  implement: "implementation",
+  review: "review",
+  plan: "planning",
+});
+
+/**
+ * One line of the Runs tab (§3.1): profile, node, state, start and end
+ * time, and what the run said or why it failed.
+ *
+ * @param {import("./lib/contract.js").Run} run
+ */
+export function runText(run) {
+  const started = shortTime(run.started_at);
+  const ended = run.ended_at === null ? "" : shortTime(run.ended_at);
+  // The end on the same day shows only its time.
+  const end = ended.slice(0, 10) === started.slice(0, 10) ? ended.slice(11) : ended;
+  return {
+    glyph: RUN_GLYPHS[run.state] ?? "•",
+    colour: RUN_COLOURS[run.state] ?? "muted",
+    what: `${RUN_KIND_NAMES[run.kind] ?? run.kind} · ${run.profile} on ${run.node}`,
+    state: run.state,
+    when: end === "" ? started : `${started} – ${end}`,
+    note: run.error ?? run.summary ?? "",
+  };
+}
+
+/**
+ * The Runs tab's runs, newest first (the engine lists them in the order they
+ * started).
+ *
+ * @param {unknown} answer `GET /v1/tickets/:key/runs`
+ * @returns {import("./lib/contract.js").Run[]}
+ */
+export function runsNewestFirst(answer) {
+  const runs = /** @type {{ runs?: unknown } | null | undefined} */ (answer)?.runs;
+  return Array.isArray(runs) ? [...runs].reverse() : [];
+}
+
 // ── Tabs opened by toasts ────────────────────────────────────────────────────
 
 /**
