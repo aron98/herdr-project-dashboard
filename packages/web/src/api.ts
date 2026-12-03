@@ -40,9 +40,14 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   throw new ApiFailure(response.status, code, message);
 }
 
-/** A `POST` without a body. */
-export function post<T>(path: string): Promise<T> {
-  return api<T>(path, { method: "POST" });
+/** A `POST`, with a JSON body when one is given. */
+export function post<T>(path: string, body?: unknown): Promise<T> {
+  if (body === undefined) return api<T>(path, { method: "POST" });
+  return api<T>(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
 function sentence(message: string): string {
