@@ -272,8 +272,11 @@ async function readOptional(path: string): Promise<string | null> {
   }
 }
 
-/** Runs `board-engine` with its arguments; resolves with the exit code once stopped. */
-export async function main(argv: readonly string[]): Promise<number> {
+/**
+ * Runs `board-engine` with its arguments; resolves with the exit code once
+ * stopped. `options` are for tests (a fake runtime, a temporary home).
+ */
+export async function main(argv: readonly string[], options: EngineOptions = {}): Promise<number> {
   const [first, ...rest] = argv;
   if (first === "--version" || first === "-v") {
     console.log(ENGINE_VERSION);
@@ -289,7 +292,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
   let engine: Engine;
   try {
-    engine = await startEngine();
+    engine = await startEngine(options);
   } catch (error) {
     console.error(`board-engine: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
