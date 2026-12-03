@@ -1500,7 +1500,17 @@ shows (`terminal.peek`).
 
 1. On entering `agent_review`, the engine starts a review run (profile from the
    effect). It runs in a **separate worktree** of the same branch, at the
-   submitted commit, so the reviewer can't change the implementer's work.
+   submitted commit, so the reviewer can't change the implementer's work:
+   `<worktree_root>/<project>/<KEY>-review` in the project's clone on the
+   node of the ticket's latest implementation run (§7.3 without one),
+   detached at the head of `board/<KEY>`, replaced in each round. Its
+   `.board/ticket.md` has the ticket with its acceptance criteria, the
+   submitted commit and the command that shows the diff (from where the
+   branch left `base_branch`), and nothing of the implementer's summary or
+   earlier reviews. Review runs count against `max_reviewers` (§7.4). A
+   ticket gets one review run each time it enters the state; one that fails
+   or stops shows as `agent_stopped` and isn't started again by itself
+   (D?).
 2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
    `board review submit <KEY> --file review.json`.
 3. The engine validates it:
@@ -2068,6 +2078,24 @@ with the author `human`:
   can't be counted a 503 `node_unavailable`. With a run token, `GET
   /v1/tickets/:key` and `GET /v1/projects/:slug` read the run's ticket and
   project.
+- `POST /v1/tickets/:key/reviews` (run token of the ticket's review run,
+  §8.2) takes the reviewer's JSON (§5.4: `verdict`, `risk`, `criteria`,
+  `findings`, optionally `ticket`) and answers as `GET /v1/tickets/:key`
+  with the `run` and the stored `review`. The engine adds `ticket`,
+  `round` (one after the ticket's highest, counting files on disk that
+  aren't valid), `run`, `profile`, `base`, `head` and `submitted`, keeps
+  nothing else the reviewer sent, and stores it as
+  `reviews/<KEY>/round-<n>.json`, committed as the run; a `pass` that §8.2
+  doesn't allow is stored as a `reject` with `verdict_note`. The human
+  token gets a 403 `run_token_required`, another run's (an implementation
+  run's included) a 403 `not_submittable`. A review that breaks §5.4, or
+  names another ticket, is a 400 `invalid_review` with `details.problems`;
+  a run that has submitted already is a 409 `already_submitted`, one
+  without its worktree yet a 409 `no_worktree`, and a ticket no longer in a
+  state with a `review` effect a 409 `not_in_review`. The run stays
+  unfinished until its agent rests (§7.8). A review run's token can't use
+  `POST /v1/tickets/:key/submit` (403 `not_submittable`) or any other
+  changing endpoint (403 `run_token_refused`).
 - Schedules (§5.5): `GET /v1/projects/:slug/schedules` answers
   `{ schedules }` and `GET /v1/projects/:slug/schedules/:id` answers
   `{ schedule }`, each with the file's fields, its `body` and `next_run`
