@@ -24,6 +24,7 @@ import { nodesCommand } from "./commands/nodes.ts";
 import { reviewCommand } from "./commands/review.ts";
 import { scheduleCommand } from "./commands/schedule.ts";
 import { submitCommand } from "./commands/submit.ts";
+import { tokenCommand } from "./commands/token.ts";
 import type { CliContext } from "./context.ts";
 
 export const USAGE = `Usage: board [--json] <command> …
@@ -43,6 +44,7 @@ Commands:
   nodes connect              Show the workers' agents in the Herdr app here
   review submit <KEY> --file …  Submit a review (a review run's agent)
   mods install | uninstall   Put the board's mods into the Herdr app; take them out
+  token rotate               Replace the human token; end every web session
 
 Every command takes --json to print the engine's answer as JSON.
 Run board <command> --help for a command's options.
@@ -68,6 +70,7 @@ const COMMANDS: Record<string, Command> = {
   draft: draftCommand,
   review: reviewCommand,
   mods: modsCommand,
+  token: tokenCommand,
 };
 
 export type CliOptions = Partial<Omit<CliContext, "json">>;

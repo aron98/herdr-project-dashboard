@@ -29,9 +29,9 @@ import type { AttachSession, NodeRuntime } from "../runtime/types.ts";
 import { RuntimeError } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { ApiError } from "./errors.ts";
-import { WS_CLOSE_POLICY } from "./events.ts";
+import { helloRefused, WS_CLOSE_POLICY } from "./events.ts";
 import type { Router } from "./router.ts";
-import { tokensEqual } from "./token.ts";
+import type { HumanAuth } from "./session.ts";
 
 export const ATTACH_PATH = /^\/v1\/runs\/([^/]+)\/attach$/;
 
@@ -95,6 +95,8 @@ export interface AttachSocket {
   client: string | null;
   userAgent: string | null;
   authenticated: boolean;
+  /** The web session the upgrade carried (§13.2); the first message then needs no token. */
+  webSession?: string;
   timer?: ReturnType<typeof setTimeout>;
   session?: AttachSession;
   /** Input that arrived while the stream was opening. */
@@ -126,6 +128,7 @@ export function newAttachSocket(
   runId: string,
   request: Request,
   client: string | null,
+  session?: string,
 ): AttachSocket {
   return {
     kind: "attach",
@@ -133,6 +136,7 @@ export function newAttachSocket(
     client,
     userAgent: request.headers.get("user-agent"),
     authenticated: false,
+    ...(session !== undefined ? { webSession: session } : {}),
     pending: [],
     closed: false,
   };
@@ -149,7 +153,8 @@ export function attachRoutes(router: Router): void {
 
 export interface AttachOptions {
   store: Store;
-  humanToken: string;
+  /** The human token and web sessions (§13.2). */
+  humanToken: HumanAuth;
   /** Without it, every attach is refused (4503). */
   runtime?: NodeRuntime | undefined;
   /** How long a socket may go without a valid token (§13.2: 5 s). */
@@ -249,13 +254,15 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
     message(ws, message) {
       if (ws.data.authenticated) return input(ws, message);
       clearTimeout(ws.data.timer);
-      const hello = parseHello(message);
+      const hello = parseHello(message, ws.data.webSession !== undefined);
       if (typeof hello === "string") return refuse(ws, WS_CLOSE_POLICY, hello);
-      if (!tokensEqual(hello.token, options.humanToken)) {
+      const refused = helloRefused(options.humanToken, hello.token, ws.data.webSession);
+      if (refused) {
         // A run token can never attach (§7.10): it would be shell access.
-        const reason = options.store.runOfToken(hello.token)
-          ? "a run token can't attach; attaching needs the human token"
-          : "the token is not valid";
+        const reason =
+          hello.token !== undefined && options.store.runOfToken(hello.token)
+            ? "a run token can't attach; attaching needs the human token"
+            : refused;
         return refuse(ws, WS_CLOSE_POLICY, reason);
       }
       ws.data.authenticated = true;
@@ -308,9 +315,13 @@ function input(ws: ServerWebSocket<AttachSocket>, message: string | Buffer): voi
   else ws.data.pending.push(command.data);
 }
 
+/** A first message without the token, for sockets with a web session (§13.2). */
+const SessionAttachHelloSchema = AttachHelloSchema.partial({ token: true });
+
 function parseHello(
   message: string | Buffer,
-): { token: string; size: { cols: number; rows: number } } | string {
+  session: boolean,
+): { token?: string; size: { cols: number; rows: number } } | string {
   const reason = 'the first message must be {"token": "…", "cols": …, "rows": …}';
   if (typeof message !== "string") return reason;
   let value: unknown;
@@ -319,10 +330,10 @@ function parseHello(
   } catch {
     return reason;
   }
-  const hello = AttachHelloSchema.safeParse(value);
+  const hello = (session ? SessionAttachHelloSchema : AttachHelloSchema).safeParse(value);
   if (!hello.success) return reason;
   return {
-    token: hello.data.token,
+    ...(hello.data.token !== undefined ? { token: hello.data.token } : {}),
     size: {
       cols: hello.data.cols ?? DEFAULT_SIZE.cols,
       rows: hello.data.rows ?? DEFAULT_SIZE.rows,

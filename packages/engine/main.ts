@@ -15,6 +15,7 @@ import type { WebBundle } from "@herdr-board/web/bundle";
 import { type ResolvedBind, resolveBind } from "./api/bind.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { type EngineServer, startServer } from "./api/server.ts";
+import { HumanAuth, SESSIONS_FILE } from "./api/session.ts";
 import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
@@ -146,7 +147,13 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     const at = now();
     await store.remapRemovedStates(at);
     await pruneStoredInbox(store, at);
-    const humanToken = await loadOrCreateHumanToken(join(configDir, "token"));
+    const tokenFile = join(configDir, "token");
+    const humanToken = await HumanAuth.open({
+      token: await loadOrCreateHumanToken(tokenFile),
+      tokenFile,
+      sessionsFile: join(configDir, SESSIONS_FILE),
+      now,
+    });
     const runtime = options.runtime?.(topology) ?? new HcRuntime(topology);
     nodes = new NodesService(topology, runtime, { now });
     let url: URL | undefined;

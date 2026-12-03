@@ -1,0 +1,274 @@
+/**
+ * The human token and the web board's sessions (§13.2). The web board's
+ * sign-in page posts the human token to `POST /v1/session`; the engine
+ * answers with a session cookie, and requests with it count as the human
+ * token. `board token rotate` replaces the token and ends every session.
+ *
+ * Sessions are kept by a key derived from the cookie and the human token
+ * (HMAC-SHA256), never by the cookie itself, so the sessions file holds
+ * nothing a browser could present, and a token replaced by hand while the
+ * engine was stopped ends every session too.
+ */
+import { createHmac, randomBytes } from "node:crypto";
+import { chmod, readFile, stat } from "node:fs/promises";
+import { writeFileAtomic } from "../store/atomic.ts";
+import { isNotFound } from "../store/keys.ts";
+import { forbidden } from "./errors.ts";
+import { generateToken, TOKEN_FILE_MODE, tokensEqual } from "./token.ts";
+
+/** The sessions file, next to the token file: `~/.config/herdr-board/sessions.json`. */
+export const SESSIONS_FILE = "sessions.json";
+
+/** How long a session lasts: 30 days (§13.2). */
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** The session cookie's name over plain HTTP. */
+export const SESSION_COOKIE = "board_session";
+
+/**
+ * Its name over HTTPS. The `__Host-` prefix makes browsers insist on
+ * `Secure`, `Path=/` and no `Domain`, so no other host can set it.
+ */
+export const SECURE_SESSION_COOKIE = "__Host-board_session";
+
+/** What ended: one session (signed out), or every session and token (rotated). */
+export type AuthEnd = { kind: "session"; session: string } | { kind: "all" };
+
+export interface HumanAuthOptions {
+  /** The human token. */
+  token: string;
+  /** Where `rotate` writes the new token; without it, the token can't be rotated. */
+  tokenFile?: string;
+  /** Where sessions are kept across restarts (mode `0600`); in memory only without it. */
+  sessionsFile?: string;
+  /** The clock; the real one when left out. */
+  now?: () => Date;
+}
+
+/** A new session: the cookie's value and when it ends. */
+export interface NewSession {
+  cookie: string;
+  expiresAt: Date;
+}
+
+/** The sessions file: each session's key and when it ends. */
+interface SessionsFile {
+  sessions: { key: string; expires_at: string }[];
+}
+
+/** The human token, which can be rotated, and the web sessions it allows. */
+export class HumanAuth {
+  private token: string;
+  private readonly tokenFile: string | undefined;
+  private readonly sessionsFile: string | undefined;
+  private readonly now: () => Date;
+  /** Session key → when it ends (ms since the epoch). */
+  private readonly sessions = new Map<string, number>();
+  private readonly listeners = new Set<(end: AuthEnd) => void>();
+  /** Writes of the token and sessions files, one at a time. */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(options: HumanAuthOptions) {
+    this.token = options.token;
+    this.tokenFile = options.tokenFile;
+    this.sessionsFile = options.sessionsFile;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  /** A `HumanAuth` with the sessions kept in `sessionsFile`, if there is one. */
+  static async open(options: HumanAuthOptions): Promise<HumanAuth> {
+    const auth = new HumanAuth(options);
+    await auth.load();
+    return auth;
+  }
+
+  /** Whether `presented` is the human token (in constant time). */
+  isHumanToken(presented: string): boolean {
+    return tokensEqual(presented, this.token);
+  }
+
+  /** Whether `rotate` can be used: the engine knows its token file. */
+  get canRotate(): boolean {
+    return this.tokenFile !== undefined;
+  }
+
+  /** The key of the session a cookie names, if that session is current. */
+  session(cookie: string): string | undefined {
+    const key = this.key(cookie);
+    return this.isCurrent(key) ? key : undefined;
+  }
+
+  /** Whether the session with this key is current: not signed out, rotated away or expired. */
+  isCurrent(key: string): boolean {
+    const expires = this.sessions.get(key);
+    if (expires === undefined) return false;
+    if (expires > this.now().getTime()) return true;
+    this.sessions.delete(key);
+    return false;
+  }
+
+  /** Starts a session for the human token; `undefined` for any other token. */
+  async signIn(token: string): Promise<NewSession | undefined> {
+    if (!this.isHumanToken(token)) return undefined;
+    const cookie = randomBytes(32).toString("base64url");
+    const expires = this.now().getTime() + SESSION_TTL_MS;
+    this.prune();
+    this.sessions.set(this.key(cookie), expires);
+    await this.save();
+    return { cookie, expiresAt: new Date(expires) };
+  }
+
+  /** Ends one session (sign-out); its open WebSockets are closed. */
+  async signOut(key: string): Promise<void> {
+    if (!this.sessions.delete(key)) return;
+    this.emit({ kind: "session", session: key });
+    await this.save();
+  }
+
+  /**
+   * Replaces the human token (`board token rotate`): writes a new one to the
+   * token file, then ends every session and every socket that used the old
+   * token. Resolves with the new token.
+   */
+  rotate(): Promise<string> {
+    const tokenFile = this.tokenFile;
+    if (tokenFile === undefined) {
+      return Promise.reject(new Error("the engine has no token file to rotate"));
+    }
+    const run = this.queue.then(async () => {
+      const token = generateToken();
+      // The file first: if it can't be written, the old token stays valid.
+      await writeFileAtomic(tokenFile, `${token}\n`, TOKEN_FILE_MODE);
+      this.token = token;
+      this.sessions.clear();
+      this.emit({ kind: "all" });
+      await this.writeSessions();
+      return token;
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Calls `listener` when a session or every session ends; returns how to stop. */
+  onEnd(listener: (end: AuthEnd) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** The key a session is kept under, bound to the current token. */
+  private key(cookie: string): string {
+    return createHmac("sha256", this.token).update(cookie).digest("hex");
+  }
+
+  private emit(end: AuthEnd): void {
+    for (const listener of this.listeners) listener(end);
+  }
+
+  private prune(): void {
+    const now = this.now().getTime();
+    for (const [key, expires] of this.sessions) if (expires <= now) this.sessions.delete(key);
+  }
+
+  /** Reads the sessions file. A missing or unreadable one is no sessions: people sign in again. */
+  private async load(): Promise<void> {
+    const path = this.sessionsFile;
+    if (path === undefined) return;
+    let text: string;
+    try {
+      text = await readFile(path, "utf8");
+      if (((await stat(path)).mode & 0o077) !== 0) await chmod(path, TOKEN_FILE_MODE);
+    } catch (error) {
+      if (isNotFound(error)) return;
+      throw error;
+    }
+    let file: Partial<SessionsFile>;
+    try {
+      file = JSON.parse(text) as Partial<SessionsFile>;
+    } catch {
+      return;
+    }
+    if (!Array.isArray(file.sessions)) return;
+    const now = this.now().getTime();
+    for (const entry of file.sessions) {
+      if (typeof entry?.key !== "string" || typeof entry.expires_at !== "string") continue;
+      const expires = Date.parse(entry.expires_at);
+      if (Number.isFinite(expires) && expires > now) this.sessions.set(entry.key, expires);
+    }
+  }
+
+  private save(): Promise<void> {
+    const run = this.queue.then(() => this.writeSessions());
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  private async writeSessions(): Promise<void> {
+    if (this.sessionsFile === undefined) return;
+    this.prune();
+    const file: SessionsFile = {
+      sessions: [...this.sessions].map(([key, expires]) => ({
+        key,
+        expires_at: new Date(expires).toISOString(),
+      })),
+    };
+    await writeFileAtomic(this.sessionsFile, `${JSON.stringify(file, null, 2)}\n`, TOKEN_FILE_MODE);
+  }
+}
+
+/** The session cookie's name: `__Host-` prefixed over HTTPS. */
+export function sessionCookieName(secure: boolean): string {
+  return secure ? SECURE_SESSION_COOKIE : SESSION_COOKIE;
+}
+
+/** The session cookie's value in a request, if it has one. */
+export function sessionCookie(request: Request, secure: boolean): string | undefined {
+  const header = request.headers.get("cookie");
+  if (!header) return undefined;
+  const name = sessionCookieName(secure);
+  for (const part of header.split(";")) {
+    const at = part.indexOf("=");
+    if (at < 0) continue;
+    if (part.slice(0, at).trim() !== name) continue;
+    const value = part.slice(at + 1).trim();
+    if (value !== "") return value;
+  }
+  return undefined;
+}
+
+/**
+ * `Set-Cookie` for a new session (§13.2): `HttpOnly`, `SameSite=Strict`,
+ * `Secure` over HTTPS, kept by the browser as long as the session lasts.
+ */
+export function setSessionCookie(session: NewSession, secure: boolean): string {
+  return cookieHeader(sessionCookieName(secure), session.cookie, SESSION_TTL_MS / 1000, secure);
+}
+
+/** `Set-Cookie` that removes the session cookie (sign-out). */
+export function clearSessionCookie(secure: boolean): string {
+  return cookieHeader(sessionCookieName(secure), "", 0, secure);
+}
+
+function cookieHeader(name: string, value: string, maxAge: number, secure: boolean): string {
+  const parts = [`${name}=${value}`, "Path=/", `Max-Age=${maxAge}`, "HttpOnly", "SameSite=Strict"];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+/**
+ * Whether a request comes from the engine's own origin: its `Origin` header
+ * is the scheme, host and port the request was sent to. Browsers set
+ * `Origin` themselves; pages can't change it.
+ */
+export function fromOwnOrigin(request: Request, url: URL): boolean {
+  return request.headers.get("origin") === url.origin;
+}
+
+/** Refuses a request that doesn't come from the engine's own origin (§13.2). */
+export function requireOwnOrigin(request: Request, url: URL): void {
+  if (fromOwnOrigin(request, url)) return;
+  throw forbidden(
+    "requests with a session cookie must come from the web board's own origin",
+    "origin_refused",
+    { origin: request.headers.get("origin"), expected: url.origin },
+  );
+}

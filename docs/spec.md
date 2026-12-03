@@ -2009,13 +2009,27 @@ and wait a second before reconnecting.
   project (`:slug`); anything else is a 403 `run_token_refused`. A token that
   is neither the human token nor an unfinished run's is a 401.
 - **Web sessions:** the web board's sign-in page posts the human token to
-  `POST /v1/session`. The engine answers with a session cookie (`HttpOnly`,
-  `SameSite=Strict`, `Secure` over HTTPS, valid 30 days) and the browser never
-  stores the token. Requests with the cookie are treated like the human token.
-  Changing requests also need the `Origin` header to match the engine's own
-  origin, and WebSocket upgrades with a cookie are accepted only from that
-  origin. `DELETE /v1/session` signs out; `board token rotate` replaces the
-  human token and ends all sessions.
+  `POST /v1/session` (`{"token": "…"}`), which must come from the engine's
+  own origin. The engine answers with a session cookie (`HttpOnly`,
+  `SameSite=Strict`, `Path=/`, `Secure` over HTTPS, valid 30 days; named
+  `__Host-board_session` over HTTPS, else `board_session`) and the browser never
+  stores the token. The engine keeps only a keyed hash of each session (an
+  HMAC with the human token), in `~/.config/herdr-board/sessions.json` (mode
+  `0600`), so sessions survive a restart. Requests with the cookie are
+  treated like the human token, except that they can't rotate it.
+  Changing requests (anything but `GET` and `HEAD`) with the cookie also need
+  the `Origin` header to match the engine's own origin (the scheme, host and
+  port the request was sent to), else they are a 403 `origin_refused`;
+  WebSocket upgrades with a cookie are accepted only from that origin, and
+  then need no token in their first message. Requests with a bearer token
+  aren't checked for `Origin`. `DELETE /v1/session` signs out and closes the
+  session's WebSockets.
+- **Rotating the token:** `board token rotate` calls `POST /v1/token/rotate`
+  (the human token as a bearer token only), so it works from any machine
+  that reaches the engine. The engine writes a new human token to its token
+  file, answers `{ token }`, ends all sessions and closes every WebSocket,
+  so clients reconnect with the new token. The CLI then writes the new token
+  to its own token file (`client.toml`'s `token_file`, §12.4).
 
 ### 13.3 Endpoints
 
@@ -2023,6 +2037,7 @@ and wait a second before reconnecting.
 |---|---|
 | `GET /` and static files | The web board (§3.4) |
 | `POST /v1/session` / `DELETE /v1/session` | Web sign-in with the human token / sign-out (§13.2) |
+| `POST /v1/token/rotate` | Bearer human token only: replace the human token and end all sessions; answers `{ token }` (§13.2) |
 | `GET /v1/health` | Engine status, version, problems (invalid files, unreachable nodes) |
 | `GET /v1/pulse` | One summary row per project (§3.1) |
 | `GET /v1/inbox?project=` | Ranked inbox items |

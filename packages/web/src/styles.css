@@ -57,3 +57,59 @@ body {
 .page p {
   color: var(--muted);
 }
+
+.sign-out {
+  margin-left: auto;
+}
+
+.sign-in {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 28rem;
+}
+
+.sign-in input {
+  font: inherit;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.sign-in button,
+.sign-out {
+  font: inherit;
+  padding: 0.35rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bar);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.sign-in button {
+  align-self: flex-start;
+}
+
+.sign-in button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.page .problem {
+  color: #cf222e;
+}
+
+@media (prefers-color-scheme: dark) {
+  .page .problem {
+    color: #ff7b72;
+  }
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}

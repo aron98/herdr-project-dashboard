@@ -12,14 +12,15 @@ function watchProblems(page: Page): string[] {
   return problems;
 }
 
-test("the shell renders at /", async ({ page }) => {
+test("the shell renders at /, asking to sign in first", async ({ page }) => {
   const problems = watchProblems(page);
   const response = await page.goto("/");
   expect(response?.status()).toBe(200);
   await expect(page).toHaveTitle("Herdr Board");
   await expect(page.getByTestId("page")).toBeVisible();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Herdr Board");
-  expect(problems).toEqual([]);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in");
+  // The session check is a 401, which the browser reports as a console error.
+  expect(problems.filter((p) => !p.includes("401"))).toEqual([]);
 });
 
 test("the page is served with the strict Content-Security-Policy", async ({ page }) => {

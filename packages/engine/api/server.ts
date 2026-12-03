@@ -1,7 +1,8 @@
 /**
  * The engine's HTTP server (§13.1): `Bun.serve` with a small router under
- * `/v1`. Every `/v1` request needs the human token as a bearer token (§13.2);
- * errors use the shape of §13.3. Everything else is the web board (§3.4).
+ * `/v1`. Every `/v1` request needs the human token as a bearer token, or the
+ * web board's session cookie (§13.2); errors use the shape of §13.3.
+ * Everything else is the web board (§3.4).
  */
 import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
@@ -37,7 +38,9 @@ import {
   badRequest,
   errorResponse,
   forbidden,
+  json,
   notFound,
+  readJson,
   unauthorized,
 } from "./errors.ts";
 import {
@@ -48,25 +51,39 @@ import {
   feedWebSocket,
   isFeedUpgrade,
   newFeedSocket,
+  WS_CLOSE_POLICY,
 } from "./events.ts";
 import { healthRoutes } from "./health.ts";
 import { nodesRoutes } from "./nodes.ts";
 import { readRoutes } from "./read.ts";
-import { type Caller, Router } from "./router.ts";
+import { type Caller, type Match, Router } from "./router.ts";
 import { runRoutes } from "./runs.ts";
 import { scheduleRoutes } from "./schedules.ts";
+import {
+  clearSessionCookie,
+  HumanAuth,
+  requireOwnOrigin,
+  sessionCookie,
+  setSessionCookie,
+} from "./session.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
-import { bearerToken, tokensEqual } from "./token.ts";
+import { bearerToken } from "./token.ts";
 import { type WebHandler, webHandler } from "./web.ts";
 import { writeRoutes } from "./write.ts";
 
 /** The API's path prefix. */
 export const API_PREFIX = "/v1";
 
+/** Web sign-in and sign-out (§13.2). */
+export const SESSION_PATH = "/v1/session";
+
+/** Replaces the human token (`board token rotate`, §13.2). */
+export const ROTATE_PATH = "/v1/token/rotate";
+
 export interface ServerOptions {
   store: Store;
-  /** The human token (§13.2). */
-  humanToken: string;
+  /** The human token (§13.2), or the token with its web sessions. */
+  humanToken: string | HumanAuth;
   /** `host:port` (§12.1), checked against the bind rules (§13.1). Port 0 picks a free port. */
   bind: string;
   /** `allow_public_bind` (§13.1). */
@@ -183,20 +200,29 @@ export function apiRouter(context: ApiContext): Router {
 /** The unfinished run a run token belongs to, if it is one (§13.2). */
 export type RunTokenLookup = (token: string) => Run | undefined;
 
+/** The human token as a {@link HumanAuth}, with sessions in memory if it is a plain token. */
+export function humanAuth(token: string | HumanAuth): HumanAuth {
+  return typeof token === "string" ? new HumanAuth({ token }) : token;
+}
+
 /**
  * Answers one request. Separate from the listening socket so it can be tested
- * directly; {@link startServer} uses it. A request carries the human token or,
- * when `runOf` is given, a run token (§13.2), which may only use the routes
- * marked for it, for its own ticket and project. Paths outside `/v1` go to
- * `web`, the web board, which needs no token (§3.4); without it they are 404.
+ * directly; {@link startServer} uses it. A request carries the human token,
+ * the web board's session cookie or, when `runOf` is given, a run token
+ * (§13.2), which may only use the routes marked for it, for its own ticket
+ * and project. A request with the cookie that changes something must come
+ * from the engine's own origin. Paths outside `/v1` go to `web`, the web
+ * board, which needs no token (§3.4); without it they are 404.
  */
 export function createHandler(
   router: Router,
-  humanToken: string,
+  humanToken: string | HumanAuth,
   onError: ErrorReporter = logError,
   runOf?: RunTokenLookup,
   web?: WebHandler,
 ): (request: Request) => Promise<Response> {
+  const auth = humanAuth(humanToken);
+  const own = authRoutes(auth);
   return async (request) => {
     try {
       const url = new URL(request.url);
@@ -204,16 +230,12 @@ export function createHandler(
         if (web) return web(request, url);
         throw notFound(`no such endpoint: ${url.pathname}`);
       }
-      const token = bearerToken(request);
-      if (token === undefined) throw unauthorized();
-      let caller: Caller;
-      if (tokensEqual(token, humanToken)) caller = { type: "human" };
-      else {
-        const run = runOf?.(token);
-        if (!run) throw unauthorized("the token is not valid");
-        caller = { type: "run", run };
+      // Sign-in carries the token in its body (§13.2).
+      if (request.method === "POST" && url.pathname === SESSION_PATH) {
+        return await signIn(request, url, auth);
       }
-      const { handler, params, runToken } = router.match(request.method, url.pathname);
+      const caller = authenticate(request, url, auth, runOf);
+      const { handler, params, runToken } = matchRoute(own, router, request.method, url.pathname);
       if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
       return await handler({ request, url, params, caller });
     } catch (error) {
@@ -223,6 +245,112 @@ export function createHandler(
       return errorResponse(error);
     }
   };
+}
+
+/** Whether a request may change something: anything but `GET` and `HEAD`. */
+function isChanging(method: string): boolean {
+  return method !== "GET" && method !== "HEAD";
+}
+
+/**
+ * Who a request comes from (§13.2): a bearer token, else the session cookie.
+ * A request with the cookie that changes something must come from the
+ * engine's own origin.
+ */
+function authenticate(
+  request: Request,
+  url: URL,
+  auth: HumanAuth,
+  runOf: RunTokenLookup | undefined,
+): Caller {
+  const token = bearerToken(request);
+  if (token !== undefined) {
+    if (auth.isHumanToken(token)) return { type: "human", via: "token" };
+    const run = runOf?.(token);
+    if (!run) throw unauthorized("the token is not valid");
+    return { type: "run", run };
+  }
+  const cookie = sessionCookie(request, url.protocol === "https:");
+  if (cookie === undefined) throw unauthorized();
+  const session = auth.session(cookie);
+  if (session === undefined) throw unauthorized("the session has ended; sign in again");
+  if (isChanging(request.method)) requireOwnOrigin(request, url);
+  return { type: "human", via: "session", session };
+}
+
+/** The route for a request: the engine's own sign-in and token routes, else the API's. */
+function matchRoute(own: Router, router: Router, method: string, pathname: string): Match {
+  if (pathname === SESSION_PATH || pathname === ROTATE_PATH) return own.match(method, pathname);
+  return router.match(method, pathname);
+}
+
+/**
+ * `DELETE /v1/session` (sign-out) and `POST /v1/token/rotate`. Sign-in,
+ * `POST /v1/session`, needs no token, so the handler answers it first.
+ */
+function authRoutes(auth: HumanAuth): Router {
+  const router = new Router();
+  router.post(SESSION_PATH, () => {
+    throw new Error("sign-in is answered before authentication");
+  });
+  router.delete(SESSION_PATH, async ({ url, caller }) => {
+    if (caller?.type === "human" && caller.session !== undefined) {
+      await auth.signOut(caller.session);
+    }
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "Set-Cookie": clearSessionCookie(url.protocol === "https:"),
+        "Cache-Control": "no-store",
+      },
+    });
+  });
+  router.post(ROTATE_PATH, async ({ caller }) => {
+    // The web board never holds the token, so it can't be given a new one.
+    if (caller?.type === "human" && caller.via === "session") {
+      throw forbidden("rotating the token needs the human token itself", "token_required");
+    }
+    if (!auth.canRotate) {
+      throw new ApiError(503, "unavailable", "the engine has no token file to rotate");
+    }
+    const token = await auth.rotate();
+    return json({ token }, 200, { "Cache-Control": "no-store" });
+  });
+  return router;
+}
+
+/**
+ * `POST /v1/session` (§13.2): `{ "token": "…" }` with the human token starts
+ * a session and sets its cookie. It must come from the engine's own origin,
+ * so no other page can sign a browser in.
+ */
+async function signIn(request: Request, url: URL, auth: HumanAuth): Promise<Response> {
+  requireOwnOrigin(request, url);
+  const body = await readJson(request);
+  const token = (body as { token?: unknown } | null)?.token;
+  if (typeof token !== "string" || token === "") {
+    throw badRequest("invalid_body", 'the body must be {"token": "…"}');
+  }
+  const session = await auth.signIn(token);
+  if (!session) throw unauthorized("the token is not the human token");
+  const secure = url.protocol === "https:";
+  return json({ expires_at: session.expiresAt.toISOString() }, 200, {
+    "Set-Cookie": setSessionCookie(session, secure),
+    "Cache-Control": "no-store",
+  });
+}
+
+/**
+ * The session a WebSocket upgrade carries (§13.2). An upgrade with the
+ * session cookie is refused unless it comes from the engine's own origin;
+ * a current session authenticates the socket, otherwise its first message
+ * must carry the token as usual.
+ */
+export function upgradeSession(request: Request, url: URL, auth: HumanAuth): string | undefined {
+  const cookie = sessionCookie(request, url.protocol === "https:");
+  if (cookie === undefined) return undefined;
+  requireOwnOrigin(request, url);
+  return auth.session(cookie);
 }
 
 /** Refuses a run token a route it may not use, or another ticket or project (§13.2). */
@@ -283,6 +411,7 @@ export function startServer(options: ServerOptions): EngineServer {
     (options.onWarning ?? logWarning)(publicBindWarning(options.bind, address));
   }
   const feed: FeedOptions = { ...DEFAULT_FEED_OPTIONS, ...options.feed };
+  const auth = humanAuth(options.humanToken);
   const router = apiRouter({
     store: options.store,
     startedAt: new Date(),
@@ -298,16 +427,18 @@ export function startServer(options: ServerOptions): EngineServer {
   });
   const handle = createHandler(
     router,
-    options.humanToken,
+    auth,
     options.onError,
     (token) => options.store.runOfToken(token),
     options.web ? webHandler(options.web) : undefined,
   );
+  const open = new Set<ServerWebSocket<SocketData>>();
   const sockets = webSockets(
-    feedWebSocket(options.store.changes, options.humanToken, feed),
+    open,
+    feedWebSocket(options.store.changes, auth, feed),
     attachWebSocket({
       store: options.store,
-      humanToken: options.humanToken,
+      humanToken: auth,
       runtime: options.runtime,
       authTimeoutMs: feed.wsAuthTimeoutMs,
       log: options.attachLog ?? fileAttachLogger(options.store.dataDir),
@@ -321,16 +452,24 @@ export function startServer(options: ServerOptions): EngineServer {
     // Long enough for a long poll; Bun's default of 10 s would cut it off.
     idleTimeout: Math.max(10, Math.ceil(feed.pollTimeoutMs / 1000) + 10),
     fetch: (request, server) => {
-      // WebSockets authenticate with their first message, not a header (§13.2).
-      const pathname = new URL(request.url).pathname;
-      if (isFeedUpgrade(request, pathname)) {
-        if (server.upgrade(request, { data: newFeedSocket() })) return undefined;
-      }
-      const runId = attachUpgrade(request, pathname);
-      if (runId !== undefined) {
-        const client = server.requestIP(request)?.address ?? null;
-        if (server.upgrade(request, { data: newAttachSocket(runId, request, client) })) {
-          return undefined;
+      // WebSockets authenticate with their first message, not a header, or
+      // with the web board's session cookie (§13.2).
+      const url = new URL(request.url);
+      const isFeed = isFeedUpgrade(request, url.pathname);
+      const runId = isFeed ? undefined : attachUpgrade(request, url.pathname);
+      if (isFeed || runId !== undefined) {
+        let session: string | undefined;
+        try {
+          session = upgradeSession(request, url, auth);
+        } catch (error) {
+          return errorResponse(error);
+        }
+        if (isFeed) {
+          if (server.upgrade(request, { data: newFeedSocket(session) })) return undefined;
+        } else {
+          const client = server.requestIP(request)?.address ?? null;
+          const data = newAttachSocket(runId as string, request, client, session);
+          if (server.upgrade(request, { data })) return undefined;
         }
       }
       return handle(request);
@@ -339,10 +478,14 @@ export function startServer(options: ServerOptions): EngineServer {
     error: serverErrorHook(options.onError),
   });
   const port = server.port ?? address.port;
+  const stopClosing = closeEndedSockets(auth, open);
   return {
     url: new URL(server.url.href),
     port,
-    stop: () => server.stop(true),
+    stop: () => {
+      stopClosing();
+      return server.stop(true);
+    },
   };
 }
 
@@ -363,8 +506,26 @@ type SocketData = FeedSocket | AttachSocket;
 /** The largest message a client may send: a paste into an attached terminal. */
 const WS_MAX_PAYLOAD = 1024 * 1024;
 
-/** One set of `websocket` handlers for both kinds of socket. */
+/**
+ * Closes the open sockets a sign-out or a rotated token ends (§13.2): a
+ * session's sockets when it signs out, every authenticated socket when the
+ * token is rotated, so clients reconnect with the new one. Returns how to stop.
+ */
+function closeEndedSockets(auth: HumanAuth, open: Set<ServerWebSocket<SocketData>>): () => void {
+  return auth.onEnd((end) => {
+    for (const ws of open) {
+      if (end.kind === "all" ? !ws.data.authenticated : ws.data.webSession !== end.session)
+        continue;
+      const reason = end.kind === "all" ? "the human token was rotated" : "signed out";
+      if (ws.data.kind === "attach") ws.data.endReason = reason;
+      ws.close(WS_CLOSE_POLICY, reason);
+    }
+  });
+}
+
+/** One set of `websocket` handlers for both kinds of socket; `open` holds the open ones. */
 function webSockets(
+  open: Set<ServerWebSocket<SocketData>>,
   feed: WebSocketHandler<FeedSocket>,
   attach: WebSocketHandler<AttachSocket>,
 ): WebSocketHandler<SocketData> {
@@ -375,6 +536,7 @@ function webSockets(
     maxPayloadLength: WS_MAX_PAYLOAD,
     closeOnBackpressureLimit: true,
     open(ws) {
+      open.add(ws);
       if (ws.data.kind === "feed") feed.open?.(asFeed(ws));
       else attach.open?.(asAttach(ws));
     },
@@ -383,6 +545,7 @@ function webSockets(
       return attach.message?.(asAttach(ws), message);
     },
     close(ws, code, reason) {
+      open.delete(ws);
       if (ws.data.kind === "feed") feed.close?.(asFeed(ws), code, reason);
       else attach.close?.(asAttach(ws), code, reason);
     },

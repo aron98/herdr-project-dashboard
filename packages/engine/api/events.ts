@@ -17,7 +17,7 @@ import { InvalidCursorError } from "../store/changes.ts";
 import { ApiError, badRequest, json } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
-import { tokensEqual } from "./token.ts";
+import type { HumanAuth } from "./session.ts";
 
 export const EVENTS_PATH = "/v1/events";
 export const EVENTS_WS_PATH = "/v1/events/ws";
@@ -90,18 +90,22 @@ export function isFeedUpgrade(request: Request, pathname: string): boolean {
 export interface FeedSocket {
   kind: "feed";
   authenticated: boolean;
+  /** The web session the upgrade carried (§13.2); the first message then needs no token. */
+  webSession?: string;
   timer?: ReturnType<typeof setTimeout>;
   unsubscribe?: () => void;
 }
 
-export function newFeedSocket(): FeedSocket {
-  return { kind: "feed", authenticated: false };
+export function newFeedSocket(session?: string): FeedSocket {
+  return session === undefined
+    ? { kind: "feed", authenticated: false }
+    : { kind: "feed", authenticated: false, webSession: session };
 }
 
 /** The `websocket` handlers for `Bun.serve`. */
 export function feedWebSocket(
   log: ChangeLog,
-  humanToken: string,
+  auth: HumanAuth,
   options: FeedOptions,
 ): WebSocketHandler<FeedSocket> {
   return {
@@ -119,11 +123,10 @@ export function feedWebSocket(
       if (size > FEED_MAX_PAYLOAD) return ws.close(WS_CLOSE_TOO_BIG, "message too big");
       if (ws.data.authenticated) return; // clients have nothing more to say
       clearTimeout(ws.data.timer);
-      const hello = parseHello(message);
+      const hello = parseHello(message, ws.data.webSession !== undefined);
       if (typeof hello === "string") return ws.close(WS_CLOSE_POLICY, hello);
-      if (!tokensEqual(hello.token, humanToken)) {
-        return ws.close(WS_CLOSE_POLICY, "the token is not valid");
-      }
+      const refused = helloRefused(auth, hello.token, ws.data.webSession);
+      if (refused) return ws.close(WS_CLOSE_POLICY, refused);
       let first: ChangeBatch;
       try {
         first = log.since(hello.since);
@@ -150,8 +153,32 @@ function send(ws: ServerWebSocket<FeedSocket>, batch: ChangeBatch): void {
   ws.send(JSON.stringify(batch));
 }
 
-/** The first message, {@link FeedHello}, or why it isn't one. */
-function parseHello(message: string | Buffer): { token: string; since?: string } | string {
+/**
+ * Why a socket's first message doesn't authenticate it, if it doesn't: its
+ * token isn't the human token, or it has none and the socket's web session
+ * (§13.2) has ended.
+ */
+export function helloRefused(
+  auth: HumanAuth,
+  token: string | undefined,
+  session: string | undefined,
+): string | undefined {
+  if (token !== undefined) return auth.isHumanToken(token) ? undefined : "the token is not valid";
+  if (session !== undefined && auth.isCurrent(session)) return undefined;
+  return "the session has ended; sign in again";
+}
+
+/** A first message without the token, for sockets with a web session. */
+const SessionFeedHelloSchema = FeedHelloSchema.partial({ token: true });
+
+/**
+ * The first message, {@link FeedHello}, or why it isn't one. With a web
+ * session (`session`), the token may be left out.
+ */
+function parseHello(
+  message: string | Buffer,
+  session: boolean,
+): { token?: string; since?: string } | string {
   const reason = 'the first message must be {"token": "…"}';
   if (typeof message !== "string") return reason;
   let value: unknown;
@@ -160,12 +187,12 @@ function parseHello(message: string | Buffer): { token: string; since?: string }
   } catch {
     return reason;
   }
-  const hello = FeedHelloSchema.safeParse(value);
+  const hello = (session ? SessionFeedHelloSchema : FeedHelloSchema).safeParse(value);
   if (!hello.success) {
     return hello.error.issues.some((issue) => issue.path[0] === "since")
       ? "since must be a cursor"
       : reason;
   }
   const { token, since } = hello.data;
-  return since ? { token, since } : { token };
+  return { ...(token !== undefined ? { token } : {}), ...(since ? { since } : {}) };
 }
