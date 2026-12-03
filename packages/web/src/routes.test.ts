@@ -42,6 +42,12 @@ describe("parseRoute", () => {
     expect(route("/tickets/DASH-1?tab=nope")).toEqual({ page: "ticket", key: "DASH-1", tab: null });
   });
 
+  test("every tab of the ticket dialog has an address", () => {
+    for (const tab of ["dependencies", "review", "runs", "history"] as const) {
+      expect(route(ticketPath("DASH-1", tab))).toEqual({ page: "ticket", key: "DASH-1", tab });
+    }
+  });
+
   test("anything else is unknown", () => {
     expect(route("/nope")).toEqual({ page: "unknown", path: "/nope" });
     expect(route("/projects/dash/extra")).toEqual({

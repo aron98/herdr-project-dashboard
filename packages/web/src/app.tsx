@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { AgentPage } from "./agent.tsx";
 import { ApiFailure, api } from "./api.ts";
 import { BoardPage } from "./board-page.tsx";
+import { DraftPage } from "./draft.tsx";
 import { browserFeed, type FeedState } from "./feed.ts";
 import { Home } from "./home.tsx";
 import { type InboxEntry, NewItems, type Notice, noticeFor, titleWithCount } from "./inbox.ts";
@@ -19,6 +20,7 @@ import { showBrowserNotification } from "./notify.ts";
 import { parseRoute, type Route, SETTINGS_PATH } from "./routes.ts";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
 import { SettingsPage } from "./settings-page.tsx";
+import { TicketPage } from "./ticket.tsx";
 import { WorkflowPage } from "./workflow-page.tsx";
 
 /** The tab title without the count. */
@@ -356,6 +358,21 @@ function Board({
               now={now}
               onSessionEnded={onSessionEnded}
               signOut={signOut}
+            />
+          ) : route.page === "ticket" ? (
+            <TicketPage
+              key={route.key}
+              ticketKey={route.key}
+              tab={route.tab}
+              revision={revision}
+              onSessionEnded={onSessionEnded}
+            />
+          ) : route.page === "draft" ? (
+            <DraftPage
+              key={route.id}
+              id={route.id}
+              revision={revision}
+              onSessionEnded={onSessionEnded}
             />
           ) : (
             <NotHere />

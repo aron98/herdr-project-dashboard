@@ -9,6 +9,8 @@ export class ApiFailure extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** The error's `details`, such as an `invalid_ticket`'s `problems` (§13.3). */
+    readonly details: Record<string, unknown> | undefined = undefined,
   ) {
     super(message);
     this.name = "ApiFailure";
@@ -30,14 +32,20 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (response.ok) return (await response.json()) as T;
   let code = "http_error";
   let message = `The engine answered ${response.status}.`;
+  let details: Record<string, unknown> | undefined;
   try {
-    const body = (await response.json()) as { error?: { code?: string; message?: string } };
+    const body = (await response.json()) as {
+      error?: { code?: string; message?: string; details?: Record<string, unknown> };
+    };
     if (body.error?.code) code = body.error.code;
     if (body.error?.message) message = sentence(body.error.message);
+    if (typeof body.error?.details === "object" && body.error.details !== null) {
+      details = body.error.details;
+    }
   } catch {
     // Not the API's error format.
   }
-  throw new ApiFailure(response.status, code, message);
+  throw new ApiFailure(response.status, code, message, details);
 }
 
 /** A `POST`, with a JSON body when one is given. */
@@ -47,6 +55,17 @@ export function post<T>(path: string, body?: unknown): Promise<T> {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+  });
+}
+
+/** A request with a JSON body (`POST`, `PATCH`…). */
+export function send<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return api<T>(path, {
+    method,
+    ...(body !== undefined && {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   });
 }
 
