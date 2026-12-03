@@ -1,4 +1,4 @@
-/** The HTTP API (§13): server, router, human token, errors, health, change feed. */
+/** The HTTP API (§13): server, router, human token, errors, health, change feed, web board. */
 export * from "./bind.ts";
 export * from "./errors.ts";
 export * from "./events.ts";
@@ -10,4 +10,5 @@ export * from "./runs.ts";
 export * from "./server.ts";
 export * from "./tls.ts";
 export * from "./token.ts";
+export * from "./web.ts";
 export * from "./write.ts";

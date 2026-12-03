@@ -1,0 +1,165 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { WebBundle } from "@herdr-board/web/bundle";
+import { Store } from "../store/store.ts";
+import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { type ErrorBody, errorResponse } from "./errors.ts";
+import { type EngineServer, startServer } from "./server.ts";
+import { CONTENT_SECURITY_POLICY, webHandler } from "./web.ts";
+
+const TOKEN = "test-token-0123456789";
+
+const BUNDLE: WebBundle = {
+  files: {
+    "index.html": { type: "text/html; charset=utf-8", body: "<!doctype html><p>board</p>" },
+    "assets/main-abc.js": { type: "text/javascript; charset=utf-8", body: "console.log(1);" },
+    "assets/main-abc.css": { type: "text/css; charset=utf-8", body: "body{margin:0}" },
+  },
+};
+
+const handle = webHandler(BUNDLE);
+
+function request(path: string, init: RequestInit = {}): Response {
+  const url = new URL(path, "http://127.0.0.1:7317");
+  try {
+    return handle(new Request(url.href, init), url);
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+describe("webHandler", () => {
+  test("/ is index.html, with the strict Content-Security-Policy", async () => {
+    const response = request("/");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(await response.text()).toBe("<!doctype html><p>board</p>");
+    expect(response.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("cache-control")).toBe("no-cache");
+  });
+
+  test("the policy allows only the board's own scripts and styles, nothing inline", () => {
+    const directives = new Map(
+      CONTENT_SECURITY_POLICY.split(";").map((d) => {
+        const [name = "", ...values] = d.trim().split(/\s+/);
+        return [name, values] as const;
+      }),
+    );
+    expect(directives.get("default-src")).toEqual(["'none'"]);
+    expect(directives.get("script-src")).toEqual(["'self'"]);
+    expect(directives.get("style-src")).toEqual(["'self'"]);
+    expect(directives.get("connect-src")).toEqual(["'self'"]);
+    expect(directives.get("frame-ancestors")).toEqual(["'none'"]);
+    expect(CONTENT_SECURITY_POLICY).not.toContain("unsafe");
+    expect(CONTENT_SECURITY_POLICY).not.toMatch(/https?:/);
+  });
+
+  test.each(["/board/dash", "/tickets/DASH-12", "/settings"])(
+    "the app page %s is index.html, so addresses can be reloaded",
+    async (path) => {
+      const response = request(path);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain("board");
+    },
+  );
+
+  test("hashed assets are served with their type and cached for good", async () => {
+    const response = request("/assets/main-abc.js");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(response.headers.get("cache-control")).toContain("immutable");
+    expect(response.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+    expect(await response.text()).toBe("console.log(1);");
+  });
+
+  test.each(["/assets/missing.js", "/assets/other", "/favicon.ico", "/x/y.png"])(
+    "%s is 404",
+    (path) => {
+      expect(request(path).status).toBe(404);
+    },
+  );
+
+  test("only GET and HEAD are allowed", () => {
+    expect(request("/", { method: "POST" }).status).toBe(405);
+    expect(request("/assets/main-abc.js", { method: "DELETE" }).status).toBe(405);
+  });
+
+  test("HEAD answers the headers without a body", async () => {
+    const response = request("/", { method: "HEAD" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-length")).toBe("27");
+    expect(await response.text()).toBe("");
+  });
+
+  test("sends gzip to browsers that accept it", async () => {
+    const response = request("/assets/main-abc.css", {
+      headers: { "Accept-Encoding": "br, gzip" },
+    });
+    expect(response.headers.get("content-encoding")).toBe("gzip");
+    expect(response.headers.get("vary")).toBe("Accept-Encoding");
+    const body = new Uint8Array(await response.arrayBuffer());
+    expect(new TextDecoder().decode(Bun.gunzipSync(body))).toBe("body{margin:0}");
+  });
+
+  test.each(["identity", "gzip;q=0", "deflate"])("sends plain text for %s", (accept) => {
+    const response = request("/", { headers: { "Accept-Encoding": accept } });
+    expect(response.headers.get("content-encoding")).toBeNull();
+  });
+
+  test("answers 304 when the ETag matches", () => {
+    const etag = request("/").headers.get("etag");
+    expect(etag).toBeString();
+    const response = request("/", { headers: { "If-None-Match": etag ?? "" } });
+    expect(response.status).toBe(304);
+  });
+
+  test("a bundle without index.html is refused", () => {
+    expect(() => webHandler({ files: {} })).toThrow("index.html");
+  });
+});
+
+describe("the server with the web board", () => {
+  let dir: string;
+  let store: Store;
+  let server: EngineServer | undefined;
+
+  beforeEach(async () => {
+    dir = await tempDir();
+    store = await Store.open({ dataDir: dir });
+  });
+  afterEach(async () => {
+    await server?.stop();
+    server = undefined;
+    await store.close();
+    await removeDir(dir);
+  });
+
+  test("serves the board at / without a token", async () => {
+    server = startServer({ store, humanToken: TOKEN, bind: "127.0.0.1:0", web: BUNDLE });
+    const response = await fetch(new URL("/", server.url));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+    expect(await response.text()).toContain("board");
+  });
+
+  test("/v1 still needs a token, even for paths that look like app pages", async () => {
+    server = startServer({ store, humanToken: TOKEN, bind: "127.0.0.1:0", web: BUNDLE });
+    for (const path of ["/v1", "/v1/health", "/v1/settings"]) {
+      const response = await fetch(new URL(path, server.url));
+      expect(response.status).toBe(401);
+      expect(((await response.json()) as ErrorBody).error.code).toBe("unauthorized");
+    }
+  });
+
+  test("a missing file answers in the API's error format", async () => {
+    server = startServer({ store, humanToken: TOKEN, bind: "127.0.0.1:0", web: BUNDLE });
+    const response = await fetch(new URL("/assets/nope.js", server.url));
+    expect(response.status).toBe(404);
+    expect(((await response.json()) as ErrorBody).error.code).toBe("not_found");
+  });
+
+  test("without a bundle, / is 404", async () => {
+    server = startServer({ store, humanToken: TOKEN, bind: "127.0.0.1:0" });
+    expect((await fetch(new URL("/", server.url))).status).toBe(404);
+  });
+});

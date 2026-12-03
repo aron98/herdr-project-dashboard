@@ -1,9 +1,10 @@
 /**
  * The engine's HTTP server (§13.1): `Bun.serve` with a small router under
  * `/v1`. Every `/v1` request needs the human token as a bearer token (§13.2);
- * errors use the shape of §13.3.
+ * errors use the shape of §13.3. Everything else is the web board (§3.4).
  */
 import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
+import type { WebBundle } from "@herdr-board/web/bundle";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { StartRunResult } from "../dispatch/start.ts";
 import type { NodesService } from "../nodes/service.ts";
@@ -54,6 +55,7 @@ import { runRoutes } from "./runs.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken, tokensEqual } from "./token.ts";
+import { type WebHandler, webHandler } from "./web.ts";
 import { writeRoutes } from "./write.ts";
 
 /** The API's path prefix. */
@@ -96,6 +98,8 @@ export interface ServerOptions {
    * `runtime/attach.jsonl` in the data folder, and standard error.
    */
   attachLog?: AttachLogger;
+  /** The built web board, served at `/` (§3.4); without it, paths outside `/v1` are 404. */
+  web?: WebBundle;
 }
 
 /** Starts a run again (`POST /v1/runs/:id/restart`, §7.8); the dispatcher. */
@@ -175,18 +179,21 @@ export type RunTokenLookup = (token: string) => Run | undefined;
  * Answers one request. Separate from the listening socket so it can be tested
  * directly; {@link startServer} uses it. A request carries the human token or,
  * when `runOf` is given, a run token (§13.2), which may only use the routes
- * marked for it, for its own ticket and project.
+ * marked for it, for its own ticket and project. Paths outside `/v1` go to
+ * `web`, the web board, which needs no token (§3.4); without it they are 404.
  */
 export function createHandler(
   router: Router,
   humanToken: string,
   onError: ErrorReporter = logError,
   runOf?: RunTokenLookup,
+  web?: WebHandler,
 ): (request: Request) => Promise<Response> {
   return async (request) => {
     try {
       const url = new URL(request.url);
       if (url.pathname !== API_PREFIX && !url.pathname.startsWith(`${API_PREFIX}/`)) {
+        if (web) return web(request, url);
         throw notFound(`no such endpoint: ${url.pathname}`);
       }
       const token = bearerToken(request);
@@ -278,8 +285,12 @@ export function startServer(options: ServerOptions): EngineServer {
     dispatcher: options.dispatcher,
     tracker: options.tracker,
   });
-  const handle = createHandler(router, options.humanToken, options.onError, (token) =>
-    options.store.runOfToken(token),
+  const handle = createHandler(
+    router,
+    options.humanToken,
+    options.onError,
+    (token) => options.store.runOfToken(token),
+    options.web ? webHandler(options.web) : undefined,
   );
   const sockets = webSockets(
     feedWebSocket(options.store.changes, options.humanToken, feed),

@@ -82,6 +82,7 @@ bun run build:mods   # regenerate the mods' contract.js and lib/ (after core or 
 bun test             # all tests (heavy: use load-lock, below)
 bun test <path>      # one test file
 bun run bench        # performance budget, N1 and N5 (heavy: use load-lock, below)
+bun run test:web     # web board in Chromium, Firefox and WebKit, desktop and phone (heavy: use load-lock)
 bun run build:binaries  # compile board-engine into dist/ (heavy: use load-lock, below)
 ```
 
@@ -156,7 +157,9 @@ The strategy is in the
   `test/fake-runtime`. Tests never call the real `hc` or touch
   `~/.config/herdr-app`, `~/.config/herdr-board` or
   `~/.local/share/herdr-board`.
-- Web board: Playwright, desktop and phone viewports.
+- Web board: Playwright, desktop and phone viewports, in Chromium, Firefox
+  and WebKit (`bun run test:web`, specs in `packages/web/e2e/*.e2e.ts`).
+  Install the browsers once with `bunx playwright install`.
 - Mods: `herdr-app check` (below); CI can't run the app.
 
 ## Decisions and spec changes

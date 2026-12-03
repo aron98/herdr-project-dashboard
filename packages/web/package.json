@@ -4,9 +4,11 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./index.ts"
+    ".": "./index.ts",
+    "./bundle": "./bundle.ts"
   },
   "dependencies": {
-    "@herdr-board/core": "workspace:*"
+    "@herdr-board/core": "workspace:*",
+    "preact": "11.2.0"
   }
 }

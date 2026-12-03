@@ -13,13 +13,15 @@
   "scripts": {
     "lint": "biome check .",
     "format": "biome check --write .",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p packages/web/tsconfig.json",
     "bench": "bun packages/engine/perf/bench.ts",
     "build:mods": "bun mods/build.ts",
-    "build:binaries": "bun packages/engine/build.ts"
+    "build:binaries": "bun packages/engine/build.ts",
+    "test:web": "playwright test -c packages/web/playwright.config.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
+    "@playwright/test": "1.65.1",
     "@types/bun": "1.4.5",
     "typescript": "7.0.2"
   }

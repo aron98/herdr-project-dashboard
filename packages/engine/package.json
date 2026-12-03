@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@herdr-board/core": "workspace:*",
+    "@herdr-board/web": "workspace:*",
     "croner": "11.0.1"
   }
 }
