@@ -246,8 +246,11 @@ Tabs:
    edited here. Clicking a ticket in the graph shows it in the dialog.
 3. **Review**: the review rounds. The latest round is shown first: verdict,
    risk, findings grouped by severity, the acceptance-criteria checklist, then
-   a button that opens the diff. **Approve**, **Request changes** (with a
-   comment) and **Cancel** are here.
+   a button that opens the diff (a terminal tab with `git diff` of the
+   commits the round read, in the ticket's worktree on its node: Herdr's
+   Changes panel shows only uncommitted changes, and agents commit their
+   work). **Approve**, **Request changes** (with a comment) and **Cancel**
+   are here, with the person's earlier decisions and their comments.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
    and end time) with a button to focus or peek the terminal.
 5. **History**: status changes, with who made them and when
@@ -682,7 +685,8 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 │       ├── reviews/
 │       │   └── DASH-42/
 │       │       ├── round-1.json
-│       │       └── round-2.json
+│       │       ├── round-2.json
+│       │       └── decision-1.json   the person's decision (§8.4)
 │       ├── schedules/
 │       │   └── weekly-deps.md
 │       └── drafts/
@@ -888,6 +892,27 @@ completed by the engine:
 }
 ```
 
+Each decision the person takes in human review (§8.4) is stored next to the
+rounds as `reviews/<KEY>/decision-<n>.json`, numbered from 1 per ticket,
+committed as `human`:
+
+```json
+{
+  "ticket": "DASH-42",
+  "number": 1,
+  "decision": "changes",
+  "comment": "Use the event feed, not a timer.",
+  "round": 2,
+  "from": "human_review",
+  "to": "in_progress",
+  "at": "2026-11-29T18:05:00Z"
+}
+```
+
+`decision` is `approve`, `changes` or `cancel`; `comment` is left out
+without one; `round` is the ticket's latest review round when the person
+decided (`null` without one); `from` and `to` are the move it made.
+
 ### 5.5 Schedule file
 
 `schedules/<id>.md`: front matter for the schedule, and the ticket template as
@@ -1076,6 +1101,7 @@ stateDiagram-v2
     triage --> cancelled : human
     todo --> cancelled : human
     refined --> cancelled : human
+    human_review --> cancelled : human
     done --> [*]
     cancelled --> [*]
 ```
@@ -1663,6 +1689,21 @@ In human review, the person sees, in this order: the reviewer's findings, the
 acceptance criteria checklist, then the diff. **Approve** moves the ticket to
 `done`. **Request changes** takes a comment, moves the ticket to
 `in_progress`, and starts a rework run whose task includes the comment.
+**Cancel** moves it to `cancelled`. Each decision (`POST
+/v1/tickets/:key/decision`, §13.3) takes the first state of its category
+(`done`, `active`, `cancelled`), in workflow order, that a human transition
+from the ticket's `review` state allows now, and is stored (§5.4).
+
+The rework run after Request changes is started by the dispatcher as in
+§8.3, under every policy and also after `review_exhausted`: when the
+ticket is in an `active` state, isn't `agent: never`, its latest decision
+is `changes` with no review submitted since, and none of its
+implementation runs started since that decision. Its `.board/ticket.md`
+and its task (`{{human.comment}}`, §12.3) quote the comment, with the
+latest review's findings when that review rejected. Each request gets one
+rework run; the review that follows it counts as a further round, so a
+ticket that had used up its rounds comes back to human review after one
+more rejection.
 
 ### 8.5 Integration
 
@@ -2269,6 +2310,18 @@ with the author `human`:
   `integration_failed` item is raised, and the answer is a 409
   `integration_failed` whose details are `{ ticket, status, reason }`;
   without a node runtime it is a 503 `unavailable`.
+- `POST /v1/tickets/:key/decision` (human token) takes `{ decision,
+  comment? }` (§8.4), moves the ticket with the actor `human`, stores the
+  decision (§5.4) and answers as `GET /v1/tickets/:key` with the stored
+  `decision`. Another decision or field, or `changes` without a comment
+  that isn't blank, is a 400 `invalid_decision` with `details.problems`; a
+  ticket outside a `review` state a 409 `not_in_review` with `{ ticket,
+  status }`; a decision no human transition allows now a 409
+  `transition_rejected` with `{ ticket, from, decision, reasons }`. A
+  decision that moves the ticket into a state with the `integrate` effect
+  integrates the branch first, as a move does: if it doesn't integrate,
+  nothing is decided and the answer is the same 409 `integration_failed`
+  (or 503 `unavailable`).
 - `POST /v1/tickets/:key/submit` (run token of the ticket's implementation
   run, §7.6) takes `{ summary }`, a non-empty line, and answers as `GET
   /v1/tickets/:key` with the `run` and its `commits`. The human token gets a
@@ -2405,7 +2458,8 @@ Read responses (D45), all JSON objects:
   repeated); `q` matches words in the key, title, labels and body, ignoring
   case. An unknown `type` is a 400 `invalid_query`.
 - `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria, dependencies,
-  dependents, children }`. A key whose file can't be loaded is a 404 whose
+  dependents, children, reviews, decisions }`; `reviews` are its review
+  rounds (§5.4) and `decisions` the person's decisions, oldest first. A key whose file can't be loaded is a 404 whose
   details list the file's problems.
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
   other state in workflow order, allowed or with the reasons of §6.2.

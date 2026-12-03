@@ -72,6 +72,7 @@ describe("default workflow", () => {
       "triage>cancelled human",
       "todo>cancelled human",
       "refined>cancelled human",
+      "human_review>cancelled human",
     ]);
   });
 

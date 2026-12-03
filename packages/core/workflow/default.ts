@@ -81,6 +81,7 @@ export const DEFAULT_WORKFLOW: Workflow = deepFreeze({
     { from: "triage", to: "cancelled", actor: ["human"] },
     { from: "todo", to: "cancelled", actor: ["human"] },
     { from: "refined", to: "cancelled", actor: ["human"] },
+    { from: "human_review", to: "cancelled", actor: ["human"] },
   ],
 });
 

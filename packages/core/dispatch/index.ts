@@ -4,6 +4,7 @@
  * the `.board/ticket.md` (`TICKET_FILE`) a run reads. The engine gathers
  * the facts (tickets, runs, reachability) and does the I/O.
  */
+import { humanCommentText } from "../agents/prompts.ts";
 import { dispatchOrder } from "../graph/index.ts";
 import { isRunInProgress } from "../metrics/index.ts";
 import { SELF_NODE } from "../model/config.ts";
@@ -222,11 +223,14 @@ export interface TicketBriefInput {
   diff?: { base: string; head: string } | undefined;
   /** The latest review round, if any. */
   review?: Pick<Review, "round" | "verdict" | "findings" | "criteria" | "verdict_note"> | null;
+  /** The person's comment from "Request changes" (§8.4), for the rework run that answers it. */
+  comment?: string | undefined;
 }
 
 /**
  * The `.board/ticket.md` an agent reads (§7.5): the ticket, its
- * dependencies' titles and the latest review's findings, if any.
+ * dependencies' titles, the latest review's findings, if any, and the
+ * person's requested changes (§8.4), quoted.
  */
 export function ticketBrief(input: TicketBriefInput): string {
   const { ticket, project, branch, dependencies, review, diff } = input;
@@ -279,5 +283,6 @@ export function ticketBrief(input: TicketBriefInput): string {
     }
     parts.push(lines.join("\n"));
   }
+  if (input.comment?.trim()) parts.push(humanCommentText(input.comment));
   return `${parts.filter((p) => p !== "").join("\n\n")}\n`;
 }

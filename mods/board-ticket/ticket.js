@@ -3,13 +3,24 @@
  * The ticket dialog without the app (spec §3.1 Ticket dialog): its tabs, the
  * editable fields as the form shows them, the change (`PATCH
  * /v1/tickets/:key`) an edit makes, the validation problems the engine
- * answers with, the dependency graph, and the history lines. `main.js`
+ * answers with, the dependency graph, the review rounds and decisions, and
+ * the history lines. `main.js`
  * draws it. It imports only the contract, so it runs under `bun test`.
  */
 
-import { AGENT_POLICIES, DEFAULT_PRIORITY, RISKS, TICKET_TYPES } from "./lib/contract.js";
+import {
+  AGENT_POLICIES,
+  DEFAULT_PRIORITY,
+  RISKS,
+  SEVERITIES,
+  TICKET_TYPES,
+} from "./lib/contract.js";
 
 /** @typedef {import("./lib/contract.js").Ticket} Ticket */
+/** @typedef {import("./lib/contract.js").Review} Review */
+/** @typedef {import("./lib/contract.js").Finding} Finding */
+/** @typedef {import("./lib/contract.js").Decision} Decision */
+/** @typedef {import("./lib/contract.js").DecisionKind} DecisionKind */
 
 /** The dialog's tabs, in order (§3.1). */
 export const TABS = Object.freeze(
@@ -415,6 +426,207 @@ export function dependencyGraph(detail) {
     right: detail.dependents.map(node),
     blocking: left.filter((n) => n.state !== "done").length,
   };
+}
+
+// ── Review ───────────────────────────────────────────────────────────────────
+
+/** @param {string} key */
+export function decisionPath(key) {
+  return `${ticketPath(key)}/decision`;
+}
+
+/**
+ * The commit of a review's `base` or `head` (`<branch>@<commit>`, §5.4);
+ * the text as it is without an `@`.
+ *
+ * @param {string} ref
+ */
+export function commitOf(ref) {
+  const at = ref.lastIndexOf("@");
+  return at === -1 ? ref : ref.slice(at + 1);
+}
+
+/**
+ * One review round as the Review tab shows it (§3.1): verdict, risk, the
+ * engine's note, the findings grouped by severity (most severe first,
+ * empty groups left out), the acceptance-criteria checklist, and the diff
+ * it read.
+ *
+ * @typedef {{
+ *   round: number;
+ *   verdict: string;
+ *   risk: string;
+ *   note: string;
+ *   when: string;
+ *   groups: { severity: string; findings: Finding[] }[];
+ *   criteria: Review["criteria"];
+ *   met: number;
+ *   run: string;
+ *   base: string;
+ *   head: string;
+ * }} ReviewRound
+ */
+
+/**
+ * The ticket's review rounds (`reviews` of `GET /v1/tickets/:key`), the
+ * latest first (§3.1).
+ *
+ * @param {unknown} detail
+ * @returns {ReviewRound[]}
+ */
+export function reviewRounds(detail) {
+  const reviews = /** @type {{ reviews?: unknown } | null | undefined} */ (detail)?.reviews;
+  if (!Array.isArray(reviews)) return [];
+  return /** @type {Review[]} */ ([...reviews])
+    .sort((a, b) => b.round - a.round)
+    .map((r) => ({
+      round: r.round,
+      verdict: r.verdict,
+      risk: r.risk,
+      note: r.verdict_note ?? "",
+      when: shortTime(r.submitted),
+      groups: /** @type {readonly string[]} */ (SEVERITIES)
+        .map((severity) => ({
+          severity,
+          findings: r.findings.filter((f) => f.severity === severity),
+        }))
+        .filter((g) => g.findings.length > 0),
+      criteria: r.criteria,
+      met: r.criteria.filter((c) => c.met).length,
+      run: r.run,
+      base: commitOf(r.base),
+      head: commitOf(r.head),
+    }));
+}
+
+/**
+ * Where a finding is: `file:line`, `file`, or "" without a file.
+ *
+ * @param {Pick<Finding, "file" | "line">} finding
+ */
+export function findingPlace(finding) {
+  if (!finding.file) return "";
+  return finding.line === undefined ? finding.file : `${finding.file}:${finding.line}`;
+}
+
+/** What each decision is called on the Review tab. */
+export const DECISION_NAMES = Object.freeze({
+  approve: "Approved",
+  changes: "Changes requested",
+  cancel: "Cancelled",
+});
+
+/**
+ * The person's decisions (`decisions` of `GET /v1/tickets/:key`), the
+ * latest first, as lines: when, what (with the round it decided on), and
+ * the comment.
+ *
+ * @param {unknown} detail
+ */
+export function decisionLines(detail) {
+  const decisions = /** @type {{ decisions?: unknown } | null | undefined} */ (detail)?.decisions;
+  if (!Array.isArray(decisions)) return [];
+  return /** @type {Decision[]} */ ([...decisions])
+    .sort((a, b) => b.number - a.number)
+    .map((d) => ({
+      number: d.number,
+      when: shortTime(d.at),
+      what: `${DECISION_NAMES[d.decision] ?? d.decision}${d.round === null ? "" : ` after round ${d.round}`}`,
+      comment: d.comment ?? "",
+    }));
+}
+
+/**
+ * The body of `POST /v1/tickets/:key/decision` (§13.3) for a button of the
+ * Review tab, or why it can't be sent: Request changes takes a comment
+ * (§8.4). The comment goes with every decision that has one.
+ *
+ * @param {DecisionKind} decision
+ * @param {string} comment
+ * @returns {{ ok: true; body: { decision: DecisionKind; comment?: string } } | { ok: false; message: string }}
+ */
+export function decisionRequest(decision, comment) {
+  const text = comment.trim();
+  if (decision === "changes" && text === "") {
+    return { ok: false, message: "Write what to change, then Request changes" };
+  }
+  return { ok: true, body: text === "" ? { decision } : { decision, comment } };
+}
+
+/**
+ * The footer's line after a decision: what happened, or why the engine
+ * refused (its message, which names the state and the reasons).
+ *
+ * @param {DecisionKind} decision
+ * @param {unknown} error A `BoardApiError`, or null when it went through.
+ * @param {string} [status] The ticket's state afterwards.
+ */
+export function decisionMessage(decision, error, status = "") {
+  if (error === null) {
+    const done = {
+      approve: "Approved",
+      changes: "Changes requested: a rework run starts",
+      cancel: "Cancelled",
+    }[decision];
+    return { text: status === "" ? done : `${done} (now ${status})`, error: false };
+  }
+  const e = /** @type {{ message?: unknown } | null} */ (error);
+  const why =
+    typeof e?.message === "string" && e.message !== ""
+      ? e.message
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  return { text: `Not done: ${why}`, error: true };
+}
+
+/**
+ * An app command: `run(name, args)`.
+ *
+ * @typedef {{ name: string; args: Record<string, unknown> }} AppCommand
+ */
+
+/**
+ * What the Review tab's Diff button does (§3.1): a terminal tab with
+ * `git diff <base> <head>` in the ticket's worktree, the commits the round
+ * read. The worktree is the review run's, else the ticket's latest
+ * implementation run's. Herdr's Changes panel shows only uncommitted
+ * changes, and agents commit their work, so the diff runs in a terminal.
+ *
+ * The tab opens in the space where the app shows the ticket's run
+ * terminals (`board.ticket` label), which is on the worktree's machine;
+ * without one, in the shown space, which works when the node is this
+ * computer.
+ *
+ * @param {string} key
+ * @param {Pick<ReviewRound, "run" | "base" | "head">} round
+ * @param {readonly import("./lib/contract.js").Run[]} runs The ticket's runs.
+ * @param {{ terminals: readonly { address?: unknown; labels?: Record<string, string> | null }[]; panes: readonly { terminal: string | null; tab: string }[]; spaces: readonly { id: string; tabs: readonly { id: string }[] }[] }} app
+ * @returns {{ ok: true; command: AppCommand } | { ok: false; reason: string }}
+ */
+export function diffCommand(key, round, runs, app) {
+  const latest = [...runs]
+    .filter((r) => r.kind === "implement" && r.worktree !== null)
+    .sort((a, b) => (a.started_at < b.started_at ? 1 : -1))[0];
+  const worktree = runs.find((r) => r.id === round.run)?.worktree ?? latest?.worktree ?? null;
+  if (worktree === null) return { ok: false, reason: "No worktree of this ticket is known." };
+  const argv = ["git", "diff", round.base, round.head];
+  const name = `${key} diff`;
+  const shown = new Set(
+    app.terminals
+      .filter((t) => t.labels?.["board.ticket"] === key && typeof t.address === "string")
+      .map((t) => /** @type {string} */ (t.address)),
+  );
+  const tab = app.panes.find((p) => p.terminal !== null && shown.has(p.terminal))?.tab;
+  const space =
+    tab === undefined ? undefined : app.spaces.find((s) => s.tabs.some((t) => t.id === tab));
+  if (space !== undefined) {
+    return {
+      ok: true,
+      command: { name: "tab.new", args: { name, space: space.id, folder: worktree, argv } },
+    };
+  }
+  return { ok: true, command: { name: "tab.new", args: { name, folder: worktree, argv } } };
 }
 
 // ── History ──────────────────────────────────────────────────────────────────

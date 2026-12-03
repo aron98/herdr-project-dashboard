@@ -464,6 +464,45 @@ describe("entering an integrate state", () => {
     expect(notice?.reason).toContain("conflicts in README.md");
   });
 
+  async function decideApprove(status: number) {
+    if (!server) throw new Error("serve first");
+    const response = await fetch(new URL("/v1/tickets/DASH-1/decision", server.url), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    expect(response.status).toBe(status);
+    return (await response.json()) as Record<string, unknown>;
+  }
+
+  test("the person's Approve decision merges the branch, then closes the ticket and stores the decision", async () => {
+    await openStore({ "DASH-1": "human_review" });
+    const checkout = await implemented();
+    await serve(localRuntime());
+    const body = await decideApprove(200);
+    expect((body.ticket as Ticket).status).toBe("done");
+    expect(body.decision).toMatchObject({ decision: "approve", from: "human_review", to: "done" });
+    expect(await log(checkout.clone)).toEqual(["DASH-1: Ticket DASH-1", "Initial commit"]);
+  });
+
+  test("an Approve decision whose branch conflicts is a 409 integration_failed and decides nothing", async () => {
+    await openStore({ "DASH-1": "human_review" });
+    const checkout = await implemented("DASH-1", "README.md", "two\n");
+    await commit(checkout.clone, "README.md", "three\n");
+    await serve(localRuntime());
+
+    const body = await decideApprove(409);
+    expect(body).toMatchObject({
+      error: {
+        code: "integration_failed",
+        details: { ticket: "DASH-1", status: "human_review" },
+      },
+    });
+    expect(ticket().status).toBe("human_review");
+    expect(store.decisions("dash")).toEqual([]);
+    expect(items()).toEqual(["integration_failed"]);
+  });
+
   test("a move the workflow refuses doesn't merge", async () => {
     await openStore({ "DASH-1": "in_progress" });
     const checkout = await implemented();

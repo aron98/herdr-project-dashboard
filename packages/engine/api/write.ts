@@ -3,7 +3,8 @@
  * and change projects and tickets, move tickets (actor `human`, §6.2;
  * into a state with an `integrate` effect only once the branch has
  * integrated, §8.5),
- * replace a project's workflow (validated, §6.4) and dismiss inbox items.
+ * replace a project's workflow (validated, §6.4), decide on a ticket in
+ * human review (§8.4) and dismiss inbox items.
  * An implementation run's token creates discovered tickets (§9.2).
  *
  * Every write goes through the store's queue (§5.6) and is committed with the
@@ -13,11 +14,14 @@
 import {
   canTransition,
   checkDependsOn,
+  DecisionRequestSchema,
+  decisionMove,
   discoveredByRun,
   discoveryState,
   dismissInboxItem,
   findDuplicate,
   isValidParentType,
+  latestReview,
   maxDiscoveredPerRun,
   type Project,
   type ProjectConfig,
@@ -241,6 +245,111 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     }
     const ticket = await store.updateTicket(project.slug, key, checked, "human");
     return json(detail(store, project.slug, ticket));
+  });
+
+  router.post("/v1/tickets/:key/decision", async ({ params, request }) => {
+    const project = ticketProjectOr404(store, params.key);
+    const parsed = DecisionRequestSchema.safeParse(await readObject(request));
+    if (!parsed.success) {
+      throw invalid(
+        "invalid_decision",
+        "the decision is invalid",
+        parsed.error.issues.map((issue) => ({
+          ...(issue.path.length > 0 ? { field: issue.path.map(String).join(".") } : {}),
+          message: issue.message,
+        })),
+      );
+    }
+    const { decision: kind } = parsed.data;
+    const comment = parsed.data.comment?.trim() ? parsed.data.comment : undefined;
+    const at = now();
+    const key = params.key as string;
+    /** The ticket after the person's decision on `current`, or a 409 saying why not. */
+    const decided = (current: Ticket): Ticket => {
+      const p = projectOr404(store, project.slug);
+      const category = p.workflow.states.find((s) => s.id === current.status)?.category;
+      if (category !== "review") {
+        throw new ApiError(
+          409,
+          "not_in_review",
+          `${current.key} isn't waiting for a review (it is in ${current.status})`,
+          { ticket: current.key, status: current.status },
+        );
+      }
+      const capacity =
+        context.capacity?.(p, current) ??
+        ticketCapacity(
+          store,
+          context.nodes?.topology ?? Topology.fromConfig(store.global),
+          p,
+          current,
+        );
+      const move = decisionMove(current, kind, transitionContext(store, p, current, capacity, at));
+      if (!move.allowed) {
+        throw new ApiError(
+          409,
+          "transition_rejected",
+          `${current.key} can't move from ${current.status} for "${kind}": ${move.reasons
+            .map((r) => r.message)
+            .join("; ")}`,
+          { ticket: current.key, from: current.status, decision: kind, reasons: move.reasons },
+        );
+      }
+      return { ...current, status: move.to, updated: at.toISOString() };
+    };
+
+    // Approve into a state with an `integrate` effect integrates the branch
+    // first (§8.5); if it doesn't, the ticket stays and nothing is decided.
+    const p = projectOr404(store, project.slug);
+    const before = store.ticket(p.slug, key);
+    if (before) {
+      const to = decided(before).status;
+      if (hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
+        const options = integrateOptions(store, context.runtime, context.nodes?.topology);
+        if (!options) {
+          throw new ApiError(
+            503,
+            "unavailable",
+            "the engine has no node runtime to integrate the branch",
+          );
+        }
+        const outcome = await integrateTicket(options, store, p, before);
+        if (!outcome.ok) {
+          const stays = store.ticket(p.slug, key)?.status ?? before.status;
+          await raiseIntegrationFailed(store, p.slug, key, stays, outcome.reason, at);
+          throw new ApiError(
+            409,
+            "integration_failed",
+            `${key} stays in ${stays}: ${outcome.reason}`,
+            {
+              ticket: key,
+              status: stays,
+              reason: outcome.reason,
+            },
+          );
+        }
+      }
+    }
+    const round = latestReview(store.reviews(project.slug), key)?.round ?? null;
+    // The rework run after "changes" (§8.4) starts from the decision, which
+    // is stored with the move.
+    const { ticket, decision } = await store.decideTicket(
+      project.slug,
+      key,
+      decided,
+      (number, current, next) => ({
+        ticket: current.key,
+        number,
+        decision: kind,
+        ...(comment !== undefined ? { comment } : {}),
+        round,
+        from: current.status,
+        to: next.status,
+        at: at.toISOString(),
+      }),
+      "human",
+    );
+    return json({ ...detail(store, project.slug, ticket), decision });
   });
 
   router.post("/v1/inbox/:id/dismiss", async ({ params }) => {
