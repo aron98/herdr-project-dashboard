@@ -34,6 +34,7 @@ import { TICKET_MOD } from "./lib/board-toasts.js";
 import {
   buildPatch,
   CHOICES,
+  changesField,
   choiceLabel,
   dependencyGraph,
   duplicateTicketTab,
@@ -44,6 +45,7 @@ import {
   historyPath,
   historyText,
   keyFromProps,
+  markedTabs,
   NODE_GLYPHS,
   pendingEdits,
   problemsAfterEdit,
@@ -193,7 +195,8 @@ export default class BoardTicket extends View {
     for (const [field, state] of Object.entries(this.inputs)) {
       if (field in this.edits) continue;
       const text = fieldText(ticket, /** @type {Field} */ (field));
-      if (state.value() !== text) state.set_value(text);
+      // Text that stands for the same value (`a,b` for `a, b`) is left as typed.
+      if (changesField(ticket, /** @type {Field} */ (field), state.value())) state.set_value(text);
     }
     if (!("body" in this.edits) && this.body.value() !== ticket.body) {
       this.body.set_value(ticket.body);
@@ -207,8 +210,8 @@ export default class BoardTicket extends View {
   edited(field, text, cx) {
     const ticket = this.ticket();
     if (ticket === undefined) return;
-    if (text === fieldText(ticket, field)) delete this.edits[field];
-    else this.edits[field] = text;
+    if (changesField(ticket, field, text)) this.edits[field] = text;
+    else delete this.edits[field];
     this.asking = false;
     // A problem the engine had with the field's old text no longer applies.
     this.problems = problemsAfterEdit(this.problems, field);
@@ -431,6 +434,7 @@ export default class BoardTicket extends View {
   }
 
   tabBar(t) {
+    const marked = markedTabs(this.edits, this.problems);
     return h_flex()
       .flex_none()
       .px(12)
@@ -454,7 +458,7 @@ export default class BoardTicket extends View {
               this.showTab(tab, cx);
               cx.notify();
             })
-            .child(tab === "details" && this.dirty() ? `${TAB_NAMES[tab]} •` : TAB_NAMES[tab]);
+            .child(marked.has(tab) ? `${TAB_NAMES[tab]} •` : TAB_NAMES[tab]);
         }),
       );
   }

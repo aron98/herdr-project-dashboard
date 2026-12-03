@@ -8,6 +8,7 @@ import { BoardClient, type ClientIo, type Resource } from "../shared/board-clien
 import type { Ticket } from "../shared/contract.js";
 import {
   buildPatch,
+  changesField,
   dependencyGraph,
   duplicateTicketTab,
   editsAfterSave,
@@ -17,6 +18,7 @@ import {
   historyPath,
   historyText,
   keyFromProps,
+  markedTabs,
   pendingEdits,
   problemsAfterEdit,
   saveProblems,
@@ -203,6 +205,38 @@ describe("the form", () => {
     expect(other.fields.size).toBe(0);
     expect(other.other).toBe(true);
     expect(saveProblems(new Error("ticket_deleted")).message).toBe("Not saved: ticket_deleted");
+  });
+});
+
+describe("an edit", () => {
+  test("is a change only when it changes what Save sends", () => {
+    // Text that stands for the same list, number or value isn't an unsaved change.
+    expect(changesField(TICKET, "labels", "area:mods,node:gpu-box")).toBe(false);
+    expect(changesField(TICKET, "labels", " area:mods ,  node:gpu-box ")).toBe(false);
+    expect(changesField(TICKET, "depends_on", "DASH-3 ")).toBe(false);
+    expect(changesField(TICKET, "priority", "3")).toBe(false);
+    expect(changesField(TICKET, "title", "Inbox count ")).toBe(false);
+    expect(changesField(TICKET, "risk", " ")).toBe(false);
+    // A different value is.
+    expect(changesField(TICKET, "labels", "area:mods")).toBe(true);
+    expect(changesField(TICKET, "depends_on", "DASH-3, DASH-5")).toBe(true);
+    expect(changesField(TICKET, "priority", "1")).toBe(true);
+    expect(changesField(TICKET, "body", "## Description\n\nCount. \n")).toBe(true);
+  });
+
+  test("marks the tab its field is on, also for a problem from the last save", () => {
+    expect(markedTabs({}, null)).toEqual(new Set());
+    expect(markedTabs({ title: "x" }, null)).toEqual(new Set(["details"]));
+    // depends_on is edited on Dependencies, so its tab gets the marker, not Details.
+    expect(markedTabs({ depends_on: "DASH-5" }, null)).toEqual(new Set(["dependencies"]));
+    expect(markedTabs({ depends_on: "DASH-5", body: "x" }, null)).toEqual(
+      new Set(["details", "dependencies"]),
+    );
+    // Saved from Details with a bad dependency: Dependencies holds the failing field.
+    expect(markedTabs({ title: "x" }, new Map([["depends_on", ["a cycle"]]]))).toEqual(
+      new Set(["details", "dependencies"]),
+    );
+    expect(markedTabs({}, new Map([["due", ["not a date"]]]))).toEqual(new Set(["details"]));
   });
 });
 

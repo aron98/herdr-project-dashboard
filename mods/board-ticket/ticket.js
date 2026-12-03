@@ -194,6 +194,18 @@ export function buildPatch(ticket, edits) {
 }
 
 /**
+ * Whether `text` in a field changes the ticket: compared as the change it
+ * would send (`buildPatch`), so `a,b` for the labels `[a, b]` is no change.
+ *
+ * @param {Ticket} ticket
+ * @param {Field} field
+ * @param {string} text
+ */
+export function changesField(ticket, field, text) {
+  return field in buildPatch(ticket, { [field]: text });
+}
+
+/**
  * The edits still different from `ticket`: after a reload, an edit that now
  * matches (someone else made the same change, or it was saved) is dropped.
  *
@@ -302,6 +314,44 @@ export function problemsAfterEdit(problems, field) {
   const left = new Map(problems);
   left.delete(field);
   return left;
+}
+
+/**
+ * The tab each field is edited on: `depends_on` on Dependencies, the rest
+ * on Details.
+ *
+ * @type {Record<Field, TabId>}
+ */
+export const FIELD_TABS = Object.freeze({
+  title: "details",
+  type: "details",
+  parent: "details",
+  labels: "details",
+  depends_on: "dependencies",
+  priority: "details",
+  risk: "details",
+  agent: "details",
+  not_before: "details",
+  due: "details",
+  body: "details",
+});
+
+/**
+ * The tabs that get the unsaved marker (`•`): those holding a field with an
+ * unsaved edit or with a problem from the last save.
+ *
+ * @param {Partial<Record<Field, string>>} edits
+ * @param {ReadonlyMap<string, string[]> | null} problems
+ * @returns {Set<TabId>}
+ */
+export function markedTabs(edits, problems) {
+  /** @type {Set<TabId>} */
+  const tabs = new Set();
+  for (const field of [...Object.keys(edits), ...(problems?.keys() ?? [])]) {
+    const tab = FIELD_TABS[/** @type {Field} */ (field)];
+    if (tab !== undefined) tabs.add(tab);
+  }
+  return tabs;
 }
 
 /**

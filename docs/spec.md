@@ -254,7 +254,9 @@ sends the changed fields with `PATCH /v1/tickets/:key`; **Revert** drops
 them. The engine validates the change (§5.2), and its problems are shown
 under the fields they concern (a problem with one entry of a list, such as a
 dependency, names the entry); a field's problems clear as soon as it is
-edited again. Esc inside a field leaves the field; Esc with unsaved edits
+edited again. A tab holding an edited field, or one with a problem, is
+marked `•`; text that stands for the same value (`a,b` for `a, b`) is no
+edit. Esc inside a field leaves the field; Esc with unsaved edits
 asks, inside the dialog, whether to discard them and close. Fields nobody is
 editing follow changes made elsewhere while the dialog is open.
 
