@@ -1,6 +1,8 @@
 /**
  * The write endpoints for the person (§13.3), with the human token: create
- * and change projects and tickets, move tickets (actor `human`, §6.2),
+ * and change projects and tickets, move tickets (actor `human`, §6.2;
+ * into a state with an `integrate` effect only once the branch has
+ * integrated, §8.5),
  * replace a project's workflow (validated, §6.4) and dismiss inbox items.
  * An implementation run's token creates discovered tickets (§9.2).
  *
@@ -27,6 +29,13 @@ import {
   WorkflowFileSchema,
   withDiscoveryComment,
 } from "@herdr-board/core";
+import {
+  hasEffect,
+  integrateOptions,
+  integrateTicket,
+  integrationPlan,
+  raiseIntegrationFailed,
+} from "../dispatch/integrate.ts";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { Author } from "../store/commits.ts";
@@ -169,39 +178,68 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       throw badRequest("invalid_request", "the target state is required", { field: "to" });
     }
     const at = now();
-    const ticket = await store.updateTicket(
-      project.slug,
-      params.key as string,
-      (current) => {
-        const p = projectOr404(store, project.slug);
-        const capacity =
-          context.capacity?.(p, current) ??
-          ticketCapacity(
-            store,
-            context.nodes?.topology ?? Topology.fromConfig(store.global),
-            p,
-            current,
-          );
-        const check = canTransition(
+    const key = params.key as string;
+    /** The person's move from `current`, or a 409 saying why not. */
+    const checked = (current: Ticket): Ticket => {
+      const p = projectOr404(store, project.slug);
+      const capacity =
+        context.capacity?.(p, current) ??
+        ticketCapacity(
+          store,
+          context.nodes?.topology ?? Topology.fromConfig(store.global),
+          p,
           current,
-          to,
-          { type: "human" },
-          transitionContext(store, p, current, capacity, at),
         );
-        if (!check.allowed) {
-          throw new ApiError(
-            409,
-            "transition_rejected",
-            `${current.key} can't move from ${current.status} to ${to}: ${check.reasons
-              .map((r) => r.message)
-              .join("; ")}`,
-            { ticket: current.key, from: current.status, to, reasons: check.reasons },
-          );
-        }
-        return { ...current, status: to, updated: at.toISOString() };
-      },
-      "human",
-    );
+      const check = canTransition(
+        current,
+        to,
+        { type: "human" },
+        transitionContext(store, p, current, capacity, at),
+      );
+      if (!check.allowed) {
+        throw new ApiError(
+          409,
+          "transition_rejected",
+          `${current.key} can't move from ${current.status} to ${to}: ${check.reasons
+            .map((r) => r.message)
+            .join("; ")}`,
+          { ticket: current.key, from: current.status, to, reasons: check.reasons },
+        );
+      }
+      return { ...current, status: to, updated: at.toISOString() };
+    };
+
+    // A state with an `integrate` effect is entered once the branch has
+    // integrated (§8.5); if it doesn't, the ticket stays where it is.
+    const p = projectOr404(store, project.slug);
+    const before = store.ticket(p.slug, key);
+    if (before && hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
+      checked(before);
+      const options = integrateOptions(store, context.runtime, context.nodes?.topology);
+      if (!options) {
+        throw new ApiError(
+          503,
+          "unavailable",
+          "the engine has no node runtime to integrate the branch",
+        );
+      }
+      const outcome = await integrateTicket(options, store, p, before);
+      if (!outcome.ok) {
+        const stays = store.ticket(p.slug, key)?.status ?? before.status;
+        await raiseIntegrationFailed(store, p.slug, key, stays, outcome.reason, at);
+        throw new ApiError(
+          409,
+          "integration_failed",
+          `${key} stays in ${stays}: ${outcome.reason}`,
+          {
+            ticket: key,
+            status: stays,
+            reason: outcome.reason,
+          },
+        );
+      }
+    }
+    const ticket = await store.updateTicket(project.slug, key, checked, "human");
     return json(detail(store, project.slug, ticket));
   });
 

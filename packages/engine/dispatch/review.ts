@@ -31,6 +31,15 @@ import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
 import { endRun, killAgent } from "./actions.ts";
 import { prepareReviewCheckout, ticketBranch } from "./checkout.ts";
+import {
+  hasEffect,
+  type IntegrateOptions,
+  integrateTicket,
+  integrationFallback,
+  integrationPlan,
+  oneAtATime,
+  raiseIntegrationFailed,
+} from "./integrate.ts";
 import { capacityFor, findNode } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
 import {
@@ -348,10 +357,13 @@ export interface ReviewSubmitResult {
  * next; the run records `submitted_at` and stays unfinished until its agent
  * goes idle (§7.8). The criteria must name each of the ticket's acceptance
  * criteria. The ticket then takes the `system` transition the review allows
- * ({@link moveAfterReview}). Throws a {@link SubmitError}.
+ * ({@link moveAfterReview}), integrating its branch first when it closes
+ * (`integrate`: the node runtime; without one the branch can't integrate).
+ * Throws a {@link SubmitError}.
  */
 export async function submitReview(
   store: Store,
+  integrate: IntegrateOptions | undefined,
   run: Run,
   key: string,
   body: unknown,
@@ -418,7 +430,7 @@ export async function submitReview(
     ...current,
     submitted_at: now.toISOString(),
   }));
-  const moved = await moveAfterReview(store, project, key, now);
+  const moved = await moveAfterReview(store, project, key, now, integrate);
   return { review, run: updated, ticket: moved };
 }
 
@@ -429,46 +441,82 @@ class Unmoved extends Error {}
  * Takes the `system` transition the new review allows (§8.2 step 4, §6.4):
  * in the default workflow back to `in_progress` for a rework run (§8.3), to
  * `human_review`, or to `done` when the review policy closes the ticket
- * without a human (§8.4), which raises an `auto_done` notice. A ticket that
- * has left its review state, or has no such transition, stays. Returns the
- * ticket as it is afterwards.
+ * without a human (§8.4), which raises an `auto_done` notice. A state with
+ * an `integrate` effect is entered only once the branch has integrated
+ * (§8.5); if it doesn't, the ticket goes to human review instead
+ * ({@link integrationFallback}) with an `integration_failed` notice. A
+ * ticket that has left its review state, or has no such transition, stays.
+ * One ticket's moves take turns. Returns the ticket as it is afterwards.
  */
-export async function moveAfterReview(
+export function moveAfterReview(
   store: Store,
   project: Project,
   key: string,
   now: Date,
+  integrate: IntegrateOptions | undefined,
 ): Promise<Ticket> {
-  let to: string | undefined;
-  let moved: Ticket;
-  try {
-    moved = await store.updateTicket(
-      project.slug,
-      key,
-      (current) => {
-        const p = store.project(project.slug) ?? project;
-        if (reviewProfile(p.workflow, current.status) === undefined) throw new Unmoved();
-        // The system's transitions after a verdict carry no `capacity` guard
-        // in the default workflow; a rework run waits for room anyway (§7.4).
-        const transition = systemTransition(
-          current,
-          transitionContext(store, p, current, true, now),
-        );
-        if (!transition) throw new Unmoved();
-        to = transition.to;
-        return { ...current, status: transition.to, updated: now.toISOString() };
-      },
-      "system",
-    );
-  } catch (error) {
-    if (!(error instanceof Unmoved)) throw error;
-    return store.ticket(project.slug, key) as Ticket;
+  return oneAtATime(`move:${project.slug}/${key}`, () =>
+    moveAfterReviewNow(store, project, key, now, integrate),
+  );
+}
+
+async function moveAfterReviewNow(
+  store: Store,
+  project: Project,
+  key: string,
+  now: Date,
+  integrate: IntegrateOptions | undefined,
+): Promise<Ticket> {
+  const unmoved = () => store.ticket(project.slug, key) as Ticket;
+  const p = store.project(project.slug) ?? project;
+  const current = store.ticket(p.slug, key);
+  if (!current || reviewProfile(p.workflow, current.status) === undefined) return unmoved();
+  // The system's transitions after a verdict carry no `capacity` guard in
+  // the default workflow; a rework run waits for room anyway (§7.4).
+  const next = (ticket: Ticket) =>
+    systemTransition(ticket, transitionContext(store, p, ticket, true, now))?.to;
+  const planned = next(current);
+  if (planned === undefined) return unmoved();
+
+  let to = planned;
+  let failure: string | undefined;
+  if (hasEffect(p.workflow, planned, "integrate") && integrationPlan(store, p, current)) {
+    const outcome = integrate
+      ? await integrateTicket(integrate, store, p, current)
+      : ({ ok: false, reason: "the engine has no node runtime to integrate the branch" } as const);
+    if (!outcome.ok) {
+      failure = outcome.reason;
+      to = integrationFallback(p.workflow, current.status);
+    }
   }
-  const category = project.workflow.states.find((s) => s.id === to)?.category;
-  if (to !== undefined && category === "done") {
+
+  let moved: Ticket = current;
+  if (to !== current.status) {
+    try {
+      moved = await store.updateTicket(
+        p.slug,
+        key,
+        (latest) => {
+          // Moved or reviewed again while the branch integrated: leave it.
+          if (latest.status !== current.status || next(latest) !== planned) throw new Unmoved();
+          return { ...latest, status: to, updated: now.toISOString() };
+        },
+        "system",
+      );
+    } catch (error) {
+      if (!(error instanceof Unmoved)) throw error;
+      return unmoved();
+    }
+  }
+  if (failure !== undefined) {
+    await raiseIntegrationFailed(store, p.slug, key, to, failure, now);
+    return moved;
+  }
+  const category = p.workflow.states.find((s) => s.id === to)?.category;
+  if (category === "done") {
     const notice: InboxNotice = {
       kind: "auto_done",
-      project: project.slug,
+      project: p.slug,
       ticket: key,
       status: to,
       since: now.toISOString(),
@@ -482,6 +530,49 @@ export async function moveAfterReview(
       // An invalid runtime/inbox.json: the ticket is closed all the same,
       // and the store reports the file.
     }
+  }
+  return moved;
+}
+
+/**
+ * Moves on the tickets a review left in their review state (§8.2 step 4):
+ * the review was stored, but the engine stopped, or the move failed, before
+ * the ticket moved. A ticket in a state with a `review` effect whose latest
+ * review came after it entered the state takes the transition now
+ * ({@link moveAfterReview}), unless an `integration_failed` notice already
+ * explains why it stays. Returns the tickets that moved.
+ */
+export async function settleReviews(
+  store: Store,
+  project: Project,
+  now: Date,
+  integrate: IntegrateOptions | undefined,
+): Promise<Ticket[]> {
+  const moved: Ticket[] = [];
+  const reviews = store.reviews(project.slug);
+  const notices = store.inbox().notices ?? [];
+  for (const ticket of store.tickets(project.slug)) {
+    if (reviewProfile(project.workflow, ticket.status) === undefined) continue;
+    const latest = reviews
+      .filter((r) => r.ticket === ticket.key)
+      .reduce<Review | undefined>(
+        (best, r) => (best === undefined || r.round > best.round ? r : best),
+        undefined,
+      );
+    if (latest === undefined) continue;
+    const since = Date.parse(reviewSince(store, project, ticket));
+    if (Date.parse(latest.submitted) < since) continue;
+    const explained = notices.some(
+      (n) =>
+        n.kind === "integration_failed" &&
+        n.project === project.slug &&
+        n.ticket === ticket.key &&
+        n.status === ticket.status &&
+        Date.parse(n.since) >= since,
+    );
+    if (explained) continue;
+    const after = await moveAfterReview(store, project, ticket.key, now, integrate);
+    if (after.status !== ticket.status) moved.push(after);
   }
   return moved;
 }

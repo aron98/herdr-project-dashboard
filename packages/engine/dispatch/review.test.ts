@@ -14,6 +14,7 @@ import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { Dispatcher } from "./dispatcher.ts";
+import { integrateOptions } from "./integrate.ts";
 import { planReview, reviewNode, reviewSince, submitReview } from "./review.ts";
 import { planRework } from "./rework.ts";
 import { submitRun } from "./submit.ts";
@@ -576,9 +577,16 @@ describe("the review loop end to end (plan M6 flowchart)", () => {
     }));
   }
   /** Submits DASH-1's open review run, as `board review submit` does. */
-  async function review(body: Partial<ReviewSubmission>) {
+  async function review(runtime: FakeRuntime, body: Partial<ReviewSubmission>) {
     const run = reviewRuns().find((r) => r.submitted_at === undefined) as Run;
-    return submitReview(store, run, "DASH-1", { ...ACCEPTED, ...body }, tick());
+    return submitReview(
+      store,
+      integrateOptions(store, runtime, topology),
+      run,
+      "DASH-1",
+      { ...ACCEPTED, ...body },
+      tick(),
+    );
   }
 
   test("reject, rework, then a low-risk pass closes the ticket under policy risk", async () => {
@@ -592,7 +600,7 @@ describe("the review loop end to end (plan M6 flowchart)", () => {
 
     await d.pass();
     expect(reviewRuns()).toHaveLength(1);
-    const first = await review({
+    const first = await review(runtime, {
       verdict: "reject",
       risk: "med",
       findings: [{ severity: "major", title: "Off by one" }],
@@ -608,7 +616,7 @@ describe("the review loop end to end (plan M6 flowchart)", () => {
     // Round 2 replaces the resting reviewer and passes.
     await d.pass();
     expect(reviewRuns()).toHaveLength(2);
-    const second = await review({ verdict: "pass", risk: "low" });
+    const second = await review(runtime, { verdict: "pass", risk: "low" });
     expect(second.review.round).toBe(2);
     expect(second.ticket.status).toBe("done");
     expect(inboxItems(store, clock).map((i) => i.kind)).toContain("auto_done");
@@ -624,7 +632,7 @@ describe("the review loop end to end (plan M6 flowchart)", () => {
     for (let round = 1; round <= 2; round++) {
       await submitImplementation(runtime);
       await d.pass();
-      const result = await review({
+      const result = await review(runtime, {
         verdict: "reject",
         findings: [{ severity: "blocker", title: "No" }],
       });

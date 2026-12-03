@@ -50,7 +50,8 @@ export type FakeCall =
   | { op: "keys"; terminal: TerminalAddress; keys: string[] }
   | { op: "read"; terminal: TerminalAddress; lines: number }
   | { op: "attach"; terminal: TerminalAddress; options: AttachOptions }
-  | { op: "kill"; terminal: TerminalAddress };
+  | { op: "kill"; terminal: TerminalAddress }
+  | { op: "remove"; terminal: TerminalAddress };
 
 export type FakeOp = FakeCall["op"];
 
@@ -627,6 +628,15 @@ export class FakeRuntime implements NodeRuntime {
     // herdr-core hangs the program up (SIGHUP), as recorded.
     if (target.live) this.finish(target, { exitCode: null, signal: 1, reason: "killed" });
     return target.info;
+  }
+
+  async remove(terminal: TerminalAddress): Promise<void> {
+    this.calls.push({ op: "remove", terminal });
+    this.check("remove");
+    const target = this.find(terminal);
+    if (target.live) throw new RuntimeError("live", `${terminal} is still running`);
+    this.terminals.delete(terminal);
+    this.emit(target, { type: "other", kind: "removed", data: null });
   }
 
   // ── Internals ───────────────────────────────────────────────────────────────

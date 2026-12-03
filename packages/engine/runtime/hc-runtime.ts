@@ -242,6 +242,10 @@ export class HcRuntime implements NodeRuntime {
     );
   }
 
+  async remove(terminal: TerminalAddress): Promise<void> {
+    await this.transport.call("terminal.rm", { terminal });
+  }
+
   /** `on` for a node: none for the control node, its machine for a worker. */
   private on(node: string): { on?: string } {
     const machine = this.topology.node(node).machine;

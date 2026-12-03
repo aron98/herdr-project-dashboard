@@ -559,6 +559,7 @@ interface:
 | `read(terminal, lines)` | Screen and history as text | `terminal.read` (`hc read`) |
 | `attach(terminal)` | A raw, bidirectional terminal stream | `hc attach` in a pseudo-terminal |
 | `kill(terminal)` | End a terminal | `terminal.kill` (`hc kill`) |
+| `remove(terminal)` | Remove a finished terminal (`cleanup`, §6.3) | `terminal.rm` (`hc rm`) |
 
 The adapter speaks herdr-core's JSON-RPC API through `hc connect` (one
 connection per call, one kept open per event subscription), not the
@@ -849,7 +850,8 @@ project, §12.2) where the values are used.
 `prompt` (§9.1); runs also record their `project` and,
 once submitted, the one-line `summary` from `board submit`, the submitted
 commit (`head`) and when it came (`submitted_at`). A run that failed before its agent got the task records why
-(`error`), which its `agent_stopped` item shows (D56).
+(`error`), which its `agent_stopped` item shows (D56). A run whose worktree
+and terminal the `cleanup` effect removed records when (`cleaned_at`, §6.3).
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs,
@@ -1052,8 +1054,8 @@ on_enter = [{ effect = "dispatch", profile = "implementer" }]
 | `dispatch` | Starts an implementation run with the given profile (§7) |
 | `review` | Starts a review run with the given profile (§8) |
 | `notify` | Always raises an inbox item; a toast is shown only for the kinds listed in §3.2 |
-| `integrate` | Integrates the ticket branch into the base branch (§8.5) |
-| `cleanup` | Removes the ticket's worktree, after `keep_worktrees` (§12.2) |
+| `integrate` | Integrates the ticket branch into the base branch (§8.5), before the ticket enters the state |
+| `cleanup` | Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs and their finished terminals (§7.8), when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at` |
 
 ### 6.4 Default workflow and overrides
 
@@ -1620,7 +1622,11 @@ shows (`terminal.peek`).
 4. The engine stores the review as `round-<n>.json` and takes the first
    `system` transition from the ticket's state whose guards hold (§6.4), as
    the actor `system`. A ticket it closes (a `done` state) gets an
-   `auto_done` inbox item (§8.4).
+   `auto_done` inbox item (§8.4). If the engine stopped (or the move
+   failed) after storing the review, the dispatcher takes that transition
+   on its next pass: for a ticket still in a state with a `review` effect
+   whose latest review came after it entered the state, unless an
+   `integration_failed` item explains why it stays (§8.5).
 
 Finding severities: `blocker`, `major`, `minor`, `nit`.
 
@@ -1666,10 +1672,39 @@ project, `[integrate] mode = …`:
 | Mode | Behaviour |
 |---|---|
 | `none` | The branch is left as it is. |
-| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with the ticket key and title as the commit message. If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item `integration_failed`. |
-| `push` | Push `board/<KEY>` to the clone's remote, and open a pull request when the remote is GitHub and `gh` is available. |
+| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with the ticket key and title as the commit message (`<KEY>: <title>`). If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item `integration_failed`. |
+| `push` | Push `board/<KEY>` to the clone's remote, and open a pull request (`gh pr create`, titled `<KEY>: <title>`, into the base branch) when the remote is GitHub and `gh` is available. A pull request already open for the branch is kept. |
 
 Whether the default should be `merge` or `none` is open question Q1.
+
+Details:
+
+- **When:** the engine integrates **before** the ticket enters a state with
+  the `integrate` effect, so a ticket in `done` has integrated. The run's
+  node is the node of the ticket's latest implementation run. A ticket
+  without one, or whose clone has no `board/<KEY>`, has nothing to
+  integrate and moves at once, as under `none`.
+- **Merge:** after a fetch (an unreachable remote isn't a failure), the
+  squash commit is made in a temporary worktree,
+  `<worktree_root>/<project>/<KEY>-integrate`, detached at the local
+  `base_branch`, or at the remote's when the local one is behind it or
+  missing, so the commit holds only the ticket's changes. The worktree is
+  removed afterwards. `base_branch` then moves to the commit: by a
+  fast-forward in the worktree that has it checked out (the person's clone,
+  say), which git refuses if it would overwrite changes there, otherwise by
+  a ref update that fails if the branch moved meanwhile. No working tree is
+  ever reset. A branch whose changes the base already has integrates
+  without a commit. A conflict, a refused fast-forward, or a node that
+  can't be reached is a failure.
+- **Push:** a refused push or a failed `gh pr create` is a failure.
+- **On failure:** the ticket stays where it is, or, when the engine was
+  closing it after a review (§8.2, §8.4), goes to the workflow's human
+  review state instead (the first `review` state with `notify`): an inbox
+  item `integration_failed` with the reason replaces its `human_review`
+  item (§11). The person's move gets a 409 `integration_failed` (§13.3).
+  Approving again tries again; a branch the person merged by hand in the
+  meantime integrates without a commit.
+- One ticket's integrations take turns, so a double click merges once.
 
 ---
 
@@ -1946,7 +1981,7 @@ repo = "git@github.com:aron98/herdr-project-dashboard.git"
 base_branch = "main"
 default_node = "gpu-box"
 max_agents = 2                  # overrides the global value
-keep_worktrees = "7d"
+keep_worktrees = "7d"            # the default: how long done tickets keep their worktrees (§6.3)
 due_warning = "5d"              # also overridable: max_reviewers, stop_grace, max_discovered_per_run
 
 [nodes.gpu-box]
@@ -2229,7 +2264,11 @@ with the author `human`:
   allow is a 409 `transition_rejected` whose details are `{ ticket, from, to,
   reasons }`, the reasons as the core gives them (`unknown_state`,
   `same_state`, `no_transition`, `actor_not_allowed`, `guard_failed` with
-  its `guard`).
+  its `guard`). A move into a state with the `integrate` effect integrates
+  the branch first (§8.5): if it doesn't integrate, the ticket stays, an
+  `integration_failed` item is raised, and the answer is a 409
+  `integration_failed` whose details are `{ ticket, status, reason }`;
+  without a node runtime it is a 503 `unavailable`.
 - `POST /v1/tickets/:key/submit` (run token of the ticket's implementation
   run, §7.6) takes `{ summary }`, a non-empty line, and answers as `GET
   /v1/tickets/:key` with the `run` and its `commits`. The human token gets a

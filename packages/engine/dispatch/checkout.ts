@@ -16,7 +16,7 @@ import {
 export const DEFAULT_CLONE_ROOT = "~/.herdr-board/repos";
 
 /** Seconds a clone or fetch may take (herdr-core's maximum). */
-const NETWORK_TIMEOUT = 600;
+export const NETWORK_TIMEOUT = 600;
 
 export interface CheckoutRequest {
   /** The node's name in the config. */
@@ -45,7 +45,16 @@ export interface Checkout {
   reused: boolean;
 }
 
-export type CheckoutStep = "home" | "clone" | "fetch" | "worktree" | "exclude" | "brief";
+export type CheckoutStep =
+  | "home"
+  | "clone"
+  | "fetch"
+  | "worktree"
+  | "exclude"
+  | "brief"
+  | "merge"
+  | "push"
+  | "pull_request";
 
 /**
  * A step of the preparation failed. `unreachable` when the node couldn't be
@@ -254,10 +263,14 @@ export async function removePlanWorktree(
   await must("worktree", ["sh", "-c", REMOVE_WORKTREE_SCRIPT, "sh", worktree]);
 }
 
-type Exec = (step: CheckoutStep, argv: string[], options?: ExecOptions) => Promise<ExecResult>;
+export type Exec = (
+  step: CheckoutStep,
+  argv: string[],
+  options?: ExecOptions,
+) => Promise<ExecResult>;
 
 /** Commands on a node: `exec` reports an unreachable node, `must` also a failed command. */
-function nodeCommands(runtime: NodeRuntime, node: string): { exec: Exec; must: Exec } {
+export function nodeCommands(runtime: NodeRuntime, node: string): { exec: Exec; must: Exec } {
   const exec: Exec = async (step, argv, options = {}) => {
     try {
       return await runtime.exec(node, argv, options);
@@ -318,7 +331,7 @@ async function readyClone(
 }
 
 /** The node's home folder, when one of `paths` starts with `~/`. */
-async function nodeHome(
+export async function nodeHome(
   must: Exec,
   node: string,
   paths: readonly string[],
@@ -432,7 +445,7 @@ function isHomeRelative(path: string): boolean {
   return path === "~" || path.startsWith("~/");
 }
 
-function expandHome(path: string, home: string | undefined): string {
+export function expandHome(path: string, home: string | undefined): string {
   if (!isHomeRelative(path) || home === undefined) return path;
   return path === "~" ? home : `${home.replace(/\/+$/, "")}/${path.slice(2)}`;
 }
