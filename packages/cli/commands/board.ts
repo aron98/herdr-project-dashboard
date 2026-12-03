@@ -29,13 +29,18 @@ export const TICKET_FIELDS_USAGE = `  --type <epic|story|task|bug>   --title <te
   --not-before <date>   --due <date>`;
 
 export const TICKET_USAGE = `Usage: board ticket new <project> --title <text> [fields] [--status <todo state>]
+       board ticket new [<project>] --discovered-from <KEY> --title <text> [fields]
        board ticket show <KEY>
        board ticket list <project> [--status <s,…>] [--type <t,…>] [--query <words>]
        board ticket edit <KEY> [fields] [--clear <field,…>]
        board ticket move <KEY> <state>
 
 Fields:
-${TICKET_FIELDS_USAGE}`;
+${TICKET_FIELDS_USAGE}
+
+--discovered-from is for an agent run (its BOARD_TOKEN): it reports a problem
+found while working on <KEY>. The ticket starts in triage; a probable
+duplicate of an open ticket is added to that ticket as a comment instead.`;
 
 export const INBOX_USAGE = `Usage: board inbox [--project <slug>]
        board inbox dismiss <id>`;
@@ -131,18 +136,31 @@ export async function ticketCommand(argv: readonly string[], context: CliContext
 }
 
 async function ticketNew(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { ...FIELD_FLAGS, status: "string" });
-  const [project] = positionals(args, ["the project"], TICKET_USAGE);
+  const args = parseArgs(argv, { ...FIELD_FLAGS, status: "string", "discovered-from": "string" });
+  const from = args.strings.get("discovered-from");
+  // A discovered ticket's project is that of the ticket it was found from.
+  const [given] =
+    from !== undefined && args.positionals.length === 0
+      ? [undefined]
+      : positionals(args, ["the project"], TICKET_USAGE);
   const fields = await ticketFields(args);
   if (fields.title === undefined) throw new UsageError(`--title is required\n\n${TICKET_USAGE}`);
   fields.type ??= "task";
   setString(fields, args, "status", "status");
+  if (from !== undefined) fields.discovered_from = from;
   const client = await EngineClient.connect(context);
-  const detail = await client.post<TicketDetail>(
-    `/v1/projects/${encodeURIComponent(project as string)}/tickets`,
+  const project =
+    given ??
+    (await client.get<TicketDetail>(`/v1/tickets/${encodeURIComponent(from as string)}`)).project;
+  const detail = await client.post<TicketDetail & { duplicate?: boolean }>(
+    `/v1/projects/${encodeURIComponent(project)}/tickets`,
     fields,
   );
-  print(context, detail, [`Created ${detail.ticket.key} in ${detail.ticket.status}`]);
+  print(context, detail, [
+    detail.duplicate
+      ? `${detail.ticket.key} has the same title; added as a comment to it`
+      : `Created ${detail.ticket.key} in ${detail.ticket.status}`,
+  ]);
   return 0;
 }
 

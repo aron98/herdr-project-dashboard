@@ -318,12 +318,17 @@ async function ticketNew(argv: readonly string[], context: ClientContext, print:
   const project =
     given ??
     (await client.call<TicketDetail>("GET", `/v1/tickets/${encodeURIComponent(from)}`)).project;
-  const answer = await client.call<TicketDetail>(
+  const answer = await client.call<TicketDetail & { duplicate?: boolean }>(
     "POST",
     `/v1/projects/${encodeURIComponent(project)}/tickets`,
     fields,
   );
-  print(answer, [`Created ${answer.ticket.key} (${answer.ticket.status}): ${answer.ticket.title}`]);
+  // A probable duplicate of an open ticket is added to it as a comment (§9.2).
+  print(answer, [
+    answer.duplicate
+      ? `${answer.ticket.key} has the same title; added as a comment to it: ${answer.ticket.title}`
+      : `Created ${answer.ticket.key} (${answer.ticket.status}): ${answer.ticket.title}`,
+  ]);
   return 0;
 }
 

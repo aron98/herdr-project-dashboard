@@ -2,6 +2,7 @@
 export const PACKAGE_NAME = "@herdr-board/core";
 
 export * from "./agents/index.ts";
+export * from "./discovery/index.ts";
 export * from "./dispatch/index.ts";
 export * from "./drafts/index.ts";
 export * from "./files/index.ts";
