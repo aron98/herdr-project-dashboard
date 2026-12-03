@@ -10,6 +10,7 @@ import type { Pulse } from "@herdr-board/core";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { ApiFailure, api } from "./api.ts";
+import { BoardPage } from "./board-page.tsx";
 import { browserFeed, type FeedState } from "./feed.ts";
 import { Home } from "./home.tsx";
 import { type InboxEntry, NewItems, type Notice, noticeFor, titleWithCount } from "./inbox.ts";
@@ -265,6 +266,14 @@ function Board({ onSessionEnded }: { onSessionEnded: () => Promise<SessionState>
   const closeToast = useCallback((id: string) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
+  /** Shows a toast for a moment. */
+  const toast = useCallback(
+    (notice: Notice) => {
+      setToasts((current) => [...current, notice].slice(-MAX_TOASTS));
+      window.setTimeout(() => closeToast(notice.id), TOAST_MS);
+    },
+    [closeToast],
+  );
   const announce = useCallback(
     (items: InboxEntry[]) => {
       const fresh = newItems.current.update(items).map(noticeFor);
@@ -311,6 +320,16 @@ function Board({ onSessionEnded }: { onSessionEnded: () => Promise<SessionState>
             project={route.project}
             now={now}
             reload={overview.reload}
+          />
+        ) : route.page === "board" ? (
+          <BoardPage
+            project={route.project}
+            projects={overview.pulse?.rows.map((row) => row.project) ?? null}
+            revision={revision}
+            now={now}
+            toast={toast}
+            navigate={navigate}
+            onSessionEnded={onSessionEnded}
           />
         ) : (
           <NotHere />
