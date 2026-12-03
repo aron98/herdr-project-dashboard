@@ -12,7 +12,8 @@
  * nodes of the project's unfinished runs and matches them to the runs by the
  * `board.run` label. A run whose node listed no terminal for it fails; a run
  * on a worker whose machine herdr-core isn't connected to (`machines()`) is
- * left until it is, as a listing of it is stale.
+ * left until it is, as a listing of it is stale. A run on a node the config
+ * no longer has fails.
  */
 import {
   isResting,
@@ -74,12 +75,27 @@ export class RunTracker {
   private chain: Promise<void> = Promise.resolve();
   private unsubscribe: (() => void) | undefined;
   private stopped = true;
+  /** Settles once the first {@link start} has reconciled, or the tracker stopped. */
+  private readonly started: Promise<void>;
+  private settleStarted: () => void = () => {};
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
 
   constructor(private readonly options: RunTrackerOptions) {
     this.now = options.now ?? (() => new Date());
     this.onError = options.onError ?? ((error) => console.error("run tracker:", error));
+    this.started = new Promise<void>((resolve) => {
+      this.settleStarted = resolve;
+    });
+  }
+
+  /**
+   * Resolves once the runs left from before are reconciled (the first
+   * {@link start} is done), or the tracker stopped. The person's actions on
+   * runs wait for it, so they act on reconciled states (§7.8).
+   */
+  reconciled(): Promise<void> {
+    return this.started;
   }
 
   /**
@@ -95,9 +111,13 @@ export class RunTracker {
     }
     this.unsubscribe?.();
     this.unsubscribe = store.changes.subscribe(() => this.syncProjects());
-    const ready = this.syncProjects();
-    await Promise.allSettled(ready);
-    await this.idle();
+    try {
+      const ready = this.syncProjects();
+      await Promise.allSettled(ready);
+      await this.idle();
+    } finally {
+      this.settleStarted();
+    }
   }
 
   /** Stops following; timers are cleared. Run states stay as they are. */
@@ -113,6 +133,7 @@ export class RunTracker {
     for (const timer of this.graces.values()) clearTimeout(timer);
     this.graces.clear();
     await this.idle();
+    this.settleStarted();
   }
 
   /** Resolves once every change seen so far has been applied; for tests. */
@@ -150,6 +171,10 @@ export class RunTracker {
       if (subscription.retry !== undefined) clearTimeout(subscription.retry);
       subscription.stream.close();
       this.subscriptions.delete(slug);
+      // Its runs are no longer followed: their stop graces end with it (§7.8).
+      for (const run of this.options.store.runs()) {
+        if (run.project === slug) this.forget(run.id);
+      }
     }
     const ready: Promise<unknown>[] = [];
     for (const slug of slugs) {
@@ -345,7 +370,8 @@ export class RunTracker {
 
   private async reconcileNow(project: string): Promise<void> {
     const { store, runtime } = this.options;
-    const unfinished = store.runs().filter((r) => r.project === project && isRunInProgress(r));
+    let unfinished = store.runs().filter((r) => r.project === project && isRunInProgress(r));
+    unfinished = await this.failRemovedNodes(unfinished);
     if (unfinished.length === 0) return;
     const byRun = new Map<string, TerminalInfo>();
     const listed = new Set<string>();
@@ -398,6 +424,40 @@ export class RunTracker {
         );
       }
     }
+  }
+
+  /**
+   * Ends the runs on a node the config no longer has (§7.8): nothing can
+   * list, follow or kill their terminals any more, and left unfinished they
+   * would count against `max_agents` for good. A run that submitted is
+   * `submitted`, any other `failed`. Returns the other runs.
+   */
+  private async failRemovedNodes(runs: Run[]): Promise<Run[]> {
+    const kept: Run[] = [];
+    for (const run of runs) {
+      try {
+        this.options.topology.node(run.node);
+        kept.push(run);
+        continue;
+      } catch {
+        // A node the config no longer has.
+      }
+      const at = this.now().toISOString();
+      await this.options.store.updateRun(run.id, (current) =>
+        !isRunInProgress(current)
+          ? undefined
+          : current.submitted_at !== undefined
+            ? { ...current, state: "submitted", ended_at: at }
+            : {
+                ...current,
+                state: "failed",
+                ended_at: at,
+                error: `its node ${run.node} is no longer in the config, so the engine can't follow or end its agent`,
+              },
+      );
+      this.forget(run.id);
+    }
+    return kept;
   }
 
   /**

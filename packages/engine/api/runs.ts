@@ -108,6 +108,9 @@ export function runRoutes(router: Router, context: ApiContext): void {
     return { store, runtime, now };
   };
   const acting = async <T>(action: () => Promise<T>): Promise<T> => {
+    // Runs left from before are reconciled first (§7.8), so the action
+    // sees their states as they are.
+    await context.tracker?.reconciled?.();
     try {
       return await action();
     } catch (error) {
@@ -157,6 +160,7 @@ export function runRoutes(router: Router, context: ApiContext): void {
 const ACTION_STATUS: Record<string, number> = {
   run_starting: 409,
   not_restartable: 409,
+  at_capacity: 409,
   cannot_take_over: 409,
   not_cancellable: 409,
   not_latest: 409,

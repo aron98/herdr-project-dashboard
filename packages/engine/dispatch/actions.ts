@@ -4,6 +4,10 @@
  * **take over** its ticket (back to the state an agent picks it up from, with
  * `agent: never`). A run still under way is ended first: its terminal is
  * killed and it is `cancelled`.
+ *
+ * Actions on one ticket's runs take turns: each looks at the run as the one
+ * before left it, so two restarts at once (a double click) can't both start
+ * an agent in the ticket's worktree.
  */
 import {
   isRunInProgress,
@@ -14,13 +18,14 @@ import {
 } from "@herdr-board/core";
 import { RuntimeError } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { capacityFor } from "./placement.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 /** Why an action on a run was refused; the API turns it into its error. */
 export class RunActionError extends Error {
   override readonly name = "RunActionError";
   constructor(
-    /** `run_starting`, `not_restartable`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`. */
+    /** `run_starting`, `not_restartable`, `at_capacity`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`. */
     readonly code: string,
     message: string,
     readonly details: Record<string, unknown> = {},
@@ -30,6 +35,31 @@ export class RunActionError extends Error {
 }
 
 type ActionOptions = Pick<StartRunOptions, "store" | "runtime" | "now">;
+
+/** The action under way, or last queued, on each ticket's runs, per store. */
+const turns = new WeakMap<Store, Map<string, Promise<unknown>>>();
+
+/**
+ * Runs `action` once the actions queued before it on the run's ticket are
+ * done, with the run as it is in the store then.
+ */
+function inTurn<T>(store: Store, run: Run, action: (run: Run) => Promise<T>): Promise<T> {
+  let queue = turns.get(store);
+  if (!queue) {
+    queue = new Map();
+    turns.set(store, queue);
+  }
+  const key = `${run.project}/${run.ticket ?? run.id}`;
+  const result = (queue.get(key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => action(store.run(run.id) ?? run));
+  const done = result.catch(() => {});
+  queue.set(key, done);
+  void done.then(() => {
+    if (queue.get(key) === done) queue.delete(key);
+  });
+  return result;
+}
 
 /**
  * Ends a run that is still under way (§7.8): kills its terminal, if it still
@@ -84,7 +114,11 @@ async function killAgent(runtime: ActionOptions["runtime"], run: Run): Promise<v
  * failed one becomes `cancelled`, which resolves its `agent_stopped` item.
  * The ticket stays where it is.
  */
-export async function cancelRun(options: ActionOptions, run: Run): Promise<Run> {
+export function cancelRun(options: ActionOptions, run: Run): Promise<Run> {
+  return inTurn(options.store, run, (current) => cancelNow(options, current));
+}
+
+async function cancelNow(options: ActionOptions, run: Run): Promise<Run> {
   if (run.state === "submitted" || run.state === "cancelled") {
     throw new RunActionError("not_cancellable", `run ${run.id} is ${run.state}`, {
       run: run.id,
@@ -133,10 +167,15 @@ function latestOfTicket(
 /**
  * Restarts a ticket's latest implementation run (§7.8): ends it if it is
  * still under way (or its stopped agent, which still rests), then starts a
- * new run for the ticket on the same node, in the same worktree, with the profile of the ticket's state. The ticket
- * must still be in an `active` state; it doesn't move.
+ * new run for the ticket on the same node, in the same worktree, with the
+ * profile of the ticket's state. The ticket must still be in an `active`
+ * state, and doesn't move; the limits (§7.4) must leave room for the new run.
  */
-export async function restartRun(options: StartRunOptions, run: Run): Promise<StartRunResult> {
+export function restartRun(options: StartRunOptions, run: Run): Promise<StartRunResult> {
+  return inTurn(options.store, run, (current) => restartNow(options, current));
+}
+
+async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunResult> {
   const { store, topology } = options;
   const { project, ticket } = latestOfTicket(store, run, "not_restartable");
   const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
@@ -157,6 +196,15 @@ export async function restartRun(options: StartRunOptions, run: Run): Promise<St
       { run: run.id, node: run.node },
     );
   }
+  // The limits (§7.4) hold for the new run as for any other; the run it
+  // replaces is about to end, so it doesn't count.
+  const room = capacityFor(store, topology, project, "implement", node.name, run.id);
+  if (room !== true) {
+    throw new RunActionError("at_capacity", `${ticket.key} can't start again now: ${room}`, {
+      run: run.id,
+      node: node.name,
+    });
+  }
   // A stopped agent still rests in the worktree: it ends, so only one works there.
   if (isRunInProgress(run)) await endRun(options, run);
   else await killAgent(options.runtime, run);
@@ -170,7 +218,11 @@ export async function restartRun(options: StartRunOptions, run: Run): Promise<St
  * never`, so no agent picks it up again. The move is the person's and
  * bypasses the workflow's transitions, which may have none back.
  */
-export async function takeOver(
+export function takeOver(options: ActionOptions, run: Run): Promise<{ run: Run; ticket: Ticket }> {
+  return inTurn(options.store, run, (current) => takeOverNow(options, current));
+}
+
+async function takeOverNow(
   options: ActionOptions,
   run: Run,
 ): Promise<{ run: Run; ticket: Ticket }> {

@@ -42,10 +42,11 @@ interface Home {
 
 /**
  * A home folder with a config (control node `self`, worker `gpu-box`) and a
- * project with one refined ticket, and a fake runtime whose `exec` plays the
+ * project with refined tickets (`DASH-1` unless `tickets` names others; its
+ * `max_agents` if given), and a fake runtime whose `exec` plays the
  * worker's git and whose agent reports `working` once it starts.
  */
-async function makeHome(): Promise<Home> {
+async function makeHome(options: { maxAgents?: number; tickets?: string[] } = {}): Promise<Home> {
   const home = await tempDir();
   cleanups.push(() => removeDir(home));
   const configDir = defaultConfigDir(home);
@@ -68,9 +69,15 @@ async function makeHome(): Promise<Home> {
   await mkdir(join(project, "tickets"), { recursive: true });
   await writeFile(
     join(project, "project.toml"),
-    'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\nbase_branch = "main"\n',
+    'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\nbase_branch = "main"\n' +
+      (options.maxAgents !== undefined ? `max_agents = ${options.maxAgents}\n` : ""),
   );
-  await writeFile(join(project, "tickets/DASH-1.md"), TICKET);
+  for (const key of options.tickets ?? ["DASH-1"]) {
+    await writeFile(
+      join(project, `tickets/${key}.md`),
+      TICKET.replace("key: DASH-1", `key: ${key}`),
+    );
+  }
   return { home, configDir, runtime: undefined as unknown as FakeRuntime };
 }
 
@@ -373,4 +380,85 @@ test("a run on an unreachable worker is left alone until the worker is back", as
   agent.exit(0);
   h.runtime.machine("gpu-box", "connected");
   await waitFor(() => r.engine.store.run(run.id)?.state === "failed", "failed after reconnect");
+});
+
+test("two restarts of a run at once start one new run (a double click)", async () => {
+  const h = await makeHome();
+  const r = await start(h);
+  const agent = await runningAgent(h, r);
+  const run = onlyRun(r.engine);
+  agent.exit(1);
+  await waitFor(() => r.engine.store.run(run.id)?.state === "failed", "failed");
+  const responses = await Promise.all([
+    api(r, "POST", `/v1/runs/${run.id}/restart`),
+    api(r, "POST", `/v1/runs/${run.id}/restart`),
+  ]);
+  expect(responses.map((x) => x.status).sort()).toEqual([200, 409]);
+  const refused = responses.find((x) => x.status === 409) as Response;
+  expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("not_latest");
+  const unfinished = r.engine.store
+    .runs()
+    .filter((x) => x.ticket === "DASH-1" && ["starting", "working", "blocked"].includes(x.state));
+  expect(unfinished).toHaveLength(1);
+  expect(r.engine.store.runs()).toHaveLength(2);
+});
+
+/**
+ * A home with `max_agents = 1`, `DASH-1` running and failed, and `DASH-2`
+ * refined with `agent: never`, so nothing else wants the slot yet.
+ */
+async function failedWithAWaitingTicket(): Promise<{ h: Home; r: Running; failed: Run }> {
+  const h = await makeHome({ maxAgents: 1, tickets: ["DASH-1", "DASH-2"] });
+  const waiting = join(h.home, "data/projects/dash/tickets/DASH-2.md");
+  await writeFile(
+    waiting,
+    (await readFile(waiting, "utf8")).replace("status:", "agent: never\nstatus:"),
+  );
+  const r = await start(h);
+  const agent = await runningAgent(h, r);
+  const failed = onlyRun(r.engine);
+  expect(failed.ticket).toBe("DASH-1");
+  agent.exit(1);
+  await waitFor(() => r.engine.store.run(failed.id)?.state === "failed", "failed");
+  await r.engine.dispatcher.pass();
+  expect(r.engine.store.runs()).toHaveLength(1);
+  return { h, r, failed: r.engine.store.run(failed.id) as Run };
+}
+
+/** Lets an agent pick up `DASH-2`; the change starts a dispatcher pass at once. */
+async function release(r: Running): Promise<void> {
+  await r.engine.store.updateTicket(
+    "dash",
+    "DASH-2",
+    ({ agent: _agent, ...ticket }) => ticket,
+    "human",
+  );
+}
+
+function unfinished(r: Running): Run[] {
+  return r.engine.store.runs().filter((x) => ["starting", "working", "blocked"].includes(x.state));
+}
+
+test("a restart behind a dispatch pass that took the last slot is refused (at capacity)", async () => {
+  const { r, failed } = await failedWithAWaitingTicket();
+  // The pass is under way before the restart asks: it takes the slot first.
+  await release(r);
+  const response = await api(r, "POST", `/v1/runs/${failed.id}/restart`);
+  expect(response.status).toBe(409);
+  expect(((await response.json()) as { error: { code: string } }).error.code).toBe("at_capacity");
+  await r.engine.dispatcher.pass();
+  expect(unfinished(r).map((x) => x.ticket)).toEqual(["DASH-2"]);
+  // Nothing of the failed run changed.
+  expect(r.engine.store.run(failed.id)?.state).toBe("failed");
+});
+
+test("a dispatch pass behind a restart finds the slot taken", async () => {
+  const { r, failed } = await failedWithAWaitingTicket();
+  // The restart is under way before the pass: it takes the slot first.
+  const restarted = r.engine.dispatcher.restart(failed);
+  await release(r);
+  expect((await restarted).started).toBe(true);
+  await r.engine.dispatcher.pass();
+  expect(unfinished(r).map((x) => x.ticket)).toEqual(["DASH-1"]);
+  expect(r.engine.store.ticket("dash", "DASH-2")?.status).toBe("refined");
 });

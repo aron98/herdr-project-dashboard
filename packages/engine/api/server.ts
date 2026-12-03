@@ -89,9 +89,14 @@ export interface RunStarter {
   restart(run: Run): Promise<StartRunResult>;
 }
 
-/** Hears of submissions, so a resting agent's run is `submitted` at once (§7.8); the tracker. */
+/**
+ * The tracker (§7.8): hears of submissions, so a resting agent's run is
+ * `submitted` at once, and tells when the runs left from before are
+ * reconciled, which the person's run actions wait for.
+ */
 export interface SubmissionListener {
   submitted(runId: string): void;
+  reconciled?(): Promise<void>;
 }
 
 export interface EngineServer {

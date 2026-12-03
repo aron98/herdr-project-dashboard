@@ -216,3 +216,149 @@ test("a run the person cancels keeps no failure the tracker recorded", async () 
   );
   expect((await cancelRun(options, store.run("r_6") as Run)).error).toBeUndefined();
 });
+
+/** The code of the `RunActionError` an action was refused with, or `allowed`. */
+async function refusal(action: Promise<unknown>): Promise<string> {
+  try {
+    await action;
+  } catch (error) {
+    if (error instanceof RunActionError) return error.code;
+    throw error;
+  }
+  return "allowed";
+}
+
+test("a restart is refused when the project's limit is reached; the run it replaces doesn't count", async () => {
+  const runtime = new FakeRuntime({ topology });
+  const options = { store, runtime, now, topology, configDir: dir, engineUrl: "http://x" };
+  await store.writeRun(
+    run("r_1", { terminal: "gpu-box/t1", state: "failed", ended_at: NOW.toISOString() }),
+  );
+  // Three runs of other tickets: the default `max_agents` (3) is reached.
+  for (const key of ["DASH-2", "DASH-3", "DASH-4"]) {
+    await store.writeRun(
+      run(`r_${key}`, { ticket: key, node: "self", terminal: `t_${key}`, state: "working" }),
+    );
+  }
+  expect(await refusal(restartRun(options, store.run("r_1") as Run))).toBe("at_capacity");
+  // Nothing was ended or started.
+  expect(runtime.callsOf("kill")).toEqual([]);
+  expect(store.run("r_1")?.state).toBe("failed");
+  expect(store.runs().length).toBe(4);
+
+  // A run under way is among the three: restarting it replaces it, so there is room.
+  await store.updateRun("r_DASH-4", (r) => ({
+    ...r,
+    state: "cancelled",
+    ended_at: NOW.toISOString(),
+  }));
+  await store.updateRun("r_1", (r) => ({ ...r, state: "working", ended_at: null }));
+  const result = await restartRun(options, store.run("r_1") as Run);
+  expect(result.run.id).not.toBe("r_1");
+  expect(store.run("r_1")?.state).toBe("cancelled");
+});
+
+test("a restart is refused when its node's limit is reached", async () => {
+  const limited = Topology.fromConfig({
+    nodes: { self: { roles: ["control"] }, "gpu-box": { roles: ["worker"], max_agents: 1 } },
+  });
+  const runtime = new FakeRuntime({ topology: limited });
+  const options = { store, runtime, now, topology: limited, configDir: dir, engineUrl: "x" };
+  await store.writeRun(
+    run("r_1", { terminal: "gpu-box/t1", state: "stopped", ended_at: NOW.toISOString() }),
+  );
+  // Another project's run takes the worker's one slot.
+  await store.writeRun(
+    run("r_other", { project: "web", ticket: "WEB-1", terminal: "gpu-box/t5", state: "working" }),
+  );
+  expect(await refusal(restartRun(options, store.run("r_1") as Run))).toBe("at_capacity");
+  expect(runtime.callsOf("kill")).toEqual([]);
+});
+
+test("two restarts of one run at once start one new run; the second is refused", async () => {
+  const runtime = new FakeRuntime({ topology });
+  const options = { store, runtime, now, topology, configDir: dir, engineUrl: "http://x" };
+  await store.writeRun(
+    run("r_1", { terminal: "gpu-box/t1", state: "failed", ended_at: NOW.toISOString() }),
+  );
+  const stale = store.run("r_1") as Run;
+  const [first, second] = await Promise.all([
+    restartRun(options, stale).then(
+      (r) => r.run.id,
+      (e: RunActionError) => e.code,
+    ),
+    restartRun(options, stale).then(
+      (r) => r.run.id,
+      (e: RunActionError) => e.code,
+    ),
+  ]);
+  expect(first).toMatch(/^r_[0-9a-f]{12}$/);
+  expect(second).toBe("not_latest");
+  expect(
+    store
+      .runs()
+      .filter((r) => r.id !== "r_1")
+      .map((r) => r.id),
+  ).toEqual([first]);
+});
+
+test("a take-over and a cancel queued behind a restart see what it left", async () => {
+  const runtime = new FakeRuntime({ topology });
+  const options = { store, runtime, now, topology, configDir: dir, engineUrl: "http://x" };
+  await store.writeRun(
+    run("r_1", { terminal: "gpu-box/t1", state: "stopped", ended_at: NOW.toISOString() }),
+  );
+  const stale = store.run("r_1") as Run;
+  const restarted = restartRun(options, stale);
+  const takenOver = refusal(takeOver(options, stale));
+  const cancelled = cancelRun(options, stale);
+  const { run: next } = await restarted;
+  // r_1 is no longer the ticket's latest run: the ticket isn't taken from the new one.
+  expect(await takenOver).toBe("not_latest");
+  expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+  // Cancelling the stopped r_1 leaves the new run alone.
+  expect((await cancelled).state).toBe("cancelled");
+  expect(store.run(next.id)?.state).toBe(next.state);
+});
+
+test("runs on a node the config no longer has end at reconciliation", async () => {
+  const runtime = new FakeRuntime({ topology });
+  await store.writeRun(
+    run("r_gone", { node: "old-box", terminal: "old-box/t1", state: "working" }),
+  );
+  await store.writeRun(
+    run("r_done", {
+      node: "old-box",
+      terminal: "old-box/t2",
+      state: "working",
+      submitted_at: "2026-12-01T11:40:00Z",
+      started_at: "2026-12-01T11:10:00Z",
+    }),
+  );
+  await startTracker(runtime);
+  expect(store.run("r_gone")).toMatchObject({
+    state: "failed",
+    error:
+      "its node old-box is no longer in the config, so the engine can't follow or end its agent",
+  });
+  expect(store.run("r_done")?.state).toBe("submitted");
+  expect(store.run("r_done")?.error).toBeUndefined();
+});
+
+test("the tracker tells when the runs left from before are reconciled", async () => {
+  const runtime = new FakeRuntime({ topology });
+  await store.writeRun(run("r_left", { terminal: "gpu-box/t3", state: "working" }));
+  tracker = new RunTracker({ store, runtime, topology, now, onError: () => {} });
+  let reconciled = false;
+  void tracker.reconciled().then(() => {
+    reconciled = true;
+  });
+  await tracker.start();
+  await tracker.reconciled();
+  expect(reconciled).toBe(true);
+  expect(store.run("r_left")?.state).toBe("failed");
+  // A tracker stopped before it started doesn't keep actions waiting.
+  const never = new RunTracker({ store, runtime, topology, now, onError: () => {} });
+  await never.stop();
+  await never.reconciled();
+});

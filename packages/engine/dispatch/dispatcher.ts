@@ -40,6 +40,11 @@ export class Dispatcher {
   private running: Promise<StartRunResult[]> | undefined;
   private again = false;
   private stopped = false;
+  /**
+   * Passes and restarts take turns, so each checks the limits (§7.4) with the
+   * runs the one before started.
+   */
+  private turn: Promise<unknown> = Promise.resolve();
   /** Background task deliveries (`task = "send"`). */
   private readonly deliveries = new Set<Promise<void>>();
   private readonly now: () => Date;
@@ -87,7 +92,7 @@ export class Dispatcher {
    * `RunActionError` when the run can't be restarted.
    */
   async restart(run: Run): Promise<StartRunResult> {
-    const result = await restartRun(this.startOptions(), run);
+    const result = await this.inTurn(() => restartRun(this.startOptions(), run));
     if (result.started) this.track(result.delivered);
     return result;
   }
@@ -107,7 +112,7 @@ export class Dispatcher {
       this.again = true;
       return this.running;
     }
-    const run = this.passOnce().finally(() => {
+    const run = this.inTurn(() => this.passOnce()).finally(() => {
       this.running = undefined;
       if (this.again && !this.stopped) {
         this.again = false;
@@ -116,6 +121,13 @@ export class Dispatcher {
     });
     this.running = run;
     return run;
+  }
+
+  /** Runs `work` after the pass or restart under way. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.turn.catch(() => {}).then(work);
+    this.turn = result.catch(() => {});
+    return result;
   }
 
   private async passOnce(): Promise<StartRunResult[]> {
