@@ -1,0 +1,378 @@
+/**
+ * `GET /v1/runs/:id/attach` (§7.10): a WebSocket with a run's terminal, in
+ * both directions. Attaching is for the person only: typing into an agent's
+ * terminal is shell access on its node, so a run token never attaches
+ * (§13.2, §15).
+ *
+ * The client can't send credential headers on a WebSocket (spike S1): its
+ * first message is `{"token": "…", "cols": 80, "rows": 24}`. The engine then
+ * answers with one text message ({@link AttachReady}), the terminal's recent
+ * history (`read`, 2,000 lines by default) and the live stream (the node
+ * runtime's `attach`), as binary messages. The client sends keys as binary
+ * messages or `{"type": "input", "data": "…"}`, and a new size as
+ * `{"type": "resize", "cols": …, "rows": …}`.
+ *
+ * Every session is logged ({@link AttachLogEntry}): which client, which run,
+ * when and how long. What is typed or shown isn't.
+ */
+import { randomBytes } from "node:crypto";
+import { appendFile, chmod, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  AttachClientMessageSchema,
+  AttachHelloSchema,
+  type AttachReady,
+  type Run,
+} from "@herdr-board/core";
+import type { ServerWebSocket, WebSocketHandler } from "bun";
+import type { AttachSession, NodeRuntime } from "../runtime/types.ts";
+import { RuntimeError } from "../runtime/types.ts";
+import type { Store } from "../store/store.ts";
+import { ApiError } from "./errors.ts";
+import { WS_CLOSE_POLICY } from "./events.ts";
+import type { Router } from "./router.ts";
+import { tokensEqual } from "./token.ts";
+
+export const ATTACH_PATH = /^\/v1\/runs\/([^/]+)\/attach$/;
+
+/** History lines sent before the live stream (§7.10). */
+export const ATTACH_HISTORY_LINES = 2000;
+
+/** The size of a terminal whose client didn't say. */
+const DEFAULT_SIZE = { cols: 80, rows: 24 };
+
+/** Close codes (4000–4999 are the application's). */
+export const ATTACH_CLOSE = {
+  /** The terminal ended, or the stream to it did. */
+  ended: 1000,
+  /** No run with that id. */
+  unknownRun: 4404,
+  /** The run has no terminal (yet), or it has finished. */
+  noTerminal: 4409,
+  /** The node runtime couldn't open the stream. */
+  unavailable: 4503,
+} as const;
+
+/** One line of `runtime/attach.jsonl`. */
+export type AttachLogEntry =
+  | {
+      event: "attach";
+      /** The session, to match its `detach`. */
+      session: string;
+      at: string;
+      run: string;
+      ticket: string | null;
+      terminal: string;
+      /** The client's address, and its `User-Agent`. */
+      client: string | null;
+      user_agent: string | null;
+    }
+  | {
+      event: "detach";
+      session: string;
+      at: string;
+      run: string;
+      duration_ms: number;
+      /** Who ended it: the client, the terminal ending, or the engine stopping. */
+      reason: string;
+    }
+  | {
+      /** An attach that was refused, for example with a run token. */
+      event: "refused";
+      at: string;
+      run: string;
+      client: string | null;
+      user_agent: string | null;
+      reason: string;
+    };
+
+export type AttachLogger = (entry: AttachLogEntry) => void;
+
+/** What the server keeps for each attach socket. */
+export interface AttachSocket {
+  kind: "attach";
+  runId: string;
+  client: string | null;
+  userAgent: string | null;
+  authenticated: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  session?: AttachSession;
+  /** Input that arrived while the stream was opening. */
+  pending: (string | Uint8Array)[];
+  /** A size that arrived while the stream was opening. */
+  pendingSize?: { cols: number; rows: number };
+  /** Set once the socket has closed, so a stream that opens late is closed at once. */
+  closed: boolean;
+  /** The session's id and start, once logged. */
+  logged?: { id: string; started: number };
+  /** Why the session ends, when the engine ends it. */
+  endReason?: string;
+}
+
+/** Is this request a WebSocket upgrade for attaching? Gives the run id. */
+export function attachUpgrade(request: Request, pathname: string): string | undefined {
+  if (request.method !== "GET") return undefined;
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return undefined;
+  const match = ATTACH_PATH.exec(pathname);
+  if (!match) return undefined;
+  try {
+    return decodeURIComponent(match[1] as string);
+  } catch {
+    return undefined;
+  }
+}
+
+export function newAttachSocket(
+  runId: string,
+  request: Request,
+  client: string | null,
+): AttachSocket {
+  return {
+    kind: "attach",
+    runId,
+    client,
+    userAgent: request.headers.get("user-agent"),
+    authenticated: false,
+    pending: [],
+    closed: false,
+  };
+}
+
+/** The plain-HTTP side: the path exists, but only as a WebSocket. */
+export function attachRoutes(router: Router): void {
+  router.get("/v1/runs/:id/attach", () => {
+    throw new ApiError(426, "upgrade_required", "this endpoint is a WebSocket", {
+      upgrade: "websocket",
+    });
+  });
+}
+
+export interface AttachOptions {
+  store: Store;
+  humanToken: string;
+  /** Without it, every attach is refused (4503). */
+  runtime?: NodeRuntime | undefined;
+  /** How long a socket may go without a valid token (§13.2: 5 s). */
+  authTimeoutMs: number;
+  log: AttachLogger;
+  now?: () => Date;
+  historyLines?: number;
+}
+
+/** The `websocket` handlers for attach sockets. */
+export function attachWebSocket(options: AttachOptions): WebSocketHandler<AttachSocket> {
+  const now = () => options.now?.() ?? new Date();
+  const refuse = (ws: ServerWebSocket<AttachSocket>, code: number, reason: string) => {
+    options.log({
+      event: "refused",
+      at: now().toISOString(),
+      run: ws.data.runId,
+      client: ws.data.client,
+      user_agent: ws.data.userAgent,
+      reason,
+    });
+    ws.close(code, reason);
+  };
+
+  const open = async (ws: ServerWebSocket<AttachSocket>, size: { cols: number; rows: number }) => {
+    const run = options.store.run(ws.data.runId);
+    if (!run) return refuse(ws, ATTACH_CLOSE.unknownRun, `unknown run: ${ws.data.runId}`);
+    if (run.terminal === null) {
+      return refuse(ws, ATTACH_CLOSE.noTerminal, `run ${run.id} has no terminal yet`);
+    }
+    const runtime = options.runtime;
+    if (!runtime) return refuse(ws, ATTACH_CLOSE.unavailable, "the engine has no node runtime");
+    const lines = options.historyLines ?? ATTACH_HISTORY_LINES;
+    let history: string;
+    let session: AttachSession;
+    try {
+      history = (await runtime.read(run.terminal, lines)).text;
+      session = await runtime.attach(run.terminal, { ...size, history: 0 });
+    } catch (error) {
+      const finished = error instanceof RuntimeError && /^(finished|not_found)$/.test(error.kind);
+      return refuse(
+        ws,
+        finished ? ATTACH_CLOSE.noTerminal : ATTACH_CLOSE.unavailable,
+        closeReason(`can't attach to ${run.terminal}: ${describe(error)}`),
+      );
+    }
+    if (ws.data.closed) {
+      session.close();
+      return;
+    }
+    ws.data.session = session;
+    logAttach(ws, run);
+    const ready: AttachReady = {
+      type: "attached",
+      run: run.id,
+      ticket: run.ticket,
+      terminal: run.terminal,
+      history: lines,
+    };
+    ws.send(JSON.stringify(ready));
+    if (history !== "") ws.send(new TextEncoder().encode(toTerminalLines(history)));
+    session.onData((data) => {
+      if (!ws.data.closed) ws.send(data);
+    });
+    for (const input of ws.data.pending.splice(0)) session.write(input);
+    if (ws.data.pendingSize) session.resize(ws.data.pendingSize.cols, ws.data.pendingSize.rows);
+    session.closed.then(() => {
+      if (ws.data.closed) return;
+      ws.data.endReason = "the terminal ended";
+      ws.close(ATTACH_CLOSE.ended, "the terminal ended");
+    });
+  };
+
+  const logAttach = (ws: ServerWebSocket<AttachSocket>, run: Run) => {
+    const id = `a_${randomBytes(6).toString("hex")}`;
+    const at = now();
+    ws.data.logged = { id, started: at.getTime() };
+    options.log({
+      event: "attach",
+      session: id,
+      at: at.toISOString(),
+      run: run.id,
+      ticket: run.ticket,
+      terminal: run.terminal as string,
+      client: ws.data.client,
+      user_agent: ws.data.userAgent,
+    });
+  };
+
+  return {
+    open(ws) {
+      ws.data.timer = setTimeout(
+        () => refuse(ws, WS_CLOSE_POLICY, "no token arrived in time"),
+        options.authTimeoutMs,
+      );
+    },
+    message(ws, message) {
+      if (ws.data.authenticated) return input(ws, message);
+      clearTimeout(ws.data.timer);
+      const hello = parseHello(message);
+      if (typeof hello === "string") return refuse(ws, WS_CLOSE_POLICY, hello);
+      if (!tokensEqual(hello.token, options.humanToken)) {
+        // A run token can never attach (§7.10): it would be shell access.
+        const reason = options.store.runOfToken(hello.token)
+          ? "a run token can't attach; attaching needs the human token"
+          : "the token is not valid";
+        return refuse(ws, WS_CLOSE_POLICY, reason);
+      }
+      ws.data.authenticated = true;
+      open(ws, hello.size).catch((error: unknown) => {
+        refuse(ws, ATTACH_CLOSE.unavailable, closeReason(describe(error)));
+      });
+    },
+    close(ws) {
+      clearTimeout(ws.data.timer);
+      ws.data.closed = true;
+      ws.data.session?.close();
+      const logged = ws.data.logged;
+      if (logged) {
+        const at = now();
+        options.log({
+          event: "detach",
+          session: logged.id,
+          at: at.toISOString(),
+          run: ws.data.runId,
+          duration_ms: Math.max(0, at.getTime() - logged.started),
+          reason: ws.data.endReason ?? "the client detached",
+        });
+      }
+    },
+  };
+}
+
+/** Input after the token: keys to type, or a new size. */
+function input(ws: ServerWebSocket<AttachSocket>, message: string | Buffer): void {
+  const session = ws.data.session;
+  if (typeof message !== "string") {
+    const bytes = new Uint8Array(message);
+    if (session) session.write(bytes);
+    else ws.data.pending.push(bytes);
+    return;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(message);
+  } catch {
+    return;
+  }
+  const parsed = AttachClientMessageSchema.safeParse(value);
+  if (!parsed.success) return;
+  const command = parsed.data;
+  if (command.type === "resize") {
+    if (session) session.resize(command.cols, command.rows);
+    else ws.data.pendingSize = { cols: command.cols, rows: command.rows };
+  } else if (session) session.write(command.data);
+  else ws.data.pending.push(command.data);
+}
+
+function parseHello(
+  message: string | Buffer,
+): { token: string; size: { cols: number; rows: number } } | string {
+  const reason = 'the first message must be {"token": "…", "cols": …, "rows": …}';
+  if (typeof message !== "string") return reason;
+  let value: unknown;
+  try {
+    value = JSON.parse(message);
+  } catch {
+    return reason;
+  }
+  const hello = AttachHelloSchema.safeParse(value);
+  if (!hello.success) return reason;
+  return {
+    token: hello.data.token,
+    size: {
+      cols: hello.data.cols ?? DEFAULT_SIZE.cols,
+      rows: hello.data.rows ?? DEFAULT_SIZE.rows,
+    },
+  };
+}
+
+/** `read`'s text as a terminal shows it: line breaks as CR LF, ending with one. */
+function toTerminalLines(text: string): string {
+  return `${text.replace(/\r?\n/g, "\r\n")}\r\n`;
+}
+
+/** A WebSocket close reason is at most 123 bytes. */
+function closeReason(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= 123) return text;
+  return `${new TextDecoder().decode(bytes.slice(0, 119)).replace(/�$/, "")}…`;
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Appends attach log entries to `runtime/attach.jsonl` in the data folder
+ * (not committed, mode `0600`) and prints each to standard error.
+ */
+export function fileAttachLogger(dataDir: string, print = true): AttachLogger {
+  const dir = join(dataDir, "runtime");
+  const path = join(dir, "attach.jsonl");
+  let queue: Promise<void> = Promise.resolve();
+  return (entry) => {
+    if (print) console.error(`attach: ${describeEntry(entry)}`);
+    queue = queue
+      .then(async () => {
+        await mkdir(dir, { recursive: true });
+        await appendFile(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+        await chmod(path, 0o600);
+      })
+      .catch((error: unknown) => console.error("attach log:", error));
+  };
+}
+
+function describeEntry(entry: AttachLogEntry): string {
+  switch (entry.event) {
+    case "attach":
+      return `${entry.session} ${entry.client ?? "?"} attached to run ${entry.run} (${entry.terminal})`;
+    case "detach":
+      return `${entry.session} left run ${entry.run} after ${Math.round(entry.duration_ms / 1000)} s: ${entry.reason}`;
+    case "refused":
+      return `${entry.client ?? "?"} refused for run ${entry.run}: ${entry.reason}`;
+  }
+}

@@ -25,6 +25,26 @@
  */
 
 /**
+ * @typedef {{ type: "resize"; cols: number; rows: number } | { type: "input"; data: string }} AttachClientMessage
+ */
+
+/**
+ * @typedef {object} AttachHello
+ * @property {string} token
+ * @property {number} [cols]
+ * @property {number} [rows]
+ */
+
+/**
+ * @typedef {object} AttachReady
+ * @property {"attached"} type
+ * @property {string} run
+ * @property {string | null} ticket
+ * @property {string} terminal
+ * @property {number} history
+ */
+
+/**
  * @typedef {object} Board
  * @property {Id} project
  * @property {Array<Column>} columns
@@ -178,6 +198,7 @@
  * @property {boolean} [allow_public_bind]
  * @property {string} [tls_cert]
  * @property {string} [tls_key]
+ * @property {string} [public_url]
  * @property {Id} [default_node]
  * @property {Duration} [commit_interval]
  * @property {string} [worktree_root]
@@ -304,6 +325,7 @@
  * @property {Array<NodeRole>} roles
  * @property {string} [runtime]
  * @property {number} [max_agents]
+ * @property {string} [engine_url]
  */
 
 /**

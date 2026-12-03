@@ -308,3 +308,25 @@ export async function* lines(stream: ReadableStream<Uint8Array>): AsyncGenerator
   buffer += decoder.decode();
   if (buffer !== "") yield buffer;
 }
+
+/**
+ * `hc machine add --name <name> <target>` on this machine, in this terminal:
+ * herdr-core may ask the person something (whether to copy `hc` there).
+ * For `board nodes connect` (§7.10), which sets up a client's herdr-core, so
+ * it isn't part of the node runtime. Resolves with the exit code.
+ */
+export async function addMachine(
+  target: string,
+  name: string,
+  options: { bin?: string } = {},
+): Promise<number> {
+  const bin = options.bin ?? "hc";
+  const proc = spawnOrThrow(bin, () =>
+    Bun.spawn([bin, "machine", "add", "--name", name, target], {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    }),
+  );
+  return proc.exited;
+}

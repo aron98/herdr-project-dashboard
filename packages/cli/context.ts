@@ -36,4 +36,39 @@ export interface CliContext {
   platform?: string;
   /** How long `board mods install` waits for `layout.clone`, in ms (default 5 s). */
   cloneWaitMs?: number;
+  /** Runs a program on this machine (`ssh`); tests pass a fake. */
+  exec?: Exec;
+  /**
+   * Adds a machine to this machine's herdr-core (`hc machine add`, through
+   * the adapter); resolves with the exit code. Tests pass a fake.
+   */
+  addMachine?: (target: string, name: string) => Promise<number>;
+  /** The terminal `board attach` runs in; this process's by default. */
+  terminal?: AttachTerminal;
+  /** Opens a WebSocket (`board attach`); tests may replace it. */
+  webSocket?: (url: string) => WebSocket;
+}
+
+export interface ExecResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * Runs `argv`. `interactive` gives it this terminal (it may ask the person
+ * something), so its output isn't captured.
+ */
+export type Exec = (
+  argv: readonly string[],
+  options?: { interactive?: boolean; timeoutMs?: number },
+) => Promise<ExecResult>;
+
+/** The terminal `board attach` shows an agent's terminal in. */
+export interface AttachTerminal {
+  /** Its size in cells. */
+  size(): { cols: number; rows: number };
+  /** Starts passing every key as it is (raw mode); returns how to stop. */
+  start(onInput: (data: Uint8Array) => void, onResize: () => void): () => void;
+  write(data: Uint8Array): void;
 }

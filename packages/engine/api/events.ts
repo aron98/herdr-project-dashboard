@@ -35,7 +35,10 @@ export const DEFAULT_FEED_OPTIONS: FeedOptions = { pollTimeoutMs: 20_000, wsAuth
 export const WS_CLOSE_POLICY = 1008;
 
 /** The largest message a feed client may send; the first one holds a token and a cursor. */
-const WS_MAX_PAYLOAD = 4096;
+export const FEED_MAX_PAYLOAD = 4096;
+
+/** WebSocket close code for a message that is too big. */
+const WS_CLOSE_TOO_BIG = 1009;
 
 export function eventRoutes(router: Router, context: ApiContext): void {
   router.get(EVENTS_PATH, async ({ request, url }) => {
@@ -85,13 +88,14 @@ export function isFeedUpgrade(request: Request, pathname: string): boolean {
 
 /** What the server keeps for each feed socket. */
 export interface FeedSocket {
+  kind: "feed";
   authenticated: boolean;
   timer?: ReturnType<typeof setTimeout>;
   unsubscribe?: () => void;
 }
 
 export function newFeedSocket(): FeedSocket {
-  return { authenticated: false };
+  return { kind: "feed", authenticated: false };
 }
 
 /** The `websocket` handlers for `Bun.serve`. */
@@ -101,7 +105,7 @@ export function feedWebSocket(
   options: FeedOptions,
 ): WebSocketHandler<FeedSocket> {
   return {
-    maxPayloadLength: WS_MAX_PAYLOAD,
+    maxPayloadLength: FEED_MAX_PAYLOAD,
     closeOnBackpressureLimit: true,
     open(ws) {
       ws.data.timer = setTimeout(
@@ -110,6 +114,9 @@ export function feedWebSocket(
       );
     },
     message(ws, message) {
+      // The server shares one limit with attach sockets, which take pastes.
+      const size = typeof message === "string" ? Buffer.byteLength(message) : message.length;
+      if (size > FEED_MAX_PAYLOAD) return ws.close(WS_CLOSE_TOO_BIG, "message too big");
       if (ws.data.authenticated) return; // clients have nothing more to say
       clearTimeout(ws.data.timer);
       const hello = parseHello(message);

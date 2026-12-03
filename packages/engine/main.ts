@@ -17,6 +17,7 @@ import { type EngineServer, startServer } from "./api/server.ts";
 import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
+import { agentEngineUrl } from "./dispatch/engine-url.ts";
 import { RunTracker, type RunTrackerOptions } from "./dispatch/tracker.ts";
 import { NodesService } from "./nodes/service.ts";
 import { Topology } from "./nodes/topology.ts";
@@ -149,7 +150,11 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       runtime,
       nodes,
       configDir,
-      engineUrl: () => (url as URL).origin,
+      engineUrl: (node) =>
+        agentEngineUrl(topology, node, {
+          publicUrl: global.public_url,
+          listenUrl: (url as URL).origin,
+        }),
       now,
       ...(options.dispatchInterval !== undefined ? { intervalMs: options.dispatchInterval } : {}),
     });

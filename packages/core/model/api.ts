@@ -82,6 +82,46 @@ export const FeedHelloSchema = z.object({
 });
 export type FeedHello = z.infer<typeof FeedHelloSchema>;
 
+// ── Attach (§7.10) ───────────────────────────────────────────────────────────
+
+/** A terminal size in cells. */
+const TerminalCellsSchema = z.int().min(1).max(1000);
+
+/**
+ * The first message on `GET /v1/runs/:id/attach` (§7.10, §13.2): the human
+ * token and the client's terminal size (80 × 24 when left out).
+ */
+export const AttachHelloSchema = z.object({
+  token: z.string().min(1),
+  cols: TerminalCellsSchema.optional(),
+  rows: TerminalCellsSchema.optional(),
+});
+export type AttachHello = z.infer<typeof AttachHelloSchema>;
+
+/**
+ * Later text messages from the client: a new size, or text to type. Keys
+ * may also come as binary messages, which go to the terminal as they are.
+ */
+export const AttachClientMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("resize"), cols: TerminalCellsSchema, rows: TerminalCellsSchema }),
+  z.object({ type: z.literal("input"), data: z.string() }),
+]);
+export type AttachClientMessage = z.infer<typeof AttachClientMessageSchema>;
+
+/**
+ * The engine's one text message, once the token is accepted; then binary
+ * messages follow: the history (`history` lines asked for), then what the
+ * terminal paints.
+ */
+export const AttachReadySchema = z.object({
+  type: z.literal("attached"),
+  run: z.string(),
+  ticket: z.string().nullable(),
+  terminal: z.string(),
+  history: z.int().nonnegative(),
+});
+export type AttachReady = z.infer<typeof AttachReadySchema>;
+
 // ── Health (§13.3) ────────────────────────────────────────────────────────────
 
 /** A file the engine couldn't load (§5.6). */

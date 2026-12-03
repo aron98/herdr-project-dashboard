@@ -44,7 +44,12 @@ const globalExample = {
   },
   nodes: {
     self: { roles: ["control", "worker"] },
-    "gpu-box": { roles: ["worker"], runtime: "gpu-box", max_agents: 4 },
+    "gpu-box": {
+      roles: ["worker"],
+      runtime: "gpu-box",
+      max_agents: 4,
+      engine_url: "https://homelab.tailnet.example:7317",
+    },
   },
   inbox: { weights: { agent_blocked: 100 } },
 };
@@ -139,6 +144,20 @@ describe("global config", () => {
     expect(messages(GlobalConfigSchema, { nodes, default_node: "self" })).toContain(
       "self is the control node and must have the control role",
     );
+  });
+
+  test("public_url and a node's engine_url are http(s) URLs", () => {
+    expect(messages(GlobalConfigSchema, { public_url: "https://homelab.example:7317" })).toEqual(
+      [],
+    );
+    expect(messages(GlobalConfigSchema, { public_url: "homelab:7317" })).not.toEqual([]);
+    expect(messages(GlobalConfigSchema, { public_url: "ftp://homelab" })).not.toEqual([]);
+    const nodes = (engine_url: string) => ({
+      nodes: { self: { roles: ["control"] }, w: { roles: ["worker"], engine_url } },
+      default_node: "w",
+    });
+    expect(messages(GlobalConfigSchema, nodes("http://100.64.0.1:7317"))).toEqual([]);
+    expect(messages(GlobalConfigSchema, nodes("not a url"))).not.toEqual([]);
   });
 
   test("allow_public_bind is a boolean", () => {

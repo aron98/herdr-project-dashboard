@@ -8,11 +8,12 @@ import { join } from "node:path";
 import { DEFAULT_WORKFLOW, type GlobalConfig, type Run } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { NodesService } from "../nodes/service.ts";
-import { Topology } from "../nodes/topology.ts";
+import { type NodeSpec, Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { Dispatcher } from "./dispatcher.ts";
+import { agentEngineUrl } from "./engine-url.ts";
 import { planDispatch } from "./placement.ts";
 import { dispatchProfile, type StartRunResult, startRun } from "./start.ts";
 import { SubmitError, submitRun, submitTarget } from "./submit.ts";
@@ -147,6 +148,74 @@ describe("the dispatcher (§7.1–§7.6)", () => {
     expect(await Bun.file(join(dir, "runtime/runs.jsonl")).text()).toEndWith(
       `${JSON.stringify(run)}\n`,
     );
+  });
+
+  describe("BOARD_URL (§7.6)", () => {
+    const nodes = {
+      self: { roles: ["control" as const] },
+      "gpu-box": { roles: ["worker" as const] },
+    };
+    const urlFor = (topology: Topology, publicUrl?: string) => (node: NodeSpec) =>
+      agentEngineUrl(topology, node, { publicUrl, listenUrl: URL });
+
+    test("a worker's run gets public_url, or its node's engine_url", async () => {
+      const global = {
+        default_node: "gpu-box",
+        nodes,
+        public_url: "https://homelab.example:7317/",
+      };
+      await open({ "DASH-1": [] }, global);
+      const topology = Topology.fromConfig(global);
+      const runtime = fakeRuntime(topology);
+      const d = new Dispatcher({
+        store,
+        runtime,
+        nodes: new NodesService(topology, runtime, { now: () => NOW }),
+        configDir,
+        engineUrl: urlFor(topology, global.public_url),
+        now: () => NOW,
+        onError: () => {},
+      });
+      const [result] = await d.pass();
+      expect(result?.started).toBe(true);
+      expect(runtime.callsOf("start")[0]?.options.env?.BOARD_URL).toBe(
+        "https://homelab.example:7317",
+      );
+      const worker = topology.node("gpu-box");
+      expect(
+        agentEngineUrl(
+          topology,
+          { ...worker, engineUrl: "http://100.64.0.1:7317" },
+          {
+            publicUrl: global.public_url,
+            listenUrl: URL,
+          },
+        ),
+      ).toBe("http://100.64.0.1:7317");
+    });
+
+    test("a worker's run fails when the engine has only a loopback URL", async () => {
+      const global = { default_node: "gpu-box", nodes };
+      await open({ "DASH-1": [] }, global);
+      const topology = Topology.fromConfig(global);
+      const runtime = fakeRuntime(topology);
+      const d = new Dispatcher({
+        store,
+        runtime,
+        nodes: new NodesService(topology, runtime, { now: () => NOW }),
+        configDir,
+        engineUrl: urlFor(topology),
+        now: () => NOW,
+        onError: () => {},
+      });
+      const [result] = await d.pass();
+      expect(result).toMatchObject({ started: false, run: { state: "failed", node: "gpu-box" } });
+      expect(result?.run.error).toContain("can't reach the engine at http://127.0.0.1:7317");
+      expect(result?.run.error).toContain("public_url");
+      expect(runtime.callsOf("start")).toEqual([]);
+      // The control node's own runs reach a loopback address.
+      expect(agentEngineUrl(topology, topology.control, { listenUrl: URL })).toBe(URL);
+    });
   });
 
   test("a profile with the omac sandbox isn't started in this version", async () => {
