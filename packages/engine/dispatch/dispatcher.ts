@@ -3,10 +3,12 @@
  * least every 30 seconds, it starts runs for the ready tickets of every
  * project, in dispatch order, while the limits allow.
  */
+import type { Run } from "@herdr-board/core";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { restartRun } from "./actions.ts";
 import { planDispatch } from "./placement.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
@@ -38,6 +40,11 @@ export class Dispatcher {
   private running: Promise<StartRunResult[]> | undefined;
   private again = false;
   private stopped = false;
+  /**
+   * Passes and restarts take turns, so each checks the limits (§7.4) with the
+   * runs the one before started.
+   */
+  private turn: Promise<unknown> = Promise.resolve();
   /** Background task deliveries (`task = "send"`). */
   private readonly deliveries = new Set<Promise<void>>();
   private readonly now: () => Date;
@@ -79,6 +86,17 @@ export class Dispatcher {
     this.pass().catch(this.onError);
   }
 
+  /**
+   * Restarts a run (§7.8, `POST /v1/runs/:id/restart`): ends it if it is
+   * still under way and starts a new one for its ticket. Throws a
+   * `RunActionError` when the run can't be restarted.
+   */
+  async restart(run: Run): Promise<StartRunResult> {
+    const result = await this.inTurn(() => restartRun(this.startOptions(), run));
+    if (result.started) this.track(result.delivered);
+    return result;
+  }
+
   /** Resolves once every `send` task delivery started so far has settled; for tests. */
   async delivered(): Promise<void> {
     while (this.deliveries.size > 0) await Promise.allSettled([...this.deliveries]);
@@ -94,7 +112,7 @@ export class Dispatcher {
       this.again = true;
       return this.running;
     }
-    const run = this.passOnce().finally(() => {
+    const run = this.inTurn(() => this.passOnce()).finally(() => {
       this.running = undefined;
       if (this.again && !this.stopped) {
         this.again = false;
@@ -103,6 +121,13 @@ export class Dispatcher {
     });
     this.running = run;
     return run;
+  }
+
+  /** Runs `work` after the pass or restart under way. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.turn.catch(() => {}).then(work);
+    this.turn = result.catch(() => {});
+    return result;
   }
 
   private async passOnce(): Promise<StartRunResult[]> {

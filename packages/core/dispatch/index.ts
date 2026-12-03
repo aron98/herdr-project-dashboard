@@ -12,6 +12,8 @@ import type { Run, RunKind } from "../model/run.ts";
 import { NODE_LABEL_PREFIX, type Ticket } from "../model/ticket.ts";
 import { canTransition, type TransitionContext } from "../workflow/transitions.ts";
 
+export * from "./tracking.ts";
+
 // ── Eligibility (§7.1) and order (§7.2) ───────────────────────────────────────
 
 /** What readiness needs to know besides the tickets and runs. */

@@ -1,10 +1,13 @@
 /**
  * Endpoints of runs (§13.3): `POST /v1/tickets/:key/submit`, with the run
- * token of the ticket's implementation run (§7.6, §13.2).
+ * token of the ticket's implementation run (§7.6, §13.2); a ticket's runs;
+ * and the person's actions on a run (§7.8): restart, cancel, take over.
  */
+import type { Run } from "@herdr-board/core";
+import { cancelRun, RunActionError, takeOver } from "../dispatch/actions.ts";
 import { SubmitError, submitRun } from "../dispatch/submit.ts";
 import { ticketDetail } from "../views/tickets.ts";
-import { ApiError, badRequest, forbidden, json, readJson } from "./errors.ts";
+import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
 
@@ -60,6 +63,7 @@ export function runRoutes(router: Router, context: ApiContext): void {
           summary.trim().replace(/\s*\n\s*/g, " "),
           now(),
         );
+        context.tracker?.submitted(run.id);
         const project = store.project(run.project);
         return json({
           ...(project ? ticketDetail(store, project, result.ticket) : { ticket: result.ticket }),
@@ -79,4 +83,87 @@ export function runRoutes(router: Router, context: ApiContext): void {
     },
     { runToken: true },
   );
+
+  router.get("/v1/tickets/:key/runs", ({ params }) => {
+    const key = params.key as string;
+    const project = store.projectOfKey(key);
+    if (!project || !store.ticket(project.slug, key)) {
+      throw notFound(`unknown ticket: ${key}`, { ticket: key });
+    }
+    const runs = store
+      .runs()
+      .filter((r) => r.project === project.slug && r.ticket === key)
+      .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
+    return json({ runs });
+  });
+
+  const runOr404 = (id: string | undefined): Run => {
+    const run = id === undefined ? undefined : store.run(id);
+    if (!run) throw notFound(`unknown run: ${id}`, { run: id });
+    return run;
+  };
+  const actionOptions = () => {
+    const runtime = context.runtime;
+    if (!runtime) throw new ApiError(503, "unavailable", "the engine has no node runtime");
+    return { store, runtime, now };
+  };
+  const acting = async <T>(action: () => Promise<T>): Promise<T> => {
+    // Runs left from before are reconciled first (§7.8), so the action
+    // sees their states as they are.
+    await context.tracker?.reconciled?.();
+    try {
+      return await action();
+    } catch (error) {
+      if (error instanceof RunActionError) {
+        throw new ApiError(ACTION_STATUS[error.code] ?? 409, error.code, error.message, {
+          ...error.details,
+        });
+      }
+      throw error;
+    }
+  };
+
+  router.post("/v1/runs/:id/restart", async ({ params }) => {
+    const run = runOr404(params.id);
+    const dispatcher = context.dispatcher;
+    if (!dispatcher || !context.runtime) {
+      throw new ApiError(503, "unavailable", "the engine can't start runs");
+    }
+    const result = await acting(() => dispatcher.restart(run));
+    return json({
+      run: result.run,
+      previous: store.run(run.id) ?? run,
+      ...("error" in result ? { error: result.error } : {}),
+      ...("reason" in result ? { error: result.reason } : {}),
+    });
+  });
+
+  router.post("/v1/runs/:id/cancel", async ({ params }) => {
+    const run = runOr404(params.id);
+    const options = actionOptions();
+    return json({ run: await acting(() => cancelRun(options, run)) });
+  });
+
+  router.post("/v1/runs/:id/take-over", async ({ params }) => {
+    const run = runOr404(params.id);
+    const options = actionOptions();
+    const result = await acting(() => takeOver(options, run));
+    const project = store.project(run.project);
+    return json({
+      ...(project ? ticketDetail(store, project, result.ticket) : { ticket: result.ticket }),
+      run: result.run,
+    });
+  });
 }
+
+/** HTTP status of each {@link RunActionError} code. */
+const ACTION_STATUS: Record<string, number> = {
+  run_starting: 409,
+  not_restartable: 409,
+  at_capacity: 409,
+  cannot_take_over: 409,
+  not_cancellable: 409,
+  not_latest: 409,
+  no_target: 409,
+  node_unavailable: 503,
+};

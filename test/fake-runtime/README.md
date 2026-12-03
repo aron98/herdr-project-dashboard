@@ -12,8 +12,11 @@ tests of the engine. It:
 - **simulates nodes**: the configured `Topology`, worker machines that can be
   `connected`, `unreachable` and so on (`runtime.machine(…)`), or unknown
   (`forgetMachine`). Calls to a worker that isn't connected fail
-  `unavailable`, and its terminals are left out of `list` and snapshots and
-  send no events; when it connects again, open streams get a fresh snapshot.
+  `unavailable`, its terminals are left out of snapshots and of `list`
+  without a node, and send no events. Like the herdr-core adapter, `list` on
+  that node doesn't fail: it gives its terminals as they were when it was
+  last connected (stale). When it connects again, open streams get a fresh
+  snapshot.
   An unknown node fails `unknown_node`, an unknown machine
   `machine_unknown`;
 - **simulates terminals** with herdr-core's addresses (`t1`, `gpu-box/t2`),
@@ -42,7 +45,11 @@ The event sequence it produces is checked against herdr-core's recording
 it, in `runtime.test.ts`. `run.e2e.test.ts` runs a ticket from Refined to
 Agent review with it, with the engine's store, API and node checks;
 `dispatch.e2e.test.ts` does the same with the engine as `board-engine`
-starts it, its dispatcher, and a fake agent running `board submit`.
+starts it, its dispatcher, and a fake agent running `board submit`. `track.e2e.test.ts` tracks runs (§7.8): the
+engine is stopped and started again during a run and recovers it, statuses
+become run states and inbox items, the stop grace stops an idle agent, the
+person restarts, cancels and takes over runs, and changes lost while
+herdr-core restarted or a worker was away are reconciled.
 
 ## `hc`: the fake binary
 

@@ -3,8 +3,9 @@
  * platform (plan M10, spec §4.5). It reads the global config (§12.1), opens
  * the data folder (§5.1), moves tickets out of states their workflow no
  * longer has (§6.4), prunes the stored inbox (§11), loads or creates the
- * human token (§13.2), starts the node checks (§4.3) and serves the API
- * (§13.1) until it is stopped.
+ * human token (§13.2), starts the node checks (§4.3), serves the API
+ * (§13.1), reconciles and tracks runs (§7.8) and dispatches (§7.1) until it
+ * is stopped.
  */
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -16,6 +17,7 @@ import { type EngineServer, startServer } from "./api/server.ts";
 import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
+import { RunTracker, type RunTrackerOptions } from "./dispatch/tracker.ts";
 import { NodesService } from "./nodes/service.ts";
 import { Topology } from "./nodes/topology.ts";
 import { HcRuntime } from "./runtime/hc-runtime.ts";
@@ -86,6 +88,8 @@ export interface EngineOptions {
   store?: Pick<StoreOptions, "commitInterval" | "watch" | "watchDebounce">;
   /** The clock; the real one by default. */
   now?: () => Date;
+  /** Tracker timings, for tests (stop grace, reconnect delay). */
+  tracker?: Pick<RunTrackerOptions, "stopGraceMs" | "reconnectMs">;
   /** Milliseconds between dispatcher passes besides those after changes (§7.1); 30 s by default. */
   dispatchInterval?: number;
 }
@@ -98,6 +102,8 @@ export interface Engine {
   dispatcher: Dispatcher;
   /** Creates tickets from recurring schedules (§10). */
   scheduler: Scheduler;
+  /** Follows runs' agents and reconciles runs (§7.8). */
+  tracker: RunTracker;
   stop(): Promise<void>;
 }
 
@@ -137,6 +143,23 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     const humanToken = await loadOrCreateHumanToken(join(configDir, "token"));
     const runtime = options.runtime?.(topology) ?? new HcRuntime(topology);
     nodes = new NodesService(topology, runtime, { now });
+    let url: URL | undefined;
+    const dispatcher = new Dispatcher({
+      store,
+      runtime,
+      nodes,
+      configDir,
+      engineUrl: () => (url as URL).origin,
+      now,
+      ...(options.dispatchInterval !== undefined ? { intervalMs: options.dispatchInterval } : {}),
+    });
+    const tracker = new RunTracker({
+      store,
+      runtime,
+      topology,
+      now,
+      ...(options.tracker ?? {}),
+    });
     const server = startServer({
       store,
       scheduler,
@@ -144,21 +167,23 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       nodes,
       runtime,
       now,
+      dispatcher,
+      tracker,
       ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
     });
+    url = server.url;
     // Only once the server is up: a refused bind starts no checks.
     nodes.start(options.nodeCheckInterval);
     const started = nodes;
-    const dispatcher = new Dispatcher({
-      store,
-      runtime,
-      nodes,
-      configDir,
-      engineUrl: server.url.origin,
-      now,
-      ...(options.dispatchInterval !== undefined ? { intervalMs: options.dispatchInterval } : {}),
-    });
+    // Runs left from before are reconciled before new ones start (§7.8).
+    try {
+      await tracker.start();
+    } catch (error) {
+      await tracker.stop();
+      await server.stop();
+      throw error;
+    }
     dispatcher.start();
     // The first check makes the runs missed while the engine was stopped (§10).
     scheduler.start();
@@ -168,9 +193,11 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       nodes: started,
       dispatcher,
       scheduler,
+      tracker,
       stop: async () => {
         await scheduler.stop();
         await dispatcher.stop();
+        await tracker.stop();
         started.stop();
         await server.stop();
         await store.close();

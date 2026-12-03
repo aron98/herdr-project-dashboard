@@ -1115,7 +1115,8 @@ A planning run (§9.1) counts against `max_agents`. Runs count while they
 are unfinished (`starting`, `working`, `blocked`). When the project's limit
 is reached, nothing of the project starts. When only the chosen node is
 full, that ticket waits and the next ready ticket, on another node, may
-start (D52).
+start (D52). The person's restart of a run (§7.8) starts a run too, and is
+held to the same limits; the run it replaces doesn't count, as it ends.
 
 ### 7.5 Preparing the code
 
@@ -1244,13 +1245,63 @@ Profiles can point to their own template (§12.3).
 | `idle` / `done` without a submission, for longer than `stop_grace` (default 2 min, §12) | `stopped` | `agent_stopped` |
 | terminal exited without a submission | `failed` | `agent_stopped` |
 
+- The stop grace starts on a `turn` event to `idle` or `done`, and is
+  cancelled when the agent reports `working` or `blocked` again. An agent
+  that goes from `blocked` to `idle` (its question was dismissed) counts as
+  `working` and starts the stop grace too. A submission made while the agent
+  already rests makes the run `submitted` at once. Events of a finished run
+  change nothing: a stopped run whose agent works again stays stopped.
 - A stopped or failed run leaves the ticket in `in_progress`. From the inbox,
-  the person can **restart** the run, **take over** (move the ticket back to
-  `refined` with `agent: never`) or **cancel**.
-- **Reconciliation:** at start-up and after an `events` connection loss, the
-  engine lists terminals (`hc ls --json --all`) on every worker node and
-  matches them to runs by the `board.run` label. Runs without a terminal
-  become `failed`.
+  the person can act on the ticket's latest implementation run (runs of
+  other kinds don't count):
+  - **restart**: a run still under way is ended (its terminal killed, the run
+    `cancelled`); a stopped run's agent, which still rests in the worktree,
+    is killed; then a new run starts for the ticket on the same node, in the
+    same worktree, with the profile of the ticket's state. The ticket must
+    still be in an `active` state, and doesn't move. The limits (§7.4) must
+    leave room for the new run, not counting the run it replaces; else
+    nothing is ended or started.
+  - **take over**: a run still under way is ended; the ticket moves back to
+    the state an agent picks it up from (the source of the first agent
+    transition into its state, `refined` in the default workflow; else the
+    first `todo` state) with `agent: never`, as the person and regardless of
+    the workflow's transitions, which may have none back. The ticket must
+    be in an `active` state.
+  - **cancel**: a run still under way is ended; a stopped or failed run
+    becomes `cancelled`. The ticket stays where it is.
+
+  A run the person ended or cancelled is `cancelled` without an `error`,
+  even when the tracker saw its terminal end first.
+
+  A run still starting (no terminal yet) can't be acted on. A stopped run's
+  terminal is left for the person to read, except on restart.
+
+  Actions on one ticket's runs take turns, and each acts on the run as the
+  one before left it: of two restarts at once (a double click), the second
+  finds the run no longer the latest and is refused. A restart and the
+  dispatcher take turns too, so they can't both take the last free place.
+  During start-up the actions wait until the runs left from before are
+  reconciled.
+- **Reconciliation:** at start-up and whenever a subscription starts with a
+  snapshot (a new subscription after an `events` connection loss, a
+  herdr-core restart, dropped events, a worker that connected again), the
+  engine lists terminals (`hc ls --json --all`) on the nodes of the
+  project's unfinished runs and matches them to runs by the `board.run`
+  label. Runs whose node listed no terminal for them become `failed` (or
+  `submitted`, after a submission). Whether a worker can be judged comes
+  from its machine's state (`hc machine ls`), not from the listing: herdr-core
+  answers a listing of a machine it isn't connected to from what it last
+  heard, or with nothing (spike S3). Runs on such a worker are left until it
+  is connected again, when its snapshot reconciles them. A live terminal resting without a submission starts the
+  stop grace, as its turn may have been missed. At start-up, a run left
+  `starting` by an engine that stopped mid-start takes its terminal if one
+  carries its label, and fails otherwise. The engine reconciles before it
+  starts dispatching. A run on a node the config no longer has fails (or
+  is `submitted`, after a submission) with an `error` that says so: its
+  terminal can no longer be listed, followed or killed, and it would
+  otherwise count against `max_agents` for good. When a project is
+  removed, its runs are no longer followed and their stop graces end; they
+  keep their states.
 - Finished run terminals are left alone, so the person can read them. They
   are removed by `cleanup`.
 
@@ -1861,7 +1912,7 @@ and wait a second before reconnecting.
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
-| `POST /v1/runs/:id/restart` / `cancel` | Act on a stopped or running run |
+| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
@@ -1937,6 +1988,21 @@ with the author `human`:
   /v1/projects/:slug/schedules/:id` deletes the file and answers `{ id,
   deleted: true }`; the tickets it created stay. A new or changed schedule
   starts from the time of the write (§10).
+- `GET /v1/tickets/:key/runs` answers `{ runs }`, the ticket's runs in the
+  order they started; an unknown ticket is a 404.
+- The run actions (§7.8), human token only, take no body. `restart` answers
+  `{ run, previous }`: the new run, which may already have `failed` (with
+  `error`, as from the dispatcher), and the replaced one. `cancel` answers
+  `{ run }`. `take-over` answers as `GET /v1/tickets/:key` with the `run`.
+  An unknown run is a 404; a run still starting a 409 `run_starting`; a run
+  that isn't its ticket's latest implementation run a 409 `not_latest`;
+  restarting a run that isn't an implementation run, or whose ticket isn't
+  in an `active` state, a 409 `not_restartable`, and taking one over a 409
+  `cannot_take_over`; restarting when the limits (§7.4) leave no room for
+  the new run a 409 `at_capacity`; cancelling a `submitted` or `cancelled` run a 409
+  `not_cancellable`; taking over in a workflow without a state to go back to
+  a 409 `no_target`; a terminal that can't be killed a 503
+  `node_unavailable`.
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`.

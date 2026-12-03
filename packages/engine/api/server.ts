@@ -5,6 +5,7 @@
  */
 import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
 import type { Server } from "bun";
+import type { StartRunResult } from "../dispatch/start.ts";
 import type { NodesService } from "../nodes/service.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Scheduler } from "../schedule/scheduler.ts";
@@ -78,6 +79,24 @@ export interface ServerOptions {
   runtime?: NodeRuntime;
   /** The scheduler (§10); see {@link ApiContext}. */
   scheduler?: Scheduler;
+  /** See {@link ApiContext}. */
+  dispatcher?: RunStarter;
+  tracker?: SubmissionListener;
+}
+
+/** Starts a run again (`POST /v1/runs/:id/restart`, §7.8); the dispatcher. */
+export interface RunStarter {
+  restart(run: Run): Promise<StartRunResult>;
+}
+
+/**
+ * The tracker (§7.8): hears of submissions, so a resting agent's run is
+ * `submitted` at once, and tells when the runs left from before are
+ * reconciled, which the person's run actions wait for.
+ */
+export interface SubmissionListener {
+  submitted(runId: string): void;
+  reconciled?(): Promise<void>;
 }
 
 export interface EngineServer {
@@ -114,8 +133,11 @@ export interface ApiContext {
    */
   capacity?: ((project: Project, ticket: Ticket) => true | string) | undefined;
   nodes?: NodesService | undefined;
-  /** The node runtime; without it, submissions are refused (503). */
+  /** The node runtime; without it, submissions and run actions are refused (503). */
   runtime?: NodeRuntime | undefined;
+  /** Restarts runs; without it, restarts are refused (503). */
+  dispatcher?: RunStarter | undefined;
+  tracker?: SubmissionListener | undefined;
 }
 
 /** The API's routes. */
@@ -238,6 +260,8 @@ export function startServer(options: ServerOptions): EngineServer {
     scheduler: options.scheduler,
     nodes: options.nodes,
     runtime: options.runtime,
+    dispatcher: options.dispatcher,
+    tracker: options.tracker,
   });
   const handle = createHandler(router, options.humanToken, options.onError, (token) =>
     options.store.runOfToken(token),

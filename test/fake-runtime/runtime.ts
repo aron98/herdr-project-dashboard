@@ -221,6 +221,8 @@ export class FakeRuntime implements NodeRuntime {
   /** Errors thrown by program hooks nobody awaited; {@link settle} rethrows them. */
   private readonly hookErrors: unknown[] = [];
   private down: RuntimeError | undefined;
+  /** Terminals of machines that aren't connected, as they were when they last were. */
+  private readonly stale = new Map<string, TerminalInfo[]>();
 
   constructor(options: FakeRuntimeOptions = {}) {
     this.topology = options.topology ?? Topology.fromConfig();
@@ -268,7 +270,9 @@ export class FakeRuntime implements NodeRuntime {
   /**
    * Sets a worker machine's line (`connected`, `connecting`, `needs_login`,
    * `unreachable`). Calls on a node whose machine isn't connected fail
-   * `unavailable`, `list` and snapshots leave its terminals out, and its
+   * `unavailable`, snapshots leave its terminals out, and `list` gives them
+   * as they were when it was last connected, without failing, as the
+   * adapter does (stale, spike S3); `list` without a node leaves them out. Its
    * terminals' changes send no events. When it connects again, open streams
    * get a fresh snapshot, as after a reconnect: changes in between are seen
    * only there (§7.8 reconciliation).
@@ -285,6 +289,13 @@ export class FakeRuntime implements NodeRuntime {
       host: current?.host ?? name,
       version: current?.version ?? "0.1.22",
     });
+    if (was && state !== "connected") {
+      this.stale.set(
+        name,
+        [...this.terminals.values()].filter((t) => t.record.machine === name).map((t) => t.info),
+      );
+    }
+    if (state === "connected") this.stale.delete(name);
     if (!was && state === "connected") this.missed();
     return this;
   }
@@ -451,7 +462,12 @@ export class FakeRuntime implements NodeRuntime {
     this.calls.push({ op: "list", node, labels: { ...labels } });
     this.check("list");
     const only = node === undefined ? undefined : this.topology.node(node);
-    if (only?.machine !== undefined) this.reach(only.name);
+    if (only?.machine !== undefined && !this.connected(only.machine)) {
+      // herdr-core answers from what it last heard (spike S3); the adapter doesn't check.
+      return (this.stale.get(only.machine) ?? [])
+        .filter((t) => matches(t.labels, labels))
+        .map(cloneInfo);
+    }
     return [...this.terminals.values()]
       .map((t) => t.record)
       .filter((t) => (only === undefined ? this.connected(t.machine) : t.node === only.name))
