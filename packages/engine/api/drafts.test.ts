@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { Draft, DraftTicket, GlobalConfig, Run, Ticket } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
+import { agentEngineUrl } from "../dispatch/engine-url.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
@@ -81,7 +82,11 @@ async function open(
     runtime,
     nodes,
     configDir,
-    engineUrl: () => server.url.origin,
+    engineUrl: (node) =>
+      agentEngineUrl(topology, node, {
+        publicUrl: config.public_url,
+        listenUrl: server.url.origin,
+      }),
     now: () => NOW,
     onError: () => {},
   });
@@ -102,13 +107,16 @@ beforeEach(() => {
   dir = "";
   configDir = "";
 });
-afterEach(async () => {
+afterEach(() => cleanup());
+async function cleanup(): Promise<void> {
   await dispatcher?.stop();
   await server?.stop();
   await store?.close();
   if (dir) await removeDir(dir);
   if (configDir) await removeDir(configDir);
-});
+  dir = "";
+  configDir = "";
+}
 
 async function call<T>(
   method: string,
@@ -313,6 +321,36 @@ describe("POST /v1/projects/:slug/plan", () => {
     expect(items).toContainEqual(["agent_stopped", run.id]);
   });
 
+  test("a worker gets BOARD_URL from public_url, and fails with only a loopback one (§7.6)", async () => {
+    const workers = {
+      default_node: "gpu-box",
+      nodes: { self: { roles: ["control" as const] }, "gpu-box": { roles: ["worker" as const] } },
+    };
+    await open(workers);
+    const { run } = await call<{ run: Run }>(
+      "POST",
+      "/v1/projects/dash/plan",
+      { prompt: "x" },
+      201,
+    );
+    expect(run).toMatchObject({ state: "failed", node: "gpu-box" });
+    expect(run.error).toContain(`can't reach the engine at ${server.url.origin}`);
+    expect(runtime.callsOf("start")).toEqual([]);
+    await cleanup();
+
+    await open({ ...workers, public_url: "https://homelab.example:7317/" });
+    const started = await call<{ run: Run }>(
+      "POST",
+      "/v1/projects/dash/plan",
+      { prompt: "x" },
+      201,
+    );
+    expect(started.run.state).toBe("working");
+    expect(runtime.callsOf("start")[0]?.options.env?.BOARD_URL).toBe(
+      "https://homelab.example:7317",
+    );
+  });
+
   test("a node that isn't a worker can't plan", async () => {
     await open({ nodes: { self: { roles: ["control"] } } });
     const error = await call<{ error: { code: string } }>(
@@ -505,6 +543,34 @@ describe("accepting and discarding drafts", () => {
       "Document /health",
     ]);
     expect(store.drafts("dash")).toEqual([]);
+  });
+
+  test("when taking the tickets back fails too, the draft is deleted with both errors", async () => {
+    await open({}, TICKET_7(), {}, () => {});
+    const { draft } = await submitted();
+    const internals = store as unknown as {
+      putTicket: (slug: string, ticket: Ticket, author: string) => Promise<void>;
+      unwriteTickets: () => Promise<void>;
+    };
+    const putTicket = internals.putTicket.bind(store);
+    let writes = 0;
+    internals.putTicket = async (...args) => {
+      if (++writes === 2) throw new Error("disk full");
+      return putTicket(...args);
+    };
+    internals.unwriteTickets = async () => {
+      throw new Error("read-only file system");
+    };
+    const existing = store.ticket("dash", "DASH-7") as Ticket;
+    const make = (keys: string[]) => keys.map((key) => ({ ...existing, key, title: key }));
+    const accept = store.acceptDraft("dash", draft.id, () => ({ count: 2, make }), "human");
+    await expect(accept).rejects.toThrow(
+      `disk full; taking back the tickets written failed too (read-only file system), so draft ${draft.id} is deleted`,
+    );
+    // The first ticket stays; the draft is gone, so no retry can make it twice.
+    expect(store.tickets("dash").map((t) => t.key)).toEqual(["DASH-7", "DASH-8"]);
+    expect(store.drafts("dash")).toEqual([]);
+    expect(await Bun.file(join(dir, `projects/dash/drafts/${draft.id}.json`)).exists()).toBe(false);
   });
 
   test("accept takes the person's edits: titles, bodies, checks and dependencies", async () => {
