@@ -6,7 +6,7 @@
  * The engine runs as its own process (`engine-process.ts`). One client sends
  * requests one after another, cycling through the endpoints so each sees the
  * same conditions, and times each response on the local host, as a mod or
- * the CLI would see it. N5 holds the engine's settled resident memory (D?):
+ * the CLI would see it. N5 holds the engine's settled resident memory (D79):
  * after the requests the engine is left idle for `--settle` ms (default
  * 1000), then takes full garbage collections until its resident size stops
  * falling (`memory.ts`). Its peak resident memory is reported for

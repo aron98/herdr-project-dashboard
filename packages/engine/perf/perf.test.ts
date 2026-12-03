@@ -1,7 +1,7 @@
 /**
  * N1 and N5 in CI: the engine, on a data folder of 50 projects and 5,000
  * tickets, answers every read endpoint with a p95 under 50 ms, and its
- * settled resident memory after the requests stays under 200 MB (D?). A
+ * settled resident memory after the requests stays under 200 MB (D79). A
  * sampled check, to keep the test suite fast: a few requests per endpoint.
  * `bun run bench` runs the full benchmark.
  *

@@ -1,7 +1,7 @@
 /**
  * The engine's memory as the benchmark reports it (N5).
  *
- * N5 holds the engine's settled resident memory (D?): after the benchmark's
+ * N5 holds the engine's settled resident memory (D79): after the benchmark's
  * requests, the engine is left idle for a moment and a full garbage
  * collection is taken until its resident size stops falling. The peak is
  * reported too, for information; it swings with when the collector happens
