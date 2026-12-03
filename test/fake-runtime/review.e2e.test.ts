@@ -82,7 +82,9 @@ async function setup(review: unknown) {
   await mkdir(join(project, "tickets"), { recursive: true });
   await writeFile(
     join(project, "project.toml"),
-    'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\nbase_branch = "main"\n',
+    // One round, so the reject below ends the loop in human review (§8.3)
+    // instead of starting a rework run.
+    'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\nbase_branch = "main"\n[review]\nmax_rounds = 1\n',
   );
   await writeFile(join(project, "tickets/DASH-1.md"), TICKET);
   // Where the reviewer writes review.json; the fake runtime's terminals don't touch disk.
@@ -245,6 +247,9 @@ test("a submission starts a review run in its own worktree, and its review is st
   await store.commit();
   const log = Bun.spawnSync(["git", "-C", store.dataDir, "log", "--format=%B"]).stdout.toString();
   expect(log).toContain(`agent:${run.id}`);
+
+  // The last round rejected: the ticket waits for the person (§8.3).
+  expect(store.ticket("dash", "DASH-1")?.status).toBe("human_review");
 
   // One review run per entry into Agent review: more passes start no other.
   await t.engine.dispatcher.pass();

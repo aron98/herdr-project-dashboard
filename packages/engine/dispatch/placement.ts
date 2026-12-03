@@ -89,7 +89,7 @@ function canonicalNode(topology: Topology, name: string): string {
  * Whether the limits allow another run of `kind` for the project on `node`
  * (§7.4): the project's `max_agents` or `max_reviewers`, and the node's
  * `max_agents` over every project. Without `node`, only the project limits.
- * The run `except` doesn't count (a run about to be replaced).
+ * The runs `except` (ids) don't count (runs about to be replaced).
  */
 export function capacityFor(
   store: Store,
@@ -97,13 +97,14 @@ export function capacityFor(
   project: Project,
   kind: RunKind,
   node: string | undefined,
-  except?: string,
+  except?: string | ReadonlySet<string>,
 ): true | string {
   const settings = effectiveSettings(store, project);
   const spec = node === undefined ? undefined : findNode(topology, node);
+  const skip = typeof except === "string" ? new Set([except]) : (except ?? new Set<string>());
   const runs = store
     .runs()
-    .filter((r) => r.id !== except)
+    .filter((r) => !skip.has(r.id))
     .map((r): Run => ({ ...r, node: canonicalNode(topology, r.node) }));
   return runCapacity(kind, project.slug, spec?.name ?? node, runs, {
     maxAgents: settings.maxAgents,

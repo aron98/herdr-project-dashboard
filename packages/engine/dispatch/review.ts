@@ -10,6 +10,8 @@ import {
   checkReviewSubmission,
   chooseNode,
   completeReview,
+  extractAcceptanceCriteria,
+  type InboxNotice,
   isRunInProgress,
   type Project,
   type Review,
@@ -17,6 +19,7 @@ import {
   resolveProfile,
   reviewNeeded,
   reviewProfile,
+  systemTransition,
   type Ticket,
   ticketBrief,
 } from "@herdr-board/core";
@@ -25,6 +28,7 @@ import type { NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec, Topology } from "../nodes/topology.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { transitionContext } from "../views/tickets.ts";
 import { endRun, killAgent } from "./actions.ts";
 import { prepareReviewCheckout, ticketBranch } from "./checkout.ts";
 import { capacityFor, findNode } from "./placement.ts";
@@ -126,8 +130,9 @@ export function submittedCommit(
  * The project's next review run (§8.2): the first ticket, in key order, in a
  * state with a `review` effect that has had no review run since it entered
  * that state, whose node is a reachable worker with room. Nothing starts
- * while the project's `max_reviewers` are busy (§7.4). A ticket whose node
- * can't take the run waits.
+ * while the project's `max_reviewers` are busy (§7.4); a reviewer of the same
+ * ticket resting after its review doesn't count, since the new round ends
+ * it. A ticket whose node can't take the run waits.
  */
 export function planReview(
   store: Store,
@@ -135,8 +140,24 @@ export function planReview(
   options: ReviewPlanOptions,
 ): ReviewCandidate | undefined {
   const { topology, reachability } = options;
-  if (capacityFor(store, topology, project, "review", undefined) !== true) return undefined;
   const runs = store.runs().filter((r) => r.project === project.slug);
+  // A reviewer resting after its review (§7.8) ends when its ticket's next
+  // round starts (§8.2), so it doesn't hold that round back.
+  const resting = (key?: string) =>
+    new Set(
+      runs
+        .filter(
+          (r) =>
+            r.kind === "review" &&
+            isRunInProgress(r) &&
+            r.submitted_at !== undefined &&
+            (key === undefined || r.ticket === key),
+        )
+        .map((r) => r.id),
+    );
+  if (capacityFor(store, topology, project, "review", undefined, resting()) !== true) {
+    return undefined;
+  }
   for (const ticket of store.tickets(project.slug)) {
     const needed = reviewNeeded(
       ticket,
@@ -148,7 +169,9 @@ export function planReview(
     const node = findNode(topology, reviewNode(store, project, ticket));
     if (!node?.roles.includes("worker")) continue;
     if (reachability?.nodes.find((n) => n.node === node.name)?.reachable !== true) continue;
-    if (capacityFor(store, topology, project, "review", node.name) !== true) continue;
+    const replaced = resting(ticket.key);
+    if (capacityFor(store, topology, project, "review", undefined, replaced) !== true) continue;
+    if (capacityFor(store, topology, project, "review", node.name, replaced) !== true) continue;
     return { ticket, profile: needed.profile, node };
   }
   return undefined;
@@ -323,7 +346,9 @@ export interface ReviewSubmitResult {
  * with a `blocker` or `major` finding or an unmet criterion is stored as a
  * `reject` with the reasons in `verdict_note`. The round is the ticket's
  * next; the run records `submitted_at` and stays unfinished until its agent
- * goes idle (§7.8). Throws a {@link SubmitError}.
+ * goes idle (§7.8). The criteria must name each of the ticket's acceptance
+ * criteria. The ticket then takes the `system` transition the review allows
+ * ({@link moveAfterReview}). Throws a {@link SubmitError}.
  */
 export async function submitReview(
   store: Store,
@@ -344,7 +369,13 @@ export async function submitReview(
       submitted_at: run.submitted_at,
     });
   }
-  const checked = checkReviewSubmission(body, key);
+  const project = store.project(run.project);
+  const ticket = project && store.ticket(project.slug, key);
+  if (!project || !ticket) {
+    throw new SubmitError("not_submittable", `${key} can't be found`, { ticket: key });
+  }
+  const expected = (extractAcceptanceCriteria(ticket.body) ?? []).map((c) => c.text);
+  const checked = checkReviewSubmission(body, key, expected);
   if (!checked.ok) {
     throw new SubmitError(
       "invalid_review",
@@ -356,11 +387,6 @@ export async function submitReview(
   }
   if (run.base === undefined || run.head === undefined) {
     throw new SubmitError("no_worktree", "the run has no worktree yet", { run: run.id });
-  }
-  const project = store.project(run.project);
-  const ticket = project && store.ticket(project.slug, key);
-  if (!project || !ticket) {
-    throw new SubmitError("not_submittable", `${key} can't be found`, { ticket: key });
   }
   if (reviewProfile(project.workflow, ticket.status) === undefined) {
     throw new SubmitError(
@@ -392,5 +418,94 @@ export async function submitReview(
     ...current,
     submitted_at: now.toISOString(),
   }));
-  return { review, run: updated, ticket };
+  const moved = await moveAfterReview(store, project, key, now);
+  return { review, run: updated, ticket: moved };
+}
+
+/** Thrown inside a ticket update to leave the ticket as it is. */
+class Unmoved extends Error {}
+
+/**
+ * Takes the `system` transition the new review allows (§8.2 step 4, §6.4):
+ * in the default workflow back to `in_progress` for a rework run (§8.3), to
+ * `human_review`, or to `done` when the review policy closes the ticket
+ * without a human (§8.4), which raises an `auto_done` notice. A ticket that
+ * has left its review state, or has no such transition, stays. Returns the
+ * ticket as it is afterwards.
+ */
+export async function moveAfterReview(
+  store: Store,
+  project: Project,
+  key: string,
+  now: Date,
+): Promise<Ticket> {
+  let to: string | undefined;
+  let moved: Ticket;
+  try {
+    moved = await store.updateTicket(
+      project.slug,
+      key,
+      (current) => {
+        const p = store.project(project.slug) ?? project;
+        if (reviewProfile(p.workflow, current.status) === undefined) throw new Unmoved();
+        // The system's transitions after a verdict carry no `capacity` guard
+        // in the default workflow; a rework run waits for room anyway (§7.4).
+        const transition = systemTransition(
+          current,
+          transitionContext(store, p, current, true, now),
+        );
+        if (!transition) throw new Unmoved();
+        to = transition.to;
+        return { ...current, status: transition.to, updated: now.toISOString() };
+      },
+      "system",
+    );
+  } catch (error) {
+    if (!(error instanceof Unmoved)) throw error;
+    return store.ticket(project.slug, key) as Ticket;
+  }
+  const category = project.workflow.states.find((s) => s.id === to)?.category;
+  if (to !== undefined && category === "done") {
+    const notice: InboxNotice = {
+      kind: "auto_done",
+      project: project.slug,
+      ticket: key,
+      status: to,
+      since: now.toISOString(),
+    };
+    try {
+      await store.updateInbox((inbox) => ({
+        ...inbox,
+        notices: [...(inbox.notices ?? []), notice],
+      }));
+    } catch {
+      // An invalid runtime/inbox.json: the ticket is closed all the same,
+      // and the store reports the file.
+    }
+  }
+  return moved;
+}
+
+/**
+ * Ends the review runs whose ticket has left the state they review, before
+ * they submit (§8.2): the person moved it on, or it was deleted. Each is
+ * ended as `cancelled` ({@link endRun}), which frees its `max_reviewers`
+ * slot; its review would be refused anyway. A reviewer resting after its
+ * review is left to finish (§7.8), and one still starting is ended by a
+ * later call. Returns the runs it ended.
+ */
+export async function endStrandedReviews(
+  options: Pick<StartRunOptions, "store" | "runtime" | "now">,
+  project: Project,
+): Promise<Run[]> {
+  const { store } = options;
+  const ended: Run[] = [];
+  for (const run of store.runs()) {
+    if (run.kind !== "review" || run.project !== project.slug || run.ticket === null) continue;
+    if (!isRunInProgress(run) || run.submitted_at !== undefined || run.terminal === null) continue;
+    const ticket = store.ticket(project.slug, run.ticket);
+    if (ticket && reviewProfile(project.workflow, ticket.status) !== undefined) continue;
+    ended.push(await endRun(options, run));
+  }
+  return ended;
 }

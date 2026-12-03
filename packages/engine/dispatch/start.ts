@@ -96,9 +96,9 @@ export interface StartRunOptions {
   /** For `task = "send"` (tests shorten the wait for `idle`). */
   delivery?: Pick<DeliverOptions, "timeoutMs" | "verbatim">;
   /**
-   * Restarting a stopped or failed run (§7.8): the ticket is already in the
-   * candidate's `to` state, so it doesn't move; the run is cancelled if it
-   * has left that state.
+   * Restarting a stopped or failed run (§7.8), or a rework run (§8.3): the
+   * ticket is already in the candidate's `to` state, so it doesn't move; the
+   * run is cancelled if it has left that state.
    */
   restart?: boolean;
 }
@@ -129,11 +129,14 @@ export type StartRunResult =
 export async function startRun(
   options: StartRunOptions,
   project: Project,
-  candidate: DispatchCandidate,
+  candidate: DispatchCandidate & {
+    /** The profile, for a rework run (§8.3); the `dispatch` effect's of `to` by default. */
+    profile?: string;
+  },
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
   const { ticket, to, node } = candidate;
-  const profileName = dispatchProfile(project.workflow, to);
+  const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
   const token = generateToken();
   let run: Run = await store.writeRun(
     {
