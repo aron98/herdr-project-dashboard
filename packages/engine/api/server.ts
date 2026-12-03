@@ -6,7 +6,7 @@
 import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
-import type { StartRunResult } from "../dispatch/start.ts";
+import type { StartRunOptions, StartRunResult } from "../dispatch/start.ts";
 import type { NodesService } from "../nodes/service.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Scheduler } from "../schedule/scheduler.ts";
@@ -16,6 +16,7 @@ import {
   InvalidFileError,
   StoreConflictError,
   StoreValidationError,
+  UnknownDraftError,
   UnknownProjectError,
   UnknownScheduleError,
   UnknownTicketError,
@@ -30,6 +31,7 @@ import {
   newAttachSocket,
 } from "./attach.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
+import { draftRoutes } from "./drafts.ts";
 import {
   ApiError,
   badRequest,
@@ -100,6 +102,9 @@ export interface ServerOptions {
   attachLog?: AttachLogger;
   /** The built web board, served at `/` (§3.4); without it, paths outside `/v1` are 404. */
   web?: WebBundle;
+  /** See {@link ApiContext}. */
+  configDir?: string;
+  delivery?: StartRunOptions["delivery"];
 }
 
 /** Starts a run again (`POST /v1/runs/:id/restart`, §7.8); the dispatcher. */
@@ -151,11 +156,17 @@ export interface ApiContext {
    */
   capacity?: ((project: Project, ticket: Ticket) => true | string) | undefined;
   nodes?: NodesService | undefined;
-  /** The node runtime; without it, submissions and run actions are refused (503). */
+  /** The node runtime; without it, submissions, run actions and planning runs are refused (503). */
   runtime?: NodeRuntime | undefined;
   /** Restarts runs; without it, restarts are refused (503). */
   dispatcher?: RunStarter | undefined;
   tracker?: SubmissionListener | undefined;
+  /** Where profiles' own prompt templates are (§12.3); without it, planning runs are refused. */
+  configDir?: string | undefined;
+  /** `BOARD_URL` for agents, known once the server listens. */
+  engineUrl?: (() => string) | undefined;
+  /** For `task = "send"` (tests shorten the wait for `idle`). */
+  delivery?: StartRunOptions["delivery"] | undefined;
 }
 
 /** The API's routes. */
@@ -169,6 +180,7 @@ export function apiRouter(context: ApiContext): Router {
   nodesRoutes(router, context);
   runRoutes(router, context);
   attachRoutes(router);
+  draftRoutes(router, context);
   return router;
 }
 
@@ -240,6 +252,9 @@ function storeError(error: unknown): ApiError | undefined {
   if (error instanceof UnknownScheduleError) {
     return notFound(error.message, { project: error.slug, schedule: error.id });
   }
+  if (error instanceof UnknownDraftError) {
+    return notFound(error.message, { draft: error.id });
+  }
   if (error instanceof UnknownTicketError) {
     return notFound(error.message, { ticket: error.key });
   }
@@ -272,6 +287,7 @@ export function startServer(options: ServerOptions): EngineServer {
     (options.onWarning ?? logWarning)(publicBindWarning(options.bind, address));
   }
   const feed: FeedOptions = { ...DEFAULT_FEED_OPTIONS, ...options.feed };
+  let origin: string | undefined;
   const router = apiRouter({
     store: options.store,
     startedAt: new Date(),
@@ -284,6 +300,12 @@ export function startServer(options: ServerOptions): EngineServer {
     runtime: options.runtime,
     dispatcher: options.dispatcher,
     tracker: options.tracker,
+    configDir: options.configDir,
+    engineUrl: () => {
+      if (origin === undefined) throw new Error("the server isn't listening yet");
+      return origin;
+    },
+    delivery: options.delivery,
   });
   const handle = createHandler(
     router,
@@ -328,6 +350,7 @@ export function startServer(options: ServerOptions): EngineServer {
     error: serverErrorHook(options.onError),
   });
   const port = server.port ?? address.port;
+  origin = new URL(server.url.href).origin;
   return {
     url: new URL(server.url.href),
     port,

@@ -104,6 +104,10 @@ export class DataFolder {
   drafts(slug: string): string {
     return join(this.project(slug), DRAFTS_DIR);
   }
+  /** A draft, `drafts/<id>.json` (§9.1). */
+  draft(slug: string, id: string): string {
+    return join(this.drafts(slug), `${id}.json`);
+  }
   schedules(slug: string): string {
     return join(this.project(slug), SCHEDULES_DIR);
   }

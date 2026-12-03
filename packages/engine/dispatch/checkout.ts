@@ -4,8 +4,13 @@
  * worktree on `board/<KEY>`, and `.board/ticket.md`, which git ignores.
  * Agents never set up their own checkout (D12).
  */
-import { CONFIG_DEFAULTS, type Project, TICKET_FILE } from "@herdr-board/core";
-import { type ExecOptions, type NodeRuntime, RuntimeError } from "../runtime/types.ts";
+import { CONFIG_DEFAULTS, type Project, REQUEST_FILE, TICKET_FILE } from "@herdr-board/core";
+import {
+  type ExecOptions,
+  type ExecResult,
+  type NodeRuntime,
+  RuntimeError,
+} from "../runtime/types.ts";
 
 /** Where a project's clone lives on a node without `[nodes.<name>] clone` (D52). */
 export const DEFAULT_CLONE_ROOT = "~/.herdr-board/repos";
@@ -90,11 +95,17 @@ export function worktreePath(
   return `${root}/${project}/${ticket}`;
 }
 
-/** Shell snippet: add `.board/ticket.md` to the worktree's `info/exclude` once. */
+/** Shell snippet: add a task file (`$2`) to the worktree's `info/exclude` once. */
 const EXCLUDE_SCRIPT = [
   'f=$(git -C "$1" rev-parse --path-format=absolute --git-path info/exclude) || exit',
   'mkdir -p "$(dirname "$f")" || exit',
   'grep -qxF "$2" "$f" 2>/dev/null || printf "%s\\n" "$2" >> "$f"',
+].join("\n");
+
+/** Shell snippet: remove the worktree `$1` from its clone, not from inside it. */
+const REMOVE_WORKTREE_SCRIPT = [
+  'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) || exit',
+  'git --git-dir="$c" worktree remove --force "$1"',
 ].join("\n");
 
 /** Shell snippet: write `$3` to `$1/$2`, making its folder. */
@@ -118,58 +129,12 @@ export async function prepareCheckout(
   request: CheckoutRequest,
 ): Promise<Checkout> {
   const { node, project, ticket } = request;
-  const exec = async (step: CheckoutStep, argv: string[], options: ExecOptions = {}) => {
-    try {
-      return await runtime.exec(node, argv, options);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const unreachable =
-        error instanceof RuntimeError &&
-        ["unavailable", "machine_unknown", "unknown_node", "hc_missing", "timeout"].includes(
-          error.kind,
-        );
-      throw new CheckoutError(step, `${step} on ${node}: ${message}`, unreachable);
-    }
-  };
-  const must = async (step: CheckoutStep, argv: string[], options: ExecOptions = {}) => {
-    const result = await exec(step, argv, options);
-    if (result.code !== 0 || result.timedOut) {
-      const why = result.timedOut
-        ? "timed out"
-        : (result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`).slice(
-            0,
-            2000,
-          );
-      throw new CheckoutError(step, `${step} on ${node} failed: ${why}`, false);
-    }
-    return result;
-  };
-
-  const configuredClone = clonePath(project, node, request.aliases);
+  const { exec, must } = nodeCommands(runtime, node);
   const configuredWorktree = worktreePath(request.worktreeRoot, project.slug, ticket);
-  let home: string | undefined;
-  if ([configuredClone, configuredWorktree].some(isHomeRelative)) {
-    home = (await must("home", ["sh", "-c", 'printf "%s" "$HOME"'])).stdout.trim();
-    if (!home.startsWith("/")) {
-      throw new CheckoutError("home", `home on ${node}: no home folder (${home})`, false);
-    }
-  }
-  const clone = expandHome(configuredClone, home);
+  const { clone, home, cloned } = await readyClone({ exec, must }, request, configuredWorktree);
   const branch = ticketBranch(ticket);
 
-  // 1. The clone.
-  const exists = (await exec("clone", ["test", "-e", `${clone}/.git`])).code === 0;
-  if (!exists) {
-    await must("clone", ["git", "clone", "--", project.repo, clone], {
-      timeoutSeconds: NETWORK_TIMEOUT,
-    });
-  }
-
-  // 2. Fetch, then the worktree.
-  await must("fetch", ["git", "-C", clone, "fetch", "--prune", "origin"], {
-    timeoutSeconds: NETWORK_TIMEOUT,
-  });
-  await must("worktree", ["git", "-C", clone, "worktree", "prune"]);
+  // 2. The worktree.
   const listed = await must("worktree", ["git", "-C", clone, "worktree", "list", "--porcelain"]);
   const existing = worktreeOfBranch(listed.stdout, branch);
   let worktree: string;
@@ -212,10 +177,156 @@ export async function prepareCheckout(
   }
 
   // 3. `.board/ticket.md`, never committed.
-  await must("exclude", ["sh", "-c", EXCLUDE_SCRIPT, "sh", worktree, `/${TICKET_FILE}`]);
-  await must("brief", ["sh", "-c", WRITE_SCRIPT, "sh", worktree, TICKET_FILE, request.brief]);
+  await writeTaskFile(must, worktree, TICKET_FILE, request.brief);
 
-  return { node, clone, worktree, branch, base, cloned: !exists, reused };
+  return { node, clone, worktree, branch, base, cloned, reused };
+}
+
+export interface PlanCheckoutRequest {
+  node: string;
+  aliases?: readonly string[];
+  project: CheckoutRequest["project"];
+  /** The planning run's id; it names the worktree. */
+  run: string;
+  worktreeRoot?: string | undefined;
+  /** The text of `.board/request.md`: the person's prompt (§9.1). */
+  request: string;
+}
+
+export interface PlanCheckout {
+  node: string;
+  clone: string;
+  /** A worktree of its own, detached at the base. */
+  worktree: string;
+  base: string;
+  cloned: boolean;
+}
+
+/** A planning run's worktree, `<worktree_root>/<project>/plan-<run id>` (§9.1). */
+export function planWorktreePath(
+  worktreeRoot: string | undefined,
+  project: string,
+  run: string,
+): string {
+  return worktreePath(worktreeRoot, project, `plan-${run}`);
+}
+
+/**
+ * Prepares a planning run's checkout (§9.1): the project's clone and a fetch
+ * as for any run (§7.5), then a worktree of its own, detached at the base
+ * (no branch: the planner reads the code and changes nothing), with
+ * `.board/request.md`, which git ignores. Throws {@link CheckoutError}.
+ */
+export async function preparePlanCheckout(
+  runtime: NodeRuntime,
+  request: PlanCheckoutRequest,
+): Promise<PlanCheckout> {
+  const { node, project } = request;
+  const commands = nodeCommands(runtime, node);
+  const configuredWorktree = planWorktreePath(request.worktreeRoot, project.slug, request.run);
+  const { clone, home, cloned } = await readyClone(commands, request, configuredWorktree);
+  const worktree = expandHome(configuredWorktree, home);
+  const base = baseRef(project);
+  await commands.must("worktree", [
+    "git",
+    "-C",
+    clone,
+    "worktree",
+    "add",
+    "--detach",
+    worktree,
+    base,
+  ]);
+  await writeTaskFile(commands.must, worktree, REQUEST_FILE, request.request);
+  return { node, clone, worktree, base, cloned };
+}
+
+/**
+ * Removes a planning run's worktree once its draft is accepted or discarded
+ * (§9.1). The clone keeps nothing of it.
+ */
+export async function removePlanWorktree(
+  runtime: NodeRuntime,
+  node: string,
+  worktree: string,
+): Promise<void> {
+  const { must } = nodeCommands(runtime, node);
+  await must("worktree", ["sh", "-c", REMOVE_WORKTREE_SCRIPT, "sh", worktree]);
+}
+
+type Exec = (step: CheckoutStep, argv: string[], options?: ExecOptions) => Promise<ExecResult>;
+
+/** Commands on a node: `exec` reports an unreachable node, `must` also a failed command. */
+function nodeCommands(runtime: NodeRuntime, node: string): { exec: Exec; must: Exec } {
+  const exec: Exec = async (step, argv, options = {}) => {
+    try {
+      return await runtime.exec(node, argv, options);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const unreachable =
+        error instanceof RuntimeError &&
+        ["unavailable", "machine_unknown", "unknown_node", "hc_missing", "timeout"].includes(
+          error.kind,
+        );
+      throw new CheckoutError(step, `${step} on ${node}: ${message}`, unreachable);
+    }
+  };
+  const must: Exec = async (step, argv, options = {}) => {
+    const result = await exec(step, argv, options);
+    if (result.code !== 0 || result.timedOut) {
+      const why = result.timedOut
+        ? "timed out"
+        : (result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`).slice(
+            0,
+            2000,
+          );
+      throw new CheckoutError(step, `${step} on ${node} failed: ${why}`, false);
+    }
+    return result;
+  };
+  return { exec, must };
+}
+
+/**
+ * Steps 1 and 2 of §7.5 up to the worktree: the home folder if a path needs
+ * it, the clone (cloned from `repo` if missing), a fetch and a worktree prune.
+ */
+async function readyClone(
+  { exec, must }: { exec: Exec; must: Exec },
+  request: Pick<CheckoutRequest, "node" | "aliases" | "project">,
+  configuredWorktree: string,
+): Promise<{ clone: string; home: string | undefined; cloned: boolean }> {
+  const { node, project } = request;
+  const configuredClone = clonePath(project, node, request.aliases);
+  let home: string | undefined;
+  if ([configuredClone, configuredWorktree].some(isHomeRelative)) {
+    home = (await must("home", ["sh", "-c", 'printf "%s" "$HOME"'])).stdout.trim();
+    if (!home.startsWith("/")) {
+      throw new CheckoutError("home", `home on ${node}: no home folder (${home})`, false);
+    }
+  }
+  const clone = expandHome(configuredClone, home);
+
+  // 1. The clone.
+  const exists = (await exec("clone", ["test", "-e", `${clone}/.git`])).code === 0;
+  if (!exists) {
+    await must("clone", ["git", "clone", "--", project.repo, clone], {
+      timeoutSeconds: NETWORK_TIMEOUT,
+    });
+  }
+
+  // 2. Fetch, and forget worktrees whose folder is gone.
+  await must("fetch", ["git", "-C", clone, "fetch", "--prune", "origin"], {
+    timeoutSeconds: NETWORK_TIMEOUT,
+  });
+  await must("worktree", ["git", "-C", clone, "worktree", "prune"]);
+  return { clone, home, cloned: !exists };
+}
+
+/** Writes a task file (`.board/…`) into a worktree and adds it to `info/exclude`, so it is never committed. */
+async function writeTaskFile(must: Exec, worktree: string, file: string, text: string) {
+  await must("exclude", ["sh", "-c", EXCLUDE_SCRIPT, "sh", worktree, `/${file}`]);
+  await must("brief", ["sh", "-c", WRITE_SCRIPT, "sh", worktree, file, text]);
 }
 
 function isHomeRelative(path: string): boolean {

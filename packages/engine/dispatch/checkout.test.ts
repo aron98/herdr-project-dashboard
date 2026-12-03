@@ -16,6 +16,8 @@ import {
   type CheckoutRequest,
   clonePath,
   prepareCheckout,
+  preparePlanCheckout,
+  removePlanWorktree,
   worktreeOfBranch,
 } from "./checkout.ts";
 
@@ -291,5 +293,38 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
     const exclude = await readFile(join(first.clone, ".git/info/exclude"), "utf8");
     expect(exclude.split("\n").filter((l) => l === "/.board/ticket.md")).toHaveLength(1);
     expect(await must(["git", "-C", first.worktree, "status", "--porcelain"])).toBe("");
+  });
+
+  test("a planning run gets a detached worktree with .board/request.md, removed afterwards", async () => {
+    const runtime = new FakeRuntime({ topology }).onExec((_node, argv, options) =>
+      sh(argv, options.cwd),
+    );
+    const checkout = await preparePlanCheckout(runtime, {
+      node: request.node,
+      project: { slug: "dash", repo: origin, base_branch: "main", nodes: {} },
+      run: "r_abc",
+      request: "# Request\n\nPlan it.\n",
+    });
+    expect(checkout).toMatchObject({
+      clone: join(home, ".herdr-board/repos/dash"),
+      worktree: join(home, ".herdr-board/worktrees/dash/plan-r_abc"),
+      base: "origin/main",
+      cloned: true,
+    });
+    expect(await readFile(join(checkout.worktree, ".board/request.md"), "utf8")).toBe(
+      "# Request\n\nPlan it.\n",
+    );
+    // Detached: no branch of its own, and git doesn't see the request.
+    expect((await must(["git", "-C", checkout.worktree, "branch", "--show-current"])).trim()).toBe(
+      "",
+    );
+    expect(await must(["git", "-C", checkout.clone, "branch", "--list"])).toBe("* main\n");
+    expect(await must(["git", "-C", checkout.worktree, "status", "--porcelain"])).toBe("");
+
+    await removePlanWorktree(runtime, request.node, checkout.worktree);
+    expect((await sh(["test", "-e", checkout.worktree])).code).not.toBe(0);
+    expect(
+      await must(["git", "-C", checkout.clone, "worktree", "list", "--porcelain"]),
+    ).not.toContain("plan-r_abc");
   });
 });
