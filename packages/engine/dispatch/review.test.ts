@@ -14,7 +14,7 @@ import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { Dispatcher } from "./dispatcher.ts";
-import { planReview, reviewNode } from "./review.ts";
+import { planReview, reviewNode, reviewSince } from "./review.ts";
 
 const NOW = new Date("2026-12-01T12:00:00Z");
 const GLOBAL: GlobalConfig = {
@@ -67,8 +67,8 @@ async function open(statuses: Record<string, string>, global: GlobalConfig = GLO
   store = await Store.open({ dataDir: dir, global, watch: false });
 }
 
-/** The implementation run that submitted the ticket, on `node`. */
-async function implemented(ticket: string, node = "big-box"): Promise<void> {
+/** The implementation run that submitted the ticket, on `node`, with the commit it submitted. */
+async function implemented(ticket: string, node = "big-box", head?: string): Promise<void> {
   await store.writeRun({
     id: `r_impl_${ticket}`,
     kind: "implement",
@@ -81,6 +81,7 @@ async function implemented(ticket: string, node = "big-box"): Promise<void> {
     branch: `board/${ticket}`,
     state: "submitted",
     submitted_at: "2026-12-01T11:00:00Z",
+    ...(head === undefined ? {} : { head: `board/${ticket}@${head}` }),
     started_at: "2026-12-01T10:00:00Z",
     ended_at: "2026-12-01T11:01:00Z",
   });
@@ -91,7 +92,11 @@ function fakeRuntime(failOn?: string): FakeRuntime {
     const line = argv.join(" ");
     if (failOn && line.includes(failOn)) return { code: 128, stderr: "fatal: bad revision" };
     if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
-    if (line.includes("^{commit}")) return { stdout: "9e8d7b6\n" };
+    // `board/<KEY>` is at 9e8d7b6; a commit given by name is itself.
+    const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
+    if (commit !== undefined) {
+      return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };
+    }
     if (line.includes("merge-base")) return { stdout: "3f2c1a0\n" };
     return {};
   });
@@ -230,5 +235,100 @@ describe("review runs (§8.2)", () => {
     expect(
       inboxItems(store, NOW).find((i) => i.kind === "agent_stopped" && i.ticket === "DASH-1"),
     ).toBeDefined();
+  });
+
+  test("the review reads the commit the implementation submitted, not the branch's later head", async () => {
+    await open({ "DASH-1": "agent_review" });
+    await implemented("DASH-1", "big-box", "c0ffee1");
+    const runtime = fakeRuntime();
+    await dispatcher(runtime).pass();
+    expect(reviewRuns()[0]?.head).toBe("board/DASH-1@c0ffee1");
+    const execs = runtime.callsOf("exec").map((c) => c.argv.join(" "));
+    expect(execs.some((l) => l.endsWith("rev-parse --verify c0ffee1^{commit}"))).toBe(true);
+    expect(execs.some((l) => l.endsWith("-review c0ffee1"))).toBe(true);
+    expect(execs.some((l) => l.includes("refs/heads/board/DASH-1"))).toBe(false);
+  });
+
+  test("without a record of entering the state, editing the ticket starts no other review run", async () => {
+    await open({ "DASH-1": "agent_review" });
+    await implemented("DASH-1");
+    const project = store.project("dash");
+    if (!project) throw new Error("no project");
+    expect(store.enteredAt("dash", "DASH-1")).toBeUndefined();
+    // The latest submission stands in for the entry.
+    expect(reviewSince(store, project, store.ticket("dash", "DASH-1") as never)).toBe(
+      "2026-12-01T11:00:00Z",
+    );
+    const d = dispatcher(fakeRuntime());
+    await d.pass();
+    expect(reviewRuns()).toHaveLength(1);
+
+    // An edit moves `updated` past the review run's start, but not the state.
+    await store.updateTicket(
+      "dash",
+      "DASH-1",
+      (t) => ({ ...t, title: "Renamed", updated: "2026-12-02T09:00:00Z" }),
+      "human",
+    );
+    await d.pass();
+    expect(reviewRuns()).toHaveLength(1);
+  });
+
+  test("a new round ends the earlier review runs still resting in the review worktree", async () => {
+    await open({ "DASH-1": "agent_review" }, { ...GLOBAL, max_reviewers: 3 });
+    await implemented("DASH-1");
+    const earlier = (id: string, terminal: string, submitted: boolean): Run => ({
+      id,
+      kind: "review",
+      project: "dash",
+      ticket: "DASH-1",
+      profile: "reviewer",
+      node: "big-box",
+      terminal,
+      worktree: "/home/dev/.herdr-board/worktrees/dash/DASH-1-review",
+      branch: "board/DASH-1",
+      state: "working",
+      ...(submitted ? { submitted_at: "2026-12-01T11:20:00Z" } : {}),
+      started_at: "2026-12-01T11:10:00Z",
+      ended_at: null,
+    });
+    // One reviewer rests after its review (§7.8); one never submitted.
+    await store.writeRun(earlier("r_rev_1", "big-box/t8", true));
+    await store.writeRun(earlier("r_rev_2", "big-box/t9", false));
+    // The ticket went back for rework and was submitted again.
+    await store.updateTicket(
+      "dash",
+      "DASH-1",
+      (t) => ({ ...t, status: "in_progress", updated: "2026-12-01T11:30:00Z" }),
+      "human",
+    );
+    await store.updateTicket(
+      "dash",
+      "DASH-1",
+      (t) => ({ ...t, status: "agent_review", updated: "2026-12-01T11:40:00Z" }),
+      "human",
+    );
+    const runtime = fakeRuntime();
+    const results = await dispatcher(runtime).pass();
+    expect(results.map((r) => [r.started, r.run.kind])).toEqual([[true, "review"]]);
+
+    expect(store.run("r_rev_1")).toMatchObject({
+      state: "submitted",
+      ended_at: NOW.toISOString(),
+    });
+    expect(store.run("r_rev_2")).toMatchObject({
+      state: "cancelled",
+      ended_at: NOW.toISOString(),
+    });
+    // Both agents were ended before their folder was removed.
+    const calls = runtime.calls.map((c) =>
+      c.op === "kill" ? `kill ${c.terminal}` : c.op === "exec" ? c.argv.join(" ") : c.op,
+    );
+    const removed = calls.findIndex((c) => c.includes("worktree remove --force"));
+    expect(removed).toBeGreaterThan(-1);
+    expect(calls.indexOf("kill big-box/t8")).toBeGreaterThan(-1);
+    expect(calls.indexOf("kill big-box/t8")).toBeLessThan(removed);
+    expect(calls.indexOf("kill big-box/t9")).toBeGreaterThan(-1);
+    expect(calls.indexOf("kill big-box/t9")).toBeLessThan(removed);
   });
 });

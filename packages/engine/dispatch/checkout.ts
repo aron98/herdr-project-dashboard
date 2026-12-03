@@ -349,6 +349,12 @@ export function reviewWorktreePath(
 export interface ReviewCheckoutRequest extends Omit<CheckoutRequest, "brief"> {
   /** The text of `.board/ticket.md`, given the commits under review. */
   brief: (diff: { base: string; head: string }) => string;
+  /**
+   * The submitted commit (§8.2.1), as the implementation run recorded it;
+   * left out for a ticket that arrived without a submission, which is
+   * reviewed at the head of `board/<KEY>`.
+   */
+  commit?: string | undefined;
 }
 
 export interface ReviewCheckout {
@@ -360,15 +366,17 @@ export interface ReviewCheckout {
   branch: string;
   /** The commit the branch left the base at (`git merge-base`), and the base's name. */
   base: { ref: string; commit: string };
-  /** The submitted commit: the branch's head when the review starts. */
+  /** The submitted commit the worktree is detached at. */
   head: string;
 }
 
 /**
  * Prepares a review run's checkout (§8.2) on `request.node`: a fetch, then a
- * **separate worktree** `<worktree_root>/<project>/<KEY>-review` detached at
- * the head of `board/<KEY>` in the project's clone, so the reviewer reads the
- * submitted commit and can't change the implementer's branch or worktree.
+ * **separate worktree** `<worktree_root>/<project>/<KEY>-review` in the
+ * project's clone, detached at the submitted commit (`request.commit`), or
+ * at the head of `board/<KEY>` for a ticket that arrived without a
+ * submission, so the reviewer reads the submitted commit outside the
+ * implementer's worktree, whatever the implementer commits afterwards.
  * A review worktree left from an earlier round is replaced. The base is
  * where the branch left `base_branch` (`git merge-base`). Writes
  * `.board/ticket.md`, which git ignores. Throws {@link CheckoutError}.
@@ -403,7 +411,7 @@ export async function prepareReviewCheckout(
       clone,
       "rev-parse",
       "--verify",
-      `refs/heads/${branch}^{commit}`,
+      request.commit === undefined ? `refs/heads/${branch}^{commit}` : `${request.commit}^{commit}`,
     ])
   ).stdout.trim();
   const ref = baseRef(project);

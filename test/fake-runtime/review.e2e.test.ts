@@ -2,7 +2,8 @@
  * End to end (M6.1): the engine as `board-engine` starts it, with the fake
  * runtime in place of herdr-core. An implementer submits; on entering Agent
  * review the dispatcher starts a review run in a separate worktree detached
- * at the submitted commit (§8.2), whose agent sees the ticket and the diff
+ * at the submitted commit (§8.2), even though the implementer commits after
+ * it submitted, whose agent sees the ticket and the diff
  * only (§8.1); the reviewer runs `board review submit`, and the engine stores
  * the round, turning a `pass` with a major finding into a `reject`.
  */
@@ -57,6 +58,9 @@ async function setup(review: unknown) {
   cleanups.push(() => removeDir(home));
   const configDir = defaultConfigDir(home);
   await mkdir(configDir, { recursive: true });
+  // The fake worker runs here, so its agents reach the engine on loopback,
+  // which a real worker can't (§7.6): the port is chosen first, for engine_url.
+  const port = freePort();
   await writeFile(
     join(configDir, "config.toml"),
     [
@@ -70,6 +74,7 @@ async function setup(review: unknown) {
       'roles = ["control"]',
       '[nodes."gpu-box"]',
       'roles = ["worker"]',
+      `engine_url = "http://127.0.0.1:${port}"`,
       "",
     ].join("\n"),
   );
@@ -93,19 +98,28 @@ async function setup(review: unknown) {
   });
   let refusedSubmit = -1;
   let runtime: FakeRuntime | undefined;
+  let branchHead = "9e8d7b6";
   const engine = await startEngine({
     home,
     configDir,
-    bind: "127.0.0.1:0",
+    bind: `127.0.0.1:${port}`,
     runtime: (topology: Topology) => {
       runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
         const line = argv.join(" ");
         if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
         if (argv[0] === "test") return { code: 0 };
-        if (line.includes("^{commit}")) return { stdout: "9e8d7b6\n" };
+        // `board/<KEY>` is at 9e8d7b6 when the submission reads it; the
+        // implementer commits a1b2c3d right after, while its turn goes on.
+        const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
+        if (commit !== undefined) {
+          return { stdout: `${commit.startsWith("refs/") ? branchHead : commit}\n` };
+        }
+        if (line.includes("rev-list --count")) {
+          branchHead = "a1b2c3d";
+          return { stdout: "1\n" };
+        }
         if (line.includes("merge-base")) return { stdout: "3f2c1a0\n" };
         if (line.includes("rev-parse --verify")) return { code: 1 };
-        if (line.includes("rev-list --count")) return { stdout: "1\n" };
         return {};
       });
       runtime.program("fake-agent", {
@@ -141,6 +155,13 @@ async function setup(review: unknown) {
     reviewerExited,
     refusedSubmit: () => refusedSubmit,
   };
+}
+
+function freePort(): number {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = server.port as number;
+  server.stop(true);
+  return port;
 }
 
 test("a submission starts a review run in its own worktree, and its review is stored", async () => {
@@ -187,8 +208,16 @@ test("a submission starts a review run in its own worktree, and its review is st
   const reviewerToken = start.options.env?.BOARD_TOKEN;
   expect(reviewerToken).not.toBe(runtime.callsOf("start")[0]?.options.env?.BOARD_TOKEN);
 
-  // The worktree is detached at the head; the brief names the diff, not the summary.
+  // The implementation run recorded the commit it submitted.
+  expect(runs[0]?.head).toBe("board/DASH-1@9e8d7b6");
+
+  // The worktree is detached at the submitted commit, not at the branch's
+  // later head; the brief names the diff, not the summary.
   const execs = runtime.callsOf("exec").map((c) => c.argv);
+  expect(execs.map((a) => a.join(" "))).toContain(
+    "git -C /home/dev/.herdr-board/repos/dash rev-parse --verify 9e8d7b6^{commit}",
+  );
+  expect(execs.some((a) => a.join(" ").includes("a1b2c3d"))).toBe(false);
   expect(execs.map((a) => a.join(" "))).toContain(
     `git -C /home/dev/.herdr-board/repos/dash worktree add --detach ${WORKTREE}-review 9e8d7b6`,
   );

@@ -10,6 +10,7 @@ import {
   checkReviewSubmission,
   chooseNode,
   completeReview,
+  isRunInProgress,
   type Project,
   type Review,
   type Run,
@@ -24,6 +25,7 @@ import type { NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec, Topology } from "../nodes/topology.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { endRun, killAgent } from "./actions.ts";
 import { prepareReviewCheckout, ticketBranch } from "./checkout.ts";
 import { capacityFor, findNode } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
@@ -59,14 +61,65 @@ export interface ReviewPlanOptions {
  * implementation run (§7.3), for a ticket the person moved into review.
  */
 export function reviewNode(store: Store, project: Project, ticket: Ticket): string {
-  const latest = store
+  return (
+    latestImplementation(store, project, ticket)?.node ??
+    chooseNode(ticket, project, store.global).node
+  );
+}
+
+function implementations(store: Store, project: Project, ticket: Ticket): Run[] {
+  return store
     .runs()
-    .filter((r) => r.kind === "implement" && r.project === project.slug && r.ticket === ticket.key)
-    .reduce<Run | undefined>(
-      (best, r) => (best === undefined || r.started_at >= best.started_at ? r : best),
+    .filter((r) => r.kind === "implement" && r.project === project.slug && r.ticket === ticket.key);
+}
+
+function latestImplementation(store: Store, project: Project, ticket: Ticket): Run | undefined {
+  return implementations(store, project, ticket).reduce<Run | undefined>(
+    (best, r) => (best === undefined || r.started_at >= best.started_at ? r : best),
+    undefined,
+  );
+}
+
+/**
+ * When the ticket entered its review state, for "one review run each time
+ * it enters the state" (§8.2): the engine's record (§11). Without one (a
+ * ticket written into the state by hand, an older data folder) it is the
+ * latest submission, else the start of time: never the ticket's `updated`,
+ * which every edit moves, so editing a ticket can't start another run.
+ */
+export function reviewSince(store: Store, project: Project, ticket: Ticket): string {
+  const entered = store.enteredAt(project.slug, ticket.key);
+  if (entered !== undefined) return entered;
+  const submitted = implementations(store, project, ticket)
+    .map((r) => r.submitted_at)
+    .filter((at): at is string => at !== undefined)
+    .reduce<string | undefined>(
+      (latest, at) => (latest === undefined || Date.parse(at) > Date.parse(latest) ? at : latest),
       undefined,
     );
-  return latest?.node ?? chooseNode(ticket, project, store.global).node;
+  return submitted ?? new Date(0).toISOString();
+}
+
+/**
+ * The commit a ticket's review reads (§8.2.1): the one its latest
+ * implementation run submitted (recorded before the submission moves the
+ * ticket, so it is there when the review starts), when that submission is
+ * what brought the ticket into the state. Undefined for a ticket that
+ * arrived otherwise (the person moved it), which is reviewed at the head of
+ * its branch.
+ */
+export function submittedCommit(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+): string | undefined {
+  const latest = latestImplementation(store, project, ticket);
+  if (latest?.head === undefined) return undefined;
+  const at = latest.submitted_at;
+  if (at !== undefined && Date.parse(at) < Date.parse(reviewSince(store, project, ticket))) {
+    return undefined;
+  }
+  return latest.head.slice(latest.head.lastIndexOf("@") + 1) || undefined;
 }
 
 /**
@@ -85,8 +138,12 @@ export function planReview(
   if (capacityFor(store, topology, project, "review", undefined) !== true) return undefined;
   const runs = store.runs().filter((r) => r.project === project.slug);
   for (const ticket of store.tickets(project.slug)) {
-    const since = store.enteredAt(project.slug, ticket.key) ?? ticket.updated;
-    const needed = reviewNeeded(ticket, project.workflow, runs, since);
+    const needed = reviewNeeded(
+      ticket,
+      project.workflow,
+      runs,
+      reviewSince(store, project, ticket),
+    );
     if (!needed) continue;
     const node = findNode(topology, reviewNode(store, project, ticket));
     if (!node?.roles.includes("worker")) continue;
@@ -125,9 +182,11 @@ export function reviewBrief(
  * Starts a review run (§8.2):
  *
  * 1. records the run (`review`, `starting`) with a new run token;
- * 2. prepares a separate worktree detached at the head of `board/<KEY>`
- *    (§8.2), with the reviewer's brief, and records the base and head;
- * 3. starts the profile's command there, without a parent and with the
+ * 2. ends the ticket's earlier review runs still under way (an agent resting
+ *    after its submission, §7.8), whose folder the new round replaces;
+ * 3. prepares a separate worktree detached at the submitted commit (§8.2),
+ *    with the reviewer's brief, and records the base and head;
+ * 4. starts the profile's command there, without a parent and with the
  *    run's labels and environment (§7.6), and delivers the task.
  *
  * The ticket doesn't move. A failure fails the run with its `error`; the
@@ -174,6 +233,7 @@ export async function startReviewRun(
       options.configDir,
     );
 
+    await endEarlierReviews(options, run);
     const checkout = await prepareReviewCheckout(runtime, {
       node: node.name,
       aliases: nodeAliases(options.topology, node, reviewNode(store, project, ticket)),
@@ -181,6 +241,7 @@ export async function startReviewRun(
       ticket: ticket.key,
       worktreeRoot: store.global?.worktree_root,
       brief: (diff) => reviewBrief(store, project, ticket, diff),
+      commit: submittedCommit(store, project, ticket),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,
@@ -215,6 +276,37 @@ export async function startReviewRun(
       error: message,
     }));
     return { started: false, run, error: message };
+  }
+}
+
+/**
+ * Ends the ticket's earlier review runs that are still under way, before the
+ * new round replaces their worktree: an agent resting after its submission
+ * (§7.8) ends as `submitted`, any other as `cancelled` ({@link endRun}).
+ */
+async function endEarlierReviews(options: StartRunOptions, current: Run): Promise<void> {
+  const { store, runtime, now } = options;
+  const earlier = store
+    .runs()
+    .filter(
+      (r) =>
+        r.kind === "review" &&
+        r.project === current.project &&
+        r.ticket === current.ticket &&
+        r.id !== current.id &&
+        isRunInProgress(r),
+    );
+  for (const run of earlier) {
+    if (run.submitted_at === undefined) {
+      await endRun(options, run);
+      continue;
+    }
+    await killAgent(runtime, run);
+    await store.updateRun(run.id, (latest) =>
+      isRunInProgress(latest)
+        ? { ...latest, state: "submitted", ended_at: latest.ended_at ?? now().toISOString() }
+        : undefined,
+    );
   }
 }
 

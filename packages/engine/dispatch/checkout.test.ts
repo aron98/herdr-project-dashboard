@@ -396,7 +396,7 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
     ).not.toContain("plan-r_abc");
   });
 
-  test("a review worktree is detached at the submitted commit; the implementer's branch can't move", async () => {
+  test("a review worktree is detached at the submitted commit; a commit in it doesn't move the branch", async () => {
     const runtime = new FakeRuntime({ topology }).onExec((_node, argv, options) =>
       sh(argv, options.cwd),
     );
@@ -448,5 +448,18 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
     expect(again.head).toBe(reworked);
     expect((await must(["git", "-C", again.worktree, "rev-parse", "HEAD"])).trim()).toBe(reworked);
     expect(await must(["git", "-C", again.worktree, "log", "-1", "--format=%s"])).toBe("Rework\n");
+
+    // The implementer commits after its submission: the review reads the
+    // commit it submitted, not the branch's head.
+    await must(["git", "-C", work.worktree, "commit", "-q", "--allow-empty", "-m", "After"]);
+    const third = await prepareReviewCheckout(runtime, {
+      ...request,
+      project,
+      commit: reworked,
+      brief: () => "# Round 3\n",
+    });
+    expect(third.head).toBe(reworked);
+    expect((await must(["git", "-C", third.worktree, "rev-parse", "HEAD"])).trim()).toBe(reworked);
+    expect(await must(["git", "-C", third.worktree, "log", "-1", "--format=%s"])).toBe("Rework\n");
   });
 });

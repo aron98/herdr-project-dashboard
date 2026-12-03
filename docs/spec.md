@@ -783,8 +783,8 @@ project, §12.2) where the values are used.
 `Project.workflow` is the project's effective workflow (§6.4).
 `Run.kind`: `implement | review | plan`; a planning run records its
 `prompt` (§9.1); runs also record their `project` and,
-once submitted, the one-line `summary` from `board submit` and when it came
-(`submitted_at`). A run that failed before its agent got the task records why
+once submitted, the one-line `summary` from `board submit`, the submitted
+commit (`head`) and when it came (`submitted_at`). A run that failed before its agent got the task records why
 (`error`), which its `agent_stopped` item shows (D56).
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
@@ -1214,15 +1214,18 @@ sequenceDiagram
   the inbox shows `agent_stopped` (§7.8). Until the `omac` sandbox exists
   (M12), a profile with `sandbox = "omac"` fails its runs this way.
 - **Submitting:** `board submit <KEY> --summary "<one line>"` posts to
-  `POST /v1/tickets/:key/submit` with the run token. The engine counts the
-  commits on `board/<KEY>` beyond the base (`git rev-list --count
-  origin/<base_branch>..board/<KEY>` in the run's worktree, on its node,
-  `origin/HEAD` without a `base_branch`) for `has_submission`, then moves the
+  `POST /v1/tickets/:key/submit` with the run token. The engine reads the
+  head of `board/<KEY>`, the **submitted commit**, and counts the commits up
+  to it beyond the base (`git rev-list --count
+  origin/<base_branch>..<commit>` in the run's worktree, on its node,
+  `origin/HEAD` without a `base_branch`) for `has_submission`. It records
+  the commit on the run as `head` (`board/<KEY>@<commit>`), then moves the
   ticket with the actor `agent`: along the transition from its state that has
   the `has_submission` guard, else along one into a `review` state. The run
   records `summary` and `submitted_at` and stays unfinished until its agent
   goes idle (§7.8), so its token still works meanwhile; a second submission
-  is refused.
+  is refused. Commits the agent makes after submitting aren't part of the
+  submission: the review reads the submitted commit (§8.2).
 
 ### 7.7 Task prompt
 
@@ -1500,17 +1503,22 @@ shows (`terminal.peek`).
 
 1. On entering `agent_review`, the engine starts a review run (profile from the
    effect). It runs in a **separate worktree** of the same branch, at the
-   submitted commit, so the reviewer can't change the implementer's work:
+   submitted commit, outside the implementer's worktree:
    `<worktree_root>/<project>/<KEY>-review` in the project's clone on the
    node of the ticket's latest implementation run (§7.3 without one),
-   detached at the head of `board/<KEY>`, replaced in each round. Its
+   detached at the commit that run submitted (§7.6), whatever its agent
+   commits afterwards, or at the head of `board/<KEY>` for a ticket the
+   person moved into the state; replaced in each round, after the engine has
+   ended the ticket's earlier review runs still under way (an agent resting
+   after its review ends as `submitted`, any other as `cancelled`). Its
    `.board/ticket.md` has the ticket with its acceptance criteria, the
    submitted commit and the command that shows the diff (from where the
    branch left `base_branch`), and nothing of the implementer's summary or
    earlier reviews. Review runs count against `max_reviewers` (§7.4). A
-   ticket gets one review run each time it enters the state; one that fails
-   or stops shows as `agent_stopped` and isn't started again by itself
-   (D65).
+   ticket gets one review run each time it enters the state (when the
+   engine has no record of the entry, §11, since its latest submission);
+   one that fails or stops shows as `agent_stopped` and isn't started again
+   by itself (D65).
 2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
    `board review submit <KEY> --file review.json`.
 3. The engine validates it:
