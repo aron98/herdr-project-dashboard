@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Health, InboxFile } from "@herdr-board/core";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
+import { CONTENT_SECURITY_POLICY } from "./api/web.ts";
 import {
   ConfigError,
   defaultConfigDir,
@@ -98,6 +99,22 @@ describe("startEngine", () => {
     });
     expect(response.status).toBe(200);
     expect(((await response.json()) as { version: string }).version).toBe(ENGINE_VERSION);
+  });
+
+  test("serves the embedded web board at /, under its Content-Security-Policy", async () => {
+    const { home: h, configDir } = await home();
+    const engine = await start({ home: h, configDir, bind: "127.0.0.1:0" });
+
+    const page = await fetch(new URL("/", engine.server.url));
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+    const html = await page.text();
+    expect(html).toContain("<title>Herdr Board</title>");
+    const script = html.match(/<script type="module" src="([^"]+)"/)?.[1];
+    expect(script).toStartWith("/assets/");
+    const asset = await fetch(new URL(script ?? "", engine.server.url));
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("content-type")).toStartWith("text/javascript");
   });
 
   test("refuses a bind address the bind rules reject, and releases the data folder", async () => {

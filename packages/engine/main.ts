@@ -4,13 +4,14 @@
  * the data folder (§5.1), moves tickets out of states their workflow no
  * longer has (§6.4), prunes the stored inbox (§11), loads or creates the
  * human token (§13.2), starts the node checks (§4.3), serves the API
- * (§13.1), reconciles and tracks runs (§7.8) and dispatches (§7.1) until it
- * is stopped.
+ * (§13.1) and the web board (§3.4), reconciles and tracks runs (§7.8) and
+ * dispatches (§7.1) until it is stopped.
  */
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DEFAULTS, type GlobalConfig, parseGlobalConfig } from "@herdr-board/core";
+import type { WebBundle } from "@herdr-board/web/bundle";
 import { type ResolvedBind, resolveBind } from "./api/bind.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { type EngineServer, startServer } from "./api/server.ts";
@@ -27,6 +28,10 @@ import { Scheduler } from "./schedule/scheduler.ts";
 import { isNotFound } from "./store/keys.ts";
 import { Store, type StoreOptions } from "./store/store.ts";
 import { pruneStoredInbox } from "./views/inbox.ts";
+import { embeddedWebBundle } from "./web-bundle.ts" with { type: "macro" };
+
+/** The web board (§3.4), built when this module is bundled or loaded. */
+const WEB_BUNDLE: WebBundle = embeddedWebBundle();
 
 export const USAGE = `Usage: board-engine [--version | --help]
 
@@ -174,6 +179,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       now,
       dispatcher,
       tracker,
+      web: WEB_BUNDLE,
       ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
     });

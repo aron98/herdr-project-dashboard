@@ -14,7 +14,7 @@
     "mods/board-view/drag.js",
     "mods/board-ticket/ticket.js"
   ],
-  "exclude": ["**/node_modules", "**/dist"],
+  "exclude": ["**/node_modules", "**/dist", "packages/web/src", "packages/web/e2e/**/*.e2e.ts"],
   "compilerOptions": {
     "allowJs": true
   }
