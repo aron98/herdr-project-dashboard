@@ -1,7 +1,8 @@
 /**
  * The dispatcher (§7.1, §7.6): whenever something relevant changes, and at
  * least every 30 seconds, it starts runs for the ready tickets of every
- * project, in dispatch order, while the limits allow.
+ * project, in dispatch order, while the limits allow; and review runs for
+ * tickets that entered a state with a `review` effect (§8.2).
  */
 import type { Project, Run } from "@herdr-board/core";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
@@ -11,6 +12,7 @@ import type { Store } from "../store/store.ts";
 import { restartRun } from "./actions.ts";
 import { planDispatch } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
+import { planReview, startReviewRun } from "./review.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 /** How often the dispatcher looks at least (§7.1). */
@@ -164,6 +166,18 @@ export class Dispatcher {
         });
         if (!plan.next) break;
         const result = await startRun(this.startOptions(), project, plan.next);
+        results.push(result);
+        if (result.started) this.track(result.delivered);
+        else if ("error" in result)
+          this.onError(new Error(`run ${result.run.id}: ${result.error}`));
+      }
+      // Review runs (§8.2), from their own limit, `max_reviewers` (§7.4).
+      for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
+        const project = store.project(listed.slug);
+        if (!project) break;
+        const next = planReview(store, project, { topology: nodes.topology, reachability });
+        if (!next) break;
+        const result = await startReviewRun(this.startOptions(), project, next);
         results.push(result);
         if (result.started) this.track(result.delivered);
         else if ("error" in result)

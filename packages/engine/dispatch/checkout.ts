@@ -298,13 +298,7 @@ async function readyClone(
 ): Promise<{ clone: string; home: string | undefined; cloned: boolean }> {
   const { node, project } = request;
   const configuredClone = clonePath(project, node, request.aliases);
-  let home: string | undefined;
-  if ([configuredClone, configuredWorktree].some(isHomeRelative)) {
-    home = (await must("home", ["sh", "-c", 'printf "%s" "$HOME"'])).stdout.trim();
-    if (!home.startsWith("/")) {
-      throw new CheckoutError("home", `home on ${node}: no home folder (${home})`, false);
-    }
-  }
+  const home = await nodeHome(must, node, [configuredClone, configuredWorktree]);
   const clone = expandHome(configuredClone, home);
 
   // 1. The clone.
@@ -323,10 +317,107 @@ async function readyClone(
   return { clone, home, cloned: !exists };
 }
 
+/** The node's home folder, when one of `paths` starts with `~/`. */
+async function nodeHome(
+  must: Exec,
+  node: string,
+  paths: readonly string[],
+): Promise<string | undefined> {
+  if (!paths.some(isHomeRelative)) return undefined;
+  const home = (await must("home", ["sh", "-c", 'printf "%s" "$HOME"'])).stdout.trim();
+  if (!home.startsWith("/")) {
+    throw new CheckoutError("home", `home on ${node}: no home folder (${home})`, false);
+  }
+  return home;
+}
+
 /** Writes a task file (`.board/…`) into a worktree and adds it to `info/exclude`, so it is never committed. */
 async function writeTaskFile(must: Exec, worktree: string, file: string, text: string) {
   await must("exclude", ["sh", "-c", EXCLUDE_SCRIPT, "sh", worktree, `/${file}`]);
   await must("brief", ["sh", "-c", WRITE_SCRIPT, "sh", worktree, file, text]);
+}
+
+/** The worktree a ticket's review runs read (§8.2): next to the ticket's own, `<KEY>-review`. */
+export function reviewWorktreePath(
+  worktreeRoot: string | undefined,
+  project: string,
+  ticket: string,
+): string {
+  return `${worktreePath(worktreeRoot, project, ticket)}-review`;
+}
+
+export interface ReviewCheckoutRequest extends Omit<CheckoutRequest, "brief"> {
+  /** The text of `.board/ticket.md`, given the commits under review. */
+  brief: (diff: { base: string; head: string }) => string;
+}
+
+export interface ReviewCheckout {
+  node: string;
+  clone: string;
+  /** The review's own worktree, detached at `head`. */
+  worktree: string;
+  /** The ticket's branch, `board/<KEY>`. */
+  branch: string;
+  /** The commit the branch left the base at (`git merge-base`), and the base's name. */
+  base: { ref: string; commit: string };
+  /** The submitted commit: the branch's head when the review starts. */
+  head: string;
+}
+
+/**
+ * Prepares a review run's checkout (§8.2) on `request.node`: a fetch, then a
+ * **separate worktree** `<worktree_root>/<project>/<KEY>-review` detached at
+ * the head of `board/<KEY>` in the project's clone, so the reviewer reads the
+ * submitted commit and can't change the implementer's branch or worktree.
+ * A review worktree left from an earlier round is replaced. The base is
+ * where the branch left `base_branch` (`git merge-base`). Writes
+ * `.board/ticket.md`, which git ignores. Throws {@link CheckoutError}.
+ */
+export async function prepareReviewCheckout(
+  runtime: NodeRuntime,
+  request: ReviewCheckoutRequest,
+): Promise<ReviewCheckout> {
+  const { node, project, ticket } = request;
+  const { exec, must } = nodeCommands(runtime, node);
+  const configuredClone = clonePath(project, node, request.aliases);
+  const configuredWorktree = reviewWorktreePath(request.worktreeRoot, project.slug, ticket);
+  const home = await nodeHome(must, node, [configuredClone, configuredWorktree]);
+  const clone = expandHome(configuredClone, home);
+  const worktree = expandHome(configuredWorktree, home);
+  const branch = ticketBranch(ticket);
+
+  if ((await exec("clone", ["test", "-e", `${clone}/.git`])).code !== 0) {
+    throw new CheckoutError(
+      "clone",
+      `clone on ${node}: no clone of the project at ${clone}`,
+      false,
+    );
+  }
+  await must("fetch", ["git", "-C", clone, "fetch", "--prune", "origin"], {
+    timeoutSeconds: NETWORK_TIMEOUT,
+  });
+  const head = (
+    await must("worktree", [
+      "git",
+      "-C",
+      clone,
+      "rev-parse",
+      "--verify",
+      `refs/heads/${branch}^{commit}`,
+    ])
+  ).stdout.trim();
+  const ref = baseRef(project);
+  const base = (
+    await must("worktree", ["git", "-C", clone, "merge-base", ref, head])
+  ).stdout.trim();
+
+  // A worktree left from an earlier round goes; the new one starts clean.
+  await exec("worktree", ["git", "-C", clone, "worktree", "remove", "--force", worktree]);
+  await must("worktree", ["git", "-C", clone, "worktree", "prune"]);
+  await must("worktree", ["git", "-C", clone, "worktree", "add", "--detach", worktree, head]);
+
+  await writeTaskFile(must, worktree, TICKET_FILE, request.brief({ base, head }));
+  return { node, clone, worktree, branch, base: { ref, commit: base }, head };
 }
 
 function isHomeRelative(path: string): boolean {

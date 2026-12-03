@@ -8,6 +8,7 @@ export * from "./checkout.ts";
 export * from "./dispatcher.ts";
 export * from "./placement.ts";
 export * from "./prompts.ts";
+export * from "./review.ts";
 export * from "./start.ts";
 export * from "./submit.ts";
 export * from "./task.ts";

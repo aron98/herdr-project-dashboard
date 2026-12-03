@@ -211,8 +211,8 @@ test("an engine stopped and started again during a run recovers it", async () =>
   const run = second.engine.store.run(runId);
   expect(run?.ended_at).not.toBeNull();
   expect(second.engine.store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
-  // No second run was started for the ticket.
-  expect(second.engine.store.runs()).toHaveLength(1);
+  // No second implementation run was started for the ticket (its review run may be).
+  expect(second.engine.store.runs().filter((r) => r.kind === "implement")).toHaveLength(1);
 });
 
 test("a run whose terminal ended while the engine was stopped fails at start-up", async () => {

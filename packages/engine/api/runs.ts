@@ -1,10 +1,12 @@
 /**
  * Endpoints of runs (§13.3): `POST /v1/tickets/:key/submit`, with the run
- * token of the ticket's implementation run (§7.6, §13.2); a ticket's runs;
+ * token of the ticket's implementation run (§7.6, §13.2);
+ * `POST /v1/tickets/:key/reviews`, with its review run's (§8.2); a ticket's runs;
  * and the person's actions on a run (§7.8): restart, cancel, take over.
  */
 import type { Run } from "@herdr-board/core";
 import { cancelRun, RunActionError, takeOver } from "../dispatch/actions.ts";
+import { submitReview } from "../dispatch/review.ts";
 import { SubmitError, submitRun } from "../dispatch/submit.ts";
 import { ticketDetail } from "../views/tickets.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
@@ -18,6 +20,8 @@ const SUBMIT_STATUS: Record<string, number> = {
   no_worktree: 409,
   transition_rejected: 409,
   node_unavailable: 503,
+  invalid_review: 400,
+  not_in_review: 409,
 };
 
 export function runRoutes(router: Router, context: ApiContext): void {
@@ -69,6 +73,43 @@ export function runRoutes(router: Router, context: ApiContext): void {
           ...(project ? ticketDetail(store, project, result.ticket) : { ticket: result.ticket }),
           run: result.run,
           commits: result.commits,
+        });
+      } catch (error) {
+        if (error instanceof SubmitError) {
+          throw new ApiError(SUBMIT_STATUS[error.code] ?? 409, error.code, error.message, {
+            ...error.details,
+          });
+        }
+        throw error;
+      } finally {
+        submitting.delete(run.id);
+      }
+    },
+    { runToken: true },
+  );
+
+  router.post(
+    "/v1/tickets/:key/reviews",
+    async ({ params, request, caller }) => {
+      if (caller?.type !== "run") {
+        throw forbidden("only a review run's token can submit a review", "run_token_required");
+      }
+      const body = await readJson(request);
+      const run = store.run(caller.run.id) ?? caller.run;
+      if (submitting.has(run.id)) {
+        throw new ApiError(409, "already_submitted", `run ${run.id} is submitting already`, {
+          run: run.id,
+        });
+      }
+      submitting.add(run.id);
+      try {
+        const result = await submitReview(store, run, params.key as string, body, now());
+        context.tracker?.submitted(run.id);
+        const project = store.project(run.project);
+        return json({
+          ...(project ? ticketDetail(store, project, result.ticket) : { ticket: result.ticket }),
+          run: result.run,
+          review: result.review,
         });
       } catch (error) {
         if (error instanceof SubmitError) {
