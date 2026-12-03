@@ -161,6 +161,28 @@ export function allowedTransitions(
     .map((state) => ({ to: state.id, ...canTransition(ticket, state.id, requester, context) }));
 }
 
+/**
+ * The `system` transition the engine takes for `ticket` now (§6.2, §8.2):
+ * the first transition of the workflow, in file order, from the ticket's
+ * state (or `*`) that lists the `system` actor and whose guards all hold.
+ * Undefined when there is none, and the ticket stays where it is.
+ */
+export function systemTransition(
+  ticket: TransitionTicket,
+  context: TransitionContext,
+): Transition | undefined {
+  const ids = new Set(context.workflow.states.map((s) => s.id));
+  if (!ids.has(ticket.status)) return undefined;
+  return context.workflow.transitions.find(
+    (t) =>
+      t.actor.includes("system") &&
+      (t.from === ticket.status || t.from === ANY_STATE) &&
+      t.to !== ticket.status &&
+      ids.has(t.to) &&
+      (t.guards ?? []).every((guard) => checkGuard(guard, ticket, context) === true),
+  );
+}
+
 /** `true` if `guard` holds for `ticket` (§6.3), otherwise why not. */
 export function checkGuard(
   guard: Guard,
@@ -204,9 +226,10 @@ export function checkGuard(
     case "not_low_risk":
       return !lowRisk(ticket, context) || "the review and the ticket are low risk";
     case "auto_done_allowed":
+      return autoDoneAllowed(ticket, context) || humanReviewReason(ticket, context);
+    case "not_auto_done_allowed":
       return (
-        context.humanReview !== "always" ||
-        "the project's review policy always asks for a human review"
+        !autoDoneAllowed(ticket, context) || "the project's review policy closes the ticket itself"
       );
     case "agent_allowed":
       return ticket.agent !== "never" || "the ticket is set to agent: never";
@@ -227,6 +250,29 @@ function roundsLeft(context: TransitionContext): boolean {
 
 function lowRisk(ticket: TransitionTicket, context: TransitionContext): boolean {
   return context.review?.risk === "low" && (ticket.risk == null || ticket.risk === "low");
+}
+
+/**
+ * Whether the project's review policy closes the ticket without a human
+ * (§8.4): `never` always, `risk` when the review and the ticket are low
+ * risk, `always` never.
+ */
+function autoDoneAllowed(ticket: TransitionTicket, context: TransitionContext): boolean {
+  switch (context.humanReview) {
+    case "never":
+      return true;
+    case "always":
+      return false;
+    case "risk":
+      return lowRisk(ticket, context);
+  }
+}
+
+function humanReviewReason(ticket: TransitionTicket, context: TransitionContext): string {
+  if (context.humanReview === "always") {
+    return "the project's review policy always asks for a human review";
+  }
+  return `the project's review policy asks for a human review: ${notLowRiskReason(ticket, context)}`;
 }
 
 function notLowRiskReason(ticket: TransitionTicket, context: TransitionContext): string {

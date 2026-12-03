@@ -17,6 +17,7 @@ export const GUARDS = [
   "low_risk",
   "not_low_risk",
   "auto_done_allowed",
+  "not_auto_done_allowed",
   "agent_allowed",
 ] as const;
 export const GuardSchema = z.enum(GUARDS);
