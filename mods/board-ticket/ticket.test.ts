@@ -9,18 +9,26 @@ import type { Ticket } from "../shared/contract.js";
 import {
   buildPatch,
   changesField,
+  commitOf,
+  decisionLines,
+  decisionMessage,
+  decisionPath,
+  decisionRequest,
   dependencyGraph,
+  diffCommand,
   duplicateTicketTab,
   editsAfterSave,
   escapeAction,
   fieldText,
   fieldValue,
+  findingPlace,
   historyPath,
   historyText,
   keyFromProps,
   markedTabs,
   pendingEdits,
   problemsAfterEdit,
+  reviewRounds,
   runsNewestFirst,
   runText,
   saveProblems,
@@ -655,5 +663,207 @@ describe("runs tab", () => {
       "a",
     ]);
     expect(runsNewestFirst(undefined)).toEqual([]);
+  });
+});
+
+describe("review tab", () => {
+  const review = (round: number, verdict: "pass" | "reject") => ({
+    ticket: "DASH-42",
+    round,
+    run: `r_rev_${round}`,
+    profile: "reviewer",
+    base: "main@3f2c1a0",
+    head: "board/DASH-42@9e8d7b6",
+    verdict,
+    risk: "med",
+    criteria: [
+      { text: "Answers 200", met: true, evidence: "health.test.ts" },
+      { text: "Updates within 2 s", met: false },
+    ],
+    findings: [
+      { severity: "nit", title: "Typo" },
+      { severity: "major", file: "src/a.ts", line: 3, title: "Off by one" },
+      { severity: "major", file: "src/b.ts", title: "Polling" },
+    ],
+    submitted: "2026-12-01T11:30:00",
+  });
+
+  test("rounds, the latest first, with findings grouped by severity", () => {
+    const rounds = reviewRounds({ reviews: [review(1, "reject"), review(2, "reject")] });
+    expect(rounds.map((r) => r.round)).toEqual([2, 1]);
+    const [latest] = rounds;
+    expect(latest).toMatchObject({
+      verdict: "reject",
+      risk: "med",
+      note: "",
+      when: "2026-12-01 11:30",
+      met: 1,
+      run: "r_rev_2",
+      base: "3f2c1a0",
+      head: "9e8d7b6",
+    });
+    expect(latest?.groups.map((g) => [g.severity, g.findings.map((f) => f.title)])).toEqual([
+      ["major", ["Off by one", "Polling"]],
+      ["nit", ["Typo"]],
+    ]);
+    expect(latest?.criteria.map((c) => c.met)).toEqual([true, false]);
+    expect(reviewRounds({})).toEqual([]);
+    expect(reviewRounds(undefined)).toEqual([]);
+  });
+
+  test("a finding's place and a commit of a review", () => {
+    expect(findingPlace({ file: "src/a.ts", line: 3 })).toBe("src/a.ts:3");
+    expect(findingPlace({ file: "src/a.ts" })).toBe("src/a.ts");
+    expect(findingPlace({})).toBe("");
+    expect(commitOf("board/DASH-42@9e8d7b6")).toBe("9e8d7b6");
+    expect(commitOf("9e8d7b6")).toBe("9e8d7b6");
+  });
+
+  test("Request changes needs a comment; the others send one when there is one", () => {
+    expect(decisionRequest("changes", "  ")).toEqual({
+      ok: false,
+      message: "Write what to change, then Request changes",
+    });
+    expect(decisionRequest("changes", "Use the feed")).toEqual({
+      ok: true,
+      body: { decision: "changes", comment: "Use the feed" },
+    });
+    expect(decisionRequest("approve", "")).toEqual({ ok: true, body: { decision: "approve" } });
+    expect(decisionRequest("cancel", "Not needed")).toEqual({
+      ok: true,
+      body: { decision: "cancel", comment: "Not needed" },
+    });
+    expect(decisionPath("DASH-42")).toBe("/v1/tickets/DASH-42/decision");
+  });
+
+  test("what happened, or why not", () => {
+    expect(decisionMessage("changes", null, "in_progress")).toEqual({
+      text: "Changes requested: a rework run starts (now in_progress)",
+      error: false,
+    });
+    expect(decisionMessage("approve", { message: "DASH-42 isn't waiting for a review" })).toEqual({
+      text: "Not done: DASH-42 isn't waiting for a review",
+      error: true,
+    });
+  });
+
+  test("decisions, the latest first", () => {
+    const lines = decisionLines({
+      decisions: [
+        {
+          ticket: "DASH-42",
+          number: 1,
+          decision: "changes",
+          comment: "Use the feed",
+          round: 3,
+          from: "human_review",
+          to: "in_progress",
+          at: "2026-12-01T12:00:00",
+        },
+        {
+          ticket: "DASH-42",
+          number: 2,
+          decision: "approve",
+          round: null,
+          from: "human_review",
+          to: "done",
+          at: "2026-12-01T13:00:00",
+        },
+      ],
+    });
+    expect(lines).toEqual([
+      { number: 2, when: "2026-12-01 13:00", what: "Approved", comment: "" },
+      {
+        number: 1,
+        when: "2026-12-01 12:00",
+        what: "Changes requested after round 3",
+        comment: "Use the feed",
+      },
+    ]);
+  });
+
+  describe("Diff", () => {
+    const base = {
+      kind: "implement" as const,
+      project: "dash",
+      ticket: "DASH-42",
+      profile: "implementer",
+      node: "gpu-box",
+      terminal: "gpu-box/t7",
+      branch: "board/DASH-42",
+      state: "submitted" as const,
+      ended_at: "2026-12-01T11:00:00",
+    };
+    const runs = [
+      { ...base, id: "r_1", worktree: "/wt/DASH-42", started_at: "2026-12-01T09:00:00" },
+      {
+        ...base,
+        id: "r_rev_2",
+        kind: "review" as const,
+        worktree: "/wt/DASH-42-review",
+        started_at: "2026-12-01T11:10:00",
+      },
+    ];
+    const round = { run: "r_rev_2", base: "3f2c1a0", head: "9e8d7b6" };
+    const none = { terminals: [], panes: [], spaces: [] };
+
+    test("git diff of the round's commits in the review run's worktree", () => {
+      expect(diffCommand("DASH-42", round, runs, none)).toEqual({
+        ok: true,
+        command: {
+          name: "tab.new",
+          args: {
+            name: "DASH-42 diff",
+            folder: "/wt/DASH-42-review",
+            argv: ["git", "diff", "3f2c1a0", "9e8d7b6"],
+          },
+        },
+      });
+    });
+
+    test("in the space where the app shows the ticket's runs (their machine)", () => {
+      const app = {
+        terminals: [{ address: "gpu-box/t7", labels: { "board.ticket": "DASH-42" } }],
+        panes: [{ terminal: "gpu-box/t7", tab: "gpu-box/tab2" }],
+        spaces: [
+          { id: "s1", tabs: [{ id: "t1" }] },
+          { id: "gpu-box/s4", tabs: [{ id: "gpu-box/tab2" }] },
+        ],
+      };
+      const result = diffCommand("DASH-42", round, runs, app);
+      expect(result.ok && result.command.args.space).toBe("gpu-box/s4");
+    });
+
+    test("the implementation run's worktree without the review run; none without either", () => {
+      const result = diffCommand("DASH-42", { ...round, run: "r_gone" }, runs, none);
+      expect(result.ok && result.command.args.folder).toBe("/wt/DASH-42");
+      expect(diffCommand("DASH-42", round, [], none)).toEqual({
+        ok: false,
+        reason: "No worktree of this ticket is known.",
+      });
+    });
+  });
+});
+
+describe("the review tab against the engine", () => {
+  test("lists the rounds, and Request changes moves the ticket back with the comment", async () => {
+    const client = person();
+    const before = await client.request("GET", ticketPath("DASH-7"));
+    expect(reviewRounds(before).map((r) => [r.round, r.verdict])).toEqual([[1, "pass"]]);
+    const request = decisionRequest("changes", "Name the setting after the spec.");
+    if (!request.ok) throw new Error(request.message);
+    const after = (await client.request("POST", decisionPath("DASH-7"), request.body)) as Detail;
+    expect(after.ticket.status).toBe("in_progress");
+    expect(decisionLines(after)).toMatchObject([
+      { what: "Changes requested after round 1", comment: "Name the setting after the spec." },
+    ]);
+    // Not in review any more: the engine refuses, and says why.
+    const refused = await client
+      .request("POST", decisionPath("DASH-7"), { decision: "approve" })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+    expect(decisionMessage("approve", refused).text).toContain("isn't waiting for a review");
   });
 });

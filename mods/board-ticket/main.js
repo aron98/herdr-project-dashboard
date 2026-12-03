@@ -11,7 +11,12 @@
  * - Dependencies: a small graph of what the ticket depends on and what
  *   depends on it, with their states, and its children; `depends_on` is
  *   edited here. Clicking a ticket shows it (Back returns).
- * - Review: a placeholder until the engine lists review rounds (M6).
+ * - Review: the review rounds, the latest first (§3.1, §8.4): verdict,
+ *   risk, findings grouped by severity, the acceptance-criteria checklist,
+ *   then Diff (a terminal tab with `git diff` of the commits the round read,
+ *   in the ticket's worktree). Approve, Request changes (with a comment)
+ *   and Cancel send `POST /v1/tickets/:key/decision`; the person's earlier
+ *   decisions are listed under them.
  * - Runs: the ticket's runs, newest first (profile, node, state, start and
  *   end time), each with "Go to agent" (§7.10: `agent.focus` when the app
  *   shows its terminal, else a pane with `board attach <KEY>`) and "Peek"
@@ -59,12 +64,18 @@ import {
   CHOICES,
   changesField,
   choiceLabel,
+  decisionLines,
+  decisionMessage,
+  decisionPath,
+  decisionRequest,
   dependencyGraph,
+  diffCommand,
   duplicateTicketTab,
   editsAfterSave,
   escapeAction,
   FIELD_NAMES,
   fieldText,
+  findingPlace,
   historyPath,
   historyText,
   keyFromProps,
@@ -72,6 +83,7 @@ import {
   NODE_GLYPHS,
   pendingEdits,
   problemsAfterEdit,
+  reviewRounds,
   runsNewestFirst,
   runText,
   saveProblems,
@@ -158,6 +170,13 @@ export default class BoardTicket extends View {
     }
     this.body = TextareaState.new({ placeholder: "Markdown", rows: 18 });
     this.body.on("change", (_e, cx) => this.edited("body", this.body.value(), cx));
+    /** The comment for a decision on the Review tab (Request changes needs one). */
+    this.comment = TextareaState.new({
+      placeholder: "What to change (for Request changes)",
+      rows: 4,
+    });
+    /** @type {import("./ticket.js").DecisionKind | null} The decision being sent. */
+    this.deciding = null;
 
     const draft = draftFromProps(p);
     /** @type {DraftPanel | null} The draft view, when the props name a draft. */
@@ -185,6 +204,7 @@ export default class BoardTicket extends View {
     for (const state of Object.values(this.inputs)) state.release();
     this.body.release();
     this.draftPanel?.release();
+    this.comment.release();
     await this.client.stop();
   }
 
@@ -211,9 +231,11 @@ export default class BoardTicket extends View {
     return this.tab === "history" && this.key !== null ? historyPath(this.key) : null;
   }
 
-  /** The runs are read while their tab is shown. */
+  /** The runs are read while their tab, or the Review tab (for Diff's worktree), is shown. */
   runsWanted() {
-    return this.tab === "runs" && this.key !== null ? runsPath(this.key) : null;
+    return (this.tab === "runs" || this.tab === "review") && this.key !== null
+      ? runsPath(this.key)
+      : null;
   }
 
   ticket() {
@@ -370,6 +392,7 @@ export default class BoardTicket extends View {
     if (remember && this.key !== null) this.back.push(this.key);
     this.key = key;
     this.revert();
+    this.comment.set_value("");
     this.detail.moveTo(ticketPath(key));
     this.history.moveTo(this.historyWanted());
     this.runs.moveTo(this.runsWanted());
@@ -515,7 +538,7 @@ export default class BoardTicket extends View {
       case "dependencies":
         return this.dependencies(t, detail);
       case "review":
-        return note(t, "This engine doesn't list review rounds yet.");
+        return this.reviewTab(t, detail);
       case "runs":
         return this.runsTab(t);
       case "history":
@@ -848,6 +871,313 @@ export default class BoardTicket extends View {
           .text_color(t.dim)
           .child(n.status),
       );
+  }
+
+  // ── Review ─────────────────────────────────────────────────────────────────
+
+  reviewTab(t, detail) {
+    const rounds = reviewRounds(detail);
+    const decisions = decisionLines(detail);
+    const [latest, ...earlier] = rounds;
+    return v_flex()
+      .gap(14)
+      .child(latest === undefined ? note(t, "No review yet.") : this.roundView(t, latest, true))
+      .child(this.decisionBox(t))
+      .when(decisions.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .gap(4)
+            .child(div().text_color(t.muted).child("Decisions"))
+            .children(
+              decisions.map((d) =>
+                v_flex()
+                  .id(`decision-${d.number}`)
+                  .gap(2)
+                  .child(
+                    h_flex()
+                      .gap(10)
+                      .child(
+                        div().w(120).flex_none().text_size(SMALL).text_color(t.dim).child(d.when),
+                      )
+                      .child(div().flex_1().min_w(0).child(d.what)),
+                  )
+                  .when(d.comment !== "", (row) =>
+                    row.child(
+                      div()
+                        .pl(130)
+                        .text_size(SMALL)
+                        .text_color(t.muted)
+                        .child(
+                          TextView.markdown(`decision-comment-${d.number}`, d.comment)
+                            .raw_html(false)
+                            .selectable(true),
+                        ),
+                    ),
+                  ),
+              ),
+            ),
+        ),
+      )
+      .children(earlier.map((r) => this.roundView(t, r, false)));
+  }
+
+  /**
+   * One review round: verdict and risk, the engine's note, the findings by
+   * severity, the criteria checklist, then Diff.
+   *
+   * @param {import("./ticket.js").ReviewRound} r
+   * @param {boolean} latest
+   */
+  roundView(t, r, latest) {
+    const passed = r.verdict === "pass";
+    return v_flex()
+      .id(`round-${r.round}`)
+      .gap(8)
+      .p(10)
+      .rounded(6)
+      .border(1)
+      .border_color(latest ? (passed ? t.done : t.blocked) : t.border)
+      .bg(t.background)
+      .child(
+        h_flex()
+          .gap(10)
+          .items_center()
+          .child(div().font_semibold().child(`Round ${r.round}`))
+          .child(
+            div()
+              .text_color(passed ? t.done : t.blocked)
+              .font_semibold()
+              .child(passed ? "✓ pass" : "✕ reject"),
+          )
+          .child(div().text_size(SMALL).text_color(t.muted).child(`risk ${r.risk}`))
+          .child(div().flex_1())
+          .child(div().text_size(SMALL).text_color(t.dim).child(r.when)),
+      )
+      .when(r.note !== "", (el) =>
+        el.child(div().text_size(SMALL).text_color(t.muted).child(r.note)),
+      )
+      .child(
+        r.groups.length === 0
+          ? div().text_size(SMALL).text_color(t.dim).child("No findings.")
+          : v_flex()
+              .gap(6)
+              .children(
+                r.groups.map((g) =>
+                  v_flex()
+                    .gap(2)
+                    .child(
+                      div()
+                        .text_size(SMALL)
+                        .font_semibold()
+                        .text_color(
+                          g.severity === "blocker" || g.severity === "major" ? t.blocked : t.muted,
+                        )
+                        .child(`${g.severity} (${g.findings.length})`),
+                    )
+                    .children(
+                      g.findings.map((f, i) =>
+                        v_flex()
+                          .id(`finding-${r.round}-${g.severity}-${i}`)
+                          .pl(10)
+                          .gap(1)
+                          .child(
+                            h_flex()
+                              .gap(8)
+                              .child(div().flex_1().min_w(0).child(f.title))
+                              .when(findingPlace(f) !== "", (row) =>
+                                row.child(
+                                  div()
+                                    .flex_none()
+                                    .text_size(SMALL)
+                                    .text_color(t.dim)
+                                    .child(findingPlace(f)),
+                                ),
+                              ),
+                          )
+                          .when(Boolean(f.detail?.trim()), (el) =>
+                            el.child(
+                              div()
+                                .text_size(SMALL)
+                                .text_color(t.muted)
+                                .child(
+                                  TextView.markdown(
+                                    `finding-detail-${r.round}-${g.severity}-${i}`,
+                                    f.detail ?? "",
+                                  )
+                                    .raw_html(false)
+                                    .selectable(true),
+                                ),
+                            ),
+                          ),
+                      ),
+                    ),
+                ),
+              ),
+      )
+      .child(
+        v_flex()
+          .gap(2)
+          .child(
+            div()
+              .text_size(SMALL)
+              .text_color(t.muted)
+              .child(`Acceptance criteria: ${r.met} of ${r.criteria.length} met`),
+          )
+          .children(
+            r.criteria.map((c, i) =>
+              v_flex()
+                .id(`criterion-${r.round}-${i}`)
+                .pl(10)
+                .child(
+                  h_flex()
+                    .gap(8)
+                    .child(
+                      div()
+                        .w(14)
+                        .flex_none()
+                        .text_color(c.met ? t.done : t.blocked)
+                        .child(c.met ? "☑" : "☐"),
+                    )
+                    .child(div().flex_1().min_w(0).child(c.text)),
+                )
+                .when(Boolean(c.evidence?.trim()), (el) =>
+                  el.child(
+                    div()
+                      .pl(22)
+                      .text_size(SMALL)
+                      .text_color(t.dim)
+                      .child(c.evidence ?? ""),
+                  ),
+                ),
+            ),
+          ),
+      )
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(div().flex_1().text_size(SMALL).text_color(t.dim).child(`${r.base} → ${r.head}`))
+          .child(
+            button(t, `diff-${r.round}`, "Diff", (_e, cx) => {
+              this.openDiff(r);
+              cx.notify();
+            }),
+          ),
+      );
+  }
+
+  /** The comment and Approve, Request changes and Cancel (§8.4). */
+  decisionBox(t) {
+    const busy = this.deciding !== null;
+    /** @param {import("./ticket.js").DecisionKind} kind */
+    const label = (kind) =>
+      this.deciding === kind
+        ? "Sending…"
+        : { approve: "Approve", changes: "Request changes", cancel: "Cancel ticket" }[kind];
+    return v_flex()
+      .gap(6)
+      .child(
+        this.fieldKeys(
+          div()
+            .rounded(5)
+            .border(1)
+            .border_color(t.input)
+            .bg(t.background)
+            .p(6)
+            .child(Textarea.new(this.comment)),
+        ),
+      )
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(div().flex_1())
+          .child(
+            button(
+              t,
+              "decide-cancel",
+              label("cancel"),
+              (_e, cx) => !busy && this.decide("cancel", cx),
+            ),
+          )
+          .child(
+            button(
+              t,
+              "decide-changes",
+              label("changes"),
+              (_e, cx) => !busy && this.decide("changes", cx),
+            ),
+          )
+          .child(
+            button(
+              t,
+              "decide-approve",
+              label("approve"),
+              (_e, cx) => !busy && this.decide("approve", cx),
+              true,
+            ),
+          ),
+      );
+  }
+
+  /**
+   * Sends a decision (`POST /v1/tickets/:key/decision`); the footer says
+   * what happened or why the engine refused.
+   *
+   * @param {import("./ticket.js").DecisionKind} kind
+   */
+  decide(kind, cx) {
+    const key = this.key;
+    if (key === null) return;
+    const request = decisionRequest(kind, this.comment.value());
+    if (!request.ok) {
+      this.message = { text: request.message, error: true };
+      this.comment.focus();
+      cx.notify();
+      return;
+    }
+    this.deciding = kind;
+    this.message = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const answer = /** @type {{ ticket?: { status?: string } }} */ (
+          await this.client.request("POST", decisionPath(key), request.body)
+        );
+        if (key !== this.key) return;
+        this.comment.set_value("");
+        this.message = decisionMessage(kind, null, answer?.ticket?.status ?? "");
+        this.syncedAt = null;
+        await this.detail.reload();
+        this.sync();
+      } catch (error) {
+        if (key === this.key) this.message = decisionMessage(kind, error);
+      } finally {
+        this.deciding = null;
+        cx.notify();
+      }
+    });
+  }
+
+  /**
+   * Opens the round's diff in a terminal tab (`diffCommand`), closing the
+   * dialog so it is seen.
+   *
+   * @param {import("./ticket.js").ReviewRound} r
+   */
+  openDiff(r) {
+    if (this.key === null) return;
+    const result = diffCommand(this.key, r, runsNewestFirst(this.runs.data), {
+      terminals: terminals(),
+      panes: panes(),
+      spaces: spaces(),
+    });
+    if (!result.ok) {
+      this.message = { text: result.reason, error: true };
+      return;
+    }
+    this.leave();
+    run(result.command.name, result.command.args);
   }
 
   // ── History ────────────────────────────────────────────────────────────────
