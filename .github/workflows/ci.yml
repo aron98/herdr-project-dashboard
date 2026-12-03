@@ -31,6 +31,12 @@ jobs:
         run: bun run typecheck
       - name: Test
         run: bun test
+      # One compiled target, so a broken build shows before a release tag
+      # does (the release workflow builds all three).
+      - name: Compile check
+        run: |
+          bun run build:binaries --target linux-x64 --outdir dist
+          dist/board-engine-linux-x64 --version
       # The web board in Chromium, Firefox and WebKit, desktop and phone
       # viewports (plan §4). Playwright runs on the runner's Node.
       - name: Install browsers
