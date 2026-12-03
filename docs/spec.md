@@ -1570,7 +1570,9 @@ Details:
   label and the tab `plan`; `BOARD_TICKET` is empty. The run records its
   `prompt`. A planning run counts against `max_agents` (§7.4): when the
   project or the node is full, `board plan` is refused (409
-  `at_capacity`) instead of waiting. A failure after the run is
+  `at_capacity`) instead of waiting. It starts in the dispatcher's turn,
+  as passes and restarts do, so no two of them can take the same free
+  slot. A failure after the run is
   recorded fails it, as for an implementation run (§7.6).
 - **The draft:** `board draft submit --file draft.json` posts the file's
   `{ tickets }` with the run token. Each ticket has `ref` (unique in the
@@ -1592,8 +1594,14 @@ Details:
   that ticket's own dependencies, so the order still holds. Accepting
   **never creates a dependency cycle**: the new tickets are checked with
   their keys against all the project's tickets, including any that already
-  name one of those keys, and a cycle refuses the whole accept (400
-  `invalid_draft`) without using up a key. Accept deletes the draft.
+  name one of those keys, and a cycle through a new ticket refuses the
+  whole accept (400 `invalid_draft`, naming the cycle from that ticket)
+  without using up a key. A cycle the project already has among its own
+  tickets (a hand edit, §5.6) isn't the draft's doing and doesn't refuse
+  it. Accept deletes the draft. If writing a ticket fails partway, the
+  tickets already written are deleted again (their keys stay used up) and
+  the draft stays, so accepting again can't create them twice; if even
+  that fails, the draft is deleted instead.
 - After an accept or a discard, the engine removes the planning run's
   worktree (a failure is only logged).
 
