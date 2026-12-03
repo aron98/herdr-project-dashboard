@@ -193,7 +193,11 @@ export async function startReviewRun(
     const terminal: TerminalInfo = await runtime.start(node.name, runArgv(profile, task), {
       cwd: checkout.worktree,
       labels: runLabels(run),
-      env: runEnv(run, token, options.engineUrl),
+      env: runEnv(
+        run,
+        token,
+        typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl,
+      ),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,
