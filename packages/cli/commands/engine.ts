@@ -25,6 +25,7 @@ import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts"
 import { CliError, EngineClient, engineUrl } from "../client.ts";
 import type { CliContext } from "../context.ts";
 import { engineInstall } from "./engine-install.ts";
+import { engineMove } from "./engine-move.ts";
 
 /** The engine terminal's name (§4.5) and the label it is found by. */
 export const ENGINE_TERMINAL_NAME = "board-engine";
@@ -38,6 +39,7 @@ set) and the data folder as a git repository (§5.1).`;
 export const ENGINE_USAGE = `Usage: board engine start [--bin <path>]
        board engine status
        board engine install --on <node> [--bin <path>] [--bind <ip:port>] [--url <url>]
+       board engine move --to <node> [--bin <path>] [--bind <ip:port>] [--url <url>]
 
 start   Runs board-engine as a kept herdr-core terminal named board-engine
         (hc run --keep --bg --no-parent) and waits until it answers.
@@ -46,7 +48,10 @@ start   Runs board-engine as a kept herdr-core terminal named board-engine
 status  Reports the engine's terminal and its health.
 install Puts the engine on an always-on node over SSH and makes this
         machine its client (board engine install, without --on, lists
-        its options).`;
+        its options).
+move    Moves the engine and its data folder from this machine to an
+        always-on node (board engine move, without --to, lists its
+        options).`;
 
 const DEFAULT_START_TIMEOUT_MS = 20_000;
 const DEFAULT_START_POLL_MS = 250;
@@ -106,6 +111,7 @@ export async function engineCommand(argv: readonly string[], context: CliContext
   if (sub === "start") return engineStart(parseArgs(rest, { bin: "string" }), context);
   if (sub === "status") return engineStatus(parseArgs(rest, {}), context);
   if (sub === "install") return engineInstall(rest, context);
+  if (sub === "move") return engineMove(rest, context);
   throw new UsageError(
     sub === undefined ? ENGINE_USAGE : `unknown command engine ${sub}\n\n${ENGINE_USAGE}`,
   );

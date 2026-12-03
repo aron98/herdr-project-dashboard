@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseClientConfig, parseGlobalConfig } from "./global-config-file.ts";
+import { formatGlobalConfig, parseClientConfig, parseGlobalConfig } from "./global-config-file.ts";
 
 describe("parseGlobalConfig", () => {
   test("reads a valid config.toml without filling in defaults", () => {
@@ -40,5 +40,31 @@ describe("parseClientConfig", () => {
     const result = parseClientConfig('url = "http://host:1/v1"\nextra = 1\n');
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.issues.map((i) => i.path)).toContain("url");
+  });
+});
+
+describe("formatGlobalConfig", () => {
+  test("writes a config that reads back the same, tables included", () => {
+    const text = [
+      'data_dir = "~/board"',
+      'stop_grace = "5m"',
+      "max_agents = 3",
+      "[review]",
+      'human = "always"',
+      "[agents.fast]",
+      'argv = ["claude"]',
+      "[inbox.weights]",
+      "agent_blocked = 9",
+      "",
+    ].join("\n");
+    const parsed = parseGlobalConfig(text);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+    const written = formatGlobalConfig(parsed.value);
+    expect(written).toEndWith("\n");
+    expect(parseGlobalConfig(written)).toEqual(parsed);
+  });
+
+  test("writes an empty config as an empty file", () => {
+    expect(formatGlobalConfig({})).toBe("");
   });
 });

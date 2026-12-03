@@ -15,6 +15,7 @@ import {
   startEngine,
 } from "./main.ts";
 import type { Topology } from "./nodes/topology.ts";
+import { git } from "./store/git.ts";
 import { removeDir, tempDir } from "./store/test-support.test-helpers.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -28,6 +29,18 @@ async function home(): Promise<{ home: string; configDir: string }> {
   const configDir = defaultConfigDir(home);
   await mkdir(configDir, { recursive: true });
   return { home, configDir };
+}
+
+/** Reads the engine's stdout until it says where it listens. */
+async function listeningUrl(stdout: ReadableStream<Uint8Array>): Promise<URL> {
+  const decoder = new TextDecoder();
+  let text = "";
+  for await (const chunk of stdout) {
+    text += decoder.decode(chunk, { stream: true });
+    const match = / listening on (\S+)/.exec(text);
+    if (match?.[1]) return new URL(match[1]);
+  }
+  throw new Error(`the engine ended without listening: ${text}`);
 }
 
 const FIXTURE = join(import.meta.dir, "../../test/fixtures/read-api");
@@ -244,6 +257,47 @@ describe("main", () => {
       console.log = log;
     }
     expect(logged).toEqual([ENGINE_VERSION]);
+  });
+
+  test("a hang-up (SIGHUP, as hc kill sends) stops the engine and commits what is pending", async () => {
+    const { home: h, configDir } = await home();
+    // Nothing is committed on its own while the engine runs.
+    await writeFile(
+      join(configDir, "config.toml"),
+      'data_dir = "~/data"\ncommit_interval = "1h"\n',
+    );
+    await cp(FIXTURE, join(h, "data"), { recursive: true });
+    const child = Bun.spawn(["bun", join(import.meta.dir, "main.test-helper.ts"), h], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    cleanups.push(async () => {
+      child.kill("SIGKILL");
+      await child.exited;
+    });
+    const url = await listeningUrl(child.stdout);
+    const dataDir = join(h, "data");
+    const commits = async () => (await git(dataDir, ["rev-list", "--count", "--all"])).trim();
+    const before = await commits();
+
+    const token = (await readFile(join(configDir, "token"), "utf8")).trim();
+    const created = await fetch(new URL("/v1/projects/dash/tickets", url), {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ type: "task", title: "Made before the hang-up" }),
+    });
+    expect(created.status).toBe(201);
+    const { key: id } = ((await created.json()) as { ticket: { key: string } }).ticket;
+    expect(await commits()).toBe(before);
+    expect(await git(dataDir, ["status", "--porcelain", "--untracked-files=all"])).toContain(
+      `${id}.md`,
+    );
+
+    child.kill("SIGHUP");
+    expect(await child.exited).toBe(0);
+    expect(Number(await commits())).toBeGreaterThan(Number(before));
+    expect(await git(dataDir, ["status", "--porcelain"])).toBe("");
+    expect(await git(dataDir, ["ls-files", "projects/dash/tickets"])).toContain(`${id}.md`);
   });
 
   test("an unknown argument exits with 2", async () => {

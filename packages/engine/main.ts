@@ -39,8 +39,8 @@ const WEB_BUNDLE: WebBundle = embeddedWebBundle();
 export const USAGE = `Usage: board-engine [--version | --help]
 
 Runs the Herdr board engine: reads ~/.config/herdr-board/config.toml, opens
-the data folder and serves the API until it gets SIGINT or SIGTERM. Start it
-with \`board engine start\`.`;
+the data folder and serves the API until it gets SIGINT, SIGTERM or SIGHUP.
+Start it with \`board engine start\`.`;
 
 export class ConfigError extends Error {
   constructor(
@@ -272,8 +272,11 @@ async function readOptional(path: string): Promise<string | null> {
   }
 }
 
-/** Runs `board-engine` with its arguments; resolves with the exit code once stopped. */
-export async function main(argv: readonly string[]): Promise<number> {
+/**
+ * Runs `board-engine` with its arguments; resolves with the exit code once
+ * stopped. `options` are for tests (a fake runtime, a temporary home).
+ */
+export async function main(argv: readonly string[], options: EngineOptions = {}): Promise<number> {
   const [first, ...rest] = argv;
   if (first === "--version" || first === "-v") {
     console.log(ENGINE_VERSION);
@@ -289,7 +292,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
   let engine: Engine;
   try {
-    engine = await startEngine();
+    engine = await startEngine(options);
   } catch (error) {
     console.error(`board-engine: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
@@ -298,6 +301,9 @@ export async function main(argv: readonly string[]): Promise<number> {
   const signal = await new Promise<string>((resolve) => {
     process.once("SIGINT", () => resolve("SIGINT"));
     process.once("SIGTERM", () => resolve("SIGTERM"));
+    // `hc kill` hangs the terminal up first (§4.5): stop as cleanly, so
+    // pending changes are committed (§5.6).
+    process.once("SIGHUP", () => resolve("SIGHUP"));
   });
   console.log(`board-engine: ${signal}, stopping`);
   await engine.stop();

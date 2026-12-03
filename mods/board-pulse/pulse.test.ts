@@ -137,11 +137,11 @@ test("clicks open the project's board, or the inbox", () => {
 });
 
 test("the header says when the engine can't be reached (§12.4)", () => {
-  const state = (status: ClientState["status"]): ClientState => ({
+  const state = (status: ClientState["status"], url: string | null = null): ClientState => ({
     status,
     transport: null,
     error: null,
-    url: null,
+    url,
     cursor: null,
     recentChanges: [],
   });
@@ -150,6 +150,10 @@ test("the header says when the engine can't be reached (§12.4)", () => {
   expect(engineNote(state("starting"), true)).toBeNull();
   expect(engineNote(state("disconnected"), true)).toMatch(/Reconnecting/);
   expect(engineNote(state("offline"), true)).toMatch(/unreachable/);
+  // Where it looked, so an engine moved to another node (§4.5) shows at once.
+  expect(engineNote(state("offline", "http://100.64.0.5:7317"), true)).toBe(
+    "Board engine unreachable at 100.64.0.5:7317",
+  );
   expect(engineNote(state("unauthorized"), true)).toMatch(/token/);
   expect(engineNote(state("unconfigured"), true)).toMatch(/not set up/);
   // Grey, but not the faintest grey: `dim` hid the dot in the open drawer.
