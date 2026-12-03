@@ -642,6 +642,11 @@ export const ACTORS = deepFreeze([
   "agent",
   "system"
 ]);
+export const ACTOR_LETTERS = deepFreeze({
+  "human": "H",
+  "agent": "A",
+  "system": "S"
+});
 export const AGENT_POLICIES = deepFreeze([
   "auto",
   "never"
@@ -1196,6 +1201,14 @@ export const VERDICTS = deepFreeze([
   "pass",
   "reject"
 ]);
+export const WORKFLOW_LAYOUT_GRID = deepFreeze({
+  "left": 40,
+  "top": 40,
+  "column": 240,
+  "row": 120,
+  "width": 180,
+  "height": 72
+});
 export const WORKFLOW_SECTIONS = deepFreeze([
   "states",
   "transitions",

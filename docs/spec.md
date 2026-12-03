@@ -272,11 +272,15 @@ a tab (`props: {project}`).
 - **Layout:** the first time, states are placed automatically in columns by
   category (`todo`, `active`, `review`, `done`, `cancelled`), in board order.
   Moved boxes keep their position, stored in the workflow file's `[layout]`
-  section; the layout has no effect on behaviour.
+  section; the layout has no effect on behaviour. A state without a position
+  takes the first free place in its category's column.
 - **Editing:**
   - Add a state with the toolbar or a double-click on empty canvas; rename it
-    in place. Its id is derived from the name and can't change once tickets
-    use it.
+    in place. Its id is derived from the name (lower case, other characters
+    as `_`, a `_2` suffix when taken: "QA review" is `qa_review`) and can't
+    change once tickets use it, including tickets moved there from a deleted
+    state. A new state is a `todo` state and goes after the last state of its
+    category in board order.
   - Draw a transition by dragging from one box's edge to another. Dragging to
     the same box isn't allowed.
   - Select a state or transition to edit it in the side panel: name,
