@@ -17,6 +17,8 @@ export interface NodeSpec {
    */
   machine: string | undefined;
   maxAgents: number | undefined;
+  /** `engine_url`: the engine's URL as agents on this node reach it (§7.6). */
+  engineUrl?: string | undefined;
 }
 
 /** The nodes when the config declares none: a single node (§4.3). */
@@ -53,6 +55,7 @@ export class Topology {
         roles: [...node.roles],
         machine: control ? undefined : (node.runtime ?? name),
         maxAgents: node.max_agents,
+        ...(node.engine_url ? { engineUrl: node.engine_url } : {}),
       };
     });
     return new Topology(nodes);

@@ -24,8 +24,11 @@ export interface DispatcherOptions {
   /** Node reachability (§7.3); the dispatcher uses its latest check. */
   nodes: Pick<NodesService, "latest" | "check"> & { topology: Topology };
   configDir: string;
-  /** `BOARD_URL` for agents; a function when it is known only once the server listens. */
-  engineUrl: string | (() => string);
+  /**
+   * `BOARD_URL` for agents; a function of the run's node when it depends on
+   * the node (§7.6) or is known only once the server listens.
+   */
+  engineUrl: StartRunOptions["engineUrl"];
   now?: () => Date;
   intervalMs?: number;
   /** Errors of a pass. Logs to stderr by default. */
@@ -168,7 +171,7 @@ export class Dispatcher {
       runtime,
       topology: nodes.topology,
       configDir,
-      engineUrl: typeof engineUrl === "function" ? engineUrl() : engineUrl,
+      engineUrl,
       now: this.now,
       ...(delivery ? { delivery } : {}),
     };

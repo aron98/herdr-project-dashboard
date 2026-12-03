@@ -85,8 +85,8 @@ export interface StartRunOptions {
   topology: Topology;
   /** Where profiles' own prompt templates are (`~/.config/herdr-board`, §12.3). */
   configDir: string;
-  /** `BOARD_URL` for the agent. */
-  engineUrl: string;
+  /** `BOARD_URL` for the agent, or how to find it for the run's node (it may throw why not). */
+  engineUrl: string | ((node: NodeSpec) => string);
   now: () => Date;
   /** For `task = "send"` (tests shorten the wait for `idle`). */
   delivery?: Pick<DeliverOptions, "timeoutMs" | "verbatim">;
@@ -184,6 +184,8 @@ export async function startRun(
   }
 
   try {
+    const engineUrl =
+      typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
     const profile = resolveProfile(profileName, store.global, project);
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
     if (profile.sandbox !== "none") {
@@ -210,7 +212,7 @@ export async function startRun(
     const terminal: TerminalInfo = await runtime.start(node.name, runArgv(profile, task), {
       cwd: checkout.worktree,
       labels: runLabels(run),
-      env: runEnv(run, token, options.engineUrl),
+      env: runEnv(run, token, engineUrl),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,

@@ -93,6 +93,11 @@ export const NodeSchema = z.strictObject({
   /** The machine's name in `hc machine ls` on the control node. */
   runtime: z.string().min(1).optional(),
   max_agents: z.int().positive().optional(),
+  /**
+   * The engine's URL as agents on this node reach it (`BOARD_URL`, §7.6);
+   * overrides `public_url`.
+   */
+  engine_url: z.url({ protocol: /^https?$/ }).optional(),
 });
 export type Node = z.infer<typeof NodeSchema>;
 
@@ -162,6 +167,12 @@ export const GlobalConfigSchema = z
     allow_public_bind: z.boolean().optional(),
     tls_cert: z.string().optional(),
     tls_key: z.string().optional(),
+    /**
+     * The engine's URL as agents reach it (`BOARD_URL`, §7.6), when the bind
+     * address isn't: a host name that matches the certificate, or an address
+     * workers can reach.
+     */
+    public_url: z.url({ protocol: /^https?$/ }).optional(),
     default_node: IdSchema.optional(),
     commit_interval: DurationSchema.optional(),
     worktree_root: z.string().min(1).optional(),
