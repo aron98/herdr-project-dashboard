@@ -266,6 +266,11 @@ export interface NodeRuntime {
   attach(terminal: TerminalAddress, options: AttachOptions): Promise<AttachSession>;
   /** Ends a terminal's program and returns the terminal as it ended. */
   kill(terminal: TerminalAddress): Promise<TerminalInfo>;
+  /**
+   * Removes a finished terminal, so it no longer lists (`cleanup`, §7.8).
+   * Fails `live` while its program runs and `not_found` once it is gone.
+   */
+  remove(terminal: TerminalAddress): Promise<void>;
 }
 
 /**
