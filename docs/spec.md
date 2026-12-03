@@ -607,17 +607,29 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    config. The history is pushed as a git bundle the node clones; the
    uncommitted `runtime/` (run records, inbox, state entries, schedules,
    attach sessions; not the lock) is copied with it, and so is the global
-   `workflow.toml` when the node has none. The engine stops when its
+   `workflow.toml`, byte for byte, when the node has none. The global
+   `config.toml`'s settings go too (agent profiles, `[review]`, limits,
+   `stop_grace`, `due_warning`, `[inbox.weights]`, `[nodes.*]` …): only
+   `data_dir`, `bind`, `public_url`, `allow_public_bind`, `tls_cert` and
+   `tls_key` are the node's own. A node config with nothing else (as
+   `install` writes it) is rewritten with the local settings and the node's
+   own, the old file kept as `config.toml.before-move`; one with the same
+   settings is kept. `[nodes.*]` workers are named as herdr-core on the
+   node knows them, so check them after the move. The engine stops when its
    terminal is hung up (SIGHUP, as on SIGINT and SIGTERM) and commits what
    is pending; `move` then opens the data folder once, which commits what
    changed while nothing watched and shows that no engine holds it any more.
    It refuses, before stopping anything, while runs are in progress (their
    agents run under the local herdr-core), when the node's data folder holds
-   projects with another history, or when the node's `workflow.toml`
-   differs. A node folder without projects (an engine `install` started)
+   projects with another history, when the node's `workflow.toml` differs,
+   or when the node's `config.toml` has other settings (it names them). A
+   node folder without projects (an engine `install` started)
    is moved aside, never deleted. The copy is assembled next to the target
    and moved into place, and running `move` again once the node holds the
-   history copies nothing. The local data folder is kept as it was. While
+   history copies nothing. If a step after the local engine stopped fails,
+   the error says so and how to go on: run `move` again to finish, or
+   `board engine start` to run the engine locally again (the client config
+   still points there). The local data folder is kept as it was. While
    the mods can't reach the engine, the pulse names the address they tried
    (§3.1).
 
