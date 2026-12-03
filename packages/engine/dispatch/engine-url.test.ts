@@ -24,7 +24,16 @@ describe("agentEngineUrl (§7.6)", () => {
     expect(agentEngineUrl(topology, topology.control, { listenUrl })).toBe(listenUrl);
   });
 
-  test("a loopback URL for another node than the control node is refused", () => {
+  test("an advertised loopback URL is used as it is (a tunnel)", () => {
+    expect(
+      agentEngineUrl(topology, topology.node("server"), {
+        publicUrl: "http://127.0.0.1:9000",
+        listenUrl,
+      }),
+    ).toBe("http://127.0.0.1:9000");
+  });
+
+  test("a loopback listening address for another node than the control node is refused", () => {
     expect(() => agentEngineUrl(topology, topology.node("server"), { listenUrl })).toThrow(
       /agents on node server can't reach the engine at http:\/\/127\.0\.0\.1:7317.*\[nodes\.server\]/,
     );

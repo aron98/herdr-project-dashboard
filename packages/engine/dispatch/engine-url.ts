@@ -1,9 +1,10 @@
 /**
  * `BOARD_URL` for a run (§7.6): the engine's URL as the agent on its node
  * reaches it. The node's `engine_url`, else the global `public_url`, else
- * the address the engine listens on. A loopback address works only on the
- * control node, so a run on another node without an advertised URL fails
- * with a message that says what to set (§12.1).
+ * the address the engine listens on. A loopback listening address works
+ * only on the control node, so a run on another node without an advertised
+ * URL fails with a message that says what to set (§12.1). An advertised URL
+ * is used as it is, even a loopback one (an SSH tunnel to the worker).
  */
 import type { NodeSpec, Topology } from "../nodes/topology.ts";
 
@@ -16,7 +17,10 @@ export interface AdvertisedUrls {
 
 /** The engine URL an agent on `node` gets; throws when it couldn't reach it. */
 export function agentEngineUrl(topology: Topology, node: NodeSpec, urls: AdvertisedUrls): string {
-  const url = trim(node.engineUrl ?? urls.publicUrl ?? urls.listenUrl);
+  const advertised = node.engineUrl ?? urls.publicUrl;
+  // An advertised URL is the person's choice, a loopback one too (a tunnel).
+  if (advertised !== undefined) return trim(advertised);
+  const url = trim(urls.listenUrl);
   if (node !== topology.control && isLoopback(url)) {
     throw new Error(
       `agents on node ${node.name} can't reach the engine at ${url}, a loopback address; ` +

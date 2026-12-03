@@ -1194,9 +1194,10 @@ sequenceDiagram
   `BOARD_TICKET` and `BOARD_RUN`. `BOARD_URL` is the
   engine's URL as the run's node reaches it: the node's `engine_url`, else
   the global `public_url` (§12.1), else the address the engine listens on.
-  A run on another node than the control node whose URL would be a
-  loopback address fails with an `error` that says to set one of them,
-  since its agent couldn't reach the engine.
+  When neither is set and the engine listens on a loopback address, a run
+  on another node than the control node fails with an `error` that says to
+  set one of them, since its agent couldn't reach the engine. A URL the
+  person sets is used as it is, a loopback one too (an SSH tunnel).
 - **Profile:** the run uses the profile of the `dispatch` effect of the state
   the ticket moves to (`implementer` in the default workflow, and when the
   state names none).

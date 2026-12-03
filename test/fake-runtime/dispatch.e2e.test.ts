@@ -49,6 +49,9 @@ async function setup(commits: number, programs: (runtime: FakeRuntime) => void):
   cleanups.push(() => removeDir(home));
   const configDir = defaultConfigDir(home);
   await mkdir(configDir, { recursive: true });
+  // The fake worker runs here, so its agents reach the engine on loopback,
+  // which a real worker can't (§7.6): the port is chosen first, for engine_url.
+  const port = freePort();
   await writeFile(
     join(configDir, "config.toml"),
     [
@@ -60,6 +63,7 @@ async function setup(commits: number, programs: (runtime: FakeRuntime) => void):
       'roles = ["control"]',
       '[nodes."gpu-box"]',
       'roles = ["worker"]',
+      `engine_url = "http://127.0.0.1:${port}"`,
       "",
     ].join("\n"),
   );
@@ -75,7 +79,7 @@ async function setup(commits: number, programs: (runtime: FakeRuntime) => void):
   const engine = await startEngine({
     home,
     configDir,
-    bind: "127.0.0.1:0",
+    bind: `127.0.0.1:${port}`,
     runtime: (topology: Topology) => {
       runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
         const line = argv.join(" ");
@@ -245,3 +249,11 @@ test("the run token reads only its own ticket and can't act as the person", asyn
   expect(human.status).toBe(403);
   expect(engine.store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
 });
+
+/** A TCP port that is free now. */
+function freePort(): number {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = server.port as number;
+  server.stop(true);
+  return port;
+}

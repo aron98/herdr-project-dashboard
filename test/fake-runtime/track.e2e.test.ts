@@ -38,6 +38,8 @@ interface Home {
   configDir: string;
   /** Made with the engine's topology on its first start, then kept across starts. */
   runtime: FakeRuntime;
+  /** The engine's port, chosen up front for the worker's `engine_url`. */
+  port: number;
 }
 
 /**
@@ -51,6 +53,7 @@ async function makeHome(options: { maxAgents?: number; tickets?: string[] } = {}
   cleanups.push(() => removeDir(home));
   const configDir = defaultConfigDir(home);
   await mkdir(configDir, { recursive: true });
+  const port = freePort();
   await writeFile(
     join(configDir, "config.toml"),
     [
@@ -62,6 +65,9 @@ async function makeHome(options: { maxAgents?: number; tickets?: string[] } = {}
       'roles = ["control"]',
       '[nodes."gpu-box"]',
       'roles = ["worker"]',
+      // The fake worker runs here, so its agents reach the engine on loopback,
+      // which a real worker can't (§7.6).
+      `engine_url = "http://127.0.0.1:${port}"`,
       "",
     ].join("\n"),
   );
@@ -78,7 +84,7 @@ async function makeHome(options: { maxAgents?: number; tickets?: string[] } = {}
       TICKET.replace("key: DASH-1", `key: ${key}`),
     );
   }
-  return { home, configDir, runtime: undefined as unknown as FakeRuntime };
+  return { home, configDir, runtime: undefined as unknown as FakeRuntime, port };
 }
 
 function fakeRuntime(topology: Topology): FakeRuntime {
@@ -105,7 +111,7 @@ interface Running {
 }
 
 /** Starts the engine on the home folder, with the home's (shared) fake runtime. */
-async function start(h: Home, graceMs = 60_000, port = 0): Promise<Running> {
+async function start(h: Home, graceMs = 60_000, port = h.port): Promise<Running> {
   const engine = await startEngine({
     home: h.home,
     configDir: h.configDir,
@@ -462,3 +468,11 @@ test("a dispatch pass behind a restart finds the slot taken", async () => {
   expect(unfinished(r).map((x) => x.ticket)).toEqual(["DASH-1"]);
   expect(r.engine.store.ticket("dash", "DASH-2")?.status).toBe("refined");
 });
+
+/** A TCP port that is free now. */
+function freePort(): number {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = server.port as number;
+  server.stop(true);
+  return port;
+}
