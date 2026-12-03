@@ -1510,7 +1510,7 @@ shows (`terminal.peek`).
    earlier reviews. Review runs count against `max_reviewers` (§7.4). A
    ticket gets one review run each time it enters the state; one that fails
    or stops shows as `agent_stopped` and isn't started again by itself
-   (D?).
+   (D65).
 2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
    `board review submit <KEY> --file review.json`.
 3. The engine validates it:
