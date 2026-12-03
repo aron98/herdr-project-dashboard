@@ -1,0 +1,231 @@
+/**
+ * The Ticket page (§3.4, §3.1 Ticket dialog): Details with Save, Revert and
+ * the engine's problems under their fields; the markdown body without raw
+ * HTML; Dependencies; the Review tab's rounds and decisions, an approval
+ * among them; Runs and History; live updates; the phone layout.
+ */
+import { expect, test } from "@playwright/test";
+import {
+  AUTH,
+  createProject,
+  createTicket,
+  expectNoSidewaysScroll,
+  open,
+  read,
+  seed,
+  signIn,
+} from "./support.ts";
+
+const BODY = [
+  "## Description",
+  "",
+  "Show the **pulse** in a `drawer`. <b>raw</b> <script>window.pwned = true</script>",
+  "",
+  "[a link](javascript:alert(1)) and [the spec](https://example.com/spec)",
+  "",
+  "## Acceptance criteria",
+  "",
+  "- [ ] It works",
+  "- [x] It is fast",
+  "",
+].join("\n");
+
+interface Detail {
+  ticket: { key: string; title: string; status: string; labels?: string[] };
+}
+
+test("details: the body as markdown without raw HTML; edit, save and revert", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Show the pulse", body: BODY });
+  await signIn(page);
+  await open(page, `/tickets/${key}`);
+
+  const ticket = page.getByTestId("ticket");
+  await expect(ticket.getByRole("heading", { level: 1 })).toContainText("Show the pulse");
+  await expect(page.getByTestId("status")).toHaveText("todo");
+  await expect(ticket.getByRole("link", { name: slug })).toHaveAttribute(
+    "href",
+    `/projects/${slug}`,
+  );
+
+  // The body is markdown; HTML in it stays text, and unsafe links aren't links.
+  const body = ticket.locator(".markdown.body");
+  await expect(body.locator("strong")).toHaveText("pulse");
+  await expect(body.locator("code")).toHaveText("drawer");
+  await expect(body).toContainText("<b>raw</b>");
+  await expect(body.locator("b, script")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as { pwned?: boolean }).pwned)).toBeUndefined();
+  await expect(body.getByRole("link", { name: "the spec" })).toHaveAttribute(
+    "href",
+    "https://example.com/spec",
+  );
+  await expect(body.getByRole("link", { name: "a link" })).toHaveCount(0);
+  await expect(body.locator('input[type="checkbox"]')).toHaveCount(2);
+  await expect(body.locator('input[type="checkbox"]').nth(1)).toBeChecked();
+  await expectNoSidewaysScroll(page);
+
+  // An edit marks the tab and enables Save; Revert drops it.
+  const title = page.getByLabel("Title");
+  const save = page.getByRole("button", { name: "Save" });
+  await expect(save).toBeDisabled();
+  await title.fill("Show the pulse rows");
+  await expect(page.getByRole("link", { name: "Details •" })).toBeVisible();
+  await page.getByRole("button", { name: "Revert" }).click();
+  await expect(title).toHaveValue("Show the pulse");
+  await expect(page.getByRole("link", { name: "Details", exact: true })).toBeVisible();
+
+  // Save sends the changed fields; text that stands for the same value is no edit.
+  await title.fill("Show the pulse rows");
+  await page.getByLabel("Labels").fill("web,  pulse");
+  await page.getByLabel("Priority").selectOption("1");
+  await save.click();
+  await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
+  await expect(ticket.getByRole("heading", { level: 1 })).toContainText("Show the pulse rows");
+  const saved = await read<Detail & { ticket: { priority?: number } }>(
+    request,
+    `/v1/tickets/${key}`,
+  );
+  expect(saved.ticket).toMatchObject({
+    title: "Show the pulse rows",
+    labels: ["web", "pulse"],
+    priority: 1,
+  });
+  await expect(page.getByLabel("Labels")).toHaveValue("web, pulse");
+  await expect(save).toBeDisabled();
+
+  // The body is edited as text and previewed as markdown.
+  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel("Description").fill("## Description\n\nNow *shorter*.\n");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(ticket.locator(".markdown.body em")).toHaveText("shorter");
+});
+
+test("the engine's problems show under their fields", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Has a problem", body: "Body" });
+  await signIn(page);
+  await open(page, `/tickets/${key}`);
+
+  await page.getByLabel("Parent").fill(`${key.split("-")[0]}-999`);
+  await page.getByRole("button", { name: "Save" }).click();
+  const field = page.locator(".field.invalid");
+  await expect(field).toHaveCount(1);
+  await expect(field).toContainText("Parent");
+  await expect(field.locator(".field-problem")).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Not saved" })).toBeVisible();
+
+  // Editing the field again clears its problems.
+  await page.getByLabel("Parent").fill("");
+  await expect(page.locator(".field.invalid")).toHaveCount(0);
+});
+
+test("fields nobody is editing follow changes made elsewhere", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Before", body: "Body" });
+  await signIn(page);
+  await open(page, `/tickets/${key}`);
+  await expect(page.getByLabel("Title")).toHaveValue("Before");
+  await page.getByLabel("Labels").fill("mine");
+
+  const response = await request.patch(`/v1/tickets/${key}`, {
+    headers: AUTH,
+    data: { title: "After", labels: ["theirs"] },
+  });
+  expect(response.status()).toBe(200);
+  await expect(page.getByLabel("Title")).toHaveValue("After");
+  // The field being edited keeps the person's text.
+  await expect(page.getByLabel("Labels")).toHaveValue("mine");
+});
+
+test("an approval on the Review tab closes the ticket", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Ready for review", body: BODY });
+  await seed(request, "review", { project: slug, key, verdict: "pass" });
+  await signIn(page);
+  await open(page, `/tickets/${key}?tab=review`);
+
+  await expect(page.getByTestId("status")).toHaveText("human_review");
+  const round = page.getByTestId("round-1");
+  await expect(round).toContainText("Round 1");
+  await expect(round).toContainText("✓ pass");
+  await expect(round).toContainText("nit (1)");
+  await expect(round).toContainText("src/a.ts:3");
+  await expect(round).toContainText("Acceptance criteria: 2 of 2 met");
+  await expect(round).toContainText("It works");
+  await expect(round).toContainText("git diff 3f2c1a0 9e8d7b6");
+
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByTestId("status")).toHaveText("done");
+  await expect(page.getByRole("status").filter({ hasText: "Approved" })).toBeVisible();
+  await expect(page.locator(".decisions")).toContainText("Approved after round 1");
+  const detail = await read<Detail>(request, `/v1/tickets/${key}`);
+  expect(detail.ticket.status).toBe("done");
+});
+
+test("Request changes needs a comment and sends it", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Needs work", body: BODY });
+  await seed(request, "review", { project: slug, key, verdict: "reject" });
+  await signIn(page);
+  await open(page, `/tickets/${key}?tab=review`);
+
+  const round = page.getByTestId("round-1");
+  await expect(round).toContainText("✕ reject");
+  await expect(round).toContainText("major (1)");
+  await expect(round.locator(".detail strong")).toHaveText("one short");
+  await expect(round.locator(".detail")).toContainText("<b>not bold</b>");
+  await expect(round).toContainText("Acceptance criteria: 0 of 2 met");
+
+  await page.getByRole("button", { name: "Request changes" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Write what to change" })).toBeVisible();
+  await expect(page.getByTestId("status")).toHaveText("human_review");
+
+  await page.getByLabel("Comment").fill("Use the event feed, **not** a timer.");
+  await page.getByRole("button", { name: "Request changes" }).click();
+  await expect(page.getByTestId("status")).toHaveText("in_progress");
+  const decisions = page.locator(".decisions");
+  await expect(decisions).toContainText("Changes requested after round 1");
+  await expect(decisions.locator("strong")).toHaveText("not");
+});
+
+test("dependencies link to their tickets; runs and history", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const first = await createTicket(request, slug, { title: "Lay the ground", body: "Body" });
+  const second = await createTicket(request, slug, {
+    title: "Build on it",
+    body: "Body",
+    depends_on: [first],
+  });
+  await signIn(page);
+  await open(page, `/tickets/${second}?tab=dependencies`);
+
+  await expect(page.getByLabel("Depends on")).toHaveValue(first);
+  const dependsOn = page.locator(".related", { hasText: "Depends on" });
+  await expect(dependsOn).toContainText("1 not done");
+  await dependsOn.getByRole("link", { name: first }).click();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${first}$`));
+  await expect(page.getByTestId("ticket").getByRole("heading", { level: 1 })).toContainText(
+    "Lay the ground",
+  );
+  await page.getByRole("link", { name: "Dependencies" }).click();
+  await expect(page.locator(".related", { hasText: "Needed by" })).toContainText(second);
+
+  await page.getByRole("link", { name: "Runs" }).click();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${first}\\?tab=runs$`));
+  await expect(page.getByText("No runs yet.")).toBeVisible();
+
+  await page.getByRole("link", { name: "History" }).click();
+  await expect(page.getByTestId("history")).toContainText("created in todo");
+  await expectNoSidewaysScroll(page);
+});
+
+test("an unknown ticket says so", async ({ page }) => {
+  await signIn(page);
+  await open(page, "/tickets/NOPE-404");
+  await expect(page.getByRole("alert")).toContainText("There is no ticket NOPE-404");
+});
