@@ -1567,13 +1567,15 @@ Details:
   `<worktree_root>/<project>/plan-<run id>`, detached at the base (no
   branch), and writes `.board/request.md` (the prompt) into it, excluded
   from git like `.board/ticket.md`. The run's terminal has no `board.ticket`
-  label and the tab `plan`; `BOARD_TICKET` is empty. The run records its
-  `prompt`. A planning run counts against `max_agents` (§7.4): when the
-  project or the node is full, `board plan` is refused (409
+  label and the tab `plan`; `BOARD_TICKET` is empty, and `BOARD_URL` is
+  the engine's URL as that node reaches it, as for any run (§7.6). The
+  run records its `prompt`. A planning run counts against `max_agents`
+  (§7.4): when the project or the node is full, `board plan` is refused (409
   `at_capacity`) instead of waiting. It starts in the dispatcher's turn,
   as passes and restarts do, so no two of them can take the same free
   slot. A failure after the run is
-  recorded fails it, as for an implementation run (§7.6).
+  recorded fails it, as for an implementation run (§7.6); so does a
+  worker that couldn't reach the engine's loopback address.
 - **The draft:** `board draft submit --file draft.json` posts the file's
   `{ tickets }` with the run token. Each ticket has `ref` (unique in the
   draft, an id), `type`, `title`, `body` (the description and its

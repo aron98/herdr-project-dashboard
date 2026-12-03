@@ -103,6 +103,9 @@ export async function startPlanRun(
     { token },
   );
   try {
+    // A loopback engine URL fails a run on a worker (§7.6), as for implementation runs.
+    const engineUrl =
+      typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
     const profile = resolveProfile(PLANNER_PROFILE, store.global, project);
     if (!profile) throw new Error(`no agent profile named ${PLANNER_PROFILE}`);
     if (profile.sandbox !== "none") {
@@ -125,7 +128,7 @@ export async function startPlanRun(
     const terminal: TerminalInfo = await runtime.start(node.name, runArgv(profile, task), {
       cwd: checkout.worktree,
       labels: runLabels(run),
-      env: runEnv(run, token, options.engineUrl),
+      env: runEnv(run, token, engineUrl),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,
