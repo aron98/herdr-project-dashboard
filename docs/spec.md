@@ -300,7 +300,8 @@ a tab (`props: {project}`).
 - **Saving** writes `projects/<slug>/workflow.toml` through the API
   (`PUT /v1/projects/:slug/workflow`), which validates again. Unsaved changes
   are kept while the tab is open and discarded on close after a confirmation
-  in the tab itself.
+  in the tab itself: the editor's Close button asks; the app's own tab
+  controls can't be stopped by a mod and close without asking.
 - **Default and overrides:** a project without its own workflow shows the
   effective workflow read-only, with a button **Customise for this project**
   that copies it into the project's file.
