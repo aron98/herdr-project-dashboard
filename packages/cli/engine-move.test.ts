@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Run } from "@herdr-board/core";
+import { parseGlobalConfig, type Run } from "@herdr-board/core";
 import { git, Store } from "@herdr-board/engine";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
@@ -205,6 +205,15 @@ async function move(...extra: string[]): Promise<Result> {
   });
 }
 
+/** `board --json engine move --to homelab`, the node's config in place. */
+async function moveJson(): Promise<Result> {
+  const bin = await engineBinary();
+  return board(["--json", "engine", "move", "--to", "homelab", "--bin", bin], {
+    exec,
+    fetch: nodeFetch,
+  });
+}
+
 /** A run that ended, as the engine records it (§7.8). */
 const FINISHED_RUN: Run = {
   id: "r_1",
@@ -364,7 +373,8 @@ describe("board engine move --to <node>", () => {
 
   test("copies the global workflow.toml, and refuses one that differs on the node", async () => {
     await singleNode();
-    const workflow = "# the person's workflow\n";
+    // Without a final newline: copied byte for byte, so moving again finds the same file.
+    const workflow = "# the person's workflow";
     await writeFile(join(configDir, "workflow.toml"), workflow);
     await mkdir(node(".config/herdr-board"), { recursive: true });
     await writeFile(node(".config/herdr-board/workflow.toml"), "# another\n");
@@ -377,6 +387,116 @@ describe("board engine move --to <node>", () => {
     await rm(node(".config/herdr-board/workflow.toml"));
     expect((await move()).code).toBe(0);
     expect(await readFile(node(".config/herdr-board/workflow.toml"), "utf8")).toBe(workflow);
+    const again = await moveJson();
+    expect(again.err).toBe("");
+    expect(JSON.parse(again.out)).toMatchObject({ workflow: "present", engine: "running" });
+  });
+
+  test("carries the global config's settings over; the node keeps its own address", async () => {
+    await singleNode();
+    // Settings the engine here was configured with (written after it started,
+    // so its fake runtime needn't know the worker).
+    const settings = [
+      'data_dir = "~/data"',
+      `bind = "127.0.0.1:${port}"`,
+      'public_url = "http://laptop.example:7317"',
+      "max_agents = 5",
+      'stop_grace = "10m"',
+      'due_warning = "1d"',
+      "[review]",
+      'human = "always"',
+      "[agents.fast]",
+      'argv = ["claude", "--fast"]',
+      "[inbox.weights]",
+      "agent_blocked = 9",
+      "[nodes.self]",
+      'roles = ["control", "worker"]',
+      "[nodes.gpu-box]",
+      'roles = ["worker"]',
+      "",
+    ].join("\n");
+    await writeFile(join(configDir, "config.toml"), settings);
+    const result = await move("--bind", "100.64.0.5:7317");
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    expect(result.out).toContain("Carried the settings of");
+
+    const text = await readFile(node(".config/herdr-board/config.toml"), "utf8");
+    const there = parseGlobalConfig(text);
+    if (!there.ok) throw new Error(JSON.stringify(there.issues));
+    expect(there.value).toEqual({
+      // The node's own, as install wrote them.
+      data_dir: "~/.local/share/herdr-board",
+      bind: "100.64.0.5:7317",
+      // This machine's settings.
+      max_agents: 5,
+      stop_grace: "10m",
+      due_warning: "1d",
+      review: { human: "always" },
+      agents: { fast: { argv: ["claude", "--fast"] } },
+      inbox: { weights: { agent_blocked: 9 } },
+      nodes: { self: { roles: ["control", "worker"] }, "gpu-box": { roles: ["worker"] } },
+    });
+    // The file install wrote is kept beside it.
+    expect(await readFile(node(".config/herdr-board/config.toml.before-move"), "utf8")).toContain(
+      'bind = "100.64.0.5:7317"',
+    );
+
+    // Moving again finds the same settings and changes nothing.
+    const again = await moveJson();
+    expect(again.err).toBe("");
+    expect(JSON.parse(again.out)).toMatchObject({ settings: "same", engine: "running" });
+    expect(await readFile(node(".config/herdr-board/config.toml"), "utf8")).toBe(text);
+  });
+
+  test("refuses a node config with other settings, before stopping anything", async () => {
+    await singleNode();
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"\nbind = "127.0.0.1:${port}"\nmax_agents = 5\n[review]\nhuman = "always"\n`,
+    );
+    await mkdir(node(".config/herdr-board"), { recursive: true });
+    const nodeConfig = 'bind = "100.64.0.5:7317"\nmax_agents = 2\n';
+    await writeFile(node(".config/herdr-board/config.toml"), nodeConfig);
+    const result = await move();
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("config.toml on homelab has other settings");
+    expect(result.err).toContain("(max_agents, review)");
+    expect(engine).toBeDefined();
+    expect(await readFile(node(".config/herdr-board/config.toml"), "utf8")).toBe(nodeConfig);
+  });
+
+  test("when the copy fails after the engine here stopped, says how to go on", async () => {
+    await singleNode();
+    const failingCopy = async (argv: readonly string[], opts: { input?: string } = {}) =>
+      argv[0] === "scp" && String(argv.at(-1)).endsWith("data.bundle")
+        ? { code: 1, stdout: "", stderr: "scp: disk full" }
+        : exec(argv, opts);
+    const result = await board(
+      [
+        "engine",
+        "move",
+        "--to",
+        "homelab",
+        "--bin",
+        await engineBinary(),
+        "--bind",
+        "100.64.0.5:7317",
+      ],
+      { exec: failingCopy, fetch: nodeFetch },
+    );
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("scp: disk full");
+    expect(result.err).toContain("The engine here is stopped and client.toml still points here");
+    expect(result.err).toContain("board engine move --to homelab again");
+    expect(result.err).toContain("board engine start");
+    expect(engine).toBeUndefined();
+
+    // Running it again finishes the move.
+    const again = await move();
+    expect(again.err).toBe("");
+    expect(again.code).toBe(0);
+    expect((await contents(node(NODE_DATA))).tickets).toHaveLength(3);
   });
 
   test("refuses while runs are in progress, before touching the node", async () => {

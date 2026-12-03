@@ -8,7 +8,11 @@
  * 2. Prepares the node as `board engine install` does (binary, config,
  *    start script and startup entry), and checks that its data folder is
  *    empty, holds only what an engine without projects made, or already
- *    holds this history (an earlier move).
+ *    holds this history (an earlier move). The node's global config must
+ *    hold this machine's settings (agent profiles, `[review]`, limits,
+ *    `[nodes.*]` …), or none, so they are carried over; only where the
+ *    engine is reached and its data folder are the node's own
+ *    ({@link planNodeConfig}).
  * 3. Stops the engine here (its terminal is hung up, and it commits what is
  *    pending as it stops), then opens the data folder once to commit what
  *    changed while nothing watched (§5.6), which also shows that no engine
@@ -16,17 +20,26 @@
  * 4. Copies the data folder to the node: its history as a git bundle, which
  *    the node clones (the push), and `runtime/` (run records, inbox, state
  *    entries, schedules, attach sessions), which git doesn't hold. The
- *    global `workflow.toml` goes too. A folder already there is moved aside,
- *    never deleted.
+ *    global `workflow.toml` is copied as it is. A folder already there is
+ *    moved aside, never deleted.
  * 5. Starts the engine there and makes this machine its client, as
  *    `install` does.
  *
  * Running it again after a move copies nothing: the node holds the history.
+ * When a step after the engine here stopped fails, the error says how to go
+ * on: run the move again, or start the engine here.
  */
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONFIG_DEFAULTS, isRunInProgress, type Run } from "@herdr-board/core";
+import {
+  CONFIG_DEFAULTS,
+  formatGlobalConfig,
+  type GlobalConfig,
+  isRunInProgress,
+  parseGlobalConfig,
+  type Run,
+} from "@herdr-board/core";
 import {
   DataFolder,
   EngineLockedError,
@@ -44,6 +57,7 @@ import { CliError } from "../client.ts";
 import type { CliContext } from "../context.ts";
 import { ENGINE_LABEL } from "./engine.ts";
 import {
+  CONFIG,
   connectClient,
   installSummary,
   type Node,
@@ -60,9 +74,11 @@ export const MOVE_USAGE = `Usage: board engine move --to <node> [--bin <path>] [
 Moves the engine from this machine to an always-on node (spec §4.5): installs
 it there as board engine install does, stops the engine here, copies the data
 folder there (its git history, and runtime/ with the run records and the
-inbox) with the global workflow.toml, starts the engine there and points
-client.toml at it. Refused while runs are in progress, or when the node's
-data folder holds other data. The data folder here is kept as it was.
+inbox) with the global workflow.toml and the settings of config.toml, starts
+the engine there and points client.toml at it. Refused while runs are in
+progress, when the node's data folder holds other data, or when its
+config.toml or workflow.toml has other settings. The data folder here is
+kept as it was.
 
 --to    The node, as ssh reaches it (a host, user@host or a Host from
         ~/.ssh/config); it must log in with a key and have git.
@@ -85,7 +101,11 @@ const DEFAULT_STOP_POLL_MS = 250;
 export type NodeDataState =
   /** Missing or empty. */
   | "empty"
-  /** An engine's folder without projects (`board engine install` started one there). */
+  /**
+   * Not empty, but without projects: what an engine `board engine install`
+   * started made, or anything else without `projects/` content. It is moved
+   * aside, never deleted.
+   */
   | "fresh"
   /** It holds this machine's history already (an earlier move). */
   | "moved"
@@ -101,6 +121,7 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
 
   // 1. This machine.
   const global = await loadGlobalConfig(context.configDir);
+  const configPath = join(context.configDir, "config.toml");
   const dataDir = expandHome(global.data_dir ?? CONFIG_DEFAULTS.data_dir, context.home);
   if (!(await isDirectory(join(dataDir, ".git")))) {
     throw new CliError(`${dataDir} isn't a data folder (no git repository there); nothing to move`);
@@ -127,6 +148,22 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
         "(or remove the one on the node) and run board engine move again",
     );
   }
+  const config = planNodeConfig(global, prepared.global);
+  if (config.action === "differs") {
+    throw new CliError(
+      `~/${CONFIG} on ${name} has other settings than ${configPath} (${config.keys.join(", ")}); ` +
+        `make them the same (only ${NODE_OWN.join(", ")} may differ) and run board engine move again`,
+    );
+  }
+  if (config.action === "carry") {
+    await copyText(node, config.text, CONFIG, { keepOld: true });
+    prepared.global = config.config;
+    say(
+      `Carried the settings of ${configPath} (${config.keys.join(", ")}) over to ~/${CONFIG} on ` +
+        `${name}; ${NODE_OWN.join(", ")} are the node's own` +
+        ` (the file it replaced is ~/${CONFIG}${BEFORE_MOVE})`,
+    );
+  }
 
   // 3. The engine here.
   const stopped = await stopLocalEngine(context, global, dataDir, workflowPath, workflow);
@@ -145,54 +182,158 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
     );
   }
 
-  // 4. The data folder on the node.
-  const state = await nodeDataState(node, remoteDir, localHead);
-  let copied = false;
-  let movedAside: string | null = null;
-  if (state === "moved") {
-    say(`${name}:${remoteDir} holds this history already; nothing copied`);
-  } else if (state === "other") {
-    throw otherData(name, remoteDir);
-  } else {
-    movedAside = await copyDataFolder(prepared, dataDir, remoteDir, localHead);
-    copied = true;
-    say(`Copied ${dataDir} to ${name}:${remoteDir} (history and runtime/)`);
-    if (movedAside) say(`The folder that was there is now ${name}:${movedAside}`);
-  }
-  let workflowCopied = false;
-  if (workflow !== undefined && nodeWorkflow === undefined) {
-    await node.sh(
-      `mkdir -p "$HOME/.config/herdr-board"\n` +
-        `cat > "$HOME/${NODE_WORKFLOW}" <<'BOARD_EOF'\n${workflow}${workflow.endsWith("\n") ? "" : "\n"}BOARD_EOF\n`,
-      `writing ~/${NODE_WORKFLOW}`,
-    );
-    workflowCopied = true;
-    say(`Copied ${workflowPath} to ${name}:~/${NODE_WORKFLOW}`);
-  }
+  try {
+    // 4. The data folder on the node.
+    const state = await nodeDataState(node, remoteDir, localHead);
+    let copied = false;
+    let movedAside: string | null = null;
+    if (state === "moved") {
+      say(`${name}:${remoteDir} holds this history already; nothing copied`);
+    } else if (state === "other") {
+      throw otherData(name, remoteDir);
+    } else {
+      movedAside = await copyDataFolder(prepared, dataDir, remoteDir, localHead);
+      copied = true;
+      say(`Copied ${dataDir} to ${name}:${remoteDir} (history and runtime/)`);
+      if (movedAside) say(`The folder that was there is now ${name}:${movedAside}`);
+    }
+    let workflowCopied = false;
+    if (workflow !== undefined && nodeWorkflow === undefined) {
+      // Copied byte for byte, so the next move finds the same file.
+      await copyText(node, workflow, NODE_WORKFLOW, { keepOld: false });
+      workflowCopied = true;
+      say(`Copied ${workflowPath} to ${name}:~/${NODE_WORKFLOW}`);
+    }
 
-  // 5. The engine there, and this machine as its client.
-  const engine = await startOnNode(prepared, context, say, {
-    restart: copied || workflowCopied,
-  });
-  const local = await connectClient(context, prepared, engine.token, say);
-  say(
-    `The engine now runs on ${name}. ${dataDir} here is kept as it was; don't start the ` +
-      "engine here again (board engine start) unless you move back.",
-  );
-  if (context.json) {
-    context.out(
-      JSON.stringify({
-        ...installSummary(prepared, engine, local),
-        data_dir: remoteDir,
-        data: copied ? "copied" : "present",
-        moved_aside: movedAside,
-        head: localHead,
-        workflow: workflowCopied ? "copied" : workflow === undefined ? null : "present",
-        local_engine: stopped > 0 ? "stopped" : "not running",
-      }),
+    // 5. The engine there, and this machine as its client.
+    const engine = await startOnNode(prepared, context, say, {
+      restart: copied || workflowCopied || config.action === "carry",
+    });
+    const local = await connectClient(context, prepared, engine.token, say);
+    say(
+      `The engine now runs on ${name}. ${dataDir} here is kept as it was; don't start the ` +
+        "engine here again (board engine start) unless you move back.",
     );
+    if (context.json) {
+      context.out(
+        JSON.stringify({
+          ...installSummary(prepared, engine, local),
+          data_dir: remoteDir,
+          data: copied ? "copied" : "present",
+          moved_aside: movedAside,
+          head: localHead,
+          workflow: workflowCopied ? "copied" : workflow === undefined ? null : "present",
+          settings: config.action === "carry" ? "carried" : "same",
+          local_engine: stopped > 0 ? "stopped" : "not running",
+        }),
+      );
+    }
+  } catch (error) {
+    // The engine here is stopped: say how to go on.
+    throw stoppedHere(error, name, dataDir);
   }
   return 0;
+}
+
+/**
+ * Settings that are the node's own: where its engine listens and is reached,
+ * and its data folder. Every other setting of the global config is carried
+ * over.
+ */
+export const NODE_OWN = [
+  "data_dir",
+  "bind",
+  "public_url",
+  "allow_public_bind",
+  "tls_cert",
+  "tls_key",
+] as const satisfies readonly (keyof GlobalConfig)[];
+
+/** Where a file the move replaced on the node is kept, after its name. */
+const BEFORE_MOVE = ".before-move";
+
+/** What to do with the node's global config, as {@link planNodeConfig} decides. */
+export type NodeConfigPlan =
+  /** It holds this machine's settings already. */
+  | { action: "same" }
+  /** It holds none of its own: write `text`, this machine's settings with the node's own. */
+  | { action: "carry"; config: GlobalConfig; text: string; keys: string[] }
+  /** It holds other settings (`keys`); the move is refused. */
+  | { action: "differs"; keys: string[] };
+
+/**
+ * Compares this machine's global config with the node's, leaving out the
+ * {@link NODE_OWN} settings. A node config with nothing else (as `install`
+ * writes it) takes this machine's settings; one with the same settings is
+ * kept; one with other settings is a person's, and the move is refused.
+ */
+export function planNodeConfig(local: GlobalConfig, node: GlobalConfig): NodeConfigPlan {
+  const localSettings = settingsOf(local);
+  const nodeSettings = settingsOf(node);
+  const keys = [...new Set([...Object.keys(localSettings), ...Object.keys(nodeSettings)])]
+    .filter((key) => !Bun.deepEquals(localSettings[key], nodeSettings[key]))
+    .sort();
+  if (keys.length === 0) return { action: "same" };
+  if (Object.keys(nodeSettings).length > 0) return { action: "differs", keys };
+  const own: Record<string, unknown> = {};
+  for (const key of NODE_OWN) if (node[key] !== undefined) own[key] = node[key];
+  const config = { ...own, ...localSettings } as GlobalConfig;
+  const text =
+    "# The board's global config (spec §12.1). board engine move carried its settings\n" +
+    `# over from the machine the engine ran on before; ${NODE_OWN.join(", ")}\n` +
+    "# are this node's own.\n" +
+    formatGlobalConfig(config);
+  const parsed = parseGlobalConfig(text);
+  if (!parsed.ok)
+    throw new Error(`the carried config doesn't read back: ${parsed.issues[0]?.message}`);
+  return { action: "carry", config: parsed.value, text, keys };
+}
+
+function settingsOf(config: GlobalConfig): Record<string, unknown> {
+  const settings: Record<string, unknown> = { ...config };
+  for (const key of NODE_OWN) delete settings[key];
+  return settings;
+}
+
+/**
+ * The error of a step after the engine here stopped, with how to go on: the
+ * engine here is stopped and `client.toml` still points here.
+ */
+function stoppedHere(error: unknown, node: string, dataDir: string): CliError {
+  const message = error instanceof Error ? error.message : String(error);
+  return new CliError(
+    `${message}\nThe engine here is stopped and client.toml still points here, so no engine ` +
+      `is running for this board. Run board engine move --to ${node} again to finish the move ` +
+      `(it picks up where it stopped), or board engine start to run the engine here again on ` +
+      `${dataDir}.`,
+  );
+}
+
+/**
+ * Writes `text` byte for byte to a path from the node's home folder, through
+ * `scp` and a file next to it that is moved into place. With `keepOld`, a
+ * file already there is kept with {@link BEFORE_MOVE} after its name.
+ */
+async function copyText(
+  node: Node,
+  text: string,
+  path: string,
+  options: { keepOld: boolean },
+): Promise<void> {
+  const local = await mkdtemp(join(tmpdir(), "board-move-"));
+  try {
+    const file = join(local, "file");
+    await writeFile(file, text);
+    const dir = path.slice(0, path.lastIndexOf("/"));
+    await node.sh(`mkdir -p "$HOME/${dir}"\nrm -f "$HOME/${path}.new"\n`, `making ~/${dir}`);
+    await node.copy(file, `${path}.new`);
+    const keep = options.keepOld
+      ? `if [ -f "$HOME/${path}" ]; then cp -p "$HOME/${path}" "$HOME/${path}${BEFORE_MOVE}"; fi\n`
+      : "";
+    await node.sh(`${keep}mv -f "$HOME/${path}.new" "$HOME/${path}"\n`, `writing ~/${path}`);
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
 }
 
 function otherData(node: string, dir: string): CliError {
