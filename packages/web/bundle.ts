@@ -40,6 +40,8 @@ export async function buildWebBundle(): Promise<WebBundle> {
     entrypoints: [ENTRY],
     target: "browser",
     format: "esm",
+    // The terminal view (xterm.js) is its own chunk, loaded by the agent page only.
+    splitting: true,
     minify: true,
     naming: {
       entry: `${ASSETS_DIR}/[name]-[hash].[ext]`,

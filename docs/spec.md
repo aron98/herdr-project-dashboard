@@ -428,9 +428,12 @@ sets a session cookie (§13.2) so the token isn't stored in the browser.
 
 **Implementation constraints:** TypeScript with Preact, built with Bun into
 static files that are embedded in the engine binary; the terminal view uses
-xterm.js. No other runtime dependencies, no external requests (fonts and
-scripts are bundled), and a page weight under 300 kB compressed without the
-terminal view.
+xterm.js and its fit addon, in a chunk only the agent page loads. No other
+runtime dependencies, no external requests (fonts and scripts are bundled),
+and a page weight under 300 kB compressed without the terminal view. The
+terminal view keeps to the strict Content-Security-Policy (§15): xterm.js's
+styles are applied through a constructed stylesheet, not inline `<style>`
+elements.
 
 ---
 
