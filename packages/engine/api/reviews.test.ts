@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Review, ReviewSubmission, Run } from "@herdr-board/core";
+import type { GlobalConfig, Review, ReviewSubmission, Run } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
@@ -20,9 +20,10 @@ const HUMAN = "human-token-0123456789";
 const REVIEWER = "reviewer-token-0123456789";
 const IMPLEMENTER = "implementer-token-0123456789";
 const NOW = new Date("2026-12-01T12:00:00Z");
-const topology = Topology.fromConfig({
+const GLOBAL: GlobalConfig = {
   nodes: { self: { roles: ["control"] }, "gpu-box": { roles: ["worker"] } },
-});
+};
+const topology = Topology.fromConfig(GLOBAL);
 
 function ticket(key: string, status: string): string {
   return [
@@ -96,14 +97,19 @@ beforeEach(async () => {
 
 /** Opens the store on `dir` and the API on it. */
 async function openStore(): Promise<void> {
-  store = await Store.open({ dataDir: dir, watch: false });
+  store = await Store.open({ dataDir: dir, global: GLOBAL, watch: false });
   submitted = [];
   const context: ApiContext = {
     store,
     startedAt: NOW,
     feed: DEFAULT_FEED_OPTIONS,
     now: () => NOW,
-    runtime: new FakeRuntime({ topology }),
+    // A node whose clone already has the branch's changes on main (§8.5).
+    runtime: new FakeRuntime({ topology }).onExec((_node, argv) => {
+      if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+      if (argv.includes("rev-parse")) return { stdout: "9e8d7b6\n" };
+      return {};
+    }),
     tracker: { submitted: (id) => void submitted.push(id) },
   };
   handle = createHandler(
