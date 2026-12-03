@@ -17,6 +17,7 @@ import {
   WORKFLOW_USAGE,
   workflowCommand,
 } from "./commands/board.ts";
+import { draftCommand, planCommand } from "./commands/draft.ts";
 import { engineCommand, initCommand } from "./commands/engine.ts";
 import { modsCommand } from "./commands/mods.ts";
 import { nodesCommand } from "./commands/nodes.ts";
@@ -34,6 +35,8 @@ Commands:
   inbox [dismiss <id>]       The ranked inbox
   workflow show | validate <project>
   schedule list | show | new | edit | enable | disable | delete
+  plan <project> "<prompt>"  Start a planning run that drafts tickets
+  draft submit | show | accept | discard
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
   attach <KEY>               The ticket's agent terminal here (ctrl+\\ detaches)
   nodes connect              Show the workers' agents in the Herdr app here
@@ -59,6 +62,8 @@ const COMMANDS: Record<string, Command> = {
   submit: submitCommand,
   attach: attachCommand,
   nodes: nodesCommand,
+  plan: planCommand,
+  draft: draftCommand,
   mods: modsCommand,
 };
 
