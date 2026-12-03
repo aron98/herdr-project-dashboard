@@ -59,9 +59,9 @@ with a newer binary to upgrade: the engine restarts, agent runs keep going.
 /** The SSH options for every call: never ask for a password (spike S6). */
 const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
 /** The node's paths, from its home folder. */
-const BIN = ".local/bin/board-engine";
-const START_SCRIPT = ".local/bin/board-engine-start";
-const CONFIG = ".config/herdr-board/config.toml";
+export const BIN = ".local/bin/board-engine";
+export const START_SCRIPT = ".local/bin/board-engine-start";
+export const CONFIG = ".config/herdr-board/config.toml";
 const TOKEN = ".config/herdr-board/token";
 const SYSTEMD_UNIT = ".config/systemd/user/board-engine.service";
 const SYSTEMD_WANTS = ".config/systemd/user/default.target.wants/board-engine.service";
@@ -81,6 +81,8 @@ export interface NodeFacts {
   arch: string;
   /** herdr-core's `hc`, with its full path; empty when it isn't installed. */
   hc: string;
+  /** git, with its full path; empty when it isn't installed (`board engine move` needs it). */
+  git: string;
   /** Linux: `loginctl`'s `Linger` for the user. */
   linger: string;
   /** The SHA-256 of the installed engine binary; empty when there is none. */
@@ -102,6 +104,15 @@ export function shQuote(value: string): string {
 }
 
 /**
+ * Shell lines that end the terminal named board-engine (and nothing else)
+ * through `$HC`: keep off, kill, remove.
+ */
+export const STOP_ENGINE = `"$HC" keep board-engine --off >/dev/null 2>&1
+"$HC" kill board-engine >/dev/null 2>&1
+"$HC" rm board-engine >/dev/null 2>&1
+`;
+
+/**
  * The node's start script: ends the engine terminal an earlier start left
  * (after a reboot herdr-core has given it a shell, after an upgrade it runs
  * the old binary) and starts the engine as a kept terminal without a parent,
@@ -117,10 +128,7 @@ export function startScript(hc: string): string {
 PATH="$HOME/.local/bin:$PATH"
 export PATH
 HC=${shQuote(hc)}
-"$HC" keep board-engine --off >/dev/null 2>&1
-"$HC" kill board-engine >/dev/null 2>&1
-"$HC" rm board-engine >/dev/null 2>&1
-exec "$HC" run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd "$HOME" -- "$HOME/${BIN}"
+${STOP_ENGINE}exec "$HC" run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd "$HOME" -- "$HOME/${BIN}"
 `;
 }
 
@@ -180,7 +188,7 @@ export function nodeConfig(bind: string): string {
 }
 
 /** Runs shell scripts on the node and copies files to it, over SSH. */
-class Node {
+export class Node {
   constructor(
     readonly name: string,
     private readonly exec: Exec,
@@ -211,7 +219,7 @@ class Node {
   }
 }
 
-function why(result: ExecResult): string {
+export function why(result: ExecResult): string {
   const text = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-5).join("\n");
   return text || `exit code ${result.code}`;
 }
@@ -221,6 +229,7 @@ echo "home=$HOME"
 echo "os=$(uname -s)"
 echo "arch=$(uname -m)"
 echo "hc=$(command -v hc || true)"
+echo "git=$(command -v git || true)"
 if [ "$(uname -s)" = Linux ]; then
   echo "linger=$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null || true)"
 fi
@@ -251,6 +260,7 @@ async function probe(node: Node): Promise<NodeFacts> {
     os: facts.get("os") ?? "",
     arch: facts.get("arch") ?? "",
     hc: facts.get("hc") ?? "",
+    git: facts.get("git") ?? "",
     linger: facts.get("linger") ?? "",
     engineSha256: facts.get("engine_sha256") ?? "",
     configExists: facts.get("config") === "yes",
@@ -262,9 +272,50 @@ export async function engineInstall(argv: readonly string[], context: CliContext
   positionals(args, [], INSTALL_USAGE);
   const name = args.strings.get("on");
   if (!name) throw new UsageError(`engine install needs --on <node>\n\n${INSTALL_USAGE}`);
-  const say = (text: string) => {
+  const say = sayFor(context);
+  const prepared = await prepareNode(name, args, context, say);
+  const engine = await startOnNode(prepared, context, say, { restart: false });
+  const local = await connectClient(context, prepared, engine.token, say);
+  if (context.json) {
+    context.out(JSON.stringify({ ...installSummary(prepared, engine, local) }));
+  }
+  return 0;
+}
+
+/** Prints progress unless `--json` was given. */
+export function sayFor(context: CliContext): (text: string) => void {
+  return (text) => {
     if (!context.json) context.out(text);
   };
+}
+
+/** What {@link prepareNode} found and did on the node. */
+export interface PreparedNode {
+  node: Node;
+  facts: NodeFacts;
+  target: EngineTarget;
+  /** The installed engine's version. */
+  version: string;
+  binaryChanged: boolean;
+  /** The node's global config. */
+  global: GlobalConfig;
+  /** The engine's address from this machine. */
+  url: string;
+  /** The startup entry, from the node's home folder. */
+  startup: string;
+}
+
+/**
+ * Steps 1 to 4: checks the node, installs the binary, creates the node's
+ * config if it is missing, and writes the start script and startup entry.
+ * Starts nothing.
+ */
+export async function prepareNode(
+  name: string,
+  args: ParsedArgs,
+  context: CliContext,
+  say: (text: string) => void,
+): Promise<PreparedNode> {
   const node = new Node(name, context.exec ?? spawnExec);
 
   // 1. The node.
@@ -327,47 +378,82 @@ export async function engineInstall(argv: readonly string[], context: CliContext
       ? `Startup entry: ~/${startup} (a launchd agent; it runs at login, so keep ${name} logged in)`
       : `Startup entry: ~/${startup} (a systemd user unit, enabled)`,
   );
+  return { node, facts, target, version, binaryChanged, global, url, startup: `~/${startup}` };
+}
 
-  // 5. The engine.
+/** What {@link startOnNode} did. */
+export interface NodeEngine {
+  token: string;
+  engine: "started" | "restarted" | "running";
+}
+
+/**
+ * Step 5: starts (or restarts) the engine on the node unless the same
+ * version answers already and `restart` is false, and waits until it
+ * answers. Only the engine's own terminal is touched.
+ */
+export async function startOnNode(
+  prepared: PreparedNode,
+  context: CliContext,
+  say: (text: string) => void,
+  options: { restart: boolean },
+): Promise<NodeEngine> {
+  const { node, url, version } = prepared;
   const fetcher = context.fetch ?? fetch;
   let token = await remoteToken(node);
   const answering = token ? await health(fetcher, url, token) : undefined;
-  const restart = binaryChanged || answering?.version !== version;
+  const restart = options.restart || prepared.binaryChanged || answering?.version !== version;
   if (restart) {
     await node.sh(`sh "$HOME/${START_SCRIPT}"\n`, "starting board-engine");
-    token = await waitUntilUp(context, node, url, version, facts.hc);
+    token = await waitUntilUp(context, node, url, version, prepared.facts.hc);
     say(
-      `${answering ? "Restarted" : "Started"} board-engine ${version} on ${name}, answering at ${url}`,
+      `${answering ? "Restarted" : "Started"} board-engine ${version} on ${node.name}, answering at ${url}`,
     );
   } else {
-    say(`board-engine ${version} is running on ${name}, answering at ${url}`);
+    say(`board-engine ${version} is running on ${node.name}, answering at ${url}`);
   }
-  if (!token) throw new CliError(`can't read ~/${TOKEN} on ${name}`);
+  if (!token) throw new CliError(`can't read ~/${TOKEN} on ${node.name}`);
+  return { token, engine: restart ? (answering ? "restarted" : "started") : "running" };
+}
 
-  // 6. Token and client config on this machine.
-  const local = await writeClientFiles(context, name, url, token);
+/** Step 6: the token and `client.toml` on this machine. */
+export async function connectClient(
+  context: CliContext,
+  prepared: PreparedNode,
+  token: string,
+  say: (text: string) => void,
+): Promise<ClientFiles> {
+  const local = await writeClientFiles(context, prepared.node.name, prepared.url, token);
   if (local.tokenChanged) {
     say(`Human token (shown once; kept in ${local.tokenPath}):\n  ${token}`);
   }
-  say(`${local.clientChanged ? "Wrote" : "Kept"} ${local.clientPath} (url = ${url})`);
-  if (context.json) {
-    context.out(
-      JSON.stringify({
-        node: name,
-        target,
-        version,
-        binary: binaryChanged ? (facts.engineSha256 ? "replaced" : "copied") : "unchanged",
-        config: facts.configExists ? "kept" : "created",
-        startup: `~/${startup}`,
-        engine: restart ? (answering ? "restarted" : "started") : "running",
-        url,
-        token: local.tokenChanged ? token : null,
-        token_file: local.tokenPath,
-        client_config: local.clientChanged ? "written" : "kept",
-      }),
-    );
-  }
-  return 0;
+  say(`${local.clientChanged ? "Wrote" : "Kept"} ${local.clientPath} (url = ${prepared.url})`);
+  return local;
+}
+
+/** The `--json` answer of `install`, which `move` extends. */
+export function installSummary(
+  prepared: PreparedNode,
+  engine: NodeEngine,
+  local: ClientFiles,
+): Record<string, unknown> {
+  return {
+    node: prepared.node.name,
+    target: prepared.target,
+    version: prepared.version,
+    binary: prepared.binaryChanged
+      ? prepared.facts.engineSha256
+        ? "replaced"
+        : "copied"
+      : "unchanged",
+    config: prepared.facts.configExists ? "kept" : "created",
+    startup: prepared.startup,
+    engine: engine.engine,
+    url: prepared.url,
+    token: local.tokenChanged ? engine.token : null,
+    token_file: local.tokenPath,
+    client_config: local.clientChanged ? "written" : "kept",
+  };
 }
 
 /** The binary to install: `--bin`, else one compiled from this checkout for the target. */
@@ -605,18 +691,21 @@ async function engineEnded(node: Node, hc: string): Promise<string | undefined> 
   return read.stdout.trim();
 }
 
+/** The token file and `client.toml` on this machine, and whether they changed. */
+export interface ClientFiles {
+  tokenPath: string;
+  tokenChanged: boolean;
+  clientPath: string;
+  clientChanged: boolean;
+}
+
 /** Writes the token file and `client.toml` on this machine where they differ. */
 async function writeClientFiles(
   context: CliContext,
   node: string,
   url: string,
   token: string,
-): Promise<{
-  tokenPath: string;
-  tokenChanged: boolean;
-  clientPath: string;
-  clientChanged: boolean;
-}> {
+): Promise<ClientFiles> {
   await mkdir(context.configDir, { recursive: true });
   const tokenPath = join(context.configDir, `${node.replace(/[^A-Za-z0-9._-]/g, "_")}.token`);
   const tokenChanged = (await readOptional(tokenPath))?.trim() !== token;

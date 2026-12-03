@@ -8,5 +8,6 @@ export * from "./keys.ts";
 export * from "./layout.ts";
 export * from "./load.ts";
 export * from "./lock.ts";
+export { loadRuns } from "./records.ts";
 export * from "./store.ts";
 export * from "./watch.ts";
