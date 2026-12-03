@@ -1,6 +1,13 @@
 /** Tests of the peak memory's unit (`memory.ts`). */
 import { describe, expect, test } from "bun:test";
-import { engineMemory, peakRssBytes } from "./memory.ts";
+import {
+  COLLECTION_PAUSE_MS,
+  MAX_COLLECTIONS,
+  type MemoryReading,
+  peakRssBytes,
+  readMemory,
+  settledMemory,
+} from "./memory.ts";
 
 const MiB = 1024 * 1024;
 
@@ -25,9 +32,9 @@ describe("peakRssBytes", () => {
   });
 });
 
-describe("engineMemory", () => {
+describe("readMemory", () => {
   test("this process's peak is in bytes, at least its resident size", () => {
-    const memory = engineMemory();
+    const memory = readMemory();
     expect(memory.peakRss).toBeGreaterThanOrEqual(memory.rss);
     // A unit mix-up would be off by a factor of 1024.
     expect(memory.peakRss).toBeLessThan(memory.rss * 64);
@@ -39,5 +46,76 @@ describe("engineMemory", () => {
     const { maxRSS } = process.resourceUsage();
     expect(maxRSS).toBeLessThan(rss);
     expect(maxRSS * 1024).toBeGreaterThanOrEqual(rss * 0.9);
+  });
+});
+
+describe("settledMemory", () => {
+  /** A process whose resident size after each collection is the next of `sizes`. */
+  function fake(sizes: number[]) {
+    const events: string[] = [];
+    let collected = 0;
+    return {
+      events,
+      collect: () => {
+        collected++;
+        events.push("gc");
+      },
+      read: (): MemoryReading => {
+        const rss = sizes[Math.min(collected, sizes.length) - 1] as number;
+        return { rss, peakRss: 230 * MiB, heapUsed: 20 * MiB };
+      },
+      sleep: async (ms: number) => {
+        events.push(`sleep ${ms}`);
+      },
+    };
+  }
+
+  test("waits, then collects until the resident size stops falling", async () => {
+    const process = fake([180 * MiB, 150 * MiB, 140 * MiB, 139.5 * MiB, 100 * MiB]);
+    const memory = await settledMemory({ settleMs: 1000, ...process });
+    expect(memory).toEqual({
+      rss: 139.5 * MiB,
+      peakRss: 230 * MiB,
+      heapUsed: 20 * MiB,
+      settleMs: 1000,
+      collections: 4,
+    });
+    expect(process.events).toEqual([
+      "sleep 1000",
+      "gc",
+      `sleep ${COLLECTION_PAUSE_MS}`,
+      "gc",
+      `sleep ${COLLECTION_PAUSE_MS}`,
+      "gc",
+      `sleep ${COLLECTION_PAUSE_MS}`,
+      "gc",
+    ]);
+  });
+
+  test("at least two collections, to see that it has settled", async () => {
+    const memory = await settledMemory({ settleMs: 0, ...fake([140 * MiB]) });
+    expect(memory.collections).toBe(2);
+    expect(memory.rss).toBe(140 * MiB);
+  });
+
+  test("stops after the most collections even while it still falls", async () => {
+    const sizes = Array.from({ length: 10 }, (_, i) => (200 - i * 10) * MiB);
+    const memory = await settledMemory({ settleMs: 0, ...fake(sizes) });
+    expect(memory.collections).toBe(MAX_COLLECTIONS);
+    expect(memory.rss).toBe(sizes[MAX_COLLECTIONS - 1] as number);
+  });
+
+  test("a rise counts as settled", async () => {
+    const memory = await settledMemory({ settleMs: 0, ...fake([140 * MiB, 141 * MiB]) });
+    expect(memory.collections).toBe(2);
+    expect(memory.rss).toBe(141 * MiB);
+  });
+
+  test("this process, with Bun's full collection", async () => {
+    const memory = await settledMemory({ settleMs: 10 });
+    expect(memory.settleMs).toBe(10);
+    expect(memory.collections).toBeGreaterThanOrEqual(2);
+    expect(memory.rss).toBeGreaterThan(MiB);
+    expect(memory.peakRss).toBeGreaterThanOrEqual(memory.rss);
   });
 });
