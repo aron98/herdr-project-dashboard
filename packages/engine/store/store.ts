@@ -937,7 +937,9 @@ export class Store {
    * as it is now (a pending hand edit handled first, §5.6) and says how many
    * tickets it makes; `make` builds them from the keys they will get, and
    * may throw to refuse (no key is then used up). The tickets are written
-   * in order, then the draft's file is deleted. Throws
+   * in order, then the draft's file is deleted. A write that fails takes
+   * back the tickets written before it, and the draft stays, so a retry
+   * can't make them twice. Throws
    * {@link UnknownDraftError} for a draft that isn't loaded and
    * {@link InvalidFileError} for one whose file is invalid on disk.
    */
@@ -963,16 +965,55 @@ export class Store {
       if (tickets.map((t) => t.key).join() !== keys.join()) {
         throw new Error(`the new tickets' keys are ${keys.join(", ")}`);
       }
-      for (const ticket of tickets) {
-        const key = await project.counter.next();
-        this.counterWritten(project, key, author);
-        if (key !== ticket.key)
-          throw new Error(`the new ticket's key is ${key}, not ${ticket.key}`);
-        await this.putTicket(slug, ticket, author);
+      const tried: TicketKey[] = [];
+      try {
+        for (const ticket of tickets) {
+          const key = await project.counter.next();
+          this.counterWritten(project, key, author);
+          if (key !== ticket.key)
+            throw new Error(`the new ticket's key is ${key}, not ${ticket.key}`);
+          tried.push(key);
+          await this.putTicket(slug, ticket, author);
+        }
+      } catch (error) {
+        // Take back what was written, so a retried accept can't make the
+        // tickets twice (their keys stay used up). If that fails too, the
+        // draft goes instead: some of its tickets exist.
+        try {
+          await this.unwriteTickets(slug, tried, author);
+        } catch (rollback) {
+          await this.removeDraft(slug, id, author).catch(() => {});
+          throw new Error(
+            `${error instanceof Error ? error.message : String(error)}; taking back the ` +
+              `tickets written failed too (${rollback instanceof Error ? rollback.message : String(rollback)}), ` +
+              `so draft ${id} is deleted`,
+            { cause: error },
+          );
+        }
+        throw error;
       }
       await this.removeDraft(slug, id, author);
       return tickets;
     });
+  }
+
+  /**
+   * Inside the queue: deletes tickets just written by a draft's accept that
+   * failed partway, last first, and forgets them. Their keys stay used up.
+   */
+  private async unwriteTickets(slug: string, keys: readonly TicketKey[], author: Author) {
+    const project = this.get(slug);
+    const entered = this.records.get(slug)?.entered;
+    for (const key of [...keys].reverse()) {
+      const path = this.folder.ticket(slug, key);
+      await rm(path, { force: true });
+      this.known.delete(path);
+      const had = project.tickets.delete(key);
+      entered?.delete(key);
+      await this.recordEntry(slug, key, undefined);
+      this.history.record({ path: this.rel(path), author });
+      if (had) this.changes.record({ kind: "ticket", project: slug, key });
+    }
   }
 
   /**

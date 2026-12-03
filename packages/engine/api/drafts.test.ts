@@ -54,6 +54,7 @@ async function open(
   global: GlobalConfig = {},
   ticket7 = TICKET_7(),
   more: Record<string, string> = {},
+  onError?: () => void,
 ): Promise<void> {
   dir = await tempDir();
   configDir = await tempDir();
@@ -93,6 +94,7 @@ async function open(
     configDir,
     now: () => NOW,
     dispatcher,
+    ...(onError ? { onError } : {}),
   });
 }
 
@@ -473,6 +475,36 @@ describe("accepting and discarding drafts", () => {
     expect(removed()).toBe(true);
     // Accepting twice finds nothing.
     await call("POST", `/v1/drafts/${draft.id}/accept`, undefined, 404);
+  });
+
+  test("a write that fails partway takes back the tickets, so a retry makes each once", async () => {
+    await open({}, TICKET_7(), {}, () => {});
+    const { draft } = await submitted();
+    // The second ticket's write fails, after the first is written.
+    const internals = store as unknown as {
+      putTicket: (slug: string, ticket: Ticket, author: string) => Promise<void>;
+    };
+    const putTicket = internals.putTicket.bind(store);
+    let writes = 0;
+    internals.putTicket = async (...args) => {
+      if (++writes === 2) throw new Error("disk full");
+      return putTicket(...args);
+    };
+    await call("POST", `/v1/drafts/${draft.id}/accept`, undefined, 500);
+    expect(store.tickets("dash").map((t) => t.key)).toEqual(["DASH-7"]);
+    expect(await Bun.file(join(dir, "projects/dash/tickets/DASH-8.md")).exists()).toBe(false);
+    expect(store.drafts("dash").map((d) => d.id)).toEqual([draft.id]);
+    // The retry makes the tickets once, under new keys (the old ones are used up).
+    internals.putTicket = putTicket;
+    const { tickets } = await call<{ tickets: Ticket[] }>("POST", `/v1/drafts/${draft.id}/accept`);
+    expect(tickets.map((t) => t.key)).toEqual(["DASH-10", "DASH-11", "DASH-12"]);
+    expect(store.tickets("dash").map((t) => t.title)).toEqual([
+      "Existing",
+      "Add a health check",
+      "Add /health",
+      "Document /health",
+    ]);
+    expect(store.drafts("dash")).toEqual([]);
   });
 
   test("accept takes the person's edits: titles, bodies, checks and dependencies", async () => {
