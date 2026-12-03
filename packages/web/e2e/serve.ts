@@ -12,8 +12,7 @@ import { join } from "node:path";
 // on the engine without a cycle in the workspace's node_modules.
 import { Store, startServer } from "../../engine/index.ts";
 import { buildWebBundle } from "../bundle.ts";
-
-export const E2E_TOKEN = "e2e-human-token-0123456789";
+import { E2E_TOKEN } from "./token.ts";
 
 const port = Number(process.argv[2] ?? "7399");
 const dataDir = await mkdtemp(join(tmpdir(), "herdr-board-e2e-"));
