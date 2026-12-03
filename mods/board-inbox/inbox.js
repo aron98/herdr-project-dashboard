@@ -5,6 +5,7 @@
  * Herdr, so it runs under `bun test`; `main.js` draws it.
  */
 
+import { ticketTab } from "./lib/board-toasts.js";
 import { DISMISSIBLE_INBOX_KINDS } from "./lib/contract.js";
 
 /** @typedef {import("./lib/contract.js").InboxItem} InboxItem */
@@ -64,6 +65,20 @@ export function isDismissible(kind) {
  */
 export function canGoToAgent(item) {
   return item.kind === "agent_blocked" && typeof item.run === "string" && item.ticket !== null;
+}
+
+/**
+ * What clicking a line opens in the ticket mod (`board-ticket`): its
+ * ticket on the tab the item is about, or for a `draft` item the draft
+ * view (§9.1). Null when there is nothing to open.
+ *
+ * @param {{ kind: InboxKind; ticket: string | null; draft?: string | null | undefined }} item
+ * @returns {{ ticket: string; tab: string } | { draft: string } | null}
+ */
+export function openProps(item) {
+  if (item.ticket !== null) return { ticket: item.ticket, tab: ticketTab(item.kind) };
+  if (typeof item.draft === "string" && item.draft !== "") return { draft: item.draft };
+  return null;
 }
 
 /**

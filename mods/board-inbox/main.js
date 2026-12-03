@@ -3,7 +3,8 @@
  * person, across projects, one line per item in the engine's ranking (§11).
  *
  * - Click a line (or Enter) to open its ticket in the ticket dialog
- *   (`board-ticket`) on the tab the item is about; a dismissible line (`auto_done`, `schedule_skipped`, `state_removed`) has
+ *   (`board-ticket`) on the tab the item is about, or a `draft` item in
+ *   the draft view (§9.1, also `board-ticket`); a dismissible line (`auto_done`, `schedule_skipped`, `state_removed`) has
  *   a × (or Delete) that dismisses it. With an engine that has no dismiss
  *   endpoint yet, the buttons are hidden and the view says why.
  * - An `agent_blocked` line has "Go to agent" (or `g`): the agent's
@@ -45,6 +46,7 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
+  openProps,
   tone,
   why,
 } from "./inbox.js";
@@ -55,7 +57,7 @@ import {
   startBoardClient,
   takeAgentRoute,
 } from "./lib/board-io.js";
-import { INBOX_MOD, INBOX_TAB, subject, TICKET_MOD, ticketTab } from "./lib/board-toasts.js";
+import { INBOX_MOD, INBOX_TAB, subject, TICKET_MOD } from "./lib/board-toasts.js";
 
 /** @typedef {import("./lib/board-toasts.js").InboxEntry} InboxEntry */
 
@@ -147,7 +149,8 @@ export default class BoardInbox extends View {
   /** @param {InboxEntry} item */
   open(item) {
     this.message = null;
-    if (item.ticket === null) {
+    const opened = openProps(item);
+    if (opened === null) {
       this.message = `${subject(item)} opens with the board; there is no ticket to show.`;
       return;
     }
@@ -159,8 +162,7 @@ export default class BoardInbox extends View {
       width: 760,
       height: 0.85,
       props: {
-        ticket: item.ticket,
-        tab: ticketTab(item.kind),
+        ...opened,
         ...(this.configPath !== null && { client_toml: this.configPath }),
       },
     });
@@ -346,7 +348,7 @@ export default class BoardInbox extends View {
    */
   line(t, item, i) {
     const colour = { blocked: t.blocked, needs: t.done, info: t.muted }[tone(item.kind)];
-    const openable = item.ticket !== null;
+    const openable = openProps(item) !== null;
     const dismissible = isDismissible(item.kind) && this.noDismiss === null;
     return h_flex()
       .id(`item-${item.id}`)
