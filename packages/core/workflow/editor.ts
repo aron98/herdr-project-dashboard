@@ -81,7 +81,7 @@ export interface EditorOptions {
 /** Starts editing `workflow` (the effective workflow of a project). */
 export function createEditor(workflow: Workflow, options: EditorOptions): WorkflowEditor {
   return withValidation({
-    workflow: structuredClone(workflow),
+    workflow: clone(workflow),
     tickets: { ...options.tickets },
     moves: {},
     profiles: [...options.profiles],
@@ -104,7 +104,7 @@ export function canSave(editor: WorkflowEditor): boolean {
  * exist are left out.
  */
 export function toWorkflowFile(editor: WorkflowEditor): WorkflowFile {
-  const { states, transitions, layout } = structuredClone(editor.workflow);
+  const { states, transitions, layout } = clone(editor.workflow);
   const ids = new Set(states.map((s) => s.id));
   const kept = Object.fromEntries(Object.entries(layout ?? {}).filter(([id]) => ids.has(id)));
   return { states, transitions, layout: kept };
@@ -276,8 +276,7 @@ export function updateState(editor: WorkflowEditor, id: string, changes: StateCh
       else delete state[flag];
     }
     if ("on_enter" in changes) {
-      if (changes.on_enter && changes.on_enter.length > 0)
-        state.on_enter = structuredClone(changes.on_enter);
+      if (changes.on_enter && changes.on_enter.length > 0) state.on_enter = clone(changes.on_enter);
       else delete state.on_enter;
     }
   });
@@ -418,7 +417,7 @@ function stateIndex(editor: WorkflowEditor, id: string): number {
 }
 
 function edit(editor: WorkflowEditor, change: (workflow: Workflow) => void): EditResult {
-  const workflow = structuredClone(editor.workflow);
+  const workflow = clone(editor.workflow);
   change(workflow);
   return { ok: true, editor: withValidation({ ...editor, workflow }) };
 }
@@ -444,6 +443,14 @@ function locate(workflow: Workflow, problem: { path: string; message: string }):
   if (section === "states" && workflow.states[i]) located.state = workflow.states[i].id;
   if (section === "transitions" && workflow.transitions[i]) located.transition = i;
   return located;
+}
+
+/**
+ * A deep copy of plain data (a workflow is JSON). Not `structuredClone`: the
+ * Herdr app's script runtime, where the mod runs this, doesn't have it.
+ */
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
 }
 
 function unknownState(id: string): EditResult {

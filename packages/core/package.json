@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./index.ts",
-    "./contract": "./contract/index.ts"
+    "./contract": "./contract/index.ts",
+    "./workflow-editor": "./workflow/for-mods.ts"
   },
   "dependencies": {
     "smol-toml": "1.9.1",
