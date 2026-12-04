@@ -16,7 +16,7 @@
  * when and how long. What is typed or shown isn't.
  */
 import { randomBytes } from "node:crypto";
-import { appendFile, chmod, mkdir } from "node:fs/promises";
+import { appendFile, chmod, mkdir, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AttachClientMessageSchema,
@@ -29,7 +29,7 @@ import type { AttachSession, NodeRuntime } from "../runtime/types.ts";
 import { RuntimeError } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { ApiError } from "./errors.ts";
-import { helloRefused, WS_CLOSE_POLICY } from "./events.ts";
+import { FEED_MAX_PAYLOAD, helloRefused, WS_CLOSE_POLICY, WS_CLOSE_TOO_BIG } from "./events.ts";
 import type { Router } from "./router.ts";
 import type { HumanAuth } from "./session.ts";
 
@@ -37,6 +37,22 @@ export const ATTACH_PATH = /^\/v1\/runs\/([^/]+)\/attach$/;
 
 /** History lines sent before the live stream (§7.10). */
 export const ATTACH_HISTORY_LINES = 2000;
+
+/**
+ * The largest first message: it holds only a token and a size. Larger
+ * messages (pastes) are for sockets that have authenticated.
+ */
+export const ATTACH_HELLO_MAX = FEED_MAX_PAYLOAD;
+
+/**
+ * At most this many refused attaches are logged per minute (§7.10); the
+ * rest are counted, and the count goes with the next one that is logged.
+ * Refusals need no token, so anyone who reaches the engine can cause them.
+ */
+export const REFUSED_LOG_LIMIT = { count: 30, windowMs: 60_000 } as const;
+
+/** `runtime/attach.jsonl` is moved to `attach.jsonl.1` once it reaches this size. */
+export const ATTACH_LOG_MAX_BYTES = 1024 * 1024;
 
 /** The size of a terminal whose client didn't say. */
 const DEFAULT_SIZE = { cols: 80, rows: 24 };
@@ -84,6 +100,8 @@ export type AttachLogEntry =
       client: string | null;
       user_agent: string | null;
       reason: string;
+      /** Refused attaches before this one that weren't logged ({@link REFUSED_LOG_LIMIT}). */
+      suppressed?: number;
     };
 
 export type AttachLogger = (entry: AttachLogEntry) => void;
@@ -162,26 +180,44 @@ export interface AttachOptions {
   log: AttachLogger;
   now?: () => Date;
   historyLines?: number;
+  /** How many refused attaches are logged per window; {@link REFUSED_LOG_LIMIT} by default. */
+  refusedLogLimit?: { count: number; windowMs: number };
 }
 
 /** The `websocket` handlers for attach sockets. */
 export function attachWebSocket(options: AttachOptions): WebSocketHandler<AttachSocket> {
   const now = () => options.now?.() ?? new Date();
+  const limit = options.refusedLogLimit ?? REFUSED_LOG_LIMIT;
+  const refusals = { windowStart: Number.NEGATIVE_INFINITY, logged: 0, suppressed: 0 };
   const refuse = (ws: ServerWebSocket<AttachSocket>, code: number, reason: string) => {
-    options.log({
-      event: "refused",
-      at: now().toISOString(),
-      run: ws.data.runId,
-      client: ws.data.client,
-      user_agent: ws.data.userAgent,
-      reason,
-    });
+    const at = now();
+    if (at.getTime() - refusals.windowStart >= limit.windowMs) {
+      refusals.windowStart = at.getTime();
+      refusals.logged = 0;
+    }
+    if (refusals.logged < limit.count) {
+      refusals.logged++;
+      const suppressed = refusals.suppressed;
+      refusals.suppressed = 0;
+      options.log({
+        event: "refused",
+        at: at.toISOString(),
+        run: ws.data.runId,
+        client: ws.data.client,
+        user_agent: ws.data.userAgent,
+        reason,
+        ...(suppressed > 0 ? { suppressed } : {}),
+      });
+    } else {
+      refusals.suppressed++;
+    }
     ws.close(code, reason);
   };
 
   const open = async (ws: ServerWebSocket<AttachSocket>, size: { cols: number; rows: number }) => {
     const run = options.store.run(ws.data.runId);
-    if (!run) return refuse(ws, ATTACH_CLOSE.unknownRun, `unknown run: ${ws.data.runId}`);
+    if (!run)
+      return refuse(ws, ATTACH_CLOSE.unknownRun, closeReason(`unknown run: ${ws.data.runId}`));
     if (run.terminal === null) {
       return refuse(ws, ATTACH_CLOSE.noTerminal, `run ${run.id} has no terminal yet`);
     }
@@ -189,11 +225,21 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
     if (!runtime) return refuse(ws, ATTACH_CLOSE.unavailable, "the engine has no node runtime");
     const lines = options.historyLines ?? ATTACH_HISTORY_LINES;
     let history: string;
-    let session: AttachSession;
+    let session: AttachSession | undefined;
+    // The stream opens first and what it paints waits until the history is
+    // sent: output written while the history is read isn't lost. (Some of it
+    // may be in both.)
+    const early: Uint8Array[] = [];
+    let live = false;
     try {
-      history = (await runtime.read(run.terminal, lines)).text;
       session = await runtime.attach(run.terminal, { ...size, history: 0 });
+      session.onData((data) => {
+        if (!live) early.push(data);
+        else if (!ws.data.closed) ws.send(data);
+      });
+      history = (await runtime.read(run.terminal, lines)).text;
     } catch (error) {
+      session?.close();
       const finished = error instanceof RuntimeError && /^(finished|not_found)$/.test(error.kind);
       return refuse(
         ws,
@@ -216,9 +262,8 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
     };
     ws.send(JSON.stringify(ready));
     if (history !== "") ws.send(new TextEncoder().encode(toTerminalLines(history)));
-    session.onData((data) => {
-      if (!ws.data.closed) ws.send(data);
-    });
+    for (const data of early.splice(0)) ws.send(data);
+    live = true;
     for (const input of ws.data.pending.splice(0)) session.write(input);
     if (ws.data.pendingSize) session.resize(ws.data.pendingSize.cols, ws.data.pendingSize.rows);
     session.closed.then(() => {
@@ -254,6 +299,9 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
     message(ws, message) {
       if (ws.data.authenticated) return input(ws, message);
       clearTimeout(ws.data.timer);
+      // The server takes pastes of up to 1 MiB, but only after the token.
+      const size = typeof message === "string" ? Buffer.byteLength(message) : message.length;
+      if (size > ATTACH_HELLO_MAX) return refuse(ws, WS_CLOSE_TOO_BIG, "message too big");
       const hello = parseHello(message, ws.data.webSession !== undefined);
       if (typeof hello === "string") return refuse(ws, WS_CLOSE_POLICY, hello);
       const refused = helloRefused(options.humanToken, hello.token, ws.data.webSession);
@@ -359,9 +407,14 @@ function describe(error: unknown): string {
 
 /**
  * Appends attach log entries to `runtime/attach.jsonl` in the data folder
- * (not committed, mode `0600`) and prints each to standard error.
+ * (not committed, mode `0600`) and prints each to standard error. A file
+ * that reaches `maxBytes` is moved to `attach.jsonl.1` (replacing it).
  */
-export function fileAttachLogger(dataDir: string, print = true): AttachLogger {
+export function fileAttachLogger(
+  dataDir: string,
+  print = true,
+  maxBytes = ATTACH_LOG_MAX_BYTES,
+): AttachLogger {
   const dir = join(dataDir, "runtime");
   const path = join(dir, "attach.jsonl");
   let queue: Promise<void> = Promise.resolve();
@@ -370,20 +423,36 @@ export function fileAttachLogger(dataDir: string, print = true): AttachLogger {
     queue = queue
       .then(async () => {
         await mkdir(dir, { recursive: true });
-        await appendFile(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+        const line = `${JSON.stringify(entry)}\n`;
+        const size = await stat(path).then(
+          (s) => s.size,
+          () => 0,
+        );
+        if (size > 0 && size + Buffer.byteLength(line) > maxBytes) {
+          await rename(path, `${path}.1`);
+        }
+        await appendFile(path, line, { mode: 0o600 });
         await chmod(path, 0o600);
       })
       .catch((error: unknown) => console.error("attach log:", error));
   };
 }
 
-function describeEntry(entry: AttachLogEntry): string {
+/**
+ * One log entry as a line for standard error. A refused attach's run id
+ * comes from the URL, and its reason may quote it: both are printed as JSON
+ * strings, so they can't carry escape sequences to the terminal.
+ */
+export function describeEntry(entry: AttachLogEntry): string {
   switch (entry.event) {
     case "attach":
       return `${entry.session} ${entry.client ?? "?"} attached to run ${entry.run} (${entry.terminal})`;
     case "detach":
       return `${entry.session} left run ${entry.run} after ${Math.round(entry.duration_ms / 1000)} s: ${entry.reason}`;
-    case "refused":
-      return `${entry.client ?? "?"} refused for run ${entry.run}: ${entry.reason}`;
+    case "refused": {
+      const more =
+        entry.suppressed !== undefined ? ` (${entry.suppressed} more before it not logged)` : "";
+      return `${entry.client ?? "?"} refused for run ${JSON.stringify(entry.run)}: ${JSON.stringify(entry.reason)}${more}`;
+    }
   }
 }
