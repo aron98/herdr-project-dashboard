@@ -8,7 +8,7 @@
 import type { AttachReady } from "@herdr-board/core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type AttachClient, type AttachEnd, type AttachState, browserAttach } from "./attach.ts";
-import { BAR_KEYS, keySequence, withCtrl } from "./keys.ts";
+import { BAR_KEYS, barPress, withCtrl } from "./keys.ts";
 import { ticketPath } from "./routes.ts";
 import type { TerminalView } from "./terminal.ts";
 
@@ -60,10 +60,8 @@ export function AgentPage({ run, onSessionEnded }: AgentPageProps) {
               setState(next);
               if (next.status === "closed" && next.end === "signed-out") sessionEnded.current();
             },
-            onAttached: (ready) => {
-              terminal.reset();
-              setInfo(ready);
-            },
+            // The client writes a full reset ahead of the history (attach.ts).
+            onAttached: (ready) => setInfo(ready),
             onOutput: (data) => terminal.write(data),
           },
           { cols: terminal.cols, rows: terminal.rows },
@@ -110,10 +108,12 @@ export function AgentPage({ run, onSessionEnded }: AgentPageProps) {
 
   const press = (key: (typeof BAR_KEYS)[number]["key"]) => {
     const terminal = view.current;
-    client.current?.send(
-      keySequence(key, { applicationCursor: terminal?.applicationCursor ?? false, ctrl }),
-    );
-    setCtrl(false);
+    const pressed = barPress(key, {
+      applicationCursor: terminal?.applicationCursor ?? false,
+      ctrl,
+    });
+    client.current?.send(pressed.data);
+    setCtrl(pressed.ctrl);
   };
 
   return (

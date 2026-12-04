@@ -7,9 +7,10 @@ import {
   type AttachState,
   attachUrl,
   endOf,
+  FULL_RESET,
   isAttached,
 } from "./attach.ts";
-import { backoff, CLOSE_POLICY } from "./feed.ts";
+import { backoff, CLOSE_POLICY, STABLE_MS } from "./feed.ts";
 
 class FakeSocket implements AttachSocketLike {
   binaryType = "blob";
@@ -73,6 +74,7 @@ function setup(options: { online?: boolean } = {}) {
   const attached: AttachReady[] = [];
   const output: string[] = [];
   let online = options.online ?? true;
+  let now = 1_000;
   const client = new AttachClient(
     {
       connect: (url) => {
@@ -90,7 +92,7 @@ function setup(options: { online?: boolean } = {}) {
       clearTimer: (timer) => {
         (timer as { cleared: boolean }).cleared = true;
       },
-      now: () => 1_000,
+      now: () => now,
       online: () => online,
     },
     {
@@ -119,6 +121,9 @@ function setup(options: { online?: boolean } = {}) {
     fire,
     setOnline: (value: boolean) => {
       online = value;
+    },
+    advance: (ms: number) => {
+      now += ms;
     },
   };
 }
@@ -171,7 +176,8 @@ describe("AttachClient", () => {
     expect(states.at(-1)).toEqual({ status: "attached", info: READY });
     socket.output("line one\r\n");
     socket.output("live");
-    expect(output).toEqual(["line one\r\n", "live"]);
+    // A full reset goes ahead of the history, in the same stream.
+    expect(output).toEqual([FULL_RESET, "line one\r\n", "live"]);
   });
 
   test("ignores output before the engine's answer, and text that isn't it", () => {
@@ -217,7 +223,7 @@ describe("AttachClient", () => {
   });
 
   test("a drop attaches again with backoff, and the history comes again", () => {
-    const { client, last, sockets, timers, states, attached, fire } = setup();
+    const { client, last, sockets, timers, states, attached, fire, advance } = setup();
     client.start();
     last().open();
     last().attached();
@@ -233,9 +239,38 @@ describe("AttachClient", () => {
     last().attached();
     expect(attached).toHaveLength(2);
     expect(states.at(-1)?.status).toBe("attached");
-    // Attached again: the backoff starts over.
+    // Attached again and stayed up: the backoff starts over.
+    advance(STABLE_MS);
     last().drop(1006);
     expect(timers.at(-1)?.ms).toBe(backoff(0));
+  });
+
+  test("a re-attach resets the terminal in the stream, after what the old socket sent", () => {
+    const { client, last, output, fire } = setup();
+    client.start();
+    last().open();
+    last().attached();
+    last().output("history\r\n");
+    last().drop(1006);
+    fire();
+    last().open();
+    last().attached();
+    last().output("history\r\n");
+    // Whatever the terminal still had queued is drawn before the reset.
+    expect(output).toEqual([FULL_RESET, "history\r\n", FULL_RESET, "history\r\n"]);
+  });
+
+  test("an engine that attaches and drops at once keeps climbing the backoff", () => {
+    const { client, last, timers, fire, advance } = setup();
+    client.start();
+    for (let i = 0; i < 4; i++) {
+      last().open();
+      last().attached();
+      advance(100);
+      last().drop(1006);
+      fire();
+    }
+    expect(timers.map((timer) => timer.ms)).toEqual([0, 1, 2, 3].map(backoff));
   });
 
   test.each([
@@ -302,7 +337,7 @@ describe("AttachClient", () => {
     socket.output("after");
     socket.drop(1006);
     client.retry();
-    expect(output).toEqual([]);
+    expect(output).toEqual([FULL_RESET]);
     expect(states).toHaveLength(before);
     expect(sockets).toHaveLength(1);
   });
