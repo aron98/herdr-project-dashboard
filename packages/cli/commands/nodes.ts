@@ -67,6 +67,8 @@ async function connect(context: CliContext, jumpOption: string | undefined): Pro
   const client = await EngineClient.connect(context);
   const engineHost = new URL(client.url).hostname.replace(/^\[|\]$/g, "");
   const jump = jumpOption ?? engineHost;
+  const badJump = unsafeSshValue(jump);
+  if (badJump) throw new CliError(`the control node's SSH host ${JSON.stringify(jump)} ${badJump}`);
   const { nodes } = await client.get<{ nodes: NodeInfo[] }>("/v1/nodes");
   const workers = nodes.filter((n) => !n.roles.includes("control"));
   const say = (text: string) => {
@@ -88,7 +90,7 @@ async function connect(context: CliContext, jumpOption: string | undefined): Pro
 
   const exec = context.exec ?? spawnExec;
   // 1. Key login to the control node (spike S6).
-  const login = await exec(["ssh", ...SSH_CHECK, jump, "true"], { timeoutMs: 20_000 });
+  const login = await exec(["ssh", ...SSH_CHECK, "--", jump, "true"], { timeoutMs: 20_000 });
   if (login.code !== 0) {
     throw new CliError(
       `this machine can't log in to the control node (${jump}) with an SSH key: ` +
@@ -117,6 +119,12 @@ async function connect(context: CliContext, jumpOption: string | undefined): Pro
       continue;
     }
     const { host: machine, target, via } = worker.ssh;
+    // Both go into ssh's arguments and ~/.ssh/config: nothing there may read as an option or a new line.
+    const unsafe = unsafeWorker(machine, target);
+    if (unsafe) {
+      skipped.push({ node: worker.node, reason: unsafe });
+      continue;
+    }
     if (known.has(machine)) {
       skipped.push({ node: worker.node, reason: `this machine's herdr-core knows ${machine}` });
       continue;
@@ -157,7 +165,7 @@ async function connect(context: CliContext, jumpOption: string | undefined): Pro
   }
 
   // 3. The SSH config entries, only with the person's yes.
-  const ask = context.ask ?? terminalAsk(context);
+  const ask = context.ask ?? terminalAsk(context, "run it in a terminal to answer");
   let entriesAdded = entries.length === 0;
   if (entries.length > 0) {
     say(
@@ -252,10 +260,41 @@ export function parseTarget(target: string): { user?: string; host: string; port
   return { ...(user ? { user } : {}), host: rest, ...(port ? { port } : {}) };
 }
 
-/** `ssh` arguments for a target: `-p` for a port. */
+/** `ssh` arguments for a target: `-p` for a port, and `--` before the destination. */
 function sshArgs(target: string): string[] {
   const { user, host, port } = parseTarget(target);
-  return [...(port ? ["-p", port] : []), user ? `${user}@${host}` : host];
+  return [...(port ? ["-p", port] : []), "--", user ? `${user}@${host}` : host];
+}
+
+/**
+ * Why a value can't go into ssh's arguments or `~/.ssh/config`, if it
+ * can't: a leading `-` reads as an option, and white space or a control
+ * character (a line break) as more words or lines of the config.
+ */
+export function unsafeSshValue(value: string): string | undefined {
+  if (value === "") return "is empty";
+  if (value.startsWith("-")) return "starts with -";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it looks for
+  if (/[\s\x00-\x1f\x7f]/.test(value)) return "has white space or a control character";
+  return undefined;
+}
+
+/** Why a worker's machine name or target can't be used as it is, if it can't. */
+function unsafeWorker(machine: string, target: string): string | undefined {
+  const { user, host } = parseTarget(target);
+  const checks: [string, string | undefined][] = [
+    ["machine name", machine],
+    ["target", target],
+    ["target's host", host],
+    ["target's user", user],
+  ];
+  for (const [what, value] of checks) {
+    if (value === undefined) continue;
+    const why = unsafeSshValue(value);
+    if (why)
+      return `its ${what} ${JSON.stringify(value)} ${why}; check the control node's machines`;
+  }
+  return undefined;
 }
 
 /** The `Host` patterns an SSH config names, lower case. */
