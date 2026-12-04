@@ -229,3 +229,51 @@ test("an unknown ticket says so", async ({ page }) => {
   await open(page, "/tickets/NOPE-404");
   await expect(page.getByRole("alert")).toContainText("There is no ticket NOPE-404");
 });
+
+test("leaving with unsaved edits asks on the page first", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Keep my edits", body: "Body" });
+  await signIn(page);
+  await open(page, `/tickets/${key}`);
+  const ticket = page.getByTestId("ticket");
+  const project = ticket.getByRole("link", { name: slug });
+  const title = page.getByLabel("Title");
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+
+  // Without edits, nothing asks.
+  await project.click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+  await page.goBack();
+  await expect(title).toHaveValue("Keep my edits");
+
+  // Forward (or Back) within the board asks, and keeps the address while it asks.
+  await title.fill("Keep my edits, please");
+  await page.goForward();
+  await expect(question).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${key}$`));
+  await question.getByRole("button", { name: "Stay" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(title).toHaveValue("Keep my edits, please");
+
+  // Another tab of the same ticket keeps the edits without asking.
+  await page.getByRole("link", { name: /^Dependencies/ }).click();
+  await expect(page).toHaveURL(/tab=dependencies/);
+  await expect(question).toHaveCount(0);
+  await page.getByRole("link", { name: /^Details/ }).click();
+  await expect(title).toHaveValue("Keep my edits, please");
+
+  // A link within the board asks; Stay keeps the page and the edits.
+  await project.click();
+  await expect(question).toContainText("Leave without saving your edits?");
+  await question.getByRole("button", { name: "Stay" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`/tickets/${key}$`));
+  await expect(title).toHaveValue("Keep my edits, please");
+
+  // Leave goes on without the edits.
+  await project.click();
+  await question.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+  const stored = await read<Detail>(request, `/v1/tickets/${key}`);
+  expect(stored.ticket.title).toBe("Keep my edits");
+});

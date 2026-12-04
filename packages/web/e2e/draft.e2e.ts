@@ -159,3 +159,31 @@ test("a draft discarded elsewhere reads as gone", async ({ page, request }) => {
   expect(response.status()).toBe(200);
   await expect(page.getByText("This draft is gone")).toBeVisible();
 });
+
+test("leaving with edits not yet accepted asks on the page first", async ({ page, request }) => {
+  const { slug, id } = await seedDraft(request);
+  await signIn(page);
+  await open(page, `/drafts/${id}`);
+  const project = page.getByTestId("draft").getByRole("link", { name: slug });
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+
+  // Without edits, nothing asks.
+  await project.click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+  await page.goBack();
+  await expect(page.getByTestId("draft-tree")).toBeVisible();
+
+  await line(page, "row").getByRole("checkbox").uncheck();
+  await project.click();
+  await expect(question).toContainText("Leave without accepting your edits?");
+  await question.getByRole("button", { name: "Stay" }).click();
+  await expect(page).toHaveURL(new RegExp(`/drafts/${id}$`));
+  await expect(line(page, "row").getByRole("checkbox")).not.toBeChecked();
+
+  await project.click();
+  await question.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+  // The draft is untouched.
+  const still = await request.get(`/v1/drafts/${id}`, { headers: AUTH });
+  expect(still.status()).toBe(200);
+});

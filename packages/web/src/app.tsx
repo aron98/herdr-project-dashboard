@@ -16,6 +16,7 @@ import { DraftPage } from "./draft.tsx";
 import { browserFeed, type FeedState } from "./feed.ts";
 import { Home } from "./home.tsx";
 import { type InboxEntry, NewItems, type Notice, noticeFor, titleWithCount } from "./inbox.ts";
+import { leaveTo } from "./leave.tsx";
 import { showBrowserNotification } from "./notify.ts";
 import { parseRoute, type Route, SETTINGS_PATH } from "./routes.ts";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
@@ -106,14 +107,32 @@ function useRoute(): [Route, (href: string) => void] {
       window.location.assign(url.href);
       return;
     }
-    if (url.pathname + url.search !== window.location.pathname + window.location.search) {
-      window.history.pushState(null, "", url.pathname + url.search + url.hash);
-    }
-    setRoute(parseRoute(url.pathname, url.search));
-    window.scrollTo(0, 0);
+    // A page with unsaved edits asks first (`leave.tsx`).
+    leaveTo(url, () => {
+      if (url.pathname + url.search !== window.location.pathname + window.location.search) {
+        window.history.pushState(null, "", url.pathname + url.search + url.hash);
+      }
+      setRoute(parseRoute(url.pathname, url.search));
+      window.scrollTo(0, 0);
+    });
   }, []);
+  // The page's own address, to go back to when Back is held.
+  const here = useRef(window.location.href);
   useEffect(() => {
-    const onPop = () => setRoute(read());
+    here.current = window.location.href;
+  }, [route]);
+  useEffect(() => {
+    const onPop = () => {
+      const target = new URL(window.location.href);
+      const held = leaveTo(target, () => {
+        if (window.location.href !== target.href) {
+          window.history.pushState(null, "", target.pathname + target.search + target.hash);
+        }
+        setRoute(parseRoute(target.pathname, target.search));
+      });
+      // Back or Forward already changed the address: put the page's back while it asks.
+      if (held) window.history.pushState(null, "", here.current);
+    };
     const onClick = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

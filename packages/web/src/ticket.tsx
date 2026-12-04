@@ -13,12 +13,10 @@
  * - Runs: the ticket's runs, newest first, with "Go to agent".
  * - History: the state changes, who made them and when.
  *
- * The form's rules are the ticket mod's own (`mods/board-ticket/ticket.js`),
- * imported rather than copied, so the dialog and the page agree.
+ * The form's rules are the ticket dialog's (`packages/core/ticket-dialog`,
+ * which the ticket mod gets too), imported rather than copied, so the
+ * dialog and the page agree.
  */
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { type ApiFailure, send } from "./api.ts";
-import { Markdown } from "./markdown-view.tsx";
 import {
   buildPatch,
   type CHOICE_FIELDS,
@@ -56,9 +54,13 @@ import {
   TABS,
   type Ticket,
   ticketPath as ticketApiPath,
-} from "./mod-logic.ts";
+} from "@herdr-board/core/ticket-dialog";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { type ApiFailure, send } from "./api.ts";
+import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
+import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
-import { agentPath, boardPath, type TicketTab, ticketPath } from "./routes.ts";
+import { agentPath, boardPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
 import "./ticket.css";
 
 /** Another ticket as `GET /v1/tickets/:key` lists it. */
@@ -107,6 +109,11 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
     onSessionEnded,
   );
   const form = useForm(detail.data?.ticket ?? null, detail.reload);
+  // Other tabs of this ticket keep the edits; any other page asks first.
+  const leaving = useLeaveGuard(form.dirty, (target) => {
+    const route = parseRoute(target.pathname, target.search);
+    return route.page === "ticket" && route.key === ticketKey;
+  });
 
   if (detail.data === null) {
     if (detail.error === null) return <p class="muted">Loading…</p>;
@@ -120,7 +127,7 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
     );
   }
   const data = detail.data;
-  const marked = markedTabs(form.edits, form.problems);
+  const marked = markedTabs(form.pending, form.problems);
   return (
     <div class="ticket-page" data-testid="ticket">
       <header class="ticket-head">
@@ -159,7 +166,9 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
         {shown === "runs" && <RunsTab answer={runs.data} error={runs.error} />}
         {shown === "history" && <HistoryTab answer={history.data} error={history.error} />}
       </section>
-      {(shown === "details" || shown === "dependencies" || form.dirty) && <SaveBar form={form} />}
+      {(shown === "details" || shown === "dependencies" || form.dirty) && (
+        <SaveBar form={form} leaving={leaving} />
+      )}
     </div>
   );
 }
@@ -169,6 +178,8 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
 interface Form {
   ticket: Ticket | null;
   edits: Edits;
+  /** The edits that still differ from the ticket: text that stands for the same value is no edit. */
+  pending: Edits;
   problems: Map<string, string[]> | null;
   message: Message;
   saving: boolean;
@@ -194,6 +205,7 @@ function useForm(ticket: Ticket | null, reload: () => Promise<void>): Form {
   }, [ticket]);
 
   const dirty = ticket !== null && Object.keys(buildPatch(ticket, edits)).length > 0;
+  const pending = ticket === null ? edits : pendingEdits(ticket, edits);
 
   const save = useCallback(async () => {
     const { ticket: t, edits: sent, saving: busy } = latest.current;
@@ -220,7 +232,7 @@ function useForm(ticket: Ticket | null, reload: () => Promise<void>): Form {
     }
   }, [reload]);
 
-  // ⌘S / Ctrl+S saves; leaving the page with edits asks first.
+  // ⌘S / Ctrl+S saves. Leaving the page with edits asks first (`useLeaveGuard`).
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
@@ -231,18 +243,11 @@ function useForm(ticket: Ticket | null, reload: () => Promise<void>): Form {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [save]);
-  useEffect(() => {
-    if (!dirty) return;
-    const onLeave = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener("beforeunload", onLeave);
-    return () => window.removeEventListener("beforeunload", onLeave);
-  }, [dirty]);
 
   return {
     ticket,
     edits,
+    pending,
     problems,
     message,
     saving,
@@ -261,7 +266,7 @@ function useForm(ticket: Ticket | null, reload: () => Promise<void>): Form {
   };
 }
 
-function SaveBar({ form }: { form: Form }) {
+function SaveBar({ form, leaving }: { form: Form; leaving: Leaving }) {
   return (
     <div class="save-bar">
       {form.message && (
@@ -273,18 +278,24 @@ function SaveBar({ form }: { form: Form }) {
         </span>
       )}
       <span class="spacer" />
-      <button type="button" onClick={form.revert} disabled={!form.dirty || form.saving}>
-        Revert
-      </button>
-      <button
-        type="button"
-        class="primary"
-        onClick={form.save}
-        disabled={!form.dirty || form.saving}
-        title="Save (⌘S)"
-      >
-        {form.saving ? "Saving…" : "Save"}
-      </button>
+      {leaving.asking ? (
+        <LeaveConfirm leaving={leaving} edits="saving your edits" />
+      ) : (
+        <>
+          <button type="button" onClick={form.revert} disabled={!form.dirty || form.saving}>
+            Revert
+          </button>
+          <button
+            type="button"
+            class="primary"
+            onClick={form.save}
+            disabled={!form.dirty || form.saving}
+            title="Save (⌘S)"
+          >
+            {form.saving ? "Saving…" : "Save"}
+          </button>
+        </>
+      )}
     </div>
   );
 }
@@ -300,7 +311,7 @@ function FieldRow({
   children: preact.ComponentChildren;
 }) {
   const problems = form.problems?.get(field) ?? [];
-  const edited = field in form.edits;
+  const edited = field in form.pending;
   return (
     <div class={`field${edited ? " edited" : ""}${problems.length > 0 ? " invalid" : ""}`}>
       <label for={`field-${field}`}>{FIELD_NAMES[field]}</label>
@@ -364,7 +375,7 @@ function ChoiceField({ form, field }: { form: Form; field: (typeof CHOICE_FIELDS
 
 function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
   const [editingBody, setEditingBody] = useState(false);
-  const bodyEdited = "body" in form.edits;
+  const bodyEdited = "body" in form.pending;
   const bodyProblems = form.problems?.get("body") ?? [];
   return (
     <div class="details">

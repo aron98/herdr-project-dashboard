@@ -9,12 +9,9 @@
  * problems show on the tickets they concern. Discard asks on the page
  * first. A draft accepted or discarded elsewhere reads as gone.
  *
- * The tree's rules are the draft view's own (`mods/board-ticket/draft.js`),
- * imported rather than copied.
+ * The tree's rules are the draft view's (`packages/core/ticket-dialog`,
+ * which the ticket mod gets too), imported rather than copied.
  */
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { send } from "./api.ts";
-import { Markdown } from "./markdown-view.tsx";
 import {
   acceptBody,
   acceptedText,
@@ -32,9 +29,13 @@ import {
   setAllChecked,
   setDraftField,
   toggleChecked,
-} from "./mod-logic.ts";
+} from "@herdr-board/core/ticket-dialog";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { send } from "./api.ts";
+import { LeaveConfirm, useLeaveGuard } from "./leave.tsx";
+import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
-import { boardPath, homePath, ticketPath } from "./routes.ts";
+import { boardPath, homePath, parseRoute, ticketPath } from "./routes.ts";
 import "./ticket.css";
 
 export interface DraftPageProps {
@@ -116,12 +117,10 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [accept]);
-  useEffect(() => {
-    if (!changed || outcome !== null) return;
-    const onLeave = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", onLeave);
-    return () => window.removeEventListener("beforeunload", onLeave);
-  }, [changed, outcome]);
+  const leaving = useLeaveGuard(changed && outcome === null, (target) => {
+    const route = parseRoute(target.pathname, target.search);
+    return route.page === "draft" && route.id === id;
+  });
 
   if (outcome !== null) {
     return (
@@ -267,7 +266,9 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
           {count.checked} of {count.total} checked
         </span>
         <span class="spacer" />
-        {asking ? (
+        {leaving.asking ? (
+          <LeaveConfirm leaving={leaving} edits="accepting your edits" />
+        ) : asking ? (
           <span class="confirm">
             <span>Discard this draft?</span>
             <button type="button" onClick={() => setAsking(false)} disabled={busy}>
