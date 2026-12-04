@@ -6,7 +6,7 @@
  * leaving goes on, staying keeps the edits. Reloads and other sites still
  * ask through the browser's own `beforeunload` prompt.
  */
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 /** What the router asks before it changes the page. */
 export interface LeaveGuard {
@@ -54,31 +54,39 @@ export interface Leaving {
  * Guards the page while `active` (it has edits): links within the board to
  * an address where `stays` is false are held until the person answers, and
  * the browser asks before a reload or another site.
+ *
+ * The guard is installed once, before the page is painted, and reads
+ * `active` from a ref set during render: an effect would run only after the
+ * next frame, and a Back or link that came right after an edit, before
+ * that frame, would leave without asking.
  */
 export function useLeaveGuard(active: boolean, stays: (target: URL) => boolean): Leaving {
   const [asking, setAsking] = useState(false);
   const pending = useRef<(() => void) | null>(null);
-  const staysRef = useRef(stays);
-  staysRef.current = stays;
-  useEffect(() => {
-    if (!active) {
-      pending.current = null;
-      setAsking(false);
-      return;
-    }
+  const latest = useRef({ active, stays });
+  latest.current = { active, stays };
+  useLayoutEffect(() => {
     const remove = setLeaveGuard({
-      leaves: (target) => !staysRef.current(target),
+      leaves: (target) => latest.current.active && !latest.current.stays(target),
       ask: (go) => {
         pending.current = go;
         setAsking(true);
       },
     });
-    const onUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    const onUnload = (event: BeforeUnloadEvent) => {
+      if (latest.current.active) event.preventDefault();
+    };
     window.addEventListener("beforeunload", onUnload);
     return () => {
       remove();
       window.removeEventListener("beforeunload", onUnload);
     };
+  }, []);
+  // Without edits there is nothing to ask about.
+  useEffect(() => {
+    if (active) return;
+    pending.current = null;
+    setAsking(false);
   }, [active]);
   const leave = useCallback(() => {
     const go = pending.current;
@@ -93,7 +101,7 @@ export function useLeaveGuard(active: boolean, stays: (target: URL) => boolean):
   return { asking, leave, stay };
 }
 
-/** The page's question, in its save bar: stay with the edits, or leave without them. */
+/** The page's question, in its save bar or decision box: stay with the edits, or leave without them. */
 export function LeaveConfirm({ leaving, edits }: { leaving: Leaving; edits: string }) {
   // The question takes the focus, so Enter or Space answers Stay.
   const stay = useRef<HTMLButtonElement>(null);
