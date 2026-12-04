@@ -96,6 +96,8 @@ const WORKFLOW = "workflow.toml";
 const NODE_WORKFLOW = `.config/herdr-board/${WORKFLOW}`;
 
 const DEFAULT_STOP_WAIT_MS = 20_000;
+/** How long the node may take to clone the history and put the copy in place. */
+export const COPY_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_STOP_POLL_MS = 250;
 
 /** The node's data folder, as {@link nodeDataState} finds it. */
@@ -157,15 +159,6 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
         `make them the same (only ${NODE_OWN.join(", ")} may differ) and run board engine move again`,
     );
   }
-  if (config.action === "carry") {
-    await copyText(node, config.text, CONFIG, { keepOld: true });
-    prepared.global = config.config;
-    say(
-      `Carried the settings of ${configPath} (${config.keys.join(", ")}) over to ~/${CONFIG} on ` +
-        `${name}; ${NODE_OWN.join(", ")} are the node's own` +
-        ` (the file it replaced is ~/${CONFIG}${BEFORE_MOVE})`,
-    );
-  }
 
   // 3. The engine here.
   const stopped = await stopLocalEngine(context, global, dataDir, workflowPath, workflow);
@@ -185,6 +178,26 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
   }
 
   try {
+    // The node's config is written only once the engine here has stopped,
+    // so a move that stops earlier leaves the node as it was.
+    const absolute = config.action === "carry" ? absolutePaths(config.config) : [];
+    if (config.action === "carry") {
+      await copyText(node, config.text, CONFIG, { keepOld: true });
+      prepared.global = config.config;
+      say(
+        `Carried the settings of ${configPath} (${config.keys.join(", ")}) over to ~/${CONFIG} on ` +
+          `${name}; ${NODE_OWN.join(", ")} are the node's own` +
+          ` (the file it replaced is ~/${CONFIG}${BEFORE_MOVE})`,
+      );
+      if (absolute.length > 0) {
+        say(
+          `Check these settings on ${name}: they name absolute paths of this machine, carried as ` +
+            `they are (a leading ~ is each node's own home folder): ` +
+            absolute.map((a) => `${a.setting} = ${a.path}`).join(", "),
+        );
+      }
+    }
+
     // 4. The data folder on the node.
     const state = await nodeDataState(node, remoteDir, localHead);
     let copied = false;
@@ -213,8 +226,8 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
     });
     const local = await connectClient(context, prepared, engine.token, say);
     say(
-      `The engine now runs on ${name}. ${dataDir} here is kept as it was; don't start the ` +
-        "engine here again (board engine start) unless you move back.",
+      `The engine now runs on ${name}. ${dataDir} here is kept as it was; board engine ` +
+        "start refuses to run an engine here while client.toml points there.",
     );
     if (context.json) {
       context.out(
@@ -226,6 +239,7 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
           head: localHead,
           workflow: workflowCopied ? "copied" : workflow === undefined ? null : "present",
           settings: config.action === "carry" ? "carried" : "same",
+          absolute_paths: absolute,
           local_engine: stopped > 0 ? "stopped" : "not running",
         }),
       );
@@ -289,6 +303,35 @@ export function planNodeConfig(local: GlobalConfig, node: GlobalConfig): NodeCon
   if (!parsed.ok)
     throw new Error(`the carried config doesn't read back: ${parsed.issues[0]?.message}`);
   return { action: "carry", config: parsed.value, text, keys };
+}
+
+/** A carried setting that names an absolute path, as {@link absolutePaths} finds it. */
+export interface AbsolutePath {
+  /** The setting, as a dotted key: `worktree_root`, `agents.fast.argv`. */
+  setting: string;
+  path: string;
+}
+
+/**
+ * The carried settings (all but {@link NODE_OWN}) that name absolute paths,
+ * such as `worktree_root = "/Users/…"` or an agent's `argv`: they are this
+ * machine's, and may not exist on the node.
+ */
+export function absolutePaths(config: GlobalConfig): AbsolutePath[] {
+  const found: AbsolutePath[] = [];
+  const walk = (value: unknown, setting: string): void => {
+    if (typeof value === "string") {
+      if (value.startsWith("/")) found.push({ setting, path: value });
+    } else if (Array.isArray(value)) {
+      for (const item of value) walk(item, setting);
+    } else if (value !== null && typeof value === "object") {
+      for (const [key, item] of Object.entries(value)) {
+        walk(item, setting ? `${setting}.${key}` : key);
+      }
+    }
+  };
+  walk(settingsOf(config), "");
+  return found;
 }
 
 function settingsOf(config: GlobalConfig): Record<string, unknown> {
@@ -507,7 +550,11 @@ async function copyDataFolder(
       `rm -rf "$s"`,
       `echo "head=$(git -C "$d" rev-parse --verify --quiet HEAD || true)"`,
     ];
-    const out = await node.sh(`${script.join("\n")}\n`, `copying the data folder to ${remoteDir}`);
+    // The clone of a long history on a slow node can take longer than a
+    // script's usual minute.
+    const out = await node.sh(`${script.join("\n")}\n`, `copying the data folder to ${remoteDir}`, {
+      timeoutMs: COPY_TIMEOUT_MS,
+    });
     const reported = new Map(
       out
         .split("\n")
