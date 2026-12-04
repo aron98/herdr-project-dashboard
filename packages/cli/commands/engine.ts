@@ -7,10 +7,10 @@ import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { CONFIG_DEFAULTS, type Health } from "@herdr-board/core";
 import {
-  acquireEngineLock,
   DataFolder,
   EngineLockedError,
   HcRuntime,
+  isEngineLocked,
   type NodeRuntime,
   RuntimeError,
   Store,
@@ -150,17 +150,19 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
   );
   let replaced: string | undefined;
   if (running) {
-    if (holdsDataFolder(dataDir)) {
+    if (await engineHolds(context, runtime, dataDir, running)) {
       report(context, { started: false, terminal: running.address }, [
         `board-engine is already running in terminal ${running.address}`,
       ]);
       return 0;
     }
-    // No engine holds the data folder: the terminal is what herdr-core left
-    // in its place (a shell, as it keeps terminals, after a crash), or an
-    // engine that never got as far as opening the folder. It is ended, so
-    // the name is free and only one engine runs.
-    await runtime.kill(running.address).catch(runtimeError);
+    // No engine took the data folder in the time an engine has to start: the
+    // terminal is what herdr-core left in its place (a shell, as it keeps
+    // terminals, after a crash). It is ended, so the name is free and only
+    // one engine runs.
+    if ((await terminalState(runtime, running.address)) === "live") {
+      await runtime.kill(running.address).catch(runtimeError);
+    }
     await runtime.remove(running.address).catch(() => {});
     replaced = running.address;
   }
@@ -204,17 +206,47 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
 }
 
 /**
- * Whether an engine holds the data folder's lock (§5.6). A folder without
- * `runtime/` has no engine; a lock that can't be tried for another reason
- * counts as held, so nothing is ended on a guess.
+ * Whether the engine in `terminal` holds the data folder. An engine takes
+ * the lock (§5.6) as it opens the folder, moments after it starts; a terminal
+ * younger than the start timeout is given until then to take it, so a second
+ * `board engine start` doesn't end an engine that is still starting. One
+ * older than that without the lock (or that ends) runs no engine.
+ */
+async function engineHolds(
+  context: CliContext,
+  runtime: NodeRuntime,
+  dataDir: string,
+  terminal: TerminalInfo,
+): Promise<boolean> {
+  const until = terminal.createdMs + (context.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS);
+  const poll = context.startPollMs ?? DEFAULT_START_POLL_MS;
+  for (;;) {
+    if (holdsDataFolder(dataDir)) return true;
+    if (Date.now() >= until) return false;
+    if ((await terminalState(runtime, terminal.address)) !== "live") return false;
+    await Bun.sleep(Math.min(poll, Math.max(0, until - Date.now())));
+  }
+}
+
+async function terminalState(
+  runtime: NodeRuntime,
+  address: string,
+): Promise<TerminalInfo["state"] | undefined> {
+  const terminals = await runtime.list("self", { [ENGINE_LABEL]: "1" }).catch(runtimeError);
+  return terminals.find((t) => t.address === address)?.state;
+}
+
+/**
+ * Whether an engine holds the data folder's lock (§5.6), tested without
+ * writing the lock file. A folder without the lock has no engine; a lock
+ * that can't be tried for another reason counts as held, so nothing is
+ * ended on a guess.
  */
 function holdsDataFolder(dataDir: string): boolean {
   try {
-    acquireEngineLock(new DataFolder(dataDir).lock).release();
-    return false;
-  } catch (error) {
-    if (error instanceof EngineLockedError) return true;
-    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    return isEngineLocked(new DataFolder(dataDir).lock);
+  } catch {
+    return true;
   }
 }
 

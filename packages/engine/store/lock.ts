@@ -154,6 +154,35 @@ export function acquireEngineLock(path: string, options: { libc?: Libc } = {}): 
   };
 }
 
+/**
+ * Whether a process holds the lock at `path`, without taking it for longer
+ * than the test and without writing the file (its holder record stays the
+ * engine's). A missing file is not held.
+ */
+export function isEngineLocked(path: string, options: { libc?: Libc } = {}): boolean {
+  if (!options.libc && !libc) libc = loadLibc(path);
+  const lib = options.libc ?? (libc as Libc);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  try {
+    const failed = lib.flock(fd, LOCK_EX | LOCK_NB) !== 0;
+    const errno = failed ? lib.errno() : 0;
+    if (!failed) {
+      lib.flock(fd, LOCK_UN);
+      return false;
+    }
+    if (errno === EWOULDBLOCK) return true;
+    throw new EngineLockError(path, `flock failed (${errnoName(errno)})`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readHolder(path: string): LockHolder | undefined {
   try {
     const value = JSON.parse(readFileSync(path, "utf8")) as Partial<LockHolder>;

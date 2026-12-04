@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { constants as os } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
   EngineLockError,
   EngineLockedError,
   errnoName,
+  isEngineLocked,
   type Libc,
   libcCandidates,
   loadLibc,
@@ -52,6 +53,25 @@ describe("acquireEngineLock", () => {
     const second = acquireEngineLock(path);
     expect(JSON.parse(await readFile(path, "utf8")).pid).toBe(process.pid);
     second.release();
+  });
+});
+
+describe("isEngineLocked", () => {
+  test("tells a held lock from a free or missing one, and leaves the holder record", async () => {
+    const path = join(dir, "engine.lock");
+    expect(isEngineLocked(path)).toBe(false);
+    await writeFile(path, '{"pid":1,"host":"homelab","since":"x"}\n');
+    expect(isEngineLocked(path)).toBe(false);
+    expect(await readFile(path, "utf8")).toBe('{"pid":1,"host":"homelab","since":"x"}\n');
+    const lock = acquireEngineLock(path);
+    try {
+      const record = await readFile(path, "utf8");
+      expect(isEngineLocked(path)).toBe(true);
+      expect(await readFile(path, "utf8")).toBe(record);
+    } finally {
+      lock.release();
+    }
+    expect(isEngineLocked(path)).toBe(false);
   });
 });
 

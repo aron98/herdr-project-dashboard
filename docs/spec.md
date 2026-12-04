@@ -615,7 +615,8 @@ through the node runtime, labelled `board.engine`, and waits until it
 answers; a second start while it runs does nothing. A live `board-engine`
 terminal in which no engine holds the data folder's lock (§5.6), such as
 the shell herdr-core puts in place of a crashed engine, is ended and
-replaced. It refuses to start while `client.toml`, as `install` or `move`
+replaced; one younger than the start timeout is first given until then to
+take the lock, so an engine that is still starting is left running. It refuses to start while `client.toml`, as `install` or `move`
 wrote it (below), points at an engine on another machine: to run the engine
 locally again, remove its `url` (or point it here) first. Before it starts the
 terminal, it checks the global config's `bind`, `allow_public_bind`,
