@@ -102,9 +102,11 @@ export function capacityFor(
   const settings = effectiveSettings(store, project);
   const spec = node === undefined ? undefined : findNode(topology, node);
   const skip = typeof except === "string" ? new Set([except]) : (except ?? new Set<string>());
+  // A removed project's runs are no longer followed and nothing ends them
+  // (§7.8): they don't take anyone's place.
   const runs = store
     .runs()
-    .filter((r) => !skip.has(r.id))
+    .filter((r) => !skip.has(r.id) && store.project(r.project) !== undefined)
     .map((r): Run => ({ ...r, node: canonicalNode(topology, r.node) }));
   return runCapacity(kind, project.slug, spec?.name ?? node, runs, {
     maxAgents: settings.maxAgents,

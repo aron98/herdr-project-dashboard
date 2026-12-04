@@ -8,7 +8,8 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
-import { configuredHosts, parseTarget, sshEntry } from "./commands/nodes.ts";
+import { terminalAsk } from "./commands/mods.ts";
+import { configuredHosts, parseTarget, sshEntry, unsafeSshValue } from "./commands/nodes.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 
@@ -51,6 +52,7 @@ interface Setup {
   answers?: (boolean | undefined)[];
   known?: string[];
   args?: string[];
+  nodes?: typeof NODES.nodes;
 }
 
 function cli(setup: Setup = {}) {
@@ -67,7 +69,8 @@ function cli(setup: Setup = {}) {
     env: { BOARD_URL: setup.url ?? "http://homelab:7317", BOARD_TOKEN: "tok" },
     home,
     configDir: join(home, ".config/herdr-board"),
-    fetch: (async () => Response.json(NODES)) as unknown as typeof fetch,
+    fetch: (async () =>
+      Response.json({ ...NODES, nodes: setup.nodes ?? NODES.nodes })) as unknown as typeof fetch,
     runtime: () => runtime,
     ask: async (question: string) => {
       asked.push(question);
@@ -94,8 +97,12 @@ function cli(setup: Setup = {}) {
     err: (t: string) => err.push(t),
   };
   const run = () => main(["nodes", "connect", ...(setup.args ?? [])], options);
+  const runWithoutAsk = () => {
+    const { ask: _ask, ...rest } = options;
+    return main(["nodes", "connect", ...(setup.args ?? [])], rest);
+  };
   const hcAdds = () => added;
-  return { run, out, err, asked, ran, hcAdds, text: () => out.join("\n") };
+  return { run, runWithoutAsk, out, err, asked, ran, hcAdds, text: () => out.join("\n") };
 }
 
 const sshConfig = () => join(home, ".ssh/config");
@@ -111,6 +118,7 @@ test("checks the key login, prints ProxyJump entries, and adds them and the mach
     "BatchMode=yes",
     "-o",
     "ConnectTimeout=10",
+    "--",
     "homelab",
     "true",
   ]);
@@ -205,4 +213,81 @@ test("board nodes needs connect", async () => {
   expect(await main(["nodes"], options)).toBe(2);
   expect(await main(["nodes", "list"], options)).toBe(2);
   expect(err.join("\n")).toContain("unknown command nodes list");
+});
+
+test("a machine name or target that could read as an option or a new line is skipped (§7.10)", async () => {
+  const t = cli({
+    nodes: [
+      { node: "homelab", roles: ["control", "worker"], ssh: null },
+      {
+        node: "a",
+        roles: ["worker"],
+        ssh: { host: "evil\n  ProxyCommand x", target: "a", via: false },
+      },
+      { node: "b", roles: ["worker"], ssh: { host: "b", target: "-oProxyCommand=x", via: false } },
+      {
+        node: "c",
+        roles: ["worker"],
+        ssh: { host: "c", target: "dev@-oProxyCommand=x", via: false },
+      },
+      { node: "d", roles: ["worker"], ssh: { host: "d", target: "d host", via: false } },
+      {
+        node: "gpu-box",
+        roles: ["worker"],
+        ssh: { host: "gpu-box", target: "gpu-box", via: false },
+      },
+    ],
+    answers: [true, true],
+  });
+  expect(await t.run()).toBe(0);
+  for (const node of ["a", "b", "c", "d"]) expect(t.text()).toContain(`${node}: skipped, its `);
+  // Only the safe worker reaches ssh, behind --.
+  const probes = t.ran.filter((r) => r.argv[0] === "ssh").map((r) => r.argv.slice(-3));
+  expect(probes).toEqual([
+    ["--", "homelab", "true"],
+    ["--", "gpu-box", "true"],
+  ]);
+  expect(await readConfig()).toContain("Host gpu-box\n  HostName gpu-box\n  ProxyJump homelab\n");
+  expect(await readConfig()).not.toContain("ProxyCommand");
+  expect(t.hcAdds()).toEqual(["gpu-box gpu-box"]);
+});
+
+test("a --jump that could read as an option or a new line is refused", async () => {
+  for (const jump of ["-oProxyCommand=x", "homelab\nHost *"]) {
+    const t = cli({ args: ["--jump", jump] });
+    expect(await t.run()).not.toBe(0);
+    expect(t.err.join("\n")).toContain("the control node's SSH host");
+    expect(t.ran).toEqual([]);
+  }
+});
+
+test("unsafeSshValue", () => {
+  expect(unsafeSshValue("dev@10.0.0.7")).toBeUndefined();
+  expect(unsafeSshValue("[::1]:22")).toBeUndefined();
+  expect(unsafeSshValue("-v")).toBe("starts with -");
+  expect(unsafeSshValue("a\nb")).toBe("has white space or a control character");
+  expect(unsafeSshValue("a\u001bb")).toBe("has white space or a control character");
+  expect(unsafeSshValue("")).toBe("is empty");
+});
+
+test("without a terminal, nodes connect's questions say how to answer, not --yes", async () => {
+  const t = cli({ answers: [] });
+  const tty = process.stdin.isTTY;
+  Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+  try {
+    // No `ask` of the test's own: the command asks on the terminal, which there isn't.
+    expect(await t.runWithoutAsk()).toBe(0);
+    const err: string[] = [];
+    const context = { err: (text: string) => err.push(text) } as unknown as Parameters<
+      typeof terminalAsk
+    >[0];
+    expect(await terminalAsk(context)("Install?")).toBeUndefined();
+    expect(err).toEqual(["Install? [y/N] no (not asked: no terminal; pass --yes to agree)"]);
+  } finally {
+    Object.defineProperty(process.stdin, "isTTY", { value: tty, configurable: true });
+  }
+  expect(t.err).toContain(
+    `Add these entries to ${sshConfig()}? [y/N] no (not asked: no terminal; run it in a terminal to answer)`,
+  );
+  expect(t.err.join("\n")).not.toContain("--yes");
 });

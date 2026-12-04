@@ -38,7 +38,7 @@ export const WS_CLOSE_POLICY = 1008;
 export const FEED_MAX_PAYLOAD = 4096;
 
 /** WebSocket close code for a message that is too big. */
-const WS_CLOSE_TOO_BIG = 1009;
+export const WS_CLOSE_TOO_BIG = 1009;
 
 export function eventRoutes(router: Router, context: ApiContext): void {
   router.get(EVENTS_PATH, async ({ request, url }) => {

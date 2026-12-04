@@ -1239,7 +1239,8 @@ start, the ticket only waits (D52).
 | Runs per node (all projects) | none | `[nodes.<name>] max_agents` |
 
 A planning run (§9.1) counts against `max_agents`. Runs count while they
-are unfinished (`starting`, `working`, `blocked`). When the project's limit
+are unfinished (`starting`, `working`, `blocked`), except those of a
+removed project (§7.8), which no longer count anywhere. When the project's limit
 is reached, nothing of the project starts. When only the chosen node is
 full, that ticket waits and the next ready ticket, on another node, may
 start (D52). The person's restart of a run (§7.8) starts a run too, and is
@@ -1414,7 +1415,11 @@ Profiles can point to their own template (§12.3).
   even when the tracker saw its terminal end first.
 
   A run still starting (no terminal yet) can't be acted on. A stopped run's
-  terminal is left for the person to read, except on restart.
+  terminal is left for the person to read until the next implementation run
+  of the ticket starts on its node (a restart, a rework run, or a new run
+  once agents may take the ticket again after a take over): before that run
+  starts in the worktree, the agents of the ticket's earlier, ended
+  implementation runs there are killed, so it works there alone.
 
   Actions on one ticket's runs take turns, and each acts on the run as the
   one before left it: of two restarts at once (a double click), the second
@@ -1441,7 +1446,8 @@ Profiles can point to their own template (§12.3).
   terminal can no longer be listed, followed or killed, and it would
   otherwise count against `max_agents` for good. When a project is
   removed, its runs are no longer followed and their stop graces end; they
-  keep their states.
+  keep their states, but no longer count against any limit (§7.4). If the
+  project comes back, its runs are followed and reconciled again.
 - Finished run terminals are left alone, so the person can read them. They
   are removed by `cleanup`.
 
@@ -1562,8 +1568,12 @@ flowchart LR
   person's `~/.ssh/config` has no `Host` of its name; the entry uses the
   machine's name on the control node, so terminal addresses match. Workers
   the client's herdr-core already knows, and ones the control node reaches
-  with a command (`--via`), are skipped with a note. Without a terminal to
-  ask in, the answer is no.
+  with a command (`--via`), are skipped with a note, as are workers whose
+  machine name or target starts with `-` or holds white space or a control
+  character, which would read as an ssh option or as more of
+  `~/.ssh/config`; such a `--jump` is refused. Every ssh destination follows
+  `--`. Without a terminal to ask in, the answer is no, and the command says
+  to run it in a terminal.
 - herdr-core can relay some operations on a known terminal address through
   the control node (`hc read`, `get`, `send` and `attach` on
   `homelab/<worker>/<t>`), but not listing, events or starting terminals, and
@@ -1579,11 +1589,14 @@ flowchart LR
   across the control node to a worker (spike S6). Authentication as for all
   WebSockets (§13.2): the first message is
   `{"token": "…", "cols": 80, "rows": 24}` (the size defaults to 80 × 24).
-  A run token, or anything but the human token, closes it with 1008.
+  A run token, or anything but the human token, closes it with 1008. A first
+  message over 4 KiB closes it with 1009 before the token is looked at; after
+  the token, a message (a paste) may be up to 1 MiB.
 - On connect, the engine answers with one text message,
   `{"type": "attached", "run", "ticket", "terminal", "history"}`, then sends the
   recent history (`read`, default 2,000 lines) and the live stream as binary
-  messages. The client sends keys as binary messages (or
+  messages. The stream opens before the history is read, and what it shows
+  meanwhile follows the history, so no output is lost (some may come twice). The client sends keys as binary messages (or
   `{"type": "input", "data": "…"}`) and a new size as
   `{"type": "resize", "cols": …, "rows": …}`. When the terminal ends, the
   engine closes the socket with 1000; an unknown run closes it with 4404, a
@@ -1617,7 +1630,12 @@ shows (`terminal.peek`).
   (§13.1).
 - Every attach session is logged by the engine (which client, which run,
   when, how long), and so is every refused attach: on standard error and in
-  `runtime/attach.jsonl` (mode `0600`). The content isn't logged.
+  `runtime/attach.jsonl` (mode `0600`). The content isn't logged. Refusals
+  need no token, so at most 30 a minute are logged; the others are counted,
+  and the count (`suppressed`) goes with the next one logged. A refused run
+  id and reason are printed on standard error as JSON strings, so they can't
+  carry escape sequences. At 1 MiB, `attach.jsonl` is moved to
+  `attach.jsonl.1`, replacing the one before.
 
 ---
 

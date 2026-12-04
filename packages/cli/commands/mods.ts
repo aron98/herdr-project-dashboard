@@ -52,10 +52,12 @@ export const runHerdrApp: HerdrApp = async (args, env) => {
 /** Asks on the terminal; without one, says so and answers no, which isn't remembered. */
 export function terminalAsk(
   context: CliContext,
+  /** How to agree without a terminal, for the message. */
+  howToAgree = "pass --yes to agree",
 ): (question: string) => Promise<boolean | undefined> {
   return async (question) => {
     if (!process.stdin.isTTY) {
-      context.err(`${question} [y/N] no (not asked: no terminal; pass --yes to agree)`);
+      context.err(`${question} [y/N] no (not asked: no terminal; ${howToAgree})`);
       return undefined;
     }
     const rl = createInterface({ input: process.stdin, output: process.stderr });

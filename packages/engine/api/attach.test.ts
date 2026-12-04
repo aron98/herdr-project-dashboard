@@ -8,12 +8,22 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AttachReadySchema, type Run } from "@herdr-board/core";
+import type { ServerWebSocket } from "bun";
 import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runtime.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
-import { ATTACH_CLOSE, type AttachLogEntry, fileAttachLogger } from "./attach.ts";
-import { WS_CLOSE_POLICY } from "./events.ts";
+import {
+  ATTACH_CLOSE,
+  type AttachLogEntry,
+  type AttachSocket,
+  attachWebSocket,
+  describeEntry,
+  fileAttachLogger,
+  newAttachSocket,
+} from "./attach.ts";
+import { WS_CLOSE_POLICY, WS_CLOSE_TOO_BIG } from "./events.ts";
 import { type EngineServer, startServer } from "./server.ts";
+import { HumanAuth } from "./session.ts";
 
 const TOKEN = "human-token-0123456789";
 const RUN_TOKEN = "run-token-0123456789abcdef";
@@ -119,12 +129,12 @@ describe("the human token", () => {
     });
     expect(client.output()).toBe("line one\r\nline two\r\n");
     expect(runtime.calls.filter((c) => c.op === "read" || c.op === "attach")).toEqual([
-      { op: "read", terminal: terminal.address, lines: 2000 },
       {
         op: "attach",
         terminal: terminal.address,
         options: { cols: 120, rows: 40, history: 0 },
       },
+      { op: "read", terminal: terminal.address, lines: 2000 },
     ]);
 
     terminal.print("live!");
@@ -164,6 +174,20 @@ describe("the human token", () => {
       session: (attach as { session: string }).session,
     });
     expect((detach as { duration_ms: number }).duration_ms).toBeGreaterThanOrEqual(0);
+  });
+
+  test("output written while the history is read isn't lost", async () => {
+    const read = runtime.read.bind(runtime);
+    runtime.read = async (address, lines) => {
+      const result = await read(address, lines);
+      terminal.print("meanwhile");
+      return result;
+    };
+    const client = connect("r_1");
+    await client.opened;
+    client.ws.send(JSON.stringify({ token: TOKEN }));
+    await until(() => client.output().includes("meanwhile"));
+    expect(client.output()).toBe("line one\r\nline two\r\nmeanwhile");
   });
 
   test("a client that leaves detaches; the terminal keeps running", async () => {
@@ -242,6 +266,15 @@ describe("run tokens can't attach (§7.10)", () => {
     expect(runtime.calls.some((c) => c.op === "attach")).toBe(false);
   });
 
+  test("a first message over 4 KiB is refused before the token is looked at", async () => {
+    const client = connect("r_1");
+    await client.opened;
+    client.ws.send(JSON.stringify({ token: TOKEN, pad: "x".repeat(5000) }));
+    expect(await client.closed).toEqual({ code: WS_CLOSE_TOO_BIG, reason: "message too big" });
+    expect(runtime.calls.some((c) => c.op === "attach" || c.op === "read")).toBe(false);
+    expect(log).toEqual([expect.objectContaining({ event: "refused", reason: "message too big" })]);
+  });
+
   test("plain HTTP: a run token gets 403, the human token 426", async () => {
     const url = new URL("/v1/runs/r_1/attach", server.url);
     const asRun = await fetch(url, { headers: { Authorization: `Bearer ${RUN_TOKEN}` } });
@@ -286,4 +319,88 @@ test("the file logger appends to runtime/attach.jsonl with mode 0600", async () 
     "2026-12-01T12:00:01.000Z",
   ]);
   expect((await stat(path)).mode & 0o777).toBe(0o600);
+});
+
+describe("refused attaches are logged at a limited rate", () => {
+  /** A stand-in for Bun's socket: the handlers only use `data` and `close`. */
+  function fakeSocket(runId: string) {
+    const closes: { code: number; reason: string }[] = [];
+    const ws = {
+      data: newAttachSocket(runId, new Request("http://localhost/"), "198.51.100.7"),
+      close: (code: number, reason: string) => closes.push({ code, reason }),
+    };
+    return { ws: ws as unknown as ServerWebSocket<AttachSocket>, closes };
+  }
+
+  test("over the limit they are counted, and the count goes with the next one logged", () => {
+    let clock = Date.parse("2026-12-01T12:00:00Z");
+    const entries: AttachLogEntry[] = [];
+    const handler = attachWebSocket({
+      store,
+      humanToken: new HumanAuth({ token: TOKEN }),
+      authTimeoutMs: 1000,
+      log: (entry) => entries.push(entry),
+      now: () => new Date(clock),
+      refusedLogLimit: { count: 2, windowMs: 60_000 },
+    });
+    const tryOnce = () => {
+      const { ws, closes } = fakeSocket("r_1");
+      handler.message?.(ws, JSON.stringify({ token: "nope" }));
+      return closes;
+    };
+    for (let i = 0; i < 5; i++) {
+      // Every one is refused, logged or not.
+      expect(tryOnce()).toEqual([{ code: WS_CLOSE_POLICY, reason: "the token is not valid" }]);
+    }
+    expect(entries).toHaveLength(2);
+    clock += 60_000;
+    tryOnce();
+    expect(entries).toHaveLength(3);
+    expect(entries[2]).toMatchObject({ event: "refused", suppressed: 3 });
+    expect(entries[1]).not.toHaveProperty("suppressed");
+  });
+});
+
+test("a refused attach's run id and reason are printed escaped", () => {
+  const line = describeEntry({
+    event: "refused",
+    at: "2026-12-01T12:00:00.000Z",
+    run: "r_\u001b]0;pwned\u0007",
+    client: "127.0.0.1",
+    user_agent: null,
+    reason: "unknown run: r_\u001b[2J",
+  });
+  expect(line).not.toContain("\u001b");
+  expect(line).not.toContain("\u0007");
+  expect(line).toBe(
+    '127.0.0.1 refused for run "r_\\u001b]0;pwned\\u0007": "unknown run: r_\\u001b[2J"',
+  );
+});
+
+test("the file logger moves a full attach.jsonl to attach.jsonl.1", async () => {
+  const logger = fileAttachLogger(dir, false, 400);
+  const entry = (i: number): AttachLogEntry => ({
+    event: "refused",
+    at: `2026-12-01T12:00:0${i}.000Z`,
+    run: "r_1",
+    client: "127.0.0.1",
+    user_agent: null,
+    reason: "the token is not valid",
+  });
+  for (let i = 0; i < 5; i++) logger(entry(i));
+  const path = join(dir, "runtime/attach.jsonl");
+  const read = (p: string) => {
+    try {
+      return readFileSync(p, "utf8").trim().split("\n");
+    } catch {
+      return [];
+    }
+  };
+  await until(() => read(path).some((l) => l.includes("12:00:04")));
+  for (const p of [path, `${path}.1`]) {
+    expect((await stat(p)).size).toBeLessThanOrEqual(400);
+    expect((await stat(p)).mode & 0o777).toBe(0o600);
+  }
+  // Only the newest entries are kept: the one before the last move is in attach.jsonl.1.
+  expect(read(`${path}.1`).length).toBeGreaterThan(0);
 });

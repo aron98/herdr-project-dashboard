@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import {
   canTransition,
   chooseNode,
+  isRunInProgress,
   latestDecision,
   latestReview,
   type Project,
@@ -25,6 +26,7 @@ import type { NodeSpec, Topology } from "../nodes/topology.ts";
 import type { NodeRuntime, TerminalInfo } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
+import { killAgent } from "./actions.ts";
 import { briefFor } from "./brief.ts";
 import { prepareCheckout } from "./checkout.ts";
 import type { DispatchCandidate } from "./placement.ts";
@@ -204,7 +206,8 @@ export async function startRun(
     }
     const task = await renderTask(profile, promptContext(store, project, moved), options.configDir);
 
-    // 3. The checkout.
+    // 3. The checkout, without an agent of an earlier run still in it.
+    await endRestingAgents(options, run);
     const checkout = await prepareCheckout(runtime, {
       node: node.name,
       aliases: nodeAliases(options.topology, node, chooseNode(moved, project, store.global).node),
@@ -240,6 +243,29 @@ export async function startRun(
     run = await end("failed", message);
     return { started: false, run, error: message };
   }
+}
+
+/**
+ * Kills the agents of the ticket's earlier implementation runs on the node
+ * that have ended (§7.8): a stopped run's agent still rests in the worktree
+ * after a cancel or a take over, as does one that submitted while resting,
+ * and the new run must work there alone. Killing a terminal that has
+ * already finished changes nothing.
+ */
+async function endRestingAgents(options: StartRunOptions, current: Run): Promise<void> {
+  const ended = options.store
+    .runs()
+    .filter(
+      (r) =>
+        r.kind === "implement" &&
+        r.project === current.project &&
+        r.ticket === current.ticket &&
+        r.node === current.node &&
+        r.id !== current.id &&
+        r.terminal !== null &&
+        !isRunInProgress(r),
+    );
+  for (const run of ended) await killAgent(options.runtime, run);
 }
 
 /** Delivers a `send` task in the background; a failure fails the run (§7.6). */
