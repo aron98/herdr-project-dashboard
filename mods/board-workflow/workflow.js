@@ -17,6 +17,7 @@ import {
   canSave,
   createEditor,
   editorGraph,
+  renameState,
   saveBody,
   WORKFLOW_LAYOUT_GRID,
 } from "./lib/workflow-editor.js";
@@ -159,6 +160,81 @@ export function loadEditor(view, tickets, references) {
 }
 
 /**
+ * New loads while there are unsaved changes: the edits are kept, and the
+ * editor takes the tickets and references as they are now, so a state
+ * that got tickets during editing asks where they go before it is deleted
+ * and keeps its id on a rename. Whether the saved workflow changed
+ * elsewhere (another tab, the web board, a hand edit) since the editor was
+ * loaded: a save then overwrites it.
+ *
+ * @param {WorkflowEditor} editor
+ * @param {WorkflowView} view
+ * @param {Record<string, number>} tickets
+ * @param {Record<string, string[]>} references
+ * @param {Workflow} loaded The saved workflow the editor was loaded from.
+ * @returns {{ editor: WorkflowEditor; changedElsewhere: boolean }}
+ */
+export function refreshEditor(editor, view, tickets, references, loaded) {
+  const fresh = createEditor(editor.workflow, { profiles: editor.profiles, tickets, references });
+  return {
+    editor: { ...fresh, moves: { ...editor.moves } },
+    changedElsewhere: JSON.stringify(view.workflow) !== JSON.stringify(loaded),
+  };
+}
+
+/**
+ * States the edits take away (deleted, or renamed to a new id) that
+ * tickets are in, with no place chosen for them: tickets that got there
+ * while the person was editing. Without a choice the engine would move
+ * them to the first `todo` state, so saving waits for one.
+ *
+ * @param {WorkflowEditor} editor
+ * @returns {{ id: string; tickets: number }[]}
+ */
+export function unplacedTickets(editor) {
+  const ids = new Set(editor.workflow.states.map((s) => s.id));
+  return Object.entries(editor.tickets)
+    .filter(([id, n]) => n > 0 && !ids.has(id) && !Object.hasOwn(editor.moves, id))
+    .map(([id, tickets]) => ({ id, tickets }));
+}
+
+/**
+ * Chooses where the tickets of a state the edits take away go.
+ *
+ * @param {WorkflowEditor} editor
+ * @param {string} from A state the workflow no longer has.
+ * @param {string} to A state it has.
+ * @returns {WorkflowEditor}
+ */
+export function placeTickets(editor, from, to) {
+  return { ...editor, moves: { ...editor.moves, [from]: to } };
+}
+
+/**
+ * Ends renaming a state in place, by Enter or by a press elsewhere on the
+ * canvas: the new editor and the selection, which follows the state when
+ * its id follows the name, or the reason the rename was refused.
+ *
+ * @param {WorkflowEditor} editor
+ * @param {string} id
+ * @param {string} name
+ * @param {boolean} editable
+ * @returns {{ ok: true; editor: WorkflowEditor; selection: Selection } | { ok: false; message: string }}
+ */
+export function finishRenaming(editor, id, name, editable) {
+  if (!editable) return { ok: false, message: "The workflow can't be edited now" };
+  const index = editor.workflow.states.findIndex((s) => s.id === id);
+  const result = renameState(editor, id, name);
+  if (!result.ok) return { ok: false, message: result.error.message };
+  const renamed = result.editor.workflow.states[index];
+  return {
+    ok: true,
+    editor: result.editor,
+    selection: { kind: "state", id: renamed?.id ?? id },
+  };
+}
+
+/**
  * What a save would send, as text: an editor with unsaved changes differs
  * from the one it was loaded as.
  *
@@ -184,6 +260,11 @@ export function isDirty(editor, baseline) {
 export function saveBlocker(s) {
   if (!s.customised) return "The default workflow is read-only: Customise for this project";
   if (s.saving) return "Saving…";
+  const unplaced = unplacedTickets(s.editor)[0];
+  if (unplaced !== undefined) {
+    const n = unplaced.tickets;
+    return `${n} ticket${n === 1 ? " is" : "s are"} in ${unplaced.id}, which the edits take away: choose where they go`;
+  }
   if (!canSave(s.editor)) return "Fix the problems first";
   if (!isDirty(s.editor, s.baseline)) return "No changes";
   return null;

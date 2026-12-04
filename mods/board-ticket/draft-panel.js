@@ -19,12 +19,14 @@ import {
   acceptedText,
   acceptPath,
   checkedCount,
+  checkedText,
   DRAFT_FIELDS,
   dependencyNames,
   draftEdited,
   draftFieldText,
   draftPath,
   draftProblems,
+  draftProblemsAfterEdit,
   draftRows,
   draftViewAffects,
   draftViewState,
@@ -168,6 +170,8 @@ export class DraftPanel {
     if (ref === null || this.tickets === null || ticket === undefined) return;
     if (draftFieldText(ticket, field) === text) return;
     this.tickets = setDraftField(this.tickets, ref, field, text);
+    // The engine's problems with the old text of this field no longer apply.
+    this.problems = draftProblemsAfterEdit(this.problems, ref, field);
     this.changed();
     cx.notify();
   }
@@ -338,7 +342,7 @@ export class DraftPanel {
 
   /** @param {Draft | undefined} stored */
   header(t, stored) {
-    const counts = this.tickets === null ? null : checkedCount(this.tickets);
+    const counts = checkedText(this.view(), this.tickets, this.finished);
     return v_flex()
       .flex_none()
       .px(16)
@@ -371,7 +375,7 @@ export class DraftPanel {
                 .bg(t.raised)
                 .text_size(SMALL)
                 .text_color(t.muted)
-                .child(`${counts?.checked} of ${counts?.total} checked`),
+                .child(counts ?? ""),
             ),
           )
           .when(this.overlay !== null, (el) =>

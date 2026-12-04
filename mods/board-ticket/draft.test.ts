@@ -11,10 +11,12 @@ import {
   acceptBody,
   acceptedText,
   acceptPath,
+  checkedText,
   draftFromProps,
   draftGone,
   draftPath,
   draftProblems,
+  draftProblemsAfterEdit,
   draftViewAffects,
   draftViewState,
   setDraftField,
@@ -153,6 +155,45 @@ function person(): BoardClient {
 type Accepted = {
   tickets: { key: string; title: string; status: string; depends_on?: string[] }[];
 };
+
+describe("after a refused Accept", () => {
+  test("editing a field drops that field's problems of that ticket only", () => {
+    const problems = new Map([
+      ["counts", ["title: required", "depends_on: unknown ref nope", "too deep"]],
+      ["layout", ["title: required"]],
+    ]);
+    const after = draftProblemsAfterEdit(problems, "counts", "title");
+    expect(after.get("counts")).toEqual(["depends_on: unknown ref nope", "too deep"]);
+    expect(after.get("layout")).toEqual(["title: required"]);
+    // The map given isn't changed.
+    expect(problems.get("counts")).toHaveLength(3);
+    const cleared = draftProblemsAfterEdit(
+      new Map([["layout", ["title: required"]]]),
+      "layout",
+      "title",
+    );
+    expect(cleared.has("layout")).toBe(false);
+    expect(draftProblemsAfterEdit(problems, "other", "body")).toEqual(problems);
+  });
+
+  test("the problems draftProblems puts on a field are the ones an edit of it drops", () => {
+    const error = new BoardApiError(400, "invalid_draft", "the draft is invalid", {
+      problems: [{ field: "tickets.0.children.0.title", message: "required" }],
+    });
+    const { byRef } = draftProblems(error, TREE);
+    expect(draftProblemsAfterEdit(byRef, "layout", "title").size).toBe(0);
+  });
+});
+
+describe("the header's count", () => {
+  const draft = { id: "d", tickets: TREE } as unknown as Draft;
+  test("shown while the draft is there; not once it is gone or finished", () => {
+    expect(checkedText({ kind: "ready", draft }, TREE, false)).toBe("3 of 4 checked");
+    expect(checkedText({ kind: "gone" }, TREE, false)).toBeNull();
+    expect(checkedText({ kind: "ready", draft }, TREE, true)).toBeNull();
+    expect(checkedText({ kind: "loading" }, null, false)).toBeNull();
+  });
+});
 
 describe("the draft view against the engine", () => {
   const ID = "2026-12-01-pulse";

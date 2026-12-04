@@ -12,6 +12,8 @@
  * `bun test`.
  */
 
+import { checkedCount } from "./lib/ticket-dialog.js";
+
 export {
   acceptBody,
   acceptedText,
@@ -92,4 +94,41 @@ export function draftViewState(resource, id) {
  */
 export function draftViewAffects(id) {
   return (change) => change.kind === "draft" && change.id === id;
+}
+
+/**
+ * The engine's problems with the last Accept after the person edits a
+ * ticket's field: the problems about that field of that ticket are dropped
+ * (the text they were about is gone); the others stay until the next Accept
+ * or Revert.
+ *
+ * @param {ReadonlyMap<string, readonly string[]>} problems By ref, as `draftProblems` gives them.
+ * @param {string} ref
+ * @param {DraftField} field
+ * @returns {Map<string, string[]>}
+ */
+export function draftProblemsAfterEdit(problems, ref, field) {
+  const next = new Map([...problems].map(([r, list]) => [r, [...list]]));
+  const own = next.get(ref);
+  if (own === undefined) return next;
+  const left = own.filter((text) => !text.startsWith(`${field}: `));
+  if (left.length === 0) next.delete(ref);
+  else next.set(ref, left);
+  return next;
+}
+
+/**
+ * The header's "N of M checked", or null: only while the draft is there to
+ * accept, not once it is gone (accepted or discarded elsewhere) or finished
+ * here.
+ *
+ * @param {ReturnType<typeof draftViewState>} view
+ * @param {readonly DraftTicket[] | null} tickets The tree as the person edits it.
+ * @param {boolean} finished Accepted or discarded in this view.
+ * @returns {string | null}
+ */
+export function checkedText(view, tickets, finished) {
+  if (view.kind !== "ready" || tickets === null || finished) return null;
+  const { checked, total } = checkedCount(tickets);
+  return `${checked} of ${total} checked`;
 }

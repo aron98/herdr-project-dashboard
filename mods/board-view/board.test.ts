@@ -11,6 +11,7 @@ import {
   boardPath,
   buildRows,
   type Card,
+  cardNoticesKey,
   collapsedChange,
   collapsedKey,
   collapsedSignature,
@@ -19,6 +20,7 @@ import {
   geometry,
   highlight,
   hitTest,
+  inboxPath,
   layout,
   NO_PARENT,
   parseFilter,
@@ -491,5 +493,33 @@ describe("a 300-ticket project", () => {
     const t0 = performance.now();
     for (let y = 0; y < model.rows.length * SIZES.row; y += 7) hitTest(model.rows, geo, 600, y);
     expect(performance.now() - t0).toBeLessThan(50);
+  });
+});
+
+describe("card notices", () => {
+  const stopped = (ticket: string, reason: string) => ({ kind: "agent_stopped", ticket, reason });
+  test("the board follows only its project's inbox", () => {
+    expect(inboxPath("a b")).toBe("/v1/inbox?project=a%20b");
+  });
+
+  test("only agent_stopped items count, in any order; null before the inbox loads", () => {
+    const inbox = {
+      items: [
+        stopped("DASH-2", "node unreachable"),
+        { kind: "human_review", ticket: "DASH-3" },
+        stopped("DASH-1", "the run failed"),
+      ],
+    };
+    const reordered = { items: [...inbox.items].reverse() };
+    expect(cardNoticesKey(inbox)).toBe(cardNoticesKey(reordered));
+    // A new review item doesn't change what the cards show.
+    expect(cardNoticesKey({ items: [...inbox.items, { kind: "due", ticket: "DASH-4" }] })).toBe(
+      cardNoticesKey(inbox),
+    );
+    expect(
+      cardNoticesKey({ items: [...inbox.items, stopped("DASH-5", "node unreachable")] }),
+    ).not.toBe(cardNoticesKey(inbox));
+    expect(cardNoticesKey(undefined)).toBeNull();
+    expect(cardNoticesKey({ items: [] })).toBe("");
   });
 });

@@ -250,7 +250,10 @@ Tabs:
    commits the round read, in the ticket's worktree on its node: Herdr's
    Changes panel shows only uncommitted changes, and agents commit their
    work). **Approve**, **Request changes** (with a comment) and **Cancel**
-   are here, with the person's earlier decisions and their comments.
+   are here while the ticket is in a review state (otherwise the tab says
+   where it is), with the person's earlier decisions and their comments.
+   Cancel asks first: in the default workflow `cancelled` has no way out,
+   and its `cleanup` effect removes the ticket's worktrees.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
    and end time) with a button to focus or peek the terminal.
 5. **History**: status changes, with who made them and when
@@ -320,7 +323,13 @@ a tab (`props: {project}`).
   listed under the canvas and marked on the boxes and arrows they concern.
   Saving is disabled while there are problems.
 - **Saving** writes `projects/<slug>/workflow.toml` through the API
-  (`PUT /v1/projects/:slug/workflow`), which validates again. Unsaved changes
+  (`PUT /v1/projects/:slug/workflow`), which validates again. While there are
+  unsaved changes, the editor still follows the project's tickets and
+  schedules: a state that gets tickets meanwhile asks where they go before
+  it is deleted and keeps its id, and tickets that got into a state the
+  edits take away need a place before saving. When the workflow changes
+  elsewhere meanwhile, the editor says so; saving overwrites that change and
+  Revert loads it. Unsaved changes
   are kept while the tab is open and discarded on close after a confirmation
   in the tab itself: the editor's Close button asks; the app's own tab
   controls can't be stopped by a mod and close without asking.

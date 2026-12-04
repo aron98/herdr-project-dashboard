@@ -11,7 +11,7 @@
  * `main.js` draws it. It imports only `lib/`, so it runs under `bun test`.
  */
 
-import { TABS } from "./lib/ticket-dialog.js";
+import { decisionMessage, TABS } from "./lib/ticket-dialog.js";
 
 export {
   buildPatch,
@@ -101,6 +101,60 @@ export function escapeAction({ inField, dirty, asking }) {
 }
 
 // ── Review ───────────────────────────────────────────────────────────────────
+
+/** @param {string} slug */
+export const workflowPath = (slug) => `/v1/projects/${encodeURIComponent(slug)}/workflow`;
+
+/**
+ * Whether the ticket takes a decision (§8.4): it is in a `review` state of
+ * its project's workflow (`GET /v1/projects/:slug/workflow`). Null until
+ * the workflow is loaded. Elsewhere the engine refuses every decision, so
+ * the Review tab doesn't offer the buttons.
+ *
+ * @param {{ workflow?: { states?: readonly { id: string; category: string }[] } } | null | undefined} view
+ * @param {string | undefined} status The ticket's state.
+ * @returns {boolean | null}
+ */
+export function takesDecision(view, status) {
+  const states = view?.workflow?.states;
+  if (!Array.isArray(states) || status === undefined) return null;
+  return states.find((s) => s.id === status)?.category === "review";
+}
+
+/**
+ * What a decision button does: Cancel asks first, as Esc does before it
+ * drops edits. In the default workflow `cancelled` has no way out, and its
+ * `cleanup` effect removes the ticket's worktrees. Clicked again while
+ * asking, it is sent.
+ *
+ * @param {DecisionKind} kind
+ * @param {boolean} confirming Whether the box is asking about Cancel.
+ * @returns {"confirm" | "send"}
+ */
+export function decisionClick(kind, confirming) {
+  return kind === "cancel" && !confirming ? "confirm" : "send";
+}
+
+/** What the box asks before Cancel is sent. */
+export const CANCEL_QUESTION =
+  "Cancel this ticket? It can't be undone in the default workflow, and its worktrees are removed.";
+
+/**
+ * The footer's line after a decision. Request changes says only what was
+ * done: whether a rework run starts is the dispatcher's (§8.4: not under
+ * `agent: never`, not without room or a reachable node), and it shows on
+ * the Runs tab when it does.
+ *
+ * @param {DecisionKind} kind
+ * @param {unknown} error A `BoardApiError`, or null when it went through.
+ * @param {string} [status] The ticket's state afterwards.
+ * @returns {{ text: string; error: boolean }}
+ */
+export function decisionNote(kind, error, status = "") {
+  if (kind !== "changes" || error !== null) return decisionMessage(kind, error, status);
+  const done = "Changes requested";
+  return { text: status === "" ? done : `${done} (now ${status})`, error: false };
+}
 
 /**
  * An app command: `run(name, args)`.

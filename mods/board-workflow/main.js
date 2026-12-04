@@ -36,7 +36,6 @@ import {
   deleteTransition,
   isIdLocked,
   moveState,
-  renameState,
   saveBody,
   setBoardOrder,
   ticketCount,
@@ -55,6 +54,7 @@ import {
   editorGraph,
   effectChoices,
   effectLabel,
+  finishRenaming,
   hasEffect,
   isDirty,
   keepSelection,
@@ -64,8 +64,10 @@ import {
   moveTo,
   newBoxPosition,
   ownTab,
+  placeTickets,
   pressAt,
   projectFromProps,
+  refreshEditor,
   releaseAt,
   saveBlocker,
   saveProblems,
@@ -77,6 +79,7 @@ import {
   toggle,
   toggleEffect,
   transitionTitle,
+  unplacedTickets,
   workflowPath,
 } from "./workflow.js";
 
@@ -124,6 +127,10 @@ export default class WorkflowEditorView extends View {
     this.baseline = "";
     /** The loads the editor was made from, to see a newer one. */
     this.loadedFrom = /** @type {unknown[]} */ ([]);
+    /** @type {import("./lib/contract.js").Workflow | null} The saved workflow the editor was loaded from. */
+    this.loadedWorkflow = null;
+    /** Whether the saved workflow changed elsewhere while there were unsaved changes. */
+    this.changedElsewhere = false;
     /** @type {Selection | null} */
     this.selection = null;
     /** @type {Gesture | null} */
@@ -200,8 +207,9 @@ export default class WorkflowEditorView extends View {
   }
 
   /**
-   * After a load: (re)builds the editor from the engine's answers, unless
-   * there are unsaved changes, which are kept.
+   * After a load: (re)builds the editor from the engine's answers. Unsaved
+   * changes are kept: the editor then takes only the new ticket counts and
+   * references, and notes when the saved workflow changed elsewhere.
    */
   sync() {
     const view = this.view.data;
@@ -209,13 +217,19 @@ export default class WorkflowEditorView extends View {
     if (this.schedules.data === undefined && this.schedules.error === null) return;
     const from = [this.view.loadedAt, this.tickets.loadedAt, this.schedules.loadedAt];
     if (from.every((x, i) => x === this.loadedFrom[i])) return;
-    if (this.editor !== null && this.dirty()) return;
     this.loadedFrom = from;
-    this.editor = loadEditor(
-      view,
-      ticketCounts(this.tickets.data),
-      scheduleReferences(this.schedules.data),
-    );
+    const tickets = ticketCounts(this.tickets.data);
+    const references = scheduleReferences(this.schedules.data);
+    if (this.editor !== null && this.loadedWorkflow !== null && this.dirty()) {
+      const fresh = refreshEditor(this.editor, view, tickets, references, this.loadedWorkflow);
+      this.editor = fresh.editor;
+      this.changedElsewhere = fresh.changedElsewhere;
+      this.selection = keepSelection(this.selection, this.editor);
+      return;
+    }
+    this.editor = loadEditor(view, tickets, references);
+    this.loadedWorkflow = view.workflow;
+    this.changedElsewhere = false;
     this.baseline = signature(this.editor);
     this.selection = keepSelection(this.selection, this.editor);
     this.deleting = null;
@@ -269,22 +283,27 @@ export default class WorkflowEditorView extends View {
     this.nameInput.focus();
   }
 
+  /**
+   * Ends renaming in place, by Enter or by a press elsewhere on the canvas
+   * (whose release redraws, so it passes no `cx`).
+   */
   finishRename(cx) {
     const id = this.renaming;
     if (id === null || this.editor === null) return;
     this.renaming = null;
-    const before = this.editor;
-    const result = renameState(before, id, this.nameInput.value());
-    if (result.ok) {
-      // The id may follow the name: select the renamed state by its place.
-      const index = before.workflow.states.findIndex((s) => s.id === id);
-      const renamed = result.editor.workflow.states[index];
-      this.apply(result, cx);
-      if (renamed) this.selection = { kind: "state", id: renamed.id };
+    const done = finishRenaming(this.editor, id, this.nameInput.value(), this.editable());
+    if (done.ok) {
+      // The id may follow the name: the selection follows the state.
+      this.editor = done.editor;
+      this.selection = done.selection;
+      this.message = null;
+      this.saveErrors = [];
+      this.asking = false;
     } else {
-      this.apply(result, cx);
+      this.message = { text: done.message, error: true };
     }
     this.handle.focus();
+    cx?.notify();
   }
 
   cancelRename(cx) {
@@ -327,6 +346,7 @@ export default class WorkflowEditorView extends View {
     this.saveErrors = [];
     this.renaming = null;
     this.deleting = null;
+    this.changedElsewhere = false;
     this.sync();
     cx.notify();
   }
@@ -429,18 +449,10 @@ export default class WorkflowEditorView extends View {
 
   press(event, graph, shapes) {
     this.handle.focus();
-    if (this.renaming !== null) this.finishRenameQuietly();
+    if (this.renaming !== null) this.finishRename(null);
     const p = this.pointOf(event);
     if (p === null) return;
     this.gesture = pressAt(graph, shapes, p, this.editable());
-  }
-
-  finishRenameQuietly() {
-    const id = this.renaming;
-    this.renaming = null;
-    if (id === null || this.editor === null) return;
-    const result = renameState(this.editor, id, this.nameInput.value());
-    if (result.ok) this.editor = result.editor;
   }
 
   drag(event, cx) {
@@ -820,10 +832,14 @@ export default class WorkflowEditorView extends View {
     const problems = editor.problems.map((p) => (p.path ? `${p.path}: ${p.message}` : p.message));
     const warnings = editor.warnings.map((w) => w.message);
     const message = this.message;
+    const unplaced = this.customised() ? unplacedTickets(editor) : [];
+    const elsewhere = this.changedElsewhere && this.dirty();
     if (
       problems.length === 0 &&
       warnings.length === 0 &&
       this.saveErrors.length === 0 &&
+      unplaced.length === 0 &&
+      !elsewhere &&
       !message
     ) {
       return div().flex_none();
@@ -847,9 +863,56 @@ export default class WorkflowEditorView extends View {
             .child(message.text),
         ),
       )
+      .when(elsewhere, (el) =>
+        el.child(
+          div()
+            .text_color(t.working)
+            .child(
+              "! The workflow changed elsewhere since this tab loaded it: Save overwrites that change, Revert loads it",
+            ),
+        ),
+      )
+      .children(unplaced.map((u) => this.unplacedRow(t, editor, u)))
       .children(this.saveErrors.map((text) => div().text_color(t.blocked).child(text)))
       .children(problems.map((text) => div().text_color(t.blocked).child(`⚠ ${text}`)))
       .children(warnings.map((text) => div().text_color(t.working).child(`! ${text}`)));
+  }
+
+  /**
+   * Tickets that got into a state the edits take away while editing: where
+   * they go is chosen here before Save.
+   *
+   * @param {{ id: string; tickets: number }} u
+   */
+  unplacedRow(t, editor, u) {
+    const n = u.tickets;
+    return h_flex()
+      .gap(6)
+      .items_center()
+      .flex_wrap()
+      .child(
+        div()
+          .text_color(t.blocked)
+          .child(
+            `${n} ticket${n === 1 ? " is" : "s are"} in ${u.id}, which the edits take away. Move them to:`,
+          ),
+      )
+      .child(
+        chips(
+          t,
+          editor.workflow.states.map((s) => ({
+            id: `place-${u.id}-${s.id}`,
+            label: s.name,
+            on: false,
+            click: this.editable()
+              ? (_e, cx) => {
+                  if (this.editor !== null) this.editor = placeTickets(this.editor, u.id, s.id);
+                  cx.notify();
+                }
+              : null,
+          })),
+        ),
+      );
   }
 
   // ── Side panel ─────────────────────────────────────────────────────────────

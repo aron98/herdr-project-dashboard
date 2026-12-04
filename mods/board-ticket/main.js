@@ -57,15 +57,17 @@ import {
 import { draftFromProps } from "./draft.js";
 import { DraftPanel } from "./draft-panel.js";
 import { goToAgent, peekCommand, runsPath } from "./lib/board-agent.js";
-import { createBoardClient, startBoardClient, takeAgentRoute } from "./lib/board-io.js";
+import { createBoardClient, takeAgentRoute } from "./lib/board-io.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
 import {
   buildPatch,
+  CANCEL_QUESTION,
   CHOICES,
   changesField,
   choiceLabel,
+  decisionClick,
   decisionLines,
-  decisionMessage,
+  decisionNote,
   decisionPath,
   decisionRequest,
   dependencyGraph,
@@ -90,8 +92,10 @@ import {
   TAB_NAMES,
   TABS,
   tabFromProps,
+  takesDecision,
   ticketPath,
   ticketViewAffects,
+  workflowPath,
 } from "./ticket.js";
 
 /** @typedef {import("./ticket.js").Field} Field */
@@ -141,6 +145,10 @@ export default class BoardTicket extends View {
     });
     this.history = this.client.resource(this.historyWanted(), { affects: sameProject });
     this.runs = this.client.resource(this.runsWanted(), { affects: sameProject });
+    /** The ticket's project's workflow: whether its state takes a decision (§8.4). */
+    this.workflow = this.client.resource(null, {
+      affects: (change) => change.kind === "project" && sameProject(change),
+    });
 
     /** @type {Partial<Record<Field, string>>} The form's text where it differs from the ticket. */
     this.edits = {};
@@ -177,6 +185,8 @@ export default class BoardTicket extends View {
     });
     /** @type {import("./ticket.js").DecisionKind | null} The decision being sent. */
     this.deciding = null;
+    /** Whether the decision box is asking before Cancel is sent. */
+    this.confirmingCancel = false;
 
     const draft = draftFromProps(p);
     /** @type {DraftPanel | null} The draft view, when the props name a draft. */
@@ -187,9 +197,17 @@ export default class BoardTicket extends View {
 
     if (this.overlay !== null) this.handle.focus();
     if (checking()) return;
-    startBoardClient(this.client, cx, () => {
-      this.sync();
-      this.draftPanel?.sync();
+    // `startBoardClient`, and the workflow follows the loaded ticket's project.
+    cx.spawn(async (cx) => {
+      await this.client.run({
+        sleep: (ms) => cx.sleep(ms),
+        notify: () => {
+          this.sync();
+          this.draftPanel?.sync();
+          if (this.followWorkflow()) void this.workflow.reload().then(() => cx.notify());
+          cx.notify();
+        },
+      });
     });
     if (this.key !== null && this.overlay === null) this.reuseOpenTab(cx);
     cx.spawn(async (cx) => {
@@ -225,6 +243,20 @@ export default class BoardTicket extends View {
   }
 
   // ── State ──────────────────────────────────────────────────────────────────
+
+  /** Points the workflow at the loaded ticket's project; whether it moved. */
+  followWorkflow() {
+    const project = this.ticket() === undefined ? undefined : this.detail.data?.project;
+    const path = typeof project === "string" ? workflowPath(project) : null;
+    if (path === null || path === this.workflow.path) return false;
+    this.workflow.moveTo(path);
+    return true;
+  }
+
+  /** Whether the ticket takes a decision now; null until the workflow is loaded. */
+  decidable() {
+    return takesDecision(this.workflow.data, this.ticket()?.status);
+  }
 
   /** The history is read only while its tab is shown (it walks the git history). */
   historyWanted() {
@@ -393,6 +425,7 @@ export default class BoardTicket extends View {
     this.key = key;
     this.revert();
     this.comment.set_value("");
+    this.confirmingCancel = false;
     this.detail.moveTo(ticketPath(key));
     this.history.moveTo(this.historyWanted());
     this.runs.moveTo(this.runsWanted());
@@ -882,7 +915,7 @@ export default class BoardTicket extends View {
     return v_flex()
       .gap(14)
       .child(latest === undefined ? note(t, "No review yet.") : this.roundView(t, latest, true))
-      .child(this.decisionBox(t))
+      .child(this.decisionPart(t))
       .when(decisions.length > 0, (el) =>
         el.child(
           v_flex()
@@ -1066,8 +1099,26 @@ export default class BoardTicket extends View {
       );
   }
 
+  /**
+   * The decision box while the ticket is in a review state; otherwise why
+   * there is none (the engine refuses decisions elsewhere).
+   */
+  decisionPart(t) {
+    const open = this.decidable();
+    if (open === true) return this.decisionBox(t);
+    const status = this.ticket()?.status ?? "";
+    const text =
+      open === null
+        ? this.workflow.error !== null
+          ? `${this.workflow.error.message}. Approve, Request changes and Cancel show once the project's workflow loads.`
+          : "Loading the project's workflow…"
+        : `Approve, Request changes and Cancel apply while the ticket waits for a review; it is in ${status}.`;
+    return note(t, text);
+  }
+
   /** The comment and Approve, Request changes and Cancel (§8.4). */
   decisionBox(t) {
+    if (this.confirmingCancel) return this.cancelQuestion(t);
     const busy = this.deciding !== null;
     /** @param {import("./ticket.js").DecisionKind} kind */
     const label = (kind) =>
@@ -1120,15 +1171,48 @@ export default class BoardTicket extends View {
       );
   }
 
+  /** Cancel asks first: `cancelled` has no way out in the default workflow. */
+  cancelQuestion(t) {
+    return h_flex()
+      .gap(8)
+      .items_center()
+      .p(8)
+      .rounded(6)
+      .border(1)
+      .border_color(t.blocked)
+      .child(div().flex_1().min_w(0).text_size(SMALL).text_color(t.blocked).child(CANCEL_QUESTION))
+      .child(
+        button(t, "keep-ticket", "Keep the ticket", (_e, cx) => {
+          this.confirmingCancel = false;
+          cx.notify();
+        }),
+      )
+      .child(
+        button(
+          t,
+          "confirm-cancel",
+          this.deciding === "cancel" ? "Sending…" : "Cancel ticket",
+          (_e, cx) => this.deciding === null && this.decide("cancel", cx),
+          true,
+        ),
+      );
+  }
+
   /**
    * Sends a decision (`POST /v1/tickets/:key/decision`); the footer says
-   * what happened or why the engine refused.
+   * what happened or why the engine refused. Cancel asks first.
    *
    * @param {import("./ticket.js").DecisionKind} kind
    */
   decide(kind, cx) {
     const key = this.key;
     if (key === null) return;
+    if (decisionClick(kind, this.confirmingCancel) === "confirm") {
+      this.confirmingCancel = true;
+      cx.notify();
+      return;
+    }
+    this.confirmingCancel = false;
     const request = decisionRequest(kind, this.comment.value());
     if (!request.ok) {
       this.message = { text: request.message, error: true };
@@ -1146,12 +1230,12 @@ export default class BoardTicket extends View {
         );
         if (key !== this.key) return;
         this.comment.set_value("");
-        this.message = decisionMessage(kind, null, answer?.ticket?.status ?? "");
+        this.message = decisionNote(kind, null, answer?.ticket?.status ?? "");
         this.syncedAt = null;
         await this.detail.reload();
         this.sync();
       } catch (error) {
-        if (key === this.key) this.message = decisionMessage(kind, error);
+        if (key === this.key) this.message = decisionNote(kind, error);
       } finally {
         this.deciding = null;
         cx.notify();

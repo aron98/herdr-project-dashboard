@@ -602,3 +602,33 @@ export function collapsedChange(last, slug, value) {
 export function boardPath(slug) {
   return `/v1/projects/${encodeURIComponent(slug)}/board`;
 }
+
+/**
+ * The project's inbox (`GET /v1/inbox?project=`), followed only for the
+ * notices that warn on cards (§7.3, `node_warning`): inbox changes carry no
+ * project, so the board reloads only when this project's notices change,
+ * not on every inbox change of every project.
+ *
+ * @param {string} slug
+ */
+export function inboxPath(slug) {
+  return `/v1/inbox?project=${encodeURIComponent(slug)}`;
+}
+
+/**
+ * What of the project's inbox the board shows: its `agent_stopped` items
+ * (the "node unreachable" notices are among them), as text to compare; null
+ * before the inbox has loaded.
+ *
+ * @param {unknown} inbox The answer of {@link inboxPath}.
+ * @returns {string | null}
+ */
+export function cardNoticesKey(inbox) {
+  const items = /** @type {{ items?: unknown } | null | undefined} */ (inbox)?.items;
+  if (!Array.isArray(items)) return null;
+  return items
+    .filter((i) => i?.kind === "agent_stopped")
+    .map((i) => `${i.ticket ?? ""}\t${i.reason ?? ""}`)
+    .sort()
+    .join("\n");
+}

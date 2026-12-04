@@ -8,8 +8,10 @@ import { BoardClient, type ClientIo, type Resource } from "../shared/board-clien
 import type { Ticket } from "../shared/contract.js";
 import {
   buildPatch,
+  decisionClick,
   decisionLines,
   decisionMessage,
+  decisionNote,
   decisionPath,
   decisionRequest,
   diffCommand,
@@ -23,8 +25,10 @@ import {
   saveProblems,
   TABS,
   tabFromProps,
+  takesDecision,
   ticketPath,
   ticketViewAffects,
+  workflowPath,
 } from "./ticket.js";
 
 describe("props", () => {
@@ -420,15 +424,56 @@ describe("review tab", () => {
   });
 });
 
+describe("decisions", () => {
+  test("Cancel asks first; asked, it is sent; the others are sent at once", () => {
+    expect(decisionClick("cancel", false)).toBe("confirm");
+    expect(decisionClick("cancel", true)).toBe("send");
+    expect(decisionClick("approve", false)).toBe("send");
+    expect(decisionClick("changes", false)).toBe("send");
+  });
+
+  test("Request changes doesn't promise a rework run", () => {
+    expect(decisionNote("changes", null, "in_progress")).toEqual({
+      text: "Changes requested (now in_progress)",
+      error: false,
+    });
+    expect(decisionNote("changes", null).text).toBe("Changes requested");
+    expect(decisionNote("approve", null, "done").text).toBe("Approved (now done)");
+    expect(decisionNote("cancel", new Error("nope"))).toEqual(
+      decisionMessage("cancel", new Error("nope")),
+    );
+  });
+
+  test("the buttons are offered only in a review state, once the workflow is known", () => {
+    const view = {
+      workflow: {
+        states: [
+          { id: "in_progress", category: "active" },
+          { id: "human_review", category: "review" },
+        ],
+      },
+    };
+    expect(takesDecision(view, "human_review")).toBe(true);
+    expect(takesDecision(view, "in_progress")).toBe(false);
+    expect(takesDecision(view, "gone")).toBe(false);
+    expect(takesDecision(undefined, "human_review")).toBeNull();
+    expect(takesDecision(view, undefined)).toBeNull();
+    expect(workflowPath("a b")).toBe("/v1/projects/a%20b/workflow");
+  });
+});
+
 describe("the review tab against the engine", () => {
   test("lists the rounds, and Request changes moves the ticket back with the comment", async () => {
     const client = person();
     const before = await client.request("GET", ticketPath("DASH-7"));
+    const workflow = await client.request("GET", workflowPath("dash"));
+    expect(takesDecision(workflow as never, (before as Detail).ticket.status)).toBe(true);
     expect(reviewRounds(before).map((r) => [r.round, r.verdict])).toEqual([[1, "pass"]]);
     const request = decisionRequest("changes", "Name the setting after the spec.");
     if (!request.ok) throw new Error(request.message);
     const after = (await client.request("POST", decisionPath("DASH-7"), request.body)) as Detail;
     expect(after.ticket.status).toBe("in_progress");
+    expect(takesDecision(workflow as never, after.ticket.status)).toBe(false);
     expect(decisionLines(after)).toMatchObject([
       { what: "Changes requested after round 1", comment: "Name the setting after the spec." },
     ]);

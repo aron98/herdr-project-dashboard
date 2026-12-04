@@ -14,6 +14,7 @@ import { BoardClient, type ClientIo } from "../shared/board-client.js";
 import { type InboxEntry, inboxToastHook, type Toast } from "../shared/board-toasts.js";
 import {
   age,
+  agentRouteWithoutTicket,
   canGoToAgent,
   dismissOutcome,
   dismissPath,
@@ -449,12 +450,30 @@ describe("the inbox against the engine", () => {
 });
 
 describe("go to agent", () => {
-  test("only an agent_blocked item that names its run and ticket offers it", () => {
+  test("every agent_blocked item that names its run offers it, with a ticket or without", () => {
     const item = { kind: "agent_blocked" as const, ticket: "DASH-42", run: "r_1" };
     expect(canGoToAgent(item)).toBe(true);
     expect(canGoToAgent({ ...item, run: null })).toBe(false);
     expect(canGoToAgent({ ...item, run: undefined })).toBe(false);
-    expect(canGoToAgent({ ...item, ticket: null })).toBe(false);
+    // A blocked planning run has no ticket (§3.1 offers it for every such item).
+    expect(canGoToAgent({ ...item, ticket: null })).toBe(true);
     expect(canGoToAgent({ ...item, kind: "agent_stopped" })).toBe(false);
+  });
+
+  test("without a ticket, the app's agent.focus on the run's labelled terminal", () => {
+    const app = {
+      terminals: [{ address: "homelab/t3", labels: { "board.run": "r_plan" } }],
+      agents: [{ address: "homelab/t3" }],
+    };
+    expect(agentRouteWithoutTicket("r_plan", app)).toEqual({
+      kind: "native",
+      address: "homelab/t3",
+      command: { name: "agent.focus", args: { terminal: "homelab/t3" } },
+    });
+    expect(agentRouteWithoutTicket("r_plan", { ...app, agents: [] })).toEqual({
+      kind: "none",
+      reason: "This app doesn't show the planning run's terminal.",
+    });
+    expect(agentRouteWithoutTicket("r_other", app).kind).toBe("none");
   });
 });

@@ -39,6 +39,7 @@ import {
 } from "herdr";
 import {
   age,
+  agentRouteWithoutTicket,
   canGoToAgent,
   dismissOutcome,
   dismissPath,
@@ -177,8 +178,15 @@ export default class BoardInbox extends View {
    */
   goToAgent(item, cx) {
     const { run: id, ticket } = item;
-    if (!canGoToAgent(item) || typeof id !== "string" || ticket === null) return;
+    if (!canGoToAgent(item) || typeof id !== "string") return;
     this.message = null;
+    if (ticket === null) {
+      const route = agentRouteWithoutTicket(id, { terminals: terminals(), agents: agents() });
+      if (route.kind !== "none" && this.overlay !== null) closeOverlay(this.overlay);
+      this.message = takeAgentRoute(route);
+      cx.notify();
+      return;
+    }
     cx.spawn(async (cx) => {
       try {
         const found = findRun(await this.client.get(runsPath(ticket)), id);
