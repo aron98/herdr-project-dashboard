@@ -58,6 +58,7 @@ import type { CliContext } from "../context.ts";
 import { ENGINE_LABEL } from "./engine.ts";
 import {
   CONFIG,
+  checkNodeName,
   connectClient,
   installSummary,
   type Node,
@@ -117,6 +118,7 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
   positionals(args, [], MOVE_USAGE);
   const name = args.strings.get("to");
   if (!name) throw new UsageError(`engine move needs --to <node>\n\n${MOVE_USAGE}`);
+  checkNodeName(name, "--to");
   const say = sayFor(context);
 
   // 1. This machine.

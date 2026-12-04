@@ -39,10 +39,14 @@ export interface CliContext {
   /** Runs a program on this machine (`ssh`, `scp`); tests pass a fake. */
   exec?: Exec;
   /**
-   * Compiles the engine for a node's platform (`board engine install`
+   * Compiles the engine for a node's platform into `outdir`, a temporary
+   * folder removed once the binary is on the node (`board engine install`
    * without `--bin`); resolves with the binary's path. Tests pass a fake.
    */
-  buildEngine?: (target: "linux-x64" | "linux-arm64" | "darwin-arm64") => Promise<string>;
+  buildEngine?: (
+    target: "linux-x64" | "linux-arm64" | "darwin-arm64",
+    outdir: string,
+  ) => Promise<string>;
   /**
    * Adds a machine to this machine's herdr-core (`hc machine add`, through
    * the adapter); resolves with the exit code. Tests pass a fake.

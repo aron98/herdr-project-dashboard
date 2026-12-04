@@ -97,11 +97,12 @@ async function engineBinary(version: string, extra = ""): Promise<string> {
 const node = (path: string) => join(nodeHome, path);
 const hcLog = async () => (await readFile(node(".hc/log"), "utf8").catch(() => "")).trim();
 
-function cli(args: string[]) {
+function cli(args: string[], fetchOverride?: typeof fetch) {
   const out: string[] = [];
   const err: string[] = [];
   const ran: { argv: readonly string[]; input?: string }[] = [];
   const built: string[] = [];
+  const outdirs: string[] = [];
   const exec = async (
     argv: readonly string[],
     opts: { input?: string } = {},
@@ -156,12 +157,16 @@ function cli(args: string[]) {
       fetch: fetcher,
       startTimeoutMs: 2_000,
       startPollMs: 10,
-      buildEngine: async (target) => {
+      ...(fetchOverride ? { fetch: fetchOverride } : {}),
+      buildEngine: async (target, outdir) => {
         built.push(target);
-        return engineBinary("0.0.0");
+        outdirs.push(outdir);
+        const path = join(outdir, `board-engine-${target}`);
+        await writeFile(path, "#!/bin/sh\necho 0.0.0\n", { mode: 0o755 });
+        return path;
       },
     });
-  return { run, out, err, ran, built, text: () => out.join("\n") };
+  return { run, out, err, ran, built, outdirs, text: () => out.join("\n") };
 }
 
 describe("board engine install --on <node>", () => {
@@ -285,6 +290,59 @@ describe("board engine install --on <node>", () => {
     expect(t.built).toEqual(["linux-arm64"]);
   });
 
+  test("removes the engine it compiled once it is on the node, and --json stays one answer", async () => {
+    const t = cli(["--bind", "100.64.0.5:7317", "--json"]);
+    expect(await t.run()).toBe(0);
+    expect(t.outdirs).toHaveLength(1);
+    expect(await lstat(t.outdirs[0] as string).catch(() => null)).toBeNull();
+    expect(await readFile(node(".local/bin/board-engine"), "utf8")).toContain("0.0.0");
+    expect(t.out).toHaveLength(1);
+    expect(JSON.parse(t.out[0] as string)).toMatchObject({ version: "0.0.0", binary: "copied" });
+  });
+
+  test("removes the engine it compiled when the node refuses it", async () => {
+    await setNode({ arch: "aarch64" });
+    const t = cli(["--bind", "100.64.0.5:7317"]);
+    // The node can't run what was compiled.
+    t.run = ((run) => async () => {
+      await writeFile(join(fakeBin, "chmod"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      return run();
+    })(t.run);
+    expect(await t.run()).toBe(1);
+    expect(await lstat(t.outdirs[0] as string).catch(() => null)).toBeNull();
+  });
+
+  test("an existing token file with looser permissions is made the user's alone", async () => {
+    const bin = await engineBinary("1.2.3");
+    expect(await cli(["--bin", bin, "--bind", "100.64.0.5:7317"]).run()).toBe(0);
+    const tokenPath = join(configDir, "homelab.token");
+    // The same token, so it isn't written again; then another one, so it is.
+    for (const text of ["human-token-1\n", "an-old-token\n"]) {
+      await writeFile(tokenPath, text);
+      await chmod(tokenPath, 0o644);
+      expect(await cli(["--bin", bin]).run()).toBe(0);
+      expect((await lstat(tokenPath)).mode & 0o777).toBe(0o600);
+      expect(await readFile(tokenPath, "utf8")).toBe("human-token-1\n");
+    }
+  });
+
+  test("a certificate this machine doesn't trust is an error at once, naming what to do", async () => {
+    const untrusted = (async () => {
+      throw Object.assign(new TypeError("self signed certificate"), {
+        code: "DEPTH_ZERO_SELF_SIGNED_CERT",
+      });
+    }) as unknown as typeof fetch;
+    const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"], untrusted);
+    const started = Date.now();
+    expect(await t.run()).toBe(1);
+    expect(t.err.join("\n")).toContain("a certificate this machine doesn't trust");
+    expect(t.err.join("\n")).toContain("DEPTH_ZERO_SELF_SIGNED_CERT");
+    expect(t.err.join("\n")).toContain("--url");
+    // Not after the start's timeout (2 s here).
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(await lstat(join(configDir, "client.toml")).catch(() => null)).toBeNull();
+  });
+
   test("macOS gets a launchd agent and no lingering check", async () => {
     await setNode({ os: "Darwin", arch: "arm64", linger: "no" });
     const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]);
@@ -296,6 +354,30 @@ describe("board engine install --on <node>", () => {
   });
 
   describe("refuses", () => {
+    test("a node name ssh would read as an option", async () => {
+      for (const argv of [
+        ["engine", "install", "--on", "-oProxyCommand=touch pwned"],
+        ["engine", "install", "--on=-oProxyCommand=touch pwned"],
+        ["engine", "move", "--to=-oProxyCommand=touch pwned"],
+      ]) {
+        const err: string[] = [];
+        const ran: string[] = [];
+        const code = await main(argv, {
+          home,
+          configDir,
+          out: () => {},
+          err: (t) => err.push(t),
+          exec: async (a) => {
+            ran.push(a.join(" "));
+            return { code: 0, stdout: "", stderr: "" };
+          },
+        });
+        expect(code).toBe(2);
+        expect(err.join("\n")).toContain("isn't a node");
+        expect(ran).toEqual([]);
+      }
+    });
+
     test("without --on", async () => {
       const out: string[] = [];
       const err: string[] = [];

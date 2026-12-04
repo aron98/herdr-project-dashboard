@@ -45,6 +45,21 @@ export interface BuildOptions {
   version: string;
   targets: readonly Target[];
   outdir: string;
+  /**
+   * Where `bun build`'s progress goes: this process's stdout (the default)
+   * or its stderr, for a caller whose stdout is an answer (`--json`).
+   */
+  progress?: "stdout" | "stderr";
+  /** Starts `bun build`; `Bun.spawn` by default (tests replace it). */
+  spawn?: (argv: string[], options: SpawnOptions) => { exited: Promise<number> };
+}
+
+/** The options {@link build} starts `bun build` with. */
+export interface SpawnOptions {
+  cwd: string;
+  /** `"inherit"`, or 2 (this process's stderr). */
+  stdout: "inherit" | 2;
+  stderr: "inherit";
 }
 
 export function parseArgs(argv: readonly string[]): BuildOptions {
@@ -73,11 +88,12 @@ export function parseArgs(argv: readonly string[]): BuildOptions {
 export async function build(options: BuildOptions): Promise<string[]> {
   await mkdir(options.outdir, { recursive: true });
   const built: string[] = [];
+  const spawn = options.spawn ?? ((argv, spawnOptions) => Bun.spawn(argv, spawnOptions));
   for (const target of options.targets) {
     const outfile = join(options.outdir, binaryName(target));
-    const proc = Bun.spawn([process.execPath, ...buildArgs(target, options.version, outfile)], {
+    const proc = spawn([process.execPath, ...buildArgs(target, options.version, outfile)], {
       cwd: ROOT,
-      stdout: "inherit",
+      stdout: options.progress === "stderr" ? 2 : "inherit",
       stderr: "inherit",
     });
     if ((await proc.exited) !== 0) throw new Error(`bun build failed for ${target}`);
