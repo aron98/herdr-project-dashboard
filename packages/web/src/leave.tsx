@@ -53,7 +53,9 @@ export interface Leaving {
 /**
  * Guards the page while `active` (it has edits): links within the board to
  * an address where `stays` is false are held until the person answers, and
- * the browser asks before a reload or another site.
+ * the browser asks before a reload or another site. `active` must be true
+ * only while the page can show the question (`LeaveConfirm`): a guard on a
+ * page that can't ask holds every link without a word.
  *
  * The guard is installed once, before the page is painted, and reads
  * `active` from a ref set during render: an effect would run only after the

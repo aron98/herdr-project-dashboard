@@ -109,30 +109,43 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
     revision,
     onSessionEnded,
   );
-  // The Review tab offers the decisions only while the ticket's state is a
-  // review state (the engine refuses them otherwise, D78).
-  const project = detail.data?.project ?? null;
-  const workflow = useResource<WorkflowAnswer>(
-    shown === "review" && project !== null
-      ? `/v1/projects/${encodeURIComponent(project)}/workflow`
-      : null,
-    revision,
-    onSessionEnded,
-  );
-  const form = useForm(detail.data?.ticket ?? null, detail.reload);
   // The decision's comment, kept across the tabs like the form's edits, and
   // its answer, which stays after the ticket has left the review state.
   const [comment, setComment] = useState("");
   const [decided, setDecided] = useState<Message>(null);
   const commented = comment.trim() !== "";
-  // Other tabs of this ticket keep the edits; any other page asks first.
-  const leaving = useLeaveGuard(form.dirty || commented, (target) => {
-    const route = parseRoute(target.pathname, target.search);
-    return route.page === "ticket" && route.key === ticketKey;
-  });
+  // The Review tab offers the decisions only while the ticket's state is a
+  // review state (the engine refuses them otherwise, D78). A typed comment
+  // follows the state on the other tabs too.
+  const project = detail.data?.project ?? null;
+  const workflow = useResource<WorkflowAnswer>(
+    (shown === "review" || commented) && project !== null
+      ? `/v1/projects/${encodeURIComponent(project)}/workflow`
+      : null,
+    revision,
+    onSessionEnded,
+  );
+  const status = detail.data?.ticket.status ?? null;
+  const category =
+    workflow.data?.workflow.states.find((state) => state.id === status)?.category ?? null;
+  // Whether the ticket takes a decision; `null` until the workflow is loaded.
+  const inReview = workflow.data === null ? null : category === "review";
+  const form = useForm(detail.data?.ticket ?? null, detail.reload);
+  // Gone (deleted, or no longer in the data folder): nothing can be saved.
+  const gone = detail.error?.status === 404;
+  // Other tabs of this ticket keep the edits; any other page asks first. A
+  // comment for a ticket that has left its review state can't be sent, and
+  // a ticket that is gone takes no edits: neither asks.
+  const leaving = useLeaveGuard(
+    !gone && (form.dirty || (commented && inReview !== false)),
+    (target) => {
+      const route = parseRoute(target.pathname, target.search);
+      return route.page === "ticket" && route.key === ticketKey;
+    },
+  );
   const unsaved = form.dirty ? "saving your edits" : "sending your comment";
 
-  if (detail.data === null) {
+  if (detail.data === null || gone) {
     if (detail.error === null) return <p class="muted">Loading…</p>;
     return (
       <div class="ticket-page">
@@ -145,10 +158,7 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
   }
   const data = detail.data;
   const marked = markedTabs(form.pending, form.problems);
-  const status = data.ticket.status;
-  const category =
-    workflow.data?.workflow.states.find((state) => state.id === status)?.category ?? null;
-  const decidable = shown === "review" && category === "review";
+  const decidable = shown === "review" && inReview === true;
   // The question shows in the save bar, or in the decision box when that is
   // all the tab has.
   const saveBar =
@@ -192,8 +202,9 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
             detail={data}
             reload={detail.reload}
             decision={{
-              open: workflow.data === null ? null : decidable,
-              status,
+              open: inReview,
+              status: data.ticket.status,
+              problem: workflow.data === null ? workflow.error : null,
               comment,
               setComment,
               message: decided,
@@ -533,6 +544,8 @@ function RelatedList({
 interface DecisionProps {
   /** Whether the ticket is in a review state; `null` until the workflow is loaded. */
   open: boolean | null;
+  /** Why the workflow, and with it whether the ticket takes a decision, couldn't be loaded. */
+  problem: ApiFailure | null;
   status: string;
   comment: string;
   setComment: (comment: string) => void;
@@ -563,7 +576,16 @@ function ReviewTab({
       ) : (
         <RoundView round={latest} latest />
       )}
-      {decision.open ? (
+      {decision.open === null && decision.problem !== null ? (
+        <div class="decision closed" data-testid="no-decision">
+          <p role="alert" class="problem">
+            {decision.problem.message}
+          </p>
+          <p class="muted">
+            Approve, Request changes and Cancel show once the project's workflow loads.
+          </p>
+        </div>
+      ) : decision.open ? (
         <DecisionBox ticketKey={detail.ticket.key} reload={reload} {...decision} />
       ) : (
         decision.open === false && (
@@ -806,10 +828,11 @@ function HistoryTab({
   if (answer.history.length === 0) return <p class="muted">No history.</p>;
   return (
     <ul class="history" data-testid="history">
-      {answer.history.map((change) => {
+      {answer.history.map((change, index) => {
         const line = historyText(change);
+        // Batched changes can share a time and a state (§5.6).
         return (
-          <li key={`${change.at}-${change.to}`}>
+          <li key={`${index}-${change.at}-${change.to}`}>
             <span class="when">{line.when}</span>
             <span class="what">{line.what}</span>
             <span class="who muted">{line.who}</span>

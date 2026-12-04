@@ -90,3 +90,16 @@ export async function expectNoSidewaysScroll(page: Page): Promise<void> {
   );
   expect(overflow).toBeLessThanOrEqual(0);
 }
+
+/**
+ * Records every dialog the browser opens for the page (a `beforeunload`
+ * prompt among them) and accepts it, so a test can check none came.
+ */
+export function browserDialogs(page: Page): string[] {
+  const seen: string[] = [];
+  page.on("dialog", (dialog) => {
+    seen.push(dialog.type());
+    dialog.accept().catch(() => {});
+  });
+  return seen;
+}

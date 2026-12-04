@@ -117,7 +117,12 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [accept]);
-  const leaving = useLeaveGuard(changed && outcome === null, (target) => {
+  // Accepted or discarded elsewhere: the engine answers 404 (§3.1 Draft view).
+  const gone = resource.error?.status === 404;
+  // The guard asks only while the tree, and with it the question, is shown:
+  // once the draft is accepted, discarded or gone, the edits have nowhere to
+  // go and leaving is free.
+  const leaving = useLeaveGuard(changed && outcome === null && !gone, (target) => {
     const route = parseRoute(target.pathname, target.search);
     return route.page === "draft" && route.id === id;
   });
@@ -153,8 +158,7 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
     );
   }
 
-  // Accepted or discarded elsewhere: the engine answers 404 (§3.1 Draft view).
-  if (resource.error?.status === 404) {
+  if (gone) {
     return (
       <div class="draft-page" data-testid="draft">
         <h1>Draft</h1>

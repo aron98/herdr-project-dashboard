@@ -7,6 +7,7 @@
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import {
   AUTH,
+  browserDialogs,
   createProject,
   expectNoSidewaysScroll,
   open,
@@ -186,4 +187,89 @@ test("leaving with edits not yet accepted asks on the page first", async ({ page
   // The draft is untouched.
   const still = await request.get(`/v1/drafts/${id}`, { headers: AUTH });
   expect(still.status()).toBe(200);
+});
+
+// The draft goes away while the page has edits: the edits have nowhere to
+// go, so every way off the page works at once, without a question.
+const GONE_CASES = [
+  { how: "accepted", leave: "Go home" },
+  { how: "discarded", leave: "Forward" },
+  { how: "discarded", leave: "Back" },
+] as const;
+
+for (const { how, leave } of GONE_CASES) {
+  test(`a draft ${how} elsewhere while it has edits lets ${leave} leave at once`, async ({
+    page,
+    request,
+  }) => {
+    const { slug, id } = await seedDraft(request);
+    const dialogs = browserDialogs(page);
+    await signIn(page);
+    await open(page, `/drafts/${id}`);
+    const board = new RegExp(`/projects/${slug}$`);
+    const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+    const project = page.getByTestId("draft").getByRole("link", { name: slug });
+
+    // The board is the next entry, for Forward; Back leaves the board's document.
+    await project.click();
+    await expect(page).toHaveURL(board);
+    await page.goBack();
+    await expect(page.getByTestId("draft-tree")).toBeVisible();
+
+    // With edits, leaving asks.
+    await line(page, "row").getByRole("checkbox").uncheck();
+    await project.click();
+    await expect(question).toBeVisible();
+    await question.getByRole("button", { name: "Stay" }).click();
+    await expect(question).toHaveCount(0);
+
+    const response =
+      how === "accepted"
+        ? await request.post(`/v1/drafts/${id}/accept`, { headers: AUTH, data: {} })
+        : await request.delete(`/v1/drafts/${id}`, { headers: AUTH });
+    expect(response.status()).toBe(200);
+    await expect(page.getByText("This draft is gone")).toBeVisible();
+
+    if (leave === "Go home") {
+      await page.getByRole("link", { name: "Go home" }).click();
+      await expect(page).toHaveURL(/\/$/);
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
+    } else if (leave === "Forward") {
+      await page.goForward();
+      await expect(page).toHaveURL(board);
+    } else {
+      await page.goBack();
+      await expect(page).toHaveURL(/\/$/);
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
+    }
+    await expect(question).toHaveCount(0);
+    expect(dialogs).toEqual([]);
+  });
+}
+
+test("a draft that can't be loaded keeps its edits and still asks", async ({ page, request }) => {
+  const { slug, id } = await seedDraft(request);
+  await signIn(page);
+  await open(page, `/drafts/${id}`);
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  await line(page, "row").getByRole("checkbox").uncheck();
+
+  // The engine fails the next load; a change elsewhere makes the page load again.
+  await page.route(`**/v1/drafts/${id}`, (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ error: { code: "internal", message: "the store failed" } }),
+        })
+      : route.continue(),
+  );
+  await createProject(request);
+  await expect(page.getByRole("alert").filter({ hasText: "The store failed" })).toBeVisible();
+  await expect(line(page, "row").getByRole("checkbox")).not.toBeChecked();
+
+  await page.getByTestId("draft").getByRole("link", { name: slug }).click();
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
 });

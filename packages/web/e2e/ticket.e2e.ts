@@ -4,9 +4,10 @@
  * HTML; Dependencies; the Review tab's rounds and decisions, an approval
  * among them; Runs and History; live updates; the phone layout.
  */
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import {
   AUTH,
+  browserDialogs,
   createProject,
   createTicket,
   expectNoSidewaysScroll,
@@ -376,4 +377,152 @@ test("the decisions show only in a review state; a typed comment asks before lea
   await project.click();
   await question.getByRole("button", { name: "Leave" }).click();
   await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+});
+
+/** Makes the engine answer `GET` on `path` with `status` from now on. */
+async function failLoads(page: Page, path: string, status: number, message: string) {
+  await page.route(`**${path}`, (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({
+          status,
+          contentType: "application/json",
+          body: JSON.stringify({ error: { code: "failed", message } }),
+        })
+      : route.continue(),
+  );
+}
+
+test("a ticket gone while it has edits reads as gone, and leaving is free", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Soon gone", body: "Body" });
+  const dialogs = browserDialogs(page);
+  await signIn(page);
+  await open(page, `/tickets/${key}`);
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  await page.getByLabel("Title").fill("Soon gone, edited");
+
+  // Removed from the data folder: the engine answers 404; a change elsewhere
+  // makes the page load again.
+  await failLoads(page, `/v1/tickets/${key}`, 404, `unknown ticket: ${key}`);
+  await createTicket(request, slug, { title: "A change elsewhere" });
+  await expect(page.getByRole("alert")).toContainText(`There is no ticket ${key}`);
+  await expect(page.getByLabel("Title")).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Herdr Board" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(question).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${key}$`));
+  expect(dialogs).toEqual([]);
+});
+
+test("a ticket that can't be loaded keeps its edits and still asks", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Hard to read", body: "Body" });
+  await signIn(page);
+  await open(page, `/tickets/${key}`);
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  const title = page.getByLabel("Title");
+  await title.fill("Hard to read, edited");
+
+  await failLoads(page, `/v1/tickets/${key}`, 500, "the ticket file is unreadable");
+  await createTicket(request, slug, { title: "A change elsewhere" });
+  await expect(
+    page.getByRole("alert").filter({ hasText: "The ticket file is unreadable" }),
+  ).toBeVisible();
+  await expect(title).toHaveValue("Hard to read, edited");
+
+  // The question shows in the save bar, on every tab.
+  const project = page.getByTestId("ticket").getByRole("link", { name: slug });
+  for (const tab of ["Details", "Review", "History"]) {
+    await page.getByRole("link", { name: new RegExp(`^${tab}`) }).click();
+    await project.click();
+    await expect(question).toBeVisible();
+    await question.getByRole("button", { name: "Stay" }).click();
+    await expect(question).toHaveCount(0);
+  }
+  await project.click();
+  await question.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+});
+
+test("a comment for a ticket decided elsewhere doesn't ask before leaving", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Decided elsewhere", body: BODY });
+  await seed(request, "review", { project: slug, key, verdict: "pass" });
+  const dialogs = browserDialogs(page);
+  await signIn(page);
+  await open(page, `/tickets/${key}?tab=review`);
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  await page.getByLabel("Comment").fill("Half a thought");
+  // On another tab, the comment still asks while it can be sent.
+  await page.getByRole("link", { name: /^History/ }).click();
+  const project = page.getByTestId("ticket").getByRole("link", { name: slug });
+  await project.click();
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Stay" }).click();
+
+  const response = await request.post(`/v1/tickets/${key}/decision`, {
+    headers: AUTH,
+    data: { decision: "approve" },
+  });
+  expect(response.ok()).toBe(true);
+  await expect(page.getByTestId("status")).toHaveText("done");
+  await project.click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+  await expect(question).toHaveCount(0);
+  expect(dialogs).toEqual([]);
+});
+
+test("the Review tab says so when the workflow doesn't load", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Waiting", body: BODY });
+  await seed(request, "review", { project: slug, key, verdict: "pass" });
+  await failLoads(page, `/v1/projects/${slug}/workflow`, 500, "the workflow is broken");
+  await signIn(page);
+  await open(page, `/tickets/${key}?tab=review`);
+  const box = page.getByTestId("no-decision");
+  await expect(box.getByRole("alert")).toHaveText("The workflow is broken.");
+  await expect(box).toContainText("show once the project's workflow loads");
+  await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+});
+
+test("signing out with unsaved edits asks first; a session ended elsewhere frees the page", async ({
+  page,
+  context,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Signed in", body: "Body" });
+  const dialogs = browserDialogs(page);
+  await signIn(page);
+  await open(page, `/tickets/${key}`);
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  const title = page.getByLabel("Title");
+  await title.fill("Signed in, edited");
+
+  const signOut = page.getByRole("button", { name: "Sign out" });
+  await signOut.click();
+  await question.getByRole("button", { name: "Stay" }).click();
+  await expect(title).toHaveValue("Signed in, edited");
+  await signOut.click();
+  await question.getByRole("button", { name: "Leave" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in");
+
+  // Signed in again with edits, the session ends elsewhere: the sign-in
+  // page replaces the ticket, and nothing holds the page any more.
+  await signIn(page);
+  await open(page, `/tickets/${key}`);
+  await title.fill("Signed in, edited again");
+  await context.clearCookies();
+  await createTicket(request, slug, { title: "A change elsewhere" });
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in");
+  await page.goBack();
+  expect(dialogs).toEqual([]);
 });
