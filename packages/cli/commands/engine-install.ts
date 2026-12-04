@@ -21,7 +21,7 @@
  * Running it again with nothing changed changes nothing.
  */
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
@@ -31,6 +31,7 @@ import {
   parseGlobalConfig,
 } from "@herdr-board/core";
 import { ENGINE_VERSION } from "@herdr-board/engine";
+import type { BuildOptions } from "@herdr-board/engine/build";
 import { expandHome, resolveBind } from "@herdr-board/engine/main";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
@@ -187,24 +188,41 @@ export function nodeConfig(bind: string): string {
   );
 }
 
+/** How long a script on the node may run, unless the call names another time. */
+export const SH_TIMEOUT_MS = 60_000;
+
+/**
+ * Refuses a node name `ssh` and `scp` would read as an option (a leading
+ * `-`, as in `-oProxyCommand=…`), or that is empty.
+ */
+export function checkNodeName(name: string, flag: string): void {
+  if (name === "" || name.startsWith("-")) {
+    throw new UsageError(
+      `${flag} ${JSON.stringify(name)} isn't a node: name a host, user@host or a Host from ~/.ssh/config`,
+    );
+  }
+}
+
 /** Runs shell scripts on the node and copies files to it, over SSH. */
 export class Node {
   constructor(
     readonly name: string,
     private readonly exec: Exec,
-  ) {}
+  ) {
+    checkNodeName(name, "the node");
+  }
 
   /** Runs `script` with the node's `sh`; returns what it printed. */
-  async sh(script: string, what: string): Promise<string> {
-    const result = await this.run(script);
+  async sh(script: string, what: string, options: { timeoutMs?: number } = {}): Promise<string> {
+    const result = await this.run(script, options);
     if (result.code !== 0) throw new CliError(`${what} on ${this.name} failed: ${why(result)}`);
     return result.stdout;
   }
 
-  run(script: string): Promise<ExecResult> {
+  run(script: string, options: { timeoutMs?: number } = {}): Promise<ExecResult> {
     return this.exec(["ssh", ...SSH_OPTIONS, this.name, "sh", "-s"], {
       input: script,
-      timeoutMs: 60_000,
+      timeoutMs: options.timeoutMs ?? SH_TIMEOUT_MS,
     });
   }
 
@@ -272,6 +290,7 @@ export async function engineInstall(argv: readonly string[], context: CliContext
   positionals(args, [], INSTALL_USAGE);
   const name = args.strings.get("on");
   if (!name) throw new UsageError(`engine install needs --on <node>\n\n${INSTALL_USAGE}`);
+  checkNodeName(name, "--on");
   const say = sayFor(context);
   const prepared = await prepareNode(name, args, context, say);
   const engine = await startOnNode(prepared, context, say, { restart: false });
@@ -340,8 +359,44 @@ export async function prepareNode(
   }
   say(`${name}: ${target}, herdr-core at ${facts.hc}`);
 
-  // 2. The binary.
-  const bin = await engineBinary(args, context, target, say);
+  // 2. The binary; one compiled here is removed once it is on the node.
+  const { bin, outdir } = await engineBinary(args, context, target, say);
+  let version: string;
+  let binaryChanged: boolean;
+  try {
+    ({ version, binaryChanged } = await installBinary(node, facts, target, bin, say));
+  } finally {
+    if (outdir) await rm(outdir, { recursive: true, force: true });
+  }
+
+  // 3. The node's config.
+  const global = await nodeGlobalConfig(node, facts, args.strings.get("bind"));
+  if (!facts.configExists) say(`Created ~/${CONFIG} on ${name}`);
+  const url = clientUrl(name, global, args.strings.get("url"));
+
+  // 4. Start script and startup entry.
+  const startup = facts.os === "Darwin" ? LAUNCHD_AGENT : SYSTEMD_UNIT;
+  await node.sh(startupFiles(facts), "writing the start script and startup entry");
+  say(
+    facts.os === "Darwin"
+      ? `Startup entry: ~/${startup} (a launchd agent; it runs at login, so keep ${name} logged in)`
+      : `Startup entry: ~/${startup} (a systemd user unit, enabled)`,
+  );
+  return { node, facts, target, version, binaryChanged, global, url, startup: `~/${startup}` };
+}
+
+/**
+ * Copies `bin` to the node unless the same binary is there, trying it there
+ * before it replaces the old one. Returns the installed engine's version.
+ */
+async function installBinary(
+  node: Node,
+  facts: NodeFacts,
+  target: EngineTarget,
+  bin: string,
+  say: (text: string) => void,
+): Promise<{ version: string; binaryChanged: boolean }> {
+  const name = node.name;
   const binSha256 = createHash("sha256")
     .update(await readFile(bin))
     .digest("hex");
@@ -364,21 +419,7 @@ export async function prepareNode(
     version = (await node.sh(`"$HOME/${BIN}" --version\n`, "running board-engine")).trim();
     say(`~/${BIN} on ${name} is this binary already (version ${version})`);
   }
-
-  // 3. The node's config.
-  const global = await nodeGlobalConfig(node, facts, args.strings.get("bind"));
-  if (!facts.configExists) say(`Created ~/${CONFIG} on ${name}`);
-  const url = clientUrl(name, global, args.strings.get("url"));
-
-  // 4. Start script and startup entry.
-  const startup = facts.os === "Darwin" ? LAUNCHD_AGENT : SYSTEMD_UNIT;
-  await node.sh(startupFiles(facts), "writing the start script and startup entry");
-  say(
-    facts.os === "Darwin"
-      ? `Startup entry: ~/${startup} (a launchd agent; it runs at login, so keep ${name} logged in)`
-      : `Startup entry: ~/${startup} (a systemd user unit, enabled)`,
-  );
-  return { node, facts, target, version, binaryChanged, global, url, startup: `~/${startup}` };
+  return { version, binaryChanged };
 }
 
 /** What {@link startOnNode} did. */
@@ -456,24 +497,46 @@ export function installSummary(
   };
 }
 
-/** The binary to install: `--bin`, else one compiled from this checkout for the target. */
+/**
+ * The binary to install: `--bin`, else one compiled from this checkout for
+ * the target into `outdir`, a temporary folder the caller removes.
+ */
 async function engineBinary(
   args: ParsedArgs,
   context: CliContext,
   target: EngineTarget,
   say: (text: string) => void,
-): Promise<string> {
+): Promise<{ bin: string; outdir?: string }> {
   const given = args.strings.get("bin");
-  if (given !== undefined) return resolve(context.cwd, expandHome(given, context.home));
+  if (given !== undefined) return { bin: resolve(context.cwd, expandHome(given, context.home)) };
   say(`Compiling board-engine ${ENGINE_VERSION} for ${target} …`);
-  return (context.buildEngine ?? compileEngine)(target);
+  const outdir = await mkdtemp(join(tmpdir(), "board-engine-"));
+  try {
+    return { bin: await compileEngine(target, outdir, context.spawnBuild), outdir };
+  } catch (error) {
+    await rm(outdir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
-/** Compiles the engine for `target` into a temporary folder (packages/engine/build.ts). */
-async function compileEngine(target: EngineTarget): Promise<string> {
+/**
+ * Compiles the engine for `target` into `outdir` (packages/engine/build.ts).
+ * `bun build`'s progress goes to stderr, so stdout stays the answer
+ * (`--json`).
+ */
+export async function compileEngine(
+  target: EngineTarget,
+  outdir: string,
+  spawn?: BuildOptions["spawn"],
+): Promise<string> {
   const { build } = await import("@herdr-board/engine/build");
-  const outdir = await mkdtemp(join(tmpdir(), "board-engine-"));
-  const [path] = await build({ version: ENGINE_VERSION, targets: [target], outdir });
+  const [path] = await build({
+    version: ENGINE_VERSION,
+    targets: [target],
+    outdir,
+    progress: "stderr",
+    ...(spawn ? { spawn } : {}),
+  });
   if (!path) throw new CliError(`compiling board-engine for ${target} gave no binary`);
   return path;
 }
@@ -616,9 +679,40 @@ async function health(
       headers: { authorization: `Bearer ${token}` },
     });
     return response.ok ? ((await response.json()) as Health) : undefined;
-  } catch {
+  } catch (error) {
+    throwIfUntrusted(error, url);
     return undefined;
   }
+}
+
+/** TLS errors that say this machine doesn't trust the engine's certificate. */
+const CERTIFICATE_ERRORS = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_UNTRUSTED",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+
+/**
+ * A certificate this machine doesn't trust is an error at once, not a wait
+ * until the start times out: the board's other commands and the mods check
+ * it too, so a `client.toml` with this address wouldn't work. The token is
+ * never sent to an engine whose certificate isn't trusted.
+ */
+export function throwIfUntrusted(error: unknown, url: string): void {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code !== "string" || !CERTIFICATE_ERRORS.has(code)) return;
+  throw new CliError(
+    `the engine at ${url} answers with a certificate this machine doesn't trust (${code}); ` +
+      "name the address its certificate is for with --url (or public_url in the node's " +
+      "config), or give the engine a certificate this machine trusts (for example from " +
+      "tailscale cert)",
+  );
 }
 
 /**
@@ -653,6 +747,7 @@ async function waitUntilUp(
           last = `HTTP ${response.status}`;
         }
       } catch (error) {
+        throwIfUntrusted(error, url);
         last = error instanceof Error ? error.message : String(error);
       }
     } else {
@@ -691,6 +786,17 @@ async function engineEnded(node: Node, hc: string): Promise<string | undefined> 
   return read.stdout.trim();
 }
 
+/** The first line of a `client.toml` install or move wrote, before the node's name. */
+export const CLIENT_HEADER = "# Written by board engine install --on ";
+
+/** The node a `client.toml` names in its {@link CLIENT_HEADER}, if install or move wrote it. */
+export function clientNode(text: string): string | undefined {
+  const first = text.split("\n", 1)[0] ?? "";
+  if (!first.startsWith(CLIENT_HEADER)) return undefined;
+  const node = first.slice(CLIENT_HEADER.length).split(" ", 1)[0];
+  return node === "" ? undefined : node;
+}
+
 /** The token file and `client.toml` on this machine, and whether they changed. */
 export interface ClientFiles {
   tokenPath: string;
@@ -710,11 +816,14 @@ async function writeClientFiles(
   const tokenPath = join(context.configDir, `${node.replace(/[^A-Za-z0-9._-]/g, "_")}.token`);
   const tokenChanged = (await readOptional(tokenPath))?.trim() !== token;
   if (tokenChanged) await writeFile(tokenPath, `${token}\n`, { mode: 0o600 });
+  // `mode` applies only when the file is created: one already there, with
+  // looser permissions, is made the user's alone too.
+  await chmod(tokenPath, 0o600);
   const fromHome = relative(context.home, tokenPath);
   const tokenFile = fromHome.startsWith("..") || fromHome === "" ? tokenPath : `~/${fromHome}`;
   const clientPath = join(context.configDir, "client.toml");
   const client =
-    `# Written by board engine install --on ${node} (spec §4.5, §12.4).\n` +
+    `${CLIENT_HEADER}${node} (spec §4.5, §12.4).\n` +
     `url = ${JSON.stringify(url)}\n` +
     `token_file = ${JSON.stringify(tokenFile)}\n`;
   const clientChanged = (await readOptional(clientPath)) !== client;

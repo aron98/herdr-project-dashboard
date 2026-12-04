@@ -1,7 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { binaryName, buildArgs, ENTRY, parseArgs, TARGETS, versionFromTag } from "./build.ts";
+import {
+  binaryName,
+  build,
+  buildArgs,
+  ENTRY,
+  parseArgs,
+  type SpawnOptions,
+  TARGETS,
+  versionFromTag,
+} from "./build.ts";
 
 describe("build targets", () => {
   test("Linux x64, Linux arm64 and macOS arm64 (plan M10)", () => {
@@ -21,6 +32,35 @@ describe("build targets", () => {
     expect(args).toContain(ENTRY);
     expect(ENTRY.endsWith("/bin.ts")).toBe(true);
     expect(args).toContain("--outfile=/out/board-engine-linux-arm64");
+  });
+});
+
+describe("build", () => {
+  async function progressOf(progress?: "stdout" | "stderr"): Promise<SpawnOptions["stdout"]> {
+    const spawned: SpawnOptions[] = [];
+    const outdir = await mkdtemp(join(tmpdir(), "board-engine-build-"));
+    try {
+      await build({
+        version: "0.10.1",
+        targets: ["linux-x64"],
+        outdir,
+        ...(progress ? { progress } : {}),
+        spawn: (_argv, options) => {
+          spawned.push(options);
+          return { exited: Promise.resolve(0) };
+        },
+      });
+    } finally {
+      await rm(outdir, { recursive: true, force: true });
+    }
+    expect(spawned).toHaveLength(1);
+    return spawned[0]?.stdout as SpawnOptions["stdout"];
+  }
+
+  test("bun build's progress goes to stdout, or to stderr for a caller answering in JSON", async () => {
+    expect(await progressOf()).toBe("inherit");
+    expect(await progressOf("stdout")).toBe("inherit");
+    expect(await progressOf("stderr")).toBe(2);
   });
 });
 

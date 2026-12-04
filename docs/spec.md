@@ -612,7 +612,13 @@ command lines, and so tests can use a fake runtime.
 `board engine start` starts the engine as a kept herdr-core terminal
 (`hc run --keep --bg --no-parent --name board-engine -- board-engine`)
 through the node runtime, labelled `board.engine`, and waits until it
-answers; a second start while it runs does nothing. Before it starts the
+answers; a second start while it runs does nothing. A live `board-engine`
+terminal in which no engine holds the data folder's lock (§5.6), such as
+the shell herdr-core puts in place of a crashed engine, is ended and
+replaced; one younger than the start timeout is first given until then to
+take the lock, so an engine that is still starting is left running. It refuses to start while `client.toml`, as `install` or `move`
+wrote it (below), points at an engine on another machine: to run the engine
+locally again, remove its `url` (or point it here) first. Before it starts the
 terminal, it checks the global config's `bind`, `allow_public_bind`,
 `tls_cert` and `tls_key` as the engine would (§13.1) and refuses what the
 engine would refuse; if the terminal ends first, its output is the error.
@@ -660,8 +666,12 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    `tls_key` are the node's own. A node config with nothing else (as
    `install` writes it) is rewritten with the local settings and the node's
    own, the old file kept as `config.toml.before-move`; one with the same
-   settings is kept. `[nodes.*]` workers are named as herdr-core on the
-   node knows them, so check them after the move. The engine stops when its
+   settings is kept, and the node's config is written only once the local
+   engine has stopped. `[nodes.*]` workers are named as herdr-core on the
+   node knows them, so check them after the move. Settings that name
+   absolute paths (`worktree_root`, an agent's `argv` or `prompt` …) are
+   carried as they are, and `move` names them in a warning: they are the
+   local machine's paths, which the node may not have. The engine stops when its
    terminal is hung up (SIGHUP, as on SIGINT and SIGTERM) and commits what
    is pending; `move` then opens the data folder once, which commits what
    changed while nothing watched and shows that no engine holds it any more.

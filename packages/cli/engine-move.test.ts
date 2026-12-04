@@ -13,6 +13,8 @@ import { type Engine, startEngine } from "@herdr-board/engine/main";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import { ENGINE_LABEL, ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
+import { SH_TIMEOUT_MS } from "./commands/engine-install.ts";
+import { absolutePaths, COPY_TIMEOUT_MS } from "./commands/engine-move.ts";
 import type { ExecResult } from "./context.ts";
 import { type CliOptions, main } from "./main.ts";
 
@@ -169,7 +171,10 @@ async function ok(...argv: string[]): Promise<string> {
 }
 
 /** The ssh and scp this machine runs, against the pretend node. */
-async function exec(argv: readonly string[], opts: { input?: string } = {}): Promise<ExecResult> {
+async function exec(
+  argv: readonly string[],
+  opts: { input?: string; timeoutMs?: number } = {},
+): Promise<ExecResult> {
   if (argv[0] === "scp") {
     const [from, to] = argv.slice(-2) as [string, string];
     await Bun.write(node(to.slice(to.indexOf(":") + 1)), Bun.file(from));
@@ -449,6 +454,96 @@ describe("board engine move --to <node>", () => {
     expect(await readFile(node(".config/herdr-board/config.toml"), "utf8")).toBe(text);
   });
 
+  test("warns about carried settings that name this machine's absolute paths", async () => {
+    await singleNode();
+    await writeFile(
+      join(configDir, "config.toml"),
+      [
+        'data_dir = "~/data"',
+        `bind = "127.0.0.1:${port}"`,
+        'worktree_root = "/Users/someone/worktrees"',
+        "[agents.fast]",
+        'argv = ["/opt/homebrew/bin/claude", "--fast"]',
+        "[agents.slow]",
+        'argv = ["claude"]',
+        "",
+      ].join("\n"),
+    );
+    const result = await move("--bind", "100.64.0.5:7317");
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(
+      "Check these settings on homelab: they name absolute paths of this machine",
+    );
+    expect(result.out).toContain("worktree_root = /Users/someone/worktrees");
+    expect(result.out).toContain("agents.fast.argv = /opt/homebrew/bin/claude");
+    expect(result.out).not.toContain("agents.slow");
+    // Carried as they are.
+    const text = await readFile(node(".config/herdr-board/config.toml"), "utf8");
+    expect(text).toContain("/Users/someone/worktrees");
+  });
+
+  test("gives the copy of the data folder longer than a script's usual minute", async () => {
+    await singleNode();
+    const timeouts: (number | undefined)[] = [];
+    const timed = async (
+      argv: readonly string[],
+      opts: { input?: string; timeoutMs?: number } = {},
+    ) => {
+      if (opts.input?.includes("clone --quiet")) timeouts.push(opts.timeoutMs);
+      return exec(argv, opts);
+    };
+    const result = await board(
+      [
+        "engine",
+        "move",
+        "--to",
+        "homelab",
+        "--bin",
+        await engineBinary(),
+        "--bind",
+        "100.64.0.5:7317",
+      ],
+      { exec: timed, fetch: nodeFetch },
+    );
+    expect(result.err).toBe("");
+    expect(timeouts).toEqual([COPY_TIMEOUT_MS]);
+    expect(COPY_TIMEOUT_MS).toBeGreaterThan(SH_TIMEOUT_MS);
+  });
+
+  test("leaves the node's config as it was when the engine here doesn't stop", async () => {
+    await singleNode();
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"\nbind = "127.0.0.1:${port}"\nmax_agents = 5\n`,
+    );
+    // herdr-core hangs the terminal up, but the engine keeps the data folder.
+    runtime.kill = FakeRuntime.prototype.kill.bind(runtime);
+    const result = await board(
+      [
+        "engine",
+        "move",
+        "--to",
+        "homelab",
+        "--bin",
+        await engineBinary(),
+        "--bind",
+        "100.64.0.5:7317",
+      ],
+      { exec, fetch: nodeFetch, startTimeoutMs: 200 },
+    );
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("another engine is using this data folder");
+    expect(engine).toBeDefined();
+    // As install wrote it: this machine's settings weren't carried over.
+    const text = await readFile(node(".config/herdr-board/config.toml"), "utf8");
+    expect(text).toContain('bind = "100.64.0.5:7317"');
+    expect(text).not.toContain("max_agents");
+    expect(
+      await stat(node(".config/herdr-board/config.toml.before-move")).catch(() => null),
+    ).toBeNull();
+  });
+
   test("refuses a node config with other settings, before stopping anything", async () => {
     await singleNode();
     await writeFile(
@@ -537,5 +632,26 @@ describe("board engine move --to <node>", () => {
     const result = await move("--bind", "100.64.0.5:7317");
     expect(result.code).toBe(1);
     expect(result.err).toContain("nothing to move");
+  });
+});
+
+describe("absolutePaths", () => {
+  test("finds carried settings that name absolute paths, not the node's own", () => {
+    expect(
+      absolutePaths({
+        data_dir: "/srv/board",
+        tls_cert: "/etc/cert.pem",
+        worktree_root: "/Users/someone/wt",
+        agents: {
+          a: { argv: ["/usr/local/bin/claude", "--model", "x"], prompt: "/prompts/p.md" },
+          b: { argv: ["claude"] },
+        },
+      }),
+    ).toEqual([
+      { setting: "worktree_root", path: "/Users/someone/wt" },
+      { setting: "agents.a.argv", path: "/usr/local/bin/claude" },
+      { setting: "agents.a.prompt", path: "/prompts/p.md" },
+    ]);
+    expect(absolutePaths({ worktree_root: "~/wt" })).toEqual([]);
   });
 });

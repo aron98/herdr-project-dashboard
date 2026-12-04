@@ -1,5 +1,6 @@
 /** What a `board` command runs with: where it is, how it prints, and its fakes in tests. */
 import type { NodeRuntime, Topology } from "@herdr-board/engine";
+import type { BuildOptions } from "@herdr-board/engine/build";
 import type { HerdrApp } from "./mods/install.ts";
 
 export interface CliContext {
@@ -39,10 +40,10 @@ export interface CliContext {
   /** Runs a program on this machine (`ssh`, `scp`); tests pass a fake. */
   exec?: Exec;
   /**
-   * Compiles the engine for a node's platform (`board engine install`
-   * without `--bin`); resolves with the binary's path. Tests pass a fake.
+   * Starts `bun build` when `board engine install` compiles the engine for a
+   * node (without `--bin`); `Bun.spawn` by default. Tests pass a fake.
    */
-  buildEngine?: (target: "linux-x64" | "linux-arm64" | "darwin-arm64") => Promise<string>;
+  spawnBuild?: BuildOptions["spawn"];
   /**
    * Adds a machine to this machine's herdr-core (`hc machine add`, through
    * the adapter); resolves with the exit code. Tests pass a fake.

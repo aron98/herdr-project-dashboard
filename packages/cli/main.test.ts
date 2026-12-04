@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Health } from "@herdr-board/core";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
@@ -21,13 +22,16 @@ let runtime: FakeRuntime;
 let engine: Engine | undefined;
 /** What the fake `board-engine` program does instead of starting the engine. */
 let engineFails: string | undefined;
+/** Added to the fake runtime's clock, to start a terminal in the past. */
+let clockOffset = 0;
 
 beforeEach(async () => {
   home = await tempDir();
   configDir = join(home, ".config", "herdr-board");
   port = freePort();
   engineFails = undefined;
-  runtime = new FakeRuntime();
+  clockOffset = 0;
+  runtime = new FakeRuntime({ now: () => Date.now() + clockOffset });
   // The engine program: starts the engine in this process, or dies printing why.
   runtime.program(ENGINE_TERMINAL_NAME, {
     start: async (terminal) => {
@@ -268,6 +272,104 @@ describe("board engine start", () => {
     expect(again.code).toBe(0);
     expect(again.out).toContain("already running");
     expect(runtime.callsOf("start")).toHaveLength(1);
+  });
+
+  test("replaces the terminal herdr-core left in place of a crashed engine", async () => {
+    await writeConfig(`data_dir = "~/data"\nbind = "127.0.0.1:${port}"\n`);
+    await writeFile(join(configDir, "client.toml"), `url = "http://127.0.0.1:${port}"\n`);
+    await ok("init");
+    // A kept terminal whose engine crashed: herdr-core gave it a shell, which
+    // holds no data folder. It started longer ago than an engine takes to start.
+    runtime.program("/bin/bash", { start: () => {} });
+    clockOffset = -60_000;
+    const shell = await runtime.start("self", ["/bin/bash"], {
+      name: ENGINE_TERMINAL_NAME,
+      labels: { [ENGINE_LABEL]: "1" },
+    });
+    clockOffset = 0;
+    const result = await board(["engine", "start"]);
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(`Ended terminal ${shell.address}: no engine ran in it any more`);
+    expect(result.out).toContain("board-engine started in terminal");
+    const live = (await runtime.list("self", { [ENGINE_LABEL]: "1" })).filter(
+      (t) => t.state === "live",
+    );
+    expect(live).toHaveLength(1);
+    expect(live[0]?.argv).toEqual([ENGINE_TERMINAL_NAME]);
+    expect(engine).toBeDefined();
+  });
+
+  test("doesn't end an engine that is still starting and hasn't taken the data folder yet", async () => {
+    await writeConfig(`data_dir = "~/data"\nbind = "127.0.0.1:${port}"\n`);
+    await writeFile(join(configDir, "client.toml"), `url = "http://127.0.0.1:${port}"\n`);
+    await ok("init");
+    // The first start's engine, slow to reach the data folder.
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    runtime.program((argv) => argv[0] === ENGINE_TERMINAL_NAME && starting, {
+      start: async () => {
+        await slow;
+        engine = await startEngine({
+          home,
+          configDir,
+          runtime: () => runtime,
+          nodeCheckInterval: 3_600_000,
+          store: { commitInterval: 3_600_000, watchDebounce: 20 },
+        });
+      },
+    });
+    let starting = true;
+    const first = await runtime.start("self", [ENGINE_TERMINAL_NAME], {
+      name: ENGINE_TERMINAL_NAME,
+      labels: { [ENGINE_LABEL]: "1" },
+    });
+    starting = false;
+    const again = board(["engine", "start"]);
+    await Bun.sleep(200);
+    release();
+    const result = await again;
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(`already running in terminal ${first.address}`);
+    expect(runtime.callsOf("kill")).toHaveLength(0);
+    const live = (await runtime.list("self", { [ENGINE_LABEL]: "1" })).filter(
+      (t) => t.state === "live",
+    );
+    expect(live.map((t) => t.address)).toEqual([first.address]);
+    // It took the data folder; wait until it is up, so it stops after the test.
+    const until = Date.now() + 5_000;
+    while (engine === undefined && Date.now() < until) await Bun.sleep(10);
+    expect(engine).toBeDefined();
+  });
+
+  test("refuses once install or move made this machine a client of an engine on a node", async () => {
+    await writeConfig(`data_dir = "~/data"\nbind = "127.0.0.1:${port}"\n`);
+    await ok("init");
+    const header = "# Written by board engine install --on homelab (spec §4.5, §12.4).\n";
+    await writeFile(
+      join(configDir, "client.toml"),
+      `${header}url = "http://100.64.0.5:7317"\ntoken_file = "~/.config/herdr-board/homelab.token"\n`,
+    );
+    const result = await board(["engine", "start"]);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("the engine runs on homelab");
+    expect(result.err).toContain("remove url from");
+    expect(runtime.callsOf("start")).toHaveLength(0);
+
+    // Pointed back here (or written by hand), it starts.
+    await writeFile(join(configDir, "client.toml"), `${header}url = "http://127.0.0.1:${port}"\n`);
+    expect((await board(["engine", "start"])).code).toBe(0);
+    // Nor is this machine's own name refused (a bind of 0.0.0.0 doesn't name it).
+    await writeFile(
+      join(configDir, "client.toml"),
+      `${header}url = "http://${hostname()}.tailnet.example:${port}"\n`,
+    );
+    const own = await board(["engine", "start"]);
+    expect(own.err).toBe("");
+    expect(own.out).toContain("already running");
   });
 
   test("a relative --bin is taken from the folder the command runs in", async () => {

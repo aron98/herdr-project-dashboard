@@ -1,9 +1,12 @@
 /** Tests of the peak memory's unit (`memory.ts`). */
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import {
   COLLECTION_PAUSE_MS,
   MAX_COLLECTIONS,
   type MemoryReading,
+  parseSettleMs,
   peakRssBytes,
   readMemory,
   settledMemory,
@@ -117,5 +120,55 @@ describe("settledMemory", () => {
     expect(memory.collections).toBeGreaterThanOrEqual(2);
     expect(memory.rss).toBeGreaterThan(MiB);
     expect(memory.peakRss).toBeGreaterThanOrEqual(memory.rss);
+  });
+});
+
+describe("parseSettleMs", () => {
+  test("a whole number of milliseconds", () => {
+    expect(parseSettleMs("1000")).toBe(1000);
+    expect(parseSettleMs(" 0 ")).toBe(0);
+  });
+
+  test("refuses what isn't one, instead of NaN", () => {
+    for (const text of ["", "abc", "1s", "-5", "1.5", "NaN", "1e3"]) {
+      expect(() => parseSettleMs(text)).toThrow("whole number of milliseconds");
+    }
+  });
+
+  test("bench.ts refuses a non-numeric --settle before it builds a fixture", async () => {
+    const proc = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "bench.ts"), "--settle", "soon"],
+      {
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    expect(code).toBe(2);
+    expect(stderr).toContain("--settle");
+    expect(stdout).not.toContain("fixture:");
+  });
+
+  test("the engine process refuses a non-numeric memory command, and goes on answering", async () => {
+    const dir = await tempDir();
+    try {
+      const proc = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "engine-process.ts"), dir, "token"],
+        { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+      );
+      proc.stdin.write("memory soon\nchanges 0\n");
+      await proc.stdin.flush();
+      proc.stdin.end();
+      const lines = (await new Response(proc.stdout).text()).trim().split("\n");
+      await proc.exited;
+      expect(JSON.parse(lines[1] ?? "{}").error).toContain("whole number of milliseconds");
+      expect(JSON.parse(lines[2] ?? "{}")).toHaveProperty("cursor");
+    } finally {
+      await removeDir(dir);
+    }
   });
 });
