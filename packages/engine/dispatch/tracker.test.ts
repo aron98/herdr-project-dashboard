@@ -32,6 +32,12 @@ beforeEach(async () => {
     join(dir, "projects/dash/project.toml"),
     'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\n',
   );
+  // Another project, whose runs share the nodes.
+  await mkdir(join(dir, "projects/web/tickets"), { recursive: true });
+  await writeFile(
+    join(dir, "projects/web/project.toml"),
+    'name = "Web"\nkey_prefix = "WEB"\nrepo = "git@example.com:example/web.git"\n',
+  );
   await writeFile(
     join(dir, "projects/dash/tickets/DASH-1.md"),
     [

@@ -358,6 +358,81 @@ test("taking over moves the ticket back to Refined for the person", async () => 
   expect(r.engine.store.runs()).toHaveLength(1);
 });
 
+test("a stopped run's agent, left resting by a take over, ends when the next run starts there", async () => {
+  const h = await makeHome();
+  const r = await start(h, 10);
+  const agent = await runningAgent(h, r);
+  const first = onlyRun(r.engine);
+  agent.status("idle");
+  await waitFor(() => r.engine.store.run(first.id)?.state === "stopped", "stopped");
+  expect((await api(r, "POST", `/v1/runs/${first.id}/take-over`)).status).toBe(200);
+  // Its terminal is left for the person to read (§7.8): the agent still rests.
+  expect(agent.live).toBe(true);
+  expect(h.runtime.callsOf("kill")).toEqual([]);
+
+  // The person lets agents have the ticket again; the next run starts in its worktree.
+  await r.engine.store.updateTicket(
+    "dash",
+    "DASH-1",
+    (t) => {
+      const { agent: _agent, ...rest } = t;
+      return rest;
+    },
+    "human",
+  );
+  await r.engine.dispatcher.pass();
+  const next = r.engine.store.runs().find((x) => x.id !== first.id);
+  expect(next?.worktree).toBe(first.worktree);
+  expect(agent.live).toBe(false);
+  expect(h.runtime.callsOf("kill").map((c) => c.terminal)).toEqual([first.terminal as string]);
+  await waitFor(() => r.engine.store.run(next?.id as string)?.state === "working", "the next run");
+});
+
+test("a removed project's unfinished runs don't count against the node's max_agents", async () => {
+  const h = await makeHome();
+  const config = join(h.configDir, "config.toml");
+  // The worker takes one agent at a time.
+  await writeFile(config, `${await readFile(config, "utf8")}max_agents = 1\n`);
+  // A second project, whose ticket isn't ready yet.
+  const web = join(h.home, "data/projects/web");
+  await mkdir(join(web, "tickets"), { recursive: true });
+  await writeFile(
+    join(web, "project.toml"),
+    'name = "Web"\nkey_prefix = "WEB"\nrepo = "git@example.com:example/web.git"\nbase_branch = "main"\n',
+  );
+  const r = await start(h);
+  await runningAgent(h, r);
+  const old = onlyRun(r.engine);
+
+  // DASH is removed while its run is under way; WEB gets a ready ticket.
+  const dash = join(h.home, "data/projects/dash");
+  await removeDir(dash);
+  await r.engine.store.processEdits([join(dash, "project.toml"), join(dash, "tickets/DASH-1.md")]);
+  expect(r.engine.store.project("dash")).toBeUndefined();
+  await r.engine.store.createTicket(
+    "web",
+    (key) =>
+      ({
+        key,
+        type: "task",
+        title: "Add a page",
+        status: "refined",
+        created: "2026-11-30T10:00:00Z",
+        updated: "2026-11-30T10:00:00Z",
+        body: "",
+      }) as never,
+    "human",
+  );
+
+  // The removed project's run keeps its state (§7.8), but takes no place.
+  expect(r.engine.store.run(old.id)?.state).toBe("working");
+  await r.engine.dispatcher.pass();
+  await waitFor(
+    () => r.engine.store.runs().some((x) => x.project === "web" && x.state === "working"),
+    "WEB's run",
+  );
+});
+
 test("changes lost while herdr-core restarted are reconciled", async () => {
   const h = await makeHome();
   const r = await start(h);

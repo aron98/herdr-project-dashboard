@@ -205,9 +205,9 @@ async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunR
       node: node.name,
     });
   }
-  // A stopped agent still rests in the worktree: it ends, so only one works there.
+  // A stopped agent still rests in the worktree: the new run ends it before
+  // it starts there (startRun), so only one works there.
   if (isRunInProgress(run)) await endRun(options, run);
-  else await killAgent(options.runtime, run);
   return startRun({ ...options, restart: true }, project, { ticket, to: ticket.status, node });
 }
 

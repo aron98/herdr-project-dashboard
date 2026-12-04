@@ -95,6 +95,12 @@ async function open(setup: Setup): Promise<void> {
     join(dir, "projects/dash/project.toml"),
     `name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\n${setup.project ?? ""}`,
   );
+  // Another project, whose runs share the nodes.
+  await mkdir(join(dir, "projects/web/tickets"), { recursive: true });
+  await writeFile(
+    join(dir, "projects/web/project.toml"),
+    'name = "Web"\nkey_prefix = "WEB"\nrepo = "git@example.com:example/web.git"\n',
+  );
   for (const [key, fields] of Object.entries(setup.tickets)) {
     await writeFile(join(dir, `projects/dash/tickets/${key}.md`), ticketFile(key, fields));
   }
@@ -248,13 +254,26 @@ describe("capacity (§7.4)", () => {
       tickets: { "DASH-1": ["labels: ['node:gpu-box']"] },
       runs: [
         run("a", { project: "web", ticket: "WEB-1", node: "gpu-box" }),
-        run("b", { project: "api", ticket: "API-1", node: "gpu-box", kind: "review" }),
+        run("b", { project: "web", ticket: "WEB-2", node: "gpu-box", kind: "review" }),
       ],
     });
     expect(ticketCapacity(store, topology, project(), ticket("DASH-1"))).toBe(
       "node gpu-box's limit of 2 agents is reached",
     );
     expect(capacityFor(store, topology, project(), "implement", "homelab")).toBe(true);
+  });
+
+  test("a removed project's unfinished runs count nowhere (§7.4)", async () => {
+    await open({
+      tickets: { "DASH-1": ["labels: ['node:gpu-box']"] },
+      runs: [
+        run("a", { project: "web", ticket: "WEB-1", node: "gpu-box" }),
+        // The project "gone" was removed; its run keeps its state.
+        run("b", { project: "gone", ticket: "GONE-1", node: "gpu-box" }),
+      ],
+    });
+    expect(store.run("b")?.state).toBe("working");
+    expect(ticketCapacity(store, topology, project(), ticket("DASH-1"))).toBe(true);
   });
 });
 
