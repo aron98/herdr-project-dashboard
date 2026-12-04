@@ -1874,8 +1874,12 @@ Details:
   Unicode compatibility forms folded, lower case, every run of characters
   that aren't letters or digits one space, trimmed) is added as a comment
   to the existing ticket instead, the one with the lowest key if several
-  match. The comment is an entry at the end of that ticket's body, under a
-  `## Comments` heading added if the body has none: a `###` line with the
+  match; the check is made again when the comment is written, and a ticket
+  that stopped matching in between (closed, renamed, deleted) means the
+  request is checked again from the start (D?). The comment is an entry at
+  the end of that ticket's `## Comments` section (a heading inside a fenced
+  code block doesn't count), which is added at the end of the body if the
+  body has none: a `###` line with the
   time, the run's ticket and the run, then the discovered title (bold) and
   body, quoted with `> ` so nothing in them changes the ticket's own
   sections or its acceptance criteria. The ticket's state doesn't change.

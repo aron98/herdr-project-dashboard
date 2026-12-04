@@ -43,7 +43,7 @@ import {
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { Author } from "../store/commits.ts";
-import type { Store, WriteProblem } from "../store/store.ts";
+import { type Store, UnknownTicketError, type WriteProblem } from "../store/store.ts";
 import { inboxItems, prunedInbox, pruneStoredInbox } from "../views/inbox.ts";
 import { ticketDetail, transitionContext } from "../views/tickets.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
@@ -401,6 +401,12 @@ class DuplicateFound {
   constructor(readonly key: string) {}
 }
 
+/** Thrown inside the store's queue when the duplicate found is no longer one. */
+class DuplicateGone {}
+
+/** How often a discovered ticket is checked before the request gives up (503). */
+const MAX_DUPLICATE_ATTEMPTS = 10;
+
 /**
  * A ticket an implementation run discovered (§9.2): `discovered_from` must
  * name the run's ticket, and it starts in the triage state whatever `status`
@@ -409,7 +415,10 @@ class DuplicateFound {
  * ticket and `duplicate: true`. A run that has already discovered
  * `max_discovered_per_run` tickets is refused with a 409
  * `discovery_limit_reached`. The checks run in the store's queue with the
- * write, so two requests at once can't both pass them.
+ * write, so two requests at once can't both pass them; the duplicate check
+ * runs again with the comment's write, and a ticket that stopped being a
+ * duplicate in between (closed, renamed, deleted) sends the request round
+ * again.
  */
 async function discoveredTicket(
   store: Store,
@@ -440,64 +449,87 @@ async function discoveredTicket(
   const fromKey = caller.ticket as string;
   const author: Author = `agent:${caller.id}`;
   const created = at.toISOString();
-  try {
-    const ticket = await store.createTicket(
-      slug,
-      (key) => {
-        const current = projectOr404(store, slug);
-        const run = store.run(caller.id) ?? caller;
-        const status = discoveryState(current.workflow);
-        if (status === undefined) {
-          throw new Error(`project ${slug}'s workflow has no todo state`);
-        }
-        const draft = {
-          ...newFields(body, ["status", "discovered_from"]),
-          key,
-          status,
-          discovered_from: fromKey,
-          created,
-          updated: created,
-        };
-        const ticket = checkTicket(store, current, draft, undefined);
-        const tickets = store.tickets(slug);
-        const duplicate = findDuplicate(tickets, current.workflow, ticket.title);
-        if (duplicate) throw new DuplicateFound(duplicate.key);
-        const limit = maxDiscoveredPerRun(current, store.global);
-        const count = discoveredByRun(tickets, run);
-        if (count >= limit) {
-          throw new ApiError(
-            409,
-            "discovery_limit_reached",
-            `run ${run.id} has discovered ${count} tickets, its limit (max_discovered_per_run = ${limit})`,
-            { run: run.id, limit },
-          );
-        }
-        return ticket;
-      },
-      author,
-    );
-    return json({ ...detail(store, slug, ticket), duplicate: false }, 201);
-  } catch (error) {
-    if (!(error instanceof DuplicateFound)) throw error;
-    const title = typeof body.title === "string" ? body.title : "";
-    const text = typeof body.body === "string" ? body.body : "";
-    const ticket = await store.updateTicket(
-      slug,
-      error.key,
-      (current) => ({
-        ...current,
-        body: withDiscoveryComment(current.body, {
-          at: created,
-          run: caller.id,
-          from: fromKey,
-          title,
-          body: text,
-        }),
-        updated: created,
-      }),
-      author,
-    );
-    return json({ ...detail(store, slug, ticket), duplicate: true });
+  const title = typeof body.title === "string" ? body.title : "";
+  const text = typeof body.body === "string" ? body.body : "";
+  // The comment is a second write: if the ticket it duplicates is closed,
+  // renamed or deleted in between, the request is checked again from the
+  // start. Each round follows another write to that ticket, so this ends.
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > MAX_DUPLICATE_ATTEMPTS) {
+      throw new ApiError(
+        503,
+        "unavailable",
+        "the probable duplicate kept changing while the ticket was checked; try again",
+      );
+    }
+    let duplicateOf: string;
+    try {
+      const ticket = await store.createTicket(
+        slug,
+        (key) => {
+          const current = projectOr404(store, slug);
+          const run = store.run(caller.id) ?? caller;
+          const status = discoveryState(current.workflow);
+          if (status === undefined) {
+            throw new Error(`project ${slug}'s workflow has no todo state`);
+          }
+          const draft = {
+            ...newFields(body, ["status", "discovered_from"]),
+            key,
+            status,
+            discovered_from: fromKey,
+            created,
+            updated: created,
+          };
+          const ticket = checkTicket(store, current, draft, undefined);
+          const tickets = store.tickets(slug);
+          const duplicate = findDuplicate(tickets, current.workflow, ticket.title);
+          if (duplicate) throw new DuplicateFound(duplicate.key);
+          const limit = maxDiscoveredPerRun(current, store.global);
+          const count = discoveredByRun(tickets, run);
+          if (count >= limit) {
+            throw new ApiError(
+              409,
+              "discovery_limit_reached",
+              `run ${run.id} has discovered ${count} tickets, its limit (max_discovered_per_run = ${limit})`,
+              { run: run.id, limit },
+            );
+          }
+          return ticket;
+        },
+        author,
+      );
+      return json({ ...detail(store, slug, ticket), duplicate: false }, 201);
+    } catch (error) {
+      if (!(error instanceof DuplicateFound)) throw error;
+      duplicateOf = error.key;
+    }
+    try {
+      const ticket = await store.updateTicket(
+        slug,
+        duplicateOf,
+        (current) => {
+          const p = projectOr404(store, slug);
+          const still = findDuplicate(store.tickets(slug), p.workflow, title);
+          if (still?.key !== current.key) throw new DuplicateGone();
+          return {
+            ...current,
+            body: withDiscoveryComment(current.body, {
+              at: created,
+              run: caller.id,
+              from: fromKey,
+              title,
+              body: text,
+            }),
+            updated: created,
+          };
+        },
+        author,
+      );
+      return json({ ...detail(store, slug, ticket), duplicate: true });
+    } catch (error) {
+      if (!(error instanceof DuplicateGone || error instanceof UnknownTicketError)) throw error;
+    }
   }
 }
 
