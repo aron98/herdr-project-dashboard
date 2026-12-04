@@ -9,6 +9,7 @@ import {
   isBatch,
   LiveFeed,
   type SocketLike,
+  STABLE_MS,
 } from "./feed.ts";
 
 class FakeSocket implements SocketLike {
@@ -139,18 +140,20 @@ describe("LiveFeed", () => {
     expect(t.feed.current).toEqual({ status: "live", retryAt: null });
   });
 
-  test("the first batch of the first connection is no change; later ones with changes are", () => {
+  test("the first batch of the first connection reloads; later ones only with changes", () => {
     const t = setup();
     t.feed.start();
     t.last().open();
+    // The page's first load ran before this connection took the engine's
+    // cursor: a change made in between shows only if the page reloads now.
     t.last().push({ cursor: "c1" });
-    expect(t.changes).toEqual([]);
-    t.last().push({ cursor: "c2", changes: [{ ...CHANGE }] });
     expect(t.changes).toHaveLength(1);
+    t.last().push({ cursor: "c2", changes: [{ ...CHANGE }] });
+    expect(t.changes).toHaveLength(2);
     t.last().push({ cursor: "c3", reset: true });
-    expect(t.changes).toHaveLength(2);
+    expect(t.changes).toHaveLength(3);
     t.last().push({ cursor: "c4" });
-    expect(t.changes).toHaveLength(2);
+    expect(t.changes).toHaveLength(3);
   });
 
   test("ignores messages that aren't batches", () => {
@@ -179,11 +182,25 @@ describe("LiveFeed", () => {
     expect(t.last().sent).toEqual([JSON.stringify({ since: "c1" })]);
     // The first batch after a reconnect counts as a change: the page reloads.
     t.last().push({ cursor: "c2" });
-    expect(t.changes).toHaveLength(1);
+    expect(t.changes).toHaveLength(2);
     expect(t.feed.current.status).toBe("live");
-    // A later drop starts the backoff over.
+    // A later drop, after the connection stayed up, starts the backoff over.
+    t.advance(STABLE_MS);
     t.last().drop();
     expect(t.timers[2]?.ms).toBe(1_000);
+  });
+
+  test("an engine that accepts and drops at once keeps climbing the backoff", () => {
+    const t = setup();
+    t.feed.start();
+    for (let i = 0; i < 4; i++) {
+      t.last().open();
+      t.last().push({ cursor: `c${i}` });
+      t.advance(100);
+      t.last().drop();
+      t.fire();
+    }
+    expect(t.timers.map((timer) => timer.ms)).toEqual([1_000, 2_000, 4_000, 8_000]);
   });
 
   test("a first connection that fails is retried, and its first batch reloads", () => {
