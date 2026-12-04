@@ -416,7 +416,12 @@ large screen; the web shows the same graph to look at.
 **Behaviour:**
 - **Live:** every page follows the change feed (`/v1/events/ws`) and updates
   in place. When the connection drops, a thin bar says so and the page
-  reconnects with backoff.
+  reconnects with backoff. The first message of every connection, the very
+  first included, reloads the page too, so a change made between the
+  page's first load and the connection isn't missed. One part doesn't
+  follow the feed: the Settings page's Nodes section loads on open and on
+  **Check again**, since each `GET /v1/nodes` checks the nodes afresh
+  (§13.3) and the feed carries no reachability changes.
 - **Moving cards:** by dragging on large screens. On phones, the card's menu
   offers **Move to…** with only the allowed target states
   (`GET /v1/tickets/:key/transitions`).
