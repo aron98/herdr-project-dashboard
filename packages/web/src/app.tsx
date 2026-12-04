@@ -45,9 +45,17 @@ export function App() {
     return next;
   }, []);
   const signedIn = state === "signed-in";
-  const endSession = useCallback(async () => {
-    await signOut().catch(() => {});
-    await recheck();
+  // Signing out leaves the page, so a page with unsaved edits asks first.
+  // Settles when signed out, or at once when the page holds it to ask.
+  const endSession = useCallback((): Promise<void> => {
+    let done = Promise.resolve();
+    leaveTo(new URL("/", window.location.href), () => {
+      done = signOut()
+        .catch(() => {})
+        .then(() => recheck())
+        .then(() => {});
+    });
+    return done;
   }, [recheck]);
   return (
     <div class="shell">
@@ -120,9 +128,10 @@ function useRoute(): [Route, (href: string) => void] {
   const shown = useRef(first);
   // The page's own address, for Back or Forward to an entry without an index.
   const here = useRef(window.location.href);
-  // The `popstate`s the board itself causes, in order: an undone Back or
-  // Forward, or the same move again once the person chose to leave.
-  const expected = useRef<("undo" | "follow")[]>([]);
+  // The entry a held Back or Forward is made again to, once the person
+  // chose to leave. Entries are told apart by their index, not by the order
+  // of the `popstate`s, so a quick second Back can't put them out of step.
+  const following = useRef<number | null>(null);
   const navigate = useCallback((href: string) => {
     const url = new URL(href, window.location.href);
     if (url.origin !== window.location.origin) {
@@ -148,15 +157,15 @@ function useRoute(): [Route, (href: string) => void] {
   }, [route]);
   useEffect(() => {
     const onPop = (event: PopStateEvent) => {
-      const step = expected.current.shift();
-      if (step === "undo") return;
       const target = new URL(window.location.href);
       const at = entryIndex(event.state);
       const follow = () => {
         if (at !== null) shown.current = at;
         setRoute(parseRoute(target.pathname, target.search));
       };
-      if (step === "follow" || at === shown.current) {
+      // The page's own entry (a held move undone), or the move made again.
+      if (at !== null && (at === shown.current || at === following.current)) {
+        if (at === following.current) following.current = null;
         follow();
         return;
       }
@@ -188,12 +197,11 @@ function useRoute(): [Route, (href: string) => void] {
           follow();
           return;
         }
-        expected.current.push("follow");
+        following.current = at;
         window.history.go(distance);
       });
       if (held) {
         later = true;
-        expected.current.push("undo");
         window.history.go(-distance);
       }
     };
