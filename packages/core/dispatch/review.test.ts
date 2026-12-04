@@ -6,6 +6,7 @@ import type { TransitionContext } from "../workflow/transitions.ts";
 import {
   checkReviewSubmission,
   completeReview,
+  criterionKey,
   decisionMove,
   latestDecision,
   latestReview,
@@ -226,6 +227,23 @@ describe("checkReviewSubmission: the ticket's acceptance criteria (§8.2)", () =
     findings: [],
   };
 
+  test("Markdown marks and punctuation don't matter either", () => {
+    const expected = [
+      "`board ticket new` answers **201**.",
+      "Links to [the spec](docs/spec.md#8-2), not elsewhere!",
+      "Handles *nested* `code`; and `--flags`",
+    ];
+    const named = [
+      { text: "board ticket new answers 201" },
+      { text: "Links to the spec not elsewhere" },
+      { text: "handles nested code and flags" },
+    ];
+    expect(missingCriteria(expected, named)).toEqual([]);
+    expect(criterionKey("**Answers** `200`.")).toBe("answers 200");
+    // Different words still don't match.
+    expect(missingCriteria(["Answers 200"], [{ text: "Answers 201" }])).toEqual(["Answers 200"]);
+  });
+
   test("every criterion needs an entry with its text, apart from case and white space", () => {
     expect(missingCriteria(["answers 200"], body.criteria)).toEqual([]);
     expect(missingCriteria(["Answers 200", "Logs it"], body.criteria)).toEqual(["Logs it"]);
@@ -337,6 +355,28 @@ describe("Request changes (§8.4)", () => {
     }
     expect(requestedChanges("DASH-1", exhausted, changes)).toBe("Use the event feed.");
     expect(requestedChanges("DASH-2", exhausted, changes)).toBeUndefined();
+  });
+
+  test("an implementation run that submitted after the request answered it", () => {
+    const run = (submitted_at?: string) => ({
+      kind: "implement" as const,
+      ticket: "DASH-1",
+      ...(submitted_at !== undefined ? { submitted_at } : {}),
+    });
+    const after = "2026-12-01T14:00:00.000Z";
+    // The rework run still working (or failed before submitting) quotes it.
+    expect(requestedChanges("DASH-1", exhausted, changes, [run()])).toBe("Use the event feed.");
+    expect(requestedChanges("DASH-1", exhausted, changes, [run(REVIEWED)])).toBe(
+      "Use the event feed.",
+    );
+    // Once a run submitted after it, later runs no longer quote it.
+    expect(requestedChanges("DASH-1", exhausted, changes, [run(after)])).toBeUndefined();
+    expect(
+      requestedChanges("DASH-1", exhausted, changes, [{ ...run(after), ticket: "DASH-2" }]),
+    ).toBe("Use the event feed.");
+    expect(
+      requestedChanges("DASH-1", exhausted, changes, [{ ...run(after), kind: "review" }]),
+    ).toBe("Use the event feed.");
   });
 
   test("not outside an active state or for agent: never", () => {

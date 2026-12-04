@@ -35,12 +35,48 @@ const REMOVE_IF_WORKTREE_SCRIPT = [
   'git --git-dir="$c" worktree remove --force "$1"',
 ].join("\n");
 
+/** The wait after a run's first failed cleaning; it doubles with each failure. */
+export const CLEANUP_RETRY_MS = 60_000;
+/** The longest wait between two tries of a run whose cleaning keeps failing. */
+export const CLEANUP_RETRY_MAX_MS = 6 * 60 * 60_000;
+
+/**
+ * Runs whose cleaning failed, and when each may be tried again: a minute
+ * after the first failure, doubling up to six hours, so one that keeps
+ * failing isn't tried (and reported) on every dispatcher pass. Kept in
+ * memory: a restart tries each once more.
+ */
+export class CleanupRetries {
+  private readonly failed = new Map<string, { failures: number; next: number }>();
+
+  /** Whether `run` may be tried at `now`. */
+  due(run: string, now: Date): boolean {
+    const entry = this.failed.get(run);
+    return entry === undefined || now.getTime() >= entry.next;
+  }
+
+  /** Records a failure at `now`; returns the time of the next try. */
+  fail(run: string, now: Date): Date {
+    const failures = (this.failed.get(run)?.failures ?? 0) + 1;
+    const wait = Math.min(CLEANUP_RETRY_MS * 2 ** (failures - 1), CLEANUP_RETRY_MAX_MS);
+    const next = now.getTime() + wait;
+    this.failed.set(run, { failures, next });
+    return new Date(next);
+  }
+
+  succeed(run: string): void {
+    this.failed.delete(run);
+  }
+}
+
 export interface CleanupOptions {
   store: Store;
   runtime: NodeRuntime;
   now: () => Date;
   /** The latest node check; only runs on reachable nodes are cleaned. */
   reachability: NodesResponse | undefined;
+  /** Runs whose cleaning failed, tried again only after a growing wait. */
+  retries?: CleanupRetries;
 }
 
 /**
@@ -70,19 +106,22 @@ export function cleanupDue(store: Store, project: Project, now: Date): Run[] {
 /**
  * Cleans the project's due runs ({@link cleanupDue}) on reachable nodes:
  * removes each one's worktree and its finished terminal, then records
- * `cleaned_at`. A run whose node is unreachable, or whose cleaning fails,
- * is tried again later; failures go to `onError`. Returns the runs cleaned.
+ * `cleaned_at`. A run whose node is unreachable is tried again later; one
+ * whose cleaning fails is tried again after a wait that grows with each
+ * failure (`retries`), and each failure goes to `onError` once. Returns the
+ * runs cleaned.
  */
 export async function cleanupWorktrees(
   options: CleanupOptions,
   project: Project,
   onError: (error: unknown) => void = () => {},
 ): Promise<Run[]> {
-  const { store, runtime, now, reachability } = options;
+  const { store, runtime, now, reachability, retries } = options;
   const cleaned: Run[] = [];
   for (const run of cleanupDue(store, project, now())) {
     const reachable = reachability?.nodes.find((n) => n.node === run.node)?.reachable === true;
     if (!reachable) continue;
+    if (retries && !retries.due(run.id, now())) continue;
     try {
       if (run.worktree !== null) {
         const { must } = nodeCommands(runtime, run.node);
@@ -96,8 +135,16 @@ export async function cleanupWorktrees(
             : undefined,
         ),
       );
+      retries?.succeed(run.id);
     } catch (error) {
-      onError(error);
+      const next = retries?.fail(run.id, now());
+      const message = error instanceof Error ? error.message : String(error);
+      onError(
+        new Error(
+          `cleaning up run ${run.id} on ${run.node} failed${next ? ` (trying again after ${next.toISOString()})` : ""}: ${message}`,
+          { cause: error },
+        ),
+      );
     }
   }
   return cleaned;

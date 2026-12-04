@@ -38,12 +38,13 @@ import {
   integrateOptions,
   integrateTicket,
   integrationPlan,
+  moveTurn,
   raiseIntegrationFailed,
 } from "../dispatch/integrate.ts";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { Author } from "../store/commits.ts";
-import type { Store, WriteProblem } from "../store/store.ts";
+import { type Store, UnknownTicketError, type WriteProblem } from "../store/store.ts";
 import { inboxItems, prunedInbox, pruneStoredInbox } from "../views/inbox.ts";
 import { ticketDetail, transitionContext } from "../views/tickets.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
@@ -214,37 +215,33 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     };
 
     // A state with an `integrate` effect is entered once the branch has
-    // integrated (§8.5); if it doesn't, the ticket stays where it is.
-    const p = projectOr404(store, project.slug);
-    const before = store.ticket(p.slug, key);
-    if (before && hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
-      checked(before);
-      const options = integrateOptions(store, context.runtime, context.nodes?.topology);
-      if (!options) {
-        throw new ApiError(
-          503,
-          "unavailable",
-          "the engine has no node runtime to integrate the branch",
-        );
+    // integrated (§8.5); if it doesn't, the ticket stays where it is. The
+    // merge and the move happen in the ticket's turn (§8.5).
+    return moveTurn(project.slug, key, async () => {
+      const p = projectOr404(store, project.slug);
+      const before = store.ticket(p.slug, key);
+      let integrated: string | undefined;
+      if (before && hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
+        checked(before);
+        await integrateFirst(context, store, p, before, at);
+        integrated = before.status;
       }
-      const outcome = await integrateTicket(options, store, p, before);
-      if (!outcome.ok) {
-        const stays = store.ticket(p.slug, key)?.status ?? before.status;
-        await raiseIntegrationFailed(store, p.slug, key, stays, outcome.reason, at);
-        throw new ApiError(
-          409,
-          "integration_failed",
-          `${key} stays in ${stays}: ${outcome.reason}`,
-          {
-            ticket: key,
-            status: stays,
-            reason: outcome.reason,
-          },
-        );
-      }
-    }
-    const ticket = await store.updateTicket(project.slug, key, checked, "human");
-    return json(detail(store, project.slug, ticket));
+      const ticket = await store.updateTicket(
+        project.slug,
+        key,
+        (current) =>
+          integrated === undefined
+            ? checked(current)
+            : afterIntegration(
+                current,
+                integrated,
+                () => ({ ...current, status: to, updated: at.toISOString() }),
+                checked,
+              ),
+        "human",
+      );
+      return json(detail(store, project.slug, ticket));
+    });
   });
 
   router.post("/v1/tickets/:key/decision", async ({ params, request }) => {
@@ -300,56 +297,47 @@ export function writeRoutes(router: Router, context: ApiContext): void {
 
     // Approve into a state with an `integrate` effect integrates the branch
     // first (§8.5); if it doesn't, the ticket stays and nothing is decided.
-    const p = projectOr404(store, project.slug);
-    const before = store.ticket(p.slug, key);
-    if (before) {
-      const to = decided(before).status;
-      if (hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
-        const options = integrateOptions(store, context.runtime, context.nodes?.topology);
-        if (!options) {
-          throw new ApiError(
-            503,
-            "unavailable",
-            "the engine has no node runtime to integrate the branch",
-          );
-        }
-        const outcome = await integrateTicket(options, store, p, before);
-        if (!outcome.ok) {
-          const stays = store.ticket(p.slug, key)?.status ?? before.status;
-          await raiseIntegrationFailed(store, p.slug, key, stays, outcome.reason, at);
-          throw new ApiError(
-            409,
-            "integration_failed",
-            `${key} stays in ${stays}: ${outcome.reason}`,
-            {
-              ticket: key,
-              status: stays,
-              reason: outcome.reason,
-            },
-          );
+    // The merge and the decision happen in the ticket's turn (§8.5).
+    return moveTurn(project.slug, key, async () => {
+      const p = projectOr404(store, project.slug);
+      const before = store.ticket(p.slug, key);
+      let integrated: { from: string; to: string } | undefined;
+      if (before) {
+        const to = decided(before).status;
+        if (hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
+          await integrateFirst(context, store, p, before, at);
+          integrated = { from: before.status, to };
         }
       }
-    }
-    const round = latestReview(store.reviews(project.slug), key)?.round ?? null;
-    // The rework run after "changes" (§8.4) starts from the decision, which
-    // is stored with the move.
-    const { ticket, decision } = await store.decideTicket(
-      project.slug,
-      key,
-      decided,
-      (number, current, next) => ({
-        ticket: current.key,
-        number,
-        decision: kind,
-        ...(comment !== undefined ? { comment } : {}),
-        round,
-        from: current.status,
-        to: next.status,
-        at: at.toISOString(),
-      }),
-      "human",
-    );
-    return json({ ...detail(store, project.slug, ticket), decision });
+      const round = latestReview(store.reviews(project.slug), key)?.round ?? null;
+      // The rework run after "changes" (§8.4) starts from the decision, which
+      // is stored with the move.
+      const { ticket, decision } = await store.decideTicket(
+        project.slug,
+        key,
+        (current) =>
+          integrated === undefined
+            ? decided(current)
+            : afterIntegration(
+                current,
+                integrated.from,
+                () => ({ ...current, status: integrated.to, updated: at.toISOString() }),
+                decided,
+              ),
+        (number, current, next) => ({
+          ticket: current.key,
+          number,
+          decision: kind,
+          ...(comment !== undefined ? { comment } : {}),
+          round,
+          from: current.status,
+          to: next.status,
+          at: at.toISOString(),
+        }),
+        "human",
+      );
+      return json({ ...detail(store, project.slug, ticket), decision });
+    });
   });
 
   router.post("/v1/inbox/:id/dismiss", async ({ params }) => {
@@ -373,6 +361,68 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     });
     return json({ id, dismissed_at: dismissedAt });
   });
+}
+
+/**
+ * Integrates `before`'s branch ahead of the person's move or decision into
+ * a state with an `integrate` effect (§8.5). Throws a 503 `unavailable`
+ * without a node runtime, and a 409 `integration_failed` (raising the inbox
+ * item) when the branch doesn't integrate.
+ */
+async function integrateFirst(
+  context: ApiContext,
+  store: Store,
+  project: Project,
+  before: Ticket,
+  at: Date,
+): Promise<void> {
+  const options = integrateOptions(store, context.runtime, context.nodes?.topology);
+  if (!options) {
+    throw new ApiError(
+      503,
+      "unavailable",
+      "the engine has no node runtime to integrate the branch",
+    );
+  }
+  const outcome = await integrateTicket(options, store, project, before);
+  if (outcome.ok) return;
+  const key = before.key;
+  const stays = store.ticket(project.slug, key)?.status ?? before.status;
+  await raiseIntegrationFailed(store, project.slug, key, stays, outcome.reason, at);
+  throw new ApiError(409, "integration_failed", `${key} stays in ${stays}: ${outcome.reason}`, {
+    ticket: key,
+    status: stays,
+    reason: outcome.reason,
+  });
+}
+
+/**
+ * The person's move once the branch has integrated (§8.5): the move was
+ * checked before the merge, and the merge can't be taken back, so it
+ * follows (`move`) as long as the ticket is still in the state it was moved
+ * from (`from`), even if an edit changed a guard meanwhile. A ticket that
+ * left that state meanwhile (a hand edit, a workflow change) is checked
+ * again from where it is (`check`); a refusal says the branch was
+ * integrated.
+ */
+function afterIntegration(
+  current: Ticket,
+  from: string,
+  move: () => Ticket,
+  check: (current: Ticket) => Ticket,
+): Ticket {
+  if (current.status === from) return move();
+  try {
+    return check(current);
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    throw new ApiError(
+      error.status,
+      error.code,
+      `${current.key}'s branch was integrated, but the ticket moved from ${from} to ${current.status} meanwhile: ${error.message}`,
+      error.details,
+    );
+  }
 }
 
 /** A ticket the person creates (§13.3), in the state they name or the default one. */
@@ -401,6 +451,12 @@ class DuplicateFound {
   constructor(readonly key: string) {}
 }
 
+/** Thrown inside the store's queue when the duplicate found is no longer one. */
+class DuplicateGone {}
+
+/** How often a discovered ticket is checked before the request gives up (503). */
+const MAX_DUPLICATE_ATTEMPTS = 10;
+
 /**
  * A ticket an implementation run discovered (§9.2): `discovered_from` must
  * name the run's ticket, and it starts in the triage state whatever `status`
@@ -409,7 +465,10 @@ class DuplicateFound {
  * ticket and `duplicate: true`. A run that has already discovered
  * `max_discovered_per_run` tickets is refused with a 409
  * `discovery_limit_reached`. The checks run in the store's queue with the
- * write, so two requests at once can't both pass them.
+ * write, so two requests at once can't both pass them; the duplicate check
+ * runs again with the comment's write, and a ticket that stopped being a
+ * duplicate in between (closed, renamed, deleted) sends the request round
+ * again.
  */
 async function discoveredTicket(
   store: Store,
@@ -440,64 +499,87 @@ async function discoveredTicket(
   const fromKey = caller.ticket as string;
   const author: Author = `agent:${caller.id}`;
   const created = at.toISOString();
-  try {
-    const ticket = await store.createTicket(
-      slug,
-      (key) => {
-        const current = projectOr404(store, slug);
-        const run = store.run(caller.id) ?? caller;
-        const status = discoveryState(current.workflow);
-        if (status === undefined) {
-          throw new Error(`project ${slug}'s workflow has no todo state`);
-        }
-        const draft = {
-          ...newFields(body, ["status", "discovered_from"]),
-          key,
-          status,
-          discovered_from: fromKey,
-          created,
-          updated: created,
-        };
-        const ticket = checkTicket(store, current, draft, undefined);
-        const tickets = store.tickets(slug);
-        const duplicate = findDuplicate(tickets, current.workflow, ticket.title);
-        if (duplicate) throw new DuplicateFound(duplicate.key);
-        const limit = maxDiscoveredPerRun(current, store.global);
-        const count = discoveredByRun(tickets, run);
-        if (count >= limit) {
-          throw new ApiError(
-            409,
-            "discovery_limit_reached",
-            `run ${run.id} has discovered ${count} tickets, its limit (max_discovered_per_run = ${limit})`,
-            { run: run.id, limit },
-          );
-        }
-        return ticket;
-      },
-      author,
-    );
-    return json({ ...detail(store, slug, ticket), duplicate: false }, 201);
-  } catch (error) {
-    if (!(error instanceof DuplicateFound)) throw error;
-    const title = typeof body.title === "string" ? body.title : "";
-    const text = typeof body.body === "string" ? body.body : "";
-    const ticket = await store.updateTicket(
-      slug,
-      error.key,
-      (current) => ({
-        ...current,
-        body: withDiscoveryComment(current.body, {
-          at: created,
-          run: caller.id,
-          from: fromKey,
-          title,
-          body: text,
-        }),
-        updated: created,
-      }),
-      author,
-    );
-    return json({ ...detail(store, slug, ticket), duplicate: true });
+  const title = typeof body.title === "string" ? body.title : "";
+  const text = typeof body.body === "string" ? body.body : "";
+  // The comment is a second write: if the ticket it duplicates is closed,
+  // renamed or deleted in between, the request is checked again from the
+  // start. Each round follows another write to that ticket, so this ends.
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > MAX_DUPLICATE_ATTEMPTS) {
+      throw new ApiError(
+        503,
+        "unavailable",
+        "the probable duplicate kept changing while the ticket was checked; try again",
+      );
+    }
+    let duplicateOf: string;
+    try {
+      const ticket = await store.createTicket(
+        slug,
+        (key) => {
+          const current = projectOr404(store, slug);
+          const run = store.run(caller.id) ?? caller;
+          const status = discoveryState(current.workflow);
+          if (status === undefined) {
+            throw new Error(`project ${slug}'s workflow has no todo state`);
+          }
+          const draft = {
+            ...newFields(body, ["status", "discovered_from"]),
+            key,
+            status,
+            discovered_from: fromKey,
+            created,
+            updated: created,
+          };
+          const ticket = checkTicket(store, current, draft, undefined);
+          const tickets = store.tickets(slug);
+          const duplicate = findDuplicate(tickets, current.workflow, ticket.title);
+          if (duplicate) throw new DuplicateFound(duplicate.key);
+          const limit = maxDiscoveredPerRun(current, store.global);
+          const count = discoveredByRun(tickets, run);
+          if (count >= limit) {
+            throw new ApiError(
+              409,
+              "discovery_limit_reached",
+              `run ${run.id} has discovered ${count} tickets, its limit (max_discovered_per_run = ${limit})`,
+              { run: run.id, limit },
+            );
+          }
+          return ticket;
+        },
+        author,
+      );
+      return json({ ...detail(store, slug, ticket), duplicate: false }, 201);
+    } catch (error) {
+      if (!(error instanceof DuplicateFound)) throw error;
+      duplicateOf = error.key;
+    }
+    try {
+      const ticket = await store.updateTicket(
+        slug,
+        duplicateOf,
+        (current) => {
+          const p = projectOr404(store, slug);
+          const still = findDuplicate(store.tickets(slug), p.workflow, title);
+          if (still?.key !== current.key) throw new DuplicateGone();
+          return {
+            ...current,
+            body: withDiscoveryComment(current.body, {
+              at: created,
+              run: caller.id,
+              from: fromKey,
+              title,
+              body: text,
+            }),
+            updated: created,
+          };
+        },
+        author,
+      );
+      return json({ ...detail(store, slug, ticket), duplicate: true });
+    } catch (error) {
+      if (!(error instanceof DuplicateGone || error instanceof UnknownTicketError)) throw error;
+    }
   }
 }
 

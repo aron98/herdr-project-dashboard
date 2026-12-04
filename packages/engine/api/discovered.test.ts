@@ -296,6 +296,25 @@ describe("the duplicate rule", () => {
     expect(ticketOf(again.body).key).toBe("DASH-5");
   });
 
+  test("a duplicate closed before its comment is written creates the ticket instead", async () => {
+    // The person closes DASH-2 between the duplicate check and the comment.
+    const update = store.updateTicket.bind(store);
+    let raced = false;
+    store.updateTicket = async (slug, key, change, author) => {
+      if (!raced && key === "DASH-2") {
+        raced = true;
+        await update(slug, key, (t) => ({ ...t, status: "done" }), "human");
+      }
+      return update(slug, key, change, author);
+    };
+    const { status, body } = await discover("Fix the login page");
+    expect(raced).toBe(true);
+    expect(status).toBe(201);
+    expect(body.duplicate).toBe(false);
+    expect(ticketOf(body).key).toBe("DASH-5");
+    expect(store.ticket("dash", "DASH-2")?.body).not.toContain("## Comments");
+  });
+
   test("a done ticket with the same title is no duplicate", async () => {
     const { status, body } = await discover("Flaky store test");
     expect(status).toBe(201);

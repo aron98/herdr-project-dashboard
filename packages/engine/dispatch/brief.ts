@@ -13,7 +13,7 @@ import { ticketBranch } from "./checkout.ts";
 /**
  * The brief for a ticket: the ticket, its dependencies' titles, its latest
  * review and the person's comment from "Request changes" (§8.4) when no
- * review came after it.
+ * review came after it and no implementation run has submitted since.
  */
 export function briefFor(store: Store, project: Project, ticket: Ticket): string {
   const review = latestReview(store.reviews(project.slug), ticket.key) ?? null;
@@ -21,6 +21,7 @@ export function briefFor(store: Store, project: Project, ticket: Ticket): string
     ticket.key,
     review,
     latestDecision(store.decisions(project.slug), ticket.key),
+    store.runs(),
   );
   return ticketBrief({
     ticket,

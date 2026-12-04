@@ -13,6 +13,7 @@ import {
   extractAcceptanceCriteria,
   type InboxNotice,
   isRunInProgress,
+  latestReview,
   type Project,
   type Review,
   type Run,
@@ -37,7 +38,7 @@ import {
   integrateTicket,
   integrationFallback,
   integrationPlan,
-  oneAtATime,
+  moveTurn,
   raiseIntegrationFailed,
 } from "./integrate.ts";
 import { capacityFor, findNode } from "./placement.ts";
@@ -167,14 +168,14 @@ export function planReview(
   if (capacityFor(store, topology, project, "review", undefined, resting()) !== true) {
     return undefined;
   }
+  const reviews = store.reviews(project.slug);
   for (const ticket of store.tickets(project.slug)) {
-    const needed = reviewNeeded(
-      ticket,
-      project.workflow,
-      runs,
-      reviewSince(store, project, ticket),
-    );
+    const since = reviewSince(store, project, ticket);
+    const needed = reviewNeeded(ticket, project.workflow, runs, since);
     if (!needed) continue;
+    // Reviewed since it entered the state: it waits for its move
+    // ({@link settleReviews}), not for another review.
+    if (reviewedSince(reviews, ticket.key, since)) continue;
     const node = findNode(topology, reviewNode(store, project, ticket));
     if (!node?.roles.includes("worker")) continue;
     if (reachability?.nodes.find((n) => n.node === node.name)?.reachable !== true) continue;
@@ -446,7 +447,8 @@ class Unmoved extends Error {}
  * (§8.5); if it doesn't, the ticket goes to human review instead
  * ({@link integrationFallback}) with an `integration_failed` notice. A
  * ticket that has left its review state, or has no such transition, stays.
- * One ticket's moves take turns. Returns the ticket as it is afterwards.
+ * One ticket's moves take turns ({@link moveTurn}). Returns the ticket as it
+ * is afterwards.
  */
 export function moveAfterReview(
   store: Store,
@@ -455,9 +457,7 @@ export function moveAfterReview(
   now: Date,
   integrate: IntegrateOptions | undefined,
 ): Promise<Ticket> {
-  return oneAtATime(`move:${project.slug}/${key}`, () =>
-    moveAfterReviewNow(store, project, key, now, integrate),
-  );
+  return moveTurn(project.slug, key, () => moveAfterReviewNow(store, project, key, now, integrate));
 }
 
 async function moveAfterReviewNow(
@@ -480,6 +480,7 @@ async function moveAfterReviewNow(
 
   let to = planned;
   let failure: string | undefined;
+  let integrated = false;
   if (hasEffect(p.workflow, planned, "integrate") && integrationPlan(store, p, current)) {
     const outcome = integrate
       ? await integrateTicket(integrate, store, p, current)
@@ -487,6 +488,8 @@ async function moveAfterReviewNow(
     if (!outcome.ok) {
       failure = outcome.reason;
       to = integrationFallback(p.workflow, current.status);
+    } else {
+      integrated = outcome.result !== "skipped";
     }
   }
 
@@ -497,8 +500,11 @@ async function moveAfterReviewNow(
         p.slug,
         key,
         (latest) => {
-          // Moved or reviewed again while the branch integrated: leave it.
-          if (latest.status !== current.status || next(latest) !== planned) throw new Unmoved();
+          // Moved meanwhile: leave it. A branch that integrated is followed
+          // by its move even if an edit changed the guards meanwhile, since
+          // the merge can't be taken back; otherwise the guards decide again.
+          if (latest.status !== current.status) throw new Unmoved();
+          if (!integrated && next(latest) !== planned) throw new Unmoved();
           return { ...latest, status: to, updated: now.toISOString() };
         },
         "system",
@@ -534,6 +540,12 @@ async function moveAfterReviewNow(
   return moved;
 }
 
+/** Whether the ticket's latest review came after `since`, when it entered its review state. */
+function reviewedSince(reviews: readonly Review[], key: string, since: string): boolean {
+  const latest = latestReview(reviews, key);
+  return latest !== undefined && !(Date.parse(latest.submitted) < Date.parse(since));
+}
+
 /**
  * Moves on the tickets a review left in their review state (§8.2 step 4):
  * the review was stored, but the engine stopped, or the move failed, before
@@ -553,15 +565,9 @@ export async function settleReviews(
   const notices = store.inbox().notices ?? [];
   for (const ticket of store.tickets(project.slug)) {
     if (reviewProfile(project.workflow, ticket.status) === undefined) continue;
-    const latest = reviews
-      .filter((r) => r.ticket === ticket.key)
-      .reduce<Review | undefined>(
-        (best, r) => (best === undefined || r.round > best.round ? r : best),
-        undefined,
-      );
-    if (latest === undefined) continue;
-    const since = Date.parse(reviewSince(store, project, ticket));
-    if (Date.parse(latest.submitted) < since) continue;
+    const entered = reviewSince(store, project, ticket);
+    if (!reviewedSince(reviews, ticket.key, entered)) continue;
+    const since = Date.parse(entered);
     const explained = notices.some(
       (n) =>
         n.kind === "integration_failed" &&

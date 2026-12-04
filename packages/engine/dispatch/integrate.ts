@@ -62,7 +62,8 @@ export type IntegrationOutcome =
   | {
       ok: true;
       /**
-       * `skipped`: nothing to integrate (mode `none`, or no branch);
+       * `skipped`: nothing to integrate (mode `none`, or no run checked out
+       * the branch);
        * `merged`: a squash commit on the base; `unchanged`: the base already
        * had the branch's changes; `pushed`: the branch is on the remote.
        */
@@ -83,9 +84,10 @@ export interface IntegrationPlan {
 
 /**
  * What entering an `integrate` state would do for `ticket` (§8.5): nothing
- * under mode `none`, or for a ticket no implementation run worked on (it
- * has no branch); otherwise the mode and the node of its latest
- * implementation run.
+ * under mode `none`, or for a ticket no implementation run checked out a
+ * branch for (none started, or each failed before its worktree, so the
+ * work, if any, was done elsewhere); otherwise the mode and the node of the
+ * latest implementation run that did.
  */
 export function integrationPlan(
   store: Store,
@@ -96,7 +98,13 @@ export function integrationPlan(
   if (mode === "none") return undefined;
   const latest = store
     .runs()
-    .filter((r) => r.kind === "implement" && r.project === project.slug && r.ticket === ticket.key)
+    .filter(
+      (r) =>
+        r.kind === "implement" &&
+        r.project === project.slug &&
+        r.ticket === ticket.key &&
+        r.branch !== null,
+    )
     .reduce<Run | undefined>(
       (best, r) => (best === undefined || r.started_at >= best.started_at ? r : best),
       undefined,
@@ -145,6 +153,17 @@ export function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Runs `work` in the ticket's turn for moves into or after integration: the
+ * person's move and decision, and the move after a review (§8.2, §8.5) take
+ * turns, so a branch integrated for one of them is followed by its move
+ * before another move of the ticket starts. The store's queue isn't held
+ * meanwhile: a merge can take minutes, and every other write would wait.
+ */
+export function moveTurn<T>(project: string, key: string, work: () => Promise<T>): Promise<T> {
+  return oneAtATime(`move:${project}/${key}`, work);
+}
+
+/**
  * Integrates the ticket's branch as the project's mode says (§8.5), on the
  * node of its latest implementation run. Never throws: a failure is an
  * outcome with the reason, for the `integration_failed` item.
@@ -160,7 +179,6 @@ export async function integrateTicket(
   return oneAtATime(`${project.slug}/${ticket.key}`, async () => {
     try {
       const target = await integrationTarget(options, project, ticket, plan.node);
-      if (target === undefined) return { ok: true, result: "skipped" };
       return plan.mode === "merge"
         ? await squashMerge(options, project, ticket, target)
         : await pushBranch(project, ticket, target);
@@ -184,13 +202,17 @@ interface Target {
   base: string;
 }
 
-/** The clone and branches; `undefined` when the clone has no `board/<KEY>`. */
+/**
+ * The clone and branches. A clone without `board/<KEY>` is a failure: a run
+ * checked the branch out there, so it was deleted (or the clone replaced),
+ * and closing the ticket would drop its work without a word.
+ */
 async function integrationTarget(
   options: IntegrateOptions,
   project: Project,
   ticket: Pick<Ticket, "key">,
   nodeName: string,
-): Promise<Target | undefined> {
+): Promise<Target> {
   const spec = findNode(options.topology, nodeName);
   if (spec === undefined) throw new Error(`the node ${nodeName} is no longer in the config`);
   const node = spec.name;
@@ -215,7 +237,11 @@ async function integrationTarget(
         `refs/heads/${branch}^{commit}`,
       ])
     ).code === 0;
-  if (!hasBranch) return undefined;
+  if (!hasBranch) {
+    throw new Error(
+      `the clone at ${clone} on ${node} has no branch ${branch}: restore it, or set [integrate] mode = "none" to close the ticket without integrating`,
+    );
+  }
   return { node, exec, must, clone, home, branch, base: await baseBranch(must, clone, project) };
 }
 
@@ -419,8 +445,10 @@ export function integrationFallback(workflow: Pick<Workflow, "states">, current:
 
 /**
  * Raises an `integration_failed` notice (§11) for a ticket that stays in
- * (or went back to) `status`. An invalid `runtime/inbox.json` loses it; the
- * store reports the file.
+ * (or went back to) `status`. It replaces the ticket's earlier
+ * `integration_failed` notices, so approving again and failing again shows
+ * one item, with the latest reason. An invalid `runtime/inbox.json` loses
+ * it; the store reports the file.
  */
 export async function raiseIntegrationFailed(
   store: Store,
@@ -441,7 +469,12 @@ export async function raiseIntegrationFailed(
   try {
     await store.updateInbox((inbox) => ({
       ...inbox,
-      notices: [...(inbox.notices ?? []), notice],
+      notices: [
+        ...(inbox.notices ?? []).filter(
+          (n) => !(n.kind === "integration_failed" && n.project === project && n.ticket === ticket),
+        ),
+        notice,
+      ],
     }));
   } catch {
     // An invalid runtime/inbox.json: the ticket stays all the same.

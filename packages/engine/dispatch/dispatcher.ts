@@ -4,8 +4,9 @@
  * project, in dispatch order, while the limits allow; rework runs for
  * tickets a review sent back (§8.3); and review runs for tickets that
  * entered a state with a `review` effect (§8.2). It also moves on tickets a
- * stored review left behind (§8.2 step 4) and cleans up the worktrees of
- * tickets closed for `keep_worktrees` (§6.3).
+ * stored review left behind (§8.2 step 4), in the background since that
+ * can merge a branch, and cleans up the worktrees of tickets closed for
+ * `keep_worktrees` (§6.3), waiting longer after each failure.
  */
 import type { Project, Run } from "@herdr-board/core";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
@@ -13,7 +14,7 @@ import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { restartRun } from "./actions.ts";
-import { cleanupWorktrees } from "./cleanup.ts";
+import { CleanupRetries, cleanupWorktrees } from "./cleanup.ts";
 import { integrateOptions } from "./integrate.ts";
 import { planDispatch } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
@@ -59,6 +60,14 @@ export class Dispatcher {
   private turn: Promise<unknown> = Promise.resolve();
   /** Background task deliveries (`task = "send"`). */
   private readonly deliveries = new Set<Promise<void>>();
+  /**
+   * Moves of tickets a stored review left behind, by project, under way in
+   * the background: one may integrate a branch, which mustn't hold up the
+   * pass (and dispatch for every project) for the length of a merge.
+   */
+  private readonly settling = new Map<string, Promise<void>>();
+  /** Runs whose worktree cleanup failed, tried again after a growing wait. */
+  private readonly cleanupRetries = new CleanupRetries();
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
 
@@ -86,6 +95,7 @@ export class Dispatcher {
     this.timer = undefined;
     this.again = false;
     await this.running?.catch(() => {});
+    await this.settled();
   }
 
   /** Asks for a pass; one under way is followed by one more. */
@@ -122,6 +132,11 @@ export class Dispatcher {
     });
     if (result.started) this.track(result.delivered);
     return result;
+  }
+
+  /** Resolves once the moves of left-behind reviews under way are done; for tests. */
+  async settled(): Promise<void> {
+    while (this.settling.size > 0) await Promise.allSettled([...this.settling.values()]);
   }
 
   /** Resolves once every `send` task delivery started so far has settled; for tests. */
@@ -171,16 +186,7 @@ export class Dispatcher {
           this.onError(error);
         }
         // A review stored without its move (the engine stopped between the two).
-        try {
-          await settleReviews(
-            store,
-            current,
-            this.now(),
-            integrateOptions(store, this.options.runtime, nodes.topology),
-          );
-        } catch (error) {
-          this.onError(error);
-        }
+        this.settle(current);
       }
       // Rework runs (§8.3) come before new tickets: they finish work under way.
       for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
@@ -225,13 +231,40 @@ export class Dispatcher {
       const closed = store.project(listed.slug);
       if (closed && !this.stopped) {
         await cleanupWorktrees(
-          { store, runtime: this.options.runtime, now: this.now, reachability },
+          {
+            store,
+            runtime: this.options.runtime,
+            now: this.now,
+            reachability,
+            retries: this.cleanupRetries,
+          },
           closed,
           this.onError,
         );
       }
     }
     return results;
+  }
+
+  /**
+   * Moves on, in the background, the tickets of `project` a stored review
+   * left in their review state (§8.2 step 4), unless that is under way for
+   * the project already. A move it makes is a change, which asks for
+   * another pass.
+   */
+  private settle(project: Project): void {
+    if (this.settling.has(project.slug)) return;
+    const { store, runtime, nodes } = this.options;
+    const work = settleReviews(
+      store,
+      project,
+      this.now(),
+      integrateOptions(store, runtime, nodes.topology),
+    )
+      .then(() => {})
+      .catch(this.onError)
+      .finally(() => this.settling.delete(project.slug));
+    this.settling.set(project.slug, work);
   }
 
   /** The latest node check (§7.3), or a new one when there is none yet. */

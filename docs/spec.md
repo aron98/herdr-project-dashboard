@@ -1104,7 +1104,7 @@ on_enter = [{ effect = "dispatch", profile = "implementer" }]
 | `review` | Starts a review run with the given profile (§8) |
 | `notify` | Always raises an inbox item; a toast is shown only for the kinds listed in §3.2 |
 | `integrate` | Integrates the ticket branch into the base branch (§8.5), before the ticket enters the state |
-| `cleanup` | Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs and their finished terminals (§7.8), when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at` |
+| `cleanup` | Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs and their finished terminals (§7.8), when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at`. A run whose cleaning fails is tried again a minute later, then after a wait that doubles with each failure, up to six hours (D83) |
 
 ### 6.4 Default workflow and overrides
 
@@ -1684,9 +1684,10 @@ shows (`terminal.peek`).
      and notes why in `verdict_note`;
    - `risk` is `low`, `med` or `high`;
    - `criteria` has an entry for each item of the ticket's acceptance
-     criteria, with its text (case and white space don't matter); a review
-     that leaves one out is refused, naming it, so the reviewer can submit
-     again (D73).
+     criteria, with its text (case, white space, Markdown marks and
+     punctuation don't matter: a link counts as its text, and the rest is
+     compared as a discovered title is, §9.2); a review that leaves one out
+     is refused, naming it, so the reviewer can submit again (D73, D83).
 4. The engine stores the review as `round-<n>.json` and takes the first
    `system` transition from the ticket's state whose guards hold (§6.4), as
    the actor `system`. A ticket it closes (a `done` state) gets an
@@ -1694,7 +1695,10 @@ shows (`terminal.peek`).
    failed) after storing the review, the dispatcher takes that transition
    on its next pass: for a ticket still in a state with a `review` effect
    whose latest review came after it entered the state, unless an
-   `integration_failed` item explains why it stays (§8.5).
+   `integration_failed` item explains why it stays (§8.5). It does so in
+   the background, since the move may integrate the branch, so a merge
+   doesn't hold up dispatch; such a ticket gets no new review run
+   meanwhile (D83).
 
 Finding severities: `blocker`, `major`, `minor`, `nit`.
 
@@ -1742,7 +1746,8 @@ ticket is in an `active` state, isn't `agent: never`, its latest decision
 is `changes` with no review submitted since, and none of its
 implementation runs started since that decision. Its `.board/ticket.md`
 and its task (`{{human.comment}}`, §12.3) quote the comment, with the
-latest review's findings when that review rejected. Each request gets one
+latest review's findings when that review rejected; once an implementation
+run has submitted after the decision, later runs no longer quote it (D83). Each request gets one
 rework run; the review that follows it counts as a further round, so a
 ticket that had used up its rounds comes back to human review after one
 more rejection.
@@ -1764,9 +1769,12 @@ Details:
 
 - **When:** the engine integrates **before** the ticket enters a state with
   the `integrate` effect, so a ticket in `done` has integrated. The run's
-  node is the node of the ticket's latest implementation run. A ticket
-  without one, or whose clone has no `board/<KEY>`, has nothing to
-  integrate and moves at once, as under `none`.
+  node is the node of the ticket's latest implementation run that checked
+  out its branch. A ticket without one (no run, or none got as far as its
+  worktree, so any work was done elsewhere) has nothing to integrate and
+  moves at once, as under `none`. A clone that has lost `board/<KEY>`
+  since is a failure, naming the branch, so the ticket doesn't close with
+  its work silently left behind (D83).
 - **Merge:** after a fetch (an unreachable remote isn't a failure), the
   squash commit is made in a temporary worktree,
   `<worktree_root>/<project>/<KEY>-integrate`, detached at the local
@@ -1784,10 +1792,20 @@ Details:
   closing it after a review (§8.2, §8.4), goes to the workflow's human
   review state instead (the first `review` state with `notify`): an inbox
   item `integration_failed` with the reason replaces its `human_review`
-  item (§11). The person's move gets a 409 `integration_failed` (§13.3).
+  item (§11), and the ticket's earlier `integration_failed` item, so
+  failing again shows one item with the latest reason. The person's move
+  gets a 409 `integration_failed` (§13.3).
   Approving again tries again; a branch the person merged by hand in the
   meantime integrates without a commit.
-- One ticket's integrations take turns, so a double click merges once.
+- One ticket's integrations take turns, so a double click merges once. A
+  move into an `integrate` state (the person's move or decision, or the
+  engine's after a review) and its integration are one turn of the
+  ticket: another move of the ticket waits for both (D83). The store's
+  queue isn't held during the merge, so other writes go on; once the
+  branch has integrated, the move follows if the ticket is still in the
+  state it was moved from, even if an edit changed a guard meanwhile (the
+  merge can't be taken back); a ticket moved elsewhere meanwhile stays
+  there, and the person's answer says the branch was integrated.
 
 ---
 
@@ -1872,8 +1890,12 @@ Details:
   Unicode compatibility forms folded, lower case, every run of characters
   that aren't letters or digits one space, trimmed) is added as a comment
   to the existing ticket instead, the one with the lowest key if several
-  match. The comment is an entry at the end of that ticket's body, under a
-  `## Comments` heading added if the body has none: a `###` line with the
+  match; the check is made again when the comment is written, and a ticket
+  that stopped matching in between (closed, renamed, deleted) means the
+  request is checked again from the start (D83). The comment is an entry at
+  the end of that ticket's `## Comments` section (a heading inside a fenced
+  code block doesn't count), which is added at the end of the body if the
+  body has none: a `###` line with the
   time, the run's ticket and the run, then the discovered title (bold) and
   body, quoted with `> ` so nothing in them changes the ticket's own
   sections or its acceptance criteria. The ticket's state doesn't change.
@@ -2064,7 +2086,7 @@ repo = "git@github.com:aron98/herdr-project-dashboard.git"
 base_branch = "main"
 default_node = "gpu-box"
 max_agents = 2                  # overrides the global value
-keep_worktrees = "7d"            # the default: how long done tickets keep their worktrees (§6.3)
+keep_worktrees = "7d"            # the default: how long closed (done or cancelled) tickets keep their worktrees (§6.3)
 due_warning = "5d"              # also overridable: max_reviewers, stop_grace, max_discovered_per_run
 
 [nodes.gpu-box]

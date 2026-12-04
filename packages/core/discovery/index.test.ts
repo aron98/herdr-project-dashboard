@@ -172,6 +172,52 @@ describe("withDiscoveryComment", () => {
     );
   });
 
+  test("a Comments heading inside a fenced code block doesn't count", () => {
+    for (const fence of ["```", "~~~~"]) {
+      const body = `Text.\n\n${fence}md\n## Comments\n${fence}\n`;
+      const next = withDiscoveryComment(body, { ...comment, body: "" });
+      expect(next).toBe(
+        `Text.\n\n${fence}md\n## Comments\n${fence}\n\n## Comments\n\n` +
+          "### 2026-12-01T12:00:00.000Z: P-3 (run r-7)\n\n> **Fix the login page**\n",
+      );
+    }
+  });
+
+  test("closes a fence left open at the end of the body before the entry", () => {
+    const next = withDiscoveryComment("Text.\n\n```sh\nmake\n", { ...comment, body: "" });
+    expect(next).toBe(
+      "Text.\n\n```sh\nmake\n```\n\n## Comments\n\n" +
+        "### 2026-12-01T12:00:00.000Z: P-3 (run r-7)\n\n> **Fix the login page**\n",
+    );
+  });
+
+  test("adds the entry at the end of a Comments section that isn't the last", () => {
+    const body = "## Comments\n\n### earlier\n\n> old\n\n## Notes\n\nLater text.\n";
+    const next = withDiscoveryComment(body, { ...comment, body: "" });
+    expect(next).toBe(
+      [
+        "## Comments",
+        "",
+        "### earlier",
+        "",
+        "> old",
+        "",
+        "### 2026-12-01T12:00:00.000Z: P-3 (run r-7)",
+        "",
+        "> **Fix the login page**",
+        "",
+        "## Notes",
+        "",
+        "Later text.",
+        "",
+      ].join("\n"),
+    );
+    // A level-3 heading in the section doesn't end it.
+    expect(withDiscoveryComment("## Comments\n\n### a\n", { ...comment, body: "" })).toEndWith(
+      "### a\n\n### 2026-12-01T12:00:00.000Z: P-3 (run r-7)\n\n> **Fix the login page**\n",
+    );
+  });
+
   test("an empty body gets just the section", () => {
     expect(withDiscoveryComment("", { ...comment, body: "" })).toBe(
       "## Comments\n\n### 2026-12-01T12:00:00.000Z: P-3 (run r-7)\n\n> **Fix the login page**\n",
