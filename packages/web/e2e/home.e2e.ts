@@ -114,6 +114,8 @@ test("a new item shows a toast and the tab title counts the inbox", async ({ pag
   await toast.locator(".toast-open").click();
   await expect(page).toHaveURL(new RegExp(`/tickets/${key}$`));
   await expect(toast).toHaveCount(0);
+  // An inbox load still on its way when the page closes isn't a failure.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("items that were open before the page loaded aren't announced", async ({ page, request }) => {
@@ -205,14 +207,17 @@ test("the phone layout: Home is the start page and fits the screen", async ({ pa
   expect(overflow).toBeLessThanOrEqual(0);
 
   const width = page.viewportSize()?.width ?? 0;
-  const row = page.getByTestId(`pulse-${slug}`);
-  const project = await row.locator(".project").boundingBox();
-  const counts = await row.locator(".counts").boundingBox();
+  // Both in one read: other tests' projects come and go above this row and
+  // move it between two separate measurements.
+  const { project, counts } = await page.getByTestId(`pulse-${slug}`).evaluate((row) => ({
+    project: row.querySelector(".project")?.getBoundingClientRect().top ?? Number.NaN,
+    counts: row.querySelector(".counts")?.getBoundingClientRect().top ?? Number.NaN,
+  }));
   if (width < 640) {
     // On phones the counts take a line of their own under the project.
-    expect(counts?.y ?? 0).toBeGreaterThan(project?.y ?? 0);
+    expect(counts).toBeGreaterThan(project);
   } else {
-    expect(Math.abs((counts?.y ?? 0) - (project?.y ?? 0))).toBeLessThan(12);
+    expect(Math.abs(counts - project)).toBeLessThan(12);
   }
 });
 
