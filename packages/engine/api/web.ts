@@ -82,14 +82,20 @@ export function webHandler(bundle: WebBundle): WebHandler {
       if (!file) throw notFound(`no such file: ${url.pathname}`);
       return respond(request, file);
     } catch (error) {
-      // Errors carry the same security headers as pages.
-      const response = errorResponse(error);
-      for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
-        response.headers.set(name, value);
-      }
-      return response;
+      // Anything else is a bug: the server reports it, and adds these headers
+      // to its 500 too.
+      if (!(error instanceof ApiError)) throw error;
+      return withSecurityHeaders(errorResponse(error));
     }
   };
+}
+
+/** `response` with the web board's security headers: errors carry them as pages do. */
+export function withSecurityHeaders(response: Response): Response {
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+    response.headers.set(name, value);
+  }
+  return response;
 }
 
 /** The path without its leading slash; `/` is `index.html`. */
