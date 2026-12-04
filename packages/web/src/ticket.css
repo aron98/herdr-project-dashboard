@@ -534,7 +534,9 @@
   }
 }
 
-/* A body that couldn't be drawn as markdown, shown as written. */
-.markdown.plain {
+/* A body that couldn't be drawn as markdown, or the part of one past the
+   limits, shown as written. */
+.markdown.plain,
+.markdown p.plain {
   white-space: pre-wrap;
 }

@@ -200,12 +200,7 @@ describe("bodies from agents are bounded", () => {
     // The innermost quote shows the rest as text.
     let inner: readonly Block[] = blocks;
     while (inner[0]?.type === "quote") inner = inner[0].blocks;
-    expect(inner).toEqual([
-      {
-        type: "paragraph",
-        children: [{ type: "text", text: `${">".repeat(50_000 - MAX_DEPTH)} deep` }],
-      },
-    ]);
+    expect(inner).toEqual([{ type: "plain", text: `${">".repeat(50_000 - MAX_DEPTH)} deep` }]);
   });
 
   test("deeply nested lists don't overflow the stack", () => {
@@ -232,10 +227,10 @@ describe("bodies from agents are bounded", () => {
     const blocks = parseMarkdown(body);
     // Cut at the last line break before the limit; the rest is as it was written.
     const cut = body.lastIndexOf("\n", MAX_SOURCE);
-    expect(blocks.at(-1)).toEqual({
-      type: "paragraph",
-      children: [{ type: "text", text: body.slice(cut).trim() }],
-    });
+    // Its line breaks are kept.
+    const rest = body.slice(cut).trim();
+    expect(rest).toContain("\n");
+    expect(blocks.at(-1)).toEqual({ type: "plain", text: rest });
     // Before it, the body is markdown.
     const first = blocks[0];
     expect(first?.type === "paragraph" && first.children[0]?.type).toBe("strong");
