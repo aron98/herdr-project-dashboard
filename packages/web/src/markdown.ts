@@ -36,6 +36,8 @@ export interface ListItem {
 export type Block =
   | { type: "heading"; level: number; children: Inline[] }
   | { type: "paragraph"; children: Inline[] }
+  /** Text as it was written, line breaks kept: what is too long or too deep to parse. */
+  | { type: "plain"; text: string }
   | { type: "code"; lang: string; text: string }
   | { type: "quote"; blocks: Block[] }
   | { type: "list"; ordered: boolean; start: number; items: ListItem[] }
@@ -66,9 +68,9 @@ export function parseMarkdown(source: string): Block[] {
   return blocks;
 }
 
-/** A paragraph of plain text, for what is too long or too deep to parse. */
+/** Plain text, for what is too long or too deep to parse. */
 function plain(text: string): Block {
-  return { type: "paragraph", children: [{ type: "text", text }] };
+  return { type: "plain", text };
 }
 
 function parseBlocks(lines: readonly string[], depth: number): Block[] {

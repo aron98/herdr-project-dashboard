@@ -42,6 +42,12 @@ function block(b: Block, index: number): ComponentChildren {
     }
     case "paragraph":
       return <p key={index}>{b.children.map(inline)}</p>;
+    case "plain":
+      return (
+        <p key={index} class="plain">
+          {b.text}
+        </p>
+      );
     case "code":
       return (
         <pre key={index}>
