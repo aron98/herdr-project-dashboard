@@ -89,8 +89,18 @@ test("the pulse and the inbox update live, without a reload", async ({ page, req
 });
 
 test("a new item shows a toast and the tab title counts the inbox", async ({ page, request }) => {
-  await signIn(page);
   const { slug, prefix } = uniqueProject();
+  // Only this project's items: other tests running at once add their own
+  // (for example a ticket in `human_review`), whose toasts would crowd this one.
+  await page.route("**/v1/inbox", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { items: { project: string }[] };
+    await route.fulfill({
+      response,
+      json: { ...body, items: body.items.filter((item) => item.project === slug) },
+    });
+  });
+  await signIn(page);
   await createProject(request, slug, prefix);
   await expect(page.getByTestId(`pulse-${slug}`)).toBeVisible();
 
