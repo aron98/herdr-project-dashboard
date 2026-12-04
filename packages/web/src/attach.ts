@@ -7,12 +7,19 @@
  * `{"type": "resize", …}`.
  *
  * When the socket drops, the client attaches again with backoff; the engine
- * sends the history again, so the page clears its terminal on every
- * `attached`. The close codes the engine uses say when there is nothing to
- * attach to, and then the client stops.
+ * sends the history again, so on every `attached` the client puts a full
+ * reset (`ESC c`, {@link FULL_RESET}) into the output, ahead of the history.
+ * Being in the stream, the reset is drawn after anything the terminal still
+ * had queued from the dropped socket, which a direct reset would not clear. The close codes the engine uses say when there is nothing to
+ * attach to, and then the client stops. As in the feed, the backoff starts
+ * over only once an attach has stayed up for `STABLE_MS`, so an engine that
+ * attaches and drops at once isn't asked again every second.
  */
 import type { AttachReady } from "@herdr-board/core";
-import { backoff, CLOSE_POLICY } from "./feed.ts";
+import { backoff, CLOSE_POLICY, STABLE_MS } from "./feed.ts";
+
+/** A terminal's full reset (RIS): clears the screen, scrollback and modes. */
+export const FULL_RESET = "\x1bc";
 
 /** Close codes of the attach socket (§7.10). */
 export const ATTACH_CLOSE = {
@@ -67,9 +74,9 @@ export interface AttachIo {
 
 export interface AttachHandlers {
   onState: (state: AttachState) => void;
-  /** Attached (again): the history follows, so the terminal starts empty. */
+  /** Attached (again); the output that follows starts with {@link FULL_RESET}. */
   onAttached: (info: AttachReady) => void;
-  /** Terminal output: history, then the live stream. */
+  /** Terminal output: on each attach a full reset, the history, then the live stream. */
   onOutput: (data: Uint8Array) => void;
 }
 
@@ -110,6 +117,8 @@ export class AttachClient {
   private attempt = 0;
   private stopped = true;
   private attached = false;
+  /** When the current socket was attached, or null. */
+  private attachedSince: number | null = null;
   private size: { cols: number; rows: number };
   private state: AttachState = { status: "connecting" };
   private readonly encoder = new TextEncoder();
@@ -204,8 +213,9 @@ export class AttachClient {
         }
         if (!isAttached(value)) return;
         this.attached = true;
-        this.attempt = 0;
+        this.attachedSince = this.io.now();
         this.handlers.onAttached(value);
+        this.handlers.onOutput(this.encoder.encode(FULL_RESET));
         this.setState({ status: "attached", info: value });
         return;
       }
@@ -217,6 +227,11 @@ export class AttachClient {
       if (this.socket !== socket) return;
       this.socket = null;
       this.attached = false;
+      // An attach that stayed up starts the backoff over; one dropped at
+      // once keeps climbing it.
+      const since = this.attachedSince;
+      this.attachedSince = null;
+      if (since !== null && this.io.now() - since >= STABLE_MS) this.attempt = 0;
       if (this.stopped) return;
       const end = endOf(event.code);
       if (end !== null) {

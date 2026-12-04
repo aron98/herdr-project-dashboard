@@ -416,7 +416,15 @@ large screen; the web shows the same graph to look at.
 **Behaviour:**
 - **Live:** every page follows the change feed (`/v1/events/ws`) and updates
   in place. When the connection drops, a thin bar says so and the page
-  reconnects with backoff.
+  reconnects with backoff. The backoff (here and on the Agent page's
+  terminal) starts over only after a connection stayed up for 10 s, so an
+  engine that accepts and drops at once isn't retried every second. The
+  first message of every connection, the very
+  first included, reloads the page too, so a change made between the
+  page's first load and the connection isn't missed. One part doesn't
+  follow the feed: the Settings page's Nodes section loads on open and on
+  **Check again**, since each `GET /v1/nodes` checks the nodes afresh
+  (§13.3) and the feed carries no reachability changes.
 - **Moving cards:** by dragging on large screens. On phones, the card's menu
   offers **Move to…** with only the allowed target states
   (`GET /v1/tickets/:key/transitions`).
@@ -443,7 +451,20 @@ large screen; the web shows the same graph to look at.
 - **Review decisions:** the Ticket page's Review tab offers Approve, Request
   changes and Cancel only while the ticket is in a review state (D78), and
   otherwise says where the ticket is; if the project's workflow can't be
-  loaded, it says that instead.
+  loaded, it says that instead. Cancel asks first (Keep ticket or Cancel
+  ticket), since a cancelled ticket may have no way back and its worktree is
+  cleaned up. After Request changes the page says a rework run starts when a
+  node has room, or, for a ticket set to `agent: never`, that none starts.
+- **Markdown:** ticket bodies, review comments and finding details are
+  drawn as markdown without raw HTML. Only the first 100 000 characters of
+  a text are read as markdown, and quotes, lists and inline spans nest at
+  most 16 deep; the rest is shown as written, line breaks kept, so a hostile
+  body can't stall or crash the page. A text that fails to draw is shown as
+  written in place of the markdown, and the rest of the page stays.
+- **Page errors:** a page that fails to draw says "This page couldn't be
+  shown. Other pages still work." with a **Reload** button, in place of the
+  page; the connection bar and toasts stay, and moving to another page
+  draws that page normally.
 - **Review diff:** a browser can't open a terminal on the ticket's node, so
   the Ticket page's Review tab shows the command that shows a round's diff
   (`git diff <base> <head>`, to run in the ticket's worktree) in place of
@@ -2273,8 +2294,9 @@ and wait a second before reconnecting.
   `POST /v1/session` (`{"token": "…"}`), which must come from the engine's
   own origin. The engine answers with a session cookie (`HttpOnly`,
   `SameSite=Strict`, `Path=/`, `Secure` over HTTPS, valid 30 days; named
-  `__Host-board_session` over HTTPS, else `board_session`) and the browser never
-  stores the token. The engine keeps only a keyed hash of each session (an
+  `__Host-board_session_<port>` over HTTPS, else `board_session_<port>`,
+  since browsers keep cookies by host and not by port, so two engines on one
+  host keep their own) and the browser never stores the token. The engine keeps only a keyed hash of each session (an
   HMAC with the human token), in `~/.config/herdr-board/sessions.json` (mode
   `0600`), so sessions survive a restart. Requests with the cookie are
   treated like the human token, except that they can't rotate it.
@@ -2283,8 +2305,10 @@ and wait a second before reconnecting.
   port the request was sent to), else they are a 403 `origin_refused`;
   WebSocket upgrades with a cookie are accepted only from that origin, and
   then need no token in their first message. Requests with a bearer token
-  aren't checked for `Origin`. `DELETE /v1/session` signs out and closes the
-  session's WebSockets.
+  aren't checked for `Origin`. `DELETE /v1/session` signs out, closes the
+  session's WebSockets and clears the cookie (and the name it had before it
+  ended in the port, `board_session` or `__Host-board_session`); a session that expires has its WebSockets closed
+  within a minute (close code 1008).
 - **Rotating the token:** `board token rotate` calls `POST /v1/token/rotate`
   (the human token as a bearer token only), so it works from any machine
   that reaches the engine. The engine writes a new human token to its token
@@ -2647,7 +2671,7 @@ script. The mapping:
 | Token leaks | `0600` token file; run tokens are short-lived and revoked when the run ends; tokens are never written to tickets or logs |
 | Corrupted state | Single writer with a lock; atomic writes; git history |
 | Cross-site requests against the web board | Session cookie is `SameSite=Strict`; changing requests and WebSocket upgrades must come from the engine's own origin (§13.2) |
-| Script injection through ticket text in the web board | Markdown is rendered without raw HTML; a strict Content-Security-Policy allows only the board's own scripts and styles |
+| Script injection through ticket text in the web board | Markdown is rendered without raw HTML; a strict Content-Security-Policy allows only the board's own scripts and styles. Hostile text can't stall or blank the page either: at most 100 000 characters are read as markdown and nesting stops at 16 levels, a text that fails to draw is shown as written, and a page that fails says so while the others work (§3.4) |
 | Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback (§13.1) |
 | A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |

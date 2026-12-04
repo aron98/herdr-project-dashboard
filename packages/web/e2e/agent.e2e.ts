@@ -174,6 +174,14 @@ test("the key bar sends Esc, Tab, Ctrl, arrows and Enter on phones, and is hidde
   await page.keyboard.type("c");
   await expect(ctrl).toHaveAttribute("aria-pressed", "false");
   await expect.poll(() => typedInto(request, run)).toContain("\x1b[1;5D\x03");
+
+  // Esc has no Ctrl form: it goes as it is, and Ctrl stays for the next arrow.
+  await ctrl.click();
+  await bar.getByRole("button", { name: "Escape", exact: true }).click();
+  await expect(ctrl).toHaveAttribute("aria-pressed", "true");
+  await bar.getByRole("button", { name: "Up", exact: true }).click();
+  await expect(ctrl).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => typedInto(request, run)).toContain("\x1b[1;5D\x03\x1b\x1b[1;5A");
 });
 
 test("says when the terminal ends, and when there is nothing to attach to", async ({

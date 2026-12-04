@@ -7,7 +7,19 @@
  * stays text, as `TextView.markdown(…).raw_html(false)` does in the mods,
  * and a link is kept only for a safe address (`http:`, `https:`, `mailto:`
  * or one on this page's own site).
+ *
+ * Bodies come from agents, so the parser is bounded: it reads at most
+ * {@link MAX_SOURCE} characters as markdown (the rest is shown as plain
+ * text), nests quotes, lists and inline spans at most {@link MAX_DEPTH}
+ * deep (deeper ones are shown as plain text), and never rescans the rest of
+ * the text for every opening delimiter, so its time grows about linearly.
  */
+
+/** The most characters read as markdown; the rest of a body is plain text. */
+export const MAX_SOURCE = 100_000;
+
+/** How deep quotes, lists and inline spans nest before the rest is plain text. */
+export const MAX_DEPTH = 16;
 
 export type Inline =
   | { type: "text"; text: string }
@@ -24,6 +36,8 @@ export interface ListItem {
 export type Block =
   | { type: "heading"; level: number; children: Inline[] }
   | { type: "paragraph"; children: Inline[] }
+  /** Text as it was written, line breaks kept: what is too long or too deep to parse. */
+  | { type: "plain"; text: string }
   | { type: "code"; lang: string; text: string }
   | { type: "quote"; blocks: Block[] }
   | { type: "list"; ordered: boolean; start: number; items: ListItem[] }
@@ -39,10 +53,31 @@ const TASK = /^\[([ xX])\](?:\s+|$)/;
 
 /** Parses markdown into blocks. */
 export function parseMarkdown(source: string): Block[] {
-  return parseBlocks(source.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").split("\n"));
+  const text = source.replace(/\r\n?/g, "\n");
+  let head = text;
+  let rest = "";
+  if (text.length > MAX_SOURCE) {
+    // Cut at a line break, so the markdown part ends with a whole line.
+    const cut = text.lastIndexOf("\n", MAX_SOURCE);
+    const at = cut > 0 ? cut : MAX_SOURCE;
+    head = text.slice(0, at);
+    rest = text.slice(at).trim();
+  }
+  const blocks = parseBlocks(head.replace(/\t/g, "    ").split("\n"), 0);
+  if (rest !== "") blocks.push(plain(rest));
+  return blocks;
 }
 
-function parseBlocks(lines: readonly string[]): Block[] {
+/** Plain text, for what is too long or too deep to parse. */
+function plain(text: string): Block {
+  return { type: "plain", text };
+}
+
+function parseBlocks(lines: readonly string[], depth: number): Block[] {
+  if (depth >= MAX_DEPTH) {
+    const text = lines.join("\n").trim();
+    return text === "" ? [] : [plain(text)];
+  }
   const blocks: Block[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -85,11 +120,11 @@ function parseBlocks(lines: readonly string[]): Block[] {
         body.push((lines[i] as string).replace(QUOTE, ""));
         i++;
       }
-      blocks.push({ type: "quote", blocks: parseBlocks(body) });
+      blocks.push({ type: "quote", blocks: parseBlocks(body, depth + 1) });
       continue;
     }
     if (listMarker(line) !== null) {
-      i = parseList(lines, i, blocks);
+      i = parseList(lines, i, blocks, depth);
       continue;
     }
     const text: string[] = [];
@@ -146,7 +181,12 @@ function listMarker(line: string): Marker | null {
 }
 
 /** Parses the list starting at `start`; returns the line after it. */
-function parseList(lines: readonly string[], start: number, blocks: Block[]): number {
+function parseList(
+  lines: readonly string[],
+  start: number,
+  blocks: Block[],
+  depth: number,
+): number {
   const first = listMarker(lines[start] as string) as Marker;
   const items: ListItem[] = [];
   let i = start;
@@ -182,7 +222,7 @@ function parseList(lines: readonly string[], start: number, blocks: Block[]): nu
     }
     const task = TASK.exec(body[0] as string);
     if (task) body[0] = (body[0] as string).slice(task[0].length);
-    items.push({ task: task ? task[1] !== " " : null, blocks: parseBlocks(body) });
+    items.push({ task: task ? task[1] !== " " : null, blocks: parseBlocks(body, depth + 1) });
     // A blank line between items keeps the list going.
     if (
       i < lines.length - 1 &&
@@ -204,6 +244,24 @@ function indentOf(line: string): number {
 
 /** Parses inline markdown: code spans, strong, emphasis, strike-through and links. */
 export function parseInline(text: string): Inline[] {
+  return inlineAt(text, 0);
+}
+
+/**
+ * What earlier scans of one text found, so no scan is repeated:
+ * - `noClose`: for an opening run (`*`, `**`, `~~`, a run of backticks), the
+ *   first start whose scan for a closing one failed. A later start of the
+ *   same run sees only part of what that scan saw, so it fails too.
+ * - `bracket`: for each `[` a scan has passed, its matching `]`, or -1.
+ */
+interface Scans {
+  noClose: Map<string, number>;
+  bracket: Map<number, number>;
+}
+
+function inlineAt(text: string, depth: number): Inline[] {
+  if (depth >= MAX_DEPTH) return text === "" ? [] : [{ type: "text", text }];
+  const scans: Scans = { noClose: new Map(), bracket: new Map() };
   const out: Inline[] = [];
   let plain = "";
   const flush = () => {
@@ -219,8 +277,10 @@ export function parseInline(text: string): Inline[] {
       continue;
     }
     if (c === "`") {
-      const ticks = /^`+/.exec(text.slice(i))?.[0] as string;
-      const end = text.indexOf(ticks, i + ticks.length);
+      const ticks = "`".repeat(runLength(text, i));
+      const failed = scans.noClose.get(ticks);
+      const end = failed !== undefined && failed <= i ? -1 : text.indexOf(ticks, i + ticks.length);
+      if (end === -1 && failed === undefined) scans.noClose.set(ticks, i);
       if (end !== -1) {
         flush();
         out.push({ type: "code", text: text.slice(i + ticks.length, end).trim() });
@@ -242,10 +302,10 @@ export function parseInline(text: string): Inline[] {
       }
     }
     if (c === "[") {
-      const link = matchLink(text, i);
+      const link = matchLink(text, i, scans);
       if (link !== null) {
         flush();
-        const children = parseInline(link.label);
+        const children = inlineAt(link.label, depth + 1);
         const href = safeHref(link.href);
         if (href === null) out.push(...children);
         else out.push({ type: "link", href, children });
@@ -254,16 +314,17 @@ export function parseInline(text: string): Inline[] {
       }
     }
     if (c === "*" || c === "_" || c === "~") {
-      const run = new RegExp(`^\\${c}+`).exec(text.slice(i))?.[0] as string;
-      const span = matchDelimited(text, i, c, run.length);
+      const run = runLength(text, i);
+      const span = matchDelimited(text, i, c, run, scans);
       if (span !== null) {
         flush();
-        out.push(span.node);
+        const type = c === "~" ? "del" : span.size === 2 ? "strong" : "em";
+        out.push({ type, children: inlineAt(span.inner, depth + 1) });
         i = span.end;
         continue;
       }
-      plain += run;
-      i += run.length;
+      plain += c.repeat(run);
+      i += run;
       continue;
     }
     plain += c;
@@ -273,12 +334,21 @@ export function parseInline(text: string): Inline[] {
   return out;
 }
 
-/** `[label](href)` at `start`, with balanced brackets in the label. */
-function matchLink(
-  text: string,
-  start: number,
-): { label: string; href: string; end: number } | null {
-  let depth = 0;
+/** How many times the character at `start` repeats from there. */
+function runLength(text: string, start: number): number {
+  let end = start + 1;
+  while (end < text.length && text[end] === text[start]) end++;
+  return end - start;
+}
+
+/**
+ * The `]` matching the `[` at `start`, or -1. One scan settles every `[` it
+ * passes: the same characters follow each, so their matches are kept.
+ */
+function closingBracket(text: string, start: number, scans: Scans): number {
+  const known = scans.bracket.get(start);
+  if (known !== undefined) return known;
+  const open: number[] = [];
   let close = -1;
   for (let j = start; j < text.length; j++) {
     const ch = text[j];
@@ -286,12 +356,26 @@ function matchLink(
       j++;
       continue;
     }
-    if (ch === "[") depth++;
-    if (ch === "]" && --depth === 0) {
-      close = j;
-      break;
+    if (ch === "[") open.push(j);
+    if (ch === "]" && open.length > 0) {
+      scans.bracket.set(open.pop() as number, j);
+      if (open.length === 0) {
+        close = j;
+        break;
+      }
     }
   }
+  for (const j of open) scans.bracket.set(j, -1);
+  return close;
+}
+
+/** `[label](href)` at `start`, with balanced brackets in the label. */
+function matchLink(
+  text: string,
+  start: number,
+  scans: Scans,
+): { label: string; href: string; end: number } | null {
+  const close = closingBracket(text, start, scans);
   if (close === -1 || text[close + 1] !== "(") return null;
   const target = /^\(\s*<?([^\s()<>]*)>?(?:\s+"[^"]*")?\s*\)/.exec(text.slice(close + 1));
   if (!target) return null;
@@ -308,7 +392,8 @@ function matchDelimited(
   start: number,
   c: string,
   count: number,
-): { node: Inline; end: number } | null {
+  scans: Scans,
+): { size: number; inner: string; end: number } | null {
   const size = c === "~" ? (count >= 2 ? 2 : 0) : count >= 2 ? 2 : 1;
   if (size === 0) return null;
   const open = c.repeat(size);
@@ -316,10 +401,13 @@ function matchDelimited(
   if (after === undefined || /\s/.test(after)) return null;
   // `_` inside a word (snake_case) isn't emphasis.
   if (c === "_" && start > 0 && /\w/.test(text[start - 1] as string)) return null;
+  // A scan from an earlier start failed: this one sees less, so it fails too.
+  const failed = scans.noClose.get(open);
+  if (failed !== undefined && failed <= start) return null;
   let j = start + size;
   while (j < text.length) {
     const k = text.indexOf(open, j);
-    if (k === -1) return null;
+    if (k === -1) break;
     const before = text[k - 1] as string;
     const next = text[k + size];
     const wordAfter = c === "_" && next !== undefined && /\w/.test(next);
@@ -327,13 +415,11 @@ function matchDelimited(
     const inRun = size === 1 && (before === c || next === c);
     if (k > start + size && !/\s/.test(before) && !wordAfter && !inRun) {
       const inner = text.slice(start + size, k);
-      if (inner.trim() !== "") {
-        const type = c === "~" ? "del" : size === 2 ? "strong" : "em";
-        return { node: { type, children: parseInline(inner) }, end: k + size };
-      }
+      if (inner.trim() !== "") return { size, inner, end: k + size };
     }
     j = k + 1;
   }
+  if (failed === undefined) scans.noClose.set(open, start);
   return null;
 }
 

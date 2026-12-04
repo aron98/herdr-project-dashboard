@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { inlineText, parseInline, parseMarkdown, safeHref } from "./markdown.ts";
+import {
+  type Block,
+  inlineText,
+  MAX_DEPTH,
+  MAX_SOURCE,
+  parseInline,
+  parseMarkdown,
+  safeHref,
+} from "./markdown.ts";
 
 describe("blocks", () => {
   test("a ticket body: heading, paragraph and a task list", () => {
@@ -151,4 +159,80 @@ test("links are judged as the browser parses them", () => {
 
 test("a link with a control character in it is drawn as text", () => {
   expect(parseInline("[x](\u0001javascript:alert)")).toEqual([{ type: "text", text: "x" }]);
+});
+
+describe("bodies from agents are bounded", () => {
+  /** How long `parse` takes, in ms. */
+  function time(parse: () => unknown): number {
+    const start = performance.now();
+    parse();
+    return performance.now() - start;
+  }
+
+  /** How deep quotes and lists nest in `blocks`. */
+  function depthOf(blocks: readonly Block[]): number {
+    let most = 0;
+    for (const b of blocks) {
+      if (b.type === "quote") most = Math.max(most, 1 + depthOf(b.blocks));
+      if (b.type === "list") {
+        for (const item of b.items) most = Math.max(most, 1 + depthOf(item.blocks));
+      }
+    }
+    return most;
+  }
+
+  // Each of these took seconds when every opener rescanned the rest of the text.
+  test.each([
+    ["unclosed stars", "*a "],
+    ["unclosed underscores", "_a "],
+    ["unclosed strike-throughs", "~~a "],
+    ["unclosed brackets", "[a "],
+    ["brackets without an address", "[a]"],
+    ["unclosed backticks", "``a ` "],
+  ])("%s parse in about linear time", (_name, unit) => {
+    const body = unit.repeat(Math.ceil(60_000 / unit.length));
+    expect(time(() => parseMarkdown(body))).toBeLessThan(500);
+  });
+
+  test("deeply nested quotes don't overflow the stack", () => {
+    const blocks = parseMarkdown(`${">".repeat(50_000)} deep`);
+    expect(depthOf(blocks)).toBe(MAX_DEPTH);
+    // The innermost quote shows the rest as text.
+    let inner: readonly Block[] = blocks;
+    while (inner[0]?.type === "quote") inner = inner[0].blocks;
+    expect(inner).toEqual([{ type: "plain", text: `${">".repeat(50_000 - MAX_DEPTH)} deep` }]);
+  });
+
+  test("deeply nested lists don't overflow the stack", () => {
+    const blocks = parseMarkdown(`${"- ".repeat(40_000)}x`);
+    expect(depthOf(blocks)).toBe(MAX_DEPTH);
+  });
+
+  test("deeply nested spans stop nesting and keep their text", () => {
+    const text = `${"*_".repeat(5_000)}x${"_*".repeat(5_000)}`;
+    const nodes = parseInline(text);
+    let depth = 0;
+    let node = nodes[0];
+    while (node !== undefined && "children" in node) {
+      depth++;
+      node = node.children[0];
+    }
+    expect(depth).toBeLessThanOrEqual(MAX_DEPTH);
+    expect(inlineText(nodes).replace(/[*_]/g, "")).toBe("x");
+  });
+
+  test("a body longer than the limit shows the rest as plain text", () => {
+    const line = "**bold** text\n";
+    const body = line.repeat(Math.ceil((MAX_SOURCE * 2) / line.length));
+    const blocks = parseMarkdown(body);
+    // Cut at the last line break before the limit; the rest is as it was written.
+    const cut = body.lastIndexOf("\n", MAX_SOURCE);
+    // Its line breaks are kept.
+    const rest = body.slice(cut).trim();
+    expect(rest).toContain("\n");
+    expect(blocks.at(-1)).toEqual({ type: "plain", text: rest });
+    // Before it, the body is markdown.
+    const first = blocks[0];
+    expect(first?.type === "paragraph" && first.children[0]?.type).toBe("strong");
+  });
 });
