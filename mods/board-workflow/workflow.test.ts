@@ -23,9 +23,7 @@ import {
   type WorkflowGraph,
 } from "./lib/workflow-editor.js";
 import {
-  ANY_STUB,
   arrowShapes,
-  borderPoint,
   CANVAS_MARGIN,
   canvasSize,
   closeAction,
@@ -192,50 +190,10 @@ describe("props and loading", () => {
 });
 
 describe("canvas geometry", () => {
-  test("the canvas holds the boxes with a margin, and at least the visible area", () => {
-    const graph = twoBoxes([]);
-    expect(canvasSize(graph)).toEqual({
-      width: 580 + CANVAS_MARGIN,
-      height: 172 + CANVAS_MARGIN,
-    });
-    expect(canvasSize(graph, { width: 2000, height: 50 }).width).toBe(2000);
-  });
-
-  test("a line leaves a box on its border", () => {
-    const box = twoBoxes([]).boxes[0] as WorkflowGraph["boxes"][number];
-    expect(borderPoint(box, { x: 1000, y: 136 })).toEqual({ x: 220, y: 136 });
-    expect(borderPoint(box, { x: 130, y: 0 })).toEqual({ x: 130, y: 100 });
-  });
-
-  test("an arrow runs border to border with its head at the target", () => {
+  test("the geometry is the shared one from packages/core", () => {
     const [shape] = arrowShapes(twoBoxes([{ from: "a", to: "b" }]));
-    expect(shape?.start).toEqual({ x: 220, y: 136 });
     expect(shape?.end).toEqual({ x: 400, y: 136 });
-    expect(shape?.head[0]).toEqual({ x: 400, y: 136 });
-  });
-
-  test("arrows both ways between two boxes run side by side", () => {
-    const shapes = arrowShapes(
-      twoBoxes([
-        { from: "a", to: "b" },
-        { from: "b", to: "a" },
-      ]),
-    );
-    expect(shapes).toHaveLength(2);
-    const [ab, ba] = shapes;
-    expect(ab?.start.y).not.toBe(ba?.start.y);
-    expect(Math.abs((ab?.start.y ?? 0) - (ba?.end.y ?? 0))).toBeCloseTo(14);
-  });
-
-  test("a * arrow comes down into its target; unknown ends are left out", () => {
-    const graph = twoBoxes([
-      { from: "*", to: "b" },
-      { from: "a", to: "gone" },
-    ]);
-    const shapes = arrowShapes(graph);
-    expect(shapes).toHaveLength(1);
-    expect(shapes[0]?.start).toEqual({ x: 490, y: 100 - ANY_STUB });
-    expect(shapes[0]?.end).toEqual({ x: 490, y: 100 });
+    expect(canvasSize(twoBoxes([])).width).toBe(580 + CANVAS_MARGIN);
   });
 
   test("hit tests: a box's inside, its edge, an arrow, empty canvas", () => {

@@ -1,0 +1,131 @@
+/**
+ * The settings page's content (§3.4, Settings): the engine's status from
+ * `GET /v1/health` and the nodes from `GET /v1/nodes` (§13.3), in words.
+ * Pure, so it is tested without a browser.
+ */
+import type { Health } from "@herdr-board/core";
+
+/** A node as `GET /v1/nodes` answers it (§13.3). */
+export interface NodeAnswer {
+  node: string;
+  roles: string[];
+  runtime: string | null;
+  max_agents: number | null;
+  reachable: boolean;
+  /** herdr-core's `connected`, `connecting`, `needs_login`, `unreachable`, or `unknown`. */
+  state: string;
+  message: string | null;
+  running_agents: number | null;
+  ssh: { host: string; target: string; via: boolean } | null;
+}
+
+export interface NodesAnswer {
+  checked_at: string;
+  running_agents_error: string | null;
+  nodes: NodeAnswer[];
+}
+
+/** How each of herdr-core's line states reads. */
+const NODE_STATES: Record<string, string> = {
+  connected: "Connected",
+  connecting: "Connecting",
+  needs_login: "Needs login",
+  unreachable: "Unreachable",
+  unknown: "Unknown to herdr-core",
+};
+
+export type Tone = "ok" | "warn" | "bad";
+
+export interface HealthView {
+  tone: Tone;
+  /** "Everything is fine", "Degraded: 2 problems". */
+  status: string;
+  version: string;
+  /** When the engine started: "08:00 today". */
+  since: string;
+  /** What the engine knows about the nodes' reachability. */
+  nodes: string;
+  problems: string[];
+}
+
+export function healthView(health: Health, now: Date): HealthView {
+  const problems = [
+    ...health.problems.invalid_files.map((file) => {
+      const where = [
+        file.field === undefined ? null : `field ${file.field}`,
+        file.line === undefined ? null : `line ${file.line}`,
+      ]
+        .filter((part) => part !== null)
+        .join(", ");
+      return `${file.path}${where ? ` (${where})` : ""}: ${file.message}`;
+    }),
+    ...health.problems.unreachable_nodes.map((node) => `Node ${node.node}: ${node.message}`),
+  ];
+  const count = problems.length;
+  return {
+    tone: health.status === "ok" ? "ok" : "bad",
+    status:
+      health.status === "ok"
+        ? "Running, no problems"
+        : `Running with ${count} problem${count === 1 ? "" : "s"}`,
+    version: health.version,
+    since: when(health.started_at, now),
+    nodes:
+      health.node_reachability === "unknown" || health.nodes_checked_at === null
+        ? "The nodes haven't been checked yet."
+        : `Nodes last checked ${when(health.nodes_checked_at, now)}.`,
+    problems,
+  };
+}
+
+export interface NodeRow {
+  node: string;
+  tone: Tone;
+  state: string;
+  /** "control, worker". */
+  roles: string;
+  /** "1 running", "2 of 4 running", or "—" when they couldn't be counted. */
+  agents: string;
+  /** What to do, when it isn't reachable. */
+  message: string | null;
+  /** The herdr-core machine, for a worker known under another name. */
+  machine: string | null;
+}
+
+export function nodeRows(answer: NodesAnswer): NodeRow[] {
+  return answer.nodes.map((node) => ({
+    node: node.node,
+    tone: node.reachable ? "ok" : node.state === "connecting" ? "warn" : "bad",
+    state: NODE_STATES[node.state] ?? node.state,
+    roles: node.roles.join(", "),
+    agents: agentsText(node),
+    message: node.message,
+    machine: node.runtime !== null && node.runtime !== node.node ? node.runtime : null,
+  }));
+}
+
+function agentsText(node: NodeAnswer): string {
+  if (node.running_agents === null) return "—";
+  const running = node.running_agents;
+  return node.max_agents === null
+    ? `${running} running`
+    : `${running} of ${node.max_agents} running`;
+}
+
+/** A time as "08:00 today", "08:00 yesterday" or "1 Dec 08:00", in the browser's time zone. */
+export function when(iso: string, now: Date): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(now) - day(at)) / 86_400_000);
+  if (days === 0) return `${time} today`;
+  if (days === 1) return `${time} yesterday`;
+  const month = at.toLocaleString("en-GB", { month: "short" });
+  const year = at.getFullYear() === now.getFullYear() ? "" : ` ${at.getFullYear()}`;
+  return `${at.getDate()} ${month}${year} ${time}`;
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}

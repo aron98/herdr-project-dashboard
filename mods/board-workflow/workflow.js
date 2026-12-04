@@ -21,10 +21,23 @@ import {
   WORKFLOW_LAYOUT_GRID,
 } from "./lib/workflow-editor.js";
 
+// The canvas geometry is shared with the web board's workflow page.
+export {
+  ANY_STUB,
+  ARROW_SPREAD,
+  arrowShapes,
+  borderPoint,
+  CANVAS_MARGIN,
+  canvasSize,
+  centre,
+  HEAD,
+} from "./lib/workflow-editor.js";
+
 /** @typedef {import("./lib/workflow-editor.js").WorkflowEditor} WorkflowEditor */
 /** @typedef {import("./lib/workflow-editor.js").WorkflowGraph} WorkflowGraph */
 /** @typedef {import("./lib/workflow-editor.js").WorkflowBox} WorkflowBox */
 /** @typedef {import("./lib/workflow-editor.js").Position} Point */
+/** @typedef {import("./lib/workflow-editor.js").ArrowShape} ArrowShape */
 /** @typedef {import("./lib/contract.js").Workflow} Workflow */
 /** @typedef {import("./lib/contract.js").Effect} Effect */
 /** @typedef {import("./lib/contract.js").Actor} Actor */
@@ -51,8 +64,6 @@ export const ACTOR_NAMES = /** @type {const} */ ({
 });
 export const ACTOR_ORDER = /** @type {Actor[]} */ (Object.keys(ACTOR_LETTERS));
 
-/** Margin around the boxes on the canvas, and room for new boxes. */
-export const CANVAS_MARGIN = 160;
 /** How close to a box's border a press starts drawing a transition, in px. */
 export const EDGE = 10;
 /** How far a press moves before it is a drag, in px. */
@@ -61,12 +72,6 @@ export const DRAG_THRESHOLD = 4;
 export const ARROW_HIT = 6;
 /** Moved boxes snap to this grid, in px. */
 export const SNAP = 10;
-/** How far apart arrows between the same two boxes run, in px. */
-export const ARROW_SPREAD = 14;
-/** How long the stub of a `*` (any state) arrow is, in px. */
-export const ANY_STUB = 44;
-/** The arrow head's length and half width, in px. */
-export const HEAD = { length: 10, width: 5 };
 
 // ── Props and paths ───────────────────────────────────────────────────────────
 
@@ -215,135 +220,7 @@ export function movedText(moved) {
   return `Moved ${moved.length} ticket${moved.length === 1 ? "" : "s"} out of deleted states: ${shown}`;
 }
 
-// ── Canvas geometry ───────────────────────────────────────────────────────────
-
-/**
- * The canvas size: the boxes and a margin, at least `min` (the visible area).
- *
- * @param {WorkflowGraph} graph
- * @param {{ width: number; height: number }} [min]
- */
-export function canvasSize(graph, min = { width: 0, height: 0 }) {
-  let width = 0;
-  let height = 0;
-  for (const box of graph.boxes) {
-    width = Math.max(width, box.x + box.width);
-    height = Math.max(height, box.y + box.height);
-  }
-  return {
-    width: Math.max(min.width, width + CANVAS_MARGIN),
-    height: Math.max(min.height, height + CANVAS_MARGIN),
-  };
-}
-
-/** @param {WorkflowBox} box */
-export function centre(box) {
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-}
-
-/**
- * Where the line from the box's centre towards `to` leaves the box.
- *
- * @param {WorkflowBox} box
- * @param {Point} to
- */
-export function borderPoint(box, to) {
-  const c = centre(box);
-  const dx = to.x - c.x;
-  const dy = to.y - c.y;
-  if (dx === 0 && dy === 0) return c;
-  const sx = dx === 0 ? Infinity : box.width / 2 / Math.abs(dx);
-  const sy = dy === 0 ? Infinity : box.height / 2 / Math.abs(dy);
-  const s = Math.min(sx, sy);
-  return { x: c.x + dx * s, y: c.y + dy * s };
-}
-
-/**
- * @typedef {object} ArrowShape
- * @property {number} index The transition's index.
- * @property {Point} start
- * @property {Point} end Where the head's tip is.
- * @property {Point} label Where the label goes (the middle, beside the line).
- * @property {Point[]} head The head's triangle.
- */
-
-/**
- * Where each arrow runs: from border to border of its boxes, arrows between
- * the same two boxes side by side; a `*` arrow is a stub coming down into
- * its target. Arrows whose ends don't exist are left out.
- *
- * @param {WorkflowGraph} graph
- * @returns {ArrowShape[]}
- */
-export function arrowShapes(graph) {
-  const boxes = new Map(graph.boxes.map((b) => [b.id, b]));
-  /** @type {Map<string, number[]>} */
-  const pairs = new Map();
-  for (const arrow of graph.arrows) {
-    if (arrow.from === ANY_STATE) continue;
-    const key = [arrow.from, arrow.to].sort().join("\u0000");
-    const list = pairs.get(key) ?? [];
-    list.push(arrow.index);
-    pairs.set(key, list);
-  }
-  /** @type {ArrowShape[]} */
-  const shapes = [];
-  for (const arrow of graph.arrows) {
-    const target = boxes.get(arrow.to);
-    if (!target) continue;
-    if (arrow.from === ANY_STATE) {
-      const c = centre(target);
-      const start = { x: c.x, y: target.y - ANY_STUB };
-      const end = { x: c.x, y: target.y };
-      shapes.push(shape(arrow.index, start, end));
-      continue;
-    }
-    const source = boxes.get(arrow.from);
-    if (!source) continue;
-    const key = [arrow.from, arrow.to].sort().join("\u0000");
-    const group = pairs.get(key) ?? [arrow.index];
-    const slot = group.indexOf(arrow.index) - (group.length - 1) / 2;
-    // Every arrow of a pair is shifted along the normal of one direction
-    // (the ids' sorted order), so a → b and b → a run side by side.
-    const [first, second] = [arrow.from, arrow.to].sort();
-    const p = centre(/** @type {WorkflowBox} */ (boxes.get(first ?? "")));
-    const q = centre(/** @type {WorkflowBox} */ (boxes.get(second ?? "")));
-    const length = Math.hypot(q.x - p.x, q.y - p.y) || 1;
-    const offset = slot * ARROW_SPREAD;
-    const dx = (-(q.y - p.y) / length) * offset;
-    const dy = ((q.x - p.x) / length) * offset;
-    const a = centre(source);
-    const b = centre(target);
-    const from = { x: a.x + dx, y: a.y + dy };
-    const to = { x: b.x + dx, y: b.y + dy };
-    const start = borderPoint({ ...source, x: source.x + dx, y: source.y + dy }, to);
-    const end = borderPoint({ ...target, x: target.x + dx, y: target.y + dy }, from);
-    shapes.push(shape(arrow.index, start, end));
-  }
-  return shapes;
-}
-
-/**
- * @param {number} index
- * @param {Point} start
- * @param {Point} end
- * @returns {ArrowShape}
- */
-function shape(index, start, end) {
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  const length = Math.hypot(dx, dy) || 1;
-  const ux = dx / length;
-  const uy = dy / length;
-  const base = { x: end.x - ux * HEAD.length, y: end.y - uy * HEAD.length };
-  const head = [
-    end,
-    { x: base.x - uy * HEAD.width, y: base.y + ux * HEAD.width },
-    { x: base.x + uy * HEAD.width, y: base.y - ux * HEAD.width },
-  ];
-  const label = { x: (start.x + end.x) / 2 - uy * 10, y: (start.y + end.y) / 2 + ux * 10 };
-  return { index, start, end, label, head };
-}
+// ── Hit tests ─────────────────────────────────────────────────────────────────
 
 /**
  * The distance from `p` to the segment `a`–`b`.

@@ -184,6 +184,11 @@ test.describe("desktop", () => {
     const f = await fixture(request);
     await openBoard(page, f.slug);
     const card = page.getByTestId(`card-${f.task}`);
+    // Other specs create inbox items in parallel, and their toasts sit over
+    // the Done column; let the drop reach the column underneath them.
+    await page.getByTestId("toasts").evaluate((stack: HTMLElement) => {
+      stack.style.pointerEvents = "none";
+    });
     await drag(page, card, page.getByTestId("column-done"), async () => {
       await expect(page.getByTestId("column-done")).toHaveAttribute("data-target", "invalid");
       await expect(page.getByTestId("column-refined")).toHaveAttribute("data-target", "allowed");

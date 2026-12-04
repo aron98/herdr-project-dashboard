@@ -1,8 +1,9 @@
 /** Workflow: states, transitions, guards, effects and editor layout (§6). */
 import { z } from "zod";
 import { ActorSchema, IdSchema, NonBlankStringSchema, uniqueItems } from "./common.ts";
+import { ANY_STATE, STATE_CATEGORIES } from "./workflow-constants.ts";
 
-export const STATE_CATEGORIES = ["todo", "active", "review", "done", "cancelled"] as const;
+export { ANY_STATE, STATE_CATEGORIES };
 export const StateCategorySchema = z.enum(STATE_CATEGORIES);
 export type StateCategory = z.infer<typeof StateCategorySchema>;
 
@@ -43,9 +44,6 @@ export const StateSchema = z.strictObject({
   on_enter: z.array(EffectSchema).optional(),
 });
 export type State = z.infer<typeof StateSchema>;
-
-/** `from = "*"` means any state (§6.2). */
-export const ANY_STATE = "*";
 
 export const TransitionSchema = z.strictObject({
   from: z.union([z.literal(ANY_STATE), IdSchema]),

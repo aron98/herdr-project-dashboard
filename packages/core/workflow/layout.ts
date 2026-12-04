@@ -6,13 +6,9 @@
  * the web board's read-only workflow page.
  */
 import type { Actor } from "../model/common.ts";
-import {
-  STATE_CATEGORIES,
-  type State,
-  type StateCategory,
-  type Transition,
-  type Workflow,
-} from "../model/workflow.ts";
+import type { State, StateCategory, Transition, Workflow } from "../model/workflow.ts";
+// The constants without the schemas, so the web board's bundle leaves out zod.
+import { STATE_CATEGORIES } from "../model/workflow-constants.ts";
 
 /**
  * The grid of the automatic layout, in canvas units: one column per category

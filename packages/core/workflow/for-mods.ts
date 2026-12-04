@@ -4,5 +4,6 @@
  * `lib/workflow-editor.js`, since mods can't import from outside their folder.
  */
 export * from "./editor.ts";
+export * from "./geometry.ts";
 export * from "./layout.ts";
 export { validateWorkflow } from "./load.ts";

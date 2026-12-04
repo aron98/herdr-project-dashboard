@@ -79,8 +79,11 @@ a {
   color: var(--muted);
 }
 
-.sign-out {
+.bar-links {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
 }
 
 .sign-in {
@@ -1043,4 +1046,291 @@ code {
   .agent-head {
     padding: 0.25rem 0.75rem;
   }
+}
+
+/* Workflow (§3.4): the graph as the editor draws it (§3.1), read-only. */
+.workflow {
+  /* The categories' colours, as the editor's theme names them. */
+  --cat-todo: var(--idle);
+  --cat-active: var(--working);
+  --cat-review: #0969da;
+  --cat-done: var(--done);
+  --cat-cancelled: var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  .workflow {
+    --cat-review: #4493f8;
+  }
+}
+
+.workflow h1,
+.workflow h2,
+.workflow p {
+  margin: 0;
+}
+
+.crumbs {
+  font-size: 0.9rem;
+}
+
+.workflow .cat-todo {
+  --cat: var(--cat-todo);
+}
+
+.workflow .cat-active {
+  --cat: var(--cat-active);
+}
+
+.workflow .cat-review {
+  --cat: var(--cat-review);
+}
+
+.workflow .cat-done {
+  --cat: var(--cat-done);
+}
+
+.workflow .cat-cancelled {
+  --cat: var(--cat-cancelled);
+}
+
+/* Scrolls on its own, so the page around it never scrolls sideways. */
+.workflow-canvas {
+  overflow: auto;
+  max-height: 75vh;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bar);
+  -webkit-overflow-scrolling: touch;
+}
+
+.workflow-canvas svg {
+  display: block;
+  font: inherit;
+  font-size: 14px;
+}
+
+/* Large screens fit the graph to the width; phones keep it legible and scroll. */
+@media (min-width: 640px) {
+  .workflow-canvas svg {
+    max-width: 100%;
+    height: auto;
+  }
+}
+
+.workflow-canvas .box rect {
+  fill: var(--raised);
+  stroke: var(--cat);
+  stroke-width: 2;
+}
+
+.workflow-canvas .box.hidden-on-board rect {
+  stroke-dasharray: 6 4;
+}
+
+.workflow-canvas .box-name {
+  fill: var(--fg);
+  font-weight: 600;
+}
+
+.workflow-canvas .box-category {
+  fill: var(--muted);
+  font-size: 12px;
+}
+
+.workflow-canvas .box-order {
+  fill: var(--cat);
+}
+
+.workflow-canvas .box-order-number {
+  fill: var(--bg);
+  font-size: 12px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.workflow-canvas .arrow line {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+
+.workflow-canvas .arrow.any line {
+  stroke-dasharray: 4 3;
+}
+
+.workflow-canvas .arrow polygon {
+  fill: var(--muted);
+}
+
+.workflow-canvas .arrow-label {
+  fill: var(--fg);
+  font-size: 12px;
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: var(--bar);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.workflow-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.workflow .workflow-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.workflow .swatch {
+  display: inline-block;
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--cat);
+  border-radius: 3px;
+}
+
+.workflow-states,
+.workflow-transitions {
+  margin: 0.25rem 0 0;
+  padding-left: 1.5rem;
+}
+
+.workflow .workflow-states li,
+.workflow .workflow-transitions li {
+  padding: 0.15rem 0;
+}
+
+.workflow-states .swatch {
+  margin-right: 0.35rem;
+  vertical-align: -0.1rem;
+}
+
+.state-name,
+.transition-name {
+  font-weight: 600;
+}
+
+/* Settings (§3.4): the engine's status, the nodes, signing out. */
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.settings section {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.settings h1,
+.settings h2,
+.settings h3,
+.settings p {
+  margin: 0;
+}
+
+.settings h3 {
+  font-size: 1rem;
+}
+
+.settings .tone-ok {
+  --tone: var(--done);
+}
+
+.settings .tone-warn {
+  --tone: var(--working);
+}
+
+.settings .tone-bad {
+  --tone: var(--blocked);
+}
+
+.settings .dot {
+  display: inline-block;
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-right: 0.5rem;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.settings .status {
+  display: flex;
+  align-items: center;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.15rem 1rem;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.problems {
+  margin: 0;
+  padding-left: 1.25rem;
+  color: var(--blocked);
+  overflow-wrap: anywhere;
+}
+
+.nodes {
+  align-self: stretch;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.node {
+  padding: 0.5rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.nodes > .node + .node {
+  border-top: 1px solid var(--line);
+}
+
+.node-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+}
+
+.node-head .dot {
+  margin-right: 0;
+}
+
+.node-state {
+  color: var(--tone);
+}
+
+.node-message {
+  font-size: 0.9rem;
 }
