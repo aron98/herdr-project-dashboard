@@ -766,10 +766,52 @@ describe("tickets a stored review left behind (#54 follow-up, §8.2 step 4)", ()
       },
     });
     await dispatcher.pass();
+    await dispatcher.settled();
     expect(ticket().status).toBe("done");
     expect(store.inbox().notices?.map((n) => n.kind)).toEqual(["auto_done"]);
     await dispatcher.pass();
+    await dispatcher.settled();
     expect(store.inbox().notices).toHaveLength(1);
+  });
+
+  test("a merge for a review left behind doesn't hold up the dispatcher's pass", async () => {
+    await openStore({ "DASH-1": "agent_review" });
+    await storedPass("2026-12-01T11:30:00Z");
+    await implemented();
+    let release: () => void = () => {};
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let merging = false;
+    const runtime = new FakeRuntime({ topology }).onExec(async (_node, argv, opts) => {
+      if (argv.includes("--squash")) {
+        merging = true;
+        await blocked;
+      }
+      return sh(argv, opts.cwd);
+    });
+    const dispatcher = new Dispatcher({
+      store,
+      runtime,
+      nodes: new NodesService(topology, runtime, { now: () => NOW }),
+      configDir: root,
+      engineUrl: "http://127.0.0.1:7317",
+      now: () => NOW,
+      onError: (error) => {
+        throw error;
+      },
+    });
+    // The pass ends while the merge is still waiting.
+    await dispatcher.pass();
+    for (let i = 0; i < 100 && !merging; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(merging).toBe(true);
+    expect(ticket().status).toBe("agent_review");
+    // A second pass doesn't start a second merge of the same project's tickets.
+    await dispatcher.pass();
+    release();
+    await dispatcher.settled();
+    expect(ticket().status).toBe("done");
+    expect(store.inbox().notices?.map((n) => n.kind)).toEqual(["auto_done"]);
   });
 
   test("a review older than the ticket's entry into the state moves nothing", async () => {

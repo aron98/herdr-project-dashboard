@@ -14,7 +14,14 @@ import type { ExecResult } from "../runtime/types.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { prepareCheckout } from "./checkout.ts";
-import { cleanupDue, cleanupWorktrees, keepWorktreesMs } from "./cleanup.ts";
+import {
+  CLEANUP_RETRY_MAX_MS,
+  CLEANUP_RETRY_MS,
+  CleanupRetries,
+  cleanupDue,
+  cleanupWorktrees,
+  keepWorktreesMs,
+} from "./cleanup.ts";
 
 const GLOBAL: GlobalConfig = {
   default_node: "gpu-box",
@@ -249,5 +256,52 @@ describe("cleaning up (§6.3, §7.8)", () => {
     expect(await cleanupWorktrees(back, project(), (e) => errors.push(e))).toEqual([]);
     expect(String(errors[0])).toContain("fatal: oops");
     expect(store.run("r1")?.cleaned_at).toBeUndefined();
+  });
+
+  test("a cleaning that keeps failing is tried again after a growing wait, not every pass", async () => {
+    await openStore({ "DASH-1": "done" });
+    let fail = true;
+    const runtime = new FakeRuntime({ topology }).onExec(() =>
+      fail ? { code: 1, stderr: "fatal: oops" } : {},
+    );
+    await store.writeRun(run("r1", "DASH-1", { terminal: null, state: "failed" }));
+    let at = ENTERED + 8 * DAY;
+    const errors: unknown[] = [];
+    const options = {
+      store,
+      runtime,
+      now: () => new Date(at),
+      reachability: await reachability(runtime),
+      retries: new CleanupRetries(),
+    };
+    const pass = () => cleanupWorktrees(options, project(), (e) => errors.push(e));
+    const tries = () => runtime.callsOf("exec").length;
+
+    await pass();
+    expect(tries()).toBe(1);
+    expect(String(errors[0])).toContain("cleaning up run r1 on gpu-box failed");
+    // Passes 30 s apart don't try again until the wait is over: 1 min, then 2.
+    at += 30_000;
+    await pass();
+    expect(tries()).toBe(1);
+    at += CLEANUP_RETRY_MS;
+    await pass();
+    expect(tries()).toBe(2);
+    at += CLEANUP_RETRY_MS;
+    await pass();
+    expect(tries()).toBe(2);
+    at += CLEANUP_RETRY_MS;
+    await pass();
+    expect(tries()).toBe(3);
+    expect(errors).toHaveLength(3);
+    // The wait stops growing at its maximum.
+    const retries = new CleanupRetries();
+    for (let i = 0; i < 30; i++) retries.fail("r9", new Date(0));
+    expect(retries.fail("r9", new Date(0)).getTime()).toBe(CLEANUP_RETRY_MAX_MS);
+
+    // Once it works, the run is cleaned.
+    fail = false;
+    at += 4 * CLEANUP_RETRY_MS;
+    expect((await pass()).map((r) => r.id)).toEqual(["r1"]);
   });
 });

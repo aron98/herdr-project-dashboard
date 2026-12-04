@@ -1104,7 +1104,7 @@ on_enter = [{ effect = "dispatch", profile = "implementer" }]
 | `review` | Starts a review run with the given profile (§8) |
 | `notify` | Always raises an inbox item; a toast is shown only for the kinds listed in §3.2 |
 | `integrate` | Integrates the ticket branch into the base branch (§8.5), before the ticket enters the state |
-| `cleanup` | Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs and their finished terminals (§7.8), when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at` |
+| `cleanup` | Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs and their finished terminals (§7.8), when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at`. A run whose cleaning fails is tried again a minute later, then after a wait that doubles with each failure, up to six hours (D?) |
 
 ### 6.4 Default workflow and overrides
 
@@ -1695,7 +1695,10 @@ shows (`terminal.peek`).
    failed) after storing the review, the dispatcher takes that transition
    on its next pass: for a ticket still in a state with a `review` effect
    whose latest review came after it entered the state, unless an
-   `integration_failed` item explains why it stays (§8.5).
+   `integration_failed` item explains why it stays (§8.5). It does so in
+   the background, since the move may integrate the branch, so a merge
+   doesn't hold up dispatch; such a ticket gets no new review run
+   meanwhile (D?).
 
 Finding severities: `blocker`, `major`, `minor`, `nit`.
 
@@ -2083,7 +2086,7 @@ repo = "git@github.com:aron98/herdr-project-dashboard.git"
 base_branch = "main"
 default_node = "gpu-box"
 max_agents = 2                  # overrides the global value
-keep_worktrees = "7d"            # the default: how long done tickets keep their worktrees (§6.3)
+keep_worktrees = "7d"            # the default: how long closed (done or cancelled) tickets keep their worktrees (§6.3)
 due_warning = "5d"              # also overridable: max_reviewers, stop_grace, max_discovered_per_run
 
 [nodes.gpu-box]

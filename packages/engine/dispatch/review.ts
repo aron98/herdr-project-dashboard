@@ -13,6 +13,7 @@ import {
   extractAcceptanceCriteria,
   type InboxNotice,
   isRunInProgress,
+  latestReview,
   type Project,
   type Review,
   type Run,
@@ -167,14 +168,14 @@ export function planReview(
   if (capacityFor(store, topology, project, "review", undefined, resting()) !== true) {
     return undefined;
   }
+  const reviews = store.reviews(project.slug);
   for (const ticket of store.tickets(project.slug)) {
-    const needed = reviewNeeded(
-      ticket,
-      project.workflow,
-      runs,
-      reviewSince(store, project, ticket),
-    );
+    const since = reviewSince(store, project, ticket);
+    const needed = reviewNeeded(ticket, project.workflow, runs, since);
     if (!needed) continue;
+    // Reviewed since it entered the state: it waits for its move
+    // ({@link settleReviews}), not for another review.
+    if (reviewedSince(reviews, ticket.key, since)) continue;
     const node = findNode(topology, reviewNode(store, project, ticket));
     if (!node?.roles.includes("worker")) continue;
     if (reachability?.nodes.find((n) => n.node === node.name)?.reachable !== true) continue;
@@ -539,6 +540,12 @@ async function moveAfterReviewNow(
   return moved;
 }
 
+/** Whether the ticket's latest review came after `since`, when it entered its review state. */
+function reviewedSince(reviews: readonly Review[], key: string, since: string): boolean {
+  const latest = latestReview(reviews, key);
+  return latest !== undefined && !(Date.parse(latest.submitted) < Date.parse(since));
+}
+
 /**
  * Moves on the tickets a review left in their review state (§8.2 step 4):
  * the review was stored, but the engine stopped, or the move failed, before
@@ -558,15 +565,9 @@ export async function settleReviews(
   const notices = store.inbox().notices ?? [];
   for (const ticket of store.tickets(project.slug)) {
     if (reviewProfile(project.workflow, ticket.status) === undefined) continue;
-    const latest = reviews
-      .filter((r) => r.ticket === ticket.key)
-      .reduce<Review | undefined>(
-        (best, r) => (best === undefined || r.round > best.round ? r : best),
-        undefined,
-      );
-    if (latest === undefined) continue;
-    const since = Date.parse(reviewSince(store, project, ticket));
-    if (Date.parse(latest.submitted) < since) continue;
+    const entered = reviewSince(store, project, ticket);
+    if (!reviewedSince(reviews, ticket.key, entered)) continue;
+    const since = Date.parse(entered);
     const explained = notices.some(
       (n) =>
         n.kind === "integration_failed" &&
