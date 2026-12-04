@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Health } from "@herdr-board/core";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
@@ -361,6 +362,14 @@ describe("board engine start", () => {
     // Pointed back here (or written by hand), it starts.
     await writeFile(join(configDir, "client.toml"), `${header}url = "http://127.0.0.1:${port}"\n`);
     expect((await board(["engine", "start"])).code).toBe(0);
+    // Nor is this machine's own name refused (a bind of 0.0.0.0 doesn't name it).
+    await writeFile(
+      join(configDir, "client.toml"),
+      `${header}url = "http://${hostname()}.tailnet.example:${port}"\n`,
+    );
+    const own = await board(["engine", "start"]);
+    expect(own.err).toBe("");
+    expect(own.out).toContain("already running");
   });
 
   test("a relative --bin is taken from the folder the command runs in", async () => {

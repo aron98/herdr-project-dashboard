@@ -4,6 +4,8 @@
  * the node runtime (§4.4) on the control node.
  */
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
+import { hostname, networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { CONFIG_DEFAULTS, type Health } from "@herdr-board/core";
 import {
@@ -254,8 +256,9 @@ function holdsDataFolder(dataDir: string): boolean {
  * Refuses to start an engine here when `client.toml`, as `board engine
  * install` or `move` wrote it, points at the engine on a node: a second
  * engine, on this machine's copy of the data, would split the board in two.
- * An address of this machine (loopback, its `bind` or `public_url` host) is
- * not refused, nor a `client.toml` written by hand.
+ * An address of this machine (loopback, its `bind` or `public_url` host, a
+ * network address or its host name) is not refused, nor a `client.toml`
+ * written by hand.
  */
 async function refuseAfterMove(
   context: CliContext,
@@ -269,8 +272,8 @@ async function refuseAfterMove(
   const url = (await loadClientConfig(context.configDir)).url;
   if (url === undefined) return;
   const host = hostOf(url);
-  const own = new Set(["localhost", bindHost, hostOf(global.public_url)]);
-  if (host === undefined || own.has(host) || isLoopback(host)) return;
+  const own = new Set(["localhost", bindHost, hostOf(global.public_url), ...ownAddresses()]);
+  if (host === undefined || own.has(host) || isLoopback(host) || isOwnName(host)) return;
   throw new CliError(
     `the engine runs on ${node}: ${path} points at it (${url}), as board engine install or ` +
       "move wrote it. Starting one here too would split the board between two copies of its " +
@@ -286,6 +289,20 @@ function hostOf(url: string | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** This machine's network addresses (its Tailscale address among them). */
+function ownAddresses(): string[] {
+  return Object.values(networkInterfaces()).flatMap((list) =>
+    (list ?? []).map((i) => i.address.replace(/%.*$/, "")),
+  );
+}
+
+/** This machine's host name, bare or as the first label of a longer name (`homelab.tailnet.ts.net`). */
+function isOwnName(host: string): boolean {
+  if (isIP(host) !== 0) return false;
+  const name = hostname().toLowerCase().split(".")[0];
+  return name !== undefined && name !== "" && host.toLowerCase().split(".")[0] === name;
 }
 
 function isLoopback(host: string): boolean {
