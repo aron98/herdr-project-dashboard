@@ -29,6 +29,7 @@ import {
   closeAction,
   effectChoices,
   effectLabel,
+  finishRenaming,
   hitTest,
   isDirty,
   keepSelection,
@@ -38,9 +39,11 @@ import {
   moveTo,
   newBoxPosition,
   ownTab,
+  placeTickets,
   pressAt,
   profilesOf,
   projectFromProps,
+  refreshEditor,
   releaseAt,
   saveBlocker,
   saveProblems,
@@ -53,6 +56,7 @@ import {
   toggle,
   toggleEffect,
   transitionTitle,
+  unplacedTickets,
   WORKFLOW_MOD,
   type WorkflowView,
   workflowPath,
@@ -163,6 +167,76 @@ describe("props and loading", () => {
     expect(saveBlocker({ ...base, editor: broken })).toBe("Fix the problems first");
     const moved = ok(moveState(editor, "todo", { x: 0, y: 0 }));
     expect(saveBlocker({ ...base, editor: moved })).toBeNull();
+  });
+
+  test("new loads during editing keep the edits and take the new ticket counts", () => {
+    const loaded = view();
+    const editor = loadEditor(loaded, {}, {});
+    // `refined` had no tickets at load, so it is deleted without asking.
+    const edited = ok(deleteState(editor, "refined"));
+    const fresh = refreshEditor(edited, view(), { refined: 2, todo: 1 }, {}, loaded.workflow);
+    expect(fresh.changedElsewhere).toBe(false);
+    expect(fresh.editor.workflow.states.some((s) => s.id === "refined")).toBe(false);
+    expect(fresh.editor.tickets).toEqual({ refined: 2, todo: 1 });
+    // The tickets that got there meanwhile need a place before Save.
+    expect(unplacedTickets(fresh.editor)).toEqual([{ id: "refined", tickets: 2 }]);
+    const base = {
+      editor: fresh.editor,
+      baseline: signature(editor),
+      customised: true,
+      saving: false,
+    };
+    expect(saveBlocker(base)).toBe(
+      "2 tickets are in refined, which the edits take away: choose where they go",
+    );
+    const placed = placeTickets(fresh.editor, "refined", "todo");
+    expect(unplacedTickets(placed)).toEqual([]);
+    expect(saveBlocker({ ...base, editor: placed })).not.toContain("choose where");
+    expect(saveBody(placed).moves).toEqual({ refined: "todo" });
+  });
+
+  test("a state that got tickets during editing asks where they go and keeps its id", () => {
+    const loaded = view();
+    const editor = ok(moveState(loadEditor(loaded, {}, {}), "todo", { x: 0, y: 0 }));
+    const fresh = refreshEditor(
+      editor,
+      loaded,
+      { refined: 1 },
+      { todo: ["schedule s"] },
+      loaded.workflow,
+    );
+    const deleted = deleteState(fresh.editor, "refined");
+    expect(deleted.ok).toBe(false);
+    expect(isIdLocked(fresh.editor, "refined")).toBe(true);
+    expect(isIdLocked(fresh.editor, "todo")).toBe(true);
+    // The move made before the load is kept.
+    expect(fresh.editor.workflow.layout?.todo).toEqual({ x: 0, y: 0 });
+  });
+
+  test("a workflow changed elsewhere while editing is noted", () => {
+    const loaded = view();
+    const editor = ok(moveState(loadEditor(loaded, {}, {}), "todo", { x: 0, y: 0 }));
+    const other = view();
+    other.workflow = { ...other.workflow, states: other.workflow.states.slice(0, -1) };
+    expect(refreshEditor(editor, other, {}, {}, loaded.workflow).changedElsewhere).toBe(true);
+  });
+
+  test("ending a rename: refused when not editable or invalid; the selection follows the id", () => {
+    const editor = loadEditor(view(), {}, {});
+    expect(finishRenaming(editor, "refined", "Ready", false)).toEqual({
+      ok: false,
+      message: "The workflow can't be edited now",
+    });
+    const blank = finishRenaming(editor, "refined", "  ", true);
+    expect(blank.ok).toBe(false);
+    const done = finishRenaming(editor, "refined", "Ready", true);
+    if (!done.ok) throw new Error(done.message);
+    expect(done.selection).toEqual({ kind: "state", id: "ready" });
+    expect(done.editor.workflow.states.some((s) => s.id === "ready")).toBe(true);
+    // A state a schedule refers to keeps its id.
+    const locked = loadEditor(view(), {}, { refined: ["schedule nightly"] });
+    const kept = finishRenaming(locked, "refined", "Ready", true);
+    expect(kept.ok && kept.selection).toEqual({ kind: "state", id: "refined" });
   });
 
   test("a refused save lists the engine's problems", () => {
