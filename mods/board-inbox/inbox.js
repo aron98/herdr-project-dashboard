@@ -5,6 +5,7 @@
  * Herdr, so it runs under `bun test`; `main.js` draws it.
  */
 
+import { nativeAddress } from "./lib/board-agent.js";
 import { ticketTab } from "./lib/board-toasts.js";
 import { DISMISSIBLE_INBOX_KINDS } from "./lib/contract.js";
 
@@ -59,12 +60,31 @@ export function isDismissible(kind) {
 
 /**
  * Whether an item offers "Go to agent" (§3.1 Level 1, §7.10): an
- * `agent_blocked` item that names its run and ticket.
+ * `agent_blocked` item that names its run. A blocked planning run's item
+ * has no ticket; it gets there only natively (below).
  *
- * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined }} item
+ * @param {{ kind: InboxKind; ticket?: string | null; run?: string | null | undefined }} item
  */
 export function canGoToAgent(item) {
-  return item.kind === "agent_blocked" && typeof item.run === "string" && item.ticket !== null;
+  return item.kind === "agent_blocked" && typeof item.run === "string";
+}
+
+/**
+ * "Go to agent" for an item without a ticket (a planning run): its runs
+ * can't be listed by ticket, and `board attach` takes a ticket key, so the
+ * app's own `agent.focus` on the terminal labelled with the run is the one
+ * way there.
+ *
+ * @param {string} run The run's id.
+ * @param {import("./lib/board-agent.js").AppView} app
+ * @returns {import("./lib/board-agent.js").AgentRoute}
+ */
+export function agentRouteWithoutTicket(run, app) {
+  const address = nativeAddress({ id: run, terminal: null }, app);
+  if (address === null) {
+    return { kind: "none", reason: "This app doesn't show the planning run's terminal." };
+  }
+  return { kind: "native", address, command: { name: "agent.focus", args: { terminal: address } } };
 }
 
 /**
