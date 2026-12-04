@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { DEFAULT_CHANGE_LOG_CAPACITY } from "../store/changes.ts";
 import { FIXTURE_NOW, type FixtureSummary, generateFixture } from "./fixture.ts";
-import type { EngineMemory } from "./memory.ts";
+import { type EngineMemory, parseSettleMs } from "./memory.ts";
 
 /** N1: p95 response time of every read endpoint. */
 export const P95_BUDGET_MS = 50;
@@ -157,7 +157,8 @@ export async function runBenchmark(options: BenchOptions): Promise<BenchResult> 
 
     child.stdin.write(`memory ${options.settleMs ?? DEFAULT_SETTLE_MS}\n`);
     await child.stdin.flush();
-    const memory = JSON.parse(await lines.next()) as EngineMemory;
+    const memory = JSON.parse(await lines.next()) as EngineMemory | { error: string };
+    if ("error" in memory) throw new Error(`the engine process refused memory: ${memory.error}`);
 
     const timings = list.map((endpoint, e) => {
       const sorted = [...(times[e] ?? [])].sort((a, b) => a - b);
@@ -280,6 +281,13 @@ if (import.meta.main) {
       dir: { type: "string" },
     },
   });
+  let settleMs: number;
+  try {
+    settleMs = parseSettleMs(values.settle);
+  } catch (error) {
+    console.error(`bench: --settle: ${(error as Error).message}`);
+    process.exit(2);
+  }
   const dir = values.dir ?? (await mkdtemp(join(tmpdir(), "herdr-board-bench-")));
   try {
     const generated = performance.now();
@@ -294,7 +302,7 @@ if (import.meta.main) {
       dataDir: dir,
       fixture,
       rounds: Number(values.rounds),
-      settleMs: Number(values.settle),
+      settleMs,
     });
     console.log(formatResult(result));
     const misses = budgetMisses(result);

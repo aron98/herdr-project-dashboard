@@ -25,7 +25,7 @@ import { applyMemorySettings, MEMORY_SETTINGS } from "../memory-settings.ts";
 applyMemorySettings();
 const { startServer } = await import("../api/server.ts");
 const { Store } = await import("../store/store.ts");
-const { settledMemory } = await import("./memory.ts");
+const { parseSettleMs, settledMemory } = await import("./memory.ts");
 
 const [dataDir, token, now] = Bun.argv.slice(2);
 if (!dataDir || !token) {
@@ -58,7 +58,14 @@ for await (const chunk of Bun.stdin.stream()) {
     const command = buffered.slice(0, newline).trim();
     buffered = buffered.slice(newline + 1);
     if (command === "memory" || command.startsWith("memory ")) {
-      const settleMs = Number(command.slice("memory".length).trim() || "0");
+      let settleMs: number;
+      try {
+        settleMs = parseSettleMs(command.slice("memory".length).trim() || "0");
+      } catch (error) {
+        console.log(JSON.stringify({ error: (error as Error).message }));
+        newline = buffered.indexOf("\n");
+        continue;
+      }
       console.log(JSON.stringify(await settledMemory({ settleMs })));
     } else if (command.startsWith("changes ")) {
       const cursor = store.changes.cursor();

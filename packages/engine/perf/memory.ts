@@ -99,3 +99,18 @@ export async function settledMemory(options: SettleOptions): Promise<EngineMemor
   }
   return { ...reading, settleMs: options.settleMs, collections };
 }
+
+/**
+ * `--settle` (`bench.ts`) and the `memory <settleMs>` command
+ * (`engine-process.ts`) as milliseconds: a whole number, 0 or more. Anything
+ * else is refused, rather than becoming `NaN` and an idle time of none.
+ */
+export function parseSettleMs(text: string): number {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `the settle time must be a whole number of milliseconds, not ${JSON.stringify(text)}`,
+    );
+  }
+  return Number(trimmed);
+}
