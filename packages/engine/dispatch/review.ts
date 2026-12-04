@@ -37,7 +37,7 @@ import {
   integrateTicket,
   integrationFallback,
   integrationPlan,
-  oneAtATime,
+  moveTurn,
   raiseIntegrationFailed,
 } from "./integrate.ts";
 import { capacityFor, findNode } from "./placement.ts";
@@ -446,7 +446,8 @@ class Unmoved extends Error {}
  * (§8.5); if it doesn't, the ticket goes to human review instead
  * ({@link integrationFallback}) with an `integration_failed` notice. A
  * ticket that has left its review state, or has no such transition, stays.
- * One ticket's moves take turns. Returns the ticket as it is afterwards.
+ * One ticket's moves take turns ({@link moveTurn}). Returns the ticket as it
+ * is afterwards.
  */
 export function moveAfterReview(
   store: Store,
@@ -455,9 +456,7 @@ export function moveAfterReview(
   now: Date,
   integrate: IntegrateOptions | undefined,
 ): Promise<Ticket> {
-  return oneAtATime(`move:${project.slug}/${key}`, () =>
-    moveAfterReviewNow(store, project, key, now, integrate),
-  );
+  return moveTurn(project.slug, key, () => moveAfterReviewNow(store, project, key, now, integrate));
 }
 
 async function moveAfterReviewNow(
@@ -480,6 +479,7 @@ async function moveAfterReviewNow(
 
   let to = planned;
   let failure: string | undefined;
+  let integrated = false;
   if (hasEffect(p.workflow, planned, "integrate") && integrationPlan(store, p, current)) {
     const outcome = integrate
       ? await integrateTicket(integrate, store, p, current)
@@ -487,6 +487,8 @@ async function moveAfterReviewNow(
     if (!outcome.ok) {
       failure = outcome.reason;
       to = integrationFallback(p.workflow, current.status);
+    } else {
+      integrated = outcome.result !== "skipped";
     }
   }
 
@@ -497,8 +499,11 @@ async function moveAfterReviewNow(
         p.slug,
         key,
         (latest) => {
-          // Moved or reviewed again while the branch integrated: leave it.
-          if (latest.status !== current.status || next(latest) !== planned) throw new Unmoved();
+          // Moved meanwhile: leave it. A branch that integrated is followed
+          // by its move even if an edit changed the guards meanwhile, since
+          // the merge can't be taken back; otherwise the guards decide again.
+          if (latest.status !== current.status) throw new Unmoved();
+          if (!integrated && next(latest) !== planned) throw new Unmoved();
           return { ...latest, status: to, updated: now.toISOString() };
         },
         "system",

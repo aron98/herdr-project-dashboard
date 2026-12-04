@@ -1766,9 +1766,12 @@ Details:
 
 - **When:** the engine integrates **before** the ticket enters a state with
   the `integrate` effect, so a ticket in `done` has integrated. The run's
-  node is the node of the ticket's latest implementation run. A ticket
-  without one, or whose clone has no `board/<KEY>`, has nothing to
-  integrate and moves at once, as under `none`.
+  node is the node of the ticket's latest implementation run that checked
+  out its branch. A ticket without one (no run, or none got as far as its
+  worktree, so any work was done elsewhere) has nothing to integrate and
+  moves at once, as under `none`. A clone that has lost `board/<KEY>`
+  since is a failure, naming the branch, so the ticket doesn't close with
+  its work silently left behind (D?).
 - **Merge:** after a fetch (an unreachable remote isn't a failure), the
   squash commit is made in a temporary worktree,
   `<worktree_root>/<project>/<KEY>-integrate`, detached at the local
@@ -1786,10 +1789,20 @@ Details:
   closing it after a review (§8.2, §8.4), goes to the workflow's human
   review state instead (the first `review` state with `notify`): an inbox
   item `integration_failed` with the reason replaces its `human_review`
-  item (§11). The person's move gets a 409 `integration_failed` (§13.3).
+  item (§11), and the ticket's earlier `integration_failed` item, so
+  failing again shows one item with the latest reason. The person's move
+  gets a 409 `integration_failed` (§13.3).
   Approving again tries again; a branch the person merged by hand in the
   meantime integrates without a commit.
-- One ticket's integrations take turns, so a double click merges once.
+- One ticket's integrations take turns, so a double click merges once. A
+  move into an `integrate` state (the person's move or decision, or the
+  engine's after a review) and its integration are one turn of the
+  ticket: another move of the ticket waits for both (D?). The store's
+  queue isn't held during the merge, so other writes go on; once the
+  branch has integrated, the move follows if the ticket is still in the
+  state it was moved from, even if an edit changed a guard meanwhile (the
+  merge can't be taken back); a ticket moved elsewhere meanwhile stays
+  there, and the person's answer says the branch was integrated.
 
 ---
 

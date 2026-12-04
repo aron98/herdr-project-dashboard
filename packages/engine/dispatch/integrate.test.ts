@@ -27,6 +27,7 @@ import {
   integrationFallback,
   integrationPlan,
   isGitHubRemote,
+  moveTurn,
 } from "./integrate.ts";
 import { settleReviews, submitReview } from "./review.ts";
 
@@ -306,15 +307,40 @@ describe("integrate modes (§8.5) on a temporary clone", () => {
     expect(!outcome.ok && outcome.reason).toStartWith("pushing board/DASH-1 failed:");
   });
 
-  test("a ticket without a branch in the clone has nothing to integrate", async () => {
+  test("a clone without the ticket's branch fails, naming it", async () => {
     await openStore({ "DASH-1": "human_review" });
     const checkout = await implemented();
     await must(["git", "-C", checkout.clone, "worktree", "remove", "--force", checkout.worktree]);
     await must(["git", "-C", checkout.clone, "branch", "-q", "-D", "board/DASH-1"]);
-    expect(await integrateTicket(options(), store, project(), ticket())).toEqual({
+    const outcome = await integrateTicket(options(), store, project(), ticket());
+    expect(outcome.ok).toBe(false);
+    expect(!outcome.ok && outcome.reason).toContain("has no branch board/DASH-1");
+    expect(await log(checkout.clone)).toEqual(["Initial commit"]);
+  });
+
+  test("a ticket whose runs never checked out a branch has nothing to integrate", async () => {
+    await openStore({ "DASH-1": "human_review" });
+    await store.writeRun({
+      id: "r_failed",
+      kind: "implement",
+      project: "dash",
+      ticket: "DASH-1",
+      profile: "implementer",
+      node: "gpu-box",
+      terminal: null,
+      worktree: null,
+      branch: null,
+      state: "failed",
+      error: "gpu-box is unreachable",
+      started_at: "2026-12-01T10:00:00Z",
+      ended_at: "2026-12-01T10:00:01Z",
+    });
+    const runtime = localRuntime();
+    expect(await integrateTicket(options(runtime), store, project(), ticket())).toEqual({
       ok: true,
       result: "skipped",
     });
+    expect(runtime.callsOf("exec")).toEqual([]);
   });
 });
 
@@ -340,10 +366,10 @@ describe("push with GitHub (§8.5)", () => {
       ticket: "DASH-1",
       profile: "implementer",
       node: "gpu-box",
-      terminal: null,
-      worktree: null,
-      branch: null,
-      state: "failed",
+      terminal: "gpu-box/t1",
+      worktree: "/home/dev/worktrees/dash/DASH-1",
+      branch: "board/DASH-1",
+      state: "submitted",
       started_at: "2026-12-01T10:00:00Z",
       ended_at: "2026-12-01T10:01:00Z",
     });
@@ -464,6 +490,103 @@ describe("entering an integrate state", () => {
     expect(notice?.reason).toContain("conflicts in README.md");
   });
 
+  test("approving again after a failure keeps one integration_failed item, with the latest reason", async () => {
+    await openStore({ "DASH-1": "human_review" });
+    const checkout = await implemented("DASH-1", "README.md", "two\n");
+    await commit(checkout.clone, "README.md", "three\n");
+    await serve(localRuntime());
+    await approve(409);
+    await approve(409);
+    expect(items()).toEqual(["integration_failed"]);
+    expect(store.inbox().notices).toHaveLength(1);
+  });
+
+  /** A local runtime that runs `during` as the squash merge starts. */
+  function racing(during: () => Promise<unknown>): FakeRuntime {
+    let once = false;
+    return new FakeRuntime({ topology }).onExec(async (_node, argv, options) => {
+      if (!once && argv.includes("--squash")) {
+        once = true;
+        await during();
+      }
+      return sh(argv, options.cwd);
+    });
+  }
+
+  test("an edit during the merge doesn't keep a merged ticket from closing", async () => {
+    await mkdir(join(dataDir, "projects/dash"), { recursive: true });
+    await writeFile(
+      join(dataDir, "projects/dash/workflow.toml"),
+      [
+        "[[states]]",
+        'id = "todo"',
+        'name = "To do"',
+        'category = "todo"',
+        "[[states]]",
+        'id = "human_review"',
+        'name = "Human review"',
+        'category = "review"',
+        'on_enter = [{ effect = "notify" }]',
+        "[[states]]",
+        'id = "done"',
+        'name = "Done"',
+        'category = "done"',
+        'on_enter = [{ effect = "integrate" }]',
+        "[[transitions]]",
+        'from = "todo"',
+        'to = "human_review"',
+        'actor = ["human"]',
+        "[[transitions]]",
+        'from = "human_review"',
+        'to = "done"',
+        'actor = ["human"]',
+        'guards = ["not_before_passed"]',
+        "",
+      ].join("\n"),
+    );
+    await openStore({ "DASH-1": "human_review" });
+    const checkout = await implemented();
+    // The guard would refuse the move after this edit; the merge has happened by then.
+    await serve(
+      racing(() =>
+        store.updateTicket("dash", "DASH-1", (t) => ({ ...t, not_before: "2027-01-01" }), "human"),
+      ),
+    );
+    const body = await approve(200);
+    expect((body.ticket as Ticket).status).toBe("done");
+    expect(await log(checkout.clone)).toEqual(["DASH-1: Ticket DASH-1", "Initial commit"]);
+  });
+
+  test("a ticket moved elsewhere during the merge stays there, and the 409 says it merged", async () => {
+    await openStore({ "DASH-1": "human_review" });
+    await implemented();
+    await serve(
+      racing(() =>
+        store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "cancelled" }), "human"),
+      ),
+    );
+    const body = await approve(409);
+    expect(body).toMatchObject({ error: { code: "transition_rejected" } });
+    expect((body.error as { message: string }).message).toContain(
+      "DASH-1's branch was integrated, but the ticket moved from human_review to cancelled",
+    );
+    expect(ticket().status).toBe("cancelled");
+  });
+
+  test("another move of the ticket waits until the merge and its move are done", async () => {
+    await openStore({ "DASH-1": "human_review" });
+    await implemented();
+    let waiting: Promise<string> | undefined;
+    await serve(
+      racing(async () => {
+        // The move after a review (or another click) asked for mid-merge.
+        waiting = moveTurn("dash", "DASH-1", async () => ticket().status);
+      }),
+    );
+    await approve(200);
+    expect(await waiting).toBe("done");
+  });
+
   async function decideApprove(status: number) {
     if (!server) throw new Error("serve first");
     const response = await fetch(new URL("/v1/tickets/DASH-1/decision", server.url), {
@@ -547,6 +670,25 @@ describe("entering an integrate state", () => {
     expect(result.ticket.status).toBe("done");
     expect(await log(checkout.clone)).toEqual(["DASH-1: Ticket DASH-1", "Initial commit"]);
     expect(items()).toEqual(["auto_done"]);
+  });
+
+  test("a review's merge is followed by its move even if an edit changed the guards meanwhile", async () => {
+    await openStore({ "DASH-1": "agent_review" });
+    const checkout = await implemented();
+    // High risk would send the ticket to human review, but its branch is merged by then.
+    const runtime = racing(() =>
+      store.updateTicket("dash", "DASH-1", (t) => ({ ...t, risk: "high" }), "human"),
+    );
+    const result = await submitReview(
+      store,
+      options(runtime),
+      await reviewRun(),
+      "DASH-1",
+      { verdict: "pass", risk: "low", criteria: [], findings: [] },
+      NOW,
+    );
+    expect(result.ticket.status).toBe("done");
+    expect(await log(checkout.clone)).toEqual(["DASH-1: Ticket DASH-1", "Initial commit"]);
   });
 
   test("a review that would close a conflicting ticket sends it to human review", async () => {
