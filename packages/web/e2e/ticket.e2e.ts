@@ -189,9 +189,36 @@ test("Request changes needs a comment and sends it", async ({ page, request }) =
   await page.getByLabel("Comment").fill("Use the event feed, **not** a timer.");
   await page.getByRole("button", { name: "Request changes" }).click();
   await expect(page.getByTestId("status")).toHaveText("in_progress");
+  await expect(page.getByRole("status").filter({ hasText: "Changes requested" })).toHaveText(
+    "Changes requested (now in_progress). A rework run starts when a node has room.",
+  );
   const decisions = page.locator(".decisions");
   await expect(decisions).toContainText("Changes requested after round 1");
   await expect(decisions.locator("strong")).toHaveText("not");
+});
+
+test("Cancel ticket asks first; Keep ticket keeps it", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Maybe drop", body: BODY });
+  await seed(request, "review", { project: slug, key, verdict: "pass" });
+  await signIn(page);
+  await open(page, `/tickets/${key}?tab=review`);
+  await expect(page.getByTestId("status")).toHaveText("human_review");
+
+  const question = page.getByRole("alertdialog", { name: "Cancel ticket" });
+  await page.getByRole("button", { name: "Cancel ticket" }).click();
+  await expect(question).toContainText("Cancel this ticket?");
+  // The question has the focus on Keep ticket, so Enter keeps it.
+  await expect(question.getByRole("button", { name: "Keep ticket" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(question).toHaveCount(0);
+  await expect(page.getByTestId("status")).toHaveText("human_review");
+  expect((await read<Detail>(request, `/v1/tickets/${key}`)).ticket.status).toBe("human_review");
+
+  await page.getByRole("button", { name: "Cancel ticket" }).click();
+  await question.getByRole("button", { name: "Cancel ticket" }).click();
+  await expect(page.getByTestId("status")).toHaveText("cancelled");
+  expect((await read<Detail>(request, `/v1/tickets/${key}`)).ticket.status).toBe("cancelled");
 });
 
 test("dependencies link to their tickets; runs and history", async ({ page, request }) => {

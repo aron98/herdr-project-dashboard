@@ -443,7 +443,10 @@ large screen; the web shows the same graph to look at.
 - **Review decisions:** the Ticket page's Review tab offers Approve, Request
   changes and Cancel only while the ticket is in a review state (D78), and
   otherwise says where the ticket is; if the project's workflow can't be
-  loaded, it says that instead.
+  loaded, it says that instead. Cancel asks first (Keep ticket or Cancel
+  ticket), since a cancelled ticket may have no way back and its worktree is
+  cleaned up. After Request changes the page says a rework run starts when a
+  node has room, or, for a ticket set to `agent: never`, that none starts.
 - **Review diff:** a browser can't open a terminal on the ticket's node, so
   the Ticket page's Review tab shows the command that shows a round's diff
   (`git diff <base> <head>`, to run in the ticket's worktree) in place of
