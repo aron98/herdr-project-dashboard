@@ -954,3 +954,93 @@ code {
     width: auto;
   }
 }
+
+/*
+ * The agent page (§3.4): the terminal takes the whole page below the bar,
+ * and on phones only the visible part (`--viewport-height`, set while the
+ * keyboard is open).
+ */
+.shell:has(.agent) {
+  display: flex;
+  flex-direction: column;
+  height: var(--viewport-height, 100dvh);
+  overflow: hidden;
+}
+
+.agent {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.agent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.3rem 1rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+
+.agent-head h1 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.agent-status {
+  color: var(--muted);
+}
+
+.agent-button {
+  font: inherit;
+  border: 1px solid var(--line);
+  background: var(--bar);
+  color: var(--fg);
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.agent-retry {
+  padding: 0.1rem 0.7rem;
+}
+
+.agent-screen {
+  flex: 1;
+  min-height: 0;
+  padding: 0.25rem 0 0 0.5rem;
+  overflow: hidden;
+}
+
+/* The key bar is for phones and other touch screens. */
+.agent-keys {
+  display: none;
+}
+
+@media (max-width: 639px), (pointer: coarse) {
+  .agent-keys {
+    display: flex;
+    gap: 0.2rem;
+    padding: 0.25rem;
+    border-top: 1px solid var(--line);
+    background: var(--bar);
+  }
+
+  .agent-key {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 2.75rem;
+    padding: 0;
+    touch-action: manipulation;
+  }
+
+  .agent-key[aria-pressed="true"] {
+    background: var(--fg);
+    color: var(--bg);
+  }
+
+  .agent-head {
+    padding: 0.25rem 0.75rem;
+  }
+}

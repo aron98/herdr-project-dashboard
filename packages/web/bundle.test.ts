@@ -21,6 +21,15 @@ beforeAll(async () => {
   bundle = await buildWebBundle();
 });
 
+/** The path of the terminal view's chunk (`src/terminal.ts`). */
+function terminalChunk(): string {
+  const chunks = Object.keys(bundle.files).filter((p) =>
+    /^assets\/terminal-[a-z0-9]+\.js$/.test(p),
+  );
+  expect(chunks).toHaveLength(1);
+  return chunks[0] as string;
+}
+
 describe("buildWebBundle", () => {
   test("builds index.html and hashed scripts and styles under assets/", () => {
     const paths = Object.keys(bundle.files);
@@ -33,14 +42,23 @@ describe("buildWebBundle", () => {
     }
   });
 
-  test("index.html links every built file, and nothing else", () => {
+  test("index.html links every built file but the terminal view, and nothing else", () => {
     const html = bundle.files[INDEX]?.body ?? "";
     const referenced = new Set([...html.matchAll(/(?:src|href)="\/([^"]+)"/g)].map((m) => m[1]));
     expect([...referenced].sort()).toEqual(
       Object.keys(bundle.files)
-        .filter((p) => p !== INDEX)
+        .filter((p) => p !== INDEX && p !== terminalChunk())
         .sort(),
     );
+  });
+
+  test("the terminal view (xterm.js) is a chunk of its own, which the app loads when needed", () => {
+    const chunk = terminalChunk();
+    expect(bundle.files[chunk]?.body).toContain("xterm-helper-textarea");
+    const main = Object.keys(bundle.files).find((p) => /^assets\/main-[a-z0-9]+\.js$/.test(p));
+    const app = bundle.files[main as string]?.body ?? "";
+    expect(app).toContain(chunk.slice(`${ASSETS_DIR}/`.length));
+    expect(app).not.toContain("xterm-helper-textarea");
   });
 
   test("index.html has no inline script or style, which the CSP would block", () => {
@@ -59,11 +77,13 @@ describe("buildWebBundle", () => {
     }
   });
 
-  test("the page weighs under 300 kB compressed (§3.4)", () => {
-    const weight = Object.values(bundle.files).reduce(
-      (sum, file) => sum + Bun.gzipSync(new TextEncoder().encode(file.body)).byteLength,
-      0,
-    );
+  test("the page weighs under 300 kB compressed, without the terminal view (§3.4)", () => {
+    const weight = Object.entries(bundle.files)
+      .filter(([path]) => path !== terminalChunk())
+      .reduce(
+        (sum, [, file]) => sum + Bun.gzipSync(new TextEncoder().encode(file.body)).byteLength,
+        0,
+      );
     expect(weight).toBeLessThan(PAGE_WEIGHT_BUDGET);
   });
 

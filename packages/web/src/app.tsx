@@ -9,6 +9,7 @@
 import type { Pulse } from "@herdr-board/core";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { AgentPage } from "./agent.tsx";
 import { ApiFailure, api } from "./api.ts";
 import { BoardPage } from "./board-page.tsx";
 import { browserFeed, type FeedState } from "./feed.ts";
@@ -311,30 +312,35 @@ function Board({ onSessionEnded }: { onSessionEnded: () => Promise<SessionState>
   return (
     <>
       <ConnectionBar feed={feed} retry={retry} />
-      <Page>
-        {route.page === "home" ? (
-          <Home
-            pulse={overview.pulse}
-            inbox={overview.inbox}
-            error={overview.error}
-            project={route.project}
-            now={now}
-            reload={overview.reload}
-          />
-        ) : route.page === "board" ? (
-          <BoardPage
-            project={route.project}
-            projects={overview.pulse?.rows.map((row) => row.project) ?? null}
-            revision={revision}
-            now={now}
-            toast={toast}
-            navigate={navigate}
-            onSessionEnded={onSessionEnded}
-          />
-        ) : (
-          <NotHere />
-        )}
-      </Page>
+      {route.page === "agent" ? (
+        // Full screen: the terminal takes the whole page, outside `Page`.
+        <AgentPage run={route.run} onSessionEnded={onSessionEnded} />
+      ) : (
+        <Page>
+          {route.page === "home" ? (
+            <Home
+              pulse={overview.pulse}
+              inbox={overview.inbox}
+              error={overview.error}
+              project={route.project}
+              now={now}
+              reload={overview.reload}
+            />
+          ) : route.page === "board" ? (
+            <BoardPage
+              project={route.project}
+              projects={overview.pulse?.rows.map((row) => row.project) ?? null}
+              revision={revision}
+              now={now}
+              toast={toast}
+              navigate={navigate}
+              onSessionEnded={onSessionEnded}
+            />
+          ) : (
+            <NotHere />
+          )}
+        </Page>
+      )}
       <Toasts toasts={toasts} open={navigate} close={closeToast} />
     </>
   );
