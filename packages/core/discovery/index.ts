@@ -117,15 +117,58 @@ export interface DiscoveryComment {
   body: string;
 }
 
-const COMMENTS_HEADING = /^ {0,3}##[ \t]+comments[ \t]*#*[ \t]*$/im;
+const COMMENTS_HEADING = /^ {0,3}##[ \t]+comments[ \t]*#*[ \t]*$/i;
+/** A level-1 or level-2 ATX heading: what ends the `## Comments` section. */
+const SECTION_HEADING = /^ {0,3}#{1,2}(?:[ \t]|$)/;
+/** Any indent, so a fence nested under a list item counts too (as §5.2's checklist reads them). */
+const FENCE = /^[ \t]*(`{3,}|~{3,})/;
+/** A closing fence carries no info string (CommonMark). */
+const CLOSING_FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+
+/**
+ * Where a body's comments go: the line index of its `## Comments` heading
+ * and of the heading that ends that section (the body's length when none
+ * does), headings inside fenced code blocks aside; `comments` is undefined
+ * when the body has no such heading. `open` is the fence still open at the
+ * end of the body, if any.
+ */
+function commentsSection(lines: readonly string[]): {
+  comments: number | undefined;
+  end: number;
+  open: string | undefined;
+} {
+  let fence: string | undefined;
+  let comments: number | undefined;
+  let end = lines.length;
+  for (const [i, line] of lines.entries()) {
+    if (fence !== undefined) {
+      const closing = CLOSING_FENCE.exec(line)?.[1];
+      if (closing && closing[0] === fence[0] && closing.length >= fence.length) fence = undefined;
+      continue;
+    }
+    const opening = FENCE.exec(line)?.[1];
+    if (opening) {
+      fence = opening;
+      continue;
+    }
+    if (comments === undefined) {
+      if (COMMENTS_HEADING.test(line)) comments = i;
+    } else if (end === lines.length && SECTION_HEADING.test(line)) {
+      end = i;
+    }
+  }
+  return { comments, end, open: fence };
+}
 
 /**
  * A ticket's body with a probable duplicate added as a comment (§9.2): an
- * entry at the end of the body, under a `## Comments` heading that is added
- * if the body has none. The discovered title and body are quoted (`> `), so
- * no heading, checklist item or fence in them changes the ticket's own
- * sections; the level-2 heading ends the `## Acceptance criteria` checklist
- * before the entries (§5.2).
+ * entry at the end of its `## Comments` section, which is added at the end
+ * of the body if the body has none. A heading inside a fenced code block
+ * doesn't count, and an entry goes before the section that follows
+ * `## Comments`, if one does. The discovered title and body are quoted
+ * (`> `), so no heading, checklist item or fence in them changes the
+ * ticket's own sections; the level-2 heading ends the
+ * `## Acceptance criteria` checklist before the entries (§5.2).
  */
 export function withDiscoveryComment(body: string, comment: DiscoveryComment): string {
   const lines = [
@@ -135,10 +178,20 @@ export function withDiscoveryComment(body: string, comment: DiscoveryComment): s
   ];
   const text = comment.body.replace(/\r\n?/g, "\n").replace(/^\n+|\n+$/g, "");
   if (text !== "") lines.push(">", ...quote(text));
-  const entry = `${lines.join("\n")}\n`;
-  const trimmed = body.replace(/\s+$/, "");
-  const heading = COMMENTS_HEADING.test(body) ? "" : "## Comments\n\n";
-  return trimmed === "" ? `${heading}${entry}` : `${trimmed}\n\n${heading}${entry}`;
+  const entry = lines.join("\n");
+  const source = body.replace(/\r\n?/g, "\n").split("\n");
+  const section = commentsSection(source);
+  if (section.comments !== undefined && section.end < source.length) {
+    const before = source.slice(0, section.end).join("\n").replace(/\s+$/, "");
+    const after = source.slice(section.end).join("\n").replace(/\s+$/, "");
+    return `${before}\n\n${entry}\n\n${after}\n`;
+  }
+  let trimmed = body.replace(/\s+$/, "");
+  // A fence left open runs to the end of the body: close it, so the entry
+  // (and its heading) isn't code.
+  if (section.open !== undefined) trimmed = `${trimmed}\n${section.open}`;
+  const heading = section.comments !== undefined ? "" : "## Comments\n\n";
+  return trimmed === "" ? `${heading}${entry}\n` : `${trimmed}\n\n${heading}${entry}\n`;
 }
 
 function quote(text: string): string[] {
