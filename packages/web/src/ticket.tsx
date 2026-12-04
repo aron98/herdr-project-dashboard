@@ -61,6 +61,7 @@ import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
 import { agentPath, boardPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
+import type { WorkflowAnswer } from "./workflow.ts";
 import "./ticket.css";
 
 /** Another ticket as `GET /v1/tickets/:key` lists it. */
@@ -108,12 +109,28 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
     revision,
     onSessionEnded,
   );
+  // The Review tab offers the decisions only while the ticket's state is a
+  // review state (the engine refuses them otherwise, D78).
+  const project = detail.data?.project ?? null;
+  const workflow = useResource<WorkflowAnswer>(
+    shown === "review" && project !== null
+      ? `/v1/projects/${encodeURIComponent(project)}/workflow`
+      : null,
+    revision,
+    onSessionEnded,
+  );
   const form = useForm(detail.data?.ticket ?? null, detail.reload);
+  // The decision's comment, kept across the tabs like the form's edits, and
+  // its answer, which stays after the ticket has left the review state.
+  const [comment, setComment] = useState("");
+  const [decided, setDecided] = useState<Message>(null);
+  const commented = comment.trim() !== "";
   // Other tabs of this ticket keep the edits; any other page asks first.
-  const leaving = useLeaveGuard(form.dirty, (target) => {
+  const leaving = useLeaveGuard(form.dirty || commented, (target) => {
     const route = parseRoute(target.pathname, target.search);
     return route.page === "ticket" && route.key === ticketKey;
   });
+  const unsaved = form.dirty ? "saving your edits" : "sending your comment";
 
   if (detail.data === null) {
     if (detail.error === null) return <p class="muted">Loading…</p>;
@@ -128,6 +145,14 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
   }
   const data = detail.data;
   const marked = markedTabs(form.pending, form.problems);
+  const status = data.ticket.status;
+  const category =
+    workflow.data?.workflow.states.find((state) => state.id === status)?.category ?? null;
+  const decidable = shown === "review" && category === "review";
+  // The question shows in the save bar, or in the decision box when that is
+  // all the tab has.
+  const saveBar =
+    shown === "details" || shown === "dependencies" || form.dirty || (leaving.asking && !decidable);
   return (
     <div class="ticket-page" data-testid="ticket">
       <header class="ticket-head">
@@ -162,13 +187,26 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
       <section class="tab-body">
         {shown === "details" && <DetailsTab detail={data} form={form} />}
         {shown === "dependencies" && <DependenciesTab detail={data} form={form} />}
-        {shown === "review" && <ReviewTab detail={data} reload={detail.reload} />}
+        {shown === "review" && (
+          <ReviewTab
+            detail={data}
+            reload={detail.reload}
+            decision={{
+              open: workflow.data === null ? null : decidable,
+              status,
+              comment,
+              setComment,
+              message: decided,
+              setMessage: setDecided,
+              leaving: saveBar ? null : leaving,
+              unsaved,
+            }}
+          />
+        )}
         {shown === "runs" && <RunsTab answer={runs.data} error={runs.error} />}
         {shown === "history" && <HistoryTab answer={history.data} error={history.error} />}
       </section>
-      {(shown === "details" || shown === "dependencies" || form.dirty) && (
-        <SaveBar form={form} leaving={leaving} />
-      )}
+      {saveBar && <SaveBar form={form} leaving={leaving} unsaved={unsaved} />}
     </div>
   );
 }
@@ -266,7 +304,7 @@ function useForm(ticket: Ticket | null, reload: () => Promise<void>): Form {
   };
 }
 
-function SaveBar({ form, leaving }: { form: Form; leaving: Leaving }) {
+function SaveBar({ form, leaving, unsaved }: { form: Form; leaving: Leaving; unsaved: string }) {
   return (
     <div class="save-bar">
       {form.message && (
@@ -279,7 +317,7 @@ function SaveBar({ form, leaving }: { form: Form; leaving: Leaving }) {
       )}
       <span class="spacer" />
       {leaving.asking ? (
-        <LeaveConfirm leaving={leaving} edits="saving your edits" />
+        <LeaveConfirm leaving={leaving} edits={unsaved} />
       ) : (
         <>
           <button type="button" onClick={form.revert} disabled={!form.dirty || form.saving}>
@@ -491,7 +529,30 @@ function RelatedList({
 
 // ── Review ───────────────────────────────────────────────────────────────────
 
-function ReviewTab({ detail, reload }: { detail: TicketDetail; reload: () => Promise<void> }) {
+/** The decision box's state, kept by the page. */
+interface DecisionProps {
+  /** Whether the ticket is in a review state; `null` until the workflow is loaded. */
+  open: boolean | null;
+  status: string;
+  comment: string;
+  setComment: (comment: string) => void;
+  /** The last decision's answer, or why it was refused. */
+  message: Message;
+  setMessage: (message: Message) => void;
+  /** Asks about leaving here, when the page has no save bar. */
+  leaving: Leaving | null;
+  unsaved: string;
+}
+
+function ReviewTab({
+  detail,
+  reload,
+  decision,
+}: {
+  detail: TicketDetail;
+  reload: () => Promise<void>;
+  decision: DecisionProps;
+}) {
   const rounds = reviewRounds(detail);
   const decisions = decisionLines(detail);
   const [latest, ...earlier] = rounds;
@@ -502,7 +563,19 @@ function ReviewTab({ detail, reload }: { detail: TicketDetail; reload: () => Pro
       ) : (
         <RoundView round={latest} latest />
       )}
-      <DecisionBox ticketKey={detail.ticket.key} reload={reload} />
+      {decision.open ? (
+        <DecisionBox ticketKey={detail.ticket.key} reload={reload} {...decision} />
+      ) : (
+        decision.open === false && (
+          <div class="decision closed" data-testid="no-decision">
+            {decision.message && <DecisionMessage message={decision.message} />}
+            <p class="muted">
+              Approve, Request changes and Cancel apply while the ticket waits for a review; it is
+              in {decision.status}.
+            </p>
+          </div>
+        )
+      )}
       {decisions.length > 0 && (
         <div class="decisions">
           <h2>Decisions</h2>
@@ -584,6 +657,14 @@ function RoundView({ round: r, latest }: { round: ReviewRound; latest: boolean }
   );
 }
 
+function DecisionMessage({ message }: { message: NonNullable<Message> }) {
+  return (
+    <span role={message.error ? "alert" : "status"} class={message.error ? "problem" : "note"}>
+      {message.text}
+    </span>
+  );
+}
+
 const DECISION_BUTTONS: { kind: DecisionKind; label: string }[] = [
   { kind: "cancel", label: "Cancel ticket" },
   { kind: "changes", label: "Request changes" },
@@ -591,10 +672,17 @@ const DECISION_BUTTONS: { kind: DecisionKind; label: string }[] = [
 ];
 
 /** The comment and Approve, Request changes and Cancel (§8.4). */
-function DecisionBox({ ticketKey, reload }: { ticketKey: string; reload: () => Promise<void> }) {
-  const [comment, setComment] = useState("");
+function DecisionBox({
+  ticketKey,
+  reload,
+  comment,
+  setComment,
+  message,
+  setMessage,
+  leaving,
+  unsaved,
+}: { ticketKey: string; reload: () => Promise<void> } & DecisionProps) {
   const [deciding, setDeciding] = useState<DecisionKind | null>(null);
-  const [message, setMessage] = useState<Message>(null);
   const decide = async (kind: DecisionKind) => {
     const request = decisionRequest(kind, comment);
     if (!request.ok) {
@@ -630,27 +718,24 @@ function DecisionBox({ ticketKey, reload }: { ticketKey: string; reload: () => P
         onInput={(event) => setComment(event.currentTarget.value)}
       />
       <div class="decision-actions">
-        {message && (
-          <span
-            role={message.error ? "alert" : "status"}
-            class={message.error ? "problem" : "note"}
-          >
-            {message.text}
-          </span>
-        )}
+        {message && <DecisionMessage message={message} />}
         <span class="spacer" />
-        {DECISION_BUTTONS.map(({ kind, label }) => (
-          <button
-            key={kind}
-            type="button"
-            class={kind === "approve" ? "primary" : undefined}
-            disabled={deciding !== null}
-            title={DECISION_NAMES[kind]}
-            onClick={() => decide(kind)}
-          >
-            {deciding === kind ? "Sending…" : label}
-          </button>
-        ))}
+        {leaving?.asking ? (
+          <LeaveConfirm leaving={leaving} edits={unsaved} />
+        ) : (
+          DECISION_BUTTONS.map(({ kind, label }) => (
+            <button
+              key={kind}
+              type="button"
+              class={kind === "approve" ? "primary" : undefined}
+              disabled={deciding !== null}
+              title={DECISION_NAMES[kind]}
+              onClick={() => decide(kind)}
+            >
+              {deciding === kind ? "Sending…" : label}
+            </button>
+          ))
+        )}
       </div>
     </div>
   );
