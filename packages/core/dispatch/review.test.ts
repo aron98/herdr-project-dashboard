@@ -6,6 +6,7 @@ import type { TransitionContext } from "../workflow/transitions.ts";
 import {
   checkReviewSubmission,
   completeReview,
+  criterionKey,
   decisionMove,
   latestDecision,
   latestReview,
@@ -225,6 +226,23 @@ describe("checkReviewSubmission: the ticket's acceptance criteria (§8.2)", () =
     criteria: [{ text: "Answers  200", met: true }],
     findings: [],
   };
+
+  test("Markdown marks and punctuation don't matter either", () => {
+    const expected = [
+      "`board ticket new` answers **201**.",
+      "Links to [the spec](docs/spec.md#8-2), not elsewhere!",
+      "Handles *nested* `code`; and `--flags`",
+    ];
+    const named = [
+      { text: "board ticket new answers 201" },
+      { text: "Links to the spec not elsewhere" },
+      { text: "handles nested code and flags" },
+    ];
+    expect(missingCriteria(expected, named)).toEqual([]);
+    expect(criterionKey("**Answers** `200`.")).toBe("answers 200");
+    // Different words still don't match.
+    expect(missingCriteria(["Answers 200"], [{ text: "Answers 201" }])).toEqual(["Answers 200"]);
+  });
 
   test("every criterion needs an entry with its text, apart from case and white space", () => {
     expect(missingCriteria(["answers 200"], body.criteria)).toEqual([]);

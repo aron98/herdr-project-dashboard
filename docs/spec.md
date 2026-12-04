@@ -1684,9 +1684,10 @@ shows (`terminal.peek`).
      and notes why in `verdict_note`;
    - `risk` is `low`, `med` or `high`;
    - `criteria` has an entry for each item of the ticket's acceptance
-     criteria, with its text (case and white space don't matter); a review
-     that leaves one out is refused, naming it, so the reviewer can submit
-     again (D73).
+     criteria, with its text (case, white space, Markdown marks and
+     punctuation don't matter: a link counts as its text, and the rest is
+     compared as a discovered title is, §9.2); a review that leaves one out
+     is refused, naming it, so the reviewer can submit again (D73, D?).
 4. The engine stores the review as `round-<n>.json` and takes the first
    `system` transition from the ticket's state whose guards hold (§6.4), as
    the actor `system`. A ticket it closes (a `done` state) gets an

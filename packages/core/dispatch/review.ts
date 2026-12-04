@@ -2,6 +2,7 @@
  * Review runs (§8.2) as pure rules: which tickets need one, with which
  * profile, and the round a submitted review becomes.
  */
+import { normaliseTitle } from "../discovery/index.ts";
 import {
   type CriterionResult,
   type Decision,
@@ -82,15 +83,22 @@ export type ReviewCheck =
   | { ok: true; submission: ReviewSubmission }
   | { ok: false; problems: ReviewProblem[] };
 
-/** A criterion's text as compared (§8.2): case and runs of white space don't matter. */
-function criterionKey(text: string): string {
-  return text.trim().replace(/\s+/g, " ").toLowerCase();
+/**
+ * A criterion's text as compared (§8.2): a Markdown link or image counts as
+ * its text, then the text is normalised as a discovered title is (D70):
+ * Unicode compatibility forms folded, lower case, every run of characters
+ * that aren't letters or digits one space. So case, white space, Markdown
+ * emphasis and code marks, and punctuation don't matter.
+ */
+export function criterionKey(text: string): string {
+  return normaliseTitle(text.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1"));
 }
 
 /**
  * The ticket's acceptance criteria (their texts, `expected`) that the
  * submitted `criteria` don't name (§8.2): each needs an entry with the same
- * text, apart from case and white space.
+ * text, apart from case, white space, Markdown marks and punctuation
+ * ({@link criterionKey}).
  */
 export function missingCriteria(
   expected: readonly string[],
