@@ -533,3 +533,8 @@
     padding-left: 0;
   }
 }
+
+/* A body that couldn't be drawn as markdown, shown as written. */
+.markdown.plain {
+  white-space: pre-wrap;
+}
