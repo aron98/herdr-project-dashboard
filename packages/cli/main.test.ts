@@ -270,6 +270,49 @@ describe("board engine start", () => {
     expect(runtime.callsOf("start")).toHaveLength(1);
   });
 
+  test("replaces the terminal herdr-core left in place of a crashed engine", async () => {
+    await writeConfig(`data_dir = "~/data"\nbind = "127.0.0.1:${port}"\n`);
+    await writeFile(join(configDir, "client.toml"), `url = "http://127.0.0.1:${port}"\n`);
+    await ok("init");
+    // A kept terminal whose engine crashed: herdr-core gave it a shell, which
+    // holds no data folder.
+    runtime.program("/bin/bash", { start: () => {} });
+    const shell = await runtime.start("self", ["/bin/bash"], {
+      name: ENGINE_TERMINAL_NAME,
+      labels: { [ENGINE_LABEL]: "1" },
+    });
+    const result = await board(["engine", "start"]);
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(`Ended terminal ${shell.address}: no engine ran in it any more`);
+    expect(result.out).toContain("board-engine started in terminal");
+    const live = (await runtime.list("self", { [ENGINE_LABEL]: "1" })).filter(
+      (t) => t.state === "live",
+    );
+    expect(live).toHaveLength(1);
+    expect(live[0]?.argv).toEqual([ENGINE_TERMINAL_NAME]);
+    expect(engine).toBeDefined();
+  });
+
+  test("refuses once install or move made this machine a client of an engine on a node", async () => {
+    await writeConfig(`data_dir = "~/data"\nbind = "127.0.0.1:${port}"\n`);
+    await ok("init");
+    const header = "# Written by board engine install --on homelab (spec §4.5, §12.4).\n";
+    await writeFile(
+      join(configDir, "client.toml"),
+      `${header}url = "http://100.64.0.5:7317"\ntoken_file = "~/.config/herdr-board/homelab.token"\n`,
+    );
+    const result = await board(["engine", "start"]);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("the engine runs on homelab");
+    expect(result.err).toContain("remove url from");
+    expect(runtime.callsOf("start")).toHaveLength(0);
+
+    // Pointed back here (or written by hand), it starts.
+    await writeFile(join(configDir, "client.toml"), `${header}url = "http://127.0.0.1:${port}"\n`);
+    expect((await board(["engine", "start"])).code).toBe(0);
+  });
+
   test("a relative --bin is taken from the folder the command runs in", async () => {
     await writeConfig(`data_dir = "~/data"\nbind = "127.0.0.1:${port}"\n`);
     const program = join(home, "checkout", "scripts", "engine");

@@ -780,6 +780,17 @@ async function engineEnded(node: Node, hc: string): Promise<string | undefined> 
   return read.stdout.trim();
 }
 
+/** The first line of a `client.toml` install or move wrote, before the node's name. */
+export const CLIENT_HEADER = "# Written by board engine install --on ";
+
+/** The node a `client.toml` names in its {@link CLIENT_HEADER}, if install or move wrote it. */
+export function clientNode(text: string): string | undefined {
+  const first = text.split("\n", 1)[0] ?? "";
+  if (!first.startsWith(CLIENT_HEADER)) return undefined;
+  const node = first.slice(CLIENT_HEADER.length).split(" ", 1)[0];
+  return node === "" ? undefined : node;
+}
+
 /** The token file and `client.toml` on this machine, and whether they changed. */
 export interface ClientFiles {
   tokenPath: string;
@@ -806,7 +817,7 @@ async function writeClientFiles(
   const tokenFile = fromHome.startsWith("..") || fromHome === "" ? tokenPath : `~/${fromHome}`;
   const clientPath = join(context.configDir, "client.toml");
   const client =
-    `# Written by board engine install --on ${node} (spec §4.5, §12.4).\n` +
+    `${CLIENT_HEADER}${node} (spec §4.5, §12.4).\n` +
     `url = ${JSON.stringify(url)}\n` +
     `token_file = ${JSON.stringify(tokenFile)}\n`;
   const clientChanged = (await readOptional(clientPath)) !== client;

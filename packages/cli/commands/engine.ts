@@ -7,6 +7,8 @@ import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { CONFIG_DEFAULTS, type Health } from "@herdr-board/core";
 import {
+  acquireEngineLock,
+  DataFolder,
   EngineLockedError,
   HcRuntime,
   type NodeRuntime,
@@ -22,9 +24,9 @@ import {
   serveSettings,
 } from "@herdr-board/engine/main";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
-import { CliError, EngineClient, engineUrl } from "../client.ts";
+import { CliError, EngineClient, engineUrl, loadClientConfig } from "../client.ts";
 import type { CliContext } from "../context.ts";
-import { engineInstall } from "./engine-install.ts";
+import { clientNode, engineInstall } from "./engine-install.ts";
 import { engineMove } from "./engine-move.ts";
 
 /** The engine terminal's name (§4.5) and the label it is found by. */
@@ -140,15 +142,27 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
       `the engine would refuse to start: ${error instanceof Error ? error.message : error}`,
     );
   }
+  await refuseAfterMove(context, global, address.hostname);
   const runtime = runtimeFor(context, Topology.fromConfig(global));
+  const dataDir = expandHome(global.data_dir ?? CONFIG_DEFAULTS.data_dir, context.home);
   const running = (await engineTerminals(runtime).catch(runtimeError)).find(
     (t) => t.state === "live",
   );
+  let replaced: string | undefined;
   if (running) {
-    report(context, { started: false, terminal: running.address }, [
-      `board-engine is already running in terminal ${running.address}`,
-    ]);
-    return 0;
+    if (holdsDataFolder(dataDir)) {
+      report(context, { started: false, terminal: running.address }, [
+        `board-engine is already running in terminal ${running.address}`,
+      ]);
+      return 0;
+    }
+    // No engine holds the data folder: the terminal is what herdr-core left
+    // in its place (a shell, as it keeps terminals, after a crash), or an
+    // engine that never got as far as opening the folder. It is ended, so
+    // the name is free and only one engine runs.
+    await runtime.kill(running.address).catch(runtimeError);
+    await runtime.remove(running.address).catch(() => {});
+    replaced = running.address;
   }
   // The terminal starts in the home folder, so a path is made absolute from
   // where the command ran; a bare name is looked up on the PATH.
@@ -171,13 +185,79 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
   const health = await waitUntilUp(context, runtime, terminal, url, address.https);
   report(
     context,
-    { started: true, terminal: terminal.address, url, version: health?.version ?? null },
+    {
+      started: true,
+      terminal: terminal.address,
+      url,
+      version: health?.version ?? null,
+      replaced: replaced ?? null,
+    },
     [
+      ...(replaced
+        ? [`Ended terminal ${replaced}: no engine ran in it any more (a shell after a crash)`]
+        : []),
       `board-engine started in terminal ${terminal.address}, listening on ${url}` +
         (health ? ` (version ${health.version})` : ""),
     ],
   );
   return 0;
+}
+
+/**
+ * Whether an engine holds the data folder's lock (§5.6). A folder without
+ * `runtime/` has no engine; a lock that can't be tried for another reason
+ * counts as held, so nothing is ended on a guess.
+ */
+function holdsDataFolder(dataDir: string): boolean {
+  try {
+    acquireEngineLock(new DataFolder(dataDir).lock).release();
+    return false;
+  } catch (error) {
+    if (error instanceof EngineLockedError) return true;
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+/**
+ * Refuses to start an engine here when `client.toml`, as `board engine
+ * install` or `move` wrote it, points at the engine on a node: a second
+ * engine, on this machine's copy of the data, would split the board in two.
+ * An address of this machine (loopback, its `bind` or `public_url` host) is
+ * not refused, nor a `client.toml` written by hand.
+ */
+async function refuseAfterMove(
+  context: CliContext,
+  global: Awaited<ReturnType<typeof loadGlobalConfig>>,
+  bindHost: string,
+): Promise<void> {
+  const path = join(context.configDir, "client.toml");
+  const text = await readFile(path, "utf8").catch(() => undefined);
+  const node = text === undefined ? undefined : clientNode(text);
+  if (node === undefined) return;
+  const url = (await loadClientConfig(context.configDir)).url;
+  if (url === undefined) return;
+  const host = hostOf(url);
+  const own = new Set(["localhost", bindHost, hostOf(global.public_url)]);
+  if (host === undefined || own.has(host) || isLoopback(host)) return;
+  throw new CliError(
+    `the engine runs on ${node}: ${path} points at it (${url}), as board engine install or ` +
+      "move wrote it. Starting one here too would split the board between two copies of its " +
+      `data. To run the engine here again, remove url from ${path} (or point it at this ` +
+      "machine), then run board engine start.",
+  );
+}
+
+function hostOf(url: string | undefined): string | undefined {
+  if (url === undefined) return undefined;
+  try {
+    return new URL(url).hostname.replace(/^\[(.*)\]$/, "$1");
+  } catch {
+    return undefined;
+  }
+}
+
+function isLoopback(host: string): boolean {
+  return host === "::1" || /^127\./.test(host);
 }
 
 /**
