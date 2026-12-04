@@ -337,17 +337,47 @@ function matchDelimited(
   return null;
 }
 
+/** The schemes a link may have. */
+const SAFE_SCHEMES = new Set(["http:", "https:", "mailto:"]);
+
+/** The page's origin, which relative links resolve against. */
+function pageOrigin(): string {
+  const origin = globalThis.location?.origin;
+  return origin && origin !== "null" ? origin : "http://localhost";
+}
+
+/** Whether `text` holds a C0 control character or DEL, which URL parsers drop or strip. */
+function hasControl(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 /**
  * The address a link may have: `http:`, `https:` and `mailto:` addresses,
- * and paths and anchors on this site; null for anything else
- * (`javascript:`, `data:`…), whose text is shown without a link.
+ * and paths and anchors on this site; null for anything else, whose text is
+ * shown without a link. The address is judged as the browser reads it:
+ * parsed against the page's origin (`base`), so `JaVaScRiPt:`, `data:` and
+ * the like are refused whatever their case, and so are relative addresses
+ * that leave the site (`//host`, `/\host`). Any control character refuses
+ * the link, since parsers strip them before reading the scheme.
  */
-export function safeHref(href: string): string | null {
+export function safeHref(href: string, base: string = pageOrigin()): string | null {
   const value = href.trim();
-  if (value === "") return null;
-  if (/^(https?:|mailto:)/i.test(value)) return value;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return null;
-  if (value.startsWith("//")) return null;
+  if (value === "" || hasControl(value)) return null;
+  let url: URL;
+  let origin: string;
+  try {
+    origin = new URL(base).origin;
+    url = new URL(value, origin);
+  } catch {
+    return null;
+  }
+  if (!SAFE_SCHEMES.has(url.protocol)) return null;
+  const absolute = /^[a-z][a-z0-9+.-]*:/i.test(value);
+  if (!absolute && url.origin !== origin) return null;
   return value;
 }
 

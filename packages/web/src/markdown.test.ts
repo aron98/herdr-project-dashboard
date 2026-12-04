@@ -126,3 +126,29 @@ test("safe link addresses", () => {
   expect(safeHref("//evil.example")).toBeNull();
   expect(safeHref("")).toBeNull();
 });
+
+test("links are judged as the browser parses them", () => {
+  const base = "https://board.example:7300";
+  // Control characters, which the URL parser strips before the scheme.
+  expect(safeHref("\u0001javascript:alert(1)", base)).toBeNull();
+  expect(safeHref("java\tscript:alert(1)", base)).toBeNull();
+  expect(safeHref("java\nscript:alert(1)", base)).toBeNull();
+  expect(safeHref("\u007fjavascript:alert(1)", base)).toBeNull();
+  expect(safeHref("/tickets/\u0000x", base)).toBeNull();
+  // Schemes in any case.
+  expect(safeHref("JaVaScRiPt:alert(1)", base)).toBeNull();
+  expect(safeHref("DATA:text/html,x", base)).toBeNull();
+  expect(safeHref("HTTPS://example.com", base)).toBe("HTTPS://example.com");
+  expect(safeHref("MailTo:a@example.com", base)).toBe("MailTo:a@example.com");
+  // Relative addresses that leave the site.
+  expect(safeHref("/\\evil.example", base)).toBeNull();
+  expect(safeHref("\\\\evil.example", base)).toBeNull();
+  expect(safeHref("//evil.example/x", base)).toBeNull();
+  // Relative addresses on the site.
+  expect(safeHref("tickets/DASH-1?tab=review#x", base)).toBe("tickets/DASH-1?tab=review#x");
+  expect(safeHref("?project=web", base)).toBe("?project=web");
+});
+
+test("a link with a control character in it is drawn as text", () => {
+  expect(parseInline("[x](\u0001javascript:alert)")).toEqual([{ type: "text", text: "x" }]);
+});
