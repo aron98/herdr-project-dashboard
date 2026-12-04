@@ -12,13 +12,16 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { AgentPage } from "./agent.tsx";
 import { ApiFailure, api } from "./api.ts";
 import { BoardPage } from "./board-page.tsx";
+import { DraftPage } from "./draft.tsx";
 import { browserFeed, type FeedState } from "./feed.ts";
 import { Home } from "./home.tsx";
 import { type InboxEntry, NewItems, type Notice, noticeFor, titleWithCount } from "./inbox.ts";
+import { leaveTo } from "./leave.tsx";
 import { showBrowserNotification } from "./notify.ts";
 import { parseRoute, type Route, SETTINGS_PATH } from "./routes.ts";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
 import { SettingsPage } from "./settings-page.tsx";
+import { TicketPage } from "./ticket.tsx";
 import { WorkflowPage } from "./workflow-page.tsx";
 
 /** The tab title without the count. */
@@ -42,9 +45,17 @@ export function App() {
     return next;
   }, []);
   const signedIn = state === "signed-in";
-  const endSession = useCallback(async () => {
-    await signOut().catch(() => {});
-    await recheck();
+  // Signing out leaves the page, so a page with unsaved edits asks first.
+  // Settles when signed out, or at once when the page holds it to ask.
+  const endSession = useCallback((): Promise<void> => {
+    let done = Promise.resolve();
+    leaveTo(new URL("/", window.location.href), () => {
+      done = signOut()
+        .catch(() => {})
+        .then(() => recheck())
+        .then(() => {});
+    });
+    return done;
   }, [recheck]);
   return (
     <div class="shell">
@@ -94,24 +105,106 @@ function Page({ children }: { children: ComponentChildren }) {
   );
 }
 
+/** Where an entry of the board's own sits in the tab's history, kept in its `history.state`. */
+function entryIndex(state: unknown): number | null {
+  const at = (state as { boardEntry?: unknown } | null)?.boardEntry;
+  return typeof at === "number" && Number.isInteger(at) ? at : null;
+}
+
+/** The index of the entry the board opened on, giving it one if it has none. */
+function firstEntry(): number {
+  const at = entryIndex(window.history.state);
+  if (at !== null) return at;
+  window.history.replaceState({ boardEntry: 0 }, "");
+  return 0;
+}
+
 /** Follows the address bar: links within the board change the page without a reload. */
 function useRoute(): [Route, (href: string) => void] {
   const read = () => parseRoute(window.location.pathname, window.location.search);
   const [route, setRoute] = useState<Route>(read);
+  // Where the page shown sits in the history (`entryIndex`).
+  const [first] = useState(firstEntry);
+  const shown = useRef(first);
+  // The page's own address, for Back or Forward to an entry without an index.
+  const here = useRef(window.location.href);
+  // The entry a held Back or Forward is made again to, once the person
+  // chose to leave. Entries are told apart by their index, not by the order
+  // of the `popstate`s, so a quick second Back can't put them out of step.
+  const following = useRef<number | null>(null);
   const navigate = useCallback((href: string) => {
     const url = new URL(href, window.location.href);
     if (url.origin !== window.location.origin) {
       window.location.assign(url.href);
       return;
     }
-    if (url.pathname + url.search !== window.location.pathname + window.location.search) {
-      window.history.pushState(null, "", url.pathname + url.search + url.hash);
-    }
-    setRoute(parseRoute(url.pathname, url.search));
-    window.scrollTo(0, 0);
+    // A page with unsaved edits asks first (`leave.tsx`).
+    leaveTo(url, () => {
+      if (url.pathname + url.search !== window.location.pathname + window.location.search) {
+        shown.current += 1;
+        window.history.pushState(
+          { boardEntry: shown.current },
+          "",
+          url.pathname + url.search + url.hash,
+        );
+      }
+      setRoute(parseRoute(url.pathname, url.search));
+      window.scrollTo(0, 0);
+    });
   }, []);
   useEffect(() => {
-    const onPop = () => setRoute(read());
+    here.current = window.location.href;
+  }, [route]);
+  useEffect(() => {
+    const onPop = (event: PopStateEvent) => {
+      const target = new URL(window.location.href);
+      const at = entryIndex(event.state);
+      const follow = () => {
+        if (at !== null) shown.current = at;
+        setRoute(parseRoute(target.pathname, target.search));
+      };
+      // The page's own entry (a held move undone), or the move made again.
+      if (at !== null && (at === shown.current || at === following.current)) {
+        if (at === following.current) following.current = null;
+        follow();
+        return;
+      }
+      if (at === null) {
+        // An entry the board didn't make: how far it is isn't known, so a
+        // held move puts the page's address back as a new entry.
+        let later = false;
+        const held = leaveTo(target, () => {
+          if (later) {
+            window.history.pushState(null, "", target.pathname + target.search + target.hash);
+          }
+          follow();
+        });
+        if (held) {
+          later = true;
+          shown.current += 1;
+          window.history.pushState({ boardEntry: shown.current }, "", here.current);
+        }
+        return;
+      }
+      // Back or Forward already moved through the history. A page that
+      // holds the move asks with the history moved back the same distance
+      // (`history.go`), so no entry is added and the forward ones stay;
+      // Leave makes the same move again.
+      const distance = at - shown.current;
+      let later = false;
+      const held = leaveTo(target, () => {
+        if (!later) {
+          follow();
+          return;
+        }
+        following.current = at;
+        window.history.go(distance);
+      });
+      if (held) {
+        later = true;
+        window.history.go(-distance);
+      }
+    };
     const onClick = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -356,6 +449,21 @@ function Board({
               now={now}
               onSessionEnded={onSessionEnded}
               signOut={signOut}
+            />
+          ) : route.page === "ticket" ? (
+            <TicketPage
+              key={route.key}
+              ticketKey={route.key}
+              tab={route.tab}
+              revision={revision}
+              onSessionEnded={onSessionEnded}
+            />
+          ) : route.page === "draft" ? (
+            <DraftPage
+              key={route.id}
+              id={route.id}
+              revision={revision}
+              onSessionEnded={onSessionEnded}
             />
           ) : (
             <NotHere />

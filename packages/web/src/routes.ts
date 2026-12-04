@@ -5,8 +5,9 @@
  * Home can link to them.
  */
 
-/** The ticket dialog's tabs a link may open on (§3.1). */
-export type TicketTab = "details" | "review" | "runs";
+/** The ticket dialog's tabs (§3.1), each with its own address. */
+export const TICKET_TABS = ["details", "dependencies", "review", "runs", "history"] as const;
+export type TicketTab = (typeof TICKET_TABS)[number];
 
 export type Route =
   | { page: "home"; project: string | null }
@@ -74,7 +75,7 @@ export function parseRoute(pathname: string, search: string): Route {
 }
 
 function isTicketTab(tab: string | null): tab is TicketTab {
-  return tab === "details" || tab === "review" || tab === "runs";
+  return (TICKET_TABS as readonly (string | null)[]).includes(tab);
 }
 
 function decode(part: string): string {

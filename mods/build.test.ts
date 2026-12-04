@@ -23,6 +23,38 @@ describe("the committed mods", () => {
 });
 
 describe("bundles", () => {
+  test("board-ticket gets the ticket dialog's rules, without zod or structuredClone", async () => {
+    const [bundle] = MOD_BUNDLES["board-ticket"] ?? [];
+    if (!bundle) throw new Error("no bundle for board-ticket");
+    const files = await bundleFiles(bundle);
+    expect([...files.keys()]).toEqual(["ticket-dialog.js", "ticket-dialog.d.ts"]);
+    const code = files.get("ticket-dialog.js") as string;
+    expect(code).not.toContain("structuredClone");
+    // Only the model's values, not its schemas: the bundle stays small.
+    expect(code.length).toBeLessThan(30_000);
+    const dir = await mkdtemp(join(tmpdir(), "herdr-board-bundle-"));
+    try {
+      await writeFile(join(dir, "ticket-dialog.js"), code);
+      const original = globalThis.structuredClone;
+      Reflect.deleteProperty(globalThis, "structuredClone");
+      try {
+        const m = await import(join(dir, "ticket-dialog.js"));
+        expect(m.CHOICES.risk).toEqual(["", "low", "med", "high"]);
+        expect(m.buildPatch({ title: "A", labels: ["x"] }, { title: "B", labels: "x" })).toEqual({
+          title: "B",
+        });
+        expect(m.checkedCount([{ ref: "a", checked: false, children: [{ ref: "b" }] }])).toEqual({
+          checked: 1,
+          total: 2,
+        });
+      } finally {
+        globalThis.structuredClone = original;
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("board-workflow gets the workflow editor's model, which runs without structuredClone", async () => {
     const [bundle] = MOD_BUNDLES["board-workflow"] ?? [];
     if (!bundle) throw new Error("no bundle for board-workflow");

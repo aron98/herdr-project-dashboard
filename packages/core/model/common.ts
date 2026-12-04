@@ -10,6 +10,9 @@
  * exactly what the file says. The default values live in exported constants.
  */
 import { z } from "zod";
+import { DEFAULT_PRIORITY, RISKS, TICKET_TYPES } from "./values.ts";
+
+export { DEFAULT_PRIORITY, RISKS, TICKET_TYPES };
 
 /**
  * A string that isn't empty or only whitespace. It checks without trimming,
@@ -61,17 +64,14 @@ export const DateTimeSchema = z.iso.datetime({ offset: true });
 /** A calendar date (`2026-12-05`) or a date-time. */
 export const DateOrDateTimeSchema = z.union([z.iso.date(), DateTimeSchema]);
 
-export const TICKET_TYPES = ["epic", "story", "task", "bug"] as const;
 export const TicketTypeSchema = z.enum(TICKET_TYPES);
 export type TicketType = z.infer<typeof TicketTypeSchema>;
 
-export const RISKS = ["low", "med", "high"] as const;
 export const RiskSchema = z.enum(RISKS);
 export type Risk = z.infer<typeof RiskSchema>;
 
 export const PrioritySchema = z.int().min(1).max(4);
 export type Priority = z.infer<typeof PrioritySchema>;
-export const DEFAULT_PRIORITY: Priority = 3;
 
 export const ACTORS = ["human", "agent", "system"] as const;
 export const ActorSchema = z.enum(ACTORS);

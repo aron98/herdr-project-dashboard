@@ -13,6 +13,10 @@
  * - `POST /runs/:id/exit`: the agent exits;
  * - `GET /runs/:id`: what was typed and the sizes asked for.
  *
+ * What only agents make (a review round, a planning run's draft) the tests
+ * seed through another test-only server, two ports up (`seed.ts`),
+ * which writes them into the store as the engine would.
+ *
  *   bun packages/web/e2e/serve.ts <port>
  */
 import { mkdtemp, rm } from "node:fs/promises";
@@ -24,7 +28,8 @@ import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runti
 import { NodesService, Store, startServer, Topology } from "../../engine/index.ts";
 import { buildWebBundle } from "../bundle.ts";
 import { type FixtureRun, type FixtureTerminal, fixturePort } from "./fixture.ts";
-import { E2E_TOKEN } from "./token.ts";
+import { seedHandler } from "./seed.ts";
+import { E2E_TOKEN, seedPort } from "./token.ts";
 
 const port = Number(process.argv[2] ?? "7399");
 const dataDir = await mkdtemp(join(tmpdir(), "herdr-board-e2e-"));
@@ -47,6 +52,11 @@ const server = startServer({
   bind: `127.0.0.1:${port}`,
   web: await buildWebBundle(),
   runtime,
+});
+const seeder = Bun.serve({
+  hostname: "127.0.0.1",
+  port: seedPort(port),
+  fetch: seedHandler(store),
 });
 console.log(`web board e2e server on ${server.url.href}`);
 
@@ -117,6 +127,7 @@ const fixture = Bun.serve({
 
 async function shutdown(): Promise<void> {
   fixture.stop(true);
+  await seeder.stop();
   await server.stop();
   await store.close();
   await rm(dataDir, { recursive: true, force: true });

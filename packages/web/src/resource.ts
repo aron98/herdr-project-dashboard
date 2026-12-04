@@ -12,40 +12,41 @@ export interface Resource<T> {
   data: T | null;
   /** Why the last load failed, if it did. */
   error: ApiFailure | null;
-  /** Load again now. */
-  reload: () => void;
+  /** Load again now (after a change made on the page); settles when done. */
+  reload: () => Promise<void>;
 }
 
 /**
- * Loads `path` whenever it or `revision` changes. `load` replaces the plain
- * `GET` when the page needs more than one request.
+ * Loads `path` whenever it or `revision` changes; a `null` path loads
+ * nothing. `load` replaces the plain `GET` when the page needs more than one
+ * request.
  */
 export function useResource<T>(
-  path: string,
+  path: string | null,
   revision: number,
   onSessionEnded: () => void,
   load: (path: string) => Promise<T> = api,
 ): Resource<T> {
-  const [state, setState] = useState<{ path: string; data: T | null; error: ApiFailure | null }>({
-    path,
-    data: null,
-    error: null,
-  });
-  const loading = useRef(false);
+  const [state, setState] = useState<{
+    path: string | null;
+    data: T | null;
+    error: ApiFailure | null;
+  }>({ path, data: null, error: null });
+  const loading = useRef<Promise<void> | null>(null);
   const again = useRef(false);
   const latest = useRef({ path, load, onSessionEnded, mounted: true });
   latest.current = { ...latest.current, path, load, onSessionEnded };
 
-  const reload = useCallback(async () => {
-    if (loading.current) {
+  const reload = useCallback((): Promise<void> => {
+    if (loading.current !== null) {
       again.current = true;
-      return;
+      return loading.current;
     }
-    loading.current = true;
-    try {
+    const run = async () => {
       do {
         again.current = false;
         const { path: wanted, load: fetcher } = latest.current;
+        if (wanted === null) return;
         try {
           const data = await fetcher(wanted);
           if (!latest.current.mounted) return;
@@ -74,9 +75,11 @@ export function useResource<T>(
         // The address changed during the load: load the new one.
         if (latest.current.path !== wanted) again.current = true;
       } while (again.current);
-    } finally {
-      loading.current = false;
-    }
+    };
+    loading.current = run().finally(() => {
+      loading.current = null;
+    });
+    return loading.current;
   }, []);
 
   useEffect(() => {

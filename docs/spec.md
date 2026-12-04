@@ -418,6 +418,27 @@ large screen; the web shows the same graph to look at.
   §3.2 show as an in-page toast and update the tab title (`(3) Board`). When
   served over HTTPS and the person allows it, the browser's notifications are
   used too. Nothing is sent while no page is open.
+- **Unsaved edits:** the Ticket and Draft pages keep edits until Save or
+  Accept, as the dialog and the draft view do. Leaving the page with edits
+  (a link within the board, Back or Forward) asks on the page first, as Esc
+  does in the dialog (§3.1); another tab of the same ticket keeps them. A
+  comment typed for a review decision counts as an edit while the ticket can
+  take a decision. Signing out asks too. While the page asks about Back or
+  Forward, the browser's history stays as it was: Stay adds no entry and
+  keeps the forward ones. Reloading or leaving the board asks through the
+  browser's own prompt. Edits that can no longer be sent don't hold the
+  page: once the draft is accepted or discarded elsewhere, the ticket is
+  gone, or the ticket has left its review state (for a comment), every way
+  off the page works at once. A failed load keeps the page and its edits,
+  with the problem shown, and still asks.
+- **Review decisions:** the Ticket page's Review tab offers Approve, Request
+  changes and Cancel only while the ticket is in a review state (D78), and
+  otherwise says where the ticket is; if the project's workflow can't be
+  loaded, it says that instead.
+- **Review diff:** a browser can't open a terminal on the ticket's node, so
+  the Ticket page's Review tab shows the command that shows a round's diff
+  (`git diff <base> <head>`, to run in the ticket's worktree) in place of
+  the dialog's button.
 - **Look:** follows the system's light or dark setting, with the same glyphs
   and status colours as the mods.
 - **Installable:** a web app manifest lets the person add it to a phone's home

@@ -6,8 +6,9 @@
  * - `contract.js`: JSDoc types and constants generated from `packages/core`;
  * - the shared modules from `mods/shared/` (the engine client and its wiring);
  * - for the mods that ask in {@link MOD_BUNDLES}, parts of `packages/core`
- *   bundled with what they import (the workflow editor's model for
- *   `board-workflow`), next to a `.d.ts` that gives them their types.
+ *   bundled with what they import (the ticket dialog's rules for
+ *   `board-ticket`, the workflow editor's model for `board-workflow`),
+ *   next to a `.d.ts` that gives them their types.
  *
  * The files are committed, so a checkout's mods work as they are;
  * `mods/build.test.ts` fails when they are out of date.
@@ -37,6 +38,7 @@ export interface Bundle {
 
 /** The bundles each mod gets, by mod folder name. */
 export const MOD_BUNDLES: Readonly<Record<string, readonly Bundle[]>> = {
+  "board-ticket": [{ name: "ticket-dialog", module: "@herdr-board/core/ticket-dialog" }],
   "board-workflow": [{ name: "workflow-editor", module: "@herdr-board/core/workflow-editor" }],
 };
 

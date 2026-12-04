@@ -1,0 +1,535 @@
+/* The Ticket and Draft pages (§3.4), and rendered markdown. */
+
+.ticket-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.ticket-head h1 {
+  flex: 1 1 16rem;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ticket-project {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.ticket-key {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status-chip {
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bar);
+  font-size: 0.85rem;
+}
+
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 1rem;
+}
+
+.tabs .tab {
+  padding: 0.4rem 0.75rem;
+  text-decoration: none;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+
+.tabs .tab.current {
+  color: var(--fg);
+  border-bottom-color: var(--fg);
+  font-weight: 600;
+}
+
+.tabs .marker {
+  color: var(--working);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.page .note {
+  color: var(--done);
+}
+
+/* Fields */
+
+.fields {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.field > label,
+.field > .label,
+.body-head label,
+.decision > label,
+.draft-editor > label {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.field-input {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.ticket-page input[type="text"],
+.ticket-page select,
+.ticket-page textarea,
+.draft-page input[type="text"],
+.draft-page textarea {
+  font: inherit;
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.ticket-page textarea,
+.draft-page textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9rem;
+  resize: vertical;
+}
+
+.field.edited input,
+.field.edited select,
+.body-field.edited textarea {
+  border-color: var(--working);
+}
+
+.field.invalid input,
+.field.invalid select {
+  border-color: var(--blocked);
+}
+
+.page .field-problem {
+  margin: 0;
+  color: var(--blocked);
+  font-size: 0.85rem;
+}
+
+.readonly {
+  font-weight: 600;
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.body-field {
+  margin-top: 1rem;
+}
+
+.body-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+
+.save-bar,
+.decision-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0;
+  margin-top: 1rem;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+
+.decision-actions {
+  position: static;
+  border-top: none;
+  margin-top: 0.5rem;
+  padding: 0;
+}
+
+.page button.primary {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--bg);
+}
+
+.page button.danger {
+  border-color: var(--blocked);
+  color: var(--blocked);
+}
+
+.page button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* Dependencies */
+
+.graph {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+  margin: 1rem 0;
+}
+
+.graph-self {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-top: 2rem;
+}
+
+.related ul,
+.runs,
+.history,
+.decisions ul,
+.findings ul,
+.criteria ul,
+.draft-tree,
+.created {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.related li,
+.runs li,
+.history li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.6rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.related .title {
+  flex: 1 1 8rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.node.done .glyph {
+  color: var(--done);
+}
+
+.node.missing {
+  color: var(--blocked);
+}
+
+/* Review */
+
+.round {
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-bottom: 1rem;
+}
+
+.round.latest.pass {
+  border-color: var(--done);
+}
+
+.round.latest.reject {
+  border-color: var(--blocked);
+}
+
+.round > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+}
+
+.round h2 {
+  margin: 0;
+}
+
+.round h3 {
+  font-size: 0.95rem;
+  margin: 0.75rem 0 0.25rem;
+}
+
+.round.pass .verdict {
+  color: var(--done);
+  font-weight: 600;
+}
+
+.round.reject .verdict {
+  color: var(--blocked);
+  font-weight: 600;
+}
+
+.severity-blocker h3,
+.severity-major h3 {
+  color: var(--blocked);
+}
+
+.findings li,
+.criteria li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.5rem;
+  padding: 0.2rem 0 0.2rem 0.75rem;
+}
+
+.finding-title {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.findings .detail,
+.criteria .evidence {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.criteria .met .box {
+  color: var(--done);
+}
+
+.criteria .unmet .box {
+  color: var(--blocked);
+}
+
+.diff code {
+  overflow-wrap: anywhere;
+}
+
+.decision {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 1rem;
+}
+
+.decisions li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.75rem;
+  padding: 0.3rem 0;
+}
+
+.decisions .when,
+.history .when {
+  color: var(--muted);
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.decisions .comment {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+/* Runs */
+
+.runs .what {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.runs .note {
+  flex-basis: 100%;
+  font-size: 0.9rem;
+}
+
+.run.state-working .glyph {
+  color: var(--working);
+}
+
+.run.state-blocked .glyph,
+.run.state-failed .glyph,
+.run.state-stopped .glyph {
+  color: var(--blocked);
+}
+
+.run.state-submitted .glyph {
+  color: var(--done);
+}
+
+/* Draft */
+
+.draft-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+
+.draft-row {
+  padding: 0.25rem 0 0.25rem calc(var(--depth, 0) * 1.5rem);
+  border-bottom: 1px solid var(--line);
+}
+
+.draft-row.invalid {
+  border-left: 3px solid var(--blocked);
+}
+
+.draft-line {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.draft-line > input[type="checkbox"] {
+  flex: none;
+}
+
+.page button.draft-open {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.6rem;
+  flex: 1;
+  min-width: 0;
+  padding: 0.15rem 0.25rem;
+  border: none;
+  background: none;
+  text-align: left;
+}
+
+.draft-open .type {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.draft-open .title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.draft-open .deps {
+  font-size: 0.9rem;
+}
+
+.draft-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.5rem 0 0.75rem 1.75rem;
+}
+
+/* Markdown */
+
+.markdown {
+  overflow-wrap: anywhere;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.page .markdown p {
+  color: inherit;
+}
+
+.markdown pre {
+  overflow-x: auto;
+  padding: 0.5rem 0.75rem;
+  background: var(--bar);
+  border-radius: 6px;
+}
+
+.markdown pre code {
+  padding: 0;
+  background: none;
+}
+
+.markdown blockquote {
+  margin: 0.5rem 0;
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 1.5rem;
+}
+
+.markdown li.task {
+  list-style: none;
+  margin-left: -1.25rem;
+}
+
+.markdown li.task input {
+  margin-right: 0.4rem;
+}
+
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  font-size: 1rem;
+  margin: 1rem 0 0.35rem;
+}
+
+/* Phones (§3.4: narrower than 640 px) */
+
+@media (max-width: 639px) {
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.15rem;
+  }
+
+  .graph {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .graph-self {
+    margin-top: 0;
+    align-items: flex-start;
+  }
+
+  .draft-row {
+    padding-left: calc(var(--depth, 0) * 0.75rem);
+  }
+
+  .draft-editor {
+    padding-left: 0;
+  }
+}

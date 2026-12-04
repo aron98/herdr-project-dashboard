@@ -29,6 +29,15 @@ function uniqueProject(): { slug: string; prefix: string } {
   return { slug: `b${hash}`, prefix: `B${hash.toUpperCase()}` };
 }
 
+/**
+ * Gives the page an empty inbox, so items that other tests running at once
+ * add (for example a ticket in `human_review`) don't toast here and push out
+ * the toast a test is looking for.
+ */
+async function quietInbox(page: Page): Promise<void> {
+  await page.route("**/v1/inbox", (route) => route.fulfill({ json: { items: [] } }));
+}
+
 interface Fixture {
   slug: string;
   story: string;
@@ -182,6 +191,7 @@ test.describe("desktop", () => {
     request,
   }) => {
     const f = await fixture(request);
+    await quietInbox(page);
     await openBoard(page, f.slug);
     const card = page.getByTestId(`card-${f.task}`);
     // Other specs create inbox items in parallel, and their toasts sit over
@@ -316,6 +326,7 @@ test("a move the engine rejects after Move to… leaves the card and says why", 
   request,
 }) => {
   const f = await fixture(request);
+  await quietInbox(page);
   // The targets are stale: they offer `done`, which the engine refuses.
   await page.route(`**/v1/tickets/${f.loose}/transitions`, (route) =>
     route.fulfill({

@@ -43,7 +43,8 @@ herdr-project-dashboard/
 │   │   ├── workflow/         loading, validation, guards, transitions
 │   │   ├── graph/            dependencies: cycles, order, unblock counts
 │   │   ├── metrics/          pulse rows, progress
-│   │   └── inbox/            deriving and ranking inbox items
+│   │   ├── inbox/            deriving and ranking inbox items
+│   │   └── ticket-dialog/    the ticket dialog's and draft view's rules, for the ticket mod and web board
 │   ├── engine/               I/O around the core
 │   │   ├── store/            data folder, atomic writes, git auto-commit, file watching
 │   │   ├── api/              HTTP routes, auth, change feed
