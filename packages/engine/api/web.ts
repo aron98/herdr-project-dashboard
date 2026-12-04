@@ -6,7 +6,7 @@
  * needs a token (§13.2).
  */
 import { ASSETS_DIR, INDEX, type WebBundle } from "@herdr-board/web/bundle";
-import { ApiError, notFound } from "./errors.ts";
+import { ApiError, errorResponse, notFound } from "./errors.ts";
 
 /**
  * The board's own origin only; no inline scripts or styles, no plug-ins, no
@@ -39,7 +39,9 @@ interface Prepared {
   type: string;
   body: Uint8Array;
   gzip: Uint8Array;
+  /** The plain body's tag; the gzipped one is a different representation, with `-gz`. */
   etag: string;
+  gzipEtag: string;
   immutable: boolean;
 }
 
@@ -56,24 +58,37 @@ export function webHandler(bundle: WebBundle): WebHandler {
   const files = new Map<string, Prepared>();
   for (const [path, file] of Object.entries(bundle.files)) {
     const body = new TextEncoder().encode(file.body);
+    const hash = new Bun.CryptoHasher("sha256").update(body).digest("hex").slice(0, 32);
     files.set(path, {
       type: file.type,
       body,
       gzip: Bun.gzipSync(body),
-      etag: `"${new Bun.CryptoHasher("sha256").update(body).digest("hex").slice(0, 32)}"`,
+      etag: `"${hash}"`,
+      gzipEtag: `"${hash}-gz"`,
       immutable: path.startsWith(`${ASSETS_DIR}/`),
     });
   }
   const index = files.get(INDEX);
   if (!index) throw new Error(`the web bundle has no ${INDEX}`);
   return (request, url) => {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      throw new ApiError(405, "method_not_allowed", `${request.method} isn't allowed here`);
+    try {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        throw new ApiError(405, "method_not_allowed", `${request.method} isn't allowed here`, {
+          allowed: ["GET", "HEAD"],
+        });
+      }
+      const path = decodePath(url.pathname);
+      const file = files.get(path) ?? (isAppPath(path) ? index : undefined);
+      if (!file) throw notFound(`no such file: ${url.pathname}`);
+      return respond(request, file);
+    } catch (error) {
+      // Errors carry the same security headers as pages.
+      const response = errorResponse(error);
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+        response.headers.set(name, value);
+      }
+      return response;
     }
-    const path = decodePath(url.pathname);
-    const file = files.get(path) ?? (isAppPath(path) ? index : undefined);
-    if (!file) throw notFound(`no such file: ${url.pathname}`);
-    return respond(request, file);
   };
 }
 
@@ -97,18 +112,28 @@ function isAppPath(path: string): boolean {
 
 function respond(request: Request, file: Prepared): Response {
   const headers = new Headers(SECURITY_HEADERS);
+  const gzip = acceptsGzip(request);
+  const etag = gzip ? file.gzipEtag : file.etag;
   headers.set("Content-Type", file.type);
-  headers.set("ETag", file.etag);
+  headers.set("ETag", etag);
   headers.set("Vary", "Accept-Encoding");
   headers.set("Cache-Control", file.immutable ? "public, max-age=31536000, immutable" : "no-cache");
-  if (request.headers.get("if-none-match") === file.etag) {
+  if (matchesEtag(request.headers.get("if-none-match"), etag)) {
     return new Response(null, { status: 304, headers });
   }
-  const gzip = acceptsGzip(request);
   const body = gzip ? file.gzip : file.body;
   if (gzip) headers.set("Content-Encoding", "gzip");
   headers.set("Content-Length", String(body.byteLength));
   return new Response(request.method === "HEAD" ? null : body, { headers });
+}
+
+/** Whether `If-None-Match` names `etag` (a list of tags, weak or strong, or `*`). */
+function matchesEtag(header: string | null, etag: string): boolean {
+  if (header === null) return false;
+  return header.split(",").some((tag) => {
+    const t = tag.trim();
+    return t === "*" || t === etag || t === `W/${etag}`;
+  });
 }
 
 function acceptsGzip(request: Request): boolean {

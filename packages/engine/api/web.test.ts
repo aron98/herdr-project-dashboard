@@ -79,9 +79,23 @@ describe("webHandler", () => {
     },
   );
 
-  test("only GET and HEAD are allowed", () => {
-    expect(request("/", { method: "POST" }).status).toBe(405);
-    expect(request("/assets/main-abc.js", { method: "DELETE" }).status).toBe(405);
+  test("only GET and HEAD are allowed, and the 405 says so", () => {
+    for (const response of [
+      request("/", { method: "POST" }),
+      request("/assets/main-abc.js", { method: "DELETE" }),
+    ]) {
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("GET, HEAD");
+    }
+  });
+
+  test.each([
+    ["a 405", "/", "POST"],
+    ["a 404", "/assets/missing.js", "GET"],
+  ])("%s carries the security headers too", (_name, path, method) => {
+    const response = request(path, { method });
+    expect(response.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
   test("HEAD answers the headers without a body", async () => {
@@ -111,6 +125,18 @@ describe("webHandler", () => {
     expect(etag).toBeString();
     const response = request("/", { headers: { "If-None-Match": etag ?? "" } });
     expect(response.status).toBe(304);
+    expect(request("/", { headers: { "If-None-Match": `"x", ${etag}` } }).status).toBe(304);
+  });
+
+  test("the gzipped and the plain body have their own ETags", () => {
+    const gzip = { "Accept-Encoding": "gzip" };
+    const plainTag = request("/").headers.get("etag") ?? "";
+    const gzipTag = request("/", { headers: gzip }).headers.get("etag") ?? "";
+    expect(gzipTag).toBe(plainTag.replace(/"$/, '-gz"'));
+    // A tag of one representation doesn't stand for the other.
+    expect(request("/", { headers: { "If-None-Match": gzipTag } }).status).toBe(200);
+    expect(request("/", { headers: { ...gzip, "If-None-Match": plainTag } }).status).toBe(200);
+    expect(request("/", { headers: { ...gzip, "If-None-Match": gzipTag } }).status).toBe(304);
   });
 
   test("a bundle without index.html is refused", () => {
