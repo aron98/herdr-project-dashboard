@@ -28,12 +28,21 @@ Mods can't import from outside their folder at run time, so every mod folder
   `startBoardClient(client, cx, followInboxToasts(client))`; the ids already
   seen are shared between mods, so each toast goes out once.
 
+- `lib/ticket-dialog.js` (only `board-ticket`): the ticket dialog's and the
+  draft view's rules from `packages/core/ticket-dialog` (the form and the
+  change an edit makes, the engine's problems, the dependency graph, review
+  rounds and decisions, runs, history, the draft tree and Accept), which the
+  web board's Ticket and Draft pages share. `ticket.js` and `draft.js`
+  re-export them next to what is about the app only (props, Esc, the Diff
+  command, the live reload's filters).
 - `lib/workflow-editor.js` (only `board-workflow`): the workflow editor's
   model from `packages/core/workflow` (`layoutWorkflow`, the edit
-  operations, `validateWorkflow`), bundled with what it imports (zod) by
-  `Bun.build`, with a `.d.ts` that points `tsc` at the source. Which mod gets
-  which bundle is `MOD_BUNDLES` in `build.ts`. The app's script runtime has
-  no `structuredClone`, so code bundled for a mod must not use it.
+  operations, `validateWorkflow`), bundled with what it imports (zod).
+
+Each bundle is made by `Bun.build`, with a `.d.ts` that points `tsc` at the
+source. Which mod gets which bundle is `MOD_BUNDLES` in `build.ts`. The
+app's script runtime has no `structuredClone`, so code bundled for a mod
+must not use it.
 
 Edit the sources in `shared/`, never the copies, then run
 `bun run build:mods`. The copies are committed; `mods/build.test.ts` fails

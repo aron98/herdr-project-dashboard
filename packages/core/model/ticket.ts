@@ -12,8 +12,9 @@ import {
   TicketTypeSchema,
   uniqueItems,
 } from "./common.ts";
+import { AGENT_POLICIES } from "./values.ts";
 
-export const AGENT_POLICIES = ["auto", "never"] as const;
+export { AGENT_POLICIES };
 export const AgentPolicySchema = z.enum(AGENT_POLICIES);
 export type AgentPolicy = z.infer<typeof AgentPolicySchema>;
 

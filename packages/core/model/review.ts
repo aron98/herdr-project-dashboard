@@ -7,12 +7,13 @@ import {
   RiskSchema,
   TicketKeySchema,
 } from "./common.ts";
+import { SEVERITIES } from "./values.ts";
 
 export const VERDICTS = ["pass", "reject"] as const;
 export const VerdictSchema = z.enum(VERDICTS);
 export type Verdict = z.infer<typeof VerdictSchema>;
 
-export const SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
+export { SEVERITIES };
 export const SeveritySchema = z.enum(SEVERITIES);
 export type Severity = z.infer<typeof SeveritySchema>;
 
