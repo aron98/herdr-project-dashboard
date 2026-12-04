@@ -253,13 +253,22 @@ export function setSessionCookie(session: NewSession, url: URL): string {
   return cookieHeader(url, session.cookie, SESSION_TTL_MS / 1000);
 }
 
-/** `Set-Cookie` that removes the session cookie (sign-out). */
-export function clearSessionCookie(url: URL): string {
-  return cookieHeader(url, "", 0);
+/**
+ * `Set-Cookie` headers that remove the session cookie (sign-out): its name,
+ * and the name it had before it ended in the port, which a browser may still
+ * keep (D84).
+ */
+export function clearSessionCookies(url: URL): string[] {
+  const old = url.protocol === "https:" ? SECURE_SESSION_COOKIE : SESSION_COOKIE;
+  return [cookieHeader(url, "", 0), cookieHeader(url, "", 0, old)];
 }
 
-function cookieHeader(url: URL, value: string, maxAge: number): string {
-  const name = sessionCookieName(url);
+function cookieHeader(
+  url: URL,
+  value: string,
+  maxAge: number,
+  name = sessionCookieName(url),
+): string {
   const parts = [`${name}=${value}`, "Path=/", `Max-Age=${maxAge}`, "HttpOnly", "SameSite=Strict"];
   if (url.protocol === "https:") parts.push("Secure");
   return parts.join("; ");
