@@ -421,8 +421,14 @@ large screen; the web shows the same graph to look at.
 - **Unsaved edits:** the Ticket and Draft pages keep edits until Save or
   Accept, as the dialog and the draft view do. Leaving the page with edits
   (a link within the board, Back or Forward) asks on the page first, as Esc
-  does in the dialog (§3.1); another tab of the same ticket keeps them.
-  Reloading or leaving the board asks through the browser's own prompt.
+  does in the dialog (§3.1); another tab of the same ticket keeps them. A
+  comment typed for a review decision counts as an edit. While the page asks
+  about Back or Forward, the browser's history stays as it was: Stay adds no
+  entry and keeps the forward ones. Reloading or leaving the board asks
+  through the browser's own prompt.
+- **Review decisions:** the Ticket page's Review tab offers Approve, Request
+  changes and Cancel only while the ticket is in a review state (D78), and
+  otherwise says where the ticket is.
 - **Review diff:** a browser can't open a terminal on the ticket's node, so
   the Ticket page's Review tab shows the command that shows a round's diff
   (`git diff <base> <head>`, to run in the ticket's worktree) in place of

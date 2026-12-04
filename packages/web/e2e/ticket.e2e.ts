@@ -277,3 +277,103 @@ test("leaving with unsaved edits asks on the page first", async ({ page, request
   const stored = await read<Detail>(request, `/v1/tickets/${key}`);
   expect(stored.ticket.title).toBe("Keep my edits");
 });
+
+test("a held Back or Forward keeps the history as it was", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const first = await createTicket(request, slug, { title: "Lay the ground", body: "Body" });
+  const second = await createTicket(request, slug, {
+    title: "Build on it",
+    body: "Body",
+    depends_on: [first],
+  });
+  await signIn(page);
+  await open(page, `/tickets/${second}?tab=dependencies`);
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  const entries = () => page.evaluate(() => window.history.length);
+  const heading = page.getByTestId("ticket").getByRole("heading", { level: 1 });
+
+  await page
+    .locator(".related", { hasText: "Depends on" })
+    .getByRole("link", { name: first })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${first}$`));
+  const count = await entries();
+
+  // Back with edits: Stay keeps the page, and no entry is added.
+  await page.getByLabel("Title").fill("Lay the ground, edited");
+  await page.goBack();
+  await expect(question).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${first}$`));
+  await question.getByRole("button", { name: "Stay" }).click();
+  await expect(page.getByLabel("Title")).toHaveValue("Lay the ground, edited");
+  expect(await entries()).toBe(count);
+
+  // Back again, and Leave: the earlier page, with the later one still forward.
+  await page.goBack();
+  await question.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${second}\\?tab=dependencies$`));
+  await expect(heading).toContainText("Build on it");
+  expect(await entries()).toBe(count);
+
+  // Forward with edits: Stay keeps the forward entry, so Forward asks again.
+  await page.getByLabel("Depends on").fill("");
+  await page.goForward();
+  await expect(question).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${second}\\?tab=dependencies$`));
+  await question.getByRole("button", { name: "Stay" }).click();
+  expect(await entries()).toBe(count);
+  await page.goForward();
+  await question.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${first}$`));
+  await expect(page.getByLabel("Title")).toHaveValue("Lay the ground");
+  expect(await entries()).toBe(count);
+
+  // Without edits, Back goes straight on.
+  await page.goBack();
+  await expect(heading).toContainText("Build on it");
+  await expect(question).toHaveCount(0);
+});
+
+test("the decisions show only in a review state; a typed comment asks before leaving", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const waiting = await createTicket(request, slug, { title: "Not yet reviewed", body: BODY });
+  const reviewed = await createTicket(request, slug, { title: "Ready for review", body: BODY });
+  await seed(request, "review", { project: slug, key: reviewed, verdict: "pass" });
+  await signIn(page);
+
+  // A ticket that isn't waiting for a review has no decisions to make.
+  await open(page, `/tickets/${waiting}?tab=review`);
+  await expect(page.getByTestId("no-decision")).toContainText("it is in todo");
+  await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+  await expect(page.getByLabel("Comment")).toHaveCount(0);
+
+  await open(page, `/tickets/${reviewed}?tab=review`);
+  await expect(page.getByTestId("status")).toHaveText("human_review");
+  const comment = page.getByLabel("Comment");
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  await comment.fill("Half a thought");
+
+  // Other tabs of the ticket keep the comment without asking.
+  await page.getByRole("link", { name: /^History/ }).click();
+  await expect(page.getByTestId("history")).toBeVisible();
+  await expect(question).toHaveCount(0);
+  await page.getByRole("link", { name: /^Review/ }).click();
+  await expect(comment).toHaveValue("Half a thought");
+
+  // Leaving the page asks in the decision box; Stay keeps the comment.
+  const project = page.getByTestId("ticket").getByRole("link", { name: slug });
+  await project.click();
+  await expect(page.locator(".decision").getByRole("alertdialog")).toContainText(
+    "Leave without sending your comment?",
+  );
+  await question.getByRole("button", { name: "Stay" }).click();
+  await expect(comment).toHaveValue("Half a thought");
+  await expect(page).toHaveURL(new RegExp(`/tickets/${reviewed}\\?tab=review$`));
+
+  await project.click();
+  await question.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+});
