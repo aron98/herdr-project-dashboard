@@ -97,10 +97,32 @@ function Page({ children }: { children: ComponentChildren }) {
   );
 }
 
+/** Where an entry of the board's own sits in the tab's history, kept in its `history.state`. */
+function entryIndex(state: unknown): number | null {
+  const at = (state as { boardEntry?: unknown } | null)?.boardEntry;
+  return typeof at === "number" && Number.isInteger(at) ? at : null;
+}
+
+/** The index of the entry the board opened on, giving it one if it has none. */
+function firstEntry(): number {
+  const at = entryIndex(window.history.state);
+  if (at !== null) return at;
+  window.history.replaceState({ boardEntry: 0 }, "");
+  return 0;
+}
+
 /** Follows the address bar: links within the board change the page without a reload. */
 function useRoute(): [Route, (href: string) => void] {
   const read = () => parseRoute(window.location.pathname, window.location.search);
   const [route, setRoute] = useState<Route>(read);
+  // Where the page shown sits in the history (`entryIndex`).
+  const [first] = useState(firstEntry);
+  const shown = useRef(first);
+  // The page's own address, for Back or Forward to an entry without an index.
+  const here = useRef(window.location.href);
+  // The `popstate`s the board itself causes, in order: an undone Back or
+  // Forward, or the same move again once the person chose to leave.
+  const expected = useRef<("undo" | "follow")[]>([]);
   const navigate = useCallback((href: string) => {
     const url = new URL(href, window.location.href);
     if (url.origin !== window.location.origin) {
@@ -110,28 +132,70 @@ function useRoute(): [Route, (href: string) => void] {
     // A page with unsaved edits asks first (`leave.tsx`).
     leaveTo(url, () => {
       if (url.pathname + url.search !== window.location.pathname + window.location.search) {
-        window.history.pushState(null, "", url.pathname + url.search + url.hash);
+        shown.current += 1;
+        window.history.pushState(
+          { boardEntry: shown.current },
+          "",
+          url.pathname + url.search + url.hash,
+        );
       }
       setRoute(parseRoute(url.pathname, url.search));
       window.scrollTo(0, 0);
     });
   }, []);
-  // The page's own address, to go back to when Back is held.
-  const here = useRef(window.location.href);
   useEffect(() => {
     here.current = window.location.href;
   }, [route]);
   useEffect(() => {
-    const onPop = () => {
+    const onPop = (event: PopStateEvent) => {
+      const step = expected.current.shift();
+      if (step === "undo") return;
       const target = new URL(window.location.href);
-      const held = leaveTo(target, () => {
-        if (window.location.href !== target.href) {
-          window.history.pushState(null, "", target.pathname + target.search + target.hash);
-        }
+      const at = entryIndex(event.state);
+      const follow = () => {
+        if (at !== null) shown.current = at;
         setRoute(parseRoute(target.pathname, target.search));
+      };
+      if (step === "follow" || at === shown.current) {
+        follow();
+        return;
+      }
+      if (at === null) {
+        // An entry the board didn't make: how far it is isn't known, so a
+        // held move puts the page's address back as a new entry.
+        let later = false;
+        const held = leaveTo(target, () => {
+          if (later) {
+            window.history.pushState(null, "", target.pathname + target.search + target.hash);
+          }
+          follow();
+        });
+        if (held) {
+          later = true;
+          shown.current += 1;
+          window.history.pushState({ boardEntry: shown.current }, "", here.current);
+        }
+        return;
+      }
+      // Back or Forward already moved through the history. A page that
+      // holds the move asks with the history moved back the same distance
+      // (`history.go`), so no entry is added and the forward ones stay;
+      // Leave makes the same move again.
+      const distance = at - shown.current;
+      let later = false;
+      const held = leaveTo(target, () => {
+        if (!later) {
+          follow();
+          return;
+        }
+        expected.current.push("follow");
+        window.history.go(distance);
       });
-      // Back or Forward already changed the address: put the page's back while it asks.
-      if (held) window.history.pushState(null, "", here.current);
+      if (held) {
+        later = true;
+        expected.current.push("undo");
+        window.history.go(-distance);
+      }
     };
     const onClick = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0) return;
