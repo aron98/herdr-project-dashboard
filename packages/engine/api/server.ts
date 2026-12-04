@@ -68,7 +68,7 @@ import {
 } from "./session.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken } from "./token.ts";
-import { type WebHandler, webHandler } from "./web.ts";
+import { type WebHandler, webHandler, withSecurityHeaders } from "./web.ts";
 import { writeRoutes } from "./write.ts";
 
 /** The API's path prefix. */
@@ -232,11 +232,13 @@ export function createHandler(
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
   return async (request) => {
+    let isWeb = false;
     try {
       const url = new URL(request.url);
       if (url.pathname !== API_PREFIX && !url.pathname.startsWith(`${API_PREFIX}/`)) {
-        if (web) return web(request, url);
-        throw notFound(`no such endpoint: ${url.pathname}`);
+        if (!web) throw notFound(`no such endpoint: ${url.pathname}`);
+        isWeb = true;
+        return web(request, url);
       }
       // Sign-in carries the token in its body (§13.2).
       if (request.method === "POST" && url.pathname === SESSION_PATH) {
@@ -250,7 +252,8 @@ export function createHandler(
       const known = storeError(error);
       if (known) return errorResponse(known);
       if (!(error instanceof ApiError)) onError(error, request);
-      return errorResponse(error);
+      const response = errorResponse(error);
+      return isWeb ? withSecurityHeaders(response) : response;
     }
   };
 }

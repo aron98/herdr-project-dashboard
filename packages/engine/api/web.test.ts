@@ -3,7 +3,8 @@ import type { WebBundle } from "@herdr-board/web/bundle";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { type ErrorBody, errorResponse } from "./errors.ts";
-import { type EngineServer, startServer } from "./server.ts";
+import { Router } from "./router.ts";
+import { createHandler, type EngineServer, startServer } from "./server.ts";
 import { CONTENT_SECURITY_POLICY, webHandler } from "./web.ts";
 
 const TOKEN = "test-token-0123456789";
@@ -141,6 +142,63 @@ describe("webHandler", () => {
 
   test("a bundle without index.html is refused", () => {
     expect(() => webHandler({ files: {} })).toThrow("index.html");
+  });
+});
+
+describe("the server's handler with the web board", () => {
+  const boom = () => {
+    throw new Error("boom");
+  };
+
+  test("an unexpected error is thrown by the web handler, not answered there", () => {
+    const url = new URL("http://127.0.0.1:7317/");
+    // A request whose headers can't be read stands in for a bug.
+    const bad = new Request(url.href);
+    Object.defineProperty(bad, "headers", {
+      get() {
+        throw new Error("boom");
+      },
+    });
+    expect(() => handle(bad, url)).toThrow("boom");
+  });
+
+  test("an unexpected error is reported and answered 500 with the security headers", async () => {
+    const reported: unknown[] = [];
+    const handler = createHandler(
+      new Router(),
+      TOKEN,
+      (error) => reported.push(error),
+      undefined,
+      boom,
+    );
+    const response = await handler(new Request("http://127.0.0.1:7317/tickets"));
+    expect(response.status).toBe(500);
+    expect(response.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(reported).toHaveLength(1);
+    expect((reported[0] as Error).message).toBe("boom");
+  });
+
+  test("a known error from the web board isn't reported", async () => {
+    const reported: unknown[] = [];
+    const handler = createHandler(
+      new Router(),
+      TOKEN,
+      (error) => reported.push(error),
+      undefined,
+      webHandler(BUNDLE),
+    );
+    const response = await handler(new Request("http://127.0.0.1:7317/", { method: "POST" }));
+    expect(response.status).toBe(405);
+    expect(response.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+    expect(reported).toHaveLength(0);
+  });
+
+  test("errors of the API don't get the web board's headers", async () => {
+    const handler = createHandler(new Router(), TOKEN, () => {}, undefined, boom);
+    const response = await handler(new Request("http://127.0.0.1:7317/v1/nope"));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("content-security-policy")).toBeNull();
   });
 });
 
