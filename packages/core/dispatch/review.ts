@@ -206,17 +206,30 @@ type TriggerDecision = Pick<Decision, "ticket" | "decision" | "at"> &
 /**
  * The person's comment from "Request changes" (§8.4) that the ticket's next
  * implementation run works on: its latest decision (`decision`) is
- * `changes` and no review came after it. `undefined` otherwise.
+ * `changes`, no review came after it, and none of the ticket's
+ * implementation runs (of `runs`) submitted after it, so once a run has
+ * answered the comment, later runs don't quote it again. `undefined`
+ * otherwise.
  */
 export function requestedChanges(
   key: string,
   review: Pick<Review, "ticket" | "submitted"> | null | undefined,
   decision: TriggerDecision | null | undefined,
+  runs: readonly Pick<Run, "kind" | "ticket" | "submitted_at">[] = [],
 ): string | undefined {
   if (!decision || decision.ticket !== key || decision.decision !== "changes") return undefined;
-  if (review && review.ticket === key && Date.parse(review.submitted) > Date.parse(decision.at)) {
+  const at = Date.parse(decision.at);
+  if (review && review.ticket === key && Date.parse(review.submitted) > at) {
     return undefined;
   }
+  const answered = runs.some(
+    (r) =>
+      r.kind === "implement" &&
+      r.ticket === key &&
+      r.submitted_at !== undefined &&
+      Date.parse(r.submitted_at) > at,
+  );
+  if (answered) return undefined;
   return decision.comment ?? "";
 }
 

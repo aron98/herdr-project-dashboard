@@ -1743,7 +1743,8 @@ ticket is in an `active` state, isn't `agent: never`, its latest decision
 is `changes` with no review submitted since, and none of its
 implementation runs started since that decision. Its `.board/ticket.md`
 and its task (`{{human.comment}}`, §12.3) quote the comment, with the
-latest review's findings when that review rejected. Each request gets one
+latest review's findings when that review rejected; once an implementation
+run has submitted after the decision, later runs no longer quote it (D?). Each request gets one
 rework run; the review that follows it counts as a further round, so a
 ticket that had used up its rounds comes back to human review after one
 more rejection.

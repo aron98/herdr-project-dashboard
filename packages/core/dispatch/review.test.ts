@@ -357,6 +357,28 @@ describe("Request changes (§8.4)", () => {
     expect(requestedChanges("DASH-2", exhausted, changes)).toBeUndefined();
   });
 
+  test("an implementation run that submitted after the request answered it", () => {
+    const run = (submitted_at?: string) => ({
+      kind: "implement" as const,
+      ticket: "DASH-1",
+      ...(submitted_at !== undefined ? { submitted_at } : {}),
+    });
+    const after = "2026-12-01T14:00:00.000Z";
+    // The rework run still working (or failed before submitting) quotes it.
+    expect(requestedChanges("DASH-1", exhausted, changes, [run()])).toBe("Use the event feed.");
+    expect(requestedChanges("DASH-1", exhausted, changes, [run(REVIEWED)])).toBe(
+      "Use the event feed.",
+    );
+    // Once a run submitted after it, later runs no longer quote it.
+    expect(requestedChanges("DASH-1", exhausted, changes, [run(after)])).toBeUndefined();
+    expect(
+      requestedChanges("DASH-1", exhausted, changes, [{ ...run(after), ticket: "DASH-2" }]),
+    ).toBe("Use the event feed.");
+    expect(
+      requestedChanges("DASH-1", exhausted, changes, [{ ...run(after), kind: "review" }]),
+    ).toBe("Use the event feed.");
+  });
+
   test("not outside an active state or for agent: never", () => {
     for (const status of ["human_review", "done", "cancelled"]) {
       expect(reworkNeeded({ ...ticket, status }, DEFAULT_WORKFLOW, [], exhausted, 3, changes)).toBe(

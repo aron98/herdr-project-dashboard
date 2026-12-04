@@ -307,6 +307,7 @@ function promptContext(store: Store, project: Project, ticket: Ticket): PromptCo
     ticket.key,
     latest,
     latestDecision(store.decisions(project.slug), ticket.key),
+    store.runs(),
   );
   return {
     kind: "implement",
