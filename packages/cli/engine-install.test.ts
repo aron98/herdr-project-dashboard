@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { clientUrl, startScript, targetFor } from "./commands/engine-install.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
@@ -103,6 +103,7 @@ function cli(args: string[], fetchOverride?: typeof fetch) {
   const ran: { argv: readonly string[]; input?: string }[] = [];
   const built: string[] = [];
   const outdirs: string[] = [];
+  const builds: { argv: string[]; stdout: "inherit" | 2 }[] = [];
   const exec = async (
     argv: readonly string[],
     opts: { input?: string } = {},
@@ -158,15 +159,25 @@ function cli(args: string[], fetchOverride?: typeof fetch) {
       startTimeoutMs: 2_000,
       startPollMs: 10,
       ...(fetchOverride ? { fetch: fetchOverride } : {}),
-      buildEngine: async (target, outdir) => {
+      // `bun build`, through the real compileEngine: it writes the binary and
+      // prints its progress where it is told, the CLI's stdout when inherited.
+      spawnBuild: (argv, options) => {
+        const arg = (name: string) =>
+          (argv.find((a) => a.startsWith(`--${name}=`)) as string).slice(name.length + 3);
+        const target = arg("target").replace(/^bun-/, "");
+        const outfile = arg("outfile");
         built.push(target);
-        outdirs.push(outdir);
-        const path = join(outdir, `board-engine-${target}`);
-        await writeFile(path, "#!/bin/sh\necho 0.0.0\n", { mode: 0o755 });
-        return path;
+        outdirs.push(dirname(outfile));
+        builds.push({ argv, stdout: options.stdout });
+        const progress = `[12ms] bundle 1 modules\n[34ms] compile ${outfile} ${target}`;
+        if (options.stdout === "inherit") out.push(progress);
+        else err.push(progress);
+        return {
+          exited: writeFile(outfile, "#!/bin/sh\necho 0.0.0\n", { mode: 0o755 }).then(() => 0),
+        };
       },
     });
-  return { run, out, err, ran, built, outdirs, text: () => out.join("\n") };
+  return { run, out, err, ran, built, outdirs, builds, text: () => out.join("\n") };
 }
 
 describe("board engine install --on <node>", () => {
@@ -296,6 +307,10 @@ describe("board engine install --on <node>", () => {
     expect(t.outdirs).toHaveLength(1);
     expect(await lstat(t.outdirs[0] as string).catch(() => null)).toBeNull();
     expect(await readFile(node(".local/bin/board-engine"), "utf8")).toContain("0.0.0");
+    // compileEngine sends `bun build`'s progress to stderr, so stdout is one answer.
+    expect(t.builds.map((b) => b.stdout)).toEqual([2]);
+    expect(t.builds[0]?.argv).toContain("--target=bun-linux-x64");
+    expect(t.err.join("\n")).toContain("compile ");
     expect(t.out).toHaveLength(1);
     expect(JSON.parse(t.out[0] as string)).toMatchObject({ version: "0.0.0", binary: "copied" });
   });

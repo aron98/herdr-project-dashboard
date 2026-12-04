@@ -31,6 +31,7 @@ import {
   parseGlobalConfig,
 } from "@herdr-board/core";
 import { ENGINE_VERSION } from "@herdr-board/engine";
+import type { BuildOptions } from "@herdr-board/engine/build";
 import { expandHome, resolveBind } from "@herdr-board/engine/main";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
@@ -511,7 +512,7 @@ async function engineBinary(
   say(`Compiling board-engine ${ENGINE_VERSION} for ${target} …`);
   const outdir = await mkdtemp(join(tmpdir(), "board-engine-"));
   try {
-    return { bin: await (context.buildEngine ?? compileEngine)(target, outdir), outdir };
+    return { bin: await compileEngine(target, outdir, context.spawnBuild), outdir };
   } catch (error) {
     await rm(outdir, { recursive: true, force: true });
     throw error;
@@ -523,13 +524,18 @@ async function engineBinary(
  * `bun build`'s progress goes to stderr, so stdout stays the answer
  * (`--json`).
  */
-async function compileEngine(target: EngineTarget, outdir: string): Promise<string> {
+export async function compileEngine(
+  target: EngineTarget,
+  outdir: string,
+  spawn?: BuildOptions["spawn"],
+): Promise<string> {
   const { build } = await import("@herdr-board/engine/build");
   const [path] = await build({
     version: ENGINE_VERSION,
     targets: [target],
     outdir,
     progress: "stderr",
+    ...(spawn ? { spawn } : {}),
   });
   if (!path) throw new CliError(`compiling board-engine for ${target} gave no binary`);
   return path;
