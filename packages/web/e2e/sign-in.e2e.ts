@@ -19,11 +19,13 @@ test("signing in with the human token opens the board and survives a reload", as
 test("the browser keeps a session cookie scripts can't read, never the token", async ({
   page,
   context,
+  baseURL,
 }) => {
   await signIn(page);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
   const [cookie] = await context.cookies();
-  expect(cookie?.name).toBe("board_session");
+  // Named after the engine's port, so engines on one host keep their own.
+  expect(cookie?.name).toBe(`board_session_${new URL(baseURL ?? "").port}`);
   expect(cookie?.httpOnly).toBe(true);
   expect(cookie?.sameSite).toBe("Strict");
   expect(cookie?.value).not.toContain(E2E_TOKEN);
@@ -51,7 +53,7 @@ test("signing out ends the session", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in");
 });
 
-test("a page on another origin can't change anything with the session", async ({
+test("a page on another origin of the same site can't change anything with the session", async ({
   page,
   baseURL,
   request,
@@ -59,13 +61,18 @@ test("a page on another origin can't change anything with the session", async ({
   await signIn(page);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
   const board = new URL(baseURL ?? "");
-  // Another site's page, served by Playwright itself.
-  const other = "http://other.example/";
+  // A page on the same host, another port: the same site, so the browser
+  // sends the `SameSite=Strict` cookie with its request, and only the
+  // engine's origin check refuses it. Served by Playwright itself.
+  const other = `${board.protocol}//${board.hostname}:${Number(board.port) + 1}/`;
   await page.route(`${other}**`, (route) =>
     route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Other</title>" }),
   );
   await page.goto(other);
   const slug = `x${Date.now().toString(36)}${test.info().project.name.replace(/\W/g, "")}`;
+  const sent = page.waitForRequest(
+    (r) => r.url().endsWith("/v1/projects") && r.method() === "POST",
+  );
   await page.evaluate(
     async ({ url, slug }) => {
       await fetch(url, {
@@ -78,6 +85,9 @@ test("a page on another origin can't change anything with the session", async ({
     },
     { url: new URL("/v1/projects", board).href, slug },
   );
+  // The cookie went with it: SameSite didn't stop it, the origin check did.
+  const headers = await (await sent).allHeaders();
+  expect(headers.cookie ?? "").toContain(`board_session_${board.port}=`);
   const projects = await request.get("/v1/projects", {
     headers: { Authorization: `Bearer ${E2E_TOKEN}` },
   });

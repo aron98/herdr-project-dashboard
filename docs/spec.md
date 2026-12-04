@@ -2276,8 +2276,9 @@ and wait a second before reconnecting.
   `POST /v1/session` (`{"token": "…"}`), which must come from the engine's
   own origin. The engine answers with a session cookie (`HttpOnly`,
   `SameSite=Strict`, `Path=/`, `Secure` over HTTPS, valid 30 days; named
-  `__Host-board_session` over HTTPS, else `board_session`) and the browser never
-  stores the token. The engine keeps only a keyed hash of each session (an
+  `__Host-board_session_<port>` over HTTPS, else `board_session_<port>`,
+  since browsers keep cookies by host and not by port, so two engines on one
+  host keep their own) and the browser never stores the token. The engine keeps only a keyed hash of each session (an
   HMAC with the human token), in `~/.config/herdr-board/sessions.json` (mode
   `0600`), so sessions survive a restart. Requests with the cookie are
   treated like the human token, except that they can't rotate it.
@@ -2287,7 +2288,8 @@ and wait a second before reconnecting.
   WebSocket upgrades with a cookie are accepted only from that origin, and
   then need no token in their first message. Requests with a bearer token
   aren't checked for `Origin`. `DELETE /v1/session` signs out and closes the
-  session's WebSockets.
+  session's WebSockets; a session that expires has its WebSockets closed
+  within a minute (close code 1008).
 - **Rotating the token:** `board token rotate` calls `POST /v1/token/rotate`
   (the human token as a bearer token only), so it works from any machine
   that reaches the engine. The engine writes a new human token to its token

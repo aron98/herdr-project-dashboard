@@ -22,12 +22,15 @@ export const SESSIONS_FILE = "sessions.json";
 /** How long a session lasts: 30 days (§13.2). */
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** The session cookie's name over plain HTTP. */
+/**
+ * The session cookie's name over plain HTTP, before its port
+ * ({@link sessionCookieName}).
+ */
 export const SESSION_COOKIE = "board_session";
 
 /**
- * Its name over HTTPS. The `__Host-` prefix makes browsers insist on
- * `Secure`, `Path=/` and no `Domain`, so no other host can set it.
+ * Its name over HTTPS, before its port. The `__Host-` prefix makes browsers
+ * insist on `Secure`, `Path=/` and no `Domain`, so no other host can set it.
  */
 export const SECURE_SESSION_COOKIE = "__Host-board_session";
 
@@ -215,16 +218,23 @@ export class HumanAuth {
   }
 }
 
-/** The session cookie's name: `__Host-` prefixed over HTTPS. */
-export function sessionCookieName(secure: boolean): string {
-  return secure ? SECURE_SESSION_COOKIE : SESSION_COOKIE;
+/**
+ * The session cookie's name for requests to `url`: `__Host-` prefixed over
+ * HTTPS, and ending in the port, as `board_session_7317`. Browsers keep
+ * cookies by host, not by port, so two engines on one host would otherwise
+ * replace each other's cookie and sign each other out.
+ */
+export function sessionCookieName(url: URL): string {
+  const secure = url.protocol === "https:";
+  const port = url.port !== "" ? url.port : secure ? "443" : "80";
+  return `${secure ? SECURE_SESSION_COOKIE : SESSION_COOKIE}_${port}`;
 }
 
-/** The session cookie's value in a request, if it has one. */
-export function sessionCookie(request: Request, secure: boolean): string | undefined {
+/** The session cookie's value in a request to `url`, if it has one. */
+export function sessionCookie(request: Request, url: URL): string | undefined {
   const header = request.headers.get("cookie");
   if (!header) return undefined;
-  const name = sessionCookieName(secure);
+  const name = sessionCookieName(url);
   for (const part of header.split(";")) {
     const at = part.indexOf("=");
     if (at < 0) continue;
@@ -239,18 +249,19 @@ export function sessionCookie(request: Request, secure: boolean): string | undef
  * `Set-Cookie` for a new session (§13.2): `HttpOnly`, `SameSite=Strict`,
  * `Secure` over HTTPS, kept by the browser as long as the session lasts.
  */
-export function setSessionCookie(session: NewSession, secure: boolean): string {
-  return cookieHeader(sessionCookieName(secure), session.cookie, SESSION_TTL_MS / 1000, secure);
+export function setSessionCookie(session: NewSession, url: URL): string {
+  return cookieHeader(url, session.cookie, SESSION_TTL_MS / 1000);
 }
 
 /** `Set-Cookie` that removes the session cookie (sign-out). */
-export function clearSessionCookie(secure: boolean): string {
-  return cookieHeader(sessionCookieName(secure), "", 0, secure);
+export function clearSessionCookie(url: URL): string {
+  return cookieHeader(url, "", 0);
 }
 
-function cookieHeader(name: string, value: string, maxAge: number, secure: boolean): string {
+function cookieHeader(url: URL, value: string, maxAge: number): string {
+  const name = sessionCookieName(url);
   const parts = [`${name}=${value}`, "Path=/", `Max-Age=${maxAge}`, "HttpOnly", "SameSite=Strict"];
-  if (secure) parts.push("Secure");
+  if (url.protocol === "https:") parts.push("Secure");
   return parts.join("; ");
 }
 

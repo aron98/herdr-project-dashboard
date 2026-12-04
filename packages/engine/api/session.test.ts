@@ -20,6 +20,7 @@ import {
   SESSION_COOKIE,
   SESSION_TTL_MS,
   sessionCookie,
+  sessionCookieName,
 } from "./session.ts";
 
 const TOKEN = "test-token-0123456789";
@@ -68,6 +69,12 @@ function origin(): string {
   return server.url.origin;
 }
 
+/** The session cookie's name on the running server: `board_session_<port>`. */
+function cookieName(): string {
+  if (!server) throw new Error("start the server first");
+  return sessionCookieName(server.url);
+}
+
 function call(path: string, init: RequestInit = {}): Promise<Response> {
   if (!server) throw new Error("start the server first");
   return fetch(new URL(path, server.url), init);
@@ -102,7 +109,7 @@ describe("POST /v1/session (sign-in)", () => {
     const body = (await response.json()) as { expires_at: string };
     expect(Date.parse(body.expires_at) - Date.now()).toBeGreaterThan(SESSION_TTL_MS - 60_000);
     const cookie = response.headers.get("set-cookie") ?? "";
-    expect(cookie).toStartWith(`${SESSION_COOKIE}=`);
+    expect(cookie).toStartWith(`${SESSION_COOKIE}_${server?.port}=`);
     const flags = cookie.split(";").map((part) => part.trim());
     expect(flags).toContain("HttpOnly");
     expect(flags).toContain("SameSite=Strict");
@@ -170,7 +177,8 @@ describe("POST /v1/session (sign-in)", () => {
 
   test("an unknown or ended session cookie is a 401", async () => {
     await start();
-    for (const cookie of [`${SESSION_COOKIE}=forged`, `${SECURE_SESSION_COOKIE}=forged`]) {
+    const port = server?.port;
+    for (const cookie of [`${cookieName()}=forged`, `${SECURE_SESSION_COOKIE}_${port}=forged`]) {
       const response = await call("/v1/health", { headers: { Cookie: cookie } });
       expect(response.status).toBe(401);
     }
@@ -238,7 +246,7 @@ describe("DELETE /v1/session (sign-out)", () => {
     });
     expect(response.status).toBe(204);
     const cleared = response.headers.get("set-cookie") ?? "";
-    expect(cleared).toStartWith(`${SESSION_COOKIE}=;`);
+    expect(cleared).toStartWith(`${cookieName()}=;`);
     expect(cleared).toContain("Max-Age=0");
     expect((await call("/v1/health", { headers: { Cookie: cookie } })).status).toBe(401);
   });
@@ -321,7 +329,7 @@ describe("WebSocket upgrades", () => {
   test("an upgrade with a forged cookie from another origin is refused too", async () => {
     await start();
     const response = await upgrade("/v1/events/ws", {
-      Cookie: `${SESSION_COOKIE}=forged`,
+      Cookie: `${cookieName()}=forged`,
       Origin: EVIL,
     });
     expect(response.status).toBe(403);
@@ -357,7 +365,7 @@ describe("WebSocket upgrades", () => {
   test("a socket with an ended session must send the token", async () => {
     await start();
     const socket = openSocket("/v1/events/ws", {
-      Cookie: `${SESSION_COOKIE}=forged`,
+      Cookie: `${cookieName()}=forged`,
       Origin: origin(),
     });
     expect(await socket.opened).toBe(true);
@@ -374,6 +382,30 @@ describe("WebSocket upgrades", () => {
     await socket.message();
     await call("/v1/session", { method: "DELETE", headers: { Cookie: cookie, Origin: origin() } });
     expect(await socket.closed).toEqual({ code: WS_CLOSE_POLICY, reason: "signed out" });
+  });
+
+  test("a session that expires closes its open sockets", async () => {
+    let now = Date.now();
+    // Sessions follow a clock the test moves.
+    await start({
+      humanToken: new HumanAuth({ token: TOKEN, now: () => new Date(now) }),
+      sessionCheckMs: 20,
+    });
+    const cookie = await signIn();
+    const feed = openSocket("/v1/events/ws", { Cookie: cookie, Origin: origin() });
+    expect(await feed.opened).toBe(true);
+    feed.ws.send("{}");
+    await feed.message();
+    const bearer = openSocket("/v1/events/ws", {});
+    expect(await bearer.opened).toBe(true);
+    bearer.ws.send(JSON.stringify({ token: TOKEN }));
+    await bearer.message();
+
+    now += SESSION_TTL_MS + 1;
+    expect(await feed.closed).toEqual({ code: WS_CLOSE_POLICY, reason: "the session expired" });
+    // A socket with the token itself stays.
+    await Bun.sleep(60);
+    expect(bearer.ws.readyState).toBe(WebSocket.OPEN);
   });
 });
 
@@ -511,14 +543,51 @@ describe("HumanAuth", () => {
 });
 
 test("the cookie is read by its exact name", () => {
+  const plain = new URL("http://127.0.0.1:7317/");
+  const secure = new URL("https://homelab.example:7317/");
   const request = (cookie: string) =>
     new Request("http://127.0.0.1/", { headers: { Cookie: cookie } });
-  expect(sessionCookie(request(`a=1; ${SESSION_COOKIE}=v; b=2`), false)).toBe("v");
-  expect(sessionCookie(request(`x${SESSION_COOKIE}=v`), false)).toBeUndefined();
-  expect(sessionCookie(request(`${SESSION_COOKIE}=`), false)).toBeUndefined();
+  const name = `${SESSION_COOKIE}_7317`;
+  expect(sessionCookie(request(`a=1; ${name}=v; b=2`), plain)).toBe("v");
+  expect(sessionCookie(request(`x${name}=v`), plain)).toBeUndefined();
+  expect(sessionCookie(request(`${name}=`), plain)).toBeUndefined();
+  expect(sessionCookie(request(`${SESSION_COOKIE}=v`), plain)).toBeUndefined();
   // Over HTTPS only the __Host- cookie counts, which only a secure page could set.
-  expect(sessionCookie(request(`${SESSION_COOKIE}=v`), true)).toBeUndefined();
-  expect(sessionCookie(request(`${SECURE_SESSION_COOKIE}=v`), true)).toBe("v");
+  expect(sessionCookie(request(`${name}=v`), secure)).toBeUndefined();
+  expect(sessionCookie(request(`${SECURE_SESSION_COOKIE}_7317=v`), secure)).toBe("v");
+});
+
+test("the cookie's name ends in the port, so engines on one host keep their own", () => {
+  // Browsers keep cookies by host, whatever the port.
+  expect(sessionCookieName(new URL("http://127.0.0.1:7317/"))).toBe("board_session_7317");
+  expect(sessionCookieName(new URL("http://127.0.0.1:7318/"))).toBe("board_session_7318");
+  expect(sessionCookieName(new URL("http://homelab/"))).toBe("board_session_80");
+  expect(sessionCookieName(new URL("https://homelab/"))).toBe("__Host-board_session_443");
+  expect(sessionCookieName(new URL("https://homelab:7317/"))).toBe("__Host-board_session_7317");
+});
+
+test("two engines on one host don't sign each other out", async () => {
+  const first = await start();
+  const firstCookie = await signIn();
+  const secondStore = await Store.open({ dataDir: join(dir, "data-2"), watch: false });
+  const second = startServer({ store: secondStore, humanToken: TOKEN, bind: "127.0.0.1:0" });
+  try {
+    const signedIn = await fetch(new URL("/v1/session", second.url), {
+      method: "POST",
+      headers: { Origin: second.url.origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ token: TOKEN }),
+    });
+    const secondCookie = (signedIn.headers.get("set-cookie") ?? "").split(";")[0] as string;
+    expect(secondCookie.split("=")[0]).not.toBe(firstCookie.split("=")[0]);
+    // The browser sends both cookies to both engines; each finds its own.
+    const both = `${firstCookie}; ${secondCookie}`;
+    const health = (url: URL) => fetch(new URL("/v1/health", url), { headers: { Cookie: both } });
+    expect((await health(first.url)).status).toBe(200);
+    expect((await health(second.url)).status).toBe(200);
+  } finally {
+    await second.stop();
+    await secondStore.close();
+  }
 });
 
 describe("over HTTPS", () => {
@@ -572,7 +641,7 @@ describe("over HTTPS", () => {
     });
     expect(response.status).toBe(200);
     const cookie = response.headers.get("set-cookie") ?? "";
-    expect(cookie).toStartWith(`${SECURE_SESSION_COOKIE}=`);
+    expect(cookie).toStartWith(`${SECURE_SESSION_COOKIE}_${s.port}=`);
     expect(cookie.split(";").map((p) => p.trim())).toContain("Secure");
     const health = await fetch(new URL("/v1/health", s.url), {
       headers: { Cookie: cookie.split(";")[0] as string },
