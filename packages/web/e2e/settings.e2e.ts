@@ -44,7 +44,9 @@ test("lists the nodes with their roles, reachability and agents", async ({ page 
   await openSettings(page);
   const self = page.getByTestId("node-self");
   await expect(self).toContainText("Connected");
-  await expect(self).toContainText("control, worker · 0 running");
+  // Other specs start agent runs on `self` in parallel (agent.e2e.ts), so
+  // only the form of its count is fixed here.
+  await expect(self).toContainText(/control, worker · \d+ running/);
   await expect(self).toHaveClass(/tone-ok/);
 
   const gpu = page.getByTestId("node-gpu-box");
