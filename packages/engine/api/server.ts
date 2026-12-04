@@ -60,7 +60,7 @@ import { type Caller, type Match, Router } from "./router.ts";
 import { runRoutes } from "./runs.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import {
-  clearSessionCookie,
+  clearSessionCookies,
   HumanAuth,
   requireOwnOrigin,
   sessionCookie,
@@ -308,13 +308,9 @@ function authRoutes(auth: HumanAuth): Router {
     if (caller?.type === "human" && caller.session !== undefined) {
       await auth.signOut(caller.session);
     }
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Set-Cookie": clearSessionCookie(url),
-        "Cache-Control": "no-store",
-      },
-    });
+    const headers = new Headers({ "Cache-Control": "no-store" });
+    for (const cookie of clearSessionCookies(url)) headers.append("Set-Cookie", cookie);
+    return new Response(null, { status: 204, headers });
   });
   router.post(ROTATE_PATH, async ({ caller }) => {
     // The web board never holds the token, so it can't be given a new one.

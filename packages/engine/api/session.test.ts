@@ -245,9 +245,12 @@ describe("DELETE /v1/session (sign-out)", () => {
       headers: { Cookie: cookie, Origin: origin() },
     });
     expect(response.status).toBe(204);
-    const cleared = response.headers.get("set-cookie") ?? "";
-    expect(cleared).toStartWith(`${cookieName()}=;`);
-    expect(cleared).toContain("Max-Age=0");
+    const cleared = response.headers.getSetCookie();
+    expect(cleared[0]).toStartWith(`${cookieName()}=;`);
+    expect(cleared[0]).toContain("Max-Age=0");
+    // The name it had before it ended in the port goes too.
+    expect(cleared[1]).toStartWith(`${SESSION_COOKIE}=;`);
+    expect(cleared[1]).toContain("Max-Age=0");
     expect((await call("/v1/health", { headers: { Cookie: cookie } })).status).toBe(401);
   });
 
