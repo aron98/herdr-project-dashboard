@@ -11,6 +11,7 @@ import {
   createProject,
   createTicket,
   expectNoSidewaysScroll,
+  isPhone,
   open,
   read,
   seed,
@@ -552,4 +553,63 @@ test("signing out with unsaved edits asks first; a session ended elsewhere frees
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in");
   await page.goBack();
   expect(dialogs).toEqual([]);
+});
+
+/** Makes the engine's `GET` of a ticket come back changed by `change`. */
+async function alterTicket(
+  page: Page,
+  key: string,
+  change: (detail: Record<string, unknown>) => void,
+) {
+  await page.route(`**/v1/tickets/${key}`, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const detail = (await response.json()) as Record<string, unknown>;
+    change(detail);
+    await route.fulfill({ response, json: detail });
+  });
+}
+
+test("a body that fails to draw is shown as written; the rest of the page stays", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Odd comment", body: BODY });
+  // A comment that isn't text makes the markdown view throw.
+  await alterTicket(page, key, (detail) => {
+    detail.decisions = [
+      { number: 1, at: "2026-12-01T10:00:00Z", decision: "approve", round: null, comment: 42 },
+    ];
+  });
+  await signIn(page);
+  await open(page, `/tickets/${key}?tab=review`);
+
+  const decisions = page.locator(".decisions");
+  await expect(decisions.getByTestId("markdown-plain")).toHaveText("42");
+  await expect(page.getByTestId("ticket").getByRole("heading", { level: 1 })).toContainText(
+    "Odd comment",
+  );
+  await expect(page.getByTestId("page-failed")).toHaveCount(0);
+});
+
+test("a page that fails to draw says so, and other pages still work", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Broken labels", body: BODY });
+  // Labels that aren't a list make the Ticket page throw.
+  await alterTicket(page, key, (detail) => {
+    (detail.ticket as Record<string, unknown>).labels = 5;
+  });
+  await signIn(page);
+  await open(page, `/projects/${slug}`);
+  if (isPhone(page)) await page.getByTestId("tab-todo").click();
+  await page.getByTestId(`card-${key}`).getByRole("link").click();
+
+  await expect(page.getByTestId("page-failed")).toBeVisible();
+  await expect(page.getByTestId("ticket")).toHaveCount(0);
+
+  // Back to the board within the app: the error is cleared.
+  await page.goBack();
+  await expect(page.getByTestId(`card-${key}`)).toBeVisible();
+  await expect(page.getByTestId("page-failed")).toHaveCount(0);
 });

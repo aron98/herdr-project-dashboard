@@ -16,6 +16,11 @@ export async function signIn(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
 }
 
+/** Whether the test runs in a phone viewport (narrower than 640 px). */
+export function isPhone(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 0) < 640;
+}
+
 /** Opens an address of the board; the session cookie keeps the page signed in. */
 export async function open(page: Page, path: string): Promise<void> {
   await page.goto(path);
