@@ -10,10 +10,16 @@
  *
  * Bodies come from agents, so the parser is bounded: it reads at most
  * {@link MAX_SOURCE} characters as markdown (the rest is shown as plain
- * text), nests quotes, lists and inline spans at most {@link MAX_DEPTH}
- * deep (deeper ones are shown as plain text), and reads each run of
- * delimiters, run of backticks and bracket once, never rescanning the rest
- * of the text, so its work grows linearly with the text, whatever its shape.
+ * text), and nests quotes, lists and inline spans at most {@link MAX_DEPTH}
+ * deep (deeper ones are shown as plain text). Its work grows linearly with
+ * the text, whatever its shape, by construction:
+ * - It uses no regular expressions. Every scan is a hand-written loop that
+ *   moves forward and tests one character at a time, so nothing backtracks.
+ * - Each run of delimiters, run of backticks and bracket is read once, and
+ *   what a failed scan found is kept, so no scan reads the rest of the text
+ *   again for the same question (see {@link Scans}).
+ * - Every scan adds the characters it reads to a counter, a scan that gives
+ *   up included, so tests can check the bound ({@link markdownWork}).
  */
 
 /** The most characters read as markdown; the rest of a body is plain text. */
@@ -44,15 +50,135 @@ export type Block =
   | { type: "list"; ordered: boolean; start: number; items: ListItem[] }
   | { type: "rule" };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)/;
-const QUOTE = /^ {0,3}>\s?/;
-const BULLET = /^( {0,3})([-*+])(\s+|$)/;
-const ORDERED = /^( {0,3})(\d{1,9})([.)])(\s+|$)/;
-const TASK = /^\[([ xX])\](?:\s+|$)/;
+/**
+ * The work the parser has done: characters read, scanned and copied, and
+ * turns of its loops. Every scan adds what it read, whether it found what it
+ * looked for or not. Tests read it ({@link markdownWork}) to check that the
+ * work grows linearly with the text, whatever its shape.
+ */
+let work = 0;
+
+/** How much work parsing `source` takes, in the parser's own steps (for tests). */
+export function markdownWork(source: string): number {
+  work = 0;
+  parseMarkdown(source);
+  return work;
+}
+
+/** Whether `ch` is white space, as `\s` in a regular expression. */
+function isSpace(ch: string | undefined): boolean {
+  if (ch === undefined) return false;
+  const c = ch.charCodeAt(0);
+  return (
+    c === 0x20 ||
+    (c >= 0x09 && c <= 0x0d) ||
+    c === 0xa0 ||
+    c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 ||
+    c === 0x2029 ||
+    c === 0x202f ||
+    c === 0x205f ||
+    c === 0x3000 ||
+    c === 0xfeff
+  );
+}
+
+/** Whether `ch` is a word character, as `\w`: a letter, digit or `_`. */
+function isWord(ch: string | undefined): boolean {
+  if (ch === undefined) return false;
+  const c = ch.charCodeAt(0);
+  return (
+    (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f
+  );
+}
+
+function isDigit(ch: string | undefined): boolean {
+  return ch !== undefined && ch >= "0" && ch <= "9";
+}
+
+/** Where the white space from `from` on ends. */
+function skipSpaces(text: string, from: number): number {
+  let i = from;
+  while (i < text.length && isSpace(text[i])) i++;
+  work += i - from + 1;
+  return i;
+}
+
+/** Up to three leading spaces, as a block marker may have: where they end. */
+function markerIndent(line: string): number {
+  let i = 0;
+  while (i < 3 && line[i] === " ") i++;
+  work += i + 1;
+  return i;
+}
+
+/** Whether a line is empty or white space only. */
+function isBlank(line: string): boolean {
+  return skipSpaces(line, 0) === line.length;
+}
+
+/** A line without the white space around it. */
+function trimmed(line: string): string {
+  work += line.length;
+  return line.trim();
+}
+
+/** A fence line (```` ```ts ```` or `~~~`): its marker and the language after it. */
+function fenceOf(line: string): { marker: string; lang: string } | null {
+  const i = markerIndent(line);
+  const c = line[i];
+  if (c !== "`" && c !== "~") return null;
+  let k = i;
+  while (line[k] === c) k++;
+  work += k - i;
+  if (k - i < 3) return null;
+  const from = skipSpaces(line, k);
+  let end = from;
+  while (end < line.length && line[end] !== "`" && !isSpace(line[end])) end++;
+  work += end - from;
+  return { marker: line.slice(i, k), lang: line.slice(from, end) };
+}
+
+/** Whether a line closes a fence opened with `marker`. */
+function closesFence(line: string, marker: string): boolean {
+  const at = skipSpaces(line, 0);
+  work += Math.min(marker.length, line.length - at);
+  return line.startsWith(marker, at);
+}
+
+/** For a quote line (`> text`), where its text starts; else -1. */
+function quoteOf(line: string): number {
+  const i = markerIndent(line);
+  if (line[i] !== ">") return -1;
+  return isSpace(line[i + 1]) ? i + 2 : i + 1;
+}
+
+/**
+ * After a list marker ending at `at`: where the item's text starts (past the
+ * white space), or -1 when neither white space nor the line's end follows.
+ */
+function afterMarker(line: string, at: number): number {
+  if (at === line.length) return at;
+  if (!isSpace(line[at])) return -1;
+  return skipSpaces(line, at);
+}
+
+/** A task box (`[ ]`, `[x]`) at the start of an item: whether it's ticked, and its length. */
+function taskOf(text: string): { done: boolean; length: number } | null {
+  work += 4;
+  const box = text[1];
+  if (text[0] !== "[" || (box !== " " && box !== "x" && box !== "X") || text[2] !== "]") {
+    return null;
+  }
+  const end = afterMarker(text, 3);
+  return end === -1 ? null : { done: box !== " ", length: end };
+}
 
 /** Parses markdown into blocks. */
 export function parseMarkdown(source: string): Block[] {
-  const text = source.replace(/\r\n?/g, "\n");
+  work += source.length;
+  const text = source.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   let head = text;
   let rest = "";
   if (text.length > MAX_SOURCE) {
@@ -62,7 +188,8 @@ export function parseMarkdown(source: string): Block[] {
     head = text.slice(0, at);
     rest = text.slice(at).trim();
   }
-  const blocks = parseBlocks(head.replace(/\t/g, "    ").split("\n"), 0);
+  work += 2 * head.length;
+  const blocks = parseBlocks(head.replaceAll("\t", "    ").split("\n"), 0);
   if (rest !== "") blocks.push(plain(rest));
   return blocks;
 }
@@ -74,28 +201,30 @@ function plain(text: string): Block {
 
 function parseBlocks(lines: readonly string[], depth: number): Block[] {
   if (depth >= MAX_DEPTH) {
-    const text = lines.join("\n").trim();
+    const text = trimmed(lines.join("\n"));
     return text === "" ? [] : [plain(text)];
   }
   const blocks: Block[] = [];
   let i = 0;
   while (i < lines.length) {
+    work++;
     const line = lines[i] as string;
-    if (line.trim() === "") {
+    if (isBlank(line)) {
       i++;
       continue;
     }
-    const fence = FENCE.exec(line);
+    const fence = fenceOf(line);
     if (fence) {
-      const marker = fence[1] as string;
       const body: string[] = [];
       i++;
-      while (i < lines.length && !(lines[i] as string).trim().startsWith(marker)) {
+      while (i < lines.length && !closesFence(lines[i] as string, fence.marker)) {
         body.push(lines[i] as string);
         i++;
       }
       i++; // the closing fence, if any
-      blocks.push({ type: "code", lang: fence[2] ?? "", text: body.join("\n") });
+      const text = body.join("\n");
+      work += text.length;
+      blocks.push({ type: "code", lang: fence.lang, text });
       continue;
     }
     const heading = headingOf(line);
@@ -109,10 +238,16 @@ function parseBlocks(lines: readonly string[], depth: number): Block[] {
       i++;
       continue;
     }
-    if (QUOTE.test(line)) {
+    if (quoteOf(line) !== -1) {
       const body: string[] = [];
-      while (i < lines.length && QUOTE.test(lines[i] as string)) {
-        body.push((lines[i] as string).replace(QUOTE, ""));
+      for (
+        let at = quoteOf(line);
+        at !== -1;
+        at = i < lines.length ? quoteOf(lines[i] as string) : -1
+      ) {
+        const quoted = lines[i] as string;
+        work += quoted.length - at;
+        body.push(quoted.slice(at));
         i++;
       }
       blocks.push({ type: "quote", blocks: parseBlocks(body, depth + 1) });
@@ -124,7 +259,7 @@ function parseBlocks(lines: readonly string[], depth: number): Block[] {
     }
     const text: string[] = [];
     while (i < lines.length && !startsBlock(lines[i] as string)) {
-      text.push((lines[i] as string).trim());
+      text.push(trimmed(lines[i] as string));
       i++;
     }
     blocks.push({ type: "paragraph", children: parseInline(text.join("\n")) });
@@ -134,39 +269,36 @@ function parseBlocks(lines: readonly string[], depth: number): Block[] {
 
 /**
  * A heading line (`## Title ##`): its level and its text, without the
- * closing `#`s. Read by hand: a regular expression for the closing `#`s and
- * spaces backtracks on a line of many spaces.
+ * closing `#`s.
  */
 function headingOf(line: string): { level: number; text: string } | null {
-  let i = 0;
-  while (i < 3 && line[i] === " ") i++;
+  const i = markerIndent(line);
   let k = i;
   while (k < line.length && k - i < 7 && line[k] === "#") k++;
+  work += k - i + 1;
   const level = k - i;
   if (level === 0 || level > 6) return null;
-  if (k < line.length && !/\s/.test(line[k] as string)) return null;
-  work += line.length;
-  const text = line.slice(k).trim();
+  if (k < line.length && !isSpace(line[k])) return null;
+  const text = trimmed(line.slice(k));
   let end = text.length;
   while (end > 0 && text[end - 1] === "#") end--;
+  work += text.length;
   return { level, text: text.slice(0, end).trimEnd() };
 }
 
 /**
  * Whether a line is a rule: three or more of one of `-`, `*` or `_`, with
- * nothing else but spaces. Read by hand: a regular expression for it falls
- * back to a slow engine on a very long line of stars.
+ * nothing else but spaces.
  */
 function isRule(line: string): boolean {
-  let i = 0;
-  while (i < 3 && line[i] === " ") i++;
+  let i = markerIndent(line);
   const c = line[i];
   if (c !== "-" && c !== "*" && c !== "_") return false;
   let count = 0;
   for (; i < line.length; i++) {
     const ch = line[i] as string;
     if (ch === c) count++;
-    else if (!/\s/.test(ch)) break;
+    else if (!isSpace(ch)) break;
   }
   work += i;
   return i === line.length && count >= 3;
@@ -175,11 +307,11 @@ function isRule(line: string): boolean {
 /** Whether a line ends a paragraph: blank, or the start of another block. */
 function startsBlock(line: string): boolean {
   return (
-    line.trim() === "" ||
-    FENCE.test(line) ||
+    isBlank(line) ||
+    fenceOf(line) !== null ||
     headingOf(line) !== null ||
     isRule(line) ||
-    QUOTE.test(line) ||
+    quoteOf(line) !== -1 ||
     listMarker(line) !== null
   );
 }
@@ -193,26 +325,22 @@ interface Marker {
   kind: string;
 }
 
+/** A list item's marker (`- `, `* `, `+ `, `1. `, `1) `) at the start of a line. */
 function listMarker(line: string): Marker | null {
-  const bullet = BULLET.exec(line);
-  if (bullet) {
-    return {
-      ordered: false,
-      start: 1,
-      indent: bullet[0].length === line.length ? line.length : bullet[0].length,
-      kind: bullet[2] as string,
-    };
+  const i = markerIndent(line);
+  const c = line[i] as string;
+  if (c === "-" || c === "*" || c === "+") {
+    const indent = afterMarker(line, i + 1);
+    return indent === -1 ? null : { ordered: false, start: 1, indent, kind: c };
   }
-  const ordered = ORDERED.exec(line);
-  if (ordered) {
-    return {
-      ordered: true,
-      start: Number(ordered[2]),
-      indent: ordered[0].length,
-      kind: ordered[3] as string,
-    };
-  }
-  return null;
+  let k = i;
+  while (k - i < 10 && isDigit(line[k])) k++;
+  work += k - i + 1;
+  const kind = line[k] as string;
+  if (k === i || k - i > 9 || (kind !== "." && kind !== ")")) return null;
+  const indent = afterMarker(line, k + 1);
+  if (indent === -1) return null;
+  return { ordered: true, start: Number(line.slice(i, k)), indent, kind };
 }
 
 /** Parses the list starting at `start`; returns the line after it. */
@@ -228,14 +356,16 @@ function parseList(
   while (i < lines.length) {
     const marker = listMarker(lines[i] as string);
     if (marker === null || marker.kind !== first.kind) break;
+    work += (lines[i] as string).length;
     const body = [(lines[i] as string).slice(marker.indent)];
     i++;
     // The item goes on over indented lines and blank lines followed by one.
     while (i < lines.length) {
+      work++;
       const line = lines[i] as string;
-      if (line.trim() === "") {
+      if (isBlank(line)) {
         const next = lines[i + 1];
-        if (next !== undefined && indentOf(next) >= marker.indent && next.trim() !== "") {
+        if (next !== undefined && indentOf(next) >= marker.indent && !isBlank(next)) {
           body.push("");
           i++;
           continue;
@@ -243,25 +373,26 @@ function parseList(
         break;
       }
       if (indentOf(line) >= marker.indent) {
+        work += line.length;
         body.push(line.slice(marker.indent));
         i++;
         continue;
       }
       // A lazy continuation of the item's paragraph.
-      if (!startsBlock(line) && (body.at(-1) ?? "").trim() !== "") {
-        body.push(line.trim());
+      if (!startsBlock(line) && !isBlank(body.at(-1) ?? "")) {
+        body.push(trimmed(line));
         i++;
         continue;
       }
       break;
     }
-    const task = TASK.exec(body[0] as string);
-    if (task) body[0] = (body[0] as string).slice(task[0].length);
-    items.push({ task: task ? task[1] !== " " : null, blocks: parseBlocks(body, depth + 1) });
+    const task = taskOf(body[0] as string);
+    if (task) body[0] = (body[0] as string).slice(task.length);
+    items.push({ task: task ? task.done : null, blocks: parseBlocks(body, depth + 1) });
     // A blank line between items keeps the list going.
     if (
       i < lines.length - 1 &&
-      (lines[i] as string).trim() === "" &&
+      isBlank(lines[i] as string) &&
       listMarker(lines[i + 1] as string)?.kind === first.kind
     ) {
       i++;
@@ -272,7 +403,7 @@ function parseList(
 }
 
 function indentOf(line: string): number {
-  return line.length - line.trimStart().length;
+  return skipSpaces(line, 0);
 }
 
 // ── Inline ───────────────────────────────────────────────────────────────────
@@ -283,25 +414,7 @@ export function parseInline(text: string): Inline[] {
 }
 
 /** The characters a backslash escapes. */
-const ESCAPABLE = /[\\`*_~[\]()<>#!+\-.]/;
-/** `<https://…>` or `<mailto:…>`, read at `lastIndex`. */
-const AUTOLINK = /<((?:https?:\/\/|mailto:)[^\s<>]+)>/y;
-/** A link's `(address "title")` after its `]`, read at `lastIndex`. */
-const LINK_TARGET = /\(\s*<?([^\s()<>]*)>?(?:\s+"[^"]*")?\s*\)/y;
-
-/**
- * The work the parser has done: characters read and scanned, and turns of
- * its loops. Tests read it ({@link markdownWork}) to check that the work
- * grows linearly with the text, whatever its shape.
- */
-let work = 0;
-
-/** How much work parsing `source` takes, in the parser's own steps (for tests). */
-export function markdownWork(source: string): number {
-  work = 0;
-  parseMarkdown(source);
-  return work;
-}
+const ESCAPABLE = "\\`*_~[]()<>#!+-.";
 
 /**
  * What earlier scans of one text found, so no scan is repeated and no
@@ -341,7 +454,7 @@ function inlineAt(text: string, depth: number): Inline[] {
   while (i < text.length) {
     work++;
     const c = text[i] as string;
-    if (c === "\\" && i + 1 < text.length && ESCAPABLE.test(text[i + 1] as string)) {
+    if (c === "\\" && i + 1 < text.length && ESCAPABLE.includes(text[i + 1] as string)) {
       plain += text[i + 1];
       i += 2;
       continue;
@@ -351,7 +464,7 @@ function inlineAt(text: string, depth: number): Inline[] {
       const end = closingTicks(text, i + size, size, scans);
       if (end !== -1) {
         flush();
-        out.push({ type: "code", text: text.slice(i + size, end).trim() });
+        out.push({ type: "code", text: trimmed(text.slice(i + size, end)) });
         i = end + size;
         continue;
       }
@@ -360,14 +473,11 @@ function inlineAt(text: string, depth: number): Inline[] {
       continue;
     }
     if (c === "<") {
-      AUTOLINK.lastIndex = i;
-      const auto = AUTOLINK.exec(text);
-      if (auto) {
-        work += auto[0].length;
+      const auto = autolink(text, i);
+      if (auto !== null) {
         flush();
-        const href = auto[1] as string;
-        out.push({ type: "link", href, children: [{ type: "text", text: href }] });
-        i += auto[0].length;
+        out.push({ type: "link", href: auto.href, children: [{ type: "text", text: auto.href }] });
+        i = auto.end;
         continue;
       }
     }
@@ -492,15 +602,59 @@ function matchLink(
 ): { label: string; href: string; end: number } | null {
   const close = closingBracket(text, start, scans);
   if (close === -1 || text[close + 1] !== "(") return null;
-  LINK_TARGET.lastIndex = close + 1;
-  const target = LINK_TARGET.exec(text);
-  if (!target) return null;
-  work += target[0].length;
-  return {
-    label: text.slice(start + 1, close),
-    href: target[1] as string,
-    end: close + 1 + target[0].length,
-  };
+  const target = linkTarget(text, close + 1);
+  if (target === null) return null;
+  work += close - start;
+  return { label: text.slice(start + 1, close), href: target.href, end: target.end };
+}
+
+/**
+ * A link's `(address "title")` from its `(` at `open`: the address, and
+ * where the target ends. Read in one pass: white space, an address (in `<`
+ * and `>` or not), then a title in quotes after white space, then white
+ * space and `)`. Each step reads on from where the last one stopped, so no
+ * character is read twice. The parts can't contain `(`, so the targets of
+ * two links never share their white space or address, and a title ends at
+ * the next quote, so two titles never share their text either.
+ */
+function linkTarget(text: string, open: number): { href: string; end: number } | null {
+  let p = skipSpaces(text, open + 1);
+  if (text[p] === "<") p++;
+  const from = p;
+  while (p < text.length && !isSpace(text[p]) && !"()<>".includes(text[p] as string)) p++;
+  work += p - from + 1;
+  const href = text.slice(from, p);
+  if (text[p] === ">") p++;
+  const gap = p;
+  p = skipSpaces(text, p);
+  if (text[p] === '"' && p > gap) {
+    const quote = text.indexOf('"', p + 1);
+    work += (quote === -1 ? text.length : quote) - p;
+    if (quote === -1) return null;
+    p = skipSpaces(text, quote + 1);
+  }
+  return text[p] === ")" ? { href, end: p + 1 } : null;
+}
+
+/**
+ * `<https://…>`, `<http://…>` or `<mailto:…>` at `start`: the address and
+ * where it ends. The address runs to the first white space, `<` or `>`, so
+ * two autolinks never share a character.
+ */
+function autolink(text: string, start: number): { href: string; end: number } | null {
+  const from = start + 1;
+  work += 8;
+  const scheme = text.startsWith("https://", from)
+    ? 8
+    : text.startsWith("http://", from) || text.startsWith("mailto:", from)
+      ? 7
+      : 0;
+  if (scheme === 0) return null;
+  let q = from + scheme;
+  while (q < text.length && !isSpace(text[q]) && text[q] !== "<" && text[q] !== ">") q++;
+  work += q - from;
+  if (q === from + scheme || text[q] !== ">") return null;
+  return { href: text.slice(from, q), end: q + 1 };
 }
 
 /** A strong, emphasis or strike-through span opening at `start` with `count` of `c`. */
@@ -515,9 +669,9 @@ function matchDelimited(
   if (size === 0) return null;
   const open = c.repeat(size);
   const after = text[start + size];
-  if (after === undefined || /\s/.test(after)) return null;
+  if (after === undefined || isSpace(after)) return null;
   // `_` inside a word (snake_case) isn't emphasis.
-  if (c === "_" && start > 0 && /\w/.test(text[start - 1] as string)) return null;
+  if (c === "_" && isWord(text[start - 1])) return null;
   // A scan from an earlier start failed: this one sees less, so it fails too.
   const failed = scans.noClose.get(open);
   if (failed !== undefined && failed <= start) return null;
@@ -528,12 +682,14 @@ function matchDelimited(
     if (k === -1) break;
     const before = text[k - 1] as string;
     const next = text[k + size];
-    const wordAfter = c === "_" && next !== undefined && /\w/.test(next);
+    const wordAfter = c === "_" && isWord(next);
     // A single `*` next to another one belongs to a `**` run, not to this span.
     const inRun = size === 1 && (before === c || next === c);
-    if (k > start + size && !/\s/.test(before) && !wordAfter && !inRun) {
-      const inner = text.slice(start + size, k);
-      if (inner.trim() !== "") return { size, inner, end: k + size };
+    // The text after the opening run starts with a character other than
+    // white space (checked above), so a span that closes later isn't empty.
+    if (k > start + size && !isSpace(before) && !wordAfter && !inRun) {
+      work += k - start;
+      return { size, inner: text.slice(start + size, k), end: k + size };
     }
     j = k + 1;
   }
@@ -569,6 +725,7 @@ function hasControl(text: string): boolean {
  * the link, since parsers strip them before reading the scheme.
  */
 export function safeHref(href: string, base: string = pageOrigin()): string | null {
+  work += 4 * href.length;
   const value = href.trim();
   if (value === "" || hasControl(value)) return null;
   let url: URL;
@@ -580,9 +737,24 @@ export function safeHref(href: string, base: string = pageOrigin()): string | nu
     return null;
   }
   if (!SAFE_SCHEMES.has(url.protocol)) return null;
-  const absolute = /^[a-z][a-z0-9+.-]*:/i.test(value);
-  if (!absolute && url.origin !== origin) return null;
+  if (!hasScheme(value) && url.origin !== origin) return null;
   return value;
+}
+
+/** Whether an address starts with a scheme (`https:`): a letter, then letters, digits, `+`, `.` or `-`, then `:`. */
+function hasScheme(value: string): boolean {
+  const letter = (ch: string | undefined) => {
+    const c = (ch ?? "").toLowerCase();
+    return c >= "a" && c <= "z" && c.length === 1;
+  };
+  if (!letter(value[0])) return false;
+  let i = 1;
+  while (
+    i < value.length &&
+    (letter(value[i]) || isDigit(value[i]) || "+.-".includes(value[i] as string))
+  )
+    i++;
+  return value[i] === ":";
 }
 
 /** The text of inline nodes, without markup. */

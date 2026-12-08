@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import fc from "fast-check";
 import {
   type Block,
   inlineText,
@@ -216,6 +217,12 @@ describe("bodies from agents are bounded", () => {
     ["links without a closing parenthesis", (n) => "[a](".repeat(n / 4)],
     ["links with an unclosed title", (n) => '[a](x "'.repeat(n / 7)],
     ["unclosed autolinks", (n) => "<http://a".repeat(n / 9)],
+    ["a link target of spaces", (n) => `[a](${" ".repeat(n)}x`],
+    ["a link target of tabs", (n) => `[a](${"\t".repeat(n)}x`],
+    ["a link address, then spaces", (n) => `[a](x${" ".repeat(n)}`],
+    ["a link title, then spaces", (n) => `[a](x "t"${" ".repeat(n)}`],
+    ["link targets of spaces", (n) => "[a](   ".repeat(n / 7)],
+    ["autolinks inside autolinks", (n) => "<mailto:".repeat(n / 8)],
     ["unclosed backticks", (n) => "``a ` ".repeat(n / 6)],
     ["code spans, shortest first", (n) => tickRuns(n, false)],
     ["code spans, longest first", (n) => tickRuns(n, true)],
@@ -242,6 +249,53 @@ describe("bodies from agents are bounded", () => {
     const body = `${"*".repeat(MAX_SOURCE - 10)}a`;
     expect(markdownWork(body)).toBeLessThan(10 * MAX_SOURCE);
     expect(inlineText(parseInline(body)).endsWith("a")).toBe(true);
+  });
+
+  test("link targets and autolinks are read as before", () => {
+    const href = (text: string) => {
+      const [node] = parseInline(text);
+      return node?.type === "link" ? node.href : null;
+    };
+    expect(href("[a](https://x.example)")).toBe("https://x.example");
+    expect(href('[a](  <https://x.example>  "title"  )')).toBe("https://x.example");
+    expect(href('[a](https://x.example "a (title)")')).toBe("https://x.example");
+    expect(href('[a](https://x.example"t")')).toBe('https://x.example"t"');
+    expect(href("[a](\n/tickets/DASH-1\n)")).toBe("/tickets/DASH-1");
+    expect(href("[a]()")).toBeNull();
+    expect(href('[a](x "t)')).toBeNull();
+    expect(href('[a](x "t" y)')).toBeNull();
+    expect(href("[a](x y)")).toBeNull();
+    expect(href(`[a](${" ".repeat(50)}x`)).toBeNull();
+    expect(href("<https://x.example/a?b>")).toBe("https://x.example/a?b");
+    expect(href("<mailto:a@x.example>")).toBe("mailto:a@x.example");
+    expect(href("<http://>")).toBeNull();
+    expect(href("<https://x.example a>")).toBeNull();
+    expect(href("<ftp://x.example>")).toBeNull();
+  });
+
+  test("list items, quotes and fences are read as before", () => {
+    expect(parseMarkdown("1) one\n2) two")[0]).toMatchObject({
+      type: "list",
+      ordered: true,
+      start: 1,
+    });
+    expect(parseMarkdown("123456789. x")[0]).toMatchObject({ type: "list", start: 123456789 });
+    expect(parseMarkdown("1234567890. x")[0]?.type).toBe("paragraph");
+    expect(parseMarkdown("-x")[0]?.type).toBe("paragraph");
+    expect(parseMarkdown("    - x")[0]?.type).toBe("paragraph");
+    expect(parseMarkdown("-")[0]).toMatchObject({ type: "list", items: [{ blocks: [] }] });
+    expect(parseMarkdown("* [X] done")[0]).toMatchObject({ items: [{ task: true }] });
+    expect(parseMarkdown("* [x]done")[0]).toMatchObject({ items: [{ task: null }] });
+    expect(parseMarkdown(">quoted")).toEqual([
+      {
+        type: "quote",
+        blocks: [{ type: "paragraph", children: [{ type: "text", text: "quoted" }] }],
+      },
+    ]);
+    expect(parseMarkdown("~~~~ sh extra\nls\n~~~~")).toEqual([
+      { type: "code", lang: "sh", text: "ls" },
+    ]);
+    expect(parseMarkdown("``")[0]?.type).toBe("paragraph");
   });
 
   test("a code span closes only at a run of as many backticks", () => {
@@ -306,5 +360,65 @@ describe("bodies from agents are bounded", () => {
     // Before it, the body is markdown.
     const first = blocks[0];
     expect(first?.type === "paragraph" && first.children[0]?.type).toBe("strong");
+  });
+});
+
+describe("work grows linearly with the text, whatever its shape", () => {
+  /** Every character the parser treats as syntax, and some that it doesn't. */
+  const ALPHABET = [..."*_`~[]()<>\"'\\#-+=.!: \t\n", ..."0123456789", ..."axZ/"];
+  /** Whitespace is weighted up: it is what a backtracking pattern feeds on. */
+  const char = fc.oneof(
+    { weight: 3, arbitrary: fc.constantFrom(...ALPHABET) },
+    { weight: 1, arbitrary: fc.constantFrom(" ", "\t", "\n") },
+  );
+  /** Text that starts a scan: links, autolinks, fences, list items, quotes. */
+  const opener = fc.constantFrom(
+    "[a](",
+    "](",
+    "](<",
+    '[a](x "',
+    '[a](x "t"',
+    "<http://",
+    "<mailto:",
+    "```",
+    "~~~",
+    "1. ",
+    "- [ ] ",
+    "> ",
+    "# ",
+  );
+  const short = fc.oneof(
+    { weight: 2, arbitrary: opener },
+    { weight: 1, arbitrary: fc.string({ unit: char, maxLength: 6 }) },
+  );
+  const count = (max: number) => fc.integer({ min: 1, max });
+  /**
+   * A piece of a body: a long run of one character, perhaps after a scan's
+   * opener and before a few characters; or a short pattern repeated.
+   */
+  const piece = fc.oneof(
+    fc.tuple(short, char, count(20_000), short).map(([a, c, n, b]) => a + c.repeat(n) + b),
+    fc
+      .tuple(fc.array(fc.oneof(char, opener), { minLength: 1, maxLength: 8 }), count(5_000))
+      .map(([parts, n]) => parts.join("").repeat(n)),
+    short,
+  );
+  const body = fc
+    .array(piece, { minLength: 1, maxLength: 8 })
+    .map((pieces) => pieces.join("").slice(0, 20_000));
+
+  /** The most steps per character of text, plus a few for a short one. */
+  const PER_CHAR = 200;
+
+  // Every scan counts each character it reads, a scan that gives up
+  // included, so a shape that makes any scan read the text again shows as
+  // work that grows faster than the text.
+  test("adversarial bodies up to 20 000 characters", () => {
+    fc.assert(
+      fc.property(body, (text) => {
+        expect(markdownWork(text)).toBeLessThanOrEqual(PER_CHAR * text.length + 100);
+      }),
+      { numRuns: 1_000 },
+    );
   });
 });
