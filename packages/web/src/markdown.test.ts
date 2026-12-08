@@ -162,11 +162,15 @@ test("a link with a control character in it is drawn as text", () => {
 });
 
 describe("bodies from agents are bounded", () => {
-  /** How long `parse` takes, in ms. */
+  /** How long `parse` takes, in ms: the best of a few runs, to damp noise. */
   function time(parse: () => unknown): number {
-    const start = performance.now();
-    parse();
-    return performance.now() - start;
+    let best = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < 5; run++) {
+      const start = performance.now();
+      parse();
+      best = Math.min(best, performance.now() - start);
+    }
+    return best;
   }
 
   /** How deep quotes and lists nest in `blocks`. */
@@ -181,7 +185,10 @@ describe("bodies from agents are bounded", () => {
     return most;
   }
 
-  // Each of these took seconds when every opener rescanned the rest of the text.
+  // Each of these took seconds when every opener rescanned the rest of the
+  // text. Rather than a wall-clock limit, which a busy machine can miss, an
+  // 8 times longer body must take less than half the 64 times as long that
+  // quadratic work would: linear work takes about 8 times as long.
   test.each([
     ["unclosed stars", "*a "],
     ["unclosed underscores", "_a "],
@@ -190,8 +197,17 @@ describe("bodies from agents are bounded", () => {
     ["brackets without an address", "[a]"],
     ["unclosed backticks", "``a ` "],
   ])("%s parse in about linear time", (_name, unit) => {
-    const body = unit.repeat(Math.ceil(60_000 / unit.length));
-    expect(time(() => parseMarkdown(body))).toBeLessThan(500);
+    const body = (length: number) => unit.repeat(Math.ceil(length / unit.length));
+    const short = body(10_000);
+    const long = body(80_000);
+    time(() => parseMarkdown(long)); // warm up
+    const growth =
+      time(() => parseMarkdown(long)) /
+      Math.max(
+        time(() => parseMarkdown(short)),
+        0.05,
+      );
+    expect(growth).toBeLessThan(32);
   });
 
   test("deeply nested quotes don't overflow the stack", () => {
