@@ -247,7 +247,8 @@ Why this one:
   change and no new environment variable inside the sandbox.
 - It writes nothing into the worktree or the person's config.
 - Safety: the model reaches the sandbox only as a value. The plugin is
-  agent-writable and therefore untrusted (omac-herdr SPEC S7), but the worst
+  agent-writable and therefore untrusted (threat S7 in
+  [omac-herdr's SPEC](https://github.com/aron98/omac-herdr/blob/main/SPEC.md)), but the worst
   a tampered plugin can do is ignore or change the model, which the agent
   could do anyway by switching models in the TUI. The model was never a
   security property. Permissions are unchanged: the transform touches only
@@ -258,13 +259,17 @@ model-only `opencode.json` written into the workdir (mechanism 2). It needs
 the safeguards listed there and is clearly worse.
 
 Until one of these lands, `HARNESS_ARG_ALLOWLIST["opencode"]` stays empty, as
-PR #8 left it. The engine must then reject a model for omac OpenCode profiles
-(spec §7.9's validation: omac-herdr too old).
+PR #8 left it, and omac-herdr refuses `--harness-arg` for OpenCode. Spec §7.9
+doesn't cover that case yet: its validation only rejects omac profiles when
+omac-herdr is missing or too old. **Proposal for M12.3** (a spec change with a
+decision row, not decided here): the engine's profile validation also rejects
+a model for an omac OpenCode profile while the installed omac-herdr doesn't
+support it, with a message naming the omac-herdr version that does.
 
 ## Open risks
 
-- **Timing.** In the tests the model was known synchronously (environment
-  variable). With the sidecar, `setup(ctx)` must finish the fetch before the
+- **Timing (untested).** Every test passed the model synchronously, in an
+  environment variable; the sidecar path recommended above was not run. With the sidecar, `setup(ctx)` must finish the fetch before the
   TUI first loads agents. Verify that OpenCode awaits `setup`, and keep the
   fetch timeout short (1–2 s). Validation in M12.3.
 - **Plugin API stability.** `@opencode/plugin` v2 is new and its website page
