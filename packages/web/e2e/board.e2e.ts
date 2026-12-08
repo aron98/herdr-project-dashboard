@@ -8,14 +8,10 @@
  * Every test makes its own project, so tests running at once don't meet.
  */
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { isPhone } from "./support.ts";
 import { E2E_TOKEN } from "./token.ts";
 
 const AUTH = { Authorization: `Bearer ${E2E_TOKEN}` };
-
-/** Whether the test runs in a phone viewport (narrower than 640 px). */
-function isPhone(page: Page): boolean {
-  return (page.viewportSize()?.width ?? 0) < 640;
-}
 
 /** A slug and key prefix no other test (or browser project) uses. */
 function uniqueProject(): { slug: string; prefix: string } {

@@ -11,6 +11,7 @@ import {
   createProject,
   createTicket,
   expectNoSidewaysScroll,
+  isPhone,
   open,
   read,
   seed,
@@ -189,9 +190,48 @@ test("Request changes needs a comment and sends it", async ({ page, request }) =
   await page.getByLabel("Comment").fill("Use the event feed, **not** a timer.");
   await page.getByRole("button", { name: "Request changes" }).click();
   await expect(page.getByTestId("status")).toHaveText("in_progress");
+  await expect(page.getByRole("status").filter({ hasText: "Changes requested" })).toHaveText(
+    "Changes requested (now in_progress). The dispatcher starts a rework run when it can.",
+  );
   const decisions = page.locator(".decisions");
   await expect(decisions).toContainText("Changes requested after round 1");
   await expect(decisions.locator("strong")).toHaveText("not");
+});
+
+test("Cancel ticket asks first; Keep ticket and Esc keep it", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Maybe drop", body: BODY });
+  await seed(request, "review", { project: slug, key, verdict: "pass" });
+  await signIn(page);
+  await open(page, `/tickets/${key}?tab=review`);
+  await expect(page.getByTestId("status")).toHaveText("human_review");
+
+  const question = page.getByRole("alertdialog", { name: "Cancel ticket" });
+  await page.getByRole("button", { name: "Cancel ticket" }).click();
+  await expect(question).toContainText("Cancel this ticket?");
+  // The question has the focus on Keep ticket, so Enter keeps it.
+  await expect(question.getByRole("button", { name: "Keep ticket" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(question).toHaveCount(0);
+  await expect(page.getByTestId("status")).toHaveText("human_review");
+  expect((await read<Detail>(request, `/v1/tickets/${key}`)).ticket.status).toBe("human_review");
+  // Keeping it gives the focus back to the button that asked.
+  const cancelButton = page.getByRole("button", { name: "Cancel ticket" });
+  await expect(cancelButton).toBeFocused();
+
+  // Esc keeps it too, wherever the focus is in the question.
+  await cancelButton.click();
+  await question.getByRole("button", { name: "Cancel ticket" }).focus();
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  await expect(cancelButton).toBeFocused();
+  await expect(page.getByTestId("status")).toHaveText("human_review");
+  expect((await read<Detail>(request, `/v1/tickets/${key}`)).ticket.status).toBe("human_review");
+
+  await page.getByRole("button", { name: "Cancel ticket" }).click();
+  await question.getByRole("button", { name: "Cancel ticket" }).click();
+  await expect(page.getByTestId("status")).toHaveText("cancelled");
+  expect((await read<Detail>(request, `/v1/tickets/${key}`)).ticket.status).toBe("cancelled");
 });
 
 test("dependencies link to their tickets; runs and history", async ({ page, request }) => {
@@ -525,4 +565,63 @@ test("signing out with unsaved edits asks first; a session ended elsewhere frees
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in");
   await page.goBack();
   expect(dialogs).toEqual([]);
+});
+
+/** Makes the engine's `GET` of a ticket come back changed by `change`. */
+async function alterTicket(
+  page: Page,
+  key: string,
+  change: (detail: Record<string, unknown>) => void,
+) {
+  await page.route(`**/v1/tickets/${key}`, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const detail = (await response.json()) as Record<string, unknown>;
+    change(detail);
+    await route.fulfill({ response, json: detail });
+  });
+}
+
+test("a body that fails to draw is shown as written; the rest of the page stays", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Odd comment", body: BODY });
+  // A comment that isn't text makes the markdown view throw.
+  await alterTicket(page, key, (detail) => {
+    detail.decisions = [
+      { number: 1, at: "2026-12-01T10:00:00Z", decision: "approve", round: null, comment: 42 },
+    ];
+  });
+  await signIn(page);
+  await open(page, `/tickets/${key}?tab=review`);
+
+  const decisions = page.locator(".decisions");
+  await expect(decisions.getByTestId("markdown-plain")).toHaveText("42");
+  await expect(page.getByTestId("ticket").getByRole("heading", { level: 1 })).toContainText(
+    "Odd comment",
+  );
+  await expect(page.getByTestId("page-failed")).toHaveCount(0);
+});
+
+test("a page that fails to draw says so, and other pages still work", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Broken labels", body: BODY });
+  // Labels that aren't a list make the Ticket page throw.
+  await alterTicket(page, key, (detail) => {
+    (detail.ticket as Record<string, unknown>).labels = 5;
+  });
+  await signIn(page);
+  await open(page, `/projects/${slug}`);
+  if (isPhone(page)) await page.getByTestId("tab-todo").click();
+  await page.getByTestId(`card-${key}`).getByRole("link").click();
+
+  await expect(page.getByTestId("page-failed")).toBeVisible();
+  await expect(page.getByTestId("ticket")).toHaveCount(0);
+
+  // Back to the board within the app: the error is cleared.
+  await page.goBack();
+  await expect(page.getByTestId(`card-${key}`)).toBeVisible();
+  await expect(page.getByTestId("page-failed")).toHaveCount(0);
 });

@@ -57,6 +57,7 @@ import {
 } from "@herdr-board/core/ticket-dialog";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { type ApiFailure, send } from "./api.ts";
+import { CANCEL_QUESTION, type DecidedTicket, decisionNote } from "./decision.ts";
 import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
@@ -705,7 +706,23 @@ function DecisionBox({
   unsaved,
 }: { ticketKey: string; reload: () => Promise<void> } & DecisionProps) {
   const [deciding, setDeciding] = useState<DecisionKind | null>(null);
+  // Cancel asks first: in the default workflow a cancelled ticket has no way
+  // back, and its worktree is cleaned up.
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  // Keeping the ticket gives the focus back to the Cancel ticket button.
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const kept = useRef(false);
+  useEffect(() => {
+    if (confirmingCancel || !kept.current) return;
+    kept.current = false;
+    cancelButton.current?.focus();
+  }, [confirmingCancel]);
+  const keep = () => {
+    kept.current = true;
+    setConfirmingCancel(false);
+  };
   const decide = async (kind: DecisionKind) => {
+    setConfirmingCancel(false);
     const request = decisionRequest(kind, comment);
     if (!request.ok) {
       setMessage({ text: request.message, error: true });
@@ -715,13 +732,13 @@ function DecisionBox({
     setDeciding(kind);
     setMessage(null);
     try {
-      const answer = await send<{ ticket?: { status?: string } }>(
+      const answer = await send<{ ticket?: DecidedTicket }>(
         "POST",
         decisionPath(ticketKey),
         request.body,
       );
       setComment("");
-      setMessage(decisionMessage(kind, null, answer?.ticket?.status ?? ""));
+      setMessage(decisionNote(kind, answer?.ticket));
       await reload();
     } catch (error) {
       setMessage(decisionMessage(kind, error));
@@ -744,6 +761,8 @@ function DecisionBox({
         <span class="spacer" />
         {leaving?.asking ? (
           <LeaveConfirm leaving={leaving} edits={unsaved} />
+        ) : confirmingCancel ? (
+          <CancelConfirm keep={keep} cancel={() => decide("cancel")} />
         ) : (
           DECISION_BUTTONS.map(({ kind, label }) => (
             <button
@@ -752,7 +771,8 @@ function DecisionBox({
               class={kind === "approve" ? "primary" : undefined}
               disabled={deciding !== null}
               title={DECISION_NAMES[kind]}
-              onClick={() => decide(kind)}
+              ref={kind === "cancel" ? cancelButton : null}
+              onClick={() => (kind === "cancel" ? setConfirmingCancel(true) : decide(kind))}
             >
               {deciding === kind ? "Sending…" : label}
             </button>
@@ -760,6 +780,33 @@ function DecisionBox({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * The question before Cancel ticket. Keep ticket has the focus, so Enter
+ * keeps it, and so does Esc.
+ */
+function CancelConfirm({ keep, cancel }: { keep: () => void; cancel: () => void }) {
+  const keepButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => keepButton.current?.focus(), []);
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape") return;
+    // Esc answers the question only; it doesn't also close what holds it.
+    event.preventDefault();
+    event.stopPropagation();
+    keep();
+  };
+  return (
+    <span class="confirm" role="alertdialog" aria-label="Cancel ticket" onKeyDown={onKeyDown}>
+      <span>{CANCEL_QUESTION}</span>
+      <button type="button" onClick={keep} ref={keepButton}>
+        Keep ticket
+      </button>
+      <button type="button" class="danger" onClick={cancel}>
+        Cancel ticket
+      </button>
+    </span>
   );
 }
 

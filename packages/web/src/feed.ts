@@ -6,6 +6,14 @@
  * reconnects with backoff and resumes from its cursor; a `reset` (the engine
  * restarted, or the page fell behind) or a reconnect counts as a change, so
  * nothing missed stays stale.
+ *
+ * The first batch of every connection counts as a change too, the very first
+ * included: a page's first load races the first connection, which starts
+ * from the engine's current cursor, so a change made between the load's
+ * answer and the socket's first batch would otherwise show only with the
+ * next change. The backoff starts over only once a connection has stayed up
+ * for {@link STABLE_MS}, so an engine that accepts and drops at once isn't
+ * asked again every second.
  */
 import type { ChangeBatch } from "@herdr-board/core";
 
@@ -16,6 +24,9 @@ export const CLOSE_POLICY = 1008;
 
 /** Reconnect delays in ms, the last one repeated. */
 export const BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
+
+/** How long a connection has to stay up before the backoff starts over. */
+export const STABLE_MS = 10_000;
 
 /**
  * How the feed stands:
@@ -90,6 +101,8 @@ export class LiveFeed {
   private attempt = 0;
   /** Whether a connection has delivered its first batch before. */
   private everLive = false;
+  /** When the current connection delivered its first batch, or null. */
+  private liveSince: number | null = null;
   private stopped = false;
   private state: FeedState = { status: "connecting", retryAt: null };
 
@@ -145,6 +158,7 @@ export class LiveFeed {
       return;
     }
     const dropped = this.everLive || this.attempt > 0;
+    this.liveSince = null;
     this.setState({ status: dropped ? "reconnecting" : "connecting", retryAt: null });
     let socket: SocketLike;
     try {
@@ -168,19 +182,24 @@ export class LiveFeed {
       }
       if (!isBatch(batch)) return;
       this.cursor = batch.cursor;
-      // After a drop, or a first connection that failed, the page may be stale.
-      const reconnected = first && (this.everLive || this.attempt > 0);
+      // The page may be stale: after a drop, and also after its first load,
+      // which ran before this connection took its cursor.
+      const connected = first;
       if (first) {
         first = false;
-        this.attempt = 0;
         this.everLive = true;
+        this.liveSince = this.io.now();
         this.setState({ status: "live", retryAt: null });
       }
-      if (reconnected || batch.reset || batch.changes.length > 0) this.handlers.onChange(batch);
+      if (connected || batch.reset || batch.changes.length > 0) this.handlers.onChange(batch);
     };
     socket.onclose = (event) => {
       if (this.socket !== socket) return;
       this.socket = null;
+      // A connection that stayed up starts the backoff over; one dropped at
+      // once keeps climbing it.
+      if (this.liveSince !== null && this.io.now() - this.liveSince >= STABLE_MS) this.attempt = 0;
+      this.liveSince = null;
       if (this.stopped) return;
       if (event.code === CLOSE_POLICY) {
         this.setState({ status: "ended", retryAt: null });

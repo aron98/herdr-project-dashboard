@@ -60,7 +60,7 @@ import { type Caller, type Match, Router } from "./router.ts";
 import { runRoutes } from "./runs.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import {
-  clearSessionCookie,
+  clearSessionCookies,
   HumanAuth,
   requireOwnOrigin,
   sessionCookie,
@@ -68,7 +68,7 @@ import {
 } from "./session.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken } from "./token.ts";
-import { type WebHandler, webHandler } from "./web.ts";
+import { type WebHandler, webHandler, withSecurityHeaders } from "./web.ts";
 import { writeRoutes } from "./write.ts";
 
 /** The API's path prefix. */
@@ -119,7 +119,15 @@ export interface ServerOptions {
   attachLog?: AttachLogger;
   /** The built web board, served at `/` (§3.4); without it, paths outside `/v1` are 404. */
   web?: WebBundle;
+  /**
+   * How often the sockets of web sessions are checked for sessions that
+   * expired while they were open (ms); {@link SESSION_CHECK_MS} by default.
+   */
+  sessionCheckMs?: number;
 }
+
+/** How often open sockets are checked for an expired web session: every minute. */
+export const SESSION_CHECK_MS = 60_000;
 
 /**
  * Starts runs outside a pass, in the dispatcher's turn (D60): a run again
@@ -224,11 +232,13 @@ export function createHandler(
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
   return async (request) => {
+    let isWeb = false;
     try {
       const url = new URL(request.url);
       if (url.pathname !== API_PREFIX && !url.pathname.startsWith(`${API_PREFIX}/`)) {
-        if (web) return web(request, url);
-        throw notFound(`no such endpoint: ${url.pathname}`);
+        if (!web) throw notFound(`no such endpoint: ${url.pathname}`);
+        isWeb = true;
+        return web(request, url);
       }
       // Sign-in carries the token in its body (§13.2).
       if (request.method === "POST" && url.pathname === SESSION_PATH) {
@@ -242,7 +252,8 @@ export function createHandler(
       const known = storeError(error);
       if (known) return errorResponse(known);
       if (!(error instanceof ApiError)) onError(error, request);
-      return errorResponse(error);
+      const response = errorResponse(error);
+      return isWeb ? withSecurityHeaders(response) : response;
     }
   };
 }
@@ -270,7 +281,7 @@ function authenticate(
     if (!run) throw unauthorized("the token is not valid");
     return { type: "run", run };
   }
-  const cookie = sessionCookie(request, url.protocol === "https:");
+  const cookie = sessionCookie(request, url);
   if (cookie === undefined) throw unauthorized();
   const session = auth.session(cookie);
   if (session === undefined) throw unauthorized("the session has ended; sign in again");
@@ -297,13 +308,9 @@ function authRoutes(auth: HumanAuth): Router {
     if (caller?.type === "human" && caller.session !== undefined) {
       await auth.signOut(caller.session);
     }
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Set-Cookie": clearSessionCookie(url.protocol === "https:"),
-        "Cache-Control": "no-store",
-      },
-    });
+    const headers = new Headers({ "Cache-Control": "no-store" });
+    for (const cookie of clearSessionCookies(url)) headers.append("Set-Cookie", cookie);
+    return new Response(null, { status: 204, headers });
   });
   router.post(ROTATE_PATH, async ({ caller }) => {
     // The web board never holds the token, so it can't be given a new one.
@@ -333,9 +340,8 @@ async function signIn(request: Request, url: URL, auth: HumanAuth): Promise<Resp
   }
   const session = await auth.signIn(token);
   if (!session) throw unauthorized("the token is not the human token");
-  const secure = url.protocol === "https:";
   return json({ expires_at: session.expiresAt.toISOString() }, 200, {
-    "Set-Cookie": setSessionCookie(session, secure),
+    "Set-Cookie": setSessionCookie(session, url),
     "Cache-Control": "no-store",
   });
 }
@@ -347,7 +353,7 @@ async function signIn(request: Request, url: URL, auth: HumanAuth): Promise<Resp
  * must carry the token as usual.
  */
 export function upgradeSession(request: Request, url: URL, auth: HumanAuth): string | undefined {
-  const cookie = sessionCookie(request, url.protocol === "https:");
+  const cookie = sessionCookie(request, url);
   if (cookie === undefined) return undefined;
   requireOwnOrigin(request, url);
   return auth.session(cookie);
@@ -478,7 +484,7 @@ export function startServer(options: ServerOptions): EngineServer {
     error: serverErrorHook(options.onError),
   });
   const port = server.port ?? address.port;
-  const stopClosing = closeEndedSockets(auth, open);
+  const stopClosing = closeEndedSockets(auth, open, options.sessionCheckMs ?? SESSION_CHECK_MS);
   return {
     url: new URL(server.url.href),
     port,
@@ -509,18 +515,37 @@ const WS_MAX_PAYLOAD = 1024 * 1024;
 /**
  * Closes the open sockets a sign-out or a rotated token ends (§13.2): a
  * session's sockets when it signs out, every authenticated socket when the
- * token is rotated, so clients reconnect with the new one. Returns how to stop.
+ * token is rotated, so clients reconnect with the new one. Every
+ * `checkMs`, it also closes the sockets of sessions that expired while they
+ * were open. Returns how to stop.
  */
-function closeEndedSockets(auth: HumanAuth, open: Set<ServerWebSocket<SocketData>>): () => void {
-  return auth.onEnd((end) => {
+function closeEndedSockets(
+  auth: HumanAuth,
+  open: Set<ServerWebSocket<SocketData>>,
+  checkMs: number,
+): () => void {
+  const close = (ws: ServerWebSocket<SocketData>, reason: string) => {
+    if (ws.data.kind === "attach") ws.data.endReason = reason;
+    ws.close(WS_CLOSE_POLICY, reason);
+  };
+  const stopListening = auth.onEnd((end) => {
     for (const ws of open) {
       if (end.kind === "all" ? !ws.data.authenticated : ws.data.webSession !== end.session)
         continue;
-      const reason = end.kind === "all" ? "the human token was rotated" : "signed out";
-      if (ws.data.kind === "attach") ws.data.endReason = reason;
-      ws.close(WS_CLOSE_POLICY, reason);
+      close(ws, end.kind === "all" ? "the human token was rotated" : "signed out");
     }
   });
+  const timer = setInterval(() => {
+    for (const ws of open) {
+      const session = ws.data.webSession;
+      if (session !== undefined && !auth.isCurrent(session)) close(ws, "the session expired");
+    }
+  }, checkMs);
+  timer.unref?.();
+  return () => {
+    stopListening();
+    clearInterval(timer);
+  };
 }
 
 /** One set of `websocket` handlers for both kinds of socket; `open` holds the open ones. */

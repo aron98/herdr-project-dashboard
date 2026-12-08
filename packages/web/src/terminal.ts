@@ -24,8 +24,6 @@ export interface TerminalView {
   /** Whether the program asked for application cursor keys (DECCKM). */
   readonly applicationCursor: boolean;
   write(data: Uint8Array | string): void;
-  /** Clears the screen and scrollback, before the history comes again. */
-  reset(): void;
   /** Sizes the terminal to its box. */
   fit(): void;
   focus(): void;
@@ -69,7 +67,6 @@ export function openTerminal(box: HTMLElement): TerminalView {
       return term.modes.applicationCursorKeysMode;
     },
     write: (data) => term.write(data),
-    reset: () => term.reset(),
     fit: () => {
       try {
         fit.fit();

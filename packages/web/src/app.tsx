@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { AgentPage } from "./agent.tsx";
 import { ApiFailure, api } from "./api.ts";
 import { BoardPage } from "./board-page.tsx";
+import { Boundary } from "./boundary.tsx";
 import { DraftPage } from "./draft.tsx";
 import { browserFeed, type FeedState } from "./feed.ts";
 import { Home } from "./home.tsx";
@@ -413,65 +414,82 @@ function Board({
   return (
     <>
       <ConnectionBar feed={feed} retry={retry} />
-      {route.page === "agent" ? (
-        // Full screen: the terminal takes the whole page, outside `Page`.
-        <AgentPage run={route.run} onSessionEnded={onSessionEnded} />
-      ) : (
-        <Page>
-          {route.page === "home" ? (
-            <Home
-              pulse={overview.pulse}
-              inbox={overview.inbox}
-              error={overview.error}
-              project={route.project}
-              now={now}
-              reload={overview.reload}
-            />
-          ) : route.page === "board" ? (
-            <BoardPage
-              project={route.project}
-              projects={overview.pulse?.rows.map((row) => row.project) ?? null}
-              revision={revision}
-              now={now}
-              toast={toast}
-              navigate={navigate}
-              onSessionEnded={onSessionEnded}
-            />
-          ) : route.page === "workflow" ? (
-            <WorkflowPage
-              project={route.project}
-              revision={revision}
-              onSessionEnded={onSessionEnded}
-            />
-          ) : route.page === "settings" ? (
-            <SettingsPage
-              revision={revision}
-              now={now}
-              onSessionEnded={onSessionEnded}
-              signOut={signOut}
-            />
-          ) : route.page === "ticket" ? (
-            <TicketPage
-              key={route.key}
-              ticketKey={route.key}
-              tab={route.tab}
-              revision={revision}
-              onSessionEnded={onSessionEnded}
-            />
-          ) : route.page === "draft" ? (
-            <DraftPage
-              key={route.id}
-              id={route.id}
-              revision={revision}
-              onSessionEnded={onSessionEnded}
-            />
-          ) : (
-            <NotHere />
-          )}
-        </Page>
-      )}
+      {/* A page that fails to draw says so; the bar, toasts and other pages stay. */}
+      <Boundary reset={route} fallback={() => <PageFailed />}>
+        {route.page === "agent" ? (
+          // Full screen: the terminal takes the whole page, outside `Page`.
+          <AgentPage run={route.run} onSessionEnded={onSessionEnded} />
+        ) : (
+          <Page>
+            {route.page === "home" ? (
+              <Home
+                pulse={overview.pulse}
+                inbox={overview.inbox}
+                error={overview.error}
+                project={route.project}
+                now={now}
+                reload={overview.reload}
+              />
+            ) : route.page === "board" ? (
+              <BoardPage
+                project={route.project}
+                projects={overview.pulse?.rows.map((row) => row.project) ?? null}
+                revision={revision}
+                now={now}
+                toast={toast}
+                navigate={navigate}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "workflow" ? (
+              <WorkflowPage
+                project={route.project}
+                revision={revision}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "settings" ? (
+              <SettingsPage
+                revision={revision}
+                now={now}
+                onSessionEnded={onSessionEnded}
+                signOut={signOut}
+              />
+            ) : route.page === "ticket" ? (
+              <TicketPage
+                key={route.key}
+                ticketKey={route.key}
+                tab={route.tab}
+                revision={revision}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "draft" ? (
+              <DraftPage
+                key={route.id}
+                id={route.id}
+                revision={revision}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : (
+              <NotHere />
+            )}
+          </Page>
+        )}
+      </Boundary>
       <Toasts toasts={toasts} open={navigate} close={closeToast} />
     </>
+  );
+}
+
+/** A page that threw while drawing. */
+function PageFailed() {
+  return (
+    <Page>
+      <p role="alert" class="problem" data-testid="page-failed">
+        This page couldn't be shown. Other pages still work.
+      </p>
+      <button type="button" onClick={() => window.location.reload()}>
+        Reload
+      </button>
+    </Page>
   );
 }
 

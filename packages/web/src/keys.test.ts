@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BAR_KEYS, keySequence, withCtrl } from "./keys.ts";
+import { BAR_KEYS, barPress, keySequence, takesCtrl, withCtrl } from "./keys.ts";
 
 describe("the key bar (§3.4)", () => {
   test("has Esc, Tab, the arrows and Enter (Ctrl is added by the page)", () => {
@@ -63,4 +63,22 @@ describe("withCtrl", () => {
     expect(withCtrl("ab")).toBe("ab");
     expect(withCtrl("\x1b[A")).toBe("\x1b[A");
   });
+});
+
+describe("barPress", () => {
+  test("Ctrl armed, an arrow carries it and disarms it", () => {
+    expect(barPress("up", { ctrl: true })).toEqual({ data: "\x1b[1;5A", ctrl: false });
+    expect(barPress("up", { ctrl: false, applicationCursor: true })).toEqual({
+      data: "\x1bOA",
+      ctrl: false,
+    });
+  });
+
+  test.each(["esc", "tab", "enter"] as const)(
+    "Ctrl armed, %s is sent as it is and Ctrl stays armed",
+    (key) => {
+      expect(barPress(key, { ctrl: true })).toEqual({ data: keySequence(key), ctrl: true });
+      expect(takesCtrl(key)).toBe(false);
+    },
+  );
 });

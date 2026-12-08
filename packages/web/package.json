@@ -12,5 +12,8 @@
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "preact": "11.2.0"
+  },
+  "devDependencies": {
+    "fast-check": "4.10.3"
   }
 }
