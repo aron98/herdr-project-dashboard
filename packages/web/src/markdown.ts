@@ -11,8 +11,9 @@
  * Bodies come from agents, so the parser is bounded: it reads at most
  * {@link MAX_SOURCE} characters as markdown (the rest is shown as plain
  * text), nests quotes, lists and inline spans at most {@link MAX_DEPTH}
- * deep (deeper ones are shown as plain text), and never rescans the rest of
- * the text for every opening delimiter, so its time grows about linearly.
+ * deep (deeper ones are shown as plain text), and reads each run of
+ * delimiters, run of backticks and bracket once, never rescanning the rest
+ * of the text, so its work grows linearly with the text, whatever its shape.
  */
 
 /** The most characters read as markdown; the rest of a body is plain text. */
@@ -44,8 +45,6 @@ export type Block =
   | { type: "rule" };
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)/;
-const HEADING = /^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$/;
-const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const QUOTE = /^ {0,3}>\s?/;
 const BULLET = /^( {0,3})([-*+])(\s+|$)/;
 const ORDERED = /^( {0,3})(\d{1,9})([.)])(\s+|$)/;
@@ -99,17 +98,13 @@ function parseBlocks(lines: readonly string[], depth: number): Block[] {
       blocks.push({ type: "code", lang: fence[2] ?? "", text: body.join("\n") });
       continue;
     }
-    const heading = HEADING.exec(line);
+    const heading = headingOf(line);
     if (heading) {
-      blocks.push({
-        type: "heading",
-        level: (heading[1] as string).length,
-        children: parseInline(heading[2] ?? ""),
-      });
+      blocks.push({ type: "heading", level: heading.level, children: parseInline(heading.text) });
       i++;
       continue;
     }
-    if (RULE.test(line)) {
+    if (isRule(line)) {
       blocks.push({ type: "rule" });
       i++;
       continue;
@@ -137,13 +132,53 @@ function parseBlocks(lines: readonly string[], depth: number): Block[] {
   return blocks;
 }
 
+/**
+ * A heading line (`## Title ##`): its level and its text, without the
+ * closing `#`s. Read by hand: a regular expression for the closing `#`s and
+ * spaces backtracks on a line of many spaces.
+ */
+function headingOf(line: string): { level: number; text: string } | null {
+  let i = 0;
+  while (i < 3 && line[i] === " ") i++;
+  let k = i;
+  while (k < line.length && k - i < 7 && line[k] === "#") k++;
+  const level = k - i;
+  if (level === 0 || level > 6) return null;
+  if (k < line.length && !/\s/.test(line[k] as string)) return null;
+  work += line.length;
+  const text = line.slice(k).trim();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end--;
+  return { level, text: text.slice(0, end).trimEnd() };
+}
+
+/**
+ * Whether a line is a rule: three or more of one of `-`, `*` or `_`, with
+ * nothing else but spaces. Read by hand: a regular expression for it falls
+ * back to a slow engine on a very long line of stars.
+ */
+function isRule(line: string): boolean {
+  let i = 0;
+  while (i < 3 && line[i] === " ") i++;
+  const c = line[i];
+  if (c !== "-" && c !== "*" && c !== "_") return false;
+  let count = 0;
+  for (; i < line.length; i++) {
+    const ch = line[i] as string;
+    if (ch === c) count++;
+    else if (!/\s/.test(ch)) break;
+  }
+  work += i;
+  return i === line.length && count >= 3;
+}
+
 /** Whether a line ends a paragraph: blank, or the start of another block. */
 function startsBlock(line: string): boolean {
   return (
     line.trim() === "" ||
     FENCE.test(line) ||
-    HEADING.test(line) ||
-    RULE.test(line) ||
+    headingOf(line) !== null ||
+    isRule(line) ||
     QUOTE.test(line) ||
     listMarker(line) !== null
   );
@@ -247,21 +282,55 @@ export function parseInline(text: string): Inline[] {
   return inlineAt(text, 0);
 }
 
+/** The characters a backslash escapes. */
+const ESCAPABLE = /[\\`*_~[\]()<>#!+\-.]/;
+/** `<https://…>` or `<mailto:…>`, read at `lastIndex`. */
+const AUTOLINK = /<((?:https?:\/\/|mailto:)[^\s<>]+)>/y;
+/** A link's `(address "title")` after its `]`, read at `lastIndex`. */
+const LINK_TARGET = /\(\s*<?([^\s()<>]*)>?(?:\s+"[^"]*")?\s*\)/y;
+
 /**
- * What earlier scans of one text found, so no scan is repeated:
- * - `noClose`: for an opening run (`*`, `**`, `~~`, a run of backticks), the
- *   first start whose scan for a closing one failed. A later start of the
- *   same run sees only part of what that scan saw, so it fails too.
+ * The work the parser has done: characters read and scanned, and turns of
+ * its loops. Tests read it ({@link markdownWork}) to check that the work
+ * grows linearly with the text, whatever its shape.
+ */
+let work = 0;
+
+/** How much work parsing `source` takes, in the parser's own steps (for tests). */
+export function markdownWork(source: string): number {
+  work = 0;
+  parseMarkdown(source);
+  return work;
+}
+
+/**
+ * What earlier scans of one text found, so no scan is repeated and no
+ * character is read twice for the same question:
+ * - `noClose`: for an opening run (`*`, `**`, `_`, `__`, `~~`), the first
+ *   start whose scan for a closing one failed. A later start of the same run
+ *   sees only part of what that scan saw, so it fails too.
  * - `bracket`: for each `[` a scan has passed, its matching `]`, or -1.
+ * - `run`: the delimiter run measured last (`start` to `end`). A match
+ *   inside a long run moves on only a few characters, so the run's length is
+ *   read once and kept, not measured again on every visit.
+ * - `ticks`: the start of every run of backticks, by its length, and how far
+ *   through each list the parse is, read once on the first backtick.
  */
 interface Scans {
   noClose: Map<string, number>;
   bracket: Map<number, number>;
+  run: { start: number; end: number };
+  ticks: { starts: Map<number, number[]>; next: Map<number, number> } | null;
 }
 
 function inlineAt(text: string, depth: number): Inline[] {
   if (depth >= MAX_DEPTH) return text === "" ? [] : [{ type: "text", text }];
-  const scans: Scans = { noClose: new Map(), bracket: new Map() };
+  const scans: Scans = {
+    noClose: new Map(),
+    bracket: new Map(),
+    run: { start: 0, end: 0 },
+    ticks: null,
+  };
   const out: Inline[] = [];
   let plain = "";
   const flush = () => {
@@ -270,30 +339,31 @@ function inlineAt(text: string, depth: number): Inline[] {
   };
   let i = 0;
   while (i < text.length) {
+    work++;
     const c = text[i] as string;
-    if (c === "\\" && i + 1 < text.length && /[\\`*_~[\]()<>#!+\-.]/.test(text[i + 1] as string)) {
+    if (c === "\\" && i + 1 < text.length && ESCAPABLE.test(text[i + 1] as string)) {
       plain += text[i + 1];
       i += 2;
       continue;
     }
     if (c === "`") {
-      const ticks = "`".repeat(runLength(text, i));
-      const failed = scans.noClose.get(ticks);
-      const end = failed !== undefined && failed <= i ? -1 : text.indexOf(ticks, i + ticks.length);
-      if (end === -1 && failed === undefined) scans.noClose.set(ticks, i);
+      const size = runLength(text, i, scans);
+      const end = closingTicks(text, i + size, size, scans);
       if (end !== -1) {
         flush();
-        out.push({ type: "code", text: text.slice(i + ticks.length, end).trim() });
-        i = end + ticks.length;
+        out.push({ type: "code", text: text.slice(i + size, end).trim() });
+        i = end + size;
         continue;
       }
-      plain += ticks;
-      i += ticks.length;
+      plain += text.slice(i, i + size);
+      i += size;
       continue;
     }
     if (c === "<") {
-      const auto = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/.exec(text.slice(i));
+      AUTOLINK.lastIndex = i;
+      const auto = AUTOLINK.exec(text);
       if (auto) {
+        work += auto[0].length;
         flush();
         const href = auto[1] as string;
         out.push({ type: "link", href, children: [{ type: "text", text: href }] });
@@ -314,7 +384,7 @@ function inlineAt(text: string, depth: number): Inline[] {
       }
     }
     if (c === "*" || c === "_" || c === "~") {
-      const run = runLength(text, i);
+      const run = runLength(text, i, scans);
       const span = matchDelimited(text, i, c, run, scans);
       if (span !== null) {
         flush();
@@ -323,7 +393,7 @@ function inlineAt(text: string, depth: number): Inline[] {
         i = span.end;
         continue;
       }
-      plain += c.repeat(run);
+      plain += text.slice(i, i + run);
       i += run;
       continue;
     }
@@ -334,11 +404,54 @@ function inlineAt(text: string, depth: number): Inline[] {
   return out;
 }
 
-/** How many times the character at `start` repeats from there. */
-function runLength(text: string, start: number): number {
+/**
+ * How many times the character at `start` repeats from there. The parse
+ * only moves forward, so a start inside the run measured last reuses its
+ * end: each character of a run is read once.
+ */
+function runLength(text: string, start: number, scans: Scans): number {
+  const { run } = scans;
+  if (start >= run.start && start < run.end && text[start] === text[run.start]) {
+    return run.end - start;
+  }
   let end = start + 1;
   while (end < text.length && text[end] === text[start]) end++;
+  work += end - start;
+  run.start = start;
+  run.end = end;
   return end - start;
+}
+
+/**
+ * Where the run of exactly `size` backticks that closes a code span starts,
+ * from `from` on, or -1. Every run is found in one pass over the text; then
+ * each length's list is read forward once, as the parse moves forward.
+ */
+function closingTicks(text: string, from: number, size: number, scans: Scans): number {
+  if (scans.ticks === null) {
+    const starts = new Map<number, number[]>();
+    let j = text.indexOf("`");
+    while (j !== -1) {
+      let end = j + 1;
+      while (end < text.length && text[end] === "`") end++;
+      const list = starts.get(end - j);
+      if (list === undefined) starts.set(end - j, [j]);
+      else list.push(j);
+      const next = text.indexOf("`", end);
+      work += (next === -1 ? text.length : next) - j;
+      j = next;
+    }
+    scans.ticks = { starts, next: new Map() };
+  }
+  const list = scans.ticks.starts.get(size);
+  if (list === undefined) return -1;
+  let k = scans.ticks.next.get(size) ?? 0;
+  while (k < list.length && (list[k] as number) < from) {
+    work++;
+    k++;
+  }
+  scans.ticks.next.set(size, k);
+  return k < list.length ? (list[k] as number) : -1;
 }
 
 /**
@@ -350,7 +463,8 @@ function closingBracket(text: string, start: number, scans: Scans): number {
   if (known !== undefined) return known;
   const open: number[] = [];
   let close = -1;
-  for (let j = start; j < text.length; j++) {
+  let j = start;
+  for (; j < text.length; j++) {
     const ch = text[j];
     if (ch === "\\") {
       j++;
@@ -365,7 +479,8 @@ function closingBracket(text: string, start: number, scans: Scans): number {
       }
     }
   }
-  for (const j of open) scans.bracket.set(j, -1);
+  work += j - start;
+  for (const k of open) scans.bracket.set(k, -1);
   return close;
 }
 
@@ -377,8 +492,10 @@ function matchLink(
 ): { label: string; href: string; end: number } | null {
   const close = closingBracket(text, start, scans);
   if (close === -1 || text[close + 1] !== "(") return null;
-  const target = /^\(\s*<?([^\s()<>]*)>?(?:\s+"[^"]*")?\s*\)/.exec(text.slice(close + 1));
+  LINK_TARGET.lastIndex = close + 1;
+  const target = LINK_TARGET.exec(text);
   if (!target) return null;
+  work += target[0].length;
   return {
     label: text.slice(start + 1, close),
     href: target[1] as string,
@@ -407,6 +524,7 @@ function matchDelimited(
   let j = start + size;
   while (j < text.length) {
     const k = text.indexOf(open, j);
+    work += (k === -1 ? text.length : k) - j + 1;
     if (k === -1) break;
     const before = text[k - 1] as string;
     const next = text[k + size];

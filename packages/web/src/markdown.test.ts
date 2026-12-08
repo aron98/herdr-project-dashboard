@@ -4,6 +4,7 @@ import {
   inlineText,
   MAX_DEPTH,
   MAX_SOURCE,
+  markdownWork,
   parseInline,
   parseMarkdown,
   safeHref,
@@ -162,17 +163,6 @@ test("a link with a control character in it is drawn as text", () => {
 });
 
 describe("bodies from agents are bounded", () => {
-  /** How long `parse` takes, in ms: the best of a few runs, to damp noise. */
-  function time(parse: () => unknown): number {
-    let best = Number.POSITIVE_INFINITY;
-    for (let run = 0; run < 5; run++) {
-      const start = performance.now();
-      parse();
-      best = Math.min(best, performance.now() - start);
-    }
-    return best;
-  }
-
   /** How deep quotes and lists nest in `blocks`. */
   function depthOf(blocks: readonly Block[]): number {
     let most = 0;
@@ -185,29 +175,95 @@ describe("bodies from agents are bounded", () => {
     return most;
   }
 
-  // Each of these took seconds when every opener rescanned the rest of the
-  // text. Rather than a wall-clock limit, which a busy machine can miss, an
-  // 8 times longer body must take less than half the 64 times as long that
-  // quadratic work would: linear work takes about 8 times as long.
-  test.each([
-    ["unclosed stars", "*a "],
-    ["unclosed underscores", "_a "],
-    ["unclosed strike-throughs", "~~a "],
-    ["unclosed brackets", "[a "],
-    ["brackets without an address", "[a]"],
-    ["unclosed backticks", "``a ` "],
-  ])("%s parse in about linear time", (_name, unit) => {
-    const body = (length: number) => unit.repeat(Math.ceil(length / unit.length));
-    const short = body(10_000);
-    const long = body(80_000);
-    time(() => parseMarkdown(long)); // warm up
-    const growth =
-      time(() => parseMarkdown(long)) /
-      Math.max(
-        time(() => parseMarkdown(short)),
-        0.05,
-      );
-    expect(growth).toBeLessThan(32);
+  /** Delimiters that open and close spans, nested 8 deep, and closed again. */
+  const nested = "*a _b **c __d ~~e *f _g **h x h** g_ f* e~~ d__ c** b_ a* ";
+
+  /** Code spans of every length from 1 up, longest first or last. */
+  function tickRuns(length: number, longestFirst: boolean): string {
+    const runs: string[] = [];
+    let total = 0;
+    for (let k = 1; total < length; k++) {
+      runs.push(`${"`".repeat(k)}a`);
+      total += k + 1;
+    }
+    if (longestFirst) runs.reverse();
+    return `a${runs.join("")}`;
+  }
+
+  // Bodies shaped to make a parser rescan: long runs of one delimiter, which
+  // used to take a second, unclosed openers, mixed runs and deep nesting.
+  // Rather than time them, which a busy machine can get wrong, the parser
+  // counts its steps: an 8 times longer body may take at most 10 times the
+  // steps, where rescanning would take up to 64 times as many.
+  test.each<[string, (length: number) => string]>([
+    ["a run of stars", (n) => `a${"*".repeat(n)}`],
+    ["a run of stars before a word", (n) => `${"*".repeat(n)}a`],
+    ["a word between two runs of stars", (n) => `${"*".repeat(n / 2)}a${"*".repeat(n / 2)}`],
+    ["a run of underscores", (n) => `a${"_".repeat(n)}`],
+    ["a run of tildes", (n) => `a${"~".repeat(n)}`],
+    ["a run of backticks", (n) => `a${"`".repeat(n)}`],
+    ["a run of backslashes", (n) => `a${"\\".repeat(n)}`],
+    ["a run of opening brackets", (n) => "[".repeat(n)],
+    ["a run of closing brackets", (n) => "]".repeat(n)],
+    ["opening, then closing brackets", (n) => "[".repeat(n / 2) + "]".repeat(n / 2)],
+    ["a run of angle brackets", (n) => "<".repeat(n)],
+    ["unclosed stars", (n) => "*a ".repeat(n / 3)],
+    ["unclosed strong", (n) => "**a".repeat(n / 3)],
+    ["unclosed underscores", (n) => "_a ".repeat(n / 3)],
+    ["unclosed strike-throughs", (n) => "~~a ".repeat(n / 4)],
+    ["unclosed brackets", (n) => "[a ".repeat(n / 3)],
+    ["brackets without an address", (n) => "[a]".repeat(n / 3)],
+    ["links without a closing parenthesis", (n) => "[a](".repeat(n / 4)],
+    ["links with an unclosed title", (n) => '[a](x "'.repeat(n / 7)],
+    ["unclosed autolinks", (n) => "<http://a".repeat(n / 9)],
+    ["unclosed backticks", (n) => "``a ` ".repeat(n / 6)],
+    ["code spans, shortest first", (n) => tickRuns(n, false)],
+    ["code spans, longest first", (n) => tickRuns(n, true)],
+    ["escaped backticks", (n) => "\\``".repeat(n / 3)],
+    ["escaped stars", (n) => "\\**".repeat(n / 3)],
+    ["alternating stars and underscores", (n) => "*_".repeat(n / 2)],
+    ["runs of stars and underscores", (n) => "***___".repeat(n / 6)],
+    ["every delimiter in turn", (n) => "*_~`[]\\".repeat(n / 7)],
+    ["spans nested 8 deep", (n) => nested.repeat(n / nested.length)],
+    ["one long word", (n) => "a".repeat(n)],
+    ["a heading padded with spaces", (n) => `# a${" ".repeat(n)}b`],
+    ["a heading of hashes", (n) => `# ${"#".repeat(n)} x`],
+    ["a line that is almost a rule", (n) => `${"- ".repeat(n / 2)}x`],
+    ["many short lines", (n) => "*a\n".repeat(n / 3)],
+  ])("%s parses in linear time", (_name, body) => {
+    const short = markdownWork(body(10_000));
+    const long = markdownWork(body(80_000));
+    expect(short).toBeGreaterThan(0);
+    expect(long / short).toBeLessThanOrEqual(10);
+  });
+
+  test("a run of stars as long as the limit parses at once", () => {
+    // A rescanning parser takes about a second on this; a linear one a few milliseconds.
+    const body = `${"*".repeat(MAX_SOURCE - 10)}a`;
+    expect(markdownWork(body)).toBeLessThan(10 * MAX_SOURCE);
+    expect(inlineText(parseInline(body)).endsWith("a")).toBe(true);
+  });
+
+  test("a code span closes only at a run of as many backticks", () => {
+    expect(parseInline("`a``b`")).toEqual([{ type: "code", text: "a``b" }]);
+    expect(parseInline("``a`b``")).toEqual([{ type: "code", text: "a`b" }]);
+    expect(parseInline("``a```")).toEqual([{ type: "text", text: "``a```" }]);
+  });
+
+  test("headings and rules are read as before", () => {
+    expect(parseMarkdown("## Title ##")).toEqual([
+      { type: "heading", level: 2, children: [{ type: "text", text: "Title" }] },
+    ]);
+    expect(parseMarkdown("   # a #b #")).toEqual([
+      { type: "heading", level: 1, children: [{ type: "text", text: "a #b" }] },
+    ]);
+    expect(parseMarkdown("#")).toEqual([{ type: "heading", level: 1, children: [] }]);
+    expect(parseMarkdown("#no")[0]?.type).toBe("paragraph");
+    expect(parseMarkdown("####### seven")[0]?.type).toBe("paragraph");
+    expect(parseMarkdown("* * *")).toEqual([{ type: "rule" }]);
+    expect(parseMarkdown(" ___ ")).toEqual([{ type: "rule" }]);
+    expect(parseMarkdown("--")[0]?.type).not.toBe("rule");
+    expect(parseMarkdown("- - x")[0]?.type).toBe("list");
   });
 
   test("deeply nested quotes don't overflow the stack", () => {

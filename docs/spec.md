@@ -458,8 +458,10 @@ large screen; the web shows the same graph to look at.
 - **Markdown:** ticket bodies, review comments and finding details are
   drawn as markdown without raw HTML. Only the first 100 000 characters of
   a text are read as markdown, and quotes, lists and inline spans nest at
-  most 16 deep; the rest is shown as written, line breaks kept, so a hostile
-  body can't stall or crash the page. A text that fails to draw is shown as
+  most 16 deep; the rest is shown as written, line breaks kept. Reading
+  takes time in proportion to a text's length, whatever its shape, so a
+  hostile body can't stall or crash the page. A code span closes at the next
+  run of as many backticks as opened it. A text that fails to draw is shown as
   written in place of the markdown, and the rest of the page stays.
 - **Page errors:** a page that fails to draw says "This page couldn't be
   shown. Other pages still work." with a **Reload** button, in place of the
