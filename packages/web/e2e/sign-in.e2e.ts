@@ -1,4 +1,6 @@
 /** Sign-in, sessions and sign-out in the browser (§3.4, §13.2). */
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, type Page, test } from "@playwright/test";
 import { E2E_TOKEN } from "./token.ts";
 
@@ -56,6 +58,7 @@ test("signing out ends the session", async ({ page }) => {
 test("a page on another origin of the same site can't change anything with the session", async ({
   page,
   baseURL,
+  browserName,
   request,
 }) => {
   await signIn(page);
@@ -63,34 +66,48 @@ test("a page on another origin of the same site can't change anything with the s
   const board = new URL(baseURL ?? "");
   // A page on the same host, another port: the same site, so the browser
   // sends the `SameSite=Strict` cookie with its request, and only the
-  // engine's origin check refuses it. Served by Playwright itself.
-  const other = `${board.protocol}//${board.hostname}:${Number(board.port) + 1}/`;
-  await page.route(`${other}**`, (route) =>
-    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Other</title>" }),
-  );
-  await page.goto(other);
-  const slug = `x${Date.now().toString(36)}${test.info().project.name.replace(/\W/g, "")}`;
-  const sent = page.waitForRequest(
-    (r) => r.url().endsWith("/v1/projects") && r.method() === "POST",
-  );
-  await page.evaluate(
-    async ({ url, slug }) => {
-      await fetch(url, {
-        method: "POST",
-        mode: "no-cors",
-        credentials: "include",
-        headers: { "content-type": "text/plain" },
-        body: JSON.stringify({ slug, name: "X", key_prefix: "X", repo: "git@e.com:a/b.git" }),
-      }).catch(() => {});
-    },
-    { url: new URL("/v1/projects", board).href, slug },
-  );
-  // The cookie went with it: SameSite didn't stop it, the origin check did.
-  const headers = await (await sent).allHeaders();
-  expect(headers.cookie ?? "").toContain(`board_session_${board.port}=`);
-  const projects = await request.get("/v1/projects", {
-    headers: { Authorization: `Bearer ${E2E_TOKEN}` },
+  // engine's origin check refuses it. It's served from the loopback address,
+  // like the engine: Chromium blocks a request to a local address from a
+  // page it counts as public, which a page Playwright fulfils itself is.
+  const other = createServer((_, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end("<!doctype html><title>Other</title>");
   });
-  expect(projects.status()).toBe(200);
-  expect(JSON.stringify(await projects.json())).not.toContain(slug);
+  await new Promise<void>((listening) => other.listen(0, board.hostname, listening));
+  try {
+    const { port } = other.address() as AddressInfo;
+    await page.goto(`${board.protocol}//${board.hostname}:${port}/`);
+    const slug = `x${Date.now().toString(36)}${test.info().project.name.replace(/\W/g, "")}`;
+    const sending = page.waitForRequest(
+      (r) => r.url().endsWith("/v1/projects") && r.method() === "POST",
+    );
+    await page.evaluate(
+      async ({ url, slug }) => {
+        await fetch(url, {
+          method: "POST",
+          mode: "no-cors",
+          credentials: "include",
+          headers: { "content-type": "text/plain" },
+          body: JSON.stringify({ slug, name: "X", key_prefix: "X", repo: "git@e.com:a/b.git" }),
+        }).catch(() => {});
+      },
+      { url: new URL("/v1/projects", board).href, slug },
+    );
+    const sent = await sending;
+    // The origin check refused it: 403 `origin_refused` (an opaque answer's
+    // body isn't shown). That answer needs the session: without the cookie
+    // the engine answers 401, so SameSite didn't stop the request.
+    expect((await sent.response())?.status()).toBe(403);
+    // Chromium leaves this request's Cookie header out of what it reports;
+    // where a browser shows it, it's the session's.
+    const cookie = (await sent.allHeaders()).cookie;
+    if (browserName !== "chromium") expect(cookie).toContain(`board_session_${board.port}=`);
+    const projects = await request.get("/v1/projects", {
+      headers: { Authorization: `Bearer ${E2E_TOKEN}` },
+    });
+    expect(projects.status()).toBe(200);
+    expect(JSON.stringify(await projects.json())).not.toContain(slug);
+  } finally {
+    other.close();
+  }
 });
