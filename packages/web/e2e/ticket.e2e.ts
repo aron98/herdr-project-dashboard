@@ -191,7 +191,7 @@ test("Request changes needs a comment and sends it", async ({ page, request }) =
   await page.getByRole("button", { name: "Request changes" }).click();
   await expect(page.getByTestId("status")).toHaveText("in_progress");
   await expect(page.getByRole("status").filter({ hasText: "Changes requested" })).toHaveText(
-    "Changes requested (now in_progress). A rework run starts when a node has room.",
+    "Changes requested (now in_progress). The dispatcher starts a rework run when it can.",
   );
   const decisions = page.locator(".decisions");
   await expect(decisions).toContainText("Changes requested after round 1");

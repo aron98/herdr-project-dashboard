@@ -1,8 +1,9 @@
 /**
  * What the web Ticket page says after a decision (§8.4). Request changes
- * starts a rework run only when the dispatcher can start one: never for a
- * ticket set to `agent: never`, and otherwise once a node has room (§8.4,
- * §7). So the answer doesn't promise a run that won't come.
+ * leads to a rework run only when the dispatcher can start one: never for a
+ * ticket set to `agent: never`, and otherwise only while the ticket is in an
+ * `active` state and its node is reachable and has room (§8.4, §7). So the
+ * answer says the dispatcher starts one when it can, and promises no more.
  */
 import { type DecisionKind, decisionMessage } from "@herdr-board/core/ticket-dialog";
 
@@ -22,7 +23,7 @@ export function decisionNote(
   const text =
     ticket?.agent === "never"
       ? `${done}. No rework run starts: the ticket is set to agent: never.`
-      : `${done}. A rework run starts when a node has room.`;
+      : `${done}. The dispatcher starts a rework run when it can.`;
   return { text, error: false };
 }
 

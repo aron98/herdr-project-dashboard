@@ -3,7 +3,7 @@ import { decisionNote } from "./decision.ts";
 
 test("Request changes promises a rework run only when one can start", () => {
   expect(decisionNote("changes", { status: "in_progress" })).toEqual({
-    text: "Changes requested (now in_progress). A rework run starts when a node has room.",
+    text: "Changes requested (now in_progress). The dispatcher starts a rework run when it can.",
     error: false,
   });
   const never = decisionNote("changes", { status: "in_progress", agent: "never" });
