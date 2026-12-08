@@ -452,8 +452,8 @@ large screen; the web shows the same graph to look at.
   changes and Cancel only while the ticket is in a review state (D78), and
   otherwise says where the ticket is; if the project's workflow can't be
   loaded, it says that instead. Cancel asks first (Keep ticket or Cancel
-  ticket), since a cancelled ticket may have no way back and its worktree is
-  cleaned up. After Request changes the page says a rework run starts when a
+  ticket; Enter and Esc keep it), since a cancelled ticket may have no way
+  back and its worktree is cleaned up. After Request changes the page says a rework run starts when a
   node has room, or, for a ticket set to `agent: never`, that none starts.
 - **Markdown:** ticket bodies, review comments and finding details are
   drawn as markdown without raw HTML. Only the first 100 000 characters of

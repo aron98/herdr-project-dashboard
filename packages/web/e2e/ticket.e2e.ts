@@ -198,7 +198,7 @@ test("Request changes needs a comment and sends it", async ({ page, request }) =
   await expect(decisions.locator("strong")).toHaveText("not");
 });
 
-test("Cancel ticket asks first; Keep ticket keeps it", async ({ page, request }) => {
+test("Cancel ticket asks first; Keep ticket and Esc keep it", async ({ page, request }) => {
   const slug = await createProject(request);
   const key = await createTicket(request, slug, { title: "Maybe drop", body: BODY });
   await seed(request, "review", { project: slug, key, verdict: "pass" });
@@ -213,6 +213,18 @@ test("Cancel ticket asks first; Keep ticket keeps it", async ({ page, request })
   await expect(question.getByRole("button", { name: "Keep ticket" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(question).toHaveCount(0);
+  await expect(page.getByTestId("status")).toHaveText("human_review");
+  expect((await read<Detail>(request, `/v1/tickets/${key}`)).ticket.status).toBe("human_review");
+  // Keeping it gives the focus back to the button that asked.
+  const cancelButton = page.getByRole("button", { name: "Cancel ticket" });
+  await expect(cancelButton).toBeFocused();
+
+  // Esc keeps it too, wherever the focus is in the question.
+  await cancelButton.click();
+  await question.getByRole("button", { name: "Cancel ticket" }).focus();
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  await expect(cancelButton).toBeFocused();
   await expect(page.getByTestId("status")).toHaveText("human_review");
   expect((await read<Detail>(request, `/v1/tickets/${key}`)).ticket.status).toBe("human_review");
 
