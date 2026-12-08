@@ -2621,7 +2621,10 @@ edit | enable | disable | delete`, `board inbox`,
 `board nodes connect`, `board attach`, `board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
-body) as JSON. `board ticket new [<project>] --discovered-from <KEY>`
+body) as JSON, and `--help` (or `-h`), which prints the command's or
+subcommand's usage and exits with 0 without doing anything else; an
+unknown option is refused with exit code 2 and the usage.
+`board ticket new [<project>] --discovered-from <KEY>`
 creates a discovered ticket with a run's token (§9.2), finding the project
 from `<KEY>` when it is left out, and says when the engine added it to a
 duplicate as a comment instead. The CLI finds the engine through `BOARD_URL` and

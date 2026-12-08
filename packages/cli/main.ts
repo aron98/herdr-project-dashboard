@@ -9,22 +9,27 @@ import { ENGINE_VERSION } from "@herdr-board/engine";
 import { defaultConfigDir } from "@herdr-board/engine/main";
 import { UsageError } from "./args.ts";
 import { CliError } from "./client.ts";
-import { attachCommand } from "./commands/attach.ts";
+import { ATTACH_USAGE, attachCommand } from "./commands/attach.ts";
 import {
+  INBOX_USAGE,
   inboxCommand,
+  PROJECT_USAGE,
   projectCommand,
+  TICKET_USAGE,
   ticketCommand,
   WORKFLOW_USAGE,
   workflowCommand,
 } from "./commands/board.ts";
-import { draftCommand, planCommand } from "./commands/draft.ts";
-import { engineCommand, initCommand } from "./commands/engine.ts";
-import { modsCommand } from "./commands/mods.ts";
-import { nodesCommand } from "./commands/nodes.ts";
-import { reviewCommand } from "./commands/review.ts";
-import { scheduleCommand } from "./commands/schedule.ts";
-import { submitCommand } from "./commands/submit.ts";
-import { tokenCommand } from "./commands/token.ts";
+import { DRAFT_USAGE, draftCommand, PLAN_USAGE, planCommand } from "./commands/draft.ts";
+import { ENGINE_USAGE, engineCommand, INIT_USAGE, initCommand } from "./commands/engine.ts";
+import { INSTALL_USAGE } from "./commands/engine-install.ts";
+import { MOVE_USAGE } from "./commands/engine-move.ts";
+import { MODS_USAGE, modsCommand } from "./commands/mods.ts";
+import { NODES_USAGE, nodesCommand } from "./commands/nodes.ts";
+import { REVIEW_USAGE, reviewCommand } from "./commands/review.ts";
+import { SCHEDULE_USAGE, scheduleCommand } from "./commands/schedule.ts";
+import { SUBMIT_USAGE, submitCommand } from "./commands/submit.ts";
+import { TOKEN_USAGE, tokenCommand } from "./commands/token.ts";
 import type { CliContext } from "./context.ts";
 
 export const USAGE = `Usage: board [--json] <command> …
@@ -75,6 +80,67 @@ const COMMANDS: Record<string, Command> = {
   token: tokenCommand,
 };
 
+/**
+ * Each command's usage, and its subcommands' (by name), for `--help`: help
+ * is printed from here, never by running the command, so it has no side
+ * effects. The same usage follows a refused command line.
+ */
+export interface CommandHelp {
+  usage: string;
+  subcommands?: Readonly<Record<string, string>>;
+  /** The command also runs without a subcommand, taking options instead (`board inbox`). */
+  bare?: boolean;
+}
+
+function subs(names: readonly string[], usage: string): Record<string, string> {
+  return Object.fromEntries(names.map((n) => [n, usage]));
+}
+
+export const HELP: Readonly<Record<string, CommandHelp>> = {
+  init: { usage: INIT_USAGE },
+  engine: {
+    usage: ENGINE_USAGE,
+    subcommands: {
+      ...subs(["start", "status"], ENGINE_USAGE),
+      install: INSTALL_USAGE,
+      move: MOVE_USAGE,
+    },
+  },
+  project: { usage: PROJECT_USAGE, subcommands: subs(["add"], PROJECT_USAGE) },
+  ticket: {
+    usage: TICKET_USAGE,
+    subcommands: subs(["new", "show", "list", "edit", "move"], TICKET_USAGE),
+  },
+  inbox: { usage: INBOX_USAGE, subcommands: subs(["dismiss"], INBOX_USAGE), bare: true },
+  workflow: { usage: WORKFLOW_USAGE, subcommands: subs(["show", "validate"], WORKFLOW_USAGE) },
+  schedule: {
+    usage: SCHEDULE_USAGE,
+    subcommands: subs(
+      ["list", "show", "new", "edit", "enable", "disable", "delete"],
+      SCHEDULE_USAGE,
+    ),
+  },
+  submit: { usage: SUBMIT_USAGE },
+  attach: { usage: ATTACH_USAGE },
+  nodes: { usage: NODES_USAGE, subcommands: subs(["connect"], NODES_USAGE) },
+  plan: { usage: PLAN_USAGE },
+  draft: {
+    usage: DRAFT_USAGE,
+    subcommands: subs(["submit", "show", "accept", "discard"], DRAFT_USAGE),
+  },
+  review: { usage: REVIEW_USAGE, subcommands: subs(["submit"], REVIEW_USAGE) },
+  mods: { usage: MODS_USAGE, subcommands: subs(["install", "uninstall"], MODS_USAGE) },
+  token: { usage: TOKEN_USAGE, subcommands: subs(["rotate"], TOKEN_USAGE) },
+};
+
+/** The usage of `board <name> [sub]`: the subcommand's if it has one, else the command's. */
+function usageOf(help: CommandHelp, sub: string | undefined): string {
+  return (sub === undefined ? undefined : help.subcommands?.[sub]) ?? help.usage;
+}
+
+/** The names of the commands. */
+export const COMMAND_NAMES: readonly string[] = Object.keys(COMMANDS);
+
 export type CliOptions = Partial<Omit<CliContext, "json">>;
 
 /** Runs `board` with its arguments; resolves with the exit code. */
@@ -109,11 +175,8 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     return 0;
   }
   const command = name === undefined ? undefined : COMMANDS[name];
-  if (help || command === undefined) {
-    if (help && command !== undefined) {
-      // A command's own usage: what it prints for no arguments.
-      return run(() => command([], context), context, true);
-    }
+  const commandHelp = name === undefined ? undefined : HELP[name];
+  if (command === undefined || commandHelp === undefined) {
     if (name !== undefined && !help) {
       context.err(`board: unknown command ${name}\n\n${USAGE}`);
       return 2;
@@ -121,7 +184,24 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     context.out(USAGE);
     return 0;
   }
-  return run(() => command(args, context), context, false);
+  const first = commandHelp.subcommands ? args[0] : undefined;
+  // Without a subcommand, a bare command reads its first argument as an option.
+  const sub = commandHelp.bare && first?.startsWith("-") ? undefined : first;
+  if (sub?.startsWith("-") && sub !== "--") {
+    // An option where the subcommand belongs.
+    context.err(`board: unknown option ${sub.split("=")[0]}\n\n${commandHelp.usage}`);
+    return 2;
+  }
+  if (help) {
+    // Printed from the table, never by running the command: no side effects.
+    if (sub !== undefined && commandHelp.subcommands?.[sub] === undefined) {
+      context.err(`board: unknown command ${name} ${sub}\n\n${commandHelp.usage}`);
+      return 2;
+    }
+    context.out(usageOf(commandHelp, sub));
+    return 0;
+  }
+  return run(() => command(args, context), context, usageOf(commandHelp, sub));
 }
 
 /**
@@ -169,20 +249,14 @@ export function globalFlags(argv: readonly string[]): {
   return { rest, json, help };
 }
 
-async function run(
-  fn: () => Promise<number>,
-  context: CliContext,
-  helpOnly: boolean,
-): Promise<number> {
+/** Runs a command; a refused command line exits with 2 and the command's usage. */
+async function run(fn: () => Promise<number>, context: CliContext, usage: string): Promise<number> {
   try {
     return await fn();
   } catch (error) {
     if (error instanceof UsageError) {
-      if (helpOnly) {
-        context.out(error.message.slice(error.message.indexOf("Usage:")));
-        return 0;
-      }
-      context.err(`board: ${error.message}`);
+      const { message } = error;
+      context.err(`board: ${message.includes("Usage:") ? message : `${message}\n\n${usage}`}`);
       return 2;
     }
     if (error instanceof CliError) {
