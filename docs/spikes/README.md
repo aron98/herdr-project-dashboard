@@ -1,9 +1,10 @@
 # Spikes
 
 Short experiments that answer open technical questions before the code depends
-on them (implementation plan, milestone M0). Run on 2026-11-30 with Herdr app
+on them. S1–S6 were run for milestone M0 on 2026-11-30, with the Herdr app
 on macOS, herdr-core 0.1.22 on the laptop, on a Linux server (`server`, Ubuntu 22.04) and in a
-throwaway worker container on `server`.
+throwaway worker container on `server`. Later spikes give their own setup in
+their note.
 
 | Spike | Question | Answer | Note |
 |---|---|---|---|
@@ -13,3 +14,4 @@ throwaway worker container on `server`.
 | S4 | Can omac-herdr start agents non-interactively, with task and model, and reach the engine? | **Partly**: start yes, task via `send`, model and engine access need work | [s4-omac.md](s4-omac.md) |
 | S5 | Does a pulse drawer with `peek` and a Dock badge work? | **Yes**; place it on the `main` block, peek ≥ 66 px | [s5-pulse-drawer.md](s5-pulse-drawer.md) |
 | S6 | Can a client reach a worker through the control node? | **Yes, two ways**: hc relays `read`, `send`, `get` and `attach` through the control node (not `ls`, `events`, `run`, or the Herdr app); the native path with SSH `ProxyJump` works fully, including the Herdr app. | [s6-relay-and-jump.md](s6-relay-and-jump.md) |
+| S7 | How can omac-herdr start OpenCode's interactive interface with a chosen model inside omac? | **Through omac-herdr's OpenCode plugin**: the TUI has no `--model`, and `mini` has no `--auto`. A plugin's `agent.transform` setting the primary agents' model works, including inside omac's sandbox (tested with the model in an environment variable). The proposed path from omac-herdr's sidecar to the plugin is untested | [s7-opencode-model.md](s7-opencode-model.md) (2026-12-08, OpenCode v2.3.2, omac 0.14.0) |
