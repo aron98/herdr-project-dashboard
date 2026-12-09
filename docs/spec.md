@@ -1496,9 +1496,12 @@ Profiles can point to their own template (§12.3).
   keep their states, but no longer count against any limit (§7.4). If the
   project comes back, its runs are followed and reconciled again.
 - Finished run terminals are left alone, so the person can read them. They
-  are removed by `cleanup` (§6.3): when their ticket closes (`done` or
-  `cancelled`), or with its worktrees after `keep_worktrees` when the
-  project sets `[cleanup] terminals = "with_worktrees"`.
+  are removed by `cleanup` (§6.3): as soon as their ticket enters a state
+  with the `cleanup` effect (`done` and `cancelled` in the default
+  workflow), or with its worktrees after `keep_worktrees` when the project
+  sets `[cleanup] terminals = "with_worktrees"`. Only the terminals on the
+  run's node whose `board.run` label names the run are removed (a live one
+  is ended first), not whatever holds the address the run recorded (D90).
 
 ### 7.9 Sandboxing
 

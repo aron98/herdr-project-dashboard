@@ -116,6 +116,9 @@ function run(id: string, ticket: string, fields: Partial<Run> = {}): Run {
   };
 }
 
+/** The `board.run` label of run `id`'s terminal. */
+const runLabel = (id: string) => ({ "board.run": id });
+
 async function reachability(runtime: FakeRuntime) {
   return new NodesService(topology, runtime, { now: () => new Date(ENTERED) }).check();
 }
@@ -188,7 +191,7 @@ describe("cleaning up (§6.3, §7.8)", () => {
       ticket: "DASH-1",
       brief: "# DASH-1\n",
     });
-    const terminal = await runtime.start("gpu-box", ["claude"]);
+    const terminal = await runtime.start("gpu-box", ["claude"], { labels: runLabel("r1") });
     runtime.terminal(terminal.address).exit(0);
     await store.writeRun(
       run("r1", "DASH-1", { worktree: checkout.worktree, terminal: terminal.address }),
@@ -226,7 +229,7 @@ describe("cleaning up (§6.3, §7.8)", () => {
   test("a live terminal is ended first; a terminal already gone is fine", async () => {
     await openStore({ "DASH-1": "done", "DASH-2": "done" });
     const runtime = new FakeRuntime({ topology });
-    const live = await runtime.start("gpu-box", ["claude"]);
+    const live = await runtime.start("gpu-box", ["claude"], { labels: runLabel("r1") });
     await store.writeRun(run("r1", "DASH-1", { terminal: live.address }));
     await store.writeRun(run("r2", "DASH-2", { terminal: "gpu-box/t99" }));
     const options = {
@@ -238,6 +241,48 @@ describe("cleaning up (§6.3, §7.8)", () => {
     expect((await cleanupWorktrees(options, project())).map((r) => r.id)).toEqual(["r1", "r2"]);
     expect(runtime.callsOf("kill").map((c) => c.terminal)).toEqual([live.address]);
     expect(await runtime.list("gpu-box")).toEqual([]);
+  });
+
+  test("only terminals labelled with the run go, not whatever holds its stored address (D90)", async () => {
+    await openStore({ "DASH-1": "done" });
+    const runtime = new FakeRuntime({ topology }).onExec(() => ({}));
+    // herdr-core gave the run's ended terminal's address to someone else's terminal.
+    const unrelated = await runtime.start("gpu-box", ["vim"], { labels: { "board.run": "r9" } });
+    const unlabelled = await runtime.start("gpu-box", ["htop"]);
+    const own = await runtime.start("gpu-box", ["claude"], { labels: runLabel("r1") });
+    await store.writeRun(run("r1", "DASH-1", { terminal: unrelated.address }));
+    await store.writeRun(run("r2", "DASH-1", { terminal: unlabelled.address, state: "failed" }));
+    const options = {
+      store,
+      runtime,
+      now: () => new Date(ENTERED + 8 * DAY),
+      reachability: await reachability(runtime),
+    };
+
+    // At close, then with the worktrees.
+    expect((await cleanupClosedTerminals(options, project())).map((r) => r.id)).toEqual([
+      "r1",
+      "r2",
+    ]);
+    expect(runtime.callsOf("kill").map((c) => c.terminal)).toEqual([own.address]);
+    expect(runtime.callsOf("remove").map((c) => c.terminal)).not.toContain(unrelated.address);
+    expect((await runtime.list("gpu-box")).map((t) => [t.address, t.state]).sort()).toEqual(
+      [
+        [unrelated.address, "live"],
+        [unlabelled.address, "live"],
+      ].sort(),
+    );
+
+    await store.writeRun(run("r3", "DASH-1", { terminal: unrelated.address }));
+    expect((await cleanupWorktrees(options, project())).map((r) => r.id)).toEqual([
+      "r1",
+      "r2",
+      "r3",
+    ]);
+    expect(runtime.callsOf("kill").map((c) => c.terminal)).toEqual([own.address]);
+    expect((await runtime.list("gpu-box")).map((t) => t.address).sort()).toEqual(
+      [unrelated.address, unlabelled.address].sort(),
+    );
   });
 
   test("an unreachable node waits; a failure is reported and tried again", async () => {
@@ -361,11 +406,11 @@ describe("a closed ticket's finished terminals go at once (§6.3)", () => {
     await openStore({ "DASH-1": "human_review" });
     const runtime = new FakeRuntime({ topology });
     // The implementer rests after its submission; the reviewer's terminal ended.
-    const implementer = await runtime.start("gpu-box", ["claude"]);
-    const reviewer = await runtime.start("gpu-box", ["opencode"]);
+    const implementer = await runtime.start("gpu-box", ["claude"], { labels: runLabel("r1") });
+    const reviewer = await runtime.start("gpu-box", ["opencode"], { labels: runLabel("r2") });
     runtime.terminal(reviewer.address).exit(0);
     // Another ticket's run isn't touched.
-    const other = await runtime.start("gpu-box", ["claude"]);
+    const other = await runtime.start("gpu-box", ["claude"], { labels: runLabel("r3") });
     await store.writeRun(run("r1", "DASH-1", { terminal: implementer.address }));
     await store.writeRun(
       run("r2", "DASH-1", {
@@ -436,7 +481,7 @@ describe("a closed ticket's finished terminals go at once (§6.3)", () => {
   test("an unreachable node waits; a failure is reported and tried again later", async () => {
     await openStore({ "DASH-1": "cancelled" });
     const runtime = new FakeRuntime({ topology });
-    const live = await runtime.start("gpu-box", ["claude"]);
+    const live = await runtime.start("gpu-box", ["claude"], { labels: runLabel("r1") });
     await store.writeRun(run("r1", "DASH-1", { terminal: live.address, state: "stopped" }));
     let at = ENTERED;
     const errors: unknown[] = [];
