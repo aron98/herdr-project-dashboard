@@ -550,6 +550,44 @@ describe("global flags", () => {
   });
 });
 
+describe("--body-file", () => {
+  test("- reads the body from standard input, for ticket new and ticket edit", async () => {
+    await initAndStart();
+    await ok("project", "add", "p", "--name", "P", "--key-prefix", "P", "--repo", "r");
+    const piped = (text: string): CliOptions => ({ stdin: async () => text });
+    const created = await board(
+      ["ticket", "new", "p", "--title", "Piped", "--body-file", "-"],
+      piped("From a heredoc.\n"),
+    );
+    expect(created.code).toBe(0);
+    expect((await okJson<TicketDetail>("ticket", "show", "P-1")).ticket.body).toBe(
+      "From a heredoc.\n",
+    );
+    const edited = await board(
+      ["ticket", "edit", "P-1", "--body-file=-"],
+      piped("Edited from a pipe.\n"),
+    );
+    expect(edited.code).toBe(0);
+    expect((await okJson<TicketDetail>("ticket", "show", "P-1")).ticket.body).toBe(
+      "Edited from a pipe.\n",
+    );
+  });
+
+  test("a path is read from the folder the command ran in", async () => {
+    await initAndStart();
+    await ok("project", "add", "p", "--name", "P", "--key-prefix", "P", "--repo", "r");
+    await mkdir(join(home, "work"));
+    await writeFile(join(home, "work", "body.md"), "From a file.\n");
+    const created = await board(["ticket", "new", "p", "--title", "F", "--body-file", "body.md"], {
+      cwd: join(home, "work"),
+    });
+    expect(created.code).toBe(0);
+    expect((await okJson<TicketDetail>("ticket", "show", "P-1")).ticket.body).toBe(
+      "From a file.\n",
+    );
+  });
+});
+
 describe("usage", () => {
   test("no command prints the usage; an unknown one exits with 2", async () => {
     expect((await board([])).out).toContain("Usage: board");

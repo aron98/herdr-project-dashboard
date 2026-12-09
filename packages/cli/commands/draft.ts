@@ -27,7 +27,7 @@ submit is for a planning run's agent. accept creates the checked tickets;
 with --file, the tickets of that file instead of the stored ones.`;
 
 export async function planCommand(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { "prompt-file": "string" });
+  const args = parseArgs(argv, { "prompt-file": "path" });
   const file = args.strings.get("prompt-file");
   const [project, given] = args.positionals;
   if (project === undefined) throw new UsageError(`missing the project\n\n${PLAN_USAGE}`);
@@ -64,7 +64,7 @@ export async function draftCommand(argv: readonly string[], context: CliContext)
 }
 
 async function draftSubmit(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { file: "string" });
+  const args = parseArgs(argv, { file: "path" });
   positionals(args, [], DRAFT_USAGE);
   const file = args.strings.get("file");
   if (file === undefined) throw new UsageError(`--file is required\n\n${DRAFT_USAGE}`);
@@ -87,7 +87,7 @@ async function draftShow(argv: readonly string[], context: CliContext): Promise<
 }
 
 async function draftAccept(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { file: "string" });
+  const args = parseArgs(argv, { file: "path" });
   const [id] = positionals(args, ["the draft's id"], DRAFT_USAGE);
   const file = args.strings.get("file");
   const body = file === undefined ? {} : await readJsonFile(context, file);

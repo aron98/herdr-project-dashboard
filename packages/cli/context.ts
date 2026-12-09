@@ -18,6 +18,8 @@ export interface CliContext {
   err(text: string): void;
   /** Whether `--json` was given: print the API's answers as JSON. */
   json: boolean;
+  /** Reads all of standard input (`--body-file -`); `Bun.stdin` by default. Tests pass a fake. */
+  stdin?: () => Promise<string>;
   /** The node runtime (§4.4); herdr-core through `hc` by default. Tests pass a fake. */
   runtime?: (topology: Topology) => NodeRuntime;
   /** `fetch`; tests may replace it. */

@@ -1,7 +1,13 @@
 /** A small argument parser for the `board` commands: positionals and `--flags`. */
 
-/** How a flag takes its value: `string` once, `list` repeated or comma-separated, `boolean` none. */
-export type FlagKind = "string" | "list" | "boolean";
+/**
+ * How a flag takes its value: `string` once, `list` repeated or
+ * comma-separated, `boolean` none. `path` is a `string` that names a file or
+ * folder, and `input` one that may also be `-` for standard input: a value
+ * that is empty or starts with `-` is refused, as an option given where the
+ * path belongs (`--data-dir --help`), not a file to create or read.
+ */
+export type FlagKind = "string" | "list" | "boolean" | "path" | "input";
 export type FlagSpec = Readonly<Record<string, FlagKind>>;
 
 export interface ParsedArgs {
@@ -58,7 +64,16 @@ export function parseArgs(argv: readonly string[], spec: FlagSpec): ParsedArgs {
       i++;
     }
     if (value === undefined) throw new UsageError(`--${name} needs a value`);
-    if (kind === "string") {
+    if (
+      (kind === "path" || kind === "input") &&
+      (value === "" || (value.startsWith("-") && !(kind === "input" && value === "-")))
+    ) {
+      throw new UsageError(
+        `--${name} takes a path${kind === "input" ? " (or - for standard input)" : ""}, ` +
+          `not ${JSON.stringify(value)}`,
+      );
+    }
+    if (kind !== "list") {
       if (parsed.strings.has(name)) throw new UsageError(`--${name} is given twice`);
       parsed.strings.set(name, value);
     } else {

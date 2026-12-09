@@ -61,7 +61,7 @@ const DEFAULT_START_TIMEOUT_MS = 20_000;
 const DEFAULT_START_POLL_MS = 250;
 
 export async function initCommand(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { "data-dir": "string" });
+  const args = parseArgs(argv, { "data-dir": "path" });
   positionals(args, [], INIT_USAGE);
   await mkdir(context.configDir, { recursive: true });
   const configPath = join(context.configDir, "config.toml");
@@ -112,7 +112,7 @@ export async function initCommand(argv: readonly string[], context: CliContext):
 
 export async function engineCommand(argv: readonly string[], context: CliContext): Promise<number> {
   const [sub, ...rest] = argv;
-  if (sub === "start") return engineStart(parseArgs(rest, { bin: "string" }), context);
+  if (sub === "start") return engineStart(parseArgs(rest, { bin: "path" }), context);
   if (sub === "status") return engineStatus(parseArgs(rest, {}), context);
   if (sub === "install") return engineInstall(rest, context);
   if (sub === "move") return engineMove(rest, context);

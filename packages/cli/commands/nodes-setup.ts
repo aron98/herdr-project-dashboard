@@ -87,7 +87,7 @@ export interface SetupResult {
 }
 
 export async function nodesSetup(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { on: "string", bin: "string" });
+  const args = parseArgs(argv, { on: "string", bin: "path" });
   positionals(args, [], SETUP_USAGE);
   const name = args.strings.get("on");
   if (!name) throw new UsageError(`nodes setup needs --on <host>\n\n${SETUP_USAGE}`);

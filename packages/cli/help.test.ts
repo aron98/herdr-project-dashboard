@@ -170,6 +170,45 @@ describe("unknown options", () => {
   }
 });
 
+describe("subcommands", () => {
+  test("one the table doesn't list isn't run, so the help can't miss one that works", async () => {
+    for (const [name, help] of Object.entries(HELP)) {
+      if (!help.subcommands) continue;
+      const before = await snapshot(home);
+      const result = await board([name, "frobnicate"]);
+      expect({ name, code: result.code }).toEqual({ name, code: 2 });
+      expect(result.err).toContain(`unknown command ${name} frobnicate`);
+      expect(await snapshot(home)).toEqual(before);
+    }
+    expect(actions).toEqual([]);
+  });
+});
+
+describe("path options", () => {
+  test("refuse a value that is an option, and create nothing", async () => {
+    for (const argv of [
+      ["init", "--data-dir", "--help"],
+      ["init", "--data-dir", "-h"],
+      ["init", "--data-dir="],
+      ["engine", "start", "--bin", "--help"],
+      ["engine", "install", "--on", "homelab", "--bin", "-h"],
+      ["ticket", "new", "p", "--title", "t", "--body-file", "--help"],
+      ["workflow", "validate", "p", "--file", "--json"],
+      ["review", "submit", "P-1", "--file", "-h"],
+      ["draft", "submit", "--file", "--help"],
+      ["plan", "p", "--prompt-file", "-h"],
+      ["nodes", "setup", "--on", "worker", "--bin", "--help"],
+    ]) {
+      const before = await snapshot(home);
+      const result = await board(argv);
+      expect({ argv, code: result.code }).toEqual({ argv, code: 2 });
+      expect(result.err).toContain("takes a path");
+      expect(await snapshot(home)).toEqual(before);
+    }
+    expect(actions).toEqual([]);
+  });
+});
+
 describe("board init", () => {
   test("refuses unexpected arguments and changes nothing", async () => {
     const before = await snapshot(home);
