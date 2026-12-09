@@ -108,7 +108,11 @@ describe("GET /v1/events (long poll)", () => {
     const waiting = pollBatch(cursor);
     await until(() => store.changes.listenerCount === 1);
     await store.writeTicket("dash", TICKET, "human");
+    // At once: timed from the end of the write, whose own time (slow under
+    // load) says nothing about the wake-up, and far below the poll's timeout.
+    const written = performance.now();
     const batch = await waiting;
+    expect(performance.now() - written).toBeLessThan(1_000);
     expect(keys(batch)).toEqual(["ticket:dash/DASH-1"]);
   });
 
