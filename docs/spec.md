@@ -268,11 +268,15 @@ Tabs:
    and its `cleanup` effect removes the ticket's worktrees.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
    and end time) with a button to focus or peek the terminal. The ticket's
-   latest implementation run, once it has a terminal and while it isn't
-   `submitted` or `cancelled`, offers Restart, Take over and Cancel run
-   (§7.8) while the ticket is in an `active` state, and only Cancel run
-   otherwise, as the inbox does: Take over and Cancel run ask first, and the
-   engine's refusals are shown with their reason.
+   latest implementation run (§7.8) offers Restart, Take over and Cancel run
+   while the ticket is in an `active` state, and only Cancel run otherwise,
+   as the inbox does, unless it is `submitted` or `cancelled`, or still
+   starting (no terminal yet): one that failed or stopped before it got a
+   terminal offers them too. Take over and Cancel run ask first, and the
+   engine's refusals are shown with their reason. Until the project's
+   workflow has loaded, which says whether the ticket's state is `active`,
+   the actions wait with a line saying so; if it can't be loaded, the line
+   says why and only Cancel run is offered.
 5. **History**: status changes, with who made them and when
    (`GET /v1/tickets/:key/history`). A time git can only bound (commits are
    batched, §5.6) reads as `≤ time`: the change was made at or before it.
@@ -1525,7 +1529,8 @@ Profiles can point to their own template (§12.3).
   change nothing: a stopped run whose agent works again stays stopped.
 - A stopped or failed run leaves the ticket in `in_progress`. From the inbox,
   the person can act on the ticket's latest implementation run (runs of
-  other kinds don't count):
+  other kinds don't count; on a tie in start time, the one with the greater
+  id, the same run for the engine, the views and `board run`):
   - **restart**: a run still under way is ended (its terminal killed, the run
     `cancelled`); a stopped run's agent, which still rests in the worktree,
     is killed; then a new run starts for the ticket on the same node, in the
@@ -1545,7 +1550,8 @@ Profiles can point to their own template (§12.3).
   A run the person ended or cancelled is `cancelled` without an `error`,
   even when the tracker saw its terminal end first.
 
-  A run still starting (no terminal yet) can't be acted on. A stopped run's
+  A run still starting (no terminal yet) can't be acted on; one that failed
+  before it got a terminal (a checkout or start that failed) can. A stopped run's
   terminal is left for the person to read until the next implementation run
   of the ticket starts on its node (a restart, a rework run, or a new run
   once agents may take the ticket again after a take over): before that run
