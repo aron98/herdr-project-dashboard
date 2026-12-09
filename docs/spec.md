@@ -170,9 +170,12 @@ Actions per item:
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
 - **Restart**, **Take over** and **Cancel run** act on the item's run
-  (§7.8): all three for `agent_stopped`, Take over and Cancel run for
-  `agent_blocked`, and only Cancel run for a planning run's item (it has no
-  ticket to take over, and only implementation runs restart). Take over and
+  (§7.8): all three for an implementation run's `agent_stopped`, Take over
+  and Cancel run for its `agent_blocked`, and only Cancel run for the item
+  of any other run, a review run or a planning run (the engine restarts and
+  takes over only implementation runs; the item's `run_kind` says which it
+  is). Restart and Take over are still refused once the ticket has left its
+  `active` state. Take over and
   Cancel run ask first (Enter and Esc keep the run). The engine's refusal is
   shown with its reason (`not_restartable`, `cannot_take_over`,
   `at_capacity`, `not_latest`, …); after an action, a line says what it did,
@@ -267,7 +270,8 @@ Tabs:
    and end time) with a button to focus or peek the terminal. The ticket's
    latest implementation run, once it has a terminal and while it isn't
    `submitted` or `cancelled`, offers Restart, Take over and Cancel run
-   (§7.8), as the inbox does: Take over and Cancel run ask first, and the
+   (§7.8) while the ticket is in an `active` state, and only Cancel run
+   otherwise, as the inbox does: Take over and Cancel run ask first, and the
    engine's refusals are shown with their reason.
 5. **History**: status changes, with who made them and when
    (`GET /v1/tickets/:key/history`). A time git can only bound (commits are
@@ -2139,6 +2143,10 @@ Items are sorted by:
    old as the ticket's stay in its state (above; without it, the latest
    review, or `created` for `triage`);
 4. the item's id, so the order is total.
+
+An item about a run (`agent_blocked`, and `agent_stopped` raised by a run)
+names it in `run`, and its kind (`implement`, `review` or `plan`) in
+`run_kind`, so the views offer only the actions the engine allows (§3.1).
 
 The weights are configurable (`[inbox.weights]`). An item's `rank` is its
 kind's weight; items without a ticket (drafts, planning runs) have an unblock
