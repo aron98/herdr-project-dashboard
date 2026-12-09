@@ -123,6 +123,9 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
   // A draft never comes back, so it stays gone: a later load that fails
   // otherwise (a browser that cancels the page's requests as it leaves, as
   // WebKit does before `beforeunload`) mustn't bring back its edits' guard.
+  // The ref is per draft only because app.tsx keys DraftPage by route.id, so
+  // another draft mounts a new page with a fresh ref; without that key, "gone"
+  // would carry over to the next draft.
   const goneOnce = useRef(false);
   if (resource.error?.status === 404) goneOnce.current = true;
   const gone = goneOnce.current;
