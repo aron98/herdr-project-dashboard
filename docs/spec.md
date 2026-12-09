@@ -2348,11 +2348,13 @@ valid when it switches between `none` and `omac`:
 How the engine passes them depends on the sandbox:
 - `sandbox = "none"`: the engine adds the harness's own flags after `argv`,
   before the task when `task = "argv"`. It knows Claude Code's
-  (`--model <model>`, `--effort <effort>`, when `argv[0]` is `claude`). For
-  any other command, or OpenCode, whose interactive interface has no
-  `--model` (spike S7), a profile with `model` or `effort` is rejected: put
-  the command's own flags in `argv`. A profile that sets `model` and also has
-  `--model` in `argv` (or `effort` and `--effort`) is rejected.
+  (`--model <model>`, `--effort <effort>`, when the base name of `argv[0]`
+  is `claude`, so `/usr/local/bin/claude` counts). For any other command, or
+  OpenCode, whose interactive interface has no `--model` (spike S7), a
+  profile with `model` or `effort` is rejected: put the command's own flags
+  in `argv`. A profile that sets `model` and also has `--model` or
+  `--model=…` in `argv` (or `effort` and `--effort` or `--effort=…`) is
+  rejected.
 - `sandbox = "omac"`: the engine passes them to omac-herdr as `--model` and
   `--effort` (§7.9).
 

@@ -406,6 +406,10 @@ without the terminal view.
   allowed operations with the run token.
 - Engine: start omac runs through `omac-herdr start`, `task = "send"` for omac
   profiles, one-time bridge codes and `POST /v1/runs/:id/bridge`.
+- Profiles: the `model` and `effort` keys (spec §12.1, D87), checked by
+  omac-herdr's rules whatever the sandbox; passed to omac-herdr as `--model`
+  and `--effort`, or, with `sandbox = "none"`, to Claude Code as its own
+  flags.
 - Validation and `board doctor`: omac-herdr version, `board-bridge` installed
   on the run's node.
 
