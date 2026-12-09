@@ -8,17 +8,19 @@
  *   of its acceptance criteria and has a finding per severity it names.
  * - `POST /draft` `{ project, id, tickets }`: stores a planning run's
  *   draft (§9.1).
- * - `POST /run` `{ project, key, state }`: moves the ticket to
- *   `in_progress` and stores an implementation run of it in that state
- *   (`stopped`, `failed`, `blocked`, `working`), on `self`, with a terminal
- *   the fake runtime doesn't have (so ending its agent finds it gone).
- *   Answers with the run.
+ * - `POST /run` `{ project, key, state, kind?, status? }`: moves the
+ *   ticket to `status` (`in_progress` by default) and stores a run of it of
+ *   that `kind` (`implement` by default) in that state (`stopped`,
+ *   `failed`, `blocked`, `working`), on `self`, with a terminal the fake
+ *   runtime doesn't have (so ending its agent finds it gone). Answers with
+ *   the run.
  */
 import {
   type DraftTicket,
   extractAcceptanceCriteria,
   type Review,
   type Run,
+  type RunKind,
   type RunState,
 } from "@herdr-board/core";
 import type { Store } from "../../engine/index.ts";
@@ -119,6 +121,8 @@ interface RunSeed {
   project: string;
   key: string;
   state: RunState;
+  kind?: RunKind;
+  status?: string;
 }
 
 let seededRuns = 0;
@@ -127,7 +131,7 @@ async function seedRun(store: Store, seed: RunSeed): Promise<Run> {
   await store.updateTicket(
     seed.project,
     seed.key,
-    (t) => ({ ...t, status: "in_progress" }),
+    (t) => ({ ...t, status: seed.status ?? "in_progress" }),
     "system",
   );
   const id = `r_e2e_seed${++seededRuns}_${seed.key.toLowerCase()}`;
@@ -135,10 +139,10 @@ async function seedRun(store: Store, seed: RunSeed): Promise<Run> {
   const over = seed.state === "stopped" || seed.state === "failed";
   return store.writeRun({
     id,
-    kind: "implement",
+    kind: seed.kind ?? "implement",
     project: seed.project,
     ticket: seed.key,
-    profile: "implementer",
+    profile: seed.kind === "review" ? "reviewer" : "implementer",
     node: "self",
     terminal: `self/${id}`,
     worktree: `/tmp/e2e/${seed.key}`,

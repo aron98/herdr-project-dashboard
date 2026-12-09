@@ -21,16 +21,41 @@ import {
 
 const BODY = "## Acceptance criteria\n\n- [ ] It works\n";
 
-/** A ticket of a project of the test's own, with a run of it in `state`. */
+/**
+ * A ticket of a project of the test's own, with a run of it in `state`
+ * (an implementation run, the ticket in `in_progress`, unless `over` says).
+ */
 async function ticketWithRun(
   request: APIRequestContext,
   state: "stopped" | "failed" | "blocked" | "working",
-  slug?: string,
+  over: { kind?: "implement" | "review"; status?: string } = {},
 ): Promise<{ slug: string; key: string; run: string }> {
-  const project = slug ?? (await createProject(request));
+  const project = await createProject(request);
   const key = await createTicket(request, project, { title: "Make it go", body: BODY });
-  const run = (await seed(request, "run", { project, key, state })) as { id: string };
+  const run = (await seed(request, "run", { project, key, state, ...over })) as { id: string };
   return { slug: project, key, run: run.id };
+}
+
+/**
+ * Opens a page of the board without toasts. Other specs create inbox items
+ * in parallel, and their toasts pop up over the page: a click made as one
+ * appears lands on the toast, not on the button underneath.
+ */
+async function openQuiet(page: Page, path: string): Promise<void> {
+  await open(page, path);
+  // The page's CSP allows no inline style sheet; the element's style is fine.
+  await page.getByTestId("toasts").evaluate((stack: HTMLElement) => {
+    stack.style.display = "none";
+  });
+}
+
+/**
+ * Home with the inbox of the test's project only: the shared engine's inbox
+ * holds every other test's items and refetches on each change, so a long
+ * list would move under the click.
+ */
+async function openInbox(page: Page, slug: string): Promise<void> {
+  await openQuiet(page, `/?project=${slug}`);
 }
 
 function inboxItem(page: Page, key: string) {
@@ -45,7 +70,8 @@ async function ticketState(request: APIRequestContext, key: string) {
 test.describe("the inbox", () => {
   test("a stopped run offers Restart, Take over and Cancel run", async ({ page, request }) => {
     await signIn(page);
-    const { key } = await ticketWithRun(request, "stopped");
+    const { slug, key } = await ticketWithRun(request, "stopped");
+    await openInbox(page, slug);
     const item = inboxItem(page, key);
     await expect(item).toContainText("✕");
     const actions = item.locator(".run-actions button");
@@ -55,15 +81,28 @@ test.describe("the inbox", () => {
 
   test("a blocked run offers Take over and Cancel run", async ({ page, request }) => {
     await signIn(page);
-    const { key } = await ticketWithRun(request, "blocked");
+    const { slug, key } = await ticketWithRun(request, "blocked");
+    await openInbox(page, slug);
     const item = inboxItem(page, key);
     await expect(item.locator(".run-actions button")).toHaveText(["Take over", "Cancel run"]);
     await expect(item.getByRole("link", { name: "Go to agent" })).toBeVisible();
   });
 
+  test("a review run's item offers only Cancel run", async ({ page, request }) => {
+    await signIn(page);
+    const { slug, key } = await ticketWithRun(request, "blocked", {
+      kind: "review",
+      status: "agent_review",
+    });
+    await openInbox(page, slug);
+    const item = inboxItem(page, key);
+    await expect(item.locator(".run-actions button")).toHaveText(["Cancel run"]);
+  });
+
   test("Cancel run asks first; Esc and Keep keep the run", async ({ page, request }) => {
     await signIn(page);
-    const { key, run } = await ticketWithRun(request, "stopped");
+    const { slug, key, run } = await ticketWithRun(request, "stopped");
+    await openInbox(page, slug);
     const item = inboxItem(page, key);
     await item.getByRole("button", { name: "Cancel run" }).click();
     const question = item.getByRole("alertdialog", { name: "Cancel run" });
@@ -95,7 +134,8 @@ test.describe("the inbox", () => {
 
   test("Take over moves the ticket back with agent: never", async ({ page, request }) => {
     await signIn(page);
-    const { key } = await ticketWithRun(request, "failed");
+    const { slug, key } = await ticketWithRun(request, "failed");
+    await openInbox(page, slug);
     const item = inboxItem(page, key);
     await item.getByRole("button", { name: "Take over" }).click();
     const question = item.getByRole("alertdialog", { name: "Take over" });
@@ -110,7 +150,8 @@ test.describe("the inbox", () => {
 
   test("Restart says what started", async ({ page, request }) => {
     await signIn(page);
-    const { key, run } = await ticketWithRun(request, "stopped");
+    const { slug, key, run } = await ticketWithRun(request, "stopped");
+    await openInbox(page, slug);
     await page.route(`**/v1/runs/${run}/restart`, (route) =>
       route.fulfill({ json: { run: { id: "r_next", node: "self" }, previous: { id: run } } }),
     );
@@ -128,13 +169,14 @@ test.describe("the inbox", () => {
   ] as const) {
     test(`a refused ${action} (${code}) says why`, async ({ page, request }) => {
       await signIn(page);
-      const { key, run } = await ticketWithRun(request, "stopped");
+      const { slug, key, run } = await ticketWithRun(request, "stopped");
       await page.route(`**/v1/runs/${run}/${action}`, (route) =>
         route.fulfill({
           status: 409,
           json: { error: { code, message: "the engine's own words" } },
         }),
       );
+      await openInbox(page, slug);
       const item = inboxItem(page, key);
       await item.getByRole("button", { name: button }).click();
       if (action !== "restart") {
@@ -159,7 +201,7 @@ test.describe("the Runs tab", () => {
     const latest = (await seed(request, "run", { project: slug, key, state: "stopped" })) as {
       id: string;
     };
-    await open(page, `/tickets/${key}?tab=runs`);
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
     const runs = page.getByTestId("runs").locator("li");
     await expect(runs).toHaveCount(2);
     await expect(runs.nth(0).locator(".run-actions button")).toHaveText([
@@ -175,7 +217,7 @@ test.describe("the Runs tab", () => {
   test("Take over from the Runs tab moves the ticket", async ({ page, request }) => {
     await signIn(page);
     const { key } = await ticketWithRun(request, "working");
-    await open(page, `/tickets/${key}?tab=runs`);
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
     await expect(page.getByTestId("status")).toHaveText("in_progress");
     const run = page.getByTestId("runs").locator("li").first();
     await run.getByRole("button", { name: "Take over" }).click();
@@ -190,6 +232,19 @@ test.describe("the Runs tab", () => {
     await expect(run.locator(".run-actions")).toHaveCount(0);
   });
 
+  test("out of an active state, the latest run offers only Cancel run", async ({
+    page,
+    request,
+  }) => {
+    await signIn(page);
+    const { key } = await ticketWithRun(request, "stopped", { status: "refined" });
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
+    await expect(page.getByTestId("status")).toHaveText("refined");
+    await expect(page.getByTestId("runs").locator(".run-actions button")).toHaveText([
+      "Cancel run",
+    ]);
+  });
+
   test("a refused restart says why", async ({ page, request }) => {
     await signIn(page);
     const { key, run } = await ticketWithRun(request, "stopped");
@@ -199,7 +254,7 @@ test.describe("the Runs tab", () => {
         json: { error: { code: "at_capacity", message: "self has no room" } },
       }),
     );
-    await open(page, `/tickets/${key}?tab=runs`);
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
     await page.getByTestId("runs").getByRole("button", { name: "Restart" }).click();
     await expect(page.getByTestId("run-action-message")).toHaveText(
       `Couldn't restart ${key}: there is no room for another agent now. Self has no room. (at_capacity)`,
