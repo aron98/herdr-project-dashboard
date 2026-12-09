@@ -398,8 +398,9 @@ without the terminal view.
 
 **Goal:** agents can run in an omac sandbox (spec §7.9).
 
-- omac-herdr: contribute a `--harness-arg` option to `omac-herdr start` (in
-  the omac-herdr repository), so the engine can pass `--model`.
+- omac-herdr: contribute `--model` and `--effort` options to
+  `omac-herdr start` (in the omac-herdr repository, version 0.5.0), so the
+  engine can choose each run's model and reasoning effort.
 - `board-bridge` omac skill in `omac/board-bridge/`: `SKILL.md`, `omac.yaml`,
   the in-sandbox `board` commands, and the sidecar that forwards the five
   allowed operations with the run token.

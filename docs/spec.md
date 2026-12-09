@@ -1685,16 +1685,27 @@ Spike S4 found what omac compatibility needs:
 |---|---|---|
 | Non-interactive start in the worktree | ✓ `omac-herdr start <harness> --workdir <dir> [--profile <p>]` | None |
 | Task | omac-herdr has no task option for its own agents | Omac profiles must use `task = "send"` |
-| Model | Not selectable per launch | Add an option to omac-herdr that passes extra harness arguments (`--model …`) |
+| Model and reasoning effort | Not selectable per launch | Add `--model` and `--effort` options to `omac-herdr start` (below) |
 | Reaching the engine | Network access from the sandbox goes through omac's approval prompts | The `board-bridge` omac skill (below) |
 | Labels on the run's terminal | ✓ omac-herdr runs inside the terminal herdr-core started, so `board.*` labels stay | None |
 
 **Starting an omac run:** the engine starts
-`omac-herdr start <harness> --workdir <worktree> --profile <omac profile> --harness-arg --model --harness-arg <model>`
+`omac-herdr start <harness> --workdir <worktree> --profile <omac profile> [--model <model>] [--effort <effort>]`
 in the run's terminal, with the same labels and `--no-parent` as any run
 (§7.6). The task is then typed in (`task = "send"`, required for omac
-profiles). `--harness-arg` is the new omac-herdr option, contributed to
-omac-herdr as part of this work.
+profiles).
+- **Harness:** an omac profile's `argv` names the harness and nothing else:
+  `["claude"]` starts omac-herdr's `claude-code`, `["opencode"]` its
+  `opencode`. omac-herdr builds the harness's command line itself, so any
+  other `argv`, or extra arguments, are rejected.
+- **Model and effort:** `--model` is passed when the profile sets `model`,
+  and `--effort` when it sets `effort` (§12.1); without them the harness uses
+  its own default. These are omac-herdr options, contributed to omac-herdr
+  as part of this work (version 0.5.0). They mean the same for every
+  harness, and omac-herdr turns them into the harness's own settings: Claude
+  Code's `--model` and `--effort` flags; for OpenCode, whose interactive
+  interface has no `--model`, its plugin sets the model of OpenCode's primary
+  agents (spike S7). omac-herdr 0.5.0 takes `--effort` for Claude Code only.
 
 **`board-bridge`:** an omac skill, built and published from this repository,
 following omac's skill contract (`SKILL.md` plus `omac.yaml`):
@@ -1728,8 +1739,12 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   longer act for it.
 
 **Validation:** `sandbox = "omac"` profiles are rejected with a clear message
-if omac-herdr is missing or too old (no `--harness-arg`), or `board-bridge`
-isn't installed on the run's node. `board doctor` checks all three.
+if omac-herdr is missing or older than 0.5.0 (the first version with `--model`
+and `--effort`), or `board-bridge` isn't installed on the run's node. `board
+doctor` checks all three. An omac profile for OpenCode that sets `effort` is
+rejected too, with a message that omac-herdr has no reasoning effort option
+for OpenCode, as long as the installed omac-herdr refuses `--effort` for
+OpenCode (every version so far).
 
 ### 7.10 Reaching an agent
 
@@ -2262,19 +2277,23 @@ human = "risk"                  # risk | always | never
 max_rounds = 3
 
 [agents.implementer]
-argv = ["claude", "--model", "claude-opus-5-5"]
+argv = ["claude"]
+model = "claude-opus-5-5"       # optional: the agent's model
+effort = "high"                 # optional: its reasoning effort
 task = "argv"                   # argv | send
 sandbox = "none"                # none | omac
 prompt = "builtin:implement"
 
 [agents.reviewer]
-argv = ["claude", "--model", "claude-sonnet-5-5"]
+argv = ["claude"]
+model = "claude-sonnet-5-5"
 task = "argv"
 sandbox = "none"
 prompt = "builtin:review"
 
 [agents.planner]
-argv = ["claude", "--model", "claude-opus-5-5"]
+argv = ["claude"]
+model = "claude-opus-5-5"
 task = "argv"
 sandbox = "none"
 prompt = "builtin:plan"
@@ -2301,6 +2320,22 @@ profile without `task` gets `send` for `sandbox = "omac"` (§7.9) and `argv`
 otherwise, one without `sandbox` gets `none`, and one without `prompt` gets the
 built-in template of its run's kind (`builtin:implement`, `builtin:review` or
 `builtin:plan`).
+
+**Model and effort:** a profile states its agent's model with `model` and its
+reasoning effort with `effort`, both optional, and the same way for both
+sandboxes. `model` starts with a letter or digit and has at most 128 of
+letters, digits and `. _ : / @ # + [ ] -` (an OpenCode model is
+`provider/model`); `effort` is a lowercase word, such as `low`, `medium`,
+`high`, `xhigh` or `max`, and the harness decides which words it takes.
+- `sandbox = "none"`: the engine adds the harness's own flags after `argv`,
+  before the task when `task = "argv"`. It knows Claude Code's
+  (`--model <model>`, `--effort <effort>`, when `argv[0]` is `claude`). For
+  any other command, or OpenCode, whose interactive interface has no
+  `--model` (spike S7), a profile with `model` or `effort` is rejected: put
+  the command's own flags in `argv`. A profile that sets `model` and also has
+  `--model` in `argv` (or `effort` and `--effort`) is rejected.
+- `sandbox = "omac"`: the engine passes them to omac-herdr as `--model` and
+  `--effort` (§7.9).
 
 A leading `~` in `data_dir`, `tls_cert` and `tls_key` is the control node's
 home folder; in `worktree_root` and a project's `clone` paths (§12.2) it is
@@ -2336,7 +2371,8 @@ mode = "merge"
 terminals = "at_close"          # the default: a closed ticket's finished terminals go at once; "with_worktrees" keeps them for keep_worktrees (§6.3)
 
 [agents.reviewer]               # overrides the global profile for this project
-argv = ["opencode", "--model", "…"]
+argv = ["opencode"]
+model = "<provider>/<model>"    # omac-herdr sets it through its OpenCode plugin (§7.9)
 sandbox = "omac"
 ```
 
