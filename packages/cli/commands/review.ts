@@ -20,7 +20,7 @@ interface ReviewAnswer {
 export async function reviewCommand(argv: readonly string[], context: CliContext): Promise<number> {
   const [sub, ...rest] = argv;
   if (sub !== "submit") throw new UsageError(REVIEW_USAGE);
-  const args = parseArgs(rest, { file: "string" });
+  const args = parseArgs(rest, { file: "path" });
   const [key] = positionals(args, ["the ticket's key"], REVIEW_USAGE);
   const file = args.strings.get("file");
   if (file === undefined || file.trim() === "") {

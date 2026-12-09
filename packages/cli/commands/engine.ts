@@ -61,7 +61,7 @@ const DEFAULT_START_TIMEOUT_MS = 20_000;
 const DEFAULT_START_POLL_MS = 250;
 
 export async function initCommand(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { "data-dir": "string" });
+  const args = parseArgs(argv, { "data-dir": "path" });
   positionals(args, [], INIT_USAGE);
   await mkdir(context.configDir, { recursive: true });
   const configPath = join(context.configDir, "config.toml");
@@ -112,7 +112,7 @@ export async function initCommand(argv: readonly string[], context: CliContext):
 
 export async function engineCommand(argv: readonly string[], context: CliContext): Promise<number> {
   const [sub, ...rest] = argv;
-  if (sub === "start") return engineStart(parseArgs(rest, { bin: "string" }), context);
+  if (sub === "start") return engineStart(parseArgs(rest, { bin: "path" }), context);
   if (sub === "status") return engineStatus(parseArgs(rest, {}), context);
   if (sub === "install") return engineInstall(rest, context);
   if (sub === "move") return engineMove(rest, context);
@@ -265,21 +265,38 @@ async function refuseAfterMove(
   global: Awaited<ReturnType<typeof loadGlobalConfig>>,
   bindHost: string,
 ): Promise<void> {
-  const path = join(context.configDir, "client.toml");
-  const text = await readFile(path, "utf8").catch(() => undefined);
-  const node = text === undefined ? undefined : clientNode(text);
-  if (node === undefined) return;
-  const url = (await loadClientConfig(context.configDir)).url;
-  if (url === undefined) return;
-  const host = hostOf(url);
-  const own = new Set(["localhost", bindHost, hostOf(global.public_url), ...ownAddresses()]);
-  if (host === undefined || own.has(host) || isLoopback(host) || isOwnName(host)) return;
+  const remote = await remoteEngine(context, global, bindHost);
+  if (remote === undefined) return;
+  const { node, url, path } = remote;
   throw new CliError(
     `the engine runs on ${node}: ${path} points at it (${url}), as board engine install or ` +
       "move wrote it. Starting one here too would split the board between two copies of its " +
       `data. To run the engine here again, remove url from ${path} (or point it at this ` +
       "machine), then run board engine start.",
   );
+}
+
+/**
+ * The node the engine runs on when `client.toml`, as `board engine install`
+ * or `move` wrote it, points at an address that isn't this machine's
+ * (loopback, `bindHost`, the `public_url` host, a network address or its
+ * host name); `undefined` otherwise, and for a `client.toml` written by hand.
+ */
+async function remoteEngine(
+  context: CliContext,
+  global: Awaited<ReturnType<typeof loadGlobalConfig>>,
+  bindHost: string | undefined,
+): Promise<{ node: string; url: string; path: string } | undefined> {
+  const path = join(context.configDir, "client.toml");
+  const text = await readFile(path, "utf8").catch(() => undefined);
+  const node = text === undefined ? undefined : clientNode(text);
+  if (node === undefined) return undefined;
+  const url = (await loadClientConfig(context.configDir)).url;
+  if (url === undefined) return undefined;
+  const host = hostOf(url);
+  const own = new Set(["localhost", bindHost, hostOf(global.public_url), ...ownAddresses()]);
+  if (host === undefined || own.has(host) || isLoopback(host) || isOwnName(host)) return undefined;
+  return { node, url, path };
 }
 
 function hostOf(url: string | undefined): string | undefined {
@@ -372,15 +389,26 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
   const lines: string[] = [];
   let terminal: TerminalInfo | undefined;
   let terminalError: string | null = null;
+  let global: Awaited<ReturnType<typeof loadGlobalConfig>> | undefined;
   try {
-    const global = await loadGlobalConfig(context.configDir);
+    global = await loadGlobalConfig(context.configDir);
     const runtime = runtimeFor(context, Topology.fromConfig(global));
     const terminals = await engineTerminals(runtime);
     terminal = terminals.find((t) => t.state === "live") ?? terminals[0];
   } catch (error) {
     terminalError = error instanceof Error ? error.message : String(error);
   }
-  if (terminal) {
+  // A client of an engine on a node (install or move made it one) has no
+  // engine terminal of its own, and shouldn't start one.
+  const remote = terminal
+    ? undefined
+    : await remoteEngine(context, global ?? {}, bindHost(global, context.home));
+  if (remote) {
+    lines.push(
+      `Terminal: none here; the engine runs on ${remote.node} and this machine is its client ` +
+        `(${remote.path})`,
+    );
+  } else if (terminal) {
     const ended =
       terminal.state === "finished"
         ? ` (ended${terminal.exitCode != null ? ` with exit code ${terminal.exitCode}` : ""})`
@@ -430,7 +458,8 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
       terminal: terminal
         ? { address: terminal.address, state: terminal.state, exit_code: terminal.exitCode }
         : null,
-      terminal_error: terminalError,
+      terminal_error: remote ? null : terminalError,
+      engine_node: remote?.node ?? null,
       url,
       engine: health ?? null,
       engine_error: engineError,
@@ -443,6 +472,19 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
 function report(context: CliContext, json: unknown, lines: readonly string[]): void {
   if (context.json) context.out(JSON.stringify(json));
   else for (const line of lines) context.out(line);
+}
+
+/** The host this machine's engine would listen on; `undefined` for settings it would refuse. */
+function bindHost(
+  global: Awaited<ReturnType<typeof loadGlobalConfig>> | undefined,
+  home: string,
+): string | undefined {
+  if (global === undefined) return undefined;
+  try {
+    return checkServeSettings(serveSettings(global, home)).hostname;
+  } catch {
+    return undefined;
+  }
 }
 
 function runtimeError(error: unknown): never {

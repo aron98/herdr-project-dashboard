@@ -57,6 +57,10 @@ use your own nodes.
 **Workers:** every node that runs agents (the `worker` role, the control
 node too when it has it) needs, besides herdr-core (spec §4.3):
 
+- `hc` on the non-interactive SSH `PATH` (herdr-core puts it in
+  `~/.local/bin`, which Ubuntu adds for login shells only: put
+  `export PATH="$HOME/.local/bin:$PATH"` at the top of `~/.bashrc`);
+
 - the `board` CLI on the **non-interactive** `PATH` that herdr-core runs
   agents with (`board nodes setup --on <worker>` installs it to
   `~/.local/bin/board` and says whether that folder is on it);
@@ -70,6 +74,12 @@ node too when it has it) needs, besides herdr-core (spec §4.3):
 
 `board engine status` lists workers that aren't ready, and the engine
 starts no run on them until they are.
+
+The control node's herdr-core can list, read and type into every terminal
+of the worker's user, not only agent runs; on a personal computer, the
+agents run under a dedicated user (spec §4.3). On setup R, the engine on
+`homelab` is restarted after a config change with
+`~/.local/bin/board-engine-start` there (spec §4.5).
 
 **Agents:** a real coding agent CLI (for example `claude`) for each profile
 the milestone uses (implementer, reviewer, planner), configured in
@@ -557,6 +567,12 @@ profiles configured on `homelab`. `project.toml` as in §3
       the global config, starts the engine as a kept terminal, adds the
       startup entry, prints the human token once and writes `client.toml`
       on the laptop (spec §4.5). `[M10-a]`
+- [ ] The same `board engine install --on homelab --bind …` run again
+      succeeds and changes nothing. With an invalid setting in `homelab`'s
+      config, `~/.local/bin/board-engine-start` there prints the engine's
+      error and exits with 1; with it fixed, it prints the engine's
+      "listening on" line. On the laptop, `board engine status` says the
+      engine runs on `homelab` (spec §4.5). `[M10-a]`
 - [ ] Right after that, as spec §4.5 describes, `board engine move --to
       homelab` stops the local engine, copies the data folder to `homelab`
       (git history intact), starts the engine there and updates

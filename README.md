@@ -56,6 +56,24 @@ single-node setup there: it stops the local engine and copies the data
 folder (git history and `runtime/`), the global `workflow.toml` and the
 settings of `config.toml` before starting the engine on the node.
 
+On the node:
+
+- **Restart** the engine, for example after changing its config, with
+  `~/.local/bin/board-engine-start` as the engine's user (`sudo -iu <user>
+  .local/bin/board-engine-start`; `systemctl --user` fails under `sudo -iu`
+  without `XDG_RUNTIME_DIR`). It waits until the engine listens, or prints
+  why it ended; an engine still starting after 30 s runs on, with a note
+  (see `hc read board-engine --lines 30`).
+- **`hc` over SSH:** herdr-core installs `hc` in `~/.local/bin`, which Ubuntu
+  puts on the `PATH` of login shells only, so `ssh <node> hc …` can't find
+  it. Put `export PATH="$HOME/.local/bin:$PATH"` at the top of `~/.bashrc`
+  there, above the line that returns early for non-interactive shells.
+- **Agents elsewhere:** to run no agents on the node, give it `roles =
+  ["control"]` under `[nodes.self]` and set `default_node` to a worker.
+- **Its data:** the control node holds every project's tickets, comments,
+  reviews and run summaries (the data folder, spec §4.5); for a company's
+  projects, put it where that company's data may be kept.
+
 ### Workers
 
 A worker runs agents, and the engine starts a run there only once its node
@@ -75,6 +93,11 @@ check finds the worker ready (spec §4.3). Each worker needs:
 - **a clock in sync** (NTP), where agents sign requests with it (AWS-signed
   connections, such as models on Amazon Bedrock, fail with a skewed clock);
 - **a way to the engine's API** (`public_url`, or the node's `engine_url`).
+
+The control node's herdr-core can list, read and type into **every**
+terminal of the user it logs in as on a worker, not only the agent runs. On
+a personal computer, run the agents under a dedicated user and add that
+user's herdr-core (`hc machine add <user>@<host>`) (spec §4.3).
 
 `board engine status` lists the workers that aren't ready, and why.
 

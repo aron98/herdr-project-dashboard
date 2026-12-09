@@ -133,7 +133,7 @@ async function scheduleNew(argv: readonly string[], context: CliContext): Promis
     string,
     string,
   ];
-  const { body, ...template } = await ticketFields(args);
+  const { body, ...template } = await ticketFields(args, context);
   for (const flag of ["cron", "spawn-into", "title"]) {
     const given = flag === "title" ? template.title : args.strings.get(flag);
     if (given === undefined) throw new UsageError(`--${flag} is required\n\n${SCHEDULE_USAGE}`);
@@ -153,7 +153,7 @@ async function scheduleEdit(argv: readonly string[], context: CliContext): Promi
     string,
     string,
   ];
-  const { body, ...template } = await ticketFields(args);
+  const { body, ...template } = await ticketFields(args, context);
   const patch: Record<string, unknown> = scheduleFields(args);
   for (const name of args.lists.get("clear") ?? []) {
     const field = name.replaceAll("-", "_");

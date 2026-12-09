@@ -6,9 +6,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { RUN_ACTIONS } from "@herdr-board/core/run-actions";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import type { CliContext } from "./context.ts";
-import { type CliOptions, COMMAND_NAMES, HELP, main } from "./main.ts";
+import { type CliOptions, COMMAND_NAMES, COMMANDS, HELP, main } from "./main.ts";
 
 /** Every command line: `<command>` and each `<command> <subcommand>`. */
 const LINES: string[][] = Object.entries(HELP).flatMap(([name, help]) => [
@@ -168,6 +169,61 @@ describe("unknown options", () => {
       });
     }
   }
+});
+
+describe("subcommands", () => {
+  test("one the table doesn't list isn't run, so the help can't miss one that works", async () => {
+    for (const [name, help] of Object.entries(HELP)) {
+      if (!help.subcommands) continue;
+      const before = await snapshot(home);
+      const result = await board([name, "frobnicate"]);
+      expect({ name, code: result.code }).toEqual({ name, code: 2 });
+      expect(result.err).toContain(`unknown command ${name} frobnicate`);
+      expect(await snapshot(home)).toEqual(before);
+    }
+    expect(actions).toEqual([]);
+  });
+
+  test("every subcommand a dispatcher handles is in the table, and every one listed is handled", () => {
+    // Dispatchers that check their first argument against a list, not by name.
+    const byList: Readonly<Record<string, readonly string[]>> = { run: RUN_ACTIONS };
+    for (const [name, command] of Object.entries(COMMANDS)) {
+      // The names the dispatcher compares its first argument with.
+      const handled = new Set(
+        byList[name] ??
+          [...command.toString().matchAll(/\b(?:sub|argv\[0\])\s*[!=]==\s*"([\w-]+)"/g)].map(
+            (match) => match[1] as string,
+          ),
+      );
+      const listed = Object.keys(HELP[name]?.subcommands ?? {});
+      expect({ name, handled: [...handled].sort() }).toEqual({ name, handled: listed.sort() });
+    }
+  });
+});
+
+describe("path options", () => {
+  test("refuse a value that is an option, and create nothing", async () => {
+    for (const argv of [
+      ["init", "--data-dir", "--help"],
+      ["init", "--data-dir", "-h"],
+      ["init", "--data-dir="],
+      ["engine", "start", "--bin", "--help"],
+      ["engine", "install", "--on", "homelab", "--bin", "-h"],
+      ["ticket", "new", "p", "--title", "t", "--body-file", "--help"],
+      ["workflow", "validate", "p", "--file", "--json"],
+      ["review", "submit", "P-1", "--file", "-h"],
+      ["draft", "submit", "--file", "--help"],
+      ["plan", "p", "--prompt-file", "-h"],
+      ["nodes", "setup", "--on", "worker", "--bin", "--help"],
+    ]) {
+      const before = await snapshot(home);
+      const result = await board(argv);
+      expect({ argv, code: result.code }).toEqual({ argv, code: 2 });
+      expect(result.err).toContain("takes a path");
+      expect(await snapshot(home)).toEqual(before);
+    }
+    expect(actions).toEqual([]);
+  });
 });
 
 describe("board init", () => {

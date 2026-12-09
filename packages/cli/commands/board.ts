@@ -4,7 +4,7 @@
  * Each prints the API's answer with `--json`, and a short text otherwise.
  */
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   BUILTIN_PROFILES,
   type Health,
@@ -23,7 +23,7 @@ export const PROJECT_USAGE = `Usage: board project add <slug> --name <name> --ke
                          [--max-agents <n>]`;
 
 export const TICKET_FIELDS_USAGE = `  --type <epic|story|task|bug>   --title <text>
-  --body <text> | --body-file <path>
+  --body <text> | --body-file <path, or - for standard input>
   --parent <KEY>   --depends-on <KEY,…>   --label <label,…>
   --priority <1-4>   --risk <low|medium|high>   --agent <auto|never|…>
   --not-before <date>   --due <date>`;
@@ -55,7 +55,7 @@ export const FIELD_FLAGS = {
   type: "string",
   title: "string",
   body: "string",
-  "body-file": "string",
+  "body-file": "input",
   parent: "string",
   "depends-on": "list",
   label: "list",
@@ -143,7 +143,7 @@ async function ticketNew(argv: readonly string[], context: CliContext): Promise<
     from !== undefined && args.positionals.length === 0
       ? [undefined]
       : positionals(args, ["the project"], TICKET_USAGE);
-  const fields = await ticketFields(args);
+  const fields = await ticketFields(args, context);
   if (fields.title === undefined) throw new UsageError(`--title is required\n\n${TICKET_USAGE}`);
   fields.type ??= "task";
   setString(fields, args, "status", "status");
@@ -232,7 +232,7 @@ async function ticketList(argv: readonly string[], context: CliContext): Promise
 async function ticketEdit(argv: readonly string[], context: CliContext): Promise<number> {
   const args = parseArgs(argv, { ...FIELD_FLAGS, clear: "list" });
   const [key] = positionals(args, ["the ticket's key"], TICKET_USAGE);
-  const fields = await ticketFields(args);
+  const fields = await ticketFields(args, context);
   for (const name of args.lists.get("clear") ?? []) {
     const field = name.replaceAll("-", "_");
     if (!(CLEARABLE as readonly string[]).includes(field)) {
@@ -269,7 +269,10 @@ async function ticketMove(argv: readonly string[], context: CliContext): Promise
 }
 
 /** The editable ticket fields given on the command line (§13.3). */
-export async function ticketFields(args: ParsedArgs): Promise<Record<string, unknown>> {
+export async function ticketFields(
+  args: ParsedArgs,
+  context: CliContext,
+): Promise<Record<string, unknown>> {
   const fields: Record<string, unknown> = {};
   setString(fields, args, "type", "type");
   setString(fields, args, "title", "title");
@@ -284,13 +287,7 @@ export async function ticketFields(args: ParsedArgs): Promise<Record<string, unk
     throw new UsageError("give --body or --body-file, not both");
   }
   if (body !== undefined) fields.body = body;
-  if (bodyFile !== undefined) {
-    fields.body = await readFile(bodyFile, "utf8").catch((error: unknown) => {
-      throw new CliError(
-        `can't read ${bodyFile}: ${error instanceof Error ? error.message : error}`,
-      );
-    });
-  }
+  if (bodyFile !== undefined) fields.body = await readBodyFile(bodyFile, context);
   const dependsOn = args.lists.get("depends-on");
   if (dependsOn !== undefined) fields.depends_on = dependsOn;
   const labels = args.lists.get("label");
@@ -298,6 +295,18 @@ export async function ticketFields(args: ParsedArgs): Promise<Record<string, unk
   const priority = args.strings.get("priority");
   if (priority !== undefined) fields.priority = integer("--priority", priority);
   return fields;
+}
+
+/** `--body-file`: a file from the folder the command ran in, or `-` for standard input. */
+async function readBodyFile(path: string, context: CliContext): Promise<string> {
+  try {
+    return path === "-"
+      ? await (context.stdin ?? (() => Bun.stdin.text()))()
+      : await readFile(resolve(context.cwd, path), "utf8");
+  } catch (error) {
+    const what = path === "-" ? "standard input" : path;
+    throw new CliError(`can't read ${what}: ${error instanceof Error ? error.message : error}`);
+  }
 }
 
 export async function inboxCommand(argv: readonly string[], context: CliContext): Promise<number> {
@@ -342,7 +351,7 @@ export async function workflowCommand(
     print(context, result, showWorkflow(slug as string, result));
     return 0;
   }
-  if (sub === "validate") return workflowValidate(parseArgs(rest, { file: "string" }), context);
+  if (sub === "validate") return workflowValidate(parseArgs(rest, { file: "path" }), context);
   throw unknown("workflow", sub, WORKFLOW_USAGE);
 }
 

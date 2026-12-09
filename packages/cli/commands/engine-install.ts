@@ -22,6 +22,7 @@
  */
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
@@ -29,6 +30,7 @@ import {
   type GlobalConfig,
   type Health,
   parseGlobalConfig,
+  SELF_NODE,
 } from "@herdr-board/core";
 import { ENGINE_VERSION } from "@herdr-board/engine";
 import type { BuildOptions } from "@herdr-board/engine/build";
@@ -53,7 +55,8 @@ with a newer binary to upgrade: the engine restarts, agent runs keep going.
 --bin   The engine binary for the node's platform (from bun run
         build:binaries or a release); default: compiled from this checkout.
 --bind  Where the engine listens, when the node has no config yet (a
-        Tailscale or, with TLS, private address; spec §13.1).
+        Tailscale or, with TLS, private address; spec §13.1). With a
+        config, only the bind it already has is taken.
 --url   The engine's address from this machine; default: the config's
         public_url, else its bind address.`;
 
@@ -82,6 +85,11 @@ export interface NodeFacts {
   arch: string;
   /** herdr-core's `hc`, with its full path; empty when it isn't installed. */
   hc: string;
+  /**
+   * `hc` as a plain non-interactive SSH shell finds it, before `~/.local/bin`
+   * is added to its `PATH`; empty when it doesn't.
+   */
+  hcOnPath: string;
   /** git, with its full path; empty when it isn't installed (`board engine move` needs it). */
   git: string;
   /** Linux: `loginctl`'s `Linger` for the user. */
@@ -113,23 +121,58 @@ export const STOP_ENGINE = `"$HC" keep board-engine --off >/dev/null 2>&1
 "$HC" rm board-engine >/dev/null 2>&1
 `;
 
+/** How long the start script waits for the engine to say it listens, in seconds. */
+export const START_WAIT_S = 30;
+
 /**
  * The node's start script: ends the engine terminal an earlier start left
  * (after a reboot herdr-core has given it a shell, after an upgrade it runs
  * the old binary) and starts the engine as a kept terminal without a parent,
- * as `board engine start` does. Other terminals are left alone.
+ * as `board engine start` does. Other terminals are left alone. It then
+ * waits until the engine says it listens (and prints that line), or ends
+ * (and prints its output, exiting with 1), as `board engine start` does: a
+ * config error is never silent. An engine still starting after `waitS`
+ * seconds is left to run, with a note and exit 0: the systemd unit runs this
+ * script at boot, and a slow start must not mark it failed while the engine
+ * keeps running. It is also how to restart the engine on the node after
+ * changing its config.
  */
-export function startScript(hc: string): string {
+export function startScript(hc: string, waitS = START_WAIT_S): string {
   return `#!/bin/sh
 # Written by \`board engine install\` (spec §4.5), which replaces it on every
 # install; the startup entry runs it at boot. Starts board-engine as a kept
 # herdr-core terminal named board-engine, after ending the one an earlier
 # start left (after a reboot it holds a shell, after an upgrade the old
-# binary). Agent runs are other terminals and are left alone.
+# binary). Agent runs are other terminals and are left alone. Run it to
+# restart the engine, for example after changing its config. It waits until
+# the engine listens, or prints why it ended (exit 1); an engine still
+# starting after ${waitS} s runs on (exit 0, with a note).
 PATH="$HOME/.local/bin:$PATH"
 export PATH
 HC=${shQuote(hc)}
-${STOP_ENGINE}exec "$HC" run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd "$HOME" -- "$HOME/${BIN}"
+${STOP_ENGINE}"$HC" run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd "$HOME" -- "$HOME/${BIN}" >/dev/null || exit 1
+i=0
+while [ "$i" -lt ${waitS} ]; do
+  out=$("$HC" read board-engine --lines 30 2>/dev/null)
+  if printf '%s\\n' "$out" | grep -q 'listening on'; then
+    printf '%s\\n' "$out" | grep 'listening on' | tail -n 1
+    exit 0
+  fi
+  if "$HC" ls --all --label board.engine=1 --json 2>/dev/null | grep -q '"state": *"finished"'; then
+    echo "board-engine ended:" >&2
+    "$HC" read board-engine --lines 30 2>&1 | tail -n 30 >&2
+    exit 1
+  fi
+  sleep 1
+  i=$((i + 1))
+done
+if "$HC" ls --all --label board.engine=1 --json 2>/dev/null | grep -q '"state": *"finished"'; then
+  echo "board-engine ended:" >&2
+  "$HC" read board-engine --lines 30 2>&1 | tail -n 30 >&2
+  exit 1
+fi
+echo "board-engine is still starting after ${waitS} s (it runs on; a large data folder takes longer); look at its terminal: hc read board-engine --lines 30" >&2
+exit 0
 `;
 }
 
@@ -242,7 +285,8 @@ export function why(result: ExecResult): string {
   return text || `exit code ${result.code}`;
 }
 
-const PROBE = `PATH="$HOME/.local/bin:$PATH"
+const PROBE = `echo "hc_on_path=$(command -v hc || true)"
+PATH="$HOME/.local/bin:$PATH"
 echo "home=$HOME"
 echo "os=$(uname -s)"
 echo "arch=$(uname -m)"
@@ -278,6 +322,7 @@ async function probe(node: Node): Promise<NodeFacts> {
     os: facts.get("os") ?? "",
     arch: facts.get("arch") ?? "",
     hc: facts.get("hc") ?? "",
+    hcOnPath: facts.get("hc_on_path") ?? "",
     git: facts.get("git") ?? "",
     linger: facts.get("linger") ?? "",
     engineSha256: facts.get("engine_sha256") ?? "",
@@ -286,7 +331,7 @@ async function probe(node: Node): Promise<NodeFacts> {
 }
 
 export async function engineInstall(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { on: "string", bin: "string", bind: "string", url: "string" });
+  const args = parseArgs(argv, { on: "string", bin: "path", bind: "string", url: "string" });
   positionals(args, [], INSTALL_USAGE);
   const name = args.strings.get("on");
   if (!name) throw new UsageError(`engine install needs --on <node>\n\n${INSTALL_USAGE}`);
@@ -358,6 +403,8 @@ export async function prepareNode(
     );
   }
   say(`${name}: ${target}, herdr-core at ${facts.hc}`);
+  const pathNote = sshPathNote(name, facts);
+  if (pathNote) say(`Note: ${pathNote}`);
 
   // 2. The binary; one compiled here is removed once it is on the node.
   const { bin, outdir } = await engineBinary(args, context, target, say);
@@ -373,6 +420,7 @@ export async function prepareNode(
   const global = await nodeGlobalConfig(node, facts, args.strings.get("bind"));
   if (!facts.configExists) say(`Created ~/${CONFIG} on ${name}`);
   const url = clientUrl(name, global, args.strings.get("url"));
+  say(agentsNote(name, global));
 
   // 4. Start script and startup entry.
   const startup = facts.os === "Darwin" ? LAUNCHD_AGENT : SYSTEMD_UNIT;
@@ -383,6 +431,42 @@ export async function prepareNode(
       : `Startup entry: ~/${startup} (a systemd user unit, enabled)`,
   );
   return { node, facts, target, version, binaryChanged, global, url, startup: `~/${startup}` };
+}
+
+/**
+ * `hc` found in `~/.local/bin` but not on the `PATH` of a non-interactive SSH
+ * shell (Ubuntu adds `~/.local/bin` in `.profile`, for login shells only, and
+ * its `.bashrc` returns early without a terminal): what to do about it, or
+ * `undefined` when there is nothing to do. Install adds `~/.local/bin`
+ * itself, so this is a note, not an error.
+ */
+export function sshPathNote(name: string, facts: NodeFacts): string | undefined {
+  if (facts.hcOnPath !== "" || !facts.hc.startsWith(`${facts.home}/.local/bin/`)) return undefined;
+  return (
+    `a non-interactive SSH shell on ${name} doesn't find hc (it is in ~/.local/bin, which ` +
+    "is on the PATH of login shells only). This install and the start script add it " +
+    `themselves; for commands such as ssh ${name} hc ls, put this line at the top of ` +
+    `~/.bashrc there, above the line that returns early for non-interactive shells:\n` +
+    `  export PATH="$HOME/.local/bin:$PATH"`
+  );
+}
+
+/**
+ * Where agent runs go with the node's config: the default node. An engine
+ * whose control node isn't a worker needs `default_node` set to a worker
+ * (the engine refuses to start otherwise), so the line says how to make the
+ * node control-only.
+ */
+export function agentsNote(name: string, global: GlobalConfig): string {
+  const defaultNode = global.default_node ?? CONFIG_DEFAULTS.default_node;
+  const control = Object.entries(global.nodes ?? {}).find(([, n]) => n.roles.includes("control"));
+  const onControl = defaultNode === SELF_NODE || defaultNode === control?.[0];
+  if (!onControl) return `Agent runs go to ${defaultNode} (default_node), not to ${name}`;
+  return (
+    `Agent runs go to ${name} itself (default_node = ${JSON.stringify(defaultNode)}). To keep ` +
+    `them off it, in ~/${CONFIG} there set [nodes.${control?.[0] ?? SELF_NODE}] roles = ` +
+    `["control"], add a worker and set default_node to it, then run ~/${START_SCRIPT} there`
+  );
 }
 
 /**
@@ -445,8 +529,19 @@ export async function startOnNode(
   const answering = token ? await health(fetcher, url, token) : undefined;
   const restart = options.restart || prepared.binaryChanged || answering?.version !== version;
   if (restart) {
-    await node.sh(`sh "$HOME/${START_SCRIPT}"\n`, "starting board-engine");
-    token = await waitUntilUp(context, node, url, version, prepared.facts.hc);
+    // The script waits until the engine listens, or says why it ended.
+    const started = await node.run(`sh "$HOME/${START_SCRIPT}"\n`, {
+      timeoutMs: SH_TIMEOUT_MS + START_WAIT_S * 1000,
+    });
+    if (started.code !== 0) {
+      const text = started.stderr.trim() || started.stdout.trim() || `exit code ${started.code}`;
+      throw new CliError(
+        text.startsWith("board-engine ")
+          ? `board-engine on ${node.name} ${text.slice("board-engine ".length)}`
+          : `starting board-engine on ${node.name} failed: ${text}`,
+      );
+    }
+    token = await waitUntilUp(context, prepared);
     say(
       `${answering ? "Restarted" : "Started"} board-engine ${version} on ${node.name}, answering at ${url}`,
     );
@@ -549,11 +644,6 @@ async function nodeGlobalConfig(
 ): Promise<GlobalConfig> {
   let text: string;
   if (facts.configExists) {
-    if (bind !== undefined) {
-      throw new CliError(
-        `~/${CONFIG} on ${node.name} exists already; set bind in it instead of --bind`,
-      );
-    }
     text = await node.sh(`cat "$HOME/${CONFIG}"\n`, `reading ~/${CONFIG}`);
   } else {
     if (bind === undefined) {
@@ -580,6 +670,15 @@ async function nodeGlobalConfig(
   if (!parsed.ok) {
     const issues = parsed.issues.map((i) => (i.path ? `${i.path}: ${i.message}` : i.message));
     throw new CliError(`~/${CONFIG} on ${node.name}: ${issues.join("; ")}`);
+  }
+  // Running the same command again works: a --bind equal to the config's is
+  // taken; only a different one is refused.
+  const configured = parsed.value.bind ?? CONFIG_DEFAULTS.bind;
+  if (facts.configExists && bind !== undefined && bind !== configured) {
+    throw new CliError(
+      `~/${CONFIG} on ${node.name} exists already with bind = ${JSON.stringify(configured)}; ` +
+        "set bind in it instead of --bind",
+    );
   }
   return parsed.value;
 }
@@ -719,20 +818,19 @@ export function throwIfUntrusted(error: unknown, url: string): void {
  * Waits until the engine answers at `url` with `version`, or its terminal
  * ends (then its output is the error). Returns the human token.
  */
-async function waitUntilUp(
-  context: CliContext,
-  node: Node,
-  url: string,
-  version: string,
-  hc: string,
-): Promise<string> {
+async function waitUntilUp(context: CliContext, prepared: PreparedNode): Promise<string> {
+  const { node, url, version, global } = prepared;
+  const { hc } = prepared.facts;
   const fetcher = context.fetch ?? fetch;
   const timeout = context.startTimeoutMs ?? DEFAULT_WAIT_MS;
   const poll = context.startPollMs ?? DEFAULT_POLL_MS;
   const until = Date.now() + timeout;
   let token: string | undefined;
   let last = "";
+  /** Whether the last try got no answer at all (refused, reset, timed out). */
+  let unreachable = false;
   for (;;) {
+    unreachable = false;
     token ??= await remoteToken(node);
     if (token) {
       try {
@@ -749,6 +847,7 @@ async function waitUntilUp(
       } catch (error) {
         throwIfUntrusted(error, url);
         last = error instanceof Error ? error.message : String(error);
+        unreachable = true;
       }
     } else {
       last = `no ~/${TOKEN} yet`;
@@ -758,14 +857,110 @@ async function waitUntilUp(
       throw new CliError(`board-engine on ${node.name} ended${ended ? `:\n${ended}` : ""}`);
     }
     if (Date.now() >= until) {
+      const local = unreachable ? await answersOnNode(node, global) : undefined;
+      const bindOnly = local === undefined ? undefined : bindExcludes(global, url);
+      if (local !== undefined && bindOnly !== undefined) {
+        throw new CliError(
+          `board-engine runs on ${node.name} and answers there at ${local}, but not at ${url} ` +
+            `from this machine (${last}): it listens only on its bind address, ${bindOnly}, ` +
+            `so it never answers at ${new URL(url).hostname}. Set bind in ~/${CONFIG} on ` +
+            `${node.name} to the address this machine reaches it at (or name ${bindOnly} ` +
+            "with --url), then run the install again.",
+        );
+      }
+      if (local !== undefined) {
+        throw new CliError(
+          `board-engine runs on ${node.name} and answers there at ${local}, but not at ${url} ` +
+            `from this machine (${last}): the way here is the problem, not the engine. Through ` +
+            "an SSH tunnel, forward to exactly the address the key's permitopen names " +
+            "(127.0.0.1, not localhost) and check the tunnel is up; otherwise check the network " +
+            `or firewall between this machine and ${node.name}, or name another address with --url.`,
+        );
+      }
       throw new CliError(
         `board-engine on ${node.name} didn't answer at ${url} within ` +
           `${Math.round(timeout / 1000)} s (${last}); look at its terminal there ` +
-          "(hc read board-engine)",
+          "(hc read board-engine --lines 30)",
       );
     }
     await Bun.sleep(poll);
   }
+}
+
+/**
+ * The engine's bind host when it can't answer at `url` because of it: the
+ * bind names one address (not `0.0.0.0` or `::`) and `url` names another IP
+ * address that isn't loopback. Loopback is this machine's end of an SSH
+ * tunnel, and a host name may resolve to the bind address, so neither is
+ * blamed on the bind.
+ */
+export function bindExcludes(global: GlobalConfig, url: string): string | undefined {
+  let bindHost: string;
+  try {
+    bindHost = resolveBind(global.bind ?? CONFIG_DEFAULTS.bind, {
+      allowPublicBind: global.allow_public_bind ?? false,
+      tls: Boolean(global.tls_cert && global.tls_key),
+    }).hostname;
+  } catch {
+    return undefined;
+  }
+  if (bindHost === "0.0.0.0" || bindHost === "::") return undefined;
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) === 0 || isLoopback(host) || host === bindHost) return undefined;
+  return bindHost;
+}
+
+function isLoopback(host: string): boolean {
+  return host === "::1" || /^127\./.test(host);
+}
+
+/**
+ * The engine's address on the node itself, from its `bind` (`0.0.0.0` and
+ * `::` as loopback); `undefined` for a bind the engine would refuse.
+ */
+export function nodeLocalUrl(global: GlobalConfig): string | undefined {
+  const https = Boolean(global.tls_cert && global.tls_key);
+  try {
+    const address = resolveBind(global.bind ?? CONFIG_DEFAULTS.bind, {
+      allowPublicBind: global.allow_public_bind ?? false,
+      tls: https,
+    });
+    const host =
+      address.hostname === "0.0.0.0"
+        ? "127.0.0.1"
+        : address.hostname === "::"
+          ? "::1"
+          : address.hostname;
+    return `${https ? "https" : "http"}://${host.includes(":") ? `[${host}]` : host}:${address.port}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Asks the engine for its health on the node itself, over SSH, with `curl`
+ * or `wget` there: any HTTP answer (a 401 without the token, too) means it
+ * listens. Returns the address it answered at, or `undefined` when it didn't
+ * or the node has neither program.
+ */
+async function answersOnNode(node: Node, global: GlobalConfig): Promise<string | undefined> {
+  const local = nodeLocalUrl(global);
+  if (local === undefined) return undefined;
+  const health = shQuote(`${local}/v1/health`);
+  const result = await node.run(
+    `if command -v curl >/dev/null 2>&1; then
+  code=$(curl -s -k -o /dev/null -w '%{http_code}' --max-time 5 ${health} 2>/dev/null)
+  case "$code" in ""|000) echo no ;; *) echo yes ;; esac
+elif command -v wget >/dev/null 2>&1; then
+  wget -q -O /dev/null -T 5 --no-check-certificate ${health} >/dev/null 2>&1
+  case $? in 0|6|8) echo yes ;; *) echo no ;; esac
+else
+  echo unknown
+fi
+`,
+    { timeoutMs: 20_000 },
+  );
+  return result.code === 0 && result.stdout.trim() === "yes" ? local : undefined;
 }
 
 /** The engine terminal's output if it has ended; `undefined` while it runs. */
@@ -782,7 +977,9 @@ async function engineEnded(node: Node, hc: string): Promise<string | undefined> 
   if (engine.some((t) => t.state !== "finished")) return undefined;
   const address = engine.at(-1)?.address;
   if (!address) return "";
-  const read = await node.run(`${shQuote(hc)} read ${shQuote(address)} 2>&1 | tail -n 30\n`);
+  const read = await node.run(
+    `${shQuote(hc)} read ${shQuote(address)} --lines 30 2>&1 | tail -n 30\n`,
+  );
   return read.stdout.trim();
 }
 

@@ -116,7 +116,7 @@ export type NodeDataState =
   | "other";
 
 export async function engineMove(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { to: "string", bin: "string", bind: "string", url: "string" });
+  const args = parseArgs(argv, { to: "string", bin: "path", bind: "string", url: "string" });
   positionals(args, [], MOVE_USAGE);
   const name = args.strings.get("to");
   if (!name) throw new UsageError(`engine move needs --to <node>\n\n${MOVE_USAGE}`);

@@ -66,7 +66,7 @@ http://127.0.0.1:7317 with ~/.config/herdr-board/token.`;
 
 type Command = (argv: readonly string[], context: CliContext) => Promise<number>;
 
-const COMMANDS: Record<string, Command> = {
+export const COMMANDS: Readonly<Record<string, Command>> = {
   init: initCommand,
   engine: engineCommand,
   project: projectCommand,
@@ -161,6 +161,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     out: options.out ?? ((text) => console.log(text)),
     err: options.err ?? ((text) => console.error(text)),
     json,
+    ...(options.stdin ? { stdin: options.stdin } : {}),
     ...(options.runtime ? { runtime: options.runtime } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.startTimeoutMs !== undefined ? { startTimeoutMs: options.startTimeoutMs } : {}),
@@ -208,6 +209,17 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     context.out(usageOf(commandHelp, sub));
     return 0;
   }
+  // The table names every subcommand: one it doesn't list isn't run, so the
+  // help can't leave out a subcommand that works.
+  if (
+    commandHelp.subcommands &&
+    sub !== undefined &&
+    sub !== "--" &&
+    commandHelp.subcommands[sub] === undefined
+  ) {
+    context.err(`board: unknown command ${name} ${sub}\n\n${commandHelp.usage}`);
+    return 2;
+  }
   return run(() => command(args, context), context, usageOf(commandHelp, sub));
 }
 
@@ -222,7 +234,9 @@ export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["--yes", "--ask-aga
  * read them as options: not after `--`, and not as the value of an option
  * before them. A command option takes a value (args.ts), except those in
  * {@link BOOLEAN_OPTIONS}, so any other `--name` without `=` takes the next
- * argument.
+ * argument. A path option (`path` in args.ts) refuses a value that starts
+ * with `-`, so `board init --data-dir --help` is refused rather than
+ * making a folder named `--help`.
  */
 export function globalFlags(argv: readonly string[]): {
   rest: string[];

@@ -35,10 +35,12 @@ case "$1" in
     [ -f "$HOME/.config/herdr-board/token" ] || echo "node-token" > "$HOME/.config/herdr-board/token"
     # As an engine does on a folder without data: lays it out.
     mkdir -p "$HOME/.local/share/herdr-board/projects" "$HOME/.local/share/herdr-board/runtime"
+    echo "board-engine $(cat "$d/engine") listening on http://100.64.0.5:7317/" > "$d/output"
     echo '{"address":"t9"}' ;;
   ls)
     if [ -f "$d/engine" ]; then s=live; else s=finished; fi
     echo "{\\"terminals\\":[{\\"address\\":\\"t9\\",\\"name\\":\\"board-engine\\",\\"state\\":\\"$s\\"}]}" ;;
+  read) cat "$d/output" 2>/dev/null ;;
 esac
 `;
 const FAKES: Record<string, string> = {

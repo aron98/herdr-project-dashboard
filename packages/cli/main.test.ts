@@ -476,6 +476,44 @@ describe("board engine status", () => {
     expect(result.out).toContain("Terminal: none on this machine");
     expect(result.out).toContain("Engine: not answering");
   });
+
+  test("on a client of an engine on a node, says where the engine runs", async () => {
+    await mkdir(configDir, { recursive: true });
+    await writeFile(
+      join(configDir, "client.toml"),
+      "# Written by board engine install --on homelab (spec §4.5, §12.4).\n" +
+        'url = "http://100.64.0.5:7317"\ntoken_file = "~/.config/herdr-board/homelab.token"\n',
+    );
+    await writeFile(join(configDir, "homelab.token"), "t\n", { mode: 0o600 });
+    const health = {
+      status: "ok",
+      version: "1.2.3",
+      started_at: "2026-12-09T10:00:00Z",
+      node_reachability: "pending",
+      problems: { invalid_files: [], unreachable_nodes: [] },
+    };
+    const answers = (async (url: string) => {
+      expect(url).toBe("http://100.64.0.5:7317/v1/health");
+      return Response.json(health);
+    }) as unknown as typeof fetch;
+    // With herdr-core here or without it.
+    const noHc = () => {
+      throw new Error("hc: command not found");
+    };
+    for (const options of [{}, { runtime: noHc }]) {
+      const result = await board(["engine", "status"], { fetch: answers, ...options });
+      expect(result.code).toBe(0);
+      expect(result.out).toContain(
+        "Terminal: none here; the engine runs on homelab and this machine is its client",
+      );
+      expect(result.out).not.toContain("board engine start");
+      expect(result.out).toContain("Engine: ok at http://100.64.0.5:7317, version 1.2.3");
+      const json = JSON.parse(
+        (await board(["--json", "engine", "status"], { fetch: answers, ...options })).out,
+      );
+      expect(json).toMatchObject({ terminal: null, terminal_error: null, engine_node: "homelab" });
+    }
+  });
 });
 
 describe("reaching the engine", () => {
@@ -547,6 +585,44 @@ describe("global flags", () => {
     await ok("ticket", "edit", "P-1", "--body", "--json");
     const shown = await okJson<TicketDetail>("ticket", "show", "P-1");
     expect(shown.ticket).toMatchObject({ title: "-h", body: "--json" });
+  });
+});
+
+describe("--body-file", () => {
+  test("- reads the body from standard input, for ticket new and ticket edit", async () => {
+    await initAndStart();
+    await ok("project", "add", "p", "--name", "P", "--key-prefix", "P", "--repo", "r");
+    const piped = (text: string): CliOptions => ({ stdin: async () => text });
+    const created = await board(
+      ["ticket", "new", "p", "--title", "Piped", "--body-file", "-"],
+      piped("From a heredoc.\n"),
+    );
+    expect(created.code).toBe(0);
+    expect((await okJson<TicketDetail>("ticket", "show", "P-1")).ticket.body).toBe(
+      "From a heredoc.\n",
+    );
+    const edited = await board(
+      ["ticket", "edit", "P-1", "--body-file=-"],
+      piped("Edited from a pipe.\n"),
+    );
+    expect(edited.code).toBe(0);
+    expect((await okJson<TicketDetail>("ticket", "show", "P-1")).ticket.body).toBe(
+      "Edited from a pipe.\n",
+    );
+  });
+
+  test("a path is read from the folder the command ran in", async () => {
+    await initAndStart();
+    await ok("project", "add", "p", "--name", "P", "--key-prefix", "P", "--repo", "r");
+    await mkdir(join(home, "work"));
+    await writeFile(join(home, "work", "body.md"), "From a file.\n");
+    const created = await board(["ticket", "new", "p", "--title", "F", "--body-file", "body.md"], {
+      cwd: join(home, "work"),
+    });
+    expect(created.code).toBe(0);
+    expect((await okJson<TicketDetail>("ticket", "show", "P-1")).ticket.body).toBe(
+      "From a file.\n",
+    );
   });
 });
 

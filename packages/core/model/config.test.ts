@@ -129,11 +129,22 @@ describe("global config", () => {
       "unknown node build-vm",
     ]);
     expect(messages(GlobalConfigSchema, { nodes, default_node: "homelab" })).toEqual([
-      "default node homelab must have the worker role",
+      'default node homelab must have the worker role; set default_node = "gpu-box"',
     ]);
     // `self` is the control node, which here isn't a worker.
     expect(messages(GlobalConfigSchema, { nodes })).toEqual([
-      "default node self must have the worker role",
+      'default node self must have the worker role; set default_node = "gpu-box"',
+    ]);
+    // A control-only node: the message names the workers, or says to add one.
+    expect(
+      messages(GlobalConfigSchema, {
+        nodes: { ...nodes, laptop: { roles: ["worker", "client"] } },
+      }),
+    ).toEqual([
+      'default node self must have the worker role; set default_node = "gpu-box" (or another worker: laptop)',
+    ]);
+    expect(messages(GlobalConfigSchema, { nodes: { homelab: { roles: ["control"] } } })).toEqual([
+      'default node self must have the worker role; add a worker under [nodes.<name>] and set default_node = "<name>"',
     ]);
   });
 
