@@ -67,7 +67,7 @@ async function connect(context: CliContext, jumpOption: string | undefined): Pro
   const client = await EngineClient.connect(context);
   const engineHost = new URL(client.url).hostname.replace(/^\[|\]$/g, "");
   const jump = jumpOption ?? engineHost;
-  const badJump = unsafeSshValue(jump);
+  const badJump = unsafeConfigValue(jump, "jump");
   if (badJump) throw new CliError(`the control node's SSH host ${JSON.stringify(jump)} ${badJump}`);
   const { nodes } = await client.get<{ nodes: NodeInfo[] }>("/v1/nodes");
   const workers = nodes.filter((n) => !n.roles.includes("control"));
@@ -279,18 +279,46 @@ export function unsafeSshValue(value: string): string | undefined {
   return undefined;
 }
 
+/**
+ * What may be written into `~/.ssh/config`, by what it fills (§7.10). The
+ * machine name becomes a `Host` pattern, where `*`, `?`, `!` and `,` would
+ * match other hosts (`Host *` with `ProxyJump` would send all of the
+ * person's SSH through the control node); `%` would be expanded as a token
+ * and `"` would quote, in any of them; `,` in `ProxyJump` adds a hop.
+ */
+const CONFIG_WORDS = {
+  name: { pattern: /^[A-Za-z0-9._-]+$/, allowed: "letters, digits, ., _ and -" },
+  host: { pattern: /^[A-Za-z0-9._:-]+$/, allowed: "letters, digits, ., _, : and -" },
+  jump: { pattern: /^[A-Za-z0-9._:@[\]-]+$/, allowed: "letters, digits, ., _, :, @, [, ] and -" },
+} as const;
+
+/**
+ * Why a value can't be written into `~/.ssh/config` or ssh's arguments, if
+ * it can't: {@link unsafeSshValue}, then the characters its place allows.
+ */
+export function unsafeConfigValue(
+  value: string,
+  kind: keyof typeof CONFIG_WORDS,
+): string | undefined {
+  const why = unsafeSshValue(value);
+  if (why) return why;
+  const { pattern, allowed } = CONFIG_WORDS[kind];
+  return pattern.test(value) ? undefined : `has characters other than ${allowed}`;
+}
+
 /** Why a worker's machine name or target can't be used as it is, if it can't. */
 function unsafeWorker(machine: string, target: string): string | undefined {
   const { user, host } = parseTarget(target);
-  const checks: [string, string | undefined][] = [
-    ["machine name", machine],
-    ["target", target],
-    ["target's host", host],
-    ["target's user", user],
+  const why = unsafeSshValue(target);
+  if (why) return `its target ${JSON.stringify(target)} ${why}; check the control node's machines`;
+  const checks: [string, string | undefined, keyof typeof CONFIG_WORDS][] = [
+    ["machine name", machine, "name"],
+    ["target's host", host, "host"],
+    ["target's user", user, "name"],
   ];
-  for (const [what, value] of checks) {
+  for (const [what, value, kind] of checks) {
     if (value === undefined) continue;
-    const why = unsafeSshValue(value);
+    const why = unsafeConfigValue(value, kind);
     if (why)
       return `its ${what} ${JSON.stringify(value)} ${why}; check the control node's machines`;
   }

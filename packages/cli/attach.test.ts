@@ -152,6 +152,19 @@ test("board attach shows the latest run's terminal, types, resizes and detaches 
   expect(agent.live).toBe(true);
 });
 
+test("board attach sends a long paste in messages the engine takes (§13.2)", async () => {
+  const tty = fakeTerminal();
+  const t = cli(TOKEN, tty.terminal);
+  const exit = main(["attach", "DASH-1"], t.options);
+  await until(tty.started);
+  const paste = "p".repeat(10_000);
+  tty.type(paste);
+  await until(() => agent.typed.join("").length === paste.length);
+  expect(agent.typed.join("")).toBe(paste);
+  tty.type([0x1c]);
+  expect(await exit).toBe(0);
+});
+
 test("board attach ends when the agent's terminal does", async () => {
   const tty = fakeTerminal();
   const t = cli(TOKEN, tty.terminal);

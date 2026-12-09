@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { AttachReady } from "@herdr-board/core";
+import { type AttachReady, WS_MAX_MESSAGE } from "@herdr-board/core";
 import {
   ATTACH_CLOSE,
+  ATTACH_MAX_MESSAGE,
   AttachClient,
   type AttachSocketLike,
   type AttachState,
@@ -189,6 +190,27 @@ describe("AttachClient", () => {
     last().onmessage?.({ data: JSON.stringify({ type: "other" }) });
     expect(output).toEqual([]);
     expect(attached).toEqual([]);
+  });
+
+  test("sends a long paste in messages of up to 4 KiB, the engine's limit (§13.2)", () => {
+    expect(ATTACH_MAX_MESSAGE).toBe(WS_MAX_MESSAGE);
+    const { client, last } = setup();
+    client.start();
+    const socket = last();
+    socket.open();
+    socket.attached();
+    const paste = "é".repeat(5000); // 10,000 bytes
+    client.send(paste);
+    const chunks = socket.sent.filter((s): s is Uint8Array => typeof s !== "string");
+    const sizes = chunks.map((s) => s.length);
+    expect(sizes).toEqual([4096, 4096, 1808]);
+    const bytes = new Uint8Array(sizes.reduce((a, b) => a + b, 0));
+    let at = 0;
+    for (const s of chunks) {
+      bytes.set(s, at);
+      at += s.length;
+    }
+    expect(new TextDecoder().decode(bytes)).toBe(paste);
   });
 
   test("types as binary messages and resizes as a JSON message, once attached", () => {

@@ -1461,7 +1461,10 @@ Profiles can point to their own template (§12.3).
   of the ticket starts on its node (a restart, a rework run, or a new run
   once agents may take the ticket again after a take over): before that run
   starts in the worktree, the agents of the ticket's earlier, ended
-  implementation runs there are killed, so it works there alone.
+  implementation runs there are killed, so it works there alone. Only live
+  terminals on the node whose `board.run` label names one of those runs are
+  killed, never a terminal by an address a run recorded, which herdr-core
+  may since have given to another terminal.
 
   Actions on one ticket's runs take turns, and each acts on the run as the
   one before left it: of two restarts at once (a double click), the second
@@ -1613,7 +1616,11 @@ flowchart LR
   with a command (`--via`), are skipped with a note, as are workers whose
   machine name or target starts with `-` or holds white space or a control
   character, which would read as an ssh option or as more of
-  `~/.ssh/config`; such a `--jump` is refused. Every ssh destination follows
+  `~/.ssh/config`, or whose values would change what the entry means: the
+  machine name (the `Host` pattern) and the target's user may hold only
+  letters, digits, `.`, `_` and `-`, and its host only those and `:` (so
+  no `*`, `?`, `!` or `,` pattern, no `%` token and no `"`). Such a
+  `--jump` is refused; it may hold only those and `@`, `[` and `]`. Every ssh destination follows
   `--`. Without a terminal to ask in, the answer is no, and the command says
   to run it in a terminal.
 - herdr-core can relay some operations on a known terminal address through
@@ -1631,9 +1638,9 @@ flowchart LR
   across the control node to a worker (spike S6). Authentication as for all
   WebSockets (§13.2): the first message is
   `{"token": "…", "cols": 80, "rows": 24}` (the size defaults to 80 × 24).
-  A run token, or anything but the human token, closes it with 1008. A first
-  message over 4 KiB closes it with 1009 before the token is looked at; after
-  the token, a message (a paste) may be up to 1 MiB.
+  A run token, or anything but the human token, closes it with 1008. A
+  message over 4 KiB, the first or a later one, closes it with 1009
+  (§13.2): clients send a long paste in pieces of up to 4 KiB.
 - On connect, the engine answers with one text message,
   `{"type": "attached", "run", "ticket", "terminal", "history"}`, then sends the
   recent history (`read`, default 2,000 lines) and the live stream as binary
@@ -2282,7 +2289,11 @@ and wait a second before reconnecting.
   (`{"token": "…"}`, optionally with `"since": "<cursor>"` to resume); the
   engine closes the socket with code 1008 if no valid token arrives within
   5 s, or if the first message isn't one. Tokens are never put in URLs, which
-  end up in logs.
+  end up in logs. No message from a client may be over 4 KiB, before the
+  token or after it: the server closes the socket with 1009 before reading
+  more, so a client without a token can't make the engine hold more than
+  that. Clients send a long paste into an attached terminal (§7.10) as
+  several binary messages.
 - Run tokens are random. The token itself goes only into the run's
   environment (`BOARD_TOKEN`, §7.6); the engine keeps just its SHA-256, in
   memory and as `token_sha256` on the run's line in `runtime/runs.jsonl`

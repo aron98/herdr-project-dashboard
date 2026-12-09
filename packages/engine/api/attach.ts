@@ -123,6 +123,8 @@ export interface AttachSocket {
   pendingSize?: { cols: number; rows: number };
   /** Set once the socket has closed, so a stream that opens late is closed at once. */
   closed: boolean;
+  /** Set once the engine has refused it (and logged why). */
+  refused?: boolean;
   /** The session's id and start, once logged. */
   logged?: { id: string; started: number };
   /** Why the session ends, when the engine ends it. */
@@ -189,7 +191,8 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
   const now = () => options.now?.() ?? new Date();
   const limit = options.refusedLogLimit ?? REFUSED_LOG_LIMIT;
   const refusals = { windowStart: Number.NEGATIVE_INFINITY, logged: 0, suppressed: 0 };
-  const refuse = (ws: ServerWebSocket<AttachSocket>, code: number, reason: string) => {
+  const logRefusal = (ws: ServerWebSocket<AttachSocket>, reason: string) => {
+    ws.data.refused = true;
     const at = now();
     if (at.getTime() - refusals.windowStart >= limit.windowMs) {
       refusals.windowStart = at.getTime();
@@ -211,6 +214,9 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
     } else {
       refusals.suppressed++;
     }
+  };
+  const refuse = (ws: ServerWebSocket<AttachSocket>, code: number, reason: string) => {
+    logRefusal(ws, reason);
     ws.close(code, reason);
   };
 
@@ -299,7 +305,8 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
     message(ws, message) {
       if (ws.data.authenticated) return input(ws, message);
       clearTimeout(ws.data.timer);
-      // The server takes pastes of up to 1 MiB, but only after the token.
+      // The server's own limit (WS_MAX_MESSAGE) already refuses these; this
+      // keeps the handler safe with any server.
       const size = typeof message === "string" ? Buffer.byteLength(message) : message.length;
       if (size > ATTACH_HELLO_MAX) return refuse(ws, WS_CLOSE_TOO_BIG, "message too big");
       const hello = parseHello(message, ws.data.webSession !== undefined);
@@ -318,9 +325,13 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
         refuse(ws, ATTACH_CLOSE.unavailable, closeReason(describe(error)));
       });
     },
-    close(ws) {
+    close(ws, code, reason) {
       clearTimeout(ws.data.timer);
       ws.data.closed = true;
+      if (closedTooBig(code, reason) && !ws.data.refused) {
+        if (!ws.data.authenticated) logRefusal(ws, "message too big");
+        else ws.data.endReason ??= "message too big";
+      }
       ws.data.session?.close();
       const logged = ws.data.logged;
       if (logged) {
@@ -337,6 +348,18 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
     },
   };
 }
+
+/**
+ * Whether Bun closed the socket for a message over the server's limit
+ * (§13.2), before the handlers saw it. The client gets 1009; the server's
+ * `close` handler gets 1006 with Bun's reason.
+ */
+function closedTooBig(code: number, reason: string | undefined): boolean {
+  return code === WS_CLOSE_TOO_BIG || reason === BUN_TOO_BIG_REASON;
+}
+
+/** The reason Bun gives when it closes a socket for a message over the limit. */
+const BUN_TOO_BIG_REASON = "Received too big message";
 
 /** Input after the token: keys to type, or a new size. */
 function input(ws: ServerWebSocket<AttachSocket>, message: string | Buffer): void {

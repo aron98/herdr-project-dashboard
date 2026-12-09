@@ -18,6 +18,12 @@
 import type { AttachReady } from "@herdr-board/core";
 import { backoff, CLOSE_POLICY, STABLE_MS } from "./feed.ts";
 
+/**
+ * The largest message the engine takes (core's `WS_MAX_MESSAGE`, §13.2),
+ * kept here so the bundle doesn't take in core.
+ */
+export const ATTACH_MAX_MESSAGE = 4096;
+
 /** A terminal's full reset (RIS): clears the screen, scrollback and modes. */
 export const FULL_RESET = "\x1bc";
 
@@ -169,7 +175,11 @@ export class AttachClient {
   /** Types into the terminal; dropped while not attached. */
   send(data: string): void {
     if (!this.attached || this.socket === null || data === "") return;
-    this.socket.send(this.encoder.encode(data));
+    // The engine takes messages of up to 4 KiB (§13.2): a paste goes in pieces.
+    const bytes = this.encoder.encode(data);
+    for (let at = 0; at < bytes.length; at += ATTACH_MAX_MESSAGE) {
+      this.socket.send(bytes.subarray(at, at + ATTACH_MAX_MESSAGE));
+    }
   }
 
   /** The terminal's new size; sent now, and in the first message of the next attach. */

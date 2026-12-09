@@ -117,6 +117,24 @@ export const AttachClientMessageSchema = z.discriminatedUnion("type", [
 export type AttachClientMessage = z.infer<typeof AttachClientMessageSchema>;
 
 /**
+ * The largest message a client may send on any of the engine's WebSockets
+ * (§13.2): the first one holds only a token (and a size or cursor). Bun
+ * reads a whole message before the engine sees it, so the limit holds for
+ * every message, before the token is checked; clients send a long paste as
+ * several binary messages ({@link inputChunks}).
+ */
+export const WS_MAX_MESSAGE = 4096;
+
+/** Input for an attached terminal, cut into binary messages within {@link WS_MAX_MESSAGE}. */
+export function inputChunks(data: Uint8Array): Uint8Array[] {
+  const chunks: Uint8Array[] = [];
+  for (let at = 0; at < data.length; at += WS_MAX_MESSAGE) {
+    chunks.push(data.subarray(at, at + WS_MAX_MESSAGE));
+  }
+  return chunks;
+}
+
+/**
  * The engine's one text message, once the token is accepted; then binary
  * messages follow: the history (`history` lines asked for), then what the
  * terminal paints.
