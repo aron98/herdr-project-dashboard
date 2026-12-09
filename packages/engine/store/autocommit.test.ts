@@ -152,11 +152,16 @@ describe("auto-commit", () => {
     const s = await open({ commitInterval: 300 });
     await s.commit();
     const before = (await messages()).length;
+    // The interval starts with the first change. Under load, any step may take
+    // longer than the interval, so the test checks when the commit came, not
+    // that none has come yet after some delay.
+    const started = performance.now();
     const key = await s.nextKey("dash", "human");
     await s.writeTicket("dash", fixture(key), "human");
-    await Bun.sleep(100);
-    expect(await messages()).toHaveLength(before);
-    await waitFor(async () => (await messages()).length === before + 1, "the batch commit");
+    await waitFor(async () => (await messages()).length > before, "the batch commit");
+    expect(performance.now() - started).toBeGreaterThanOrEqual(300);
+    // Both changes, the key and the ticket, are in that one commit.
+    expect(await messages()).toHaveLength(before + 1);
     expect((await messages())[0]).toBe("Update DASH-1\n\nDASH-1: human");
   });
 
