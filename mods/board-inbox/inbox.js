@@ -8,9 +8,11 @@
 import { nativeAddress } from "./lib/board-agent.js";
 import { ticketTab } from "./lib/board-toasts.js";
 import { DISMISSIBLE_INBOX_KINDS } from "./lib/contract.js";
+import { inboxRunActions } from "./lib/run-actions.js";
 
 /** @typedef {import("./lib/contract.js").InboxItem} InboxItem */
 /** @typedef {import("./lib/contract.js").InboxKind} InboxKind */
+/** @typedef {import("./lib/run-actions.js").RunAction} RunAction */
 
 /** The glyph of each kind (§3.1). */
 export const GLYPHS = Object.freeze(
@@ -218,4 +220,27 @@ export function duplicateTicketTab(spaces, panes, ticket, mod) {
   if (!withView.has(mine.id)) return null;
   const other = space.tabs.find((t) => t.id !== mine.id && t.name === ticket && withView.has(t.id));
   return other ? { keep: other.id, close: mine.id } : null;
+}
+
+/** The keys of the run actions on the selected line (§7.8). */
+export const RUN_ACTION_KEYS = Object.freeze(
+  /** @type {Record<string, RunAction>} */ ({ r: "restart", t: "take-over", c: "cancel" }),
+);
+
+/** The key that does an action, for its button's hint. */
+export function runActionKey(/** @type {RunAction} */ action) {
+  return Object.entries(RUN_ACTION_KEYS).find(([, a]) => a === action)?.[0] ?? "";
+}
+
+/**
+ * The run action a key asks for on an item, if the item offers it
+ * (`inboxRunActions`), else null.
+ *
+ * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined }} item
+ * @param {string} key
+ * @returns {RunAction | null}
+ */
+export function runActionForKey(item, key) {
+  const action = RUN_ACTION_KEYS[key];
+  return action !== undefined && inboxRunActions(item).includes(action) ? action : null;
 }

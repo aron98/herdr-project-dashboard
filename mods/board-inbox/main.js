@@ -9,6 +9,11 @@
  *   endpoint yet, the buttons are hidden and the view says why.
  * - An `agent_blocked` line has "Go to agent" (or `g`): the agent's
  *   terminal, natively or attached through the engine (§7.10).
+ * - The selected `agent_stopped` or `agent_blocked` line offers the run
+ *   actions (§7.8) under it: Restart (`r`), Take over (`t`) and Cancel run
+ *   (`c`), as `inboxRunActions` says. Take over and Cancel run ask first,
+ *   in the same place (Enter or Esc keeps the run). The engine's refusals
+ *   are shown with their reason.
  * - New items of the kinds in §3.2 are posted as toasts whose action opens
  *   the ticket as a tab (D54; `followInboxToasts`, which the pulse drawer
  *   runs too, so toasts don't need an open inbox); an item without a
@@ -48,6 +53,9 @@ import {
   inboxPath,
   isDismissible,
   openProps,
+  RUN_ACTION_KEYS,
+  runActionForKey,
+  runActionKey,
   tone,
   why,
 } from "./inbox.js";
@@ -59,8 +67,18 @@ import {
   takeAgentRoute,
 } from "./lib/board-io.js";
 import { INBOX_MOD, INBOX_TAB, subject, TICKET_MOD } from "./lib/board-toasts.js";
+import {
+  asksFirst,
+  inboxRunActions,
+  RUN_ACTION_LABELS,
+  runActionDone,
+  runActionFailed,
+  runActionPath,
+  runActionQuestion,
+} from "./lib/run-actions.js";
 
 /** @typedef {import("./lib/board-toasts.js").InboxEntry} InboxEntry */
+/** @typedef {import("./lib/run-actions.js").RunAction} RunAction */
 
 /** How long a new Inbox tab waits for the app to show it before looking for a duplicate (ms). */
 const REUSE_DELAY_MS = 150;
@@ -89,6 +107,12 @@ export default class BoardInbox extends View {
     this.selected = 0;
     /** @type {string | null} Why the last action failed, or a hint. */
     this.message = null;
+    /** @type {string | null} What the last run action did. */
+    this.done = null;
+    /** @type {{ item: string; action: RunAction } | null} The run action that asks first. */
+    this.confirming = null;
+    /** @type {string | null} The item whose run action is under way. */
+    this.acting = null;
     /** @type {string | null} Why dismissing isn't possible with this engine. */
     this.noDismiss = null;
     this.now = new Date();
@@ -229,6 +253,48 @@ export default class BoardInbox extends View {
     });
   }
 
+  /**
+   * A run action (§7.8) on an item's run. Take over and Cancel run ask
+   * first (`confirmed` answers the question).
+   *
+   * @param {InboxEntry} item
+   * @param {RunAction} action
+   * @param {any} cx
+   * @param {boolean} [confirmed]
+   */
+  act(item, action, cx, confirmed = false) {
+    const run = item.run;
+    if (typeof run !== "string" || this.acting !== null) return;
+    if (!inboxRunActions(item).includes(action)) return;
+    if (asksFirst(action) && !confirmed) {
+      this.confirming = { item: item.id, action };
+      cx.notify();
+      return;
+    }
+    this.confirming = null;
+    this.acting = item.id;
+    this.message = null;
+    this.done = null;
+    const who = subject(item);
+    cx.spawn(async (cx) => {
+      try {
+        const said = runActionDone(
+          action,
+          who,
+          await this.client.request("POST", runActionPath(run, action)),
+        );
+        if (said.error) this.message = said.text;
+        else this.done = said.text;
+      } catch (error) {
+        this.message = runActionFailed(action, who, error).text;
+      }
+      this.acting = null;
+      await this.inbox?.reload();
+      this.onUpdate?.();
+      cx.notify();
+    });
+  }
+
   render() {
     const t = theme();
     const items = this.items();
@@ -246,6 +312,14 @@ export default class BoardInbox extends View {
       .gap(6)
       .on_key_down((e, cx) => {
         const k = e.key;
+        if (this.confirming !== null) {
+          // The question keeps the run on Enter and Esc; it doesn't close the popup.
+          if (k !== "escape" && k !== "enter") return;
+          this.confirming = null;
+          cx.stop_propagation();
+          cx.notify();
+          return;
+        }
         if (k === "escape" && this.overlay !== null) return closeOverlay(this.overlay);
         if (k === "down" || k === "j")
           this.selected = Math.min(this.selected + 1, items.length - 1);
@@ -259,6 +333,11 @@ export default class BoardInbox extends View {
         } else if (k === "delete" || k === "backspace" || k === "x") {
           const item = items[this.selected];
           if (item) this.dismiss(item, cx);
+        } else if (RUN_ACTION_KEYS[k] !== undefined) {
+          const item = items[this.selected];
+          const action = item ? runActionForKey(item, k) : null;
+          if (!item || action === null) return;
+          this.act(item, action, cx);
         } else return;
         cx.stop_propagation();
         cx.notify();
@@ -283,7 +362,13 @@ export default class BoardInbox extends View {
                 .min_h(0)
                 .overflow_y_scrollbar()
                 .gap(1)
-                .children(items.map((item, i) => this.line(t, item, i))),
+                .children(
+                  items.flatMap((item, i) =>
+                    i === this.selected && inboxRunActions(item).length > 0
+                      ? [this.line(t, item, i), this.runActions(t, item)]
+                      : [this.line(t, item, i)],
+                  ),
+                ),
       )
       .when(this.noDismiss !== null, (el) =>
         el.child(
@@ -292,6 +377,15 @@ export default class BoardInbox extends View {
             .text_size(12)
             .text_color(t.muted)
             .child(this.noDismiss ?? ""),
+        ),
+      )
+      .when(this.done !== null, (el) =>
+        el.child(
+          div()
+            .px(6)
+            .text_size(12)
+            .text_color(t.muted)
+            .child(this.done ?? ""),
         ),
       )
       .when(this.message !== null, (el) =>
@@ -451,6 +545,80 @@ export default class BoardInbox extends View {
               .child("×")
           : div().w(18).flex_none(),
       );
+  }
+
+  /**
+   * The run actions under the selected line (§7.8), or the question before
+   * one that asks first.
+   *
+   * @param {any} t
+   * @param {InboxEntry} item
+   */
+  runActions(t, item) {
+    const row = h_flex()
+      .id(`run-actions-${item.id}`)
+      .flex_none()
+      .pl(32)
+      .pr(6)
+      .pb(4)
+      .gap(6)
+      .items_center()
+      .text_size(12);
+    const confirming = this.confirming?.item === item.id ? this.confirming.action : null;
+    if (confirming !== null) {
+      const question = runActionQuestion(confirming, subject(item));
+      return row
+        .child(div().flex_1().min_w(0).text_color(t.foreground).child(question.text))
+        .child(
+          this.actionButton(t, `keep-${item.id}`, `${question.keep} (Esc)`, false, () => {
+            this.confirming = null;
+          }),
+        )
+        .child(
+          this.actionButton(t, `confirm-${item.id}`, question.act, true, (cx) =>
+            this.act(item, confirming, cx, true),
+          ),
+        );
+    }
+    const busy = this.acting === item.id;
+    return row
+      .children(
+        inboxRunActions(item).map((action) =>
+          this.actionButton(
+            t,
+            `${action}-${item.id}`,
+            `${RUN_ACTION_LABELS[action]} (${runActionKey(action)})`,
+            false,
+            (cx) => this.act(item, action, cx),
+          ),
+        ),
+      )
+      .when(busy, (el) => el.child(div().text_color(t.dim).child("Sending…")));
+  }
+
+  /**
+   * @param {any} t
+   * @param {string} id
+   * @param {string} label
+   * @param {boolean} strong
+   * @param {(cx: any) => void} onClick
+   */
+  actionButton(t, id, label, strong, onClick) {
+    return div()
+      .id(id)
+      .flex_none()
+      .px(6)
+      .rounded(4)
+      .bg(t.raised)
+      .text_color(strong ? t.blocked : t.muted)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        onClick(cx);
+        cx.notify();
+      })
+      .child(label);
   }
 
   // ── Shared pieces ───────────────────────────────────────────────────────────

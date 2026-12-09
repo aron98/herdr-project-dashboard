@@ -10,6 +10,7 @@ import {
   type InboxKind,
 } from "@herdr-board/core";
 import { type EngineServer, Store, startServer } from "@herdr-board/engine";
+import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { BoardClient, type ClientIo } from "../shared/board-client.js";
 import { type InboxEntry, inboxToastHook, type Toast } from "../shared/board-toasts.js";
 import {
@@ -22,9 +23,17 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
+  runActionForKey,
+  runActionKey,
   tone,
   why,
 } from "./inbox.js";
+import {
+  inboxRunActions,
+  runActionDone,
+  runActionFailed,
+  runActionPath,
+} from "./lib/run-actions.js";
 
 function item(kind: InboxKind, extra: Partial<InboxItem> = {}): InboxItem {
   const base: InboxItem = {
@@ -205,6 +214,9 @@ beforeEach(async () => {
   server = startServer({
     store,
     humanToken: TOKEN,
+    // Run actions need a node runtime; the fixture's terminals aren't in it,
+    // so ending an agent finds it gone already.
+    runtime: new FakeRuntime(),
     bind: "127.0.0.1:0",
     feed: { pollTimeoutMs: 200, wsAuthTimeoutMs: 200 },
   });
@@ -475,5 +487,62 @@ describe("go to agent", () => {
       reason: "This app doesn't show the planning run's terminal.",
     });
     expect(agentRouteWithoutTicket("r_other", app).kind).toBe("none");
+  });
+});
+
+describe("run actions", () => {
+  test("keys act only on what the item offers", () => {
+    const stopped = { kind: "agent_stopped" as const, ticket: "DASH-42", run: "r_1" };
+    const blocked = { ...stopped, kind: "agent_blocked" as const };
+    expect(runActionForKey(stopped, "r")).toBe("restart");
+    expect(runActionForKey(stopped, "t")).toBe("take-over");
+    expect(runActionForKey(stopped, "c")).toBe("cancel");
+    expect(runActionForKey(blocked, "r")).toBeNull();
+    expect(runActionForKey(blocked, "t")).toBe("take-over");
+    expect(runActionForKey({ ...stopped, ticket: null }, "t")).toBeNull();
+    expect(runActionForKey({ ...stopped, kind: "human_review" as const }, "c")).toBeNull();
+    expect(runActionForKey(stopped, "q")).toBeNull();
+    expect(runActionKey("take-over")).toBe("t");
+  });
+
+  test("taking over a blocked run from the inbox resolves its item; again is refused", async () => {
+    client = person();
+    const items = ((await client.get(inboxPath(null))) as { items: InboxEntry[] }).items;
+    const blocked = items.find((i) => i.kind === "agent_blocked" && i.ticket === "DASH-11");
+    if (!blocked || typeof blocked.run !== "string") {
+      throw new Error("the fixture has a blocked run of DASH-11");
+    }
+    expect(inboxRunActions(blocked)).toEqual(["take-over", "cancel"]);
+    const answer = await client.request("POST", runActionPath(blocked.run, "take-over"));
+    expect(runActionDone("take-over", "DASH-11", answer)).toEqual({
+      text: "Took over DASH-11: it is in refined with agent: never, for you to work on.",
+      error: false,
+    });
+    const after = ((await client.get(inboxPath(null))) as { items: InboxEntry[] }).items;
+    expect(after.some((i) => i.id === blocked.id)).toBe(false);
+
+    const refused = await client.request("POST", runActionPath(blocked.run, "take-over")).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(refused).toMatchObject({ status: 409, code: "cannot_take_over" });
+    const said = runActionFailed("take-over", "DASH-11", refused);
+    expect(said.error).toBe(true);
+    expect(said.text).toStartWith("Couldn't take over DASH-11: it can't be taken over.");
+    expect(said.text).toEndWith("(cannot_take_over)");
+  });
+
+  test("cancelling a blocked run from the inbox resolves its item", async () => {
+    client = person();
+    const items = ((await client.get(inboxPath(null))) as { items: InboxEntry[] }).items;
+    const blocked = items.find((i) => i.kind === "agent_blocked" && i.ticket === "DASH-11");
+    if (!blocked || typeof blocked.run !== "string") {
+      throw new Error("the fixture has a blocked run of DASH-11");
+    }
+    const answer = await client.request("POST", runActionPath(blocked.run, "cancel"));
+    expect(runActionDone("cancel", "DASH-11", answer).text).toBe("Cancelled the run of DASH-11.");
+    expect(answer).toMatchObject({ run: { id: blocked.run, state: "cancelled" } });
+    const after = ((await client.get(inboxPath(null))) as { items: InboxEntry[] }).items;
+    expect(after.some((i) => i.id === blocked.id)).toBe(false);
   });
 });
