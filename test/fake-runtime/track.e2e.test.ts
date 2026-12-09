@@ -3,7 +3,8 @@
  * starts it and the fake runtime in place of herdr-core. The engine is
  * stopped and started again during a run and recovers it; statuses map onto
  * runs and inbox items; the stop grace stops an idle agent; restart, cancel
- * and take over act on runs; lost events are reconciled.
+ * and take over act on runs, through the API and `board run`; lost events
+ * are reconciled.
  */
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -338,6 +339,61 @@ test("a stopped run is cancelled, which resolves its inbox item", async () => {
   const response = await api(r, "POST", `/v1/runs/${run.id}/cancel`);
   expect(((await response.json()) as { run: Run }).run.state).toBe("cancelled");
   expect(await inboxKinds(r)).not.toContain("agent_stopped");
+});
+
+test("board run restarts, takes over and cancels through the engine, and says why it can't", async () => {
+  const h = await makeHome();
+  const r = await start(h, 10);
+  const agent = await runningAgent(h, r);
+  const first = onlyRun(r.engine);
+  agent.status("idle");
+  await waitFor(() => r.engine.store.run(first.id)?.state === "stopped", "stopped");
+
+  const cli = async (...argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await board(argv, {
+      env: { BOARD_URL: r.engine.server.url.toString(), BOARD_TOKEN: r.humanToken },
+      home: "/nonexistent",
+      configDir: "/nonexistent/.config/herdr-board",
+      out: (t) => out.push(t),
+      err: (t) => err.push(t),
+    });
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+
+  // The key stands for the ticket's latest implementation run.
+  const restarted = await cli("run", "restart", "DASH-1");
+  expect(restarted).toMatchObject({ code: 0, err: "" });
+  const second = r.engine.store.runs().find((x) => x.id !== first.id) as Run;
+  expect(restarted.out).toBe(`Restarted DASH-1: a new run ${second.id} started on gpu-box.`);
+  await waitFor(() => r.engine.store.run(second.id)?.state === "working", "the new run");
+
+  // The first run, by its id, is no longer the latest: refused, with the reason and code.
+  const stale = await cli("run", "restart", first.id);
+  expect(stale.code).toBe(1);
+  expect(stale.err).toContain(
+    `Couldn't restart run ${first.id}: it is no longer the ticket's latest run.`,
+  );
+  expect(stale.err).toContain("(not_latest)");
+  expect(r.engine.store.runs()).toHaveLength(2);
+
+  // Take over, with --json: the agent ends; the ticket is the person's.
+  const taken = await cli("--json", "run", "take-over", "DASH-1");
+  expect(taken.code).toBe(0);
+  expect(JSON.parse(taken.out)).toMatchObject({
+    run: { id: second.id, state: "cancelled" },
+    ticket: { key: "DASH-1", status: "refined", agent: "never" },
+  });
+  const terminal = r.engine.store.run(second.id)?.terminal;
+  if (typeof terminal !== "string") throw new Error("the new run has no terminal");
+  expect(h.runtime.terminal(terminal).live).toBe(false);
+
+  // Cancelling the run it left cancelled is refused.
+  const again = await cli("run", "cancel", "DASH-1");
+  expect(again.code).toBe(1);
+  expect(again.err).toContain("Couldn't cancel the run of DASH-1: the run is already over.");
+  expect(again.err).toContain("(not_cancellable)");
 });
 
 test("taking over moves the ticket back to Refined for the person", async () => {

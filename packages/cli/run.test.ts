@@ -1,4 +1,8 @@
-/** `board run restart | cancel | take-over` (§7.8, §13.4) against a stand-in engine. */
+/**
+ * `board run restart | cancel | take-over` (§7.8, §13.4) against a stand-in
+ * engine; against the real one, with the fake runtime, in
+ * test/fake-runtime/track.e2e.test.ts.
+ */
 import { expect, test } from "bun:test";
 import { main } from "./main.ts";
 
