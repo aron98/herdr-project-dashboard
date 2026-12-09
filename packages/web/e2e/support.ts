@@ -3,7 +3,7 @@
  * test's own (every test shares one engine), the engine's API with the human
  * token, and the e2e server's seed endpoint (`seed.ts`).
  */
-import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { E2E_TOKEN, seedPort } from "./token.ts";
 
 export const AUTH = { Authorization: `Bearer ${E2E_TOKEN}` };
@@ -107,4 +107,32 @@ export function browserDialogs(page: Page): string[] {
     dialog.accept().catch(() => {});
   });
   return seen;
+}
+
+/** The breadcrumb (§3.4). */
+export function crumb(page: Page): Locator {
+  return page.getByTestId("breadcrumb");
+}
+
+/**
+ * A breadcrumb part to follow: clicked where it shows, or from the overflow
+ * menu on a phone, where the parts before the last two wait.
+ */
+export function crumbLink(page: Page, label: string): { click: () => Promise<void> } {
+  return {
+    click: async () => {
+      // A part the page learns once loaded (a ticket's project) comes a moment later.
+      await crumb(page).locator(`a.crumb-label[title="${label}"]`).waitFor({ state: "attached" });
+      const link = crumb(page).getByTestId("crumb").getByRole("link", { name: label, exact: true });
+      if (await link.isVisible()) {
+        await link.click();
+        return;
+      }
+      await crumb(page).getByRole("button", { name: "More of the path" }).click();
+      await page
+        .getByTestId("crumb-overflow")
+        .getByRole("link", { name: label, exact: true })
+        .click();
+    },
+  };
 }

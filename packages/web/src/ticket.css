@@ -15,12 +15,6 @@
   overflow-wrap: anywhere;
 }
 
-.ticket-project {
-  flex-basis: 100%;
-  color: var(--muted);
-  font-size: 0.9rem;
-}
-
 .ticket-key {
   font-weight: 600;
   white-space: nowrap;

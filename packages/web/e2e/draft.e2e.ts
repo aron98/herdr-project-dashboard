@@ -9,6 +9,7 @@ import {
   AUTH,
   browserDialogs,
   createProject,
+  crumbLink,
   expectNoSidewaysScroll,
   open,
   read,
@@ -165,7 +166,7 @@ test("leaving with edits not yet accepted asks on the page first", async ({ page
   const { slug, id } = await seedDraft(request);
   await signIn(page);
   await open(page, `/drafts/${id}`);
-  const project = page.getByTestId("draft").getByRole("link", { name: slug });
+  const project = crumbLink(page, slug);
   const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
 
   // Without edits, nothing asks.
@@ -208,7 +209,7 @@ for (const { how, leave } of GONE_CASES) {
     await open(page, `/drafts/${id}`);
     const board = new RegExp(`/projects/${slug}$`);
     const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
-    const project = page.getByTestId("draft").getByRole("link", { name: slug });
+    const project = crumbLink(page, slug);
 
     // The board is the next entry, for Forward; Back leaves the board's document.
     await project.click();
@@ -268,7 +269,7 @@ test("a draft that can't be loaded keeps its edits and still asks", async ({ pag
   await expect(page.getByRole("alert").filter({ hasText: "The store failed" })).toBeVisible();
   await expect(line(page, "row").getByRole("checkbox")).not.toBeChecked();
 
-  await page.getByTestId("draft").getByRole("link", { name: slug }).click();
+  await crumbLink(page, slug).click();
   await expect(question).toBeVisible();
   await question.getByRole("button", { name: "Leave" }).click();
   await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));

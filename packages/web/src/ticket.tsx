@@ -57,11 +57,12 @@ import {
 } from "@herdr-board/core/ticket-dialog";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { type ApiFailure, send } from "./api.ts";
+import { useCrumbFacts } from "./breadcrumb.tsx";
 import { CANCEL_QUESTION, type DecidedTicket, decisionNote } from "./decision.ts";
 import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
-import { agentPath, boardPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
+import { agentPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
 import type { WorkflowAnswer } from "./workflow.ts";
 import "./ticket.css";
 
@@ -100,6 +101,7 @@ export interface TicketPageProps {
 export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketPageProps) {
   const shown: TicketTab = tab ?? "details";
   const detail = useResource<TicketDetail>(ticketApiPath(ticketKey), revision, onSessionEnded);
+  useCrumbFacts(detail.data?.project);
   const runs = useResource<{ runs: Run[] }>(
     shown === "runs" ? `${ticketApiPath(ticketKey)}/runs` : null,
     revision,
@@ -167,9 +169,6 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
   return (
     <div class="ticket-page" data-testid="ticket">
       <header class="ticket-head">
-        <a class="ticket-project" href={boardPath(data.project)}>
-          {data.project}
-        </a>
         <h1>
           <span class="ticket-key">{data.ticket.key}</span> {data.ticket.title}
         </h1>

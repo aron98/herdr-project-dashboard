@@ -13,6 +13,16 @@ import { AgentPage } from "./agent.tsx";
 import { ApiFailure, api } from "./api.ts";
 import { BoardPage } from "./board-page.tsx";
 import { Boundary } from "./boundary.tsx";
+import { Breadcrumb, CrumbFactsContext } from "./breadcrumb.tsx";
+import {
+  addFacts,
+  BASE_TITLE,
+  type CrumbFacts,
+  crumbsFor,
+  crumbTitle,
+  factsKey,
+  switchTo,
+} from "./crumbs.ts";
 import { DraftPage } from "./draft.tsx";
 import { browserFeed, type FeedState } from "./feed.ts";
 import { Home } from "./home.tsx";
@@ -25,8 +35,8 @@ import { SettingsPage } from "./settings-page.tsx";
 import { TicketPage } from "./ticket.tsx";
 import { WorkflowPage } from "./workflow-page.tsx";
 
-/** The tab title without the count. */
-export const TITLE = "Herdr Board";
+/** The tab title without the count, on Home. */
+export const TITLE = BASE_TITLE;
 
 /** How long a toast stays (ms). */
 const TOAST_MS = 8_000;
@@ -400,10 +410,25 @@ function Board({
     });
   }, [feed.status, onSessionEnded, restart]);
 
+  // The breadcrumb, from the address and what the page has loaded (§3.4).
+  // Pages report facts by the page they belong to (`factsKey`), so one that
+  // left can't change or clear what the page shown has reported.
+  const [facts, setFacts] = useState<ReadonlyMap<string, CrumbFacts>>(new Map());
+  const page = factsKey(route);
+  const report = useCallback(
+    (reported: CrumbFacts) => {
+      if (page === null) return;
+      setFacts((known) => new Map(known).set(page, addFacts(known.get(page) ?? {}, reported)));
+    },
+    [page],
+  );
+  const projects = overview.pulse?.rows.map((row) => row.project) ?? null;
+  const crumbs = crumbsFor(route, (page === null ? undefined : facts.get(page)) ?? {});
+  const title = crumbTitle(crumbs);
   const count = overview.pulse?.inbox ?? null;
   useEffect(() => {
-    document.title = titleWithCount(TITLE, count);
-  }, [count]);
+    document.title = titleWithCount(title, count);
+  }, [title, count]);
   useEffect(
     () => () => {
       document.title = TITLE;
@@ -412,13 +437,19 @@ function Board({
   );
 
   return (
-    <>
+    <CrumbFactsContext.Provider value={report}>
+      <Breadcrumb
+        crumbs={crumbs}
+        projects={projects}
+        switchTo={(slug) => switchTo(route, slug)}
+        navigate={navigate}
+      />
       <ConnectionBar feed={feed} retry={retry} />
       {/* A page that fails to draw says so; the bar, toasts and other pages stay. */}
       <Boundary reset={route} fallback={() => <PageFailed />}>
         {route.page === "agent" ? (
           // Full screen: the terminal takes the whole page, outside `Page`.
-          <AgentPage run={route.run} onSessionEnded={onSessionEnded} />
+          <AgentPage key={route.run} run={route.run} onSessionEnded={onSessionEnded} />
         ) : (
           <Page>
             {route.page === "home" ? (
@@ -433,11 +464,9 @@ function Board({
             ) : route.page === "board" ? (
               <BoardPage
                 project={route.project}
-                projects={overview.pulse?.rows.map((row) => row.project) ?? null}
                 revision={revision}
                 now={now}
                 toast={toast}
-                navigate={navigate}
                 onSessionEnded={onSessionEnded}
               />
             ) : route.page === "workflow" ? (
@@ -475,7 +504,7 @@ function Board({
         )}
       </Boundary>
       <Toasts toasts={toasts} open={navigate} close={closeToast} />
-    </>
+    </CrumbFactsContext.Provider>
   );
 }
 
