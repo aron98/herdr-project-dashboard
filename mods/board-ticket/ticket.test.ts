@@ -12,7 +12,6 @@ import {
   decisionClick,
   decisionLines,
   decisionMessage,
-  decisionNote,
   decisionPath,
   decisionRequest,
   diffCommand,
@@ -448,16 +447,15 @@ describe("decisions", () => {
     expect(decisionClick("changes", false)).toBe("send");
   });
 
-  test("Request changes doesn't promise a rework run", () => {
-    expect(decisionNote("changes", null, "in_progress")).toEqual({
-      text: "Changes requested (now in_progress)",
+  test("Request changes promises a rework run only when one can start", () => {
+    expect(decisionMessage("changes", null, "in_progress")).toEqual({
+      text: "Changes requested (now in_progress). The dispatcher starts a rework run when it can.",
       error: false,
     });
-    expect(decisionNote("changes", null).text).toBe("Changes requested");
-    expect(decisionNote("approve", null, "done").text).toBe("Approved (now done)");
-    expect(decisionNote("cancel", new Error("nope"))).toEqual(
-      decisionMessage("cancel", new Error("nope")),
+    expect(decisionMessage("changes", null, "in_progress", "never").text).toBe(
+      "Changes requested (now in_progress). No rework run starts: the ticket is set to agent: never.",
     );
+    expect(decisionMessage("approve", null, "done").text).toBe("Approved (now done)");
   });
 
   test("the buttons are offered only in a review state, once the workflow is known", () => {

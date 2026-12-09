@@ -60,7 +60,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { type ApiFailure, send } from "./api.ts";
 import { useCrumbFacts } from "./breadcrumb.tsx";
-import { CANCEL_QUESTION, type DecidedTicket, decisionNote } from "./decision.ts";
+import { CANCEL_QUESTION, type DecidedTicket } from "./decision.ts";
 import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
@@ -751,7 +751,7 @@ function DecisionBox({
         request.body,
       );
       setComment("");
-      setMessage(decisionNote(kind, answer?.ticket));
+      setMessage(decisionMessage(kind, null, answer?.ticket?.status, answer?.ticket?.agent));
       await reload();
     } catch (error) {
       setMessage(decisionMessage(kind, error));

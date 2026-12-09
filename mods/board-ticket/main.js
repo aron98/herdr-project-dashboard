@@ -71,7 +71,7 @@ import {
   choiceLabel,
   decisionClick,
   decisionLines,
-  decisionNote,
+  decisionMessage,
   decisionPath,
   decisionRequest,
   dependencyGraph,
@@ -1247,17 +1247,17 @@ export default class BoardTicket extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const answer = /** @type {{ ticket?: { status?: string } }} */ (
+        const answer = /** @type {{ ticket?: { status?: string; agent?: string } }} */ (
           await this.client.request("POST", decisionPath(key), request.body)
         );
         if (key !== this.key) return;
         this.comment.set_value("");
-        this.message = decisionNote(kind, null, answer?.ticket?.status ?? "");
+        this.message = decisionMessage(kind, null, answer?.ticket?.status, answer?.ticket?.agent);
         this.syncedAt = null;
         await this.detail.reload();
         this.sync();
       } catch (error) {
-        if (key === this.key) this.message = decisionNote(kind, error);
+        if (key === this.key) this.message = decisionMessage(kind, error);
       } finally {
         this.deciding = null;
         cx.notify();

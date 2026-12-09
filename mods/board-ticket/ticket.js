@@ -11,7 +11,7 @@
  * `main.js` draws it. It imports only `lib/`, so it runs under `bun test`.
  */
 
-import { decisionMessage, TABS } from "./lib/ticket-dialog.js";
+import { TABS } from "./lib/ticket-dialog.js";
 
 export {
   asksFirst,
@@ -164,23 +164,6 @@ export function decisionClick(kind, confirming) {
 /** What the box asks before Cancel is sent. */
 export const CANCEL_QUESTION =
   "Cancel this ticket? It can't be undone in the default workflow, and its worktrees are removed.";
-
-/**
- * The footer's line after a decision. Request changes says only what was
- * done: whether a rework run starts is the dispatcher's (§8.4: not under
- * `agent: never`, not without room or a reachable node), and it shows on
- * the Runs tab when it does.
- *
- * @param {DecisionKind} kind
- * @param {unknown} error A `BoardApiError`, or null when it went through.
- * @param {string} [status] The ticket's state afterwards.
- * @returns {{ text: string; error: boolean }}
- */
-export function decisionNote(kind, error, status = "") {
-  if (kind !== "changes" || error !== null) return decisionMessage(kind, error, status);
-  const done = "Changes requested";
-  return { text: status === "" ? done : `${done} (now ${status})`, error: false };
-}
 
 /**
  * An app command: `run(name, args)`.

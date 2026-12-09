@@ -507,21 +507,35 @@ export function decisionRequest(
  * The footer's line after a decision: what happened, or why the engine
  * refused (its message, which names the state and the reasons).
  *
+ * Request changes leads to a rework run only when the dispatcher can start
+ * one: never for a ticket set to `agent: never`, and otherwise only while the
+ * ticket is in an `active` state and its node is reachable and has room
+ * (§8.4, §7). So the line says the dispatcher starts one when it can, and
+ * promises no more.
+ *
  * @param error A `BoardApiError`, or null when it went through.
  * @param status The ticket's state afterwards.
+ * @param agent The ticket's agent policy afterwards (`never` says no run starts).
  */
 export function decisionMessage(
   decision: DecisionKind,
   error: unknown,
   status = "",
+  agent = "",
 ): { text: string; error: boolean } {
   if (error === null) {
-    const done = {
-      approve: "Approved",
-      changes: "Changes requested: a rework run starts",
-      cancel: "Cancelled",
-    }[decision];
-    return { text: status === "" ? done : `${done} (now ${status})`, error: false };
+    const done = { approve: "Approved", changes: "Changes requested", cancel: "Cancelled" }[
+      decision
+    ];
+    const text = status === "" ? done : `${done} (now ${status})`;
+    if (decision !== "changes") return { text, error: false };
+    return {
+      text:
+        agent === "never"
+          ? `${text}. No rework run starts: the ticket is set to agent: never.`
+          : `${text}. The dispatcher starts a rework run when it can.`,
+      error: false,
+    };
   }
   return { text: `Not done: ${messageOf(error)}`, error: true };
 }
@@ -540,10 +554,17 @@ export interface StatusChange {
 /**
  * A history line: when, what happened and who did it. A time that isn't
  * exact is the first version in the new state's (§13.3): the change was
- * made at or before it, shown as `≤ time`.
+ * made at or before it, shown as `≤ time`. The first entry names the state
+ * the ticket was created in only when it is exact; otherwise the ticket may
+ * have moved before its first save, so it names only the state it was in.
  */
 export function historyText(change: StatusChange): { when: string; what: string; who: string } {
-  const what = change.from === null ? `created in ${change.to}` : `${change.from} → ${change.to}`;
+  const what =
+    change.from !== null
+      ? `${change.from} → ${change.to}`
+      : change.exact
+        ? `created in ${change.to}`
+        : `in ${change.to} when first saved`;
   const who = change.by.length === 0 ? "unknown" : change.by.join(", ");
   const time = shortTime(change.at);
   return { when: change.exact ? time : `≤ ${time}`, what, who };
