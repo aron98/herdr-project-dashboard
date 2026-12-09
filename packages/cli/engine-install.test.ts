@@ -342,19 +342,24 @@ describe("board engine install --on <node>", () => {
   });
 
   test("a certificate this machine doesn't trust is an error at once, naming what to do", async () => {
+    let asked = 0;
     const untrusted = (async () => {
+      asked++;
       throw Object.assign(new TypeError("self signed certificate"), {
         code: "DEPTH_ZERO_SELF_SIGNED_CERT",
       });
     }) as unknown as typeof fetch;
     const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"], untrusted);
-    const started = Date.now();
     expect(await t.run()).toBe(1);
     expect(t.err.join("\n")).toContain("a certificate this machine doesn't trust");
     expect(t.err.join("\n")).toContain("DEPTH_ZERO_SELF_SIGNED_CERT");
     expect(t.err.join("\n")).toContain("--url");
-    // Not after the start's timeout (2 s here).
-    expect(Date.now() - started).toBeLessThan(1_500);
+    // At once: the first answer ends the wait, which neither asks again nor
+    // looks whether the engine's terminal ended (`hc ls`). Counted, not timed:
+    // the install before the wait runs new executables on the pretend node,
+    // and macOS checks each one on its first run (a few hundred ms each).
+    expect(asked).toBe(1);
+    expect(await hcLog()).not.toContain("ls --all");
     expect(await lstat(join(configDir, "client.toml")).catch(() => null)).toBeNull();
   });
 
