@@ -1604,7 +1604,8 @@ export class Store {
         return;
       }
       this.watcher = watcher;
-      // The failure is reported until the new watcher sees edits.
+      // The failure is reported until the new watcher sees edits, or until
+      // its wait times out (logged; git still finds what it missed).
       this.watchersReady([watcher]).then(() => {
         if (this.closed || this.watcher !== watcher) return;
         this.watchError = undefined;
