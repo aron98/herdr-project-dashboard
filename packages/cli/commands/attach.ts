@@ -4,7 +4,7 @@
  * agent as they are; `ctrl+\` detaches. It needs the human token: run tokens
  * can't attach.
  */
-import { AttachReadySchema, type Run } from "@herdr-board/core";
+import { AttachReadySchema, inputChunks, type Run } from "@herdr-board/core";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient, engineToken } from "../client.ts";
 import type { AttachTerminal, CliContext } from "../context.ts";
@@ -92,13 +92,17 @@ function attach(
         stop = terminal.start(
           (data) => {
             const at = data.indexOf(DETACH);
+            // The engine takes messages of up to 4 KiB (§13.2): a paste goes in pieces.
+            const send = (bytes: Uint8Array) => {
+              for (const chunk of inputChunks(bytes)) ws.send(chunk);
+            };
             if (at !== -1) {
-              if (at > 0) ws.send(data.slice(0, at));
+              send(data.subarray(0, at));
               detached = true;
               ws.close(1000, "detached");
               return;
             }
-            ws.send(data);
+            send(data);
           },
           () => ws.send(JSON.stringify({ type: "resize", ...terminal.size() })),
         );

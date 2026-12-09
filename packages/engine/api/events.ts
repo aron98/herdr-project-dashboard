@@ -10,7 +10,7 @@
  *
  * Both answer with {@link ChangeBatch}es: `{ cursor, changes, reset }`.
  */
-import { FeedHelloSchema } from "@herdr-board/core";
+import { FeedHelloSchema, WS_MAX_MESSAGE } from "@herdr-board/core";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import type { Change, ChangeBatch, ChangeLog } from "../store/changes.ts";
 import { InvalidCursorError } from "../store/changes.ts";
@@ -35,7 +35,7 @@ export const DEFAULT_FEED_OPTIONS: FeedOptions = { pollTimeoutMs: 20_000, wsAuth
 export const WS_CLOSE_POLICY = 1008;
 
 /** The largest message a feed client may send; the first one holds a token and a cursor. */
-export const FEED_MAX_PAYLOAD = 4096;
+export const FEED_MAX_PAYLOAD = WS_MAX_MESSAGE;
 
 /** WebSocket close code for a message that is too big. */
 export const WS_CLOSE_TOO_BIG = 1009;

@@ -7,6 +7,8 @@ import {
   ClientConfigSchema,
   FeedHelloSchema,
   HealthSchema,
+  inputChunks,
+  WS_MAX_MESSAGE,
 } from "./api.ts";
 import { CONFIG_DEFAULTS } from "./config.ts";
 
@@ -89,4 +91,12 @@ describe("API wire types", () => {
   test("the client defaults match the engine's default address", () => {
     expect(CLIENT_CONFIG_DEFAULTS.url).toBe(`http://${CONFIG_DEFAULTS.bind}`);
   });
+});
+
+test("inputChunks cuts input into messages of at most WS_MAX_MESSAGE bytes, in order", () => {
+  expect(inputChunks(new Uint8Array(0))).toEqual([]);
+  const data = Uint8Array.from({ length: 2 * WS_MAX_MESSAGE + 5 }, (_, i) => i % 251);
+  const chunks = inputChunks(data);
+  expect(chunks.map((c) => c.length)).toEqual([WS_MAX_MESSAGE, WS_MAX_MESSAGE, 5]);
+  expect(Uint8Array.from(chunks.flatMap((c) => [...c]))).toEqual(data);
 });

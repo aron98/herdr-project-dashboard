@@ -5,6 +5,7 @@
  * Everything else is the web board (§3.4).
  */
 import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
+import { WS_MAX_MESSAGE } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { StartRunResult } from "../dispatch/start.ts";
@@ -509,8 +510,13 @@ export function serverErrorHook(onError: ErrorReporter = logError): (error: Erro
 /** What the server keeps for each WebSocket: a change feed or an attach. */
 type SocketData = FeedSocket | AttachSocket;
 
-/** The largest message a client may send: a paste into an attached terminal. */
-const WS_MAX_PAYLOAD = 1024 * 1024;
+/**
+ * The largest message a client may send on either socket (§13.2). Bun reads
+ * a whole message before the handlers see it, and its limit is one for the
+ * server, so it is the first message's: a client without a token can't
+ * make the engine hold more. Attach clients send pastes in pieces.
+ */
+const WS_MAX_PAYLOAD = WS_MAX_MESSAGE;
 
 /**
  * Closes the open sockets a sign-out or a rotated token ends (§13.2): a

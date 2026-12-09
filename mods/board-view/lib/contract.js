@@ -1281,3 +1281,4 @@ export const WORKFLOW_SECTIONS = deepFreeze([
   "transitions",
   "layout"
 ]);
+export const WS_MAX_MESSAGE = 4096;

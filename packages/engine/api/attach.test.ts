@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { AttachReadySchema, type Run } from "@herdr-board/core";
+import { AttachReadySchema, inputChunks, type Run, WS_MAX_MESSAGE } from "@herdr-board/core";
 import type { ServerWebSocket } from "bun";
 import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runtime.ts";
 import { Store } from "../store/store.ts";
@@ -148,6 +148,23 @@ describe("the human token", () => {
     expect(terminal.resizes).toEqual([{ cols: 100, rows: 30 }]);
   });
 
+  test("a paste comes in messages of up to 4 KiB; a larger one closes the socket (§13.2)", async () => {
+    const client = connect("r_1");
+    await client.opened;
+    client.ws.send(JSON.stringify({ token: TOKEN }));
+    await until(() => client.texts.length === 1);
+    const paste = "p".repeat(10_000);
+    for (const chunk of inputChunks(new TextEncoder().encode(paste))) client.ws.send(chunk);
+    await until(() => terminal.typed.join("").length === paste.length);
+    expect(terminal.typed.join("")).toBe(paste);
+    expect(terminal.typed.length).toBe(3);
+
+    client.ws.send(new TextEncoder().encode("q".repeat(WS_MAX_MESSAGE + 1)));
+    expect((await client.closed).code).toBe(WS_CLOSE_TOO_BIG);
+    await until(() => log.length === 2);
+    expect(log[1]).toMatchObject({ event: "detach", reason: "message too big" });
+  });
+
   test("is closed with 1000 when the terminal ends, and the session is logged", async () => {
     const client = connect("r_1");
     await client.opened;
@@ -270,8 +287,10 @@ describe("run tokens can't attach (§7.10)", () => {
     const client = connect("r_1");
     await client.opened;
     client.ws.send(JSON.stringify({ token: TOKEN, pad: "x".repeat(5000) }));
-    expect(await client.closed).toEqual({ code: WS_CLOSE_TOO_BIG, reason: "message too big" });
+    // The server's own limit closes it: Bun never buffers more than 4 KiB for it.
+    expect((await client.closed).code).toBe(WS_CLOSE_TOO_BIG);
     expect(runtime.calls.some((c) => c.op === "attach" || c.op === "read")).toBe(false);
+    await until(() => log.length === 1);
     expect(log).toEqual([expect.objectContaining({ event: "refused", reason: "message too big" })]);
   });
 
