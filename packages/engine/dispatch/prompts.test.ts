@@ -37,6 +37,15 @@ describe("built-in templates", () => {
     expect(await loadTemplate(`builtin:${name}`, configDir)).toBe(onDisk);
   });
 
+  test.each(BUILTIN_PROMPTS)(
+    "%s has the agent check that it can submit before it starts (§7.7)",
+    (name) => {
+      const text = BUILTIN_TEMPLATES[name];
+      expect(text).toContain("Run `board --version`.");
+      expect(text.indexOf("board --version")).toBeLessThan(text.indexOf("## Your task"));
+    },
+  );
+
   test("the implementer's tells the agent what §7.7 lists", async () => {
     const task = await renderTask(
       { prompt: undefined },

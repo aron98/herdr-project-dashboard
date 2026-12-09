@@ -349,6 +349,7 @@
  * @property {string} [runtime]
  * @property {number} [max_agents]
  * @property {string} [engine_url]
+ * @property {string} [git_author]
  */
 
 /**

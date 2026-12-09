@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DEFAULT_WORKFLOW, type GlobalConfig, type Run } from "@herdr-board/core";
-import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
-import { NodesService } from "../nodes/service.ts";
+import { type ExecHandler, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { NodesService, READINESS_CHECK } from "../nodes/service.ts";
 import { type NodeSpec, Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
@@ -69,7 +69,12 @@ async function open(
 
 /** The fake runtime with a worker whose git does what checkout and submit ask. */
 function fakeRuntime(topology: Topology, commits = 1, failOn?: string): FakeRuntime {
-  return new FakeRuntime({ topology }).onExec((_node, argv) => {
+  return new FakeRuntime({ topology }).onExec(gitAnswers(commits, failOn));
+}
+
+/** Answers what checkout and submit ask of git on the node. */
+function gitAnswers(commits = 1, failOn?: string): ExecHandler {
+  return (_node, argv) => {
     const line = argv.join(" ");
     if (failOn && line.includes(failOn)) return { code: 128, stderr: "fatal: no route" };
     if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
@@ -77,7 +82,7 @@ function fakeRuntime(topology: Topology, commits = 1, failOn?: string): FakeRunt
     if (line.includes("rev-parse --verify")) return { code: 1 };
     if (line.includes("rev-list --count")) return { stdout: `${commits}\n` };
     return {};
-  });
+  };
 }
 
 function dispatcher(runtime: FakeRuntime, topology: Topology): Dispatcher {
@@ -130,6 +135,56 @@ describe("the dispatcher (§7.1–§7.6)", () => {
     expect(runtime.callsOf("exec").some((c) => c.argv.join(" ").includes("-C /srv/dash"))).toBe(
       true,
     );
+  });
+
+  test("a node's git_author is the run's git identity (§7.6)", async () => {
+    const global: GlobalConfig = {
+      nodes: {
+        self: { roles: ["control", "worker"], git_author: "Board Agent <agent@example.com>" },
+      },
+    };
+    const topology = Topology.fromConfig(global);
+    await open({ "DASH-1": [] }, global);
+    const runtime = fakeRuntime(topology);
+    const [result] = await dispatcher(runtime, topology).pass();
+    expect(result?.started).toBe(true);
+    expect(runtime.callsOf("start")[0]?.options.env).toMatchObject({
+      GIT_AUTHOR_NAME: "Board Agent",
+      GIT_AUTHOR_EMAIL: "agent@example.com",
+      GIT_COMMITTER_NAME: "Board Agent",
+      GIT_COMMITTER_EMAIL: "agent@example.com",
+      BOARD_TICKET: "DASH-1",
+    });
+  });
+
+  test("without git_author, the run's environment leaves git's identity to the node", async () => {
+    await open({ "DASH-1": [] });
+    const runtime = fakeRuntime(single);
+    await dispatcher(runtime, single).pass();
+    const env = runtime.callsOf("start")[0]?.options.env ?? {};
+    expect(Object.keys(env).filter((k) => k.startsWith("GIT_"))).toEqual([]);
+  });
+
+  test("no run starts on a node that isn't ready, until it is (§4.3)", async () => {
+    await open({ "DASH-1": [] });
+    let ready = false;
+    const git = gitAnswers();
+    const runtime = new FakeRuntime({ topology: single }).onExec((node, argv, options) =>
+      argv[3] === READINESS_CHECK && !ready
+        ? { stdout: "problem=git_identity\n" }
+        : git(node, argv, options),
+    );
+    const d = dispatcher(runtime, single);
+    expect(await d.pass()).toEqual([]);
+    expect(runtime.callsOf("start")).toEqual([]);
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("refined");
+    expect(inboxItems(store, NOW).map((i) => [i.kind, (i as { reason?: string }).reason])).toEqual([
+      ["agent_stopped", "node not ready"],
+    ]);
+    ready = true;
+    const [result] = await dispatcher(runtime, single).pass();
+    expect(result?.started).toBe(true);
+    expect(inboxItems(store, NOW).filter((i) => i.kind === "agent_stopped")).toEqual([]);
   });
 
   test("a checkout that fails fails the run with its error and leaves the ticket in progress", async () => {
@@ -305,7 +360,7 @@ describe("a ticket that changes after it was planned", () => {
     expect(store.runs()).toEqual([result.run]);
     expect(result.run.error).toBeUndefined();
     // Nothing ran on the node, and the run's token is gone from the file.
-    expect(runtime.callsOf("exec")).toEqual([]);
+    expect(runtime.callsOf("exec").filter((c) => c.argv[3] !== READINESS_CHECK)).toEqual([]);
     expect(runtime.callsOf("start")).toEqual([]);
     const lines = (await Bun.file(join(dir, "runtime/runs.jsonl")).text()).trim().split("\n");
     expect(JSON.parse(lines[0] as string)).toHaveProperty("token_sha256");

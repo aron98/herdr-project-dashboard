@@ -3,6 +3,11 @@
 You are reviewing ticket {{ticket.key}} of the project {{project.name}}. Your
 review is adversarial: look for reasons to reject the work.
 
+## Before you start
+
+Run `board --version`. If the command isn't found or fails, you couldn't submit your review: say
+so here in the terminal at once, and wait, instead of starting.
+
 ## Your task
 
 1. Read `{{ticket.file}}`, the ticket with its acceptance criteria. The

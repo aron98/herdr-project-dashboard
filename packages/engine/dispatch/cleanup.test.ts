@@ -8,7 +8,7 @@ import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GlobalConfig, Project, Run } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
-import { NodesService } from "../nodes/service.ts";
+import { NodesService, READINESS_CHECK } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { ExecResult } from "../runtime/types.ts";
 import { Store } from "../store/store.ts";
@@ -275,7 +275,7 @@ describe("cleaning up (§6.3, §7.8)", () => {
       retries: new CleanupRetries(),
     };
     const pass = () => cleanupWorktrees(options, project(), (e) => errors.push(e));
-    const tries = () => runtime.callsOf("exec").length;
+    const tries = () => runtime.callsOf("exec").filter((c) => c.argv[3] !== READINESS_CHECK).length;
 
     await pass();
     expect(tries()).toBe(1);

@@ -25,7 +25,7 @@ import {
   ticketBrief,
 } from "@herdr-board/core";
 import { generateToken } from "../api/token.ts";
-import type { NodesResponse } from "../nodes/service.ts";
+import { canTakeRuns, type NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec, Topology } from "../nodes/topology.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
@@ -178,7 +178,8 @@ export function planReview(
     if (reviewedSince(reviews, ticket.key, since)) continue;
     const node = findNode(topology, reviewNode(store, project, ticket));
     if (!node?.roles.includes("worker")) continue;
-    if (reachability?.nodes.find((n) => n.node === node.name)?.reachable !== true) continue;
+    const seen = reachability?.nodes.find((n) => n.node === node.name);
+    if (!seen || !canTakeRuns(seen)) continue;
     const replaced = resting(ticket.key);
     if (capacityFor(store, topology, project, "review", undefined, replaced) !== true) continue;
     if (capacityFor(store, topology, project, "review", node.name, replaced) !== true) continue;
@@ -291,6 +292,7 @@ export async function startReviewRun(
         run,
         token,
         typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl,
+        node,
       ),
     });
     run = await store.updateRun(run.id, (current) => ({

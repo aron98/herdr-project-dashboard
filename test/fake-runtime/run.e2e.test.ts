@@ -25,6 +25,7 @@ import { apiRouter, createHandler } from "../../packages/engine/api/server.ts";
 import {
   type NodesResponse,
   NodesService,
+  READINESS_CHECK,
   RUN_LABEL,
 } from "../../packages/engine/nodes/service.ts";
 import { Topology } from "../../packages/engine/nodes/topology.ts";
@@ -323,8 +324,12 @@ test("a run takes a ticket from Refined to Agent review, through a question", as
   expect((await get<{ items: InboxEntry[] }>("/v1/inbox")).items).toEqual([]);
   expect(runtime.terminal(address).info).toMatchObject({ state: "live", turn: 2 });
 
-  // The run's calls, in the order of §7.6 (`GET /v1/nodes` adds `machines` and `list`).
-  const ofRun = runtime.calls.filter((c) => c.op !== "machines" && c.op !== "list");
+  // The run's calls, in the order of §7.6 (`GET /v1/nodes` adds `machines`,
+  // `list` and the readiness check's `exec`).
+  const ofRun = runtime.calls.filter(
+    (c) =>
+      c.op !== "machines" && c.op !== "list" && !(c.op === "exec" && c.argv[3] === READINESS_CHECK),
+  );
   expect(ofRun.map((c) => c.op)).toEqual(["events", "exec", "start", "read", "send"]);
   expect(runtime.callsOf("events")[0]?.filter.labels).toEqual({ "board.project": "dash" });
   const start = runtime.callsOf("start")[0];
