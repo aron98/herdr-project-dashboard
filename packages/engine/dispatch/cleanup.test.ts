@@ -457,8 +457,8 @@ describe("a closed ticket's finished terminals go at once (§6.3)", () => {
       expect(store.run(id)?.terminal_cleaned_at).toBe(new Date(at).toISOString());
       expect(store.run(id)?.cleaned_at).toBeUndefined();
     }
-    // The worktrees stay: no git ran.
-    expect(runtime.callsOf("exec")).toEqual([]);
+    // The worktrees stay: no git ran (the node check's exec doesn't count).
+    expect(runtime.callsOf("exec").filter((c) => c.argv[3] !== READINESS_CHECK)).toEqual([]);
 
     // Once keep_worktrees is over, the worktrees go, and the terminals aren't removed again.
     runtime.onExec(() => ({}));
@@ -469,6 +469,7 @@ describe("a closed ticket's finished terminals go at once (§6.3)", () => {
     expect(
       runtime
         .callsOf("exec")
+        .filter((c) => c.argv[3] !== READINESS_CHECK)
         .map((c) => c.argv.at(-1))
         .sort(),
     ).toEqual(["/home/dev/wt/DASH-1", "/home/dev/wt/DASH-1-review"]);
