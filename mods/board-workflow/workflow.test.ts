@@ -213,6 +213,19 @@ describe("props and loading", () => {
     expect(fresh.editor.workflow.layout?.todo).toEqual({ x: 0, y: 0 });
   });
 
+  test("new loads during editing take the engine's profiles as they are now", () => {
+    const loaded = view();
+    const editor = ok(moveState(loadEditor(loaded, {}, {}), "todo", { x: 0, y: 0 }));
+    const later = { ...view(), profiles: ["implementer", "reviewer", "security"] };
+    const fresh = refreshEditor(editor, later, {}, {}, loaded.workflow);
+    expect(fresh.editor.profiles).toEqual(["implementer", "reviewer", "security"]);
+    // An engine without a profile list: the editor keeps its own.
+    const { profiles: _, ...older } = later;
+    expect(refreshEditor(editor, older, {}, {}, loaded.workflow).editor.profiles).toEqual(
+      editor.profiles,
+    );
+  });
+
   test("a workflow changed elsewhere while editing is noted", () => {
     const loaded = view();
     const editor = ok(moveState(loadEditor(loaded, {}, {}), "todo", { x: 0, y: 0 }));

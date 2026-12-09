@@ -161,7 +161,7 @@ export function loadEditor(view, tickets, references) {
 
 /**
  * New loads while there are unsaved changes: the edits are kept, and the
- * editor takes the tickets and references as they are now, so a state
+ * editor takes the tickets, references and profiles as they are now, so a state
  * that got tickets during editing asks where they go before it is deleted
  * and keeps its id on a rename. Whether the saved workflow changed
  * elsewhere (another tab, the web board, a hand edit) since the editor was
@@ -175,7 +175,10 @@ export function loadEditor(view, tickets, references) {
  * @returns {{ editor: WorkflowEditor; changedElsewhere: boolean }}
  */
 export function refreshEditor(editor, view, tickets, references, loaded) {
-  const fresh = createEditor(editor.workflow, { profiles: editor.profiles, tickets, references });
+  // The engine's profile list as it is now (profiles may have changed
+  // elsewhere); an older engine without one keeps the list the editor has.
+  const profiles = Array.isArray(view.profiles) ? [...view.profiles] : editor.profiles;
+  const fresh = createEditor(editor.workflow, { profiles, tickets, references });
   return {
     editor: { ...fresh, moves: { ...editor.moves } },
     changedElsewhere: JSON.stringify(view.workflow) !== JSON.stringify(loaded),
