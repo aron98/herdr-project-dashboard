@@ -7,6 +7,7 @@
  */
 import type { InboxKind } from "../model/inbox.ts";
 import type { Run, RunKind } from "../model/run.ts";
+import type { StateCategory } from "../model/workflow.ts";
 
 export const RUN_ACTIONS = ["restart", "take-over", "cancel"] as const;
 export type RunAction = (typeof RUN_ACTIONS)[number];
@@ -65,17 +66,22 @@ export function runActionQuestion(
  * its blocked item (`agent_blocked`) take over and cancel, next to "Go to
  * agent". Any other run's item, a review run's or a planning run's, offers
  * cancel only: the engine restarts and takes over only implementation runs.
- * An item that doesn't say its run's kind is treated the same way.
+ * An item that doesn't say its run's kind is treated the same way. Restart
+ * and take over need the ticket in an `active` state (§7.8): an
+ * implementation run's item whose ticket is in another state, such as
+ * `review`, or doesn't say its state's category, offers cancel only.
  */
 export function inboxRunActions(item: {
   kind: InboxKind;
   ticket: string | null;
   run?: string | null | undefined;
   run_kind?: RunKind | null | undefined;
+  state_category?: StateCategory | null | undefined;
 }): RunAction[] {
   if (typeof item.run !== "string" || item.run === "") return [];
   if (item.kind !== "agent_stopped" && item.kind !== "agent_blocked") return [];
   if (item.ticket === null || item.run_kind !== "implement") return ["cancel"];
+  if (item.state_category !== "active") return ["cancel"];
   return item.kind === "agent_stopped"
     ? ["restart", "take-over", "cancel"]
     : ["take-over", "cancel"];

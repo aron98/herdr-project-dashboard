@@ -497,6 +497,7 @@ describe("run actions", () => {
       ticket: "DASH-42",
       run: "r_1",
       run_kind: "implement" as const,
+      state_category: "active" as const,
     };
     const blocked = { ...stopped, kind: "agent_blocked" as const };
     expect(runActionForKey(stopped, "r")).toBe("restart");
@@ -510,6 +511,11 @@ describe("run actions", () => {
     expect(runActionForKey(review, "r")).toBeNull();
     expect(runActionForKey(review, "t")).toBeNull();
     expect(runActionForKey(review, "c")).toBe("cancel");
+    // An implementation run whose ticket has left its active state: only Cancel run (§7.8).
+    const inReview = { ...stopped, state_category: "review" as const };
+    expect(runActionForKey(inReview, "r")).toBeNull();
+    expect(runActionForKey(inReview, "t")).toBeNull();
+    expect(runActionForKey(inReview, "c")).toBe("cancel");
     expect(runActionForKey({ ...stopped, kind: "human_review" as const }, "c")).toBeNull();
     expect(runActionForKey(stopped, "q")).toBeNull();
     expect(runActionKey("take-over")).toBe("t");
@@ -523,6 +529,7 @@ describe("run actions", () => {
       throw new Error("the fixture has a blocked run of DASH-11");
     }
     expect(blocked.run_kind).toBe("implement");
+    expect(blocked.state_category).toBe("active");
     expect(inboxRunActions(blocked)).toEqual(["take-over", "cancel"]);
     const answer = await client.request("POST", runActionPath(blocked.run, "take-over"));
     expect(runActionDone("take-over", "DASH-11", answer)).toEqual({

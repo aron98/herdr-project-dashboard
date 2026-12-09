@@ -174,8 +174,10 @@ Actions per item:
   and Cancel run for its `agent_blocked`, and only Cancel run for the item
   of any other run, a review run or a planning run (the engine restarts and
   takes over only implementation runs; the item's `run_kind` says which it
-  is). Restart and Take over are still refused once the ticket has left its
-  `active` state. Take over and
+  is). Restart and Take over need the ticket in an `active` state, so an
+  implementation run's item whose ticket is in another state, such as
+  `review`, offers only Cancel run too (the item's `state_category` says
+  which). Take over and
   Cancel run ask first (Enter and Esc keep the run). The engine's refusal is
   shown with its reason (`not_restartable`, `cannot_take_over`,
   `at_capacity`, `not_latest`, …); after an action, a line says what it did,
@@ -2151,8 +2153,10 @@ Items are sorted by:
 4. the item's id, so the order is total.
 
 An item about a run (`agent_blocked`, and `agent_stopped` raised by a run)
-names it in `run`, and its kind (`implement`, `review` or `plan`) in
-`run_kind`, so the views offer only the actions the engine allows (§3.1).
+names it in `run`, its kind (`implement`, `review` or `plan`) in
+`run_kind`, and, for a ticket's run, the category of the ticket's state in
+`state_category`, so the views offer only the actions the engine allows
+(§3.1).
 
 The weights are configurable (`[inbox.weights]`). An item's `rank` is its
 kind's weight; items without a ticket (drafts, planning runs) have an unblock

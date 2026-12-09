@@ -108,6 +108,18 @@ test.describe("the inbox", () => {
     await expect(item.locator(".run-actions button")).toHaveText(["Cancel run"]);
   });
 
+  test("an implementation run's item offers only Cancel run once its ticket is in review", async ({
+    page,
+    request,
+  }) => {
+    await signIn(page);
+    const { slug, key } = await ticketWithRun(request, "stopped", { status: "agent_review" });
+    await openInbox(page, slug);
+    const item = inboxItem(page, key);
+    await expect(item).toContainText("✕");
+    await expect(item.locator(".run-actions button")).toHaveText(["Cancel run"]);
+  });
+
   test("Cancel run asks first; Esc and Keep keep the run", async ({ page, request }) => {
     await signIn(page);
     const { slug, key, run } = await ticketWithRun(request, "stopped");

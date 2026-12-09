@@ -32,7 +32,12 @@ function run(over: Partial<Run>): Run {
 }
 
 describe("inboxRunActions", () => {
-  const impl = { ticket: "DASH-4", run: "r_1", run_kind: "implement" } as const;
+  const impl = {
+    ticket: "DASH-4",
+    run: "r_1",
+    run_kind: "implement",
+    state_category: "active",
+  } as const;
   test("an implementation run's stopped item offers restart, take over and cancel", () => {
     expect(inboxRunActions({ kind: "agent_stopped", ...impl })).toEqual([
       "restart",
@@ -42,6 +47,20 @@ describe("inboxRunActions", () => {
   });
   test("an implementation run's blocked item offers take over and cancel", () => {
     expect(inboxRunActions({ kind: "agent_blocked", ...impl })).toEqual(["take-over", "cancel"]);
+  });
+  test("an implementation run's item offers cancel only while its ticket isn't in an active state", () => {
+    for (const kind of ["agent_stopped", "agent_blocked"] as const) {
+      for (const state_category of [
+        "todo",
+        "review",
+        "done",
+        "cancelled",
+        null,
+        undefined,
+      ] as const) {
+        expect(inboxRunActions({ kind, ...impl, state_category })).toEqual(["cancel"]);
+      }
+    }
   });
   test("a review run's item offers cancel only", () => {
     for (const kind of ["agent_stopped", "agent_blocked"] as const) {
@@ -130,6 +149,7 @@ describe("latestImplementationRun and runTabActions", () => {
         ticket: "DASH-4",
         run: failed.id,
         run_kind: "implement",
+        state_category: "active",
       }),
     ).toEqual(runTabActions(failed, failed, true));
   });

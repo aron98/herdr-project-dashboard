@@ -236,10 +236,10 @@ describe("inbox kinds", () => {
         ],
       }),
     ]);
-    expect(items.map((i) => [i.kind, i.run, i.run_kind])).toEqual([
-      ["agent_blocked", "r1", "implement"],
-      ["agent_stopped", "r2", "review"],
-      ["agent_stopped", "r3", "plan"],
+    expect(items.map((i) => [i.kind, i.run, i.run_kind, i.state_category])).toEqual([
+      ["agent_blocked", "r1", "implement", "active"],
+      ["agent_stopped", "r2", "review", "review"],
+      ["agent_stopped", "r3", "plan", undefined],
     ]);
   });
 

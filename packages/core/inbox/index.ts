@@ -269,6 +269,7 @@ function projectCandidates(
           ticket: run.ticket,
           run: run.id,
           run_kind: run.kind,
+          ...(ticket ? { state_category: category(ticket) ?? null } : {}),
         },
         run.started_at,
       );
@@ -288,6 +289,7 @@ function projectCandidates(
           ticket: run.ticket,
           run: run.id,
           run_kind: run.kind,
+          ...(ticket ? { state_category: category(ticket) ?? null } : {}),
           reason:
             run.state === "failed"
               ? run.error
