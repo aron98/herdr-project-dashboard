@@ -8,7 +8,7 @@ import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import type { CliContext } from "./context.ts";
-import { type CliOptions, COMMAND_NAMES, HELP, main } from "./main.ts";
+import { type CliOptions, COMMAND_NAMES, COMMANDS, HELP, main } from "./main.ts";
 
 /** Every command line: `<command>` and each `<command> <subcommand>`. */
 const LINES: string[][] = Object.entries(HELP).flatMap(([name, help]) => [
@@ -181,6 +181,19 @@ describe("subcommands", () => {
       expect(await snapshot(home)).toEqual(before);
     }
     expect(actions).toEqual([]);
+  });
+
+  test("every subcommand a dispatcher handles is in the table, and every one listed is handled", () => {
+    for (const [name, command] of Object.entries(COMMANDS)) {
+      // The names the dispatcher compares its first argument with.
+      const handled = new Set(
+        [...command.toString().matchAll(/\b(?:sub|argv\[0\])\s*[!=]==\s*"([\w-]+)"/g)].map(
+          (match) => match[1] as string,
+        ),
+      );
+      const listed = Object.keys(HELP[name]?.subcommands ?? {});
+      expect({ name, handled: [...handled].sort() }).toEqual({ name, handled: listed.sort() });
+    }
   });
 });
 

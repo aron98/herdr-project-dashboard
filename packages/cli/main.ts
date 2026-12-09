@@ -66,7 +66,7 @@ http://127.0.0.1:7317 with ~/.config/herdr-board/token.`;
 
 type Command = (argv: readonly string[], context: CliContext) => Promise<number>;
 
-const COMMANDS: Record<string, Command> = {
+export const COMMANDS: Readonly<Record<string, Command>> = {
   init: initCommand,
   engine: engineCommand,
   project: projectCommand,
