@@ -29,7 +29,8 @@ export interface RunActionsProps {
   onMessage: (message: RunActionMessage) => void;
   /** Reload after an action, whether it worked or not. */
   reload: () => void | Promise<void>;
-  onSessionEnded?: () => void;
+  /** The session expired: back to sign-in. */
+  onSessionEnded: () => void;
 }
 
 export function RunActions({
@@ -62,7 +63,7 @@ export function RunActions({
     try {
       onMessage(runActionDone(action, subject, await post(runActionPath(run, action))));
     } catch (error) {
-      if (error instanceof ApiFailure && error.signedOut) onSessionEnded?.();
+      if (error instanceof ApiFailure && error.signedOut) onSessionEnded();
       onMessage(runActionFailed(action, subject, error));
     } finally {
       setActing(null);

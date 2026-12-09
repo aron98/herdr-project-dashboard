@@ -34,9 +34,11 @@ export interface HomeProps {
   now: Date;
   /** Reload after a change made here. */
   reload: () => void;
+  /** The session expired: back to sign-in. */
+  onSessionEnded: () => void;
 }
 
-export function Home({ pulse, inbox, error, project, now, reload }: HomeProps) {
+export function Home({ pulse, inbox, error, project, now, reload, onSessionEnded }: HomeProps) {
   return (
     <div class="home">
       {error && (
@@ -45,7 +47,13 @@ export function Home({ pulse, inbox, error, project, now, reload }: HomeProps) {
         </p>
       )}
       <PulseRows pulse={pulse} now={now} />
-      <InboxList items={inbox} project={project} now={now} reload={reload} />
+      <InboxList
+        items={inbox}
+        project={project}
+        now={now}
+        reload={reload}
+        onSessionEnded={onSessionEnded}
+      />
       <NotificationsOffer />
     </div>
   );
@@ -118,9 +126,10 @@ interface InboxListProps {
   project: string | null;
   now: Date;
   reload: () => void;
+  onSessionEnded: () => void;
 }
 
-function InboxList({ items, project, now, reload }: InboxListProps) {
+function InboxList({ items, project, now, reload, onSessionEnded }: InboxListProps) {
   const [problem, setProblem] = useState<string | null>(null);
   // What the last run action did: it stays after its item has gone.
   const [acted, setActed] = useState<RunActionMessage | null>(null);
@@ -130,6 +139,7 @@ function InboxList({ items, project, now, reload }: InboxListProps) {
     try {
       await post(dismissPath(id));
     } catch (error) {
+      if (error instanceof ApiFailure && error.signedOut) onSessionEnded();
       // An item no longer open has gone already: the reload shows that.
       if (!(error instanceof ApiFailure && error.status === 404)) {
         setProblem(error instanceof Error ? error.message : String(error));
@@ -190,6 +200,7 @@ function InboxList({ items, project, now, reload }: InboxListProps) {
                     actions={runActions}
                     onMessage={setActed}
                     reload={reload}
+                    onSessionEnded={onSessionEnded}
                   />
                 )}
               </li>
