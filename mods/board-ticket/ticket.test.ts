@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLIENT_CONFIG_DEFAULTS } from "@herdr-board/core";
 import { type EngineServer, Store, startServer } from "@herdr-board/engine";
+import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { BoardClient, type ClientIo, type Resource } from "../shared/board-client.js";
 import type { Ticket } from "../shared/contract.js";
 import {
@@ -20,8 +21,14 @@ import {
   fieldText,
   historyPath,
   keyFromProps,
+  latestImplementationRun,
   pendingEdits,
   reviewRounds,
+  runActionDone,
+  runActionFailed,
+  runActionPath,
+  runsNewestFirst,
+  runTabActions,
   saveProblems,
   TABS,
   tabFromProps,
@@ -161,7 +168,14 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "herdr-board-ticket-"));
   await cp(FIXTURE, join(root, "data"), { recursive: true });
   store = await Store.open({ dataDir: join(root, "data"), commitInterval: 3_600_000 });
-  server = startServer({ store, humanToken: TOKEN, bind: "127.0.0.1:0" });
+  // Run actions need a node runtime; the fixture's terminals aren't in it,
+  // so ending an agent finds it gone already.
+  server = startServer({
+    store,
+    humanToken: TOKEN,
+    runtime: new FakeRuntime(),
+    bind: "127.0.0.1:0",
+  });
   await writeFile(join(root, "token"), TOKEN);
   await writeFile(
     join(root, "client.toml"),
@@ -485,5 +499,41 @@ describe("the review tab against the engine", () => {
         (e: unknown) => e,
       );
     expect(decisionMessage("approve", refused).text).toContain("isn't waiting for a review");
+  });
+});
+
+describe("the runs tab's actions against the engine", () => {
+  test("the latest implementation run offers them; cancelled, it offers none", async () => {
+    const client = person();
+    const runs = runsNewestFirst(await client.request("GET", "/v1/tickets/DASH-11/runs"));
+    const latest = latestImplementationRun(runs);
+    if (!latest) throw new Error("the fixture has a run of DASH-11");
+    expect(runTabActions(latest, latest)).toEqual(["restart", "take-over", "cancel"]);
+    const answer = await client.request("POST", runActionPath(latest.id, "cancel"));
+    expect(runActionDone("cancel", "DASH-11", answer)).toEqual({
+      text: "Cancelled the run of DASH-11.",
+      error: false,
+    });
+    const after = runsNewestFirst(await client.request("GET", "/v1/tickets/DASH-11/runs"));
+    const now = after.find((r) => r.id === latest.id);
+    expect(now?.state).toBe("cancelled");
+    expect(runTabActions(now as NonNullable<typeof now>, latestImplementationRun(after))).toEqual(
+      [],
+    );
+  });
+
+  test("a refusal says why", async () => {
+    const client = person();
+    const runs = runsNewestFirst(await client.request("GET", "/v1/tickets/DASH-11/runs"));
+    const id = latestImplementationRun(runs)?.id as string;
+    await client.request("POST", runActionPath(id, "cancel"));
+    const refused = await client.request("POST", runActionPath(id, "cancel")).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(refused).toMatchObject({ status: 409, code: "not_cancellable" });
+    expect(runActionFailed("cancel", "DASH-11", refused).text).toStartWith(
+      "Couldn't cancel the run of DASH-11: the run is already over.",
+    );
   });
 });
