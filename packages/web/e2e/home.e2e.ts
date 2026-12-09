@@ -142,6 +142,27 @@ test("⚑ filters the inbox to its project", async ({ page, request }) => {
   await expect(page).toHaveURL(/\/$/);
 });
 
+test("a page loads its data once, after the feed's hello", async ({ page }) => {
+  // The feed is played by the test: its hello, then nothing.
+  let hello = false;
+  await page.routeWebSocket(/\/v1\/events\/ws$/, (ws) => {
+    ws.onMessage(() => {
+      hello = true;
+      ws.send(JSON.stringify({ cursor: "c1", changes: [], reset: false }));
+    });
+  });
+  const loads: boolean[] = [];
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/v1/pulse") loads.push(hello);
+  });
+  await signIn(page);
+  await expect(page.getByTestId("connection")).toHaveCount(0);
+  await expect.poll(() => loads.length).toBe(1);
+  // Nothing more comes: the hello was the only change.
+  await page.waitForTimeout(500);
+  expect(loads).toEqual([true]);
+});
+
 test("when the feed drops, a bar says so and the page reconnects and catches up", async ({
   page,
   request,
