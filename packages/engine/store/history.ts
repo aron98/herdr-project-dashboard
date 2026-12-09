@@ -132,7 +132,8 @@ async function catFiles(
 export interface StatusChange {
   /**
    * When. Exact (`exact`) for the state the ticket was created in (its
-   * `created`) and for a change into its current state that the engine made
+   * `created`), when its first version is unchanged since (`updated` equals
+   * `created`), and for a change into its current state that the engine made
    * (its record in `runtime/entered.json`, §11). Otherwise the `updated` time
    * of the first version in the new state: commits are batched (§5.6), so a
    * later edit in the same batch moves it on, and the change happened at or
@@ -198,9 +199,13 @@ export async function statusHistory(
   let state: string | null = null;
   const step = (version: Pick<Ticket, "status" | "created" | "updated">, by: string[]) => {
     if (version.status === state) return;
+    // The first version names the state the ticket was created in only if
+    // nothing changed since: a ticket created and moved within one batch
+    // (§5.6) shows only its later state, entered at or before `updated`.
+    const untouched = state === null && version.created === version.updated;
     changes.push({
-      at: state === null ? version.created : version.updated,
-      exact: state === null,
+      at: untouched ? version.created : version.updated,
+      exact: untouched,
       from: state,
       to: version.status,
       by,

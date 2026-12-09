@@ -351,33 +351,94 @@ describe("PUT /v1/projects/:slug/workflow", () => {
     expect(items.filter((i) => i.kind === "state_removed")).toHaveLength(8);
   });
 
+  const DOING = {
+    states: [
+      { id: "todo", name: "To do", category: "todo" },
+      { id: "doing", name: "Doing", category: "active" },
+      { id: "done", name: "Done", category: "done" },
+    ],
+    transitions: [
+      { from: "todo", to: "doing", actor: ["human"] },
+      { from: "doing", to: "done", actor: ["human"] },
+    ],
+  };
+
   test("tickets of deleted states go where the editor chose (moves)", async () => {
     await start();
-    const workflow = {
-      states: [
-        { id: "todo", name: "To do", category: "todo" },
-        { id: "doing", name: "Doing", category: "active" },
-        { id: "done", name: "Done", category: "done" },
-      ],
-      transitions: [
-        { from: "todo", to: "doing", actor: ["human"] },
-        { from: "doing", to: "done", actor: ["human"] },
-      ],
+    // Every state taken away that tickets are in needs a place: the engine
+    // names the ones without, and changes nothing.
+    const partial = { in_progress: "doing", human_review: "done" };
+    const refused = await put<ErrorBody>(
+      "/v1/projects/dash/workflow",
+      { workflow: DOING, moves: partial },
+      409,
+    );
+    expect(refused.error.code).toBe("unplaced_tickets");
+    const states = refused.error.details?.states as Record<string, string[]>;
+    expect(states.refined).toContain("DASH-4");
+    expect(Object.keys(states)).not.toContain("in_progress");
+    const problems = refused.error.details?.problems as { field: string }[];
+    expect(problems.map((p) => p.field).sort()).toEqual(
+      Object.keys(states)
+        .map((id) => `moves.${id}`)
+        .sort(),
+    );
+    expect(store?.hasProjectWorkflow("dash")).toBe(false);
+    expect(store?.ticket("dash", "DASH-2")?.status).toBe("in_progress");
+
+    const moves = {
+      ...partial,
+      ...Object.fromEntries(Object.keys(states).map((id) => [id, "todo"])),
     };
-    const moves = { in_progress: "doing", human_review: "done" };
     const dash = await put<{ moved: { ticket: string; from: string; to: string }[] }>(
       "/v1/projects/dash/workflow",
-      { workflow, moves },
+      { workflow: DOING, moves },
     );
     expect(dash.moved).toContainEqual({ ticket: "DASH-2", from: "in_progress", to: "doing" });
     expect(dash.moved).toContainEqual({ ticket: "DASH-7", from: "human_review", to: "done" });
-    // States without a chosen target still go to the first todo state.
     expect(dash.moved).toContainEqual({ ticket: "DASH-4", from: "refined", to: "todo" });
     expect(store?.ticket("dash", "DASH-6")?.status).toBe("doing");
     const notices = (await inboxFile()).notices ?? [];
     expect(notices.find((n) => n.ticket === "DASH-7" && n.status === "done")?.reason).toBe(
       "state human_review no longer exists in the workflow; moved to done",
     );
+  });
+
+  // The editor counted no tickets in `refined` when it was deleted, so it
+  // sends no move for it; a ticket moved there by hand since (not yet seen
+  // by the watcher) isn't moved where nobody chose.
+  test("a ticket that got into a deleted state after the editor looked isn't moved silently", async () => {
+    await start({}, { watchDebounce: 60_000 });
+    const moves: Record<string, string> = {
+      in_progress: "doing",
+      human_review: "done",
+      refined: "todo",
+    };
+    const tickets = await get<{ tickets: { key: string; status: string }[] }>(
+      "/v1/projects/dash/tickets",
+    );
+    for (const t of tickets.tickets) {
+      if (!["todo", "done", ...Object.keys(moves)].includes(t.status)) moves[t.status] = "todo";
+    }
+    // A state of the default workflow no ticket is in, so no move is sent for it.
+    const empty = DEFAULT_WORKFLOW.states
+      .map((st) => st.id)
+      .find((id) => !(id in moves) && !DOING.states.some((st) => st.id === id)) as string;
+    expect(empty).toBeDefined();
+    const path = join(dir, "projects/dash/tickets/DASH-1.md");
+    const text = await readFile(path, "utf8");
+    const from = /status: (\w+)/.exec(text)?.[1] as string;
+    expect(from).toBe("todo");
+    await writeFile(path, text.replace("status: todo", `status: ${empty}`));
+    const refused = await put<ErrorBody>(
+      "/v1/projects/dash/workflow",
+      { workflow: DOING, moves },
+      409,
+    );
+    expect(refused.error.code).toBe("unplaced_tickets");
+    expect(refused.error.details?.states).toEqual({ [empty]: ["DASH-1"] });
+    expect(store?.hasProjectWorkflow("dash")).toBe(false);
+    expect(store?.ticket("dash", "DASH-1")?.status).toBe(empty);
   });
 
   test("invalid moves are refused and nothing changes", async () => {
@@ -780,7 +841,9 @@ describe("GET /v1/tickets/:key/history", () => {
 
   test("state changes, newest first, with who made them and when", async () => {
     await start();
-    // The fixture was committed as `manual`, in its first state.
+    // The fixture was committed as `manual`, in its first state; it was
+    // edited after it was created (`updated` is later than `created`), so
+    // that state is only known to hold by then.
     tick(10);
     await post("/v1/tickets/DASH-12/transition", { to: "refined" });
     // A later edit in the same commit batch moves the version's `updated` on.
@@ -804,7 +867,7 @@ describe("GET /v1/tickets/:key/history", () => {
           by: ["human"],
         },
         { at: edited.toISOString(), exact: false, from: "todo", to: "refined", by: ["human"] },
-        { at: "2026-11-20T10:00:00Z", exact: true, from: null, to: "todo", by: ["manual"] },
+        { at: "2026-11-25T10:00:00Z", exact: false, from: null, to: "todo", by: ["manual"] },
       ],
     });
     // Committed, the same.
@@ -829,7 +892,7 @@ describe("GET /v1/tickets/:key/history", () => {
     await store?.commit();
     const result = await get<History>("/v1/tickets/DASH-4/history");
     expect(result.history).toEqual([
-      { at: "2026-11-20T10:00:00Z", exact: true, from: null, to: "refined", by: ["manual"] },
+      { at: "2026-11-25T10:00:00Z", exact: false, from: null, to: "refined", by: ["manual"] },
     ]);
     await get<ErrorBody>("/v1/tickets/DASH-999/history", 404);
   });
@@ -839,7 +902,7 @@ describe("GET /v1/tickets/:key/history", () => {
     await rm(join(dir, ".git"), { recursive: true, force: true });
     const result = await get<History>("/v1/tickets/DASH-12/history");
     expect(result.history).toEqual([
-      { at: "2026-11-20T10:00:00Z", exact: true, from: null, to: "todo", by: [] },
+      { at: "2026-11-25T10:00:00Z", exact: false, from: null, to: "todo", by: [] },
     ]);
   });
 });

@@ -93,8 +93,10 @@ function Nodes({
   onSessionEnded: () => void;
   onChecked: () => void;
 }) {
-  // A new check only on request: every `GET /v1/nodes` asks herdr-core.
-  const [check, setCheck] = useState(0);
+  // A new check only on request: every `GET /v1/nodes` asks herdr-core. It
+  // starts at 1, so the section loads on open without waiting for the feed
+  // (a resource at 0 waits for the feed's hello).
+  const [check, setCheck] = useState(1);
   const { data, error } = useResource<NodesAnswer>("/v1/nodes", check, onSessionEnded);
   useEffect(() => {
     if (data !== null) onChecked();

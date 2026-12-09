@@ -6,6 +6,7 @@ import {
   CLOSE_POLICY,
   type FeedState,
   feedUrl,
+  HELLO_WAIT_MS,
   isBatch,
   LiveFeed,
   type SocketLike,
@@ -53,6 +54,8 @@ const CHANGE = {
 function setup(options: { online?: boolean } = {}) {
   const sockets: FakeSocket[] = [];
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
+  // The wait for the first hello, kept apart from the reconnect timers.
+  const helloTimers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const states: FeedState[] = [];
   const changes: (ChangeBatch | null)[] = [];
   let online = options.online ?? true;
@@ -67,7 +70,7 @@ function setup(options: { online?: boolean } = {}) {
       url: "ws://board/v1/events/ws",
       setTimer: (fn, ms) => {
         const timer = { fn, ms, cleared: false };
-        timers.push(timer);
+        (ms === HELLO_WAIT_MS ? helloTimers : timers).push(timer);
         return timer;
       },
       clearTimer: (timer) => {
@@ -82,6 +85,7 @@ function setup(options: { online?: boolean } = {}) {
     feed,
     sockets,
     timers,
+    helloTimers,
     states,
     changes,
     last: () => sockets[sockets.length - 1] as FakeSocket,
@@ -140,12 +144,14 @@ describe("LiveFeed", () => {
     expect(t.feed.current).toEqual({ status: "live", retryAt: null });
   });
 
-  test("the first batch of the first connection reloads; later ones only with changes", () => {
+  test("the first batch of the first connection is the first load; later ones only with changes", () => {
     const t = setup();
     t.feed.start();
+    // Nothing loads before the hello: the page loads once, after the
+    // connection took the engine's cursor, so nothing made between is missed.
+    expect(t.changes).toHaveLength(0);
     t.last().open();
-    // The page's first load ran before this connection took the engine's
-    // cursor: a change made in between shows only if the page reloads now.
+    expect(t.changes).toHaveLength(0);
     t.last().push({ cursor: "c1" });
     expect(t.changes).toHaveLength(1);
     t.last().push({ cursor: "c2", changes: [{ ...CHANGE }] });
@@ -203,16 +209,66 @@ describe("LiveFeed", () => {
     expect(t.timers.map((timer) => timer.ms)).toEqual([1_000, 2_000, 4_000, 8_000]);
   });
 
-  test("a first connection that fails is retried, and its first batch reloads", () => {
+  test("a first connection that fails: the page loads without it; its first batch reloads", () => {
     const t = setup();
     t.feed.start();
     t.last().drop();
     expect(t.feed.current.status).toBe("reconnecting");
+    expect(t.changes).toEqual([null]);
     t.fire();
-    expect(t.feed.current.status).toBe("reconnecting");
+    t.last().drop();
+    expect(t.changes).toEqual([null]);
+    t.fire();
     t.last().open();
     t.last().push({ cursor: "c1" });
+    expect(t.changes).toHaveLength(2);
+  });
+
+  test("a hello that doesn't come in time: the page loads without it; the late hello reloads", () => {
+    expect(BACKOFF_MS).not.toContain(HELLO_WAIT_MS);
+    const t = setup();
+    t.feed.start();
+    // The server accepts the socket but never answers.
+    t.last().open();
+    expect(t.helloTimers.map((timer) => timer.ms)).toEqual([HELLO_WAIT_MS]);
+    expect(t.changes).toEqual([]);
+    t.helloTimers[0]?.fn();
+    expect(t.changes).toEqual([null]);
+    expect(t.feed.current.status).toBe("connecting");
+    // A drop now doesn't load the page a second time without the feed.
+    t.last().drop();
+    expect(t.changes).toEqual([null]);
+    t.fire();
+    t.last().open();
+    t.last().push({ cursor: "c1" });
+    expect(t.changes).toHaveLength(2);
+    expect(t.changes[1]).not.toBeNull();
+  });
+
+  test("a hello in time cancels the wait", () => {
+    const t = setup();
+    t.feed.start();
+    t.last().open();
+    t.last().push({ cursor: "c1" });
+    expect(t.helloTimers[0]?.cleared).toBe(true);
     expect(t.changes).toHaveLength(1);
+  });
+
+  test("a first connection that fails cancels the wait; stop cancels it too", () => {
+    const t = setup();
+    t.feed.start();
+    t.last().drop();
+    expect(t.helloTimers[0]?.cleared).toBe(true);
+    expect(t.changes).toEqual([null]);
+
+    const u = setup();
+    u.feed.start();
+    u.feed.stop();
+    expect(u.helloTimers[0]?.cleared).toBe(true);
+    // Started again before any hello: it waits again.
+    u.feed.start();
+    expect(u.helloTimers).toHaveLength(2);
+    expect(u.helloTimers[1]?.cleared).toBe(false);
   });
 
   test("a session that ended closes with 1008: no retry", () => {
@@ -242,7 +298,8 @@ describe("LiveFeed", () => {
     t.last().open();
     t.last().push({ cursor: "c1" });
     expect(t.feed.current.status).toBe("live");
-    expect(t.changes).toHaveLength(1);
+    // The ended first connection let the page load (and find out it signed out).
+    expect(t.changes).toHaveLength(2);
   });
 
   test("offline: says so and waits for the network instead of retrying", () => {
@@ -267,6 +324,7 @@ describe("LiveFeed", () => {
     t.feed.start();
     expect(t.feed.current.status).toBe("offline");
     expect(t.sockets).toEqual([]);
+    expect(t.changes).toEqual([null]);
   });
 
   test("retry skips the wait", () => {

@@ -39,7 +39,6 @@ import {
   saveBody,
   setBoardOrder,
   ticketCount,
-  toWorkflowFile,
   updateState,
   updateTransition,
 } from "./lib/workflow-editor.js";
@@ -51,6 +50,7 @@ import {
   CATEGORY_COLOURS,
   canvasSize,
   closeAction,
+  customiseBody,
   editorGraph,
   effectChoices,
   effectLabel,
@@ -62,6 +62,7 @@ import {
   movedText,
   moveTargets,
   moveTo,
+  needsTicketReload,
   newBoxPosition,
   ownTab,
   placeTickets,
@@ -374,7 +375,7 @@ export default class WorkflowEditorView extends View {
     const editor = this.editor;
     const slug = this.slug;
     if (editor === null || slug === null || this.customised()) return;
-    this.put(slug, { workflow: toWorkflowFile(editor), moves: {} }, "Customised", cx);
+    this.put(slug, customiseBody(editor), "Customised", cx);
   }
 
   put(slug, body, done, cx) {
@@ -399,6 +400,12 @@ export default class WorkflowEditorView extends View {
       } catch (error) {
         this.saveErrors = saveProblems(error);
         this.message = { text: "The engine refused the workflow", error: true };
+        // Tickets got into a state the edits take away since the last load:
+        // read them again, so the editor asks where they go.
+        if (slug === this.slug && needsTicketReload(error)) {
+          await this.tickets.reload();
+          this.sync();
+        }
       } finally {
         this.saving = false;
         cx.notify();

@@ -19,6 +19,7 @@ import {
   editorGraph,
   renameState,
   saveBody,
+  toWorkflowFile,
   WORKFLOW_LAYOUT_GRID,
 } from "./lib/workflow-editor.js";
 
@@ -161,7 +162,7 @@ export function loadEditor(view, tickets, references) {
 
 /**
  * New loads while there are unsaved changes: the edits are kept, and the
- * editor takes the tickets and references as they are now, so a state
+ * editor takes the tickets, references and profiles as they are now, so a state
  * that got tickets during editing asks where they go before it is deleted
  * and keeps its id on a rename. Whether the saved workflow changed
  * elsewhere (another tab, the web board, a hand edit) since the editor was
@@ -175,7 +176,10 @@ export function loadEditor(view, tickets, references) {
  * @returns {{ editor: WorkflowEditor; changedElsewhere: boolean }}
  */
 export function refreshEditor(editor, view, tickets, references, loaded) {
-  const fresh = createEditor(editor.workflow, { profiles: editor.profiles, tickets, references });
+  // The engine's profile list as it is now (profiles may have changed
+  // elsewhere); an older engine without one keeps the list the editor has.
+  const profiles = Array.isArray(view.profiles) ? [...view.profiles] : editor.profiles;
+  const fresh = createEditor(editor.workflow, { profiles, tickets, references });
   return {
     editor: { ...fresh, moves: { ...editor.moves } },
     changedElsewhere: JSON.stringify(view.workflow) !== JSON.stringify(loaded),
@@ -271,6 +275,20 @@ export function saveBlocker(s) {
 }
 
 /**
+ * The body of "Customise for this project": the effective workflow as the
+ * project's own file. It sends no `moves`: the engine then puts tickets in a
+ * state the workflow lacks (a hand edit) in its first `todo` state, where a
+ * body with `moves` would be refused with `unplaced_tickets`, which this
+ * button has no way to answer.
+ *
+ * @param {WorkflowEditor} editor
+ * @returns {{ workflow: ReturnType<typeof toWorkflowFile> }}
+ */
+export function customiseBody(editor) {
+  return { workflow: toWorkflowFile(editor) };
+}
+
+/**
  * The messages of a refused save: the engine's problems (§13.3), each with
  * the field it names, or the error's message.
  *
@@ -284,6 +302,18 @@ export function saveProblems(error) {
     return problems.map((p) => (p?.field ? `${p.field}: ${p.message}` : String(p?.message ?? p)));
   }
   return [e?.message ?? String(error)];
+}
+
+/**
+ * Whether the engine refused a save because tickets are in states the edits
+ * take away with no place chosen (`unplaced_tickets`, §13.3): tickets that
+ * got there after the editor last read them. The editor reads the tickets
+ * again, and then asks where they go.
+ *
+ * @param {unknown} error
+ */
+export function needsTicketReload(error) {
+  return /** @type {{ code?: unknown } | null} */ (error)?.code === "unplaced_tickets";
 }
 
 /**

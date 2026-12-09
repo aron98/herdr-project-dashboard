@@ -62,10 +62,12 @@ import {
   theme,
 } from "herdr";
 import {
+  affectsBoard,
+  affectsNotices,
   badges,
   boardPath,
   buildRows,
-  cardNoticesKey,
+  CardNotices,
   collapsedChange,
   collapsedKey,
   collapsedSignature,
@@ -148,15 +150,14 @@ export default class BoardView extends View {
     });
     /** @type {import("./lib/board-client.js").Resource<Board>} */
     this.board = this.client.resource(this.slug === null ? null : boardPath(this.slug), {
-      affects: (change) => "project" in change && change.project === this.slug,
+      affects: (change) => affectsBoard(change, this.slug),
     });
     // The inbox's "node unreachable" notices warn on cards (§7.3): the board
     // reloads when the project's notices change, not on every inbox change.
     this.notices = this.client.resource(this.slug === null ? null : inboxPath(this.slug), {
-      affects: (change) => change.kind === "inbox",
+      affects: affectsNotices,
     });
-    /** @type {string | null} The notices the board was last read with ({@link cardNoticesKey}). */
-    this.noticesKey = null;
+    this.cardNotices = new CardNotices();
     this.namer = new SpaceNamer();
     /** Bumped by every click on a card, so a delayed open is dropped by a second click. */
     this.clickToken = 0;
@@ -204,24 +205,13 @@ export default class BoardView extends View {
       await this.client.run({
         sleep: (ms) => cx.sleep(ms),
         notify: () => {
-          if (this.noticesChanged()) void this.board.reload().then(() => cx.notify());
+          if (this.cardNotices.changed(this.notices.data)) {
+            void this.board.reload().then(() => cx.notify());
+          }
           cx.notify();
         },
       });
     });
-  }
-
-  /**
-   * Whether the project's card notices changed since the board was read
-   * with them; the first load only remembers them, as the board loads with
-   * them.
-   */
-  noticesChanged() {
-    const key = cardNoticesKey(this.notices.data);
-    if (key === null || key === this.noticesKey) return false;
-    const first = this.noticesKey === null;
-    this.noticesKey = key;
-    return !first;
   }
 
   async close() {
@@ -239,7 +229,7 @@ export default class BoardView extends View {
     // A reload of the old project still on its way is dropped when it answers.
     this.board.moveTo(boardPath(slug));
     this.notices.moveTo(inboxPath(slug));
-    this.noticesKey = null;
+    this.cardNotices.forget();
     this.columnToggles = new Set();
     this.hovered = null;
     this.drag = null;
@@ -249,7 +239,7 @@ export default class BoardView extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       await Promise.all([this.board.reload(), this.notices.reload()]);
-      this.noticesChanged();
+      this.cardNotices.changed(this.notices.data);
       cx.notify();
     });
   }

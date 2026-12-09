@@ -71,7 +71,8 @@ import {
   choiceLabel,
   decisionClick,
   decisionLines,
-  decisionNote,
+  decisionMessage,
+  decisionNotice,
   decisionPath,
   decisionRequest,
   dependencyGraph,
@@ -104,7 +105,6 @@ import {
   TAB_NAMES,
   TABS,
   tabFromProps,
-  takesDecision,
   ticketPath,
   ticketViewAffects,
   workflowPath,
@@ -267,11 +267,6 @@ export default class BoardTicket extends View {
     if (path === null || path === this.workflow.path) return false;
     this.workflow.moveTo(path);
     return true;
-  }
-
-  /** Whether the ticket takes a decision now; null until the workflow is loaded. */
-  decidable() {
-    return takesDecision(this.workflow.data, this.ticket()?.status);
   }
 
   /** The history is read only while its tab is shown (it walks the git history). */
@@ -1126,16 +1121,8 @@ export default class BoardTicket extends View {
    * there is none (the engine refuses decisions elsewhere).
    */
   decisionPart(t) {
-    const open = this.decidable();
-    if (open === true) return this.decisionBox(t);
-    const status = this.ticket()?.status ?? "";
-    const text =
-      open === null
-        ? this.workflow.error !== null
-          ? `${this.workflow.error.message}. Approve, Request changes and Cancel show once the project's workflow loads.`
-          : "Loading the project's workflow…"
-        : `Approve, Request changes and Cancel apply while the ticket waits for a review; it is in ${status}.`;
-    return note(t, text);
+    const text = decisionNotice(this.workflow.data, this.ticket()?.status, this.workflow.error);
+    return text === null ? this.decisionBox(t) : note(t, text);
   }
 
   /** The comment and Approve, Request changes and Cancel (§8.4). */
@@ -1247,17 +1234,17 @@ export default class BoardTicket extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const answer = /** @type {{ ticket?: { status?: string } }} */ (
+        const answer = /** @type {{ ticket?: { status?: string; agent?: string } }} */ (
           await this.client.request("POST", decisionPath(key), request.body)
         );
         if (key !== this.key) return;
         this.comment.set_value("");
-        this.message = decisionNote(kind, null, answer?.ticket?.status ?? "");
+        this.message = decisionMessage(kind, null, answer?.ticket?.status, answer?.ticket?.agent);
         this.syncedAt = null;
         await this.detail.reload();
         this.sync();
       } catch (error) {
-        if (key === this.key) this.message = decisionNote(kind, error);
+        if (key === this.key) this.message = decisionMessage(kind, error);
       } finally {
         this.deciding = null;
         cx.notify();

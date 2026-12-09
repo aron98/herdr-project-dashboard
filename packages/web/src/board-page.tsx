@@ -203,9 +203,10 @@ function useBoard(
     return run;
   }, []);
 
-  // Reload on every change the feed reports, and when the project changes.
+  // Reload on every change the feed reports, and when the project changes;
+  // the first load waits for the feed's hello (revision 0 before it).
   useEffect(() => {
-    reload();
+    if (revision > 0) reload();
   }, [revision, project, reload]);
 
   const current = state.project === project;

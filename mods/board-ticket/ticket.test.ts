@@ -12,7 +12,7 @@ import {
   decisionClick,
   decisionLines,
   decisionMessage,
-  decisionNote,
+  decisionNotice,
   decisionPath,
   decisionRequest,
   diffCommand,
@@ -448,16 +448,15 @@ describe("decisions", () => {
     expect(decisionClick("changes", false)).toBe("send");
   });
 
-  test("Request changes doesn't promise a rework run", () => {
-    expect(decisionNote("changes", null, "in_progress")).toEqual({
-      text: "Changes requested (now in_progress)",
+  test("Request changes promises a rework run only when one can start", () => {
+    expect(decisionMessage("changes", null, "in_progress")).toEqual({
+      text: "Changes requested (now in_progress). The dispatcher starts a rework run when it can.",
       error: false,
     });
-    expect(decisionNote("changes", null).text).toBe("Changes requested");
-    expect(decisionNote("approve", null, "done").text).toBe("Approved (now done)");
-    expect(decisionNote("cancel", new Error("nope"))).toEqual(
-      decisionMessage("cancel", new Error("nope")),
+    expect(decisionMessage("changes", null, "in_progress", "never").text).toBe(
+      "Changes requested (now in_progress). No rework run starts: the ticket is set to agent: never.",
     );
+    expect(decisionMessage("approve", null, "done").text).toBe("Approved (now done)");
   });
 
   test("the buttons are offered only in a review state, once the workflow is known", () => {
@@ -479,6 +478,25 @@ describe("decisions", () => {
     expect(inActiveState(view, "human_review")).toBe(false);
     expect(inActiveState(undefined, "in_progress")).toBeNull();
     expect(workflowPath("a b")).toBe("/v1/projects/a%20b/workflow");
+  });
+
+  test("the decision box shows only in a review state; otherwise the tab says why", () => {
+    const view = {
+      workflow: {
+        states: [
+          { id: "in_progress", category: "active" },
+          { id: "human_review", category: "review" },
+        ],
+      },
+    };
+    expect(decisionNotice(view, "human_review")).toBeNull();
+    expect(decisionNotice(view, "in_progress")).toBe(
+      "Approve, Request changes and Cancel apply while the ticket waits for a review; it is in in_progress.",
+    );
+    expect(decisionNotice(undefined, "human_review")).toBe("Loading the project's workflow…");
+    expect(decisionNotice(undefined, "human_review", { message: "Engine unreachable" })).toBe(
+      "Engine unreachable. Approve, Request changes and Cancel show once the project's workflow loads.",
+    );
   });
 });
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_WORKFLOW, readyTickets } from "@herdr-board/core";
@@ -27,6 +27,7 @@ import {
   CANVAS_MARGIN,
   canvasSize,
   closeAction,
+  customiseBody,
   effectChoices,
   effectLabel,
   finishRenaming,
@@ -37,6 +38,7 @@ import {
   movedText,
   moveTargets,
   moveTo,
+  needsTicketReload,
   newBoxPosition,
   ownTab,
   placeTickets,
@@ -213,6 +215,19 @@ describe("props and loading", () => {
     expect(fresh.editor.workflow.layout?.todo).toEqual({ x: 0, y: 0 });
   });
 
+  test("new loads during editing take the engine's profiles as they are now", () => {
+    const loaded = view();
+    const editor = ok(moveState(loadEditor(loaded, {}, {}), "todo", { x: 0, y: 0 }));
+    const later = { ...view(), profiles: ["implementer", "reviewer", "security"] };
+    const fresh = refreshEditor(editor, later, {}, {}, loaded.workflow);
+    expect(fresh.editor.profiles).toEqual(["implementer", "reviewer", "security"]);
+    // An engine without a profile list: the editor keeps its own.
+    const { profiles: _, ...older } = later;
+    expect(refreshEditor(editor, older, {}, {}, loaded.workflow).editor.profiles).toEqual(
+      editor.profiles,
+    );
+  });
+
   test("a workflow changed elsewhere while editing is noted", () => {
     const loaded = view();
     const editor = ok(moveState(loadEditor(loaded, {}, {}), "todo", { x: 0, y: 0 }));
@@ -245,6 +260,19 @@ describe("props and loading", () => {
     });
     expect(saveProblems(error)).toEqual(["moves.qa: nope", "whole"]);
     expect(saveProblems(new Error("offline"))).toEqual(["offline"]);
+  });
+
+  test("a save refused for tickets with no place reads the tickets again", () => {
+    const error = new BoardApiError(409, "unplaced_tickets", "tickets have no place", {
+      states: { triage: ["DASH-1"] },
+      problems: [{ field: "moves.triage", message: "DASH-1 is in triage: choose where it goes" }],
+    });
+    expect(needsTicketReload(error)).toBe(true);
+    expect(saveProblems(error)).toEqual([
+      "moves.triage: DASH-1 is in triage: choose where it goes",
+    ]);
+    expect(needsTicketReload(new BoardApiError(400, "invalid_workflow", "no"))).toBe(false);
+    expect(needsTicketReload(new Error("offline"))).toBe(false);
   });
 
   test("the moves of a save, for its toast", () => {
@@ -484,10 +512,8 @@ describe("a saved custom workflow drives the board and the dispatcher", () => {
     ).toContain("read-only");
 
     // Customise for this project: the effective workflow becomes the project's file.
-    await client.request("PUT", workflowPath("dash"), {
-      workflow: toWorkflowFile(first.editor),
-      moves: {},
-    });
+    expect(customiseBody(first.editor)).toEqual({ workflow: toWorkflowFile(first.editor) });
+    await client.request("PUT", workflowPath("dash"), customiseBody(first.editor));
     const { view: v, editor: loaded } = await load();
     expect(v.customised).toBe(true);
     const baseline = signature(loaded);
@@ -557,6 +583,24 @@ describe("a saved custom workflow drives the board and the dispatcher", () => {
     const again = await load();
     expect(isDirty(again.editor, signature(again.editor))).toBe(false);
     expect(again.editor.workflow.layout?.ready_for_agent).toEqual({ x: 40, y: 500 });
+  });
+
+  test("customise isn't refused for a ticket in a state the workflow lacks", async () => {
+    const { editor } = await load();
+    // A hand edit puts a ticket in a state no workflow has.
+    const path = join(dir, "projects/dash/tickets/DASH-1.md");
+    const text = await readFile(path, "utf8");
+    expect(text).toContain("status: todo");
+    await writeFile(path, text.replace("status: todo", "status: parked"));
+    const body = customiseBody(editor);
+    expect(body).not.toHaveProperty("moves");
+    const answer = (await client.request("PUT", workflowPath("dash"), body)) as {
+      moved: { ticket: string; from: string; to: string }[];
+    };
+    // The workflow's first todo state takes it, as before moves were checked.
+    expect(answer.moved).toEqual([{ ticket: "DASH-1", from: "parked", to: "triage" }]);
+    expect(store.hasProjectWorkflow("dash")).toBe(true);
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("triage");
   });
 
   test("a save the engine refuses leaves the project's workflow as it was", async () => {

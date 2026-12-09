@@ -655,6 +655,39 @@ describe("--layout naming another layout than install used", () => {
     expect(await snapshot(appHome)).toEqual(after);
   });
 
+  test("a new layout that can't take the drawer: the old one keeps it", async () => {
+    await install([true]);
+    const after = await snapshot(appHome);
+    const missing = await install([], "--layout", "nowhere");
+    expect(missing.code).toBe(1);
+    expect(missing.out.some((l) => l.startsWith("✗ there is no layout nowhere"))).toBe(true);
+    expect(missing.out).toContain("- the pulse drawer: stays in the layout mine");
+    expect(missing.out.some((l) => l.includes("moving it"))).toBe(false);
+    await writeFile(join(appHome, "layouts", "other.json"), "{ not json");
+    const broken = await install([], "--layout", "other");
+    expect(broken.code).toBe(1);
+    expect(broken.out.some((l) => l.startsWith("✗ layout other:"))).toBe(true);
+    expect(pulseOn(await layoutOf("mine"))).toHaveLength(1);
+    const { "layouts/other.json": _, ...rest } = after;
+    const { "layouts/other.json": __, ...now } = await snapshot(appHome);
+    expect(now).toEqual(rest);
+  });
+
+  test("Herdr's layout the person won't have cloned: the old one keeps the drawer", async () => {
+    await install([true]);
+    const after = await snapshot(appHome);
+    const run = await install([false], "--layout", "main");
+    expect(run.questions).toEqual([
+      `Herdr's "main" layout is read-only, so the pulse drawer goes into a personal copy. Clone it as "main-board" (layout.clone), add the drawer there and switch to it?`,
+    ]);
+    expect(run.out).toContain("- the pulse drawer: stays in the layout mine");
+    expect(pulseOn(await layoutOf("mine"))).toHaveLength(1);
+    expect(calls.some((c) => c[0] === "do")).toBe(false);
+    const { "mods-install.json": _a, ...rest } = after;
+    const { "mods-install.json": _b, ...now } = await snapshot(appHome);
+    expect(now).toEqual(rest);
+  });
+
   test("an old layout it can't take the drawer out of: says so, and changes nothing", async () => {
     await install([true]);
     await writeFile(join(appHome, "layouts", "mine.json"), "{ not json");

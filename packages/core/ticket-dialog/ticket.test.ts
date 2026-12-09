@@ -272,6 +272,12 @@ describe("history", () => {
       what: "created in todo",
       who: "manual",
     });
+    // Not exact: the ticket may have moved before it was first saved.
+    expect(historyText({ at: "x", exact: false, from: null, to: "refined", by: [] })).toEqual({
+      when: "≤ x",
+      what: "in refined when first saved",
+      who: "unknown",
+    });
     expect(
       historyText({
         at: "x",
@@ -430,10 +436,18 @@ describe("review tab", () => {
   });
 
   test("what happened, or why not", () => {
+    // Whether a rework run starts is the dispatcher's: no promise (§8.4).
     expect(decisionMessage("changes", null, "in_progress")).toEqual({
-      text: "Changes requested: a rework run starts (now in_progress)",
+      text: "Changes requested (now in_progress). The dispatcher starts a rework run when it can.",
       error: false,
     });
+    expect(decisionMessage("changes", null, "in_progress", "never").text).toBe(
+      "Changes requested (now in_progress). No rework run starts: the ticket is set to agent: never.",
+    );
+    expect(decisionMessage("changes", null).text).toBe(
+      "Changes requested. The dispatcher starts a rework run when it can.",
+    );
+    expect(decisionMessage("approve", null, "done", "never").text).toBe("Approved (now done)");
     expect(decisionMessage("approve", { message: "DASH-42 isn't waiting for a review" })).toEqual({
       text: "Not done: DASH-42 isn't waiting for a review",
       error: true,

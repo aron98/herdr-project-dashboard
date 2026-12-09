@@ -917,16 +917,21 @@ export class Store {
    * choice, §3.1), else to its first `todo` state, as `system`, each with a
    * `state_removed` notice raised at `now`; the moves are returned. A chosen
    * move from a state the workflow still has, or to one it doesn't, is an
-   * `invalid_workflow`. Refused while `runtime/inbox.json` is invalid if
-   * tickets would move, since their notices couldn't be written (§5.6).
+   * `invalid_workflow`. When `chosen` is given, every state taken away that
+   * tickets are in must have a move: a ticket that got into one after the
+   * editor last looked isn't moved where nobody chose, the write is refused
+   * with an `unplaced_tickets` conflict naming the states and their tickets.
+   * Refused while `runtime/inbox.json` is invalid if tickets would move,
+   * since their notices couldn't be written (§5.6).
    */
   async writeWorkflow(
     slug: string,
     file: WorkflowFile,
     author: Author,
     now: Date,
-    chosen: ChosenMoves = {},
+    chosen?: ChosenMoves,
   ): Promise<StateMove[]> {
+    const picked = chosen ?? {};
     this.check();
     this.get(slug);
     return this.serial(async () => {
@@ -934,7 +939,7 @@ export class Store {
       const { slug: _, workflow: __, ...settings } = this.get(slug).project;
       const text = serialiseWorkflowFile(file);
       const workflow = this.checkWorkflow(settings, text);
-      const wrong = checkChosenMoves(chosen, workflow);
+      const wrong = checkChosenMoves(picked, workflow);
       if (wrong.length > 0) {
         throw new StoreValidationError(
           "invalid_workflow",
@@ -942,8 +947,33 @@ export class Store {
           wrong.map((p) => ({ field: p.path, message: p.message })),
         );
       }
+      // The check below sees the tickets as they are: pending hand edits first.
+      if (chosen !== undefined) await this.applyEdits([this.folder.tickets(slug)]);
       const tickets = [...this.get(slug).tickets.values()];
-      if (this.inboxFile === undefined && remapTickets(tickets, workflow, chosen).length > 0) {
+      if (chosen !== undefined) {
+        const unplaced = new Map<string, string[]>();
+        for (const move of remapTickets(tickets, workflow, picked)) {
+          if (Object.hasOwn(picked, move.from)) continue;
+          unplaced.set(move.from, [...(unplaced.get(move.from) ?? []), move.key]);
+        }
+        if (unplaced.size > 0) {
+          const states = Object.fromEntries(unplaced);
+          throw new StoreConflictError(
+            "unplaced_tickets",
+            `tickets are in states the workflow takes away, with no place chosen for them: ${[
+              ...unplaced.keys(),
+            ].join(", ")}`,
+            {
+              states,
+              problems: [...unplaced].map(([state, keys]) => ({
+                field: `moves.${state}`,
+                message: `${keys.join(", ")} ${keys.length === 1 ? "is" : "are"} in ${state}: choose where ${keys.length === 1 ? "it goes" : "they go"}`,
+              })),
+            },
+          );
+        }
+      }
+      if (this.inboxFile === undefined && remapTickets(tickets, workflow, picked).length > 0) {
         throw new StoreConflictError(
           "invalid_file",
           "runtime/inbox.json is invalid, so the notices of the tickets this moves can't be written; fix or remove it first",
@@ -952,7 +982,7 @@ export class Store {
       }
       await this.putFile(this.folder.workflowFile(slug), text, author);
       await this.reloadProject(slug);
-      return this.remapProject(slug, now, chosen);
+      return this.remapProject(slug, now, picked);
     });
   }
 
