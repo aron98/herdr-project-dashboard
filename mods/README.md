@@ -28,10 +28,14 @@ Mods can't import from outside their folder at run time, so every mod folder
   `startBoardClient(client, cx, followInboxToasts(client))`; the ids already
   seen are shared between mods, so each toast goes out once.
 
+- `lib/run-actions.js` (only `board-inbox`): restart, take over and cancel
+  on a run (§7.8) from `packages/core/run-actions`: which actions an item
+  offers, the question asked first, and what the engine's answer or refusal
+  says. The ticket dialog gets the same rules in `lib/ticket-dialog.js`.
 - `lib/ticket-dialog.js` (only `board-ticket`): the ticket dialog's and the
   draft view's rules from `packages/core/ticket-dialog` (the form and the
   change an edit makes, the engine's problems, the dependency graph, review
-  rounds and decisions, runs, history, the draft tree and Accept), which the
+  rounds and decisions, runs and their actions, history, the draft tree and Accept), which the
   web board's Ticket and Draft pages share. `ticket.js` and `draft.js`
   re-export them next to what is about the app only (props, Esc, the Diff
   command, the live reload's filters).

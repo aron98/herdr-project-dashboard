@@ -38,6 +38,7 @@ export interface Bundle {
 
 /** The bundles each mod gets, by mod folder name. */
 export const MOD_BUNDLES: Readonly<Record<string, readonly Bundle[]>> = {
+  "board-inbox": [{ name: "run-actions", module: "@herdr-board/core/run-actions" }],
   "board-ticket": [{ name: "ticket-dialog", module: "@herdr-board/core/ticket-dialog" }],
   "board-workflow": [{ name: "workflow-editor", module: "@herdr-board/core/workflow-editor" }],
 };
