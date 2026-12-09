@@ -1701,11 +1701,13 @@ profiles).
 - **Model and effort:** `--model` is passed when the profile sets `model`,
   and `--effort` when it sets `effort` (§12.1); without them the harness uses
   its own default. These are omac-herdr options, contributed to omac-herdr
-  as part of this work (version 0.5.0). They mean the same for every
-  harness, and omac-herdr turns them into the harness's own settings: Claude
-  Code's `--model` and `--effort` flags; for OpenCode, whose interactive
-  interface has no `--model`, its plugin sets the model of OpenCode's primary
-  agents (spike S7). omac-herdr 0.5.0 takes `--effort` for Claude Code only.
+  as part of this work (version 0.5.0, its SPEC §4.1 step 5a). They mean the
+  same for every harness, and omac-herdr turns them into the harness's own
+  settings: Claude Code's `--model` and `--effort` flags; for OpenCode, whose
+  interactive interface has no `--model`, its plugin sets the model of
+  OpenCode's visible primary agents (spike S7), and the effort picks that
+  model's variant (`provider/model#<effort>`). omac-herdr checks both values
+  again and refuses to start on a value it doesn't take.
 
 **`board-bridge`:** an omac skill, built and published from this repository,
 following omac's skill contract (`SKILL.md` plus `omac.yaml`):
@@ -1741,10 +1743,9 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
 **Validation:** `sandbox = "omac"` profiles are rejected with a clear message
 if omac-herdr is missing or older than 0.5.0 (the first version with `--model`
 and `--effort`), or `board-bridge` isn't installed on the run's node. `board
-doctor` checks all three. An omac profile for OpenCode that sets `effort` is
-rejected too, with a message that omac-herdr has no reasoning effort option
-for OpenCode, as long as the installed omac-herdr refuses `--effort` for
-OpenCode (every version so far).
+doctor` checks all three. A `model` or `effort` that omac-herdr would refuse
+for the profile's harness is rejected with it, by the rules of §12.1, so a
+run never starts only to fail in its terminal.
 
 ### 7.10 Reaching an agent
 
@@ -2323,10 +2324,28 @@ built-in template of its run's kind (`builtin:implement`, `builtin:review` or
 
 **Model and effort:** a profile states its agent's model with `model` and its
 reasoning effort with `effort`, both optional, and the same way for both
-sandboxes. `model` starts with a letter or digit and has at most 128 of
-letters, digits and `. _ : / @ # + [ ] -` (an OpenCode model is
-`provider/model`); `effort` is a lowercase word, such as `low`, `medium`,
-`high`, `xhigh` or `max`, and the harness decides which words it takes.
+sandboxes. The engine checks them by omac-herdr's rules (its SPEC §4.1 step
+5a, version 0.5.0) whatever the sandbox, so a profile that is valid stays
+valid when it switches between `none` and `omac`:
+- `model` is a name that starts with a letter or digit and has at most 128
+  letters, digits and `. _ - / : @` (`[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}`),
+  optionally followed by `#` and a variant
+  (`[A-Za-z0-9][A-Za-z0-9._-]{0,31}`). Other model names, such as Claude
+  Code's `[1m]` suffix, are rejected.
+  - Claude Code: no `#variant` (use `effort`).
+  - OpenCode: `provider/model`, with a `/` and a model name after it that
+    doesn't start with `/`, for example `anthropic/claude-sonnet-4-5`. The
+    `#variant` names one of the model's variants, OpenCode's request presets.
+- `effort` is one word from the harness's fixed set:
+  - Claude Code: `low`, `medium`, `high`, `xhigh` or `max`.
+  - OpenCode: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
+    It picks the model's variant of that name (`effort = "high"` is the same
+    as `model = "<provider>/<model>#high"`), so it needs `model`, and a
+    profile that sets `effort` and a `model` with a `#variant` is rejected. A
+    model without a variant of that name runs with its default variant
+    (OpenCode's choice, without an error).
+
+How the engine passes them depends on the sandbox:
 - `sandbox = "none"`: the engine adds the harness's own flags after `argv`,
   before the task when `task = "argv"`. It knows Claude Code's
   (`--model <model>`, `--effort <effort>`, when `argv[0]` is `claude`). For

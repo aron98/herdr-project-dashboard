@@ -664,10 +664,10 @@ it to ask the person a question before starting (status `blocked`,
 - [ ] A refined ticket starts an implementer through `omac-herdr start` in a
       sandbox; it submits through `board-bridge`, and the review run starts
       in its own sandbox and submits a review. `[M12-a]`
-- [ ] Each agent runs with its profile's `model` (and `effort`, for Claude
-      Code): the run's command line has `--model <model>` (and
-      `--effort <effort>`) (spec §7.9), and the agent shows that model.
-      `[M12-b]`
+- [ ] Each agent runs with its profile's `model` and `effort`: the run's
+      command line has `--model <model>` and `--effort <effort>` (spec §7.9),
+      and the agent shows that model (for OpenCode, with the effort as its
+      variant). `[M12-b]`
 - [ ] Inside a running sandbox, searching the environment, files and process
       arguments finds no run token; the bridge code is already used and
       `POST /v1/runs/:id/bridge` with it again is refused. `[M12-c]`
