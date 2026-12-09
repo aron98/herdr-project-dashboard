@@ -73,7 +73,7 @@ async function openBoard(page: Page, slug: string): Promise<void> {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
   // By its address, not a click on Home: other tests add projects to Home's
   // list all the time, and a row that moves between Playwright's check and
-  // its click sends the click to another project (home.e2e.ts checks the link).
+  // its click sends the click to another project (home.e2e.ts clicks through).
   await page.goto(`/projects/${slug}`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(slug);
   await expect(page.getByTestId("board")).toBeVisible();

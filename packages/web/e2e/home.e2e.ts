@@ -88,6 +88,29 @@ test("the pulse and the inbox update live, without a reload", async ({ page, req
   expect(reloaded).toBe(false);
 });
 
+test("a click on a project's name opens its board", async ({ page, request }) => {
+  const { slug, prefix } = uniqueProject();
+  // Only this project's row: other tests add projects to the list all the
+  // time, and a row that moves between Playwright's check and its click would
+  // send the click to another project.
+  await page.route("**/v1/pulse", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { rows: { project: string }[] };
+    await route.fulfill({
+      response,
+      json: { ...body, rows: body.rows.filter((row) => row.project === slug) },
+    });
+  });
+  await createProject(request, slug, prefix);
+  await signIn(page);
+  await page.getByTestId(`pulse-${slug}`).getByRole("link", { name: slug }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(slug);
+  await expect(page.getByTestId("board")).toBeVisible();
+  // A pulse load still on its way when the page closes isn't a failure.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("a new item shows a toast and the tab title counts the inbox", async ({ page, request }) => {
   const { slug, prefix } = uniqueProject();
   // Only this project's items: other tests running at once add their own
