@@ -1361,7 +1361,7 @@ on_enter = [{ effect = "dispatch", profile = "implementer" }]
 | `dispatch` | Starts an implementation run with the given profile (§7) |
 | `review` | Starts a review run with the given profile (§8) |
 | `notify` | Always raises an inbox item; a toast is shown only for the kinds listed in §3.2 |
-| `integrate` | Integrates the ticket branch (§8.5), before the ticket enters the state: under `pr`, marks the pull request ready, posts the person's approval and turns on auto-merge; under `merge`, squash-merges the branch into the base branch. In a project in `pr` mode, a `done` state with `integrate` is a validation problem, since the ticket would be done before its pull request merged |
+| `integrate` | Integrates the ticket branch (§8.5), before the ticket enters the state: under `pr`, marks the pull request ready, posts the person's approval, if any, and turns on auto-merge; under `merge`, squash-merges the branch into the base branch. In a project in `pr` mode, a `done` state with `integrate` is a validation problem, since the ticket would be done before its pull request merged |
 | `cleanup` | As soon as the ticket enters the state, removes the terminals of its finished runs, and with them their tabs in the Herdr app (§7.8): a run still under way keeps its terminal. Each such run records `terminal_cleaned_at`. With `[cleanup] terminals = "with_worktrees"` (§12.2; the default is `"at_close"`) the terminals wait for the worktrees instead. Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs, and their finished terminals if still there, when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at`. A run whose cleaning fails is tried again a minute later, then after a wait that doubles with each failure, up to six hours (D83) |
 
 ### 6.4 Default workflow and overrides
@@ -1546,11 +1546,15 @@ through the node runtime (`hc exec --on <node>`):
    the run, with an `error` naming the remote, instead of branching from a
    stale base. A rework run (after a rejected review, a request for
    changes or a fix request, §8.3–§8.5) reuses the ticket's existing
-   worktree and branch, fast-forwarded to its pull request's head when
-   that is ahead (§8.5); a branch whose worktree was removed gets a
-   worktree again. A ticket whose pull request was merged starts
-   `board/<KEY>` afresh from `origin/<base_branch>`, as its work is in the
-   base already (§8.5). Review and planning worktrees are made after a
+   worktree and branch, fast-forwarded to `origin/board/<KEY>` (its pull
+   request's head) when that is ahead; a remote branch that has diverged
+   from it is left as it is. The head taken in is the run's expected head,
+   which its push may replace and nothing else (§8.5). A branch whose
+   worktree was removed gets a worktree again. A ticket whose pull request
+   was merged starts `board/<KEY>` afresh from `origin/<base_branch>`, as
+   its work is in the base already; its expected head is then the remote
+   branch's head, if the forge kept it, as the merged pull request no
+   longer needs it (§8.5). Review and planning worktrees are made after a
    fetch too (§8.2, §9.1).
 3. Write `.board/ticket.md` into the worktree (the ticket, its dependencies'
    titles and the latest review findings, if any). This file is never
@@ -1661,7 +1665,7 @@ implementer template tells the agent to:
 - work only in the current worktree and commit on `board/<KEY>`;
 - when finished, run `board submit <KEY> --summary "<one line>"`;
 - never push or open pull requests: the engine does (§8.5), and the agent
-  has no credentials for it;
+  is given no credentials for it (§8.6);
 - report newly found, unrelated problems with
   `board ticket new --discovered-from <KEY> …` instead of fixing them;
 - when stuck on a decision only the person can make, ask in the terminal (the
@@ -2141,13 +2145,40 @@ into `base_branch`, and the engine moves it along with the ticket:
 - **Push:** from the project's clone on the run's node, through the node
   runtime: `git push` of the submitted commit to `refs/heads/board/<KEY>`
   at the repository's HTTPS address, with `--force-with-lease` against
-  the commit the engine pushed last (for the first push: the branch must
-  not exist). A rebase in a fix run (below) may so replace the branch, but
-  commits someone else pushed to it are never overwritten: that push is
-  refused, and a `pr_failed` item says the pull request has commits the
-  board didn't push. The engine then fetches, so `origin/board/<KEY>`
+  the run's **expected head**: the head of `board/<KEY>` on the remote
+  that the run's preparation fetched and took in (§7.5), which the run
+  keeps with its record; without a branch on the remote then, the branch
+  must not exist. The engine then fetches, so `origin/board/<KEY>`
   follows. For GitHub, the push carries a token that exists for that
   `git push` only (§8.6); agents never push (§7.7).
+- **Whose commits the push may replace:** the preparation of a run takes
+  in the remote branch's head when it is the run's branch or ahead of it,
+  fast-forwarding the branch to it, whoever made the commits: the
+  engine's own pushes, its own branch update on the forge ("Rework from
+  the forge", below), or someone's push. The run builds on them, so its
+  submission carries them (a rebase in a fix run rewrites them along with
+  the rest), and its push, though it may replace the branch, drops nothing
+  the run didn't have. (A branch started afresh after its pull request
+  merged takes the remote branch's head as its expected head instead, if
+  the forge kept the branch, §7.5.) Such commits are part of the ticket's work from
+  then on: the agent review and the person see them in the pull request's
+  diff like the agent's own. Commits pushed **after** the preparation,
+  which the submission doesn't contain, are never overwritten: the lease
+  refuses that push. One exception is the engine's own: a branch update
+  it asked the forge for, landing while a run was under way, leaves a
+  merge of the base on the branch whose first parent is the expected head;
+  the engine records each head its updates produce (in `runtime/prs.json`,
+  below), and when a push is refused for such a head only, it pushes again
+  against that head, as the merge it drops held nothing but the base,
+  which a later update brings back.
+- **A refused push:** a remote branch that has **diverged** from the
+  run's branch at its preparation (commits replaced on the forge) isn't
+  taken in either, and that run's push is refused too. A refused push
+  raises a `pr_failed` item saying that the pull request has commits the
+  board didn't push, and isn't tried again before the next submission,
+  whose run's preparation takes in what it can: someone's later push, once
+  fetched, is ahead and taken in; a diverged branch stays refused until
+  someone joins the two on the forge or resets the branch there.
 - **Title and body:** the title is `<KEY>: <title>`. The body holds the
   ticket's body, its acceptance criteria as a checklist, the summary of the
   latest submission, and a last line `herdr-board: <KEY>`. The engine
@@ -2155,10 +2186,16 @@ into `base_branch`, and the engine moves it along with the ticket:
   replaced.
 - **Finding it again:** the engine keeps the ticket's pull request in
   `runtime/prs.json` (§5.1): its number and address, the commit it pushed
-  last, and the state the last poll saw. Without a record (a new data
-  folder, an invalid file), it looks the pull request up by its head
-  branch, `board/<KEY>`; a ticket without one opens one at its next
-  submission. A closed pull request is reopened at the next submission,
+  last, the heads its own branch updates produced, and the state the last
+  poll saw. Without a record (a new data folder, an invalid file), it
+  looks the pull request up by its head branch, `board/<KEY>`; a ticket
+  without one opens one at its next submission. The lease doesn't depend
+  on the record, since the expected head is the run's (above). While the
+  file is invalid, the engine keeps its records in memory only, never
+  writing over the file, and loses them when it restarts: a branch update
+  of its own whose head is lost so is treated as anyone's commits, and a
+  push it refuses waits for the next submission. A closed pull request is
+  reopened at the next submission,
   or a new one opened when the forge can't reopen it.
 - **Agent reviews:** posted by the board's identity at the reviewed commit,
   as one review. Its body has the verdict, the risk, the criteria checklist
@@ -2187,7 +2224,7 @@ into `base_branch`, and the engine moves it along with the ticket:
   the reason; a later one replaces it, so the ticket shows one item with
   the latest reason, and it goes once the step has worked. A refused push
   (commits the board didn't push) isn't tried again before the next
-  submission. Approving a ticket whose pull request doesn't exist yet
+  submission (above). Approving a ticket whose pull request doesn't exist yet
   fails as below.
 
 #### Merging
@@ -2232,8 +2269,9 @@ instead of taking webhooks:
 
 - Every `poll_interval` (`[github] poll_interval`, default 60 s), the
   engine reads each repository's followed pull requests (those of tickets
-  in a state other than `done` and `cancelled`, and of tickets that left
-  `cancelled` or `done` with the pull request still open) in one request
+  in a state other than `done` and `cancelled`, and of tickets in `done`
+  or `cancelled` whose pull request the last poll saw open, such as one
+  dragged to `done` by hand or one whose closing failed) in one request
   per repository (GitHub's GraphQL API): its state, draft or ready, merged,
   mergeability and merge state, auto-merge, head commit, and the required
   checks with their conclusions. A pull request the engine just changed is
@@ -2269,6 +2307,9 @@ can't merge as it is:
 - **Only behind the base,** where the rules ask for a branch that is up to
   date: no fix run. The engine updates the branch on the forge (GitHub's
   "update branch", which merges the base into it) and goes on waiting.
+  The next poll that sees the branch's head as a merge of the base whose
+  first parent is the head before the update records that head as the
+  engine's own (§8.5 "Whose commits the push may replace").
 
 A fix request is stored as `reviews/<KEY>/fix-<n>.json` (§5.4, committed as
 `system`); auto-merge is turned off, and the ticket takes the system
@@ -2279,7 +2320,9 @@ request is the fix request, and none of its implementation runs started
 since; with the profile and node of its latest implementation run, in the
 same worktree and branch. Before it starts, the engine fetches, and
 fast-forwards `board/<KEY>` to the pull request's head when that is ahead
-(after an update on the forge). Its `.board/ticket.md` and its task
+(after an update on the forge, or someone's push): the run builds on that
+head, and its push may replace only it (§7.5, "Whose commits the push may
+replace" above). Its `.board/ticket.md` and its task
 (`{{pr.fix}}`, §12.3) carry the failing checks with their output and logs,
 or the rebase: "rebase `board/<KEY>` onto `origin/<base_branch>`, resolve
 the conflicts, run the tests, then submit". The run submits as any run; its
@@ -2400,9 +2443,24 @@ requests come from the App, not from the person's account.
   and hands it to the run's node for that `git push` only: in the
   environment of the node runtime's `exec`, read by a one-shot credential
   helper given on the command line. It is never written to a file, a
-  worktree or the git config, never in an agent's environment or terminal,
-  and never in an `omac` sandbox; it lapses within the hour. Worker nodes
-  need HTTPS access to `github.com` for the push.
+  worktree or the git config, and never put in an agent's environment or
+  terminal. The engine revokes it as soon as the push ends (it would lapse
+  within the hour anyway). Worker nodes need HTTPS access to `github.com`
+  for the push.
+- **What that keeps from agents:** an agent in an `omac` sandbox (§7.9)
+  can't reach the token at all. An agent without one (a profile with
+  `sandbox = "none"`) runs as the same OS user as the `git push`, and can
+  read that process's environment while the push runs
+  (`/proc/<pid>/environ`); its terminal is usually still open then
+  (§7.6). Such an agent could take the token for those seconds and push
+  with it to any branch or tag of the repository that no rule protects.
+  The engine narrows this without closing it: the token lives only for the
+  push and allows Contents (and Workflows) on one repository only, so it
+  can't merge, approve or change settings; and `board doctor` warns about
+  a `pr` project whose base branch has no rule against direct pushes, as
+  far as the App can read the repository's rules. Only a sandbox keeps
+  the token out of an agent's reach: profiles that must not be able to
+  push use `sandbox = "omac"`.
 - Creating the App and installing it is the person's step; its setup
   guide comes with M6.10.
 
@@ -2597,8 +2655,8 @@ Toasts (§3.2) go only to new items of the kinds listed there (D32).
 
 Items are sorted by:
 1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
-   `agent_stopped` 70, `state_removed` 70, `integration_failed` 70,
-   `pr_closed` 80, `pr_blocked` 75, `pr_failed` 70, `due` 60, `draft` 50, `triage` 40,
+   `pr_closed` 80, `pr_blocked` 75, `agent_stopped` 70, `state_removed` 70,
+   `integration_failed` 70, `pr_failed` 70, `due` 60, `draft` 50, `triage` 40,
    `schedule_skipped` 10, `auto_done` 5;
 2. the ticket's unblock count (§7.2), highest first;
 3. age, oldest first: `human_review`, `review_exhausted` and `triage` are as
@@ -3360,7 +3418,7 @@ script. The mapping:
 | Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback (§13.1) |
 | A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
-| The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, live within the hour, and reach a worker only for the engine's own `git push`, never an agent's environment, terminal or sandbox (§8.6) |
+| The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, reach a worker only for the engine's own `git push`, are never put in an agent's environment or terminal, and are revoked when the push ends. Only an `omac` sandbox keeps them out of an agent's reach: an unsandboxed agent under the same OS user can read the `git push` process's environment while it runs, and so push to branches and tags no rule protects; `board doctor` warns about a base branch without such a rule (§8.6) |
 | Someone merges a ticket's work without review | Merging under `pr` follows the forge's own rules (required checks, approvals); the board turns auto-merge on only after the person's approval, or a passing review its policy lets close the ticket (§8.4, §8.5) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
@@ -3392,4 +3450,4 @@ script. The mapping:
 | Q4 | Can mods stream? | **No** streaming `fetch`; long poll ≤ 20 s and WebSocket instead (spike S1, §13.1) |
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
 | Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |
-| Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | The agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). The alternative: pull requests opened with the person's token, so the App can approve and request changes |
+| Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | **Open: the person decides before M6.11 (#188).** The person asked for a GitHub App whose reviews approve and request changes (#170), which GitHub doesn't allow for the pull request's author, so the spec can't do what was asked as asked. Proposed, and not settled until the person says so: the agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). The alternative: pull requests opened with the person's token, so the App can approve and request changes |
