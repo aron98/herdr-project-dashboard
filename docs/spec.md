@@ -2108,7 +2108,7 @@ What happens to a ticket's branch is configured per project,
 | `merge` | When the person approves, squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with `<KEY>: <title>` as the commit message. With `push_base = true`, the commit is pushed to the remote's base branch as well (below). |
 | `none` | The branch is left as it is. |
 
-`pr` is the default (Q1, D?): merging into a local base branch doesn't
+`pr` is the default (Q1, D95): merging into a local base branch doesn't
 reach the forge, where the work is shared, checked and kept, and a
 person's local clone may be anywhere.
 
@@ -3386,7 +3386,7 @@ script. The mapping:
 
 | Id | Question | Proposal |
 |---|---|---|
-| Q1 | Default integration mode when a ticket is done | **Answered** (2026-12-09): `pr`, a pull request that follows the ticket, `done` once merged (§8.5, D?) |
+| Q1 | Default integration mode when a ticket is done | **Answered** (2026-12-09): `pr`, a pull request that follows the ticket, `done` once merged (§8.5, D95) |
 | Q2 | omac details | **Answered** by spike S4: task via `send`; a model option in omac-herdr and a `board-bridge` omac skill are needed (§7.9) |
 | Q3 | Do `herdr.space`/`herdr.tab` labels create spaces and tabs in the app? | **Yes** (spike S2); the board mod renames them (§7.6) |
 | Q4 | Can mods stream? | **No** streaming `fetch`; long poll ≤ 20 s and WebSocket instead (spike S1, §13.1) |
