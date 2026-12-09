@@ -121,8 +121,9 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
   }, [accept]);
   // Accepted or discarded elsewhere: the engine answers 404 (§3.1 Draft view).
   // A draft never comes back, so it stays gone: a later load that fails
-  // otherwise (a browser that cancels the page's requests as it leaves, as
-  // WebKit does before `beforeunload`) mustn't bring back its edits' guard.
+  // otherwise mustn't bring back its edits' guard. The likely trigger, not
+  // confirmed: WebKit cancelling the page's requests as Back starts, before
+  // `beforeunload`; the fix holds whatever made the load fail.
   // The ref is per draft only because app.tsx keys DraftPage by route.id, so
   // another draft mounts a new page with a fresh ref; without that key, "gone"
   // would carry over to the next draft.
