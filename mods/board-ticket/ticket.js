@@ -50,6 +50,7 @@ export {
   runActionQuestion,
   runsNewestFirst,
   runTabActions,
+  runTabOffer,
   runText,
   saveProblems,
   shortTime,

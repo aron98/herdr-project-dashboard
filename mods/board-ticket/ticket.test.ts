@@ -30,6 +30,7 @@ import {
   runActionPath,
   runsNewestFirst,
   runTabActions,
+  runTabOffer,
   saveProblems,
   TABS,
   tabFromProps,
@@ -520,6 +521,11 @@ describe("the runs tab's actions against the engine", () => {
     const view = await client.request("GET", workflowPath(detail.project));
     expect(inActiveState(view as never, detail.ticket.status)).toBe(true);
     expect(runTabActions(latest, latest, true)).toEqual(["restart", "take-over", "cancel"]);
+    // Until the workflow has loaded, the actions wait.
+    expect(runTabOffer(latest, latest, inActiveState(null, detail.ticket.status))).toMatchObject({
+      actions: [],
+      note: "Loading the project's workflow…",
+    });
     const answer = await client.request("POST", runActionPath(latest.id, "cancel"));
     expect(runActionDone("cancel", "DASH-11", answer)).toEqual({
       text: "Cancelled the run of DASH-11.",
@@ -531,6 +537,23 @@ describe("the runs tab's actions against the engine", () => {
     expect(
       runTabActions(now as NonNullable<typeof now>, latestImplementationRun(after), true),
     ).toEqual([]);
+  });
+
+  test("a workflow that can't be loaded: only Cancel run, and why", async () => {
+    const client = person();
+    const runs = runsNewestFirst(await client.request("GET", "/v1/tickets/DASH-11/runs"));
+    const latest = latestImplementationRun(runs);
+    if (!latest) throw new Error("the fixture has a run of DASH-11");
+    const failure = await client.request("GET", workflowPath("no-such-project")).then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    if (failure === null) throw new Error("the workflow of a missing project loaded");
+    const offer = runTabOffer(latest, latest, inActiveState(null, "in_progress"), failure.message);
+    expect(offer.actions).toEqual(["cancel"]);
+    expect(offer.error).toBe(true);
+    expect(offer.note).toEndWith("Restart and Take over show once the project's workflow loads.");
+    expect(offer.note).toContain(failure.message.replace(/[.!?]$/, ""));
   });
 
   test("a refusal says why", async () => {

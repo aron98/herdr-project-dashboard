@@ -10,6 +10,7 @@ import {
   runActionPath,
   runActionQuestion,
   runTabActions,
+  runTabOffer,
 } from "./index.ts";
 
 function run(over: Partial<Run>): Run {
@@ -110,8 +111,65 @@ describe("latestImplementationRun and runTabActions", () => {
       const r = run({ state });
       expect(runTabActions(r, r, true)).toEqual([]);
     }
-    const noTerminal = run({ state: "working", terminal: null });
-    expect(runTabActions(noTerminal, noTerminal, true)).toEqual([]);
+    for (const state of ["working", "blocked", "starting"] as const) {
+      const noTerminal = run({ state, terminal: null });
+      expect(runTabActions(noTerminal, noTerminal, true)).toEqual([]);
+    }
+  });
+
+  test("a run that failed or stopped before it got a terminal offers them all, as the inbox does", () => {
+    for (const state of ["failed", "stopped"] as const) {
+      const r = run({ state, terminal: null });
+      expect(runTabActions(r, r, true)).toEqual([...RUN_ACTIONS]);
+      expect(runTabActions(r, r, false)).toEqual(["cancel"]);
+    }
+    const failed = run({ state: "failed", terminal: null });
+    expect(
+      inboxRunActions({
+        kind: "agent_stopped",
+        ticket: "DASH-4",
+        run: failed.id,
+        run_kind: "implement",
+      }),
+    ).toEqual(runTabActions(failed, failed, true));
+  });
+});
+
+describe("runTabOffer: while the workflow loads, and when it can't", () => {
+  const latest = run({ state: "failed" });
+
+  test("once loaded, the same as runTabActions, with no note", () => {
+    expect(runTabOffer(latest, latest, true)).toEqual({
+      actions: [...RUN_ACTIONS],
+      note: null,
+      error: false,
+    });
+    expect(runTabOffer(latest, latest, false).actions).toEqual(["cancel"]);
+  });
+
+  test("loading: no action yet, and a line that says so", () => {
+    expect(runTabOffer(latest, latest, null)).toEqual({
+      actions: [],
+      note: "Loading the project's workflow…",
+      error: false,
+    });
+  });
+
+  test("failed: only Cancel run, and why", () => {
+    expect(runTabOffer(latest, latest, null, "The engine can't be reached.")).toEqual({
+      actions: ["cancel"],
+      note: "The engine can't be reached. Restart and Take over show once the project's workflow loads.",
+      error: true,
+    });
+  });
+
+  test("a run that offers nothing says nothing, loaded or not", () => {
+    const done = run({ state: "submitted" });
+    const older = run({ id: "r_0" });
+    for (const r of [done, older]) {
+      expect(runTabOffer(r, done, null)).toEqual({ actions: [], note: null, error: false });
+      expect(runTabOffer(r, done, null, "boom").note).toBeNull();
+    }
   });
 });
 

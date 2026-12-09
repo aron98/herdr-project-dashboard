@@ -21,7 +21,7 @@
  *   end time), each with "Go to agent" (§7.10: `agent.focus` when the app
  *   shows its terminal, else a pane with `board attach <KEY>`) and "Peek"
  *   (`terminal.peek`) when the app shows it. The latest implementation run
- *   offers Restart, Take over and Cancel run (§7.8, `runTabActions`); Take
+ *   offers Restart, Take over and Cancel run (§7.8, `runTabOffer`); Take
  *   over and Cancel run ask first, and the engine's refusals are shown with
  *   their reason.
  * - History: the state changes, with who made them and when
@@ -98,7 +98,7 @@ import {
   runActionPath,
   runActionQuestion,
   runsNewestFirst,
-  runTabActions,
+  runTabOffer,
   runText,
   saveProblems,
   TAB_NAMES,
@@ -1297,13 +1297,16 @@ export default class BoardTicket extends View {
     if (runs.length === 0) return note(t, "No agent has worked on this ticket yet.");
     const app = { terminals: terminals(), agents: agents() };
     const latest = latestImplementationRun(runs);
-    // Restart and Take over only while the ticket is in an active state (§7.8).
-    const active = inActiveState(this.workflow.data, this.ticket()?.status) === true;
+    // Restart and Take over only while the ticket is in an active state
+    // (§7.8): they wait for the workflow, and say why if it doesn't load.
+    const active = inActiveState(this.workflow.data, this.ticket()?.status);
+    const workflowProblem = active === null ? (this.workflow.error?.message ?? null) : null;
     return v_flex()
       .gap(6)
       .children(
         runs.map((r) => {
           const text = runText(r);
+          const offer = runTabOffer(r, latest, active, workflowProblem);
           const route = goToAgent(r, app);
           const peek = peekCommand(r, app);
           return v_flex()
@@ -1349,9 +1352,17 @@ export default class BoardTicket extends View {
                   .child(text.note),
               ),
             )
-            .when(runTabActions(r, latest, active).length > 0, (el) =>
-              el.child(this.runActions(t, r, runTabActions(r, latest, active))),
-            );
+            .when(offer.note !== null, (el) =>
+              el.child(
+                div()
+                  .id(`run-wait-${r.id}`)
+                  .pl(28)
+                  .text_size(SMALL)
+                  .text_color(offer.error ? t.blocked : t.muted)
+                  .child(offer.note ?? ""),
+              ),
+            )
+            .when(offer.actions.length > 0, (el) => el.child(this.runActions(t, r, offer.actions)));
         }),
       );
   }

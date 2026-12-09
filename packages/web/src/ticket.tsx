@@ -48,7 +48,7 @@ import {
   type Run,
   reviewRounds,
   runsNewestFirst,
-  runTabActions,
+  runTabOffer,
   runText,
   type StatusChange,
   saveProblems,
@@ -221,7 +221,8 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
         {shown === "runs" && (
           <RunsTab
             ticketKey={ticketKey}
-            active={category === "active"}
+            active={workflow.data === null ? null : category === "active"}
+            workflowProblem={workflow.data === null ? (workflow.error?.message ?? null) : null}
             answer={runs.data}
             error={runs.error}
             reload={() => Promise.all([runs.reload(), detail.reload()]).then(() => {})}
@@ -832,14 +833,17 @@ function reachable(run: Run): boolean {
 function RunsTab({
   ticketKey,
   active,
+  workflowProblem,
   answer,
   error,
   reload,
   onSessionEnded,
 }: {
   ticketKey: string;
-  /** Whether the ticket is in an `active` state; false until the workflow is loaded. */
-  active: boolean;
+  /** Whether the ticket is in an `active` state; null until the workflow is loaded. */
+  active: boolean | null;
+  /** Why the workflow couldn't be loaded, if it couldn't. */
+  workflowProblem: string | null;
   answer: { runs: Run[] } | null;
   error: ApiFailure | null;
   reload: () => Promise<void>;
@@ -865,7 +869,7 @@ function RunsTab({
       <ul class="runs" data-testid="runs">
         {runs.map((run) => {
           const line = runText(run);
-          const actions = runTabActions(run, latest, active);
+          const offer = runTabOffer(run, latest, active, workflowProblem);
           return (
             <li key={run.id} class={`run state-${run.state}`}>
               <span class="glyph" aria-hidden="true">
@@ -880,11 +884,20 @@ function RunsTab({
                   Go to agent
                 </a>
               )}
-              {actions.length > 0 && (
+              {offer.note !== null && (
+                <p
+                  class={`run-wait ${offer.error ? "problem" : "muted"}`}
+                  role={offer.error ? "alert" : "status"}
+                  data-testid="run-wait"
+                >
+                  {offer.note}
+                </p>
+              )}
+              {offer.actions.length > 0 && (
                 <RunActions
                   run={run.id}
                   subject={ticketKey}
-                  actions={actions}
+                  actions={offer.actions}
                   onMessage={setActed}
                   reload={reload}
                   onSessionEnded={onSessionEnded}

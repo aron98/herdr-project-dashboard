@@ -81,35 +81,17 @@ export function inboxRunActions(item: {
     : ["take-over", "cancel"];
 }
 
-/**
- * The ticket's latest implementation run (§7.8: runs of other kinds don't
- * count), which the Runs tab and `board run <KEY>` act on. On a tie in
- * `started_at`, the greater id, so every caller picks the same run whatever
- * the order it lists them in.
- */
-export function latestImplementationRun<R extends Pick<Run, "id" | "kind" | "started_at">>(
-  runs: readonly R[],
-): R | undefined {
-  let latest: R | undefined;
-  for (const run of runs) {
-    if (run.kind !== "implement") continue;
-    if (!latest) {
-      latest = run;
-      continue;
-    }
-    const a = Date.parse(run.started_at);
-    const b = Date.parse(latest.started_at);
-    if (a > b || (a === b && run.id > latest.id)) latest = run;
-  }
-  return latest;
-}
+/** The ticket's latest implementation run, the one the Runs tab and `board run <KEY>` act on. */
+export { latestImplementationRun } from "../model/latest-run.ts";
 
 /**
- * The actions the Runs tab offers on a run: only on the ticket's latest
- * implementation run, once it has a terminal (a run still starting can't be
- * acted on) and while it isn't `submitted` or `cancelled`. A run still
- * under way is ended first by each of them. Restart and take over need the
- * ticket in an `active` state (§7.8); out of one, only cancel is offered.
+ * The actions the Runs tab offers on a run, the same as the inbox (§7.8):
+ * only on the ticket's latest implementation run, and not while it is
+ * `submitted` or `cancelled`. A run that is still starting, or under way
+ * without a terminal yet, can't be acted on; one that failed or stopped
+ * before it got a terminal can. A run still under way is ended first by
+ * each action. Restart and take over need the ticket in an `active` state
+ * (§7.8); out of one, only cancel is offered.
  *
  * @param ticketActive Whether the ticket's state is in the `active` category.
  */
@@ -120,8 +102,51 @@ export function runTabActions(
 ): RunAction[] {
   if (latest === undefined || run.id !== latest.id) return [];
   if (run.state === "submitted" || run.state === "cancelled") return [];
-  if (run.terminal === null || run.state === "starting") return [];
+  if (run.state === "starting") return [];
+  const underWay = run.state === "working" || run.state === "blocked";
+  if (underWay && run.terminal === null) return [];
   return ticketActive ? [...RUN_ACTIONS] : ["cancel"];
+}
+
+/** What the Runs tab shows on a run: its actions, and a line when some wait. */
+export interface RunTabOffer {
+  actions: RunAction[];
+  /** Why Restart and Take over aren't offered yet; null when nothing waits. */
+  note: string | null;
+  /** Whether the note says something went wrong. */
+  error: boolean;
+}
+
+/**
+ * The Runs tab's actions on a run ({@link runTabActions}) while the
+ * project's workflow, which says whether the ticket's state is `active`,
+ * may not be loaded. Until it is, no action is offered and a line says so;
+ * if it can't be loaded, the line says why, and only Cancel run, which
+ * doesn't depend on the state, is offered.
+ *
+ * @param ticketActive Whether the ticket's state is `active`; null until the workflow is loaded.
+ * @param workflowProblem Why the workflow couldn't be loaded, if it couldn't.
+ */
+export function runTabOffer(
+  run: Pick<Run, "id" | "state" | "terminal">,
+  latest: Pick<Run, "id"> | undefined,
+  ticketActive: boolean | null,
+  workflowProblem: string | null = null,
+): RunTabOffer {
+  if (ticketActive !== null) {
+    return { actions: runTabActions(run, latest, ticketActive), note: null, error: false };
+  }
+  if (runTabActions(run, latest, true).length === 0)
+    return { actions: [], note: null, error: false };
+  if (workflowProblem === null) {
+    return { actions: [], note: "Loading the project's workflow…", error: false };
+  }
+  const problem = workflowProblem.trim().replace(/[.!?]$/, "");
+  return {
+    actions: runTabActions(run, latest, false),
+    note: `${problem}. Restart and Take over show once the project's workflow loads.`,
+    error: true,
+  };
 }
 
 /** Why the engine refused an action, by its error code (§7.8, §13.3). */
