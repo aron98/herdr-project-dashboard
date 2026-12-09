@@ -248,9 +248,18 @@ export const GlobalConfigSchema = z
         path: ["default_node"],
       });
     } else if (node && !node.roles.includes("worker")) {
+      // A control-only node needs default_node set to a worker: say which.
+      const workers = Object.entries(config.nodes)
+        .filter(([, n]) => n.roles.includes("worker"))
+        .map(([name]) => name);
+      const fix =
+        workers.length === 0
+          ? `add a worker under [nodes.<name>] and set default_node = "<name>"`
+          : `set default_node = ${JSON.stringify(workers[0])}` +
+            (workers.length > 1 ? ` (or another worker: ${workers.slice(1).join(", ")})` : "");
       ctx.addIssue({
         code: "custom",
-        message: `default node ${defaultNode} must have the worker role`,
+        message: `default node ${defaultNode} must have the worker role; ${fix}`,
         path: ["default_node"],
       });
     }
