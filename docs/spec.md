@@ -282,6 +282,10 @@ Tabs:
 5. **History**: status changes, with who made them and when
    (`GET /v1/tickets/:key/history`). A time git can only bound (commits are
    batched, §5.6) reads as `≤ time`: the change was made at or before it.
+   The state a ticket was created in is known only when its first committed
+   version is unchanged since it was created; otherwise (it may have moved
+   before that commit) the first line reads `in <state> when first saved`,
+   at or before that version's time.
 
 Edits on Details and Dependencies are kept until **Save** (or ⌘S), which
 sends the changed fields with `PATCH /v1/tickets/:key`; **Revert** drops
@@ -350,7 +354,10 @@ a tab (`props: {project}`).
   unsaved changes, the editor still follows the project's tickets and
   schedules: a state that gets tickets meanwhile asks where they go before
   it is deleted and keeps its id, and tickets that got into a state the
-  edits take away need a place before saving. When the workflow changes
+  edits take away need a place before saving. Tickets that get there
+  between the last load and the save make the engine refuse it
+  (`unplaced_tickets`, §13.3); the editor then reads the tickets again and
+  asks where they go. Profiles follow the engine's list too. When the workflow changes
   elsewhere meanwhile, the editor says so; saving overwrites that change and
   Revert loads it. Unsaved changes
   are kept while the tab is open and discarded on close after a confirmation
@@ -398,9 +405,12 @@ place when its files change but not through a symlink: after an update the
 person runs `board mods install` again, and it rewrites only the files that
 changed. Running it again changes nothing that is up to date and puts the
 drawer back if it was taken out of the layout install used.
-`--layout <name>` naming another layout moves the drawer: install takes it
-out of the old layout as uninstall would (asking about a clone it made or a
-switch), then adds it to the new one. It never
+`--layout <name>` naming another layout moves the drawer: install first
+checks that the new layout can take it (it exists and reads; for one of
+Herdr's, the person agrees to the clone), then takes it out of the old
+layout as uninstall would (asking about a clone it made or a switch), then
+adds it to the new one. When the new layout can't take it, the old one
+keeps it. It never
 overwrites a mod folder it didn't install, and asks before replacing a
 symlinked one. A no is remembered: install doesn't ask that question again
 (a used key, cloning or switching layouts, a symlinked mod) unless run with
@@ -467,10 +477,11 @@ large screen; the web shows the same graph to look at.
   in place. When the connection drops, a thin bar says so and the page
   reconnects with backoff. The backoff (here and on the Agent page's
   terminal) starts over only after a connection stayed up for 10 s, so an
-  engine that accepts and drops at once isn't retried every second. The
-  first message of every connection, the very
-  first included, reloads the page too, so a change made between the
-  page's first load and the connection isn't missed. One part doesn't
+  engine that accepts and drops at once isn't retried every second. A page
+  connects first and loads its data after the first connection's first
+  message (its hello), once, so no change made in between is missed; when
+  that connection fails, the page loads without it. The first message of
+  every later connection reloads the page too. One part doesn't
   follow the feed: the Settings page's Nodes section loads on open and on
   **Check again**, since each `GET /v1/nodes` asks herdr-core afresh for
   reachability (§13.3) and the feed carries no reachability changes.
@@ -2494,9 +2505,14 @@ with the author `human`:
   deleted states go, as the workflow editor chose (§3.1): an object from a
   state id the new workflow doesn't have to one it has. It answers as `GET`
   does, plus `moved`: the tickets moved because their state no longer exists
-  (`{ ticket, from, to }`), to the state `moves` names for theirs, else to
-  the first `todo` state, each committed as `system` with a `state_removed`
-  notice (§11). An effective workflow that doesn't validate is a 400
+  (`{ ticket, from, to }`), to the state `moves` names for theirs, else
+  (without `moves`) to the first `todo` state, each committed as `system`
+  with a `state_removed` notice (§11). When `moves` is given, every state
+  taken away that tickets are in must be in it: a ticket that got into such
+  a state after the editor last read the tickets isn't moved where nobody
+  chose; the `PUT` is a 409 `unplaced_tickets` naming the states and their
+  tickets (`states`, and `problems` with `field` under `moves`), and nothing
+  changes. An effective workflow that doesn't validate is a 400
   `invalid_workflow` with the problems; so is a move from a state the
   workflow still has, or to one it doesn't (`field` under `moves`). A change that would move
   tickets while `runtime/inbox.json` is invalid is a 409 `invalid_file`,
