@@ -54,6 +54,23 @@ use your own nodes.
 | **R: remote control** | `homelab`: control and worker, always on. `gpu-box`: worker, reachable from `homelab` only. `laptop`: client only. `phone`: client only (M11). | herdr-core on `homelab` and `gpu-box`; SSH with a key from `laptop` to `homelab` and from `homelab` to `gpu-box`; lingering on `homelab` (Linux); a private network between all of them (Tailscale, or a LAN with a TLS certificate, spec §13.1) |
 | **O: omac** | As W, with omac and omac-herdr on the worker | `board-bridge` installed on the worker; an omac model for each profile |
 
+**Workers:** every node that runs agents (the `worker` role, the control
+node too when it has it) needs, besides herdr-core (spec §4.3):
+
+- the `board` CLI on the **non-interactive** `PATH` that herdr-core runs
+  agents with (`board nodes setup --on <worker>` installs it to
+  `~/.local/bin/board` and says whether that folder is on it);
+- a git identity (`git config --global user.name` and `user.email`), or
+  `[nodes.<name>] git_author = "Name <email>"` in the engine's config;
+- the coding agent logged in, and trusting the folders under
+  `worktree_root` (or the agent stops at its trust question);
+- the clock in sync (NTP), for agents on AWS-signed connections (Amazon
+  Bedrock);
+- a way to the engine's API (`public_url` or the node's `engine_url`).
+
+`board engine status` lists workers that aren't ready, and the engine
+starts no run on them until they are.
+
 **Agents:** a real coding agent CLI (for example `claude`) for each profile
 the milestone uses (implementer, reviewer, planner), configured in
 `~/.config/herdr-board/config.toml` (spec §12.1). Where the checklist asks
@@ -554,6 +571,14 @@ profiles configured on `homelab`. `project.toml` as in §3
       `allow_public_bind`) and with plain HTTP on a private address outside
       `100.64.0.0/10`, and serves HTTPS with `tls_cert` and `tls_key`
       (spec §13.1). `[M10-a]`
+- [ ] Before `gpu-box` has `board`, `board engine status` lists it as not
+      ready ("board isn't on the PATH …") and a ticket labelled
+      `node:gpu-box` waits with a "node not ready" inbox item. `board nodes
+      setup --on gpu-box` from the laptop (through the SSH entry `board
+      nodes connect` added) installs `board` built for `gpu-box`'s platform
+      and reports its `PATH` and git identity; once both are fixed, the next
+      node check finds it ready and the ticket starts there (spec §4.3).
+      `[M10-b]`
 - [ ] Create a schedule due in a few minutes with `spawn_into = "refined"`
       and a template with the label `node:gpu-box`, then close the laptop.
       `[M10-b]`

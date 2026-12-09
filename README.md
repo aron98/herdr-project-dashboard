@@ -39,7 +39,7 @@ bun run typecheck   # TypeScript, strict
 bun test
 bun run bench       # read endpoints at 50 projects and 5,000 tickets (spec N1, N5)
 bun run test:web    # web board in Chromium, Firefox and WebKit (Playwright)
-bun run build:binaries  # compile board-engine for Linux x64, Linux arm64, macOS arm64
+bun run build:binaries  # compile board-engine and board for Linux x64, Linux arm64, macOS arm64
 bun packages/cli/main.ts --help   # the board CLI from a checkout
 ```
 
@@ -56,6 +56,28 @@ single-node setup there: it stops the local engine and copies the data
 folder (git history and `runtime/`), the global `workflow.toml` and the
 settings of `config.toml` before starting the engine on the node.
 
+### Workers
+
+A worker runs agents, and the engine starts a run there only once its node
+check finds the worker ready (spec §4.3). Each worker needs:
+
+- **herdr-core**, known to the control node's (`hc machine add <worker>` on
+  the control node), and SSH with a key from the control node to it;
+- **the `board` CLI** on the `PATH` that herdr-core runs agents with there
+  (a non-interactive one): every agent submits with it.
+  `board nodes setup --on <worker>` compiles it for the worker's platform
+  from the checkout (or takes `--bin`), copies it to `~/.local/bin/board`
+  there and says whether that folder is on the `PATH`;
+- **a git identity** (`user.name` and `user.email`), or one given to its
+  runs in the engine's config: `[nodes.<name>] git_author = "Name <email>"`;
+- **the coding agent** of each profile (for example `claude`), logged in,
+  and trusting the folders under `worktree_root` so it starts without asking;
+- **a clock in sync** (NTP), where agents sign requests with it (AWS-signed
+  connections, such as models on Amazon Bedrock, fail with a skewed clock);
+- **a way to the engine's API** (`public_url`, or the node's `engine_url`).
+
+`board engine status` lists the workers that aren't ready, and why.
+
 `bun run bench` generates a data folder of 50 projects and 5,000 tickets
 (`packages/engine/perf/fixture.ts`), starts the engine on it and times every
 read endpoint; it fails when an endpoint's p95 reaches 50 ms or the engine's
@@ -68,12 +90,14 @@ with an empty temporary data folder; install the browsers once with
 in memory and `bun build --compile` embeds it in the binary, so there is no
 separate build step.
 
-`bun run build:binaries` compiles the engine (`packages/engine/bin.ts`) with
-`bun build --compile` into `dist/board-engine-<os>-<arch>`; `--target
-linux-x64` builds one, `--tag v0.10.0` sets the version it reports. Pushing a
-`v*` tag runs the [release workflow](.github/workflows/release.yml), which
-checks, builds and attaches the three binaries and a `SHA256SUMS` file to the
-tag's GitHub release. The workflow never creates tags.
+`bun run build:binaries` compiles the engine (`packages/engine/bin.ts`) and
+the CLI (`packages/cli/main.ts`) with `bun build --compile` into
+`dist/board-engine-<os>-<arch>` and `dist/board-<os>-<arch>`; `--target
+linux-x64` builds one platform, `--program board` one program, `--tag
+v0.10.0` sets the version they report. Pushing a `v*` tag runs the
+[release workflow](.github/workflows/release.yml), which checks, builds and
+attaches the six binaries and a `SHA256SUMS` file to the tag's GitHub
+release. The workflow never creates tags.
 
 The layout follows the [implementation plan, §2](docs/implementation-plan.md#2-repository-layout).
 
