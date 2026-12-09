@@ -28,6 +28,7 @@ import { MODS_USAGE, modsCommand } from "./commands/mods.ts";
 import { NODES_USAGE, nodesCommand } from "./commands/nodes.ts";
 import { SETUP_USAGE } from "./commands/nodes-setup.ts";
 import { REVIEW_USAGE, reviewCommand } from "./commands/review.ts";
+import { RUN_USAGE, runCommand } from "./commands/run.ts";
 import { SCHEDULE_USAGE, scheduleCommand } from "./commands/schedule.ts";
 import { SUBMIT_USAGE, submitCommand } from "./commands/submit.ts";
 import { TOKEN_USAGE, tokenCommand } from "./commands/token.ts";
@@ -49,6 +50,7 @@ Commands:
   draft submit | show | accept | discard
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
   attach <KEY>               The ticket's agent terminal here (ctrl+\\ detaches)
+  run restart | cancel | take-over <run|KEY>  Act on a run, or a ticket's latest
   nodes connect              Show the workers' agents in the Herdr app here
   nodes setup --on <host>    Put board on a worker; check what its runs need
   review submit <KEY> --file …  Submit a review (a review run's agent)
@@ -74,6 +76,7 @@ const COMMANDS: Record<string, Command> = {
   schedule: scheduleCommand,
   submit: submitCommand,
   attach: attachCommand,
+  run: runCommand,
   nodes: nodesCommand,
   plan: planCommand,
   draft: draftCommand,
@@ -124,6 +127,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   },
   submit: { usage: SUBMIT_USAGE },
   attach: { usage: ATTACH_USAGE },
+  run: { usage: RUN_USAGE, subcommands: subs(["restart", "cancel", "take-over"], RUN_USAGE) },
   nodes: { usage: NODES_USAGE, subcommands: { connect: NODES_USAGE, setup: SETUP_USAGE } },
   plan: { usage: PLAN_USAGE },
   draft: {
