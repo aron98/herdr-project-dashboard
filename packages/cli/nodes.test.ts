@@ -9,7 +9,13 @@ import { join } from "node:path";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import { terminalAsk } from "./commands/mods.ts";
-import { configuredHosts, parseTarget, sshEntry, unsafeSshValue } from "./commands/nodes.ts";
+import {
+  configuredHosts,
+  parseTarget,
+  sshEntry,
+  unsafeConfigValue,
+  unsafeSshValue,
+} from "./commands/nodes.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 
@@ -252,8 +258,46 @@ test("a machine name or target that could read as an option or a new line is ski
   expect(t.hcAdds()).toEqual(["gpu-box gpu-box"]);
 });
 
+test('a machine name that would be a Host pattern, or a %/" in the host or user, is skipped (§7.10)', async () => {
+  const t = cli({
+    nodes: [
+      { node: "homelab", roles: ["control", "worker"], ssh: null },
+      { node: "a", roles: ["worker"], ssh: { host: "*", target: "a", via: false } },
+      { node: "b", roles: ["worker"], ssh: { host: "!x", target: "b", via: false } },
+      { node: "c", roles: ["worker"], ssh: { host: "a,b", target: "c", via: false } },
+      { node: "d", roles: ["worker"], ssh: { host: "d", target: "%h.example", via: false } },
+      { node: "e", roles: ["worker"], ssh: { host: "e", target: '"x"@e', via: false } },
+      {
+        node: "gpu-box",
+        roles: ["worker"],
+        ssh: { host: "gpu-box", target: "dev@[fd00::7]:2222", via: false },
+      },
+    ],
+    answers: [true, true],
+  });
+  expect(await t.run()).toBe(0);
+  for (const node of ["a", "b", "c", "d", "e"])
+    expect(t.text()).toContain(`${node}: skipped, its `);
+  const config = await readConfig();
+  expect(config).toContain("Host gpu-box\n  HostName fd00::7\n  User dev\n  Port 2222\n");
+  expect(config).not.toMatch(/Host [*!]|Host a,b|%|"/);
+  expect(t.hcAdds()).toEqual(["gpu-box gpu-box"]);
+});
+
+test("unsafeConfigValue", () => {
+  expect(unsafeConfigValue("gpu-box.lan", "name")).toBeUndefined();
+  expect(unsafeConfigValue("fd00::7", "host")).toBeUndefined();
+  expect(unsafeConfigValue("dev@[::1]:22", "jump")).toBeUndefined();
+  for (const name of ["*", "?x", "!x", "a,b", "%h", '"a"', "a:b"]) {
+    expect(unsafeConfigValue(name, "name")).toContain("has characters other than");
+  }
+  expect(unsafeConfigValue("%h", "host")).toContain("has characters other than");
+  expect(unsafeConfigValue("a,b", "jump")).toContain("has characters other than");
+  expect(unsafeConfigValue("-x", "name")).toBe("starts with -");
+});
+
 test("a --jump that could read as an option or a new line is refused", async () => {
-  for (const jump of ["-oProxyCommand=x", "homelab\nHost *"]) {
+  for (const jump of ["-oProxyCommand=x", "homelab\nHost *", "homelab,evil", "%h"]) {
     const t = cli({ args: ["--jump", jump] });
     expect(await t.run()).not.toBe(0);
     expect(t.err.join("\n")).toContain("the control node's SSH host");
