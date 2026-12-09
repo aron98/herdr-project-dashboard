@@ -15,6 +15,7 @@ import {
   serverErrorHook,
   startServer,
 } from "./server.ts";
+import { selfSignedCertificate } from "./tls.test-helpers.ts";
 import { TlsError } from "./tls.ts";
 
 const TOKEN = "test-token-0123456789";
@@ -262,33 +263,7 @@ describe("TLS", () => {
 
   beforeAll(async () => {
     tlsDir = await tempDir();
-    cert = join(tlsDir, "cert.pem");
-    key = join(tlsDir, "key.pem");
-    // A throwaway self-signed certificate; no private key is kept in the repository.
-    const openssl = Bun.spawnSync(
-      [
-        "openssl",
-        "req",
-        "-x509",
-        "-newkey",
-        "ec",
-        "-pkeyopt",
-        "ec_paramgen_curve:prime256v1",
-        "-nodes",
-        "-keyout",
-        key,
-        "-out",
-        cert,
-        "-days",
-        "1",
-        "-subj",
-        "/CN=localhost",
-        "-addext",
-        "subjectAltName=IP:127.0.0.1",
-      ],
-      { stderr: "pipe" },
-    );
-    if (openssl.exitCode !== 0) throw new Error(`openssl: ${openssl.stderr.toString()}`);
+    ({ cert, key } = await selfSignedCertificate(tlsDir));
   });
   afterAll(async () => {
     await removeDir(tlsDir);
