@@ -37,6 +37,7 @@ import {
   movedText,
   moveTargets,
   moveTo,
+  needsTicketReload,
   newBoxPosition,
   ownTab,
   placeTickets,
@@ -258,6 +259,19 @@ describe("props and loading", () => {
     });
     expect(saveProblems(error)).toEqual(["moves.qa: nope", "whole"]);
     expect(saveProblems(new Error("offline"))).toEqual(["offline"]);
+  });
+
+  test("a save refused for tickets with no place reads the tickets again", () => {
+    const error = new BoardApiError(409, "unplaced_tickets", "tickets have no place", {
+      states: { triage: ["DASH-1"] },
+      problems: [{ field: "moves.triage", message: "DASH-1 is in triage: choose where it goes" }],
+    });
+    expect(needsTicketReload(error)).toBe(true);
+    expect(saveProblems(error)).toEqual([
+      "moves.triage: DASH-1 is in triage: choose where it goes",
+    ]);
+    expect(needsTicketReload(new BoardApiError(400, "invalid_workflow", "no"))).toBe(false);
+    expect(needsTicketReload(new Error("offline"))).toBe(false);
   });
 
   test("the moves of a save, for its toast", () => {

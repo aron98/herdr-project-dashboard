@@ -290,6 +290,18 @@ export function saveProblems(error) {
 }
 
 /**
+ * Whether the engine refused a save because tickets are in states the edits
+ * take away with no place chosen (`unplaced_tickets`, §13.3): tickets that
+ * got there after the editor last read them. The editor reads the tickets
+ * again, and then asks where they go.
+ *
+ * @param {unknown} error
+ */
+export function needsTicketReload(error) {
+  return /** @type {{ code?: unknown } | null} */ (error)?.code === "unplaced_tickets";
+}
+
+/**
  * The text of the moves a save makes (`moved` of the `PUT`), for its toast.
  *
  * @param {{ ticket: string; from: string; to: string }[] | undefined} moved

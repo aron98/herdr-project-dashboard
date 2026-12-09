@@ -618,10 +618,11 @@ function detail(store: Store, slug: string, ticket: Ticket) {
 
 /**
  * The `moves` of a workflow `PUT` (§13.3): deleted state id → the state its
- * tickets go to, as the workflow editor chose them (§3.1). Optional.
+ * tickets go to, as the workflow editor chose them (§3.1). Optional; when
+ * given, every state taken away that tickets are in must be in it.
  */
-function chosenMoves(value: unknown): Record<string, string> {
-  if (value === undefined || value === null) return {};
+function chosenMoves(value: unknown): Record<string, string> | undefined {
+  if (value === undefined || value === null) return undefined;
   const entries = typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : null;
   if (entries === null || entries.some(([, to]) => typeof to !== "string")) {
     throw invalid("invalid_workflow", "the ticket moves are invalid", [

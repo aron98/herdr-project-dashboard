@@ -62,6 +62,7 @@ import {
   movedText,
   moveTargets,
   moveTo,
+  needsTicketReload,
   newBoxPosition,
   ownTab,
   placeTickets,
@@ -399,6 +400,12 @@ export default class WorkflowEditorView extends View {
       } catch (error) {
         this.saveErrors = saveProblems(error);
         this.message = { text: "The engine refused the workflow", error: true };
+        // Tickets got into a state the edits take away since the last load:
+        // read them again, so the editor asks where they go.
+        if (slug === this.slug && needsTicketReload(error)) {
+          await this.tickets.reload();
+          this.sync();
+        }
       } finally {
         this.saving = false;
         cx.notify();
