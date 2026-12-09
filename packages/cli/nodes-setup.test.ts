@@ -9,7 +9,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/p
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ENGINE_VERSION } from "@herdr-board/engine";
-import type { SetupResult } from "./commands/nodes-setup.ts";
+import { runningCompiled, type SetupResult } from "./commands/nodes-setup.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 
@@ -67,7 +67,7 @@ async function boardBinary(version: string, extra = ""): Promise<string> {
 
 const node = (path: string) => join(nodeHome, path);
 
-function cli(args: string[], json = false) {
+function cli(args: string[], json = false, compiled = false) {
   const out: string[] = [];
   const err: string[] = [];
   const ran: (readonly string[])[] = [];
@@ -122,6 +122,7 @@ function cli(args: string[], json = false) {
       out: (t) => out.push(t),
       err: (t) => err.push(t),
       exec,
+      compiled,
       // `bun build`, through the real compileBoard: it writes a pretend binary.
       spawnBuild: (argv, options) => {
         built.push(argv);
@@ -221,6 +222,23 @@ describe("board nodes setup --on <host>", () => {
     expect(t.err.join("\n")).toContain("no board build for gpu-box (FreeBSD amd64)");
     expect(t.built).toEqual([]);
     expect(t.ran.some((a) => a[0] === "scp")).toBe(false);
+  });
+
+  test("a compiled board without --bin says to give one, and compiles nothing", async () => {
+    const t = cli([], false, true);
+    expect(await t.run()).toBe(1);
+    const said = t.err.join("\n");
+    expect(said).toContain("this board is a compiled binary");
+    expect(said).toContain("--bin");
+    expect(said).toContain("board-linux-arm64");
+    expect(t.built).toEqual([]);
+    expect(t.ran.some((a) => a[0] === "scp")).toBe(false);
+    // With --bin it works as from a checkout.
+    expect(await cli(["--bin", await boardBinary("1.0.0")], false, true).run()).toBe(0);
+  });
+
+  test("from a checkout, board isn't a compiled binary", () => {
+    expect(runningCompiled()).toBe(false);
   });
 
   test("needs --on, and refuses a host that reads as an ssh option", async () => {

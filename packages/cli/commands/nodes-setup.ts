@@ -115,6 +115,12 @@ export async function nodesSetup(argv: readonly string[], context: CliContext): 
     if (given !== undefined) {
       bin = resolve(context.cwd, expandHome(given, context.home));
     } else {
+      if (context.compiled ?? runningCompiled()) {
+        throw new CliError(
+          `this board is a compiled binary, so it can't compile board for ${name} (${target}); ` +
+            `give it one with --bin: the board-${target} binary of a release, or one from bun run build:binaries`,
+        );
+      }
       say(`Compiling board ${ENGINE_VERSION} for ${target} …`);
       outdir = await mkdtemp(join(tmpdir(), "board-cli-"));
       bin = await compileBoard(target, outdir, context.spawnBuild);
@@ -223,6 +229,16 @@ async function installBoard(
     `${installedSha256 ? "Replaced" : "Copied"} ~/${BOARD_BIN} on ${node.name} (version ${version})`,
   );
   return { version, copied: true };
+}
+
+/**
+ * Whether this process is a compiled Bun binary: its modules are then in
+ * Bun's embedded file system (`/$bunfs/…`, or `B:/~BUN/…` on Windows), and
+ * `process.execPath` is that binary, not Bun.
+ */
+export function runningCompiled(): boolean {
+  const path = import.meta.path.replaceAll("\\", "/");
+  return path.startsWith("/$bunfs/") || path.includes("/~BUN/");
 }
 
 /**

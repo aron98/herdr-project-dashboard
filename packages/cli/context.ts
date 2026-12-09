@@ -45,6 +45,12 @@ export interface CliContext {
    */
   spawnBuild?: BuildOptions["spawn"];
   /**
+   * Whether this `board` is a compiled binary (a release, or
+   * `bun run build:binaries`) rather than run by Bun from a checkout; it
+   * then can't compile anything. Found out by default; tests may pretend.
+   */
+  compiled?: boolean;
+  /**
    * Adds a machine to this machine's herdr-core (`hc machine add`, through
    * the adapter); resolves with the exit code. Tests pass a fake.
    */

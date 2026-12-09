@@ -167,6 +167,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.cloneWaitMs !== undefined ? { cloneWaitMs: options.cloneWaitMs } : {}),
     ...(options.exec ? { exec: options.exec } : {}),
     ...(options.spawnBuild ? { spawnBuild: options.spawnBuild } : {}),
+    ...(options.compiled !== undefined ? { compiled: options.compiled } : {}),
     ...(options.addMachine ? { addMachine: options.addMachine } : {}),
     ...(options.terminal ? { terminal: options.terminal } : {}),
     ...(options.webSocket ? { webSocket: options.webSocket } : {}),
