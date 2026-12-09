@@ -15,6 +15,7 @@ import {
   expectNoSidewaysScroll,
   isPhone,
   open,
+  quietInbox,
   read,
   seed,
   signIn,
@@ -33,6 +34,19 @@ const BODY = [
   "- [x] It is fast",
   "",
 ].join("\n");
+
+// No test here looks at toasts; other tests' inbox items would toast over
+// the buttons these tests click (on phones, toasts sit at the bottom).
+test.beforeEach(async ({ page }) => {
+  await quietInbox(page);
+});
+
+// The page reloads its ticket on every change any test makes, so a routed
+// request can still be in flight when a test ends; its handler must not then
+// fail the worker.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
 
 interface Detail {
   ticket: { key: string; title: string; status: string; labels?: string[] };
