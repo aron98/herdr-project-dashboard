@@ -425,17 +425,20 @@ async function installLayout(
     installedJson = null;
   }
 
+  let target: Target | undefined;
   if (record.layout !== undefined) {
-    // `--layout` naming another layout moves the drawer there: uninstall takes
-    // it out of the old one (asking about a clone or a switch, as uninstall
-    // does), and the rest of this function adds it to the new one.
+    // `--layout` naming another layout moves the drawer there: once the new
+    // layout is known to take it (and a clone of one of Herdr's is agreed
+    // to), uninstall takes it out of the old one (asking about a clone or a
+    // switch, as uninstall does), and the rest of this function adds it to
+    // the new one.
     const wanted =
       options.layout === undefined
         ? record.layout.name
         : isShipped(options.layout, installedJson)
           ? cloneName(options.layout)
           : options.layout;
-    if (wanted === record.layout.name) {
+    if (wanted === record.layout.name || options.layout === undefined) {
       // The layout an earlier install used keeps the drawer, and its record
       // keeps what uninstall must undo (a clone, a switch), even when the
       // drawer was taken out since. Only a layout that is gone is forgotten.
@@ -443,6 +446,11 @@ async function installLayout(
       delete record.layout;
     } else {
       const from = record.layout.name;
+      target = await chooseTarget(options, record, options.layout, installedJson, fail);
+      if (target === undefined) {
+        options.log(`- the pulse drawer: stays in the layout ${from}`);
+        return;
+      }
       options.log(`- the pulse drawer: moving it from the layout ${from} to ${options.layout}`);
       await uninstallLayout(options, record, fail);
       if (record.layout !== undefined) {
@@ -452,37 +460,20 @@ async function installLayout(
     }
   }
 
-  const shown = options.layout ?? (await shownLayout(options));
-
-  if (!isShipped(shown, installedJson)) {
-    await addToLayout(options, record, shown, fail);
-    return;
-  }
-
-  const declined = record.declined?.layouts ?? [];
-  const notAdded =
-    "- the pulse drawer: not added (run again with --layout <your layout> to pick one";
-  if (declined.includes(shown) && !options.askAgain) {
-    options.log(`${notAdded}; ${ASKED_BEFORE})`);
-    return;
-  }
-  const clone = cloneName(shown);
-  const clonePath = layoutPath(options.appHome, clone);
-  const exists = existsSync(clonePath);
-  const yes = await options.ask(
-    exists
-      ? `Herdr's "${shown}" layout is read-only. Add the pulse drawer to your layout "${clone}" and switch to it?`
-      : `Herdr's "${shown}" layout is read-only, so the pulse drawer goes into a personal copy. ` +
-          `Clone it as "${clone}" (layout.clone), add the drawer there and switch to it?`,
+  target ??= await chooseTarget(
+    options,
+    record,
+    options.layout ?? (await shownLayout(options)),
+    installedJson,
+    fail,
   );
-  if (yes !== undefined) {
-    const rest = declined.filter((name) => name !== shown);
-    setDeclined(record, "layouts", yes ? rest : [...rest, shown]);
-  }
-  if (!yes) {
-    options.log(`${notAdded})`);
+  if (target === undefined) return;
+  if (target.kind === "own") {
+    await addToLayout(options, record, target.name, fail);
     return;
   }
+  const { shown, clone, exists } = target;
+  const clonePath = layoutPath(options.appHome, clone);
 
   if (exists) {
     if (!(await addToLayout(options, record, clone, fail))) return;
@@ -528,6 +519,74 @@ async function installLayout(
   } catch (error) {
     fail(`layout ${clone}: ${error instanceof Error ? error.message : error}`);
   }
+}
+
+/**
+ * Where the drawer goes: the person's own layout, or a clone of one of
+ * Herdr's read-only layouts.
+ */
+type Target =
+  | { kind: "own"; name: string }
+  | { kind: "clone"; shown: string; clone: string; exists: boolean };
+
+/**
+ * Sees that the layout `shown` can take the drawer, before anything changes:
+ * the person's own layout must be there and parse; for one of Herdr's, the
+ * person must agree to the clone (asked here), and the clone, or the layout
+ * it is made from, must parse. Undefined, having said why, when it can't.
+ */
+async function chooseTarget(
+  options: ModsOptions,
+  record: InstallRecord,
+  shown: string,
+  installedJson: Record<string, unknown> | null,
+  fail: (message: string) => void,
+): Promise<Target | undefined> {
+  const readable = async (name: string): Promise<boolean> => {
+    const path = layoutPath(options.appHome, name);
+    const text = await readText(path);
+    if (text === null) {
+      fail(`there is no layout ${name} (${path})`);
+      return false;
+    }
+    try {
+      parseLayout(text, name);
+      return true;
+    } catch (error) {
+      fail(`layout ${name}: ${error instanceof Error ? error.message : error}`);
+      return false;
+    }
+  };
+
+  if (!isShipped(shown, installedJson)) {
+    return (await readable(shown)) ? { kind: "own", name: shown } : undefined;
+  }
+
+  const declined = record.declined?.layouts ?? [];
+  const notAdded =
+    "- the pulse drawer: not added (run again with --layout <your layout> to pick one";
+  if (declined.includes(shown) && !options.askAgain) {
+    options.log(`${notAdded}; ${ASKED_BEFORE})`);
+    return undefined;
+  }
+  const clone = cloneName(shown);
+  const exists = existsSync(layoutPath(options.appHome, clone));
+  if (!(await readable(exists ? clone : shown))) return undefined;
+  const yes = await options.ask(
+    exists
+      ? `Herdr's "${shown}" layout is read-only. Add the pulse drawer to your layout "${clone}" and switch to it?`
+      : `Herdr's "${shown}" layout is read-only, so the pulse drawer goes into a personal copy. ` +
+          `Clone it as "${clone}" (layout.clone), add the drawer there and switch to it?`,
+  );
+  if (yes !== undefined) {
+    const rest = declined.filter((name) => name !== shown);
+    setDeclined(record, "layouts", yes ? rest : [...rest, shown]);
+  }
+  if (!yes) {
+    options.log(`${notAdded})`);
+    return undefined;
+  }
+  return { kind: "clone", shown, clone, exists };
 }
 
 function parses(text: string | null, name: string): boolean {
