@@ -64,7 +64,7 @@ import { CANCEL_QUESTION, type DecidedTicket, decisionNote } from "./decision.ts
 import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
-import { agentPath, boardPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
+import { agentPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
 import { type RunActionMessage, RunActionNote, RunActions } from "./run-actions.tsx";
 import type { WorkflowAnswer } from "./workflow.ts";
 import "./ticket.css";
