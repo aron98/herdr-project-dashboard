@@ -8,7 +8,6 @@
  * and the person's comment (§7.5, §7.7).
  */
 import {
-  chooseNode,
   isRunInProgress,
   latestDecision,
   latestReview,
@@ -16,12 +15,11 @@ import {
   type Run,
   reworkNeeded,
 } from "@herdr-board/core";
-import { canTakeRuns } from "../nodes/service.ts";
 import type { Store } from "../store/store.ts";
 import { effectiveSettings } from "../views/settings.ts";
 import { killAgent } from "./actions.ts";
-import { capacityFor, type DispatchCandidate, findNode } from "./placement.ts";
-import type { ReviewPlanOptions } from "./review.ts";
+import { capacityFor, type DispatchCandidate } from "./placement.ts";
+import { type ReviewPlanOptions, runNode } from "./review.ts";
 import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 /** A ticket whose rework run can start now, where and with which profile. */
@@ -47,7 +45,7 @@ export function planRework(
   project: Project,
   options: ReviewPlanOptions,
 ): ReworkCandidate | undefined {
-  const { topology, reachability } = options;
+  const { topology } = options;
   const settings = effectiveSettings(store, project);
   const runs = store.runs().filter((r) => r.project === project.slug);
   const reviews = store.reviews(project.slug);
@@ -69,14 +67,9 @@ export function planRework(
         (best, r) => (best === undefined || r.started_at >= best.started_at ? r : best),
         undefined,
       );
-    const node = findNode(
-      topology,
-      implementation?.node ?? chooseNode(ticket, project, store.global).node,
-    );
-    if (!node?.roles.includes("worker")) continue;
-    const seen = reachability?.nodes.find((n) => n.node === node.name);
-    if (!seen || !canTakeRuns(seen)) continue;
     const ids = new Set(replaced.map((r) => r.id));
+    const node = runNode(store, project, ticket, options, "implement", ids);
+    if (!node) continue;
     if (capacityFor(store, topology, project, "implement", undefined, ids) !== true) continue;
     if (capacityFor(store, topology, project, "implement", node.name, ids) !== true) continue;
     return {

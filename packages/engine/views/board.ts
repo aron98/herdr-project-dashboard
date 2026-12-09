@@ -30,7 +30,7 @@ import {
   type Ticket,
   unfinishedDependencies,
 } from "@herdr-board/core";
-import { NODE_NOTICE_REASONS } from "../dispatch/placement.ts";
+import { isNodeNoticeReason } from "../dispatch/placement.ts";
 import type { Store } from "../store/store.ts";
 
 export function board(store: Store, project: Project, now: Date): Board {
@@ -135,18 +135,19 @@ function overdue(due: string | null | undefined, now: Date): boolean {
 }
 
 /**
- * The "node unreachable" and "node not ready" notices (§7.3) still open, by ticket: raised in the
- * state the ticket is still in. The dispatcher drops them when the node can
- * take the ticket again.
+ * The notices about a ticket's node (§7.3) still open, by ticket: "node
+ * unreachable", "node not ready", or one naming a capability no node that
+ * can take the ticket has, raised in the state the ticket is still in. The
+ * dispatcher drops them when a node can take the ticket again.
  */
-function nodeWarningsOf(
+export function nodeWarningsOf(
   store: Store,
   project: string,
   byKey: ReadonlyMap<string, Ticket>,
 ): Map<string, string> {
   const result = new Map<string, string>();
   for (const notice of store.inbox().notices ?? []) {
-    if (notice.kind !== "agent_stopped" || !NODE_NOTICE_REASONS.has(notice.reason ?? "")) continue;
+    if (notice.kind !== "agent_stopped" || !isNodeNoticeReason(notice.reason)) continue;
     if (notice.project !== project || notice.status !== byKey.get(notice.ticket)?.status) continue;
     result.set(notice.ticket, notice.reason ?? "");
   }

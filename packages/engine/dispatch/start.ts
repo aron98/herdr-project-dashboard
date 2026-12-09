@@ -337,12 +337,24 @@ function promptContext(store: Store, project: Project, ticket: Ticket): PromptCo
   };
 }
 
-/** Other names a project's `[nodes.*]` may use for the node: `self` and the name as chosen. */
+/**
+ * Other names a project's `[nodes.*]` may use for the node: `self` and the
+ * name as chosen, when that names the same node (a run placed for its
+ * capabilities, §7.3, may go to another node than the one chosen).
+ */
 export function nodeAliases(topology: Topology, node: NodeSpec, chosen: string): string[] {
   const aliases = new Set<string>();
-  if (chosen !== node.name) aliases.add(chosen);
+  if (chosen !== node.name && sameNode(topology, chosen, node)) aliases.add(chosen);
   if (node === topology.control && node.name !== SELF_NODE) aliases.add(SELF_NODE);
   return [...aliases];
+}
+
+function sameNode(topology: Topology, name: string, node: NodeSpec): boolean {
+  try {
+    return topology.node(name) === node;
+  } catch {
+    return false;
+  }
 }
 
 /** The ticket of a restarted run, if it is still in `state`; throws otherwise. */

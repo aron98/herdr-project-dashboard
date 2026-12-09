@@ -10,7 +10,7 @@ import { isRunInProgress } from "../metrics/index.ts";
 import { SELF_NODE } from "../model/config.ts";
 import type { Review } from "../model/review.ts";
 import type { Run, RunKind } from "../model/run.ts";
-import { NODE_LABEL_PREFIX, type Ticket } from "../model/ticket.ts";
+import { NEEDS_LABEL_PREFIX, NODE_LABEL_PREFIX, type Ticket } from "../model/ticket.ts";
 import { canTransition, type TransitionContext } from "../workflow/transitions.ts";
 
 export * from "./review.ts";
@@ -128,7 +128,12 @@ export function readyTickets(
 
 // ── Choosing the node (§7.3) ──────────────────────────────────────────────────
 
-export type NodeSource = "label" | "project" | "global";
+/**
+ * Which rule chose a node (§7.3): a `node:` label, the project's or the
+ * global `default_node`, or, when the default node lacks a required
+ * capability, the first worker that has them all (`capability`).
+ */
+export type NodeSource = "label" | "project" | "global" | "capability";
 
 export interface NodeChoice {
   /** The node's name as given (`self` names the control node). */
@@ -158,6 +163,37 @@ export function chooseNode(
   if (labelled !== undefined) return { node: labelled, source: "label" };
   if (project.default_node !== undefined) return { node: project.default_node, source: "project" };
   return { node: global?.default_node ?? SELF_NODE, source: "global" };
+}
+
+// ── Capabilities (§4.3, §7.3) ─────────────────────────────────────────────────
+
+/** The capabilities a ticket's `needs:<capability>` labels name, in label order. */
+export function ticketNeeds(ticket: Pick<Ticket, "labels">): string[] {
+  return (ticket.labels ?? [])
+    .filter((l) => l.startsWith(NEEDS_LABEL_PREFIX))
+    .map((l) => l.slice(NEEDS_LABEL_PREFIX.length));
+}
+
+/** Requirements that add up (§7.3): every capability of every list, each once, in order. */
+export function combineRequirements(
+  ...lists: readonly (readonly string[] | undefined)[]
+): string[] {
+  return [...new Set(lists.flatMap((l) => l ?? []))];
+}
+
+/** The required capabilities a node with `capabilities` lacks, in the order required. */
+export function missingCapabilities(
+  capabilities: readonly string[] | undefined,
+  required: readonly string[],
+): string[] {
+  const has = new Set(capabilities ?? []);
+  return required.filter((c) => !has.has(c));
+}
+
+/** Capabilities as a list for a message: `a`, `a and b`, `a, b and c`. */
+export function capabilityList(capabilities: readonly string[]): string {
+  if (capabilities.length <= 1) return capabilities.join("");
+  return `${capabilities.slice(0, -1).join(", ")} and ${capabilities.at(-1)}`;
 }
 
 // ── Capacity (§7.4) ───────────────────────────────────────────────────────────

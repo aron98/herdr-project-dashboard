@@ -291,3 +291,17 @@ export function ticketViewAffects(loaded) {
     return detail === undefined || ("project" in change && change.project === detail.project);
   };
 }
+
+/**
+ * Which changes make the dialog reload the ticket itself: those of
+ * {@link ticketViewAffects}, and inbox changes, since the ticket's
+ * `node_warning` (why its run waits for a node, §7.3) comes from the
+ * inbox's notices.
+ *
+ * @param {() => { project: string } | undefined} loaded The loaded ticket, if any.
+ * @returns {(change: import("./lib/contract.js").Change) => boolean}
+ */
+export function ticketDetailAffects(loaded) {
+  const sameProject = ticketViewAffects(loaded);
+  return (change) => change.kind === "inbox" || sameProject(change);
+}

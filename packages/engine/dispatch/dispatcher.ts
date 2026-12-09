@@ -16,9 +16,15 @@ import type { Store } from "../store/store.ts";
 import { restartRun } from "./actions.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
 import { integrateOptions } from "./integrate.ts";
-import { planDispatch } from "./placement.ts";
+import { planDispatch, raiseNodeUnreachable } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
-import { endStrandedReviews, planReview, settleReviews, startReviewRun } from "./review.ts";
+import {
+  endStrandedReviews,
+  planReview,
+  type ReviewPlanOptions,
+  settleReviews,
+  startReviewRun,
+} from "./review.ts";
 import { planRework, startReworkRun } from "./rework.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
@@ -172,6 +178,24 @@ export class Dispatcher {
     return result;
   }
 
+  /**
+   * Raises the notices of tickets whose review or rework run waits for a
+   * capability their worktree's node lacks (§7.3); once each, as for an
+   * implementation run.
+   */
+  private async raiseWaiting(
+    project: Project,
+    waiting: NonNullable<ReviewPlanOptions["waiting"]>,
+  ): Promise<void> {
+    for (const { ticket, reason } of waiting) {
+      try {
+        await raiseNodeUnreachable(this.options.store, project, ticket, this.now(), reason);
+      } catch (error) {
+        this.onError(error);
+      }
+    }
+  }
+
   private async passOnce(): Promise<StartRunResult[]> {
     const { store, nodes } = this.options;
     const results: StartRunResult[] = [];
@@ -192,7 +216,13 @@ export class Dispatcher {
       for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
         const project = store.project(listed.slug);
         if (!project) break;
-        const next = planRework(store, project, { topology: nodes.topology, reachability });
+        const waiting: ReviewPlanOptions["waiting"] = [];
+        const next = planRework(store, project, {
+          topology: nodes.topology,
+          reachability,
+          waiting,
+        });
+        await this.raiseWaiting(project, waiting);
         if (!next) break;
         const result = await startReworkRun(this.startOptions(), project, next);
         results.push(result);
@@ -219,7 +249,13 @@ export class Dispatcher {
       for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
         const project = store.project(listed.slug);
         if (!project) break;
-        const next = planReview(store, project, { topology: nodes.topology, reachability });
+        const waiting: ReviewPlanOptions["waiting"] = [];
+        const next = planReview(store, project, {
+          topology: nodes.topology,
+          reachability,
+          waiting,
+        });
+        await this.raiseWaiting(project, waiting);
         if (!next) break;
         const result = await startReviewRun(this.startOptions(), project, next);
         results.push(result);
