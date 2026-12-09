@@ -58,6 +58,11 @@ async function pollBatch(since?: string): Promise<ChangeBatch> {
   return (await response.json()) as ChangeBatch;
 }
 
+/** Waits until `check` holds, checking every few milliseconds. */
+async function until(check: () => boolean): Promise<void> {
+  while (!check()) await Bun.sleep(5);
+}
+
 const keys = (batch: ChangeBatch) =>
   batch.changes.map(
     (c) => `${c.kind}:${"project" in c ? c.project : ""}/${c.kind === "ticket" ? c.key : ""}`,
@@ -90,14 +95,21 @@ describe("GET /v1/events (long poll)", () => {
   });
 
   test("a change wakes a waiting poll", async () => {
+    // A poll that can't time out during the test, so only the change can end
+    // it: with the short timeout, a slow write let the poll answer empty first.
+    await server.stop();
+    server = startServer({
+      store,
+      humanToken: TOKEN,
+      bind: "127.0.0.1:0",
+      feed: { pollTimeoutMs: 60_000, wsAuthTimeoutMs: 200 },
+    });
     const { cursor } = await pollBatch();
-    const started = performance.now();
     const waiting = pollBatch(cursor);
-    await Bun.sleep(50);
+    await until(() => store.changes.listenerCount === 1);
     await store.writeTicket("dash", TICKET, "human");
     const batch = await waiting;
     expect(keys(batch)).toEqual(["ticket:dash/DASH-1"]);
-    expect(performance.now() - started).toBeLessThan(300);
   });
 
   test("answers with no changes when none happen before the timeout", async () => {
@@ -125,12 +137,10 @@ describe("GET /v1/events (long poll)", () => {
     const abort = new AbortController();
     const url = new URL(`/v1/events?since=${cursor}`, server.url);
     const request = fetch(url, { headers: auth, signal: abort.signal }).catch(() => undefined);
-    await Bun.sleep(50);
-    expect(store.changes.listenerCount).toBe(1);
+    await until(() => store.changes.listenerCount === 1);
     abort.abort();
     await request;
-    await Bun.sleep(50);
-    expect(store.changes.listenerCount).toBe(0);
+    await until(() => store.changes.listenerCount === 0);
   });
 });
 
@@ -263,8 +273,7 @@ describe("GET /v1/events/ws (WebSocket)", () => {
     expect(store.changes.listenerCount).toBe(1);
     client.ws.close();
     await client.closed;
-    await Bun.sleep(50);
-    expect(store.changes.listenerCount).toBe(0);
+    await until(() => store.changes.listenerCount === 0);
   });
 
   test("a plain GET without an upgrade is 426 with the token, 401 without", async () => {
