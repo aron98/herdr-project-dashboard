@@ -1,12 +1,15 @@
 /**
- * The `cleanup` effect (§6.3): once a ticket has stayed `keep_worktrees`
- * (§12.2, 7 days by default) in a state that has it (`done` and `cancelled`
- * in the default workflow), the engine removes the worktrees of its finished
- * runs and their finished terminals (§7.8), on their nodes. Branches stay.
- * Each run is cleaned once (`cleaned_at`); a run of a ticket reopened and
- * closed again is cleaned on its own.
+ * The `cleanup` effect (§6.3): as soon as a ticket enters a state that has
+ * it (`done` and `cancelled` in the default workflow), the engine removes
+ * the terminals of its finished runs (`[cleanup] terminals = "at_close"`,
+ * the default); once the ticket has stayed there `keep_worktrees` (§12.2,
+ * 7 days by default), it removes the worktrees of its runs, and their
+ * terminals if they are still there (§7.8), on their nodes. Branches stay.
+ * Each run is cleaned once (`terminal_cleaned_at`, `cleaned_at`); a run of a
+ * ticket reopened and closed again is cleaned on its own.
  */
 import {
+  type CleanupTerminals,
   CONFIG_DEFAULTS,
   durationMs,
   isRunInProgress,
@@ -22,6 +25,11 @@ import { hasEffect } from "./integrate.ts";
 /** The project's `keep_worktrees` in milliseconds. */
 export function keepWorktreesMs(project: Pick<Project, "keep_worktrees">): number {
   return durationMs(project.keep_worktrees ?? CONFIG_DEFAULTS.keep_worktrees);
+}
+
+/** When the project's closed tickets lose their finished terminals. */
+export function cleanupTerminals(project: Pick<Project, "cleanup">): CleanupTerminals {
+  return project.cleanup?.terminals ?? CONFIG_DEFAULTS.cleanup.terminals;
 }
 
 /**
@@ -96,11 +104,86 @@ export function cleanupDue(store: Store, project: Project, now: Date): Run[] {
     if (own.some(isRunInProgress)) continue;
     due.push(
       ...own.filter(
-        (r) => r.cleaned_at === undefined && (r.worktree !== null || r.terminal !== null),
+        (r) =>
+          r.cleaned_at === undefined &&
+          (r.worktree !== null || (r.terminal !== null && r.terminal_cleaned_at === undefined)),
       ),
     );
   }
   return due;
+}
+
+/**
+ * The project's runs whose terminal `cleanup` removes as their ticket
+ * closes (`[cleanup] terminals = "at_close"`): finished runs of tickets in a
+ * state with a `cleanup` effect, with a terminal not yet removed. A run
+ * still under way keeps its terminal, whatever the ticket's other runs do.
+ */
+export function terminalsDue(store: Store, project: Project): Run[] {
+  if (cleanupTerminals(project) !== "at_close") return [];
+  const closed = new Set(
+    store
+      .tickets(project.slug)
+      .filter((t) => hasEffect(project.workflow, t.status, "cleanup"))
+      .map((t) => t.key),
+  );
+  return store
+    .runs()
+    .filter(
+      (r) =>
+        r.project === project.slug &&
+        r.ticket !== null &&
+        closed.has(r.ticket) &&
+        !isRunInProgress(r) &&
+        r.terminal !== null &&
+        r.terminal_cleaned_at === undefined &&
+        r.cleaned_at === undefined,
+    );
+}
+
+/**
+ * Removes the finished terminals of the project's closed tickets at once
+ * ({@link terminalsDue}), on reachable nodes, and records
+ * `terminal_cleaned_at`; their worktrees wait for {@link cleanupWorktrees}.
+ * Removing a terminal also removes its tab in the Herdr app. Unreachable
+ * nodes and failures are handled as there. Returns the runs whose terminal
+ * went.
+ */
+export async function cleanupClosedTerminals(
+  options: CleanupOptions,
+  project: Project,
+  onError: (error: unknown) => void = () => {},
+): Promise<Run[]> {
+  const { store, runtime, now, reachability, retries } = options;
+  const cleaned: Run[] = [];
+  for (const run of terminalsDue(store, project)) {
+    if (run.terminal === null) continue;
+    const reachable = reachability?.nodes.find((n) => n.node === run.node)?.reachable === true;
+    if (!reachable) continue;
+    const key = `${run.id}#terminal`;
+    if (retries && !retries.due(key, now())) continue;
+    try {
+      await removeTerminal(runtime, run.terminal);
+      cleaned.push(
+        await store.updateRun(run.id, (current) =>
+          current.terminal_cleaned_at === undefined
+            ? { ...current, terminal_cleaned_at: now().toISOString() }
+            : undefined,
+        ),
+      );
+      retries?.succeed(key);
+    } catch (error) {
+      const next = retries?.fail(key, now());
+      const message = error instanceof Error ? error.message : String(error);
+      onError(
+        new Error(
+          `removing the terminal of run ${run.id} on ${run.node} failed${next ? ` (trying again after ${next.toISOString()})` : ""}: ${message}`,
+          { cause: error },
+        ),
+      );
+    }
+  }
+  return cleaned;
 }
 
 /**
@@ -127,7 +210,8 @@ export async function cleanupWorktrees(
         const { must } = nodeCommands(runtime, run.node);
         await must("worktree", ["sh", "-c", REMOVE_IF_WORKTREE_SCRIPT, "sh", run.worktree]);
       }
-      if (run.terminal !== null) await removeTerminal(runtime, run.terminal);
+      if (run.terminal !== null && run.terminal_cleaned_at === undefined)
+        await removeTerminal(runtime, run.terminal);
       cleaned.push(
         await store.updateRun(run.id, (current) =>
           current.cleaned_at === undefined

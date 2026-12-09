@@ -921,7 +921,9 @@ project, §12.2) where the values are used.
 once submitted, the one-line `summary` from `board submit`, the submitted
 commit (`head`) and when it came (`submitted_at`). A run that failed before its agent got the task records why
 (`error`), which its `agent_stopped` item shows (D56). A run whose worktree
-and terminal the `cleanup` effect removed records when (`cleaned_at`, §6.3).
+and terminal the `cleanup` effect removed records when (`cleaned_at`, §6.3),
+and one whose terminal alone went as its ticket closed records when that was
+(`terminal_cleaned_at`).
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs,
@@ -1146,7 +1148,7 @@ on_enter = [{ effect = "dispatch", profile = "implementer" }]
 | `review` | Starts a review run with the given profile (§8) |
 | `notify` | Always raises an inbox item; a toast is shown only for the kinds listed in §3.2 |
 | `integrate` | Integrates the ticket branch into the base branch (§8.5), before the ticket enters the state |
-| `cleanup` | Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs and their finished terminals (§7.8), when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at`. A run whose cleaning fails is tried again a minute later, then after a wait that doubles with each failure, up to six hours (D83) |
+| `cleanup` | As soon as the ticket enters the state, removes the terminals of its finished runs, and with them their tabs in the Herdr app (§7.8): a run still under way keeps its terminal. Each such run records `terminal_cleaned_at`. With `[cleanup] terminals = "with_worktrees"` (§12.2; the default is `"at_close"`) the terminals wait for the worktrees instead. Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs, and their finished terminals if still there, when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at`. A run whose cleaning fails is tried again a minute later, then after a wait that doubles with each failure, up to six hours (D83) |
 
 ### 6.4 Default workflow and overrides
 
@@ -1494,7 +1496,9 @@ Profiles can point to their own template (§12.3).
   keep their states, but no longer count against any limit (§7.4). If the
   project comes back, its runs are followed and reconciled again.
 - Finished run terminals are left alone, so the person can read them. They
-  are removed by `cleanup`.
+  are removed by `cleanup` (§6.3): when their ticket closes (`done` or
+  `cancelled`), or with its worktrees after `keep_worktrees` when the
+  project sets `[cleanup] terminals = "with_worktrees"`.
 
 ### 7.9 Sandboxing
 
@@ -2149,6 +2153,9 @@ human = "always"
 
 [integrate]
 mode = "merge"
+
+[cleanup]
+terminals = "at_close"          # the default: a closed ticket's finished terminals go at once; "with_worktrees" keeps them for keep_worktrees (§6.3)
 
 [agents.reviewer]               # overrides the global profile for this project
 argv = ["opencode", "--model", "…"]

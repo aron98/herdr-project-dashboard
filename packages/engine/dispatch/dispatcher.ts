@@ -14,7 +14,7 @@ import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { restartRun } from "./actions.ts";
-import { CleanupRetries, cleanupWorktrees } from "./cleanup.ts";
+import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
 import { integrateOptions } from "./integrate.ts";
 import { planDispatch } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
@@ -66,7 +66,7 @@ export class Dispatcher {
    * pass (and dispatch for every project) for the length of a merge.
    */
   private readonly settling = new Map<string, Promise<void>>();
-  /** Runs whose worktree cleanup failed, tried again after a growing wait. */
+  /** Runs whose cleanup (terminal or worktree) failed, tried again after a growing wait. */
   private readonly cleanupRetries = new CleanupRetries();
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
@@ -227,20 +227,19 @@ export class Dispatcher {
         else if ("error" in result)
           this.onError(new Error(`run ${result.run.id}: ${result.error}`));
       }
-      // Worktrees of tickets closed for `keep_worktrees` (§6.3).
+      // Finished terminals of closed tickets, and worktrees of tickets
+      // closed for `keep_worktrees` (§6.3).
       const closed = store.project(listed.slug);
       if (closed && !this.stopped) {
-        await cleanupWorktrees(
-          {
-            store,
-            runtime: this.options.runtime,
-            now: this.now,
-            reachability,
-            retries: this.cleanupRetries,
-          },
-          closed,
-          this.onError,
-        );
+        const cleanup = {
+          store,
+          runtime: this.options.runtime,
+          now: this.now,
+          reachability,
+          retries: this.cleanupRetries,
+        };
+        await cleanupClosedTerminals(cleanup, closed, this.onError);
+        await cleanupWorktrees(cleanup, closed, this.onError);
       }
     }
     return results;

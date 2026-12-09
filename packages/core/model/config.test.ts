@@ -70,6 +70,7 @@ const projectExample = {
   },
   review: { human: "always" },
   integrate: { mode: "merge" },
+  cleanup: { terminals: "at_close" },
   agents: { reviewer: { argv: ["opencode", "--model", "…"], sandbox: "omac" } },
 };
 
@@ -220,6 +221,8 @@ describe("project config", () => {
     ["an unknown integration mode", { integrate: { mode: "rebase" } }],
     ["a node without a clone", { nodes: { self: {} } }],
     ["a bad keep_worktrees", { keep_worktrees: "a week" }],
+    ["an unknown cleanup.terminals", { cleanup: { terminals: "never" } }],
+    ["an unknown cleanup key", { cleanup: { worktrees: "7d" } }],
     ["a bad stop_grace", { stop_grace: "soon" }],
     ["a bad due_warning", { due_warning: "2" }],
     ["a negative max_discovered_per_run", { max_discovered_per_run: -1 }],

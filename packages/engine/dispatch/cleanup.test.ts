@@ -10,7 +10,7 @@ import type { GlobalConfig, Project, Run } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
-import type { ExecResult } from "../runtime/types.ts";
+import { type ExecResult, RuntimeError } from "../runtime/types.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { prepareCheckout } from "./checkout.ts";
@@ -18,10 +18,14 @@ import {
   CLEANUP_RETRY_MAX_MS,
   CLEANUP_RETRY_MS,
   CleanupRetries,
+  cleanupClosedTerminals,
   cleanupDue,
+  cleanupTerminals,
   cleanupWorktrees,
   keepWorktreesMs,
+  terminalsDue,
 } from "./cleanup.ts";
+import { Dispatcher } from "./dispatcher.ts";
 
 const GLOBAL: GlobalConfig = {
   default_node: "gpu-box",
@@ -303,5 +307,157 @@ describe("cleaning up (§6.3, §7.8)", () => {
     fail = false;
     at += 4 * CLEANUP_RETRY_MS;
     expect((await pass()).map((r) => r.id)).toEqual(["r1"]);
+  });
+});
+
+describe("a closed ticket's finished terminals go at once (§6.3)", () => {
+  test('`[cleanup] terminals` is "at_close" unless the project says', async () => {
+    expect(cleanupTerminals({})).toBe("at_close");
+    expect(cleanupTerminals({ cleanup: {} })).toBe("at_close");
+    expect(cleanupTerminals({ cleanup: { terminals: "with_worktrees" } })).toBe("with_worktrees");
+  });
+
+  test("finished runs of tickets in done or cancelled, at once, never a run under way", async () => {
+    await openStore({
+      "DASH-1": "done",
+      "DASH-2": "cancelled",
+      "DASH-3": "human_review",
+      "DASH-4": "done",
+      "DASH-5": "done",
+    });
+    await store.writeRun(run("r1", "DASH-1"));
+    await store.writeRun(run("r1b", "DASH-1", { kind: "review", state: "stopped" }));
+    await store.writeRun(run("r2", "DASH-2", { state: "cancelled" }));
+    await store.writeRun(run("r3", "DASH-3"));
+    // A reviewer still working keeps its terminal; the ticket's finished run doesn't wait.
+    await store.writeRun(run("r4", "DASH-4", { kind: "review", state: "working", ended_at: null }));
+    await store.writeRun(run("r4b", "DASH-4"));
+    await store.writeRun(run("r5", "DASH-5", { terminal_cleaned_at: "2026-11-30T10:01:00Z" }));
+    await store.writeRun(run("r5b", "DASH-5", { state: "failed", terminal: null }));
+    await store.writeRun(run("r5c", "DASH-5", { cleaned_at: "2026-12-07T10:00:00Z" }));
+
+    expect(
+      terminalsDue(store, project())
+        .map((r) => r.id)
+        .sort(),
+    ).toEqual(["r1", "r1b", "r2", "r4b"]);
+  });
+
+  test('with "with_worktrees", terminals wait for keep_worktrees as before', async () => {
+    await openStore({ "DASH-1": "done" }, '[cleanup]\nterminals = "with_worktrees"\n');
+    await store.writeRun(run("r1", "DASH-1"));
+    expect(terminalsDue(store, project())).toEqual([]);
+    expect(cleanupDue(store, project(), new Date(ENTERED + 7 * DAY)).map((r) => r.id)).toEqual([
+      "r1",
+    ]);
+  });
+
+  test("the setting is checked", async () => {
+    await openStore({ "DASH-1": "done" }, '[cleanup]\nterminals = "never"\n');
+    expect(store.project("dash")).toBeUndefined();
+  });
+
+  test("moving a ticket to done removes its finished terminals at once and keeps the worktree until keep_worktrees", async () => {
+    await openStore({ "DASH-1": "human_review" });
+    const runtime = new FakeRuntime({ topology });
+    // The implementer rests after its submission; the reviewer's terminal ended.
+    const implementer = await runtime.start("gpu-box", ["claude"]);
+    const reviewer = await runtime.start("gpu-box", ["opencode"]);
+    runtime.terminal(reviewer.address).exit(0);
+    // Another ticket's run isn't touched.
+    const other = await runtime.start("gpu-box", ["claude"]);
+    await store.writeRun(run("r1", "DASH-1", { terminal: implementer.address }));
+    await store.writeRun(
+      run("r2", "DASH-1", {
+        kind: "review",
+        terminal: reviewer.address,
+        worktree: "/home/dev/wt/DASH-1-review",
+      }),
+    );
+    await store.writeRun(
+      run("r3", "DASH-2", {
+        terminal: other.address,
+        state: "working",
+        ended_at: null,
+        submitted_at: undefined,
+      }),
+    );
+    let at = ENTERED + DAY;
+    const dispatcher = new Dispatcher({
+      store,
+      runtime,
+      nodes: new NodesService(topology, runtime, { now: () => new Date(at) }),
+      configDir: root,
+      engineUrl: "http://127.0.0.1:7317",
+      now: () => new Date(at),
+      onError: (error) => {
+        throw error;
+      },
+    });
+
+    // Still in review: nothing goes.
+    await dispatcher.pass();
+    expect(runtime.callsOf("remove")).toEqual([]);
+
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "done" }), "human");
+    await dispatcher.pass();
+    await dispatcher.settled();
+    // Both terminals went (the resting one ended first), and with them their tabs.
+    expect(runtime.callsOf("kill").map((c) => c.terminal)).toEqual([implementer.address]);
+    expect(new Set(runtime.callsOf("remove").map((c) => c.terminal))).toEqual(
+      new Set([implementer.address, reviewer.address]),
+    );
+    expect((await runtime.list("gpu-box")).map((t) => t.address)).toEqual([other.address]);
+    for (const id of ["r1", "r2"]) {
+      expect(store.run(id)?.terminal_cleaned_at).toBe(new Date(at).toISOString());
+      expect(store.run(id)?.cleaned_at).toBeUndefined();
+    }
+    // The worktrees stay: no git ran.
+    expect(runtime.callsOf("exec")).toEqual([]);
+
+    // Once keep_worktrees is over, the worktrees go, and the terminals aren't removed again.
+    runtime.onExec(() => ({}));
+    const removed = runtime.callsOf("remove").length;
+    at = Date.parse(store.enteredAt("dash", "DASH-1") ?? "") + 7 * DAY;
+    await dispatcher.pass();
+    await dispatcher.settled();
+    expect(
+      runtime
+        .callsOf("exec")
+        .map((c) => c.argv.at(-1))
+        .sort(),
+    ).toEqual(["/home/dev/wt/DASH-1", "/home/dev/wt/DASH-1-review"]);
+    expect(runtime.callsOf("remove")).toHaveLength(removed);
+    for (const id of ["r1", "r2"])
+      expect(store.run(id)?.cleaned_at).toBe(new Date(at).toISOString());
+    await dispatcher.stop();
+  });
+
+  test("an unreachable node waits; a failure is reported and tried again later", async () => {
+    await openStore({ "DASH-1": "cancelled" });
+    const runtime = new FakeRuntime({ topology });
+    const live = await runtime.start("gpu-box", ["claude"]);
+    await store.writeRun(run("r1", "DASH-1", { terminal: live.address, state: "stopped" }));
+    let at = ENTERED;
+    const errors: unknown[] = [];
+    const retries = new CleanupRetries();
+    const now = () => new Date(at);
+
+    runtime.machine("gpu-box", "unreachable");
+    const away = { store, runtime, now, reachability: await reachability(runtime), retries };
+    expect(await cleanupClosedTerminals(away, project(), (e) => errors.push(e))).toEqual([]);
+    expect(runtime.callsOf("kill")).toEqual([]);
+
+    runtime.machine("gpu-box", "connected");
+    const back = { store, runtime, now, reachability: await reachability(runtime), retries };
+    runtime.failNext("remove", new RuntimeError("unavailable", "gpu-box is away"));
+    expect(await cleanupClosedTerminals(back, project(), (e) => errors.push(e))).toEqual([]);
+    expect(String(errors[0])).toContain("removing the terminal of run r1 on gpu-box failed");
+    at += 30_000;
+    expect(await cleanupClosedTerminals(back, project(), (e) => errors.push(e))).toEqual([]);
+    expect(errors).toHaveLength(1);
+    at += CLEANUP_RETRY_MS;
+    expect((await cleanupClosedTerminals(back, project())).map((r) => r.id)).toEqual(["r1"]);
+    expect(await runtime.list("gpu-box")).toEqual([]);
   });
 });

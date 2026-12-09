@@ -94,6 +94,10 @@
  */
 
 /**
+ * @typedef {"at_close" | "with_worktrees"} CleanupTerminals
+ */
+
+/**
  * @typedef {object} ClientConfig
  * @property {string} [url]
  * @property {string} [token_file]
@@ -380,6 +384,7 @@
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
  * @property {{ mode?: IntegrateMode }} [integrate]
+ * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
  * @property {Duration} [stop_grace]
@@ -401,6 +406,7 @@
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
  * @property {{ mode?: IntegrateMode }} [integrate]
+ * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
  * @property {Duration} [stop_grace]
@@ -496,6 +502,7 @@
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at
  * @property {DateTime} [cleaned_at]
+ * @property {DateTime} [terminal_cleaned_at]
  */
 
 /**
@@ -750,6 +757,10 @@ export const CARD_STATES = deepFreeze([
   "done",
   "cancelled"
 ]);
+export const CLEANUP_TERMINALS = deepFreeze([
+  "at_close",
+  "with_worktrees"
+]);
 export const CLIENT_CONFIG_DEFAULTS = deepFreeze({
   "path": "~/.config/herdr-board/client.toml",
   "url": "http://127.0.0.1:7317",
@@ -777,7 +788,10 @@ export const CONFIG_DEFAULTS = deepFreeze({
   "integrate": {
     "mode": "merge"
   },
-  "keep_worktrees": "7d"
+  "keep_worktrees": "7d",
+  "cleanup": {
+    "terminals": "at_close"
+  }
 });
 export const CROSS_SECTION = deepFreeze({
   "sections": [
