@@ -6,11 +6,14 @@ import type { Board as CoreBoard } from "@herdr-board/core";
 import { board as engineBoard, Store } from "@herdr-board/engine";
 import { FIXTURE_NOW, generateFixture } from "../../packages/engine/perf/fixture.ts";
 import {
+  affectsBoard,
+  affectsNotices,
   type Board,
   badges,
   boardPath,
   buildRows,
   type Card,
+  CardNotices,
   cardNoticesKey,
   collapsedChange,
   collapsedKey,
@@ -500,6 +503,36 @@ describe("card notices", () => {
   const stopped = (ticket: string, reason: string) => ({ kind: "agent_stopped", ticket, reason });
   test("the board follows only its project's inbox", () => {
     expect(inboxPath("a b")).toBe("/v1/inbox?project=a%20b");
+  });
+
+  test("the board's resources follow their changes: its project, and every inbox change", () => {
+    const ticket = { kind: "ticket", project: "dash", key: "DASH-1" };
+    expect(affectsBoard(ticket, "dash")).toBe(true);
+    expect(affectsBoard(ticket, "other")).toBe(false);
+    expect(affectsBoard({ kind: "inbox" }, "dash")).toBe(false);
+    expect(affectsNotices({ kind: "inbox" })).toBe(true);
+    expect(affectsNotices(ticket)).toBe(false);
+  });
+
+  test("the board reloads when its notices change, not at their first load", () => {
+    const notices = new CardNotices();
+    const one = { items: [stopped("DASH-1", "node unreachable")] };
+    const two = { items: [...one.items, stopped("DASH-2", "node unreachable")] };
+    // Before the inbox loads, and at its first load: the board loaded with them.
+    expect(notices.changed(undefined)).toBe(false);
+    expect(notices.changed(one)).toBe(false);
+    // An inbox change that leaves the cards as they are: no reload.
+    expect(notices.changed({ items: [...one.items, { kind: "due", ticket: "DASH-3" }] })).toBe(
+      false,
+    );
+    // A new notice on a card: reload, once.
+    expect(notices.changed(two)).toBe(true);
+    expect(notices.changed(two)).toBe(false);
+    expect(notices.changed(one)).toBe(true);
+    // Another project: its first load only remembers again.
+    notices.forget();
+    expect(notices.changed(two)).toBe(false);
+    expect(notices.changed(one)).toBe(true);
   });
 
   test("only agent_stopped items count, in any order; null before the inbox loads", () => {

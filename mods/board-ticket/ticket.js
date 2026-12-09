@@ -148,6 +148,27 @@ export function inActiveState(view, status) {
 }
 
 /**
+ * What the Review tab shows below the rounds: the decision box (`null`)
+ * while the ticket is in a review state, else why there is none: the
+ * workflow is still loading or failed to, or the ticket is elsewhere.
+ *
+ * @param {{ workflow?: { states?: readonly { id: string; category: string }[] } } | null | undefined} view
+ * @param {string | undefined} status The ticket's state.
+ * @param {{ message: string } | null} [workflowError] Why the workflow didn't load.
+ * @returns {string | null}
+ */
+export function decisionNotice(view, status, workflowError = null) {
+  const open = takesDecision(view, status);
+  if (open === true) return null;
+  if (open === null) {
+    return workflowError !== null
+      ? `${workflowError.message}. Approve, Request changes and Cancel show once the project's workflow loads.`
+      : "Loading the project's workflow…";
+  }
+  return `Approve, Request changes and Cancel apply while the ticket waits for a review; it is in ${status}.`;
+}
+
+/**
  * What a decision button does: Cancel asks first, as Esc does before it
  * drops edits. In the default workflow `cancelled` has no way out, and its
  * `cleanup` effect removes the ticket's worktrees. Clicked again while

@@ -632,3 +632,54 @@ export function cardNoticesKey(inbox) {
     .sort()
     .join("\n");
 }
+
+/**
+ * Whether a feed change concerns the board of `slug`: one naming the
+ * project (tickets, runs, the workflow).
+ *
+ * @param {{ kind: string; project?: string }} change
+ * @param {string | null} slug
+ */
+export function affectsBoard(change, slug) {
+  return "project" in change && change.project === slug;
+}
+
+/**
+ * Whether a feed change may change the card notices: any inbox change
+ * (inbox changes carry no project, {@link inboxPath}).
+ *
+ * @param {{ kind: string }} change
+ */
+export function affectsNotices(change) {
+  return change.kind === "inbox";
+}
+
+/**
+ * Follows the project's card notices for the board view: after each load
+ * of {@link inboxPath}, says whether the board must be read again. The
+ * first load only remembers them, since the board loads with them; so does
+ * the first after {@link CardNotices.forget} (another project).
+ */
+export class CardNotices {
+  constructor() {
+    /** @type {string | null} The notices the board was last read with ({@link cardNoticesKey}). */
+    this.key = null;
+  }
+
+  /**
+   * @param {unknown} inbox The answer of {@link inboxPath}, or undefined before it loads.
+   * @returns {boolean} Whether the board must be read again.
+   */
+  changed(inbox) {
+    const key = cardNoticesKey(inbox);
+    if (key === null || key === this.key) return false;
+    const first = this.key === null;
+    this.key = key;
+    return !first;
+  }
+
+  /** Another project: its notices are new. */
+  forget() {
+    this.key = null;
+  }
+}
