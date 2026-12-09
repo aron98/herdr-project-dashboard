@@ -476,6 +476,44 @@ describe("board engine status", () => {
     expect(result.out).toContain("Terminal: none on this machine");
     expect(result.out).toContain("Engine: not answering");
   });
+
+  test("on a client of an engine on a node, says where the engine runs", async () => {
+    await mkdir(configDir, { recursive: true });
+    await writeFile(
+      join(configDir, "client.toml"),
+      "# Written by board engine install --on homelab (spec §4.5, §12.4).\n" +
+        'url = "http://100.64.0.5:7317"\ntoken_file = "~/.config/herdr-board/homelab.token"\n',
+    );
+    await writeFile(join(configDir, "homelab.token"), "t\n", { mode: 0o600 });
+    const health = {
+      status: "ok",
+      version: "1.2.3",
+      started_at: "2026-12-09T10:00:00Z",
+      node_reachability: "pending",
+      problems: { invalid_files: [], unreachable_nodes: [] },
+    };
+    const answers = (async (url: string) => {
+      expect(url).toBe("http://100.64.0.5:7317/v1/health");
+      return Response.json(health);
+    }) as unknown as typeof fetch;
+    // With herdr-core here or without it.
+    const noHc = () => {
+      throw new Error("hc: command not found");
+    };
+    for (const options of [{}, { runtime: noHc }]) {
+      const result = await board(["engine", "status"], { fetch: answers, ...options });
+      expect(result.code).toBe(0);
+      expect(result.out).toContain(
+        "Terminal: none here; the engine runs on homelab and this machine is its client",
+      );
+      expect(result.out).not.toContain("board engine start");
+      expect(result.out).toContain("Engine: ok at http://100.64.0.5:7317, version 1.2.3");
+      const json = JSON.parse(
+        (await board(["--json", "engine", "status"], { fetch: answers, ...options })).out,
+      );
+      expect(json).toMatchObject({ terminal: null, terminal_error: null, engine_node: "homelab" });
+    }
+  });
 });
 
 describe("reaching the engine", () => {
