@@ -270,6 +270,34 @@ describe("statusHistory", () => {
     expect(history).toHaveLength(2);
   });
 
+  // Created in todo at 00:00 and moved to refined at 00:05, before the batch
+  // was committed: git never saw todo, so the creation state isn't known.
+  test("a ticket created and moved in one batch doesn't claim an exact creation state", async () => {
+    await git("init", "-q");
+    await put("DASH-1", "refined", "2026-11-01T00:05:00Z");
+    await commit("Update DASH-1\n\nDASH-1: human\n");
+    const history = await statusHistory(
+      folder(),
+      "dash",
+      current("refined", "2026-11-01T00:05:00Z"),
+      [],
+    );
+    expect(history).toEqual([
+      { at: "2026-11-01T00:05:00Z", exact: false, from: null, to: "refined", by: ["human"] },
+    ]);
+    // Not committed at all: the same holds for the ticket as it is.
+    await rm(join(dir, ".git"), { recursive: true });
+    const uncommitted = await statusHistory(
+      folder(),
+      "dash",
+      current("refined", "2026-11-01T00:05:00Z"),
+      ["human"],
+    );
+    expect(uncommitted).toEqual([
+      { at: "2026-11-01T00:05:00Z", exact: false, from: null, to: "refined", by: ["human"] },
+    ]);
+  });
+
   // A transition at 10:00:00 and a title edit at 10:00:25 in one batch: the
   // committed version says 10:00:25, the engine's record says 10:00:00.
   test("the engine's record times the change into the current state", async () => {
