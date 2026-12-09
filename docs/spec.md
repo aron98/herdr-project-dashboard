@@ -365,7 +365,9 @@ a tab (`props: {project}`).
   controls can't be stopped by a mod and close without asking.
 - **Default and overrides:** a project without its own workflow shows the
   effective workflow read-only, with a button **Customise for this project**
-  that copies it into the project's file.
+  that copies it into the project's file. It sends no `moves`, so a ticket in
+  a state the workflow lacks (a hand edit) goes to its first `todo` state
+  instead of the save being refused.
 - Every save is a normal commit in the data folder, so earlier versions can be
   restored from its git history.
 

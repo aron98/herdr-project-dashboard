@@ -39,7 +39,6 @@ import {
   saveBody,
   setBoardOrder,
   ticketCount,
-  toWorkflowFile,
   updateState,
   updateTransition,
 } from "./lib/workflow-editor.js";
@@ -51,6 +50,7 @@ import {
   CATEGORY_COLOURS,
   canvasSize,
   closeAction,
+  customiseBody,
   editorGraph,
   effectChoices,
   effectLabel,
@@ -375,7 +375,7 @@ export default class WorkflowEditorView extends View {
     const editor = this.editor;
     const slug = this.slug;
     if (editor === null || slug === null || this.customised()) return;
-    this.put(slug, { workflow: toWorkflowFile(editor), moves: {} }, "Customised", cx);
+    this.put(slug, customiseBody(editor), "Customised", cx);
   }
 
   put(slug, body, done, cx) {

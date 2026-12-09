@@ -19,6 +19,7 @@ import {
   editorGraph,
   renameState,
   saveBody,
+  toWorkflowFile,
   WORKFLOW_LAYOUT_GRID,
 } from "./lib/workflow-editor.js";
 
@@ -271,6 +272,20 @@ export function saveBlocker(s) {
   if (!canSave(s.editor)) return "Fix the problems first";
   if (!isDirty(s.editor, s.baseline)) return "No changes";
   return null;
+}
+
+/**
+ * The body of "Customise for this project": the effective workflow as the
+ * project's own file. It sends no `moves`: the engine then puts tickets in a
+ * state the workflow lacks (a hand edit) in its first `todo` state, where a
+ * body with `moves` would be refused with `unplaced_tickets`, which this
+ * button has no way to answer.
+ *
+ * @param {WorkflowEditor} editor
+ * @returns {{ workflow: ReturnType<typeof toWorkflowFile> }}
+ */
+export function customiseBody(editor) {
+  return { workflow: toWorkflowFile(editor) };
 }
 
 /**
