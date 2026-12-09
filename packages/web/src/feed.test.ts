@@ -6,6 +6,7 @@ import {
   CLOSE_POLICY,
   type FeedState,
   feedUrl,
+  HELLO_WAIT_MS,
   isBatch,
   LiveFeed,
   type SocketLike,
@@ -53,6 +54,8 @@ const CHANGE = {
 function setup(options: { online?: boolean } = {}) {
   const sockets: FakeSocket[] = [];
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
+  // The wait for the first hello, kept apart from the reconnect timers.
+  const helloTimers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const states: FeedState[] = [];
   const changes: (ChangeBatch | null)[] = [];
   let online = options.online ?? true;
@@ -67,7 +70,7 @@ function setup(options: { online?: boolean } = {}) {
       url: "ws://board/v1/events/ws",
       setTimer: (fn, ms) => {
         const timer = { fn, ms, cleared: false };
-        timers.push(timer);
+        (ms === HELLO_WAIT_MS ? helloTimers : timers).push(timer);
         return timer;
       },
       clearTimer: (timer) => {
@@ -82,6 +85,7 @@ function setup(options: { online?: boolean } = {}) {
     feed,
     sockets,
     timers,
+    helloTimers,
     states,
     changes,
     last: () => sockets[sockets.length - 1] as FakeSocket,
@@ -218,6 +222,53 @@ describe("LiveFeed", () => {
     t.last().open();
     t.last().push({ cursor: "c1" });
     expect(t.changes).toHaveLength(2);
+  });
+
+  test("a hello that doesn't come in time: the page loads without it; the late hello reloads", () => {
+    expect(BACKOFF_MS).not.toContain(HELLO_WAIT_MS);
+    const t = setup();
+    t.feed.start();
+    // The server accepts the socket but never answers.
+    t.last().open();
+    expect(t.helloTimers.map((timer) => timer.ms)).toEqual([HELLO_WAIT_MS]);
+    expect(t.changes).toEqual([]);
+    t.helloTimers[0]?.fn();
+    expect(t.changes).toEqual([null]);
+    expect(t.feed.current.status).toBe("connecting");
+    // A drop now doesn't load the page a second time without the feed.
+    t.last().drop();
+    expect(t.changes).toEqual([null]);
+    t.fire();
+    t.last().open();
+    t.last().push({ cursor: "c1" });
+    expect(t.changes).toHaveLength(2);
+    expect(t.changes[1]).not.toBeNull();
+  });
+
+  test("a hello in time cancels the wait", () => {
+    const t = setup();
+    t.feed.start();
+    t.last().open();
+    t.last().push({ cursor: "c1" });
+    expect(t.helloTimers[0]?.cleared).toBe(true);
+    expect(t.changes).toHaveLength(1);
+  });
+
+  test("a first connection that fails cancels the wait; stop cancels it too", () => {
+    const t = setup();
+    t.feed.start();
+    t.last().drop();
+    expect(t.helloTimers[0]?.cleared).toBe(true);
+    expect(t.changes).toEqual([null]);
+
+    const u = setup();
+    u.feed.start();
+    u.feed.stop();
+    expect(u.helloTimers[0]?.cleared).toBe(true);
+    // Started again before any hello: it waits again.
+    u.feed.start();
+    expect(u.helloTimers).toHaveLength(2);
+    expect(u.helloTimers[1]?.cleared).toBe(false);
   });
 
   test("a session that ended closes with 1008: no retry", () => {

@@ -480,7 +480,9 @@ large screen; the web shows the same graph to look at.
   engine that accepts and drops at once isn't retried every second. A page
   connects first and loads its data after the first connection's first
   message (its hello), once, so no change made in between is missed; when
-  that connection fails, the page loads without it. The first message of
+  that connection fails, or sends no hello within 3 s (a handshake that
+  hangs), the page loads without it, and a hello that comes later reloads
+  it. The first message of
   every later connection reloads the page too. One part doesn't
   follow the feed: the Settings page's Nodes section loads on open and on
   **Check again**, since each `GET /v1/nodes` asks herdr-core afresh for
