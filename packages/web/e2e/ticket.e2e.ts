@@ -576,10 +576,17 @@ async function alterTicket(
 ) {
   await page.route(`**/v1/tickets/${key}`, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const response = await route.fetch();
-    const detail = (await response.json()) as Record<string, unknown>;
-    change(detail);
-    await route.fulfill({ response, json: detail });
+    try {
+      const response = await route.fetch();
+      const detail = (await response.json()) as Record<string, unknown>;
+      change(detail);
+      await route.fulfill({ response, json: detail });
+    } catch (error) {
+      // The page dropped the request (the feed's first batch reloads it,
+      // D84) or the test ended: nothing waits for this answer any more.
+      if (page.isClosed() || /disposed|Test ended|already handled/i.test(String(error))) return;
+      throw error;
+    }
   });
 }
 
