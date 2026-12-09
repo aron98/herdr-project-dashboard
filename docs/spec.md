@@ -51,7 +51,9 @@ touched by an agent.
 
 - Syncing with external trackers (GitHub, Jira, GitLab, Bitbucket). Tickets are
   local. Their format is **compatible with GitHub's issue model** (§14), so
-  they can be exported without loss, but no sync is built.
+  they can be exported without loss, but no sync is built. A ticket's
+  pull request is another matter: the board opens and follows it (§8.5),
+  but the ticket stays local.
 - Several people sharing one engine, permissions per person, or team
   features. **One engine serves one person.** Anyone who wants the dashboard
   runs their own engine on their own nodes.
@@ -79,6 +81,9 @@ touched by an agent.
 | **Node runtime** | The interface the engine uses to run commands and terminals on nodes. herdr-core (`hc`) is its implementation (§4.4). |
 | **Engine** | The `board-engine` process: owns all state, serves the API, dispatches runs. |
 | **Inbox item** | Something that waits on the person. |
+| **Forge** | Where a project's repository is hosted and its pull requests live, such as GitHub (§8.6). |
+| **Pull request** | Under `[integrate] mode = "pr"`, the one the engine keeps for a ticket's branch, which the ticket's life follows (§8.5). |
+| **Fix request** | A failing required check or a conflict on a ticket's pull request, which sends it back for a rework run (§8.5). |
 | **Pulse** | The always-visible, at-a-glance status (edge drawer and Dock badge). |
 
 ---
@@ -156,7 +161,10 @@ line: glyph, ticket key, title, why it is here, and age.
 | `agent_blocked` | `⛔` | An agent run reports `blocked` (it is asking something) |
 | `agent_stopped` | `✕` | A run ended without submitting, or failed |
 | `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state or the one chosen in the workflow editor (§6.4; informational) |
-| `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, so it stays in `human_review` (§8.5) |
+| `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, or its pull request couldn't be approved or set to merge, so it stays in `human_review` (§8.5) |
+| `pr_closed` | `⊗` | The ticket's pull request was closed without merging; an approved ticket goes back to human review (§8.5) |
+| `pr_blocked` | `⧖` | The ticket's pull request can't merge: fix runs used up, or it waits for something the board can't do, such as an approval a rule asks for (§8.5) |
+| `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
 | `draft` | `✎` | A breakdown proposal is ready for acceptance |
@@ -215,8 +223,12 @@ No parent     │ ...
   card in *Refined* is the next one an agent picks up.
 - **Card**: glyph, key, title (one line, truncated), and badges for
   `node:<name>`, `risk`, `⏲ notBefore` and `⏰ due`, a warning badge while
-  the ticket's node can't take it (§7.3), and a warning badge without
-  acceptance criteria (§5.2). Blocked cards are dimmed.
+  the ticket's node can't take it (§7.3), a warning badge without
+  acceptance criteria (§5.2), and, under `pr` (§8.5), a pull request badge:
+  its number, `draft`, `ready` or `merged`, and its checks (`✓` passing,
+  `✕` failing, `…` pending), with `conflict` or `blocked` when it can't
+  merge. Clicking the badge opens the pull request in the browser. Blocked
+  cards are dimmed.
 
 | Glyph | Card state |
 |---|---|
@@ -224,6 +236,7 @@ No parent     │ ...
 | `●` | An agent run is working (animated natively with `.frames`) |
 | `⛔` | Blocked: dependencies not done, or the run is blocked |
 | `◐` | Waiting for human review |
+| `⧗` | Merging: approved, waiting for its pull request to merge (§8.5) |
 | `⏲` | Deferred: `notBefore` is in the future |
 | `✓` | Done |
 | `⊘` | Cancelled (shown only when a workflow puts its cancelled state on the board) |
@@ -232,7 +245,8 @@ A card shows the first that applies (D45): done (a `done` state) or
 cancelled (a `cancelled` state the workflow doesn't hide); blocked (a
 `blocked` run, or in a `todo` or `active` state with dependencies that
 aren't done); working (a run in progress); deferred (a `todo` state with
-`notBefore` in the future); waiting for review (a `review` state); ready.
+`notBefore` in the future); merging (a `review` state with the `integrate`
+effect); waiting for review (another `review` state); ready.
 
 Interactions:
 - **Drag a card** to another column to request that transition. The engine
@@ -255,6 +269,11 @@ Tabs:
    policy, `notBefore`, `due`, and the markdown body (rendered with
    `TextView.markdown`, editable). The status is shown, not edited: it
    changes only through a transition (drag the card on the board).
+   Under `pr` (§8.5), a **Pull request** line shows its link, draft or
+   ready, auto-merge, each required check with its state and link, and its
+   merge state (mergeable, behind, conflict, blocked and why, merged or
+   closed), with when the engine last polled it and a step that is failing
+   (`pr_failed`).
 2. **Dependencies**: a small graph of what this ticket depends on and what
    depends on it, with their states, and its children; `depends_on` is
    edited here. Clicking a ticket in the graph shows it in the dialog.
@@ -265,7 +284,10 @@ Tabs:
    Changes panel shows only uncommitted changes, and agents commit their
    work). **Approve**, **Request changes** (with a comment) and **Cancel**
    are here while the ticket is in a review state (otherwise the tab says
-   where it is), with the person's earlier decisions and their comments.
+   where it is; in `merging`, only Request changes and Cancel, §8.4), with
+   the person's earlier decisions and their comments, and the fix requests
+   from the pull request (§8.5). Under `pr` each round links to its review
+   on the pull request.
    Cancel asks first: in the default workflow `cancelled` has no way out,
    and its `cleanup` effect removes the ticket's worktrees.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
@@ -382,7 +404,8 @@ a tab (`props: {project}`).
 - The pulse drawer posts the toasts, so they come without an open inbox view;
   an open inbox view posts them too, and each goes out once.
 - Notifications are sent for new inbox items of kinds `human_review`,
-  `agent_blocked`, `agent_stopped`, `review_exhausted` and `due`. The other
+  `agent_blocked`, `agent_stopped`, `review_exhausted`, `due`, `pr_closed`
+  and `pr_blocked`. The other
   kinds are only counted.
 - Herdr's own sounds for blocked and done agents keep working unchanged.
 
@@ -519,6 +542,11 @@ large screen; the web shows the same graph to look at.
   ticket; Enter and Esc keep it), since a cancelled ticket may have no way
   back and its worktree is cleaned up. After Request changes the page says the dispatcher starts a rework
   run when it can, or, for a ticket set to `agent: never`, that none starts.
+  In `merging`, it offers Request changes and Cancel only (§8.4).
+- **Pull request:** under `pr` (§8.5), the Ticket page shows the pull
+  request as the dialog's Details do (§3.1): its link, draft or ready,
+  auto-merge, the required checks and the merge state, live from the
+  change feed; the board's cards carry its badge.
 - **Markdown:** ticket bodies, review comments and finding details are
   drawn as markdown without raw HTML. Only the first 100 000 characters of
   a text are read as markdown, and quotes, lists and inline spans nest at
@@ -906,7 +934,8 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 │       │   └── DASH-42/
 │       │       ├── round-1.json
 │       │       ├── round-2.json
-│       │       └── decision-1.json   the person's decision (§8.4)
+│       │       ├── decision-1.json   the person's decision (§8.4)
+│       │       └── fix-1.json        a fix request from the forge (§8.5)
 │       ├── schedules/
 │       │   └── weekly-deps.md
 │       └── drafts/
@@ -916,12 +945,13 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── inbox.json                inbox notices and dismissals (§11)
     ├── entered.json              when the engine moved tickets into their states (§11)
     ├── schedules.json            the latest cron time handled per schedule (§10)
+    ├── prs.json                  each ticket's pull request as last seen (§8.5)
     ├── attach.jsonl              attach sessions: who, which run, when, how long (§7.10)
     └── engine.lock
 ```
 
-`runtime/inbox.json`, `runtime/entered.json` and `runtime/schedules.json`
-are the engine's own; one that is invalid is reported and never written over
+`runtime/inbox.json`, `runtime/entered.json`, `runtime/schedules.json` and
+`runtime/prs.json` are the engine's own; one that is invalid is reported and never written over
 (§5.6).
 
 Global configuration lives separately, in `~/.config/herdr-board/`:
@@ -1135,6 +1165,31 @@ committed as `human`:
 without one; `round` is the ticket's latest review round when the person
 decided (`null` without one); `from` and `to` are the move it made.
 
+Each fix request the engine takes from the ticket's pull request (§8.5) is
+stored as `reviews/<KEY>/fix-<n>.json`, numbered from 1 per ticket,
+committed as `system`:
+
+```json
+{
+  "ticket": "DASH-42",
+  "number": 1,
+  "reason": "checks",
+  "pr": "https://github.com/aron98/herdr-project-dashboard/pull/123",
+  "head": "board/DASH-42@9e8d7b6",
+  "base": "main@3f2c1a0",
+  "checks": [
+    { "name": "test", "conclusion": "failure", "url": "https://github.com/…",
+      "output": "2 tests failed", "log": "…the last 200 lines…" }
+  ],
+  "at": "2026-11-29T19:10:00Z"
+}
+```
+
+`reason` is `checks` (failing required checks, listed in `checks`) or
+`conflict` (the pull request can't merge; `checks` is empty, and the run is
+asked to rebase onto `base`). `log` is left out when the forge gives none
+(§8.5).
+
 ### 5.5 Schedule file
 
 `schedules/<id>.md`: front matter for the schedule, and the ticket template as
@@ -1287,6 +1342,11 @@ Guards:
 | `auto_done_allowed` | The project's review policy closes the ticket without a human (§8.4): always under `never`, under `risk` when `low_risk` holds, never under `always` |
 | `not_auto_done_allowed` | Negation of `auto_done_allowed` |
 | `agent_allowed` | The ticket's `agent` isn't `never` |
+| `integrated` | The ticket's integration (§8.5) has finished since it entered its state: under `pr`, its pull request is merged; under `merge` and `none`, and for a ticket with nothing to integrate, always (their integration is done before the ticket enters a state with `integrate`) |
+| `pr_merged` | Under `pr`, the ticket's pull request was merged after the ticket entered its current state; never under `merge` and `none` |
+| `pr_closed` | Under `pr`, the ticket's pull request was closed without merging after the ticket entered its current state |
+| `pr_fix_needed` | The ticket's latest fix request (§8.5) came after it entered its current state |
+| `pr_fix_exhausted` | The ticket's pull request has failing required checks or a conflict at its head, and `max_fix_runs` fix requests were made since the person's latest decision (§8.5) |
 
 Effects, attached to states:
 
@@ -1301,7 +1361,7 @@ on_enter = [{ effect = "dispatch", profile = "implementer" }]
 | `dispatch` | Starts an implementation run with the given profile (§7) |
 | `review` | Starts a review run with the given profile (§8) |
 | `notify` | Always raises an inbox item; a toast is shown only for the kinds listed in §3.2 |
-| `integrate` | Integrates the ticket branch into the base branch (§8.5), before the ticket enters the state |
+| `integrate` | Integrates the ticket branch (§8.5), before the ticket enters the state: under `pr`, marks the pull request ready, posts the person's approval and turns on auto-merge; under `merge`, squash-merges the branch into the base branch. In a project in `pr` mode, a `done` state with `integrate` is a validation problem, since the ticket would be done before its pull request merged |
 | `cleanup` | As soon as the ticket enters the state, removes the terminals of its finished runs, and with them their tabs in the Herdr app (§7.8): a run still under way keeps its terminal. Each such run records `terminal_cleaned_at`. With `[cleanup] terminals = "with_worktrees"` (§12.2; the default is `"at_close"`) the terminals wait for the worktrees instead. Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs, and their finished terminals if still there, when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at`. A run whose cleaning fails is tried again a minute later, then after a wait that doubles with each failure, up to six hours (D83) |
 
 ### 6.4 Default workflow and overrides
@@ -1316,14 +1376,18 @@ stateDiagram-v2
     in_progress --> agent_review : agent submits<br/>has_submission
     agent_review --> in_progress : system<br/>review_failed
     agent_review --> human_review : system<br/>review_passed + not_auto_done_allowed,<br/>or review_exhausted
-    agent_review --> done : system<br/>review_passed + auto_done_allowed
-    human_review --> done : human approves
+    agent_review --> merging : system<br/>review_passed + auto_done_allowed
+    human_review --> merging : human approves
     human_review --> in_progress : human requests changes
+    merging --> done : system<br/>integrated
+    merging --> in_progress : system pr_fix_needed,<br/>or human requests changes
+    merging --> human_review : system<br/>pr_closed, or pr_fix_exhausted
     done --> in_progress : human reopens
     triage --> cancelled : human
     todo --> cancelled : human
     refined --> cancelled : human
     human_review --> cancelled : human
+    merging --> cancelled : human
     done --> [*]
     cancelled --> [*]
 ```
@@ -1336,8 +1400,24 @@ stateDiagram-v2
 | `in_progress` | active | `dispatch: implementer` (only when entered by an agent or the dispatcher) |
 | `agent_review` | review | `review: reviewer` |
 | `human_review` | review | `notify` |
-| `done` | done | `integrate`, `cleanup` |
+| `merging` | review | `integrate` |
+| `done` | done | `cleanup` |
 | `cancelled` | cancelled | `cleanup` (hidden on the board) |
+
+One more transition isn't drawn: `* → done`, actor `system`, guard
+`pr_merged`, so a pull request merged by hand closes its ticket from any
+state (§8.5).
+
+**`merging`** is where an approved ticket waits for its pull request to
+merge (§8.5): `done` means merged. Under `merge` and `none` the ticket
+passes through it at once. Its transitions follow the pull request: merged
+(`integrated`), closed without merging (`pr_closed`), failing required
+checks or a conflict (`pr_fix_needed`, or `pr_fix_exhausted` once
+`max_fix_runs` are used up). The person can still request changes or cancel
+there. The engine takes the first `system` transition from the ticket's
+state whose guards hold, in file order, after a review is stored (§8.2),
+after the ticket enters a state, and after a poll of its pull request saw a
+change (§8.5).
 
 **Editor layout:** a workflow file may have a `[layout]` section with the
 positions of its states in the workflow editor (§3.1), one table per state:
@@ -1366,6 +1446,8 @@ keeps the default states. This keeps the effective workflow easy to predict.
 - There is at least one `todo` state.
 - At least one `done` state can be reached from every `todo` state.
 - Every effect's profile exists.
+- In a project in `pr` mode (§8.5), no `done` state has the `integrate`
+  effect.
 - No transition has the same state as `from` and `to`.
 - No two transitions with the same `from`, `to`, actor and guards. Guards
   only combine with "and", so an "or" takes two transitions with different
@@ -1457,10 +1539,19 @@ through the node runtime (`hc exec --on <node>`):
    `~/.herdr-board/repos/<project>`, D52). If missing, clone it from `repo`.
 2. Fetch, then create a worktree for the ticket:
    `<worktree_root>/<project>/<KEY>` on branch `board/<KEY>`, from the
-   project's `base_branch` on the remote (without one, the remote's default
-   branch, `origin/HEAD`). A rework run (after a rejected review) reuses the
-   ticket's existing worktree and branch; a branch whose worktree was
-   removed gets a worktree again.
+   project's `base_branch` **on the remote**, `origin/<base_branch>`
+   (without one, the remote's default branch, `origin/HEAD`), never from the
+   clone's local branch, which may be behind or carry commits of its own.
+   A fetch that fails (an unreachable remote) fails the preparation, and so
+   the run, with an `error` naming the remote, instead of branching from a
+   stale base. A rework run (after a rejected review, a request for
+   changes or a fix request, §8.3–§8.5) reuses the ticket's existing
+   worktree and branch, fast-forwarded to its pull request's head when
+   that is ahead (§8.5); a branch whose worktree was removed gets a
+   worktree again. A ticket whose pull request was merged starts
+   `board/<KEY>` afresh from `origin/<base_branch>`, as its work is in the
+   base already (§8.5). Review and planning worktrees are made after a
+   fetch too (§8.2, §9.1).
 3. Write `.board/ticket.md` into the worktree (the ticket, its dependencies'
    titles and the latest review findings, if any). This file is never
    committed: the engine adds it to the worktree's `info/exclude` (which git
@@ -1552,7 +1643,11 @@ sequenceDiagram
   records `summary` and `submitted_at` and stays unfinished until its agent
   goes idle (§7.8), so its token still works meanwhile; a second submission
   is refused. Commits the agent makes after submitting aren't part of the
-  submission: the review reads the submitted commit (§8.2).
+  submission: the review reads the submitted commit (§8.2). Under
+  `[integrate] mode = "pr"` (§8.5), an accepted submission also has the
+  engine push the submitted commit and open the ticket's draft pull
+  request, or update it; this happens after the answer, and a push or a
+  forge that fails doesn't undo the submission (§8.5).
 
 ### 7.7 Task prompt
 
@@ -1565,6 +1660,8 @@ implementer template tells the agent to:
 - read `.board/ticket.md`;
 - work only in the current worktree and commit on `board/<KEY>`;
 - when finished, run `board submit <KEY> --summary "<one line>"`;
+- never push or open pull requests: the engine does (§8.5), and the agent
+  has no credentials for it;
 - report newly found, unrelated problems with
   `board ticket new --discovered-from <KEY> …` instead of fixing them;
 - when stuck on a decision only the person can make, ask in the terminal (the
@@ -1930,8 +2027,11 @@ shows (`terminal.peek`).
      is refused, naming it, so the reviewer can submit again (D73, D83).
 4. The engine stores the review as `round-<n>.json` and takes the first
    `system` transition from the ticket's state whose guards hold (§6.4), as
-   the actor `system`. A ticket it closes (a `done` state) gets an
-   `auto_done` inbox item (§8.4). If the engine stopped (or the move
+   the actor `system`. A ticket it closes without the person gets an
+   `auto_done` inbox item (§8.4) as it reaches its `done` state: one the
+   review sent there, or into the state with the `integrate` effect
+   (`merging`), with no decision of the person's since. Under `pr` the
+   review is also posted on the ticket's pull request (§8.5). If the engine stopped (or the move
    failed) after storing the review, the dispatcher takes that transition
    on its next pass: for a ticket still in a state with a `review` effect
    whose latest review came after it entered the state, unless an
@@ -1973,12 +2073,17 @@ guard (§6.3); a rejected review goes by the rounds (§8.3) under every policy.
 
 In human review, the person sees, in this order: the reviewer's findings, the
 acceptance criteria checklist, then the diff. **Approve** moves the ticket to
-`done`. **Request changes** takes a comment, moves the ticket to
+`merging`, which integrates it (§8.5): under `pr` it reaches `done` once its
+pull request merges. **Request changes** takes a comment, moves the ticket to
 `in_progress`, and starts a rework run whose task includes the comment.
 **Cancel** moves it to `cancelled`. Each decision (`POST
-/v1/tickets/:key/decision`, §13.3) takes the first state of its category
-(`done`, `active`, `cancelled`), in workflow order, that a human transition
-from the ticket's `review` state allows now, and is stored (§5.4).
+/v1/tickets/:key/decision`, §13.3) takes the first state, in workflow order,
+that a human transition from the ticket's `review` state allows now: for
+Approve, a state with the `integrate` effect, else one of the `done`
+category; for Request changes, an `active` state; for Cancel, a `cancelled`
+one. It is stored (§5.4), and under `pr` posted on the pull request (§8.5).
+In `merging` the person can Request changes (turning auto-merge off) or
+Cancel; Approve has no transition there.
 
 The rework run after Request changes is started by the dispatcher as in
 §8.3, under every policy and also after `review_exhausted`: when the
@@ -1992,31 +2097,213 @@ rework run; the review that follows it counts as a further round, so a
 ticket that had used up its rounds comes back to human review after one
 more rejection.
 
-### 8.5 Integration
+### 8.5 Integration and the pull request
 
-What happens to the branch when a ticket reaches `done` is configured per
-project, `[integrate] mode = …`:
+What happens to a ticket's branch is configured per project,
+`[integrate] mode = …` (§12.2):
 
 | Mode | Behaviour |
 |---|---|
+| `pr` (default) | The ticket's life follows a pull request on the project's forge (below): a draft while the work goes on, the reviews posted on it, ready for review in human review, and **`done` once it is merged**. |
+| `merge` | When the person approves, squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with `<KEY>: <title>` as the commit message. With `push_base = true`, the commit is pushed to the remote's base branch as well (below). |
 | `none` | The branch is left as it is. |
-| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with the ticket key and title as the commit message (`<KEY>: <title>`). If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item `integration_failed`. |
-| `push` | Push `board/<KEY>` to the clone's remote, and open a pull request (`gh pr create`, titled `<KEY>: <title>`, into the base branch) when the remote is GitHub and `gh` is available. A pull request already open for the branch is kept. |
 
-Whether the default should be `merge` or `none` is open question Q1.
+`pr` is the default (Q1, D?): merging into a local base branch doesn't
+reach the forge, where the work is shared, checked and kept, and a
+person's local clone may be anywhere.
 
-Details:
+A project in `pr` mode **works as `none`** when its remote isn't on a
+supported forge (§8.6), or its forge has no credentials configured (no
+`[github]` App, §12.1), and says so: `GET /v1/projects/:slug` gives
+`integration: { mode, effective, problem }` (§13.3), the board's toolbar
+and the web Settings page show the problem ("`git.example.com` isn't a
+supported forge: tickets close without a pull request", "pull requests need
+the board's GitHub App, §12.1"), and `board doctor` lists it. A forge that
+is configured but can't reach the repository (the App isn't installed on
+it, or lacks a permission) is no fallback: its steps fail with `pr_failed`
+(below), since the person meant to use it.
 
-- **When:** the engine integrates **before** the ticket enters a state with
-  the `integrate` effect, so a ticket in `done` has integrated. The run's
-  node is the node of the ticket's latest implementation run that checked
-  out its branch. A ticket without one (no run, or none got as far as its
-  worktree, so any work was done elsewhere) has nothing to integrate and
-  moves at once, as under `none`. A clone that has lost `board/<KEY>`
-  since is a failure, naming the branch, so the ticket doesn't close with
-  its work silently left behind (D83).
-- **Merge:** after a fetch (an unreachable remote isn't a failure), the
-  squash commit is made in a temporary worktree,
+#### The pull request's life
+
+Under `pr`, a ticket has one pull request at a time, from `board/<KEY>`
+into `base_branch`, and the engine moves it along with the ticket:
+
+| When | On the pull request |
+|---|---|
+| An implementation run's submission is accepted (§7.6) | The engine pushes the submitted commit to `board/<KEY>` on the remote. At the first submission it opens a **draft** pull request; later ones update the same pull request, its title and body included |
+| A review is stored (§8.2) | The review is posted on the pull request, at the reviewed commit (below) |
+| The ticket enters a `review` state with `notify` (`human_review`) | The pull request is marked **ready for review** |
+| The person decides (§8.4) | Approve: an approval, then merging (below). Request changes: a change request with the comment. Cancel: the pull request is closed, with the comment |
+| The ticket enters a state with the `integrate` effect (`merging`), by the person's approval or after a passing review the policy closes by itself | The pull request is marked ready if it is still a draft, and **auto-merge** is turned on with `merge_method` (`squash` by default) |
+| The ticket enters a `cancelled` state other than by Cancel (a card dragged there) | The pull request is closed, with a comment naming the state |
+| The forge merges it, by auto-merge or by hand | The ticket moves to `done` (below) |
+
+- **Push:** from the project's clone on the run's node, through the node
+  runtime: `git push` of the submitted commit to `refs/heads/board/<KEY>`
+  at the repository's HTTPS address, with `--force-with-lease` against
+  the commit the engine pushed last (for the first push: the branch must
+  not exist). A rebase in a fix run (below) may so replace the branch, but
+  commits someone else pushed to it are never overwritten: that push is
+  refused, and a `pr_failed` item says the pull request has commits the
+  board didn't push. The engine then fetches, so `origin/board/<KEY>`
+  follows. For GitHub, the push carries a token that exists for that
+  `git push` only (§8.6); agents never push (§7.7).
+- **Title and body:** the title is `<KEY>: <title>`. The body holds the
+  ticket's body, its acceptance criteria as a checklist, the summary of the
+  latest submission, and a last line `herdr-board: <KEY>`. The engine
+  writes both at each submission; an edit made on the forge in between is
+  replaced.
+- **Finding it again:** the engine keeps the ticket's pull request in
+  `runtime/prs.json` (§5.1): its number and address, the commit it pushed
+  last, and the state the last poll saw. Without a record (a new data
+  folder, an invalid file), it looks the pull request up by its head
+  branch, `board/<KEY>`; a ticket without one opens one at its next
+  submission. A closed pull request is reopened at the next submission,
+  or a new one opened when the forge can't reopen it.
+- **Agent reviews:** posted by the board's identity at the reviewed commit,
+  as one review. Its body has the verdict, the risk, the criteria checklist
+  (met or not, with the evidence) and the findings that name no place. A
+  finding with `file` and `line` inside the pull request's diff becomes an
+  inline comment on that line; one whose place is outside the diff goes in
+  the body with its place. A `reject` is a change request and a `pass` a
+  comment, where the forge lets the board's identity do so. GitHub doesn't
+  let a pull request's author approve or request changes on it, and the
+  board's App is the author, so on GitHub both are comment reviews whose
+  first line is the verdict (Q7).
+- **The person's decisions:** Approve becomes an approval, Request changes
+  a change request with the person's comment, Cancel a comment and the
+  pull request closed. They are posted as the person when the engine has a
+  token of theirs (`[github] person_token_file`, §12.1), which also meets a
+  branch rule that asks for an approval. Without one, the App posts them as
+  comment reviews naming the decision and that the person took it in the
+  board, and an approval a rule asks for has to be given on the forge: the
+  pull request then waits in `merging`, and its `pr_blocked` item says so
+  (Q7).
+- **Failures:** a push, an opening, an update, a review posted or a pull
+  request marked ready that fails holds no move of the ticket: the ticket
+  goes on through its workflow, and the step is tried again a minute
+  later, then after a wait that doubles with each failure, up to six hours,
+  as cleanup is (§6.3). The first failure raises a `pr_failed` notice with
+  the reason; a later one replaces it, so the ticket shows one item with
+  the latest reason, and it goes once the step has worked. A refused push
+  (commits the board didn't push) isn't tried again before the next
+  submission. Approving a ticket whose pull request doesn't exist yet
+  fails as below.
+
+#### Merging
+
+- **Approve** takes the ticket into the state with the `integrate` effect
+  (`merging` in the default workflow, §6.4, §8.4). The engine integrates
+  **before** the ticket enters it, as in every mode: under `pr`, the pull
+  request is marked ready, reopened if it was closed, the person's approval
+  posted, and auto-merge turned on with `merge_method`: `squash` (the
+  default), `merge` or `rebase`. A pull request that can merge at once
+  (its required checks passed and nothing else holds it) is merged at once,
+  since GitHub turns auto-merge on only for one that still waits; so is one
+  in a repository that doesn't allow auto-merge, once the forge reports it
+  mergeable, at a later poll. A pull request the engine can't find, or a
+  forge that refuses the approval or the merge, is a failure (below).
+- **`done` means merged.** Under `pr` the ticket waits in `merging`, a
+  `review` state without `notify` (so it raises no inbox item), until the
+  engine sees the pull request merged; then it takes the system transition
+  `merging → done` (guard `integrated`, §6.3), and `deps_done` holds for its
+  dependents. Under `merge` and `none`, the integration is done as the
+  ticket enters `merging`, so `integrated` holds and the ticket goes on to
+  `done` at once.
+- **Merged by hand:** a pull request merged on the forge in any other way
+  (by the person or anyone else) moves the ticket to `done` from whatever
+  state it is in, through the default workflow's `* → done` system
+  transition (guard `pr_merged`). Its runs still under way are ended as
+  `cancelled`.
+- **Closed without merging:** a pull request closed on the forge sends a
+  ticket in `merging` back to human review (system transition
+  `merging → human_review`, guard `pr_closed`). In any state but a
+  `cancelled` one, a `pr_closed` notice is raised; it replaces the ticket's
+  `human_review` item, as `integration_failed` does (§11). Approving again
+  reopens the pull request; the next submission does too.
+- **A done ticket reopened:** its merged work is in the base, so its next
+  implementation run starts `board/<KEY>` afresh from `origin/<base_branch>`
+  (§7.5), and its next submission opens a new pull request.
+
+#### Following the forge
+
+The engine has no public address that a forge could call, so it **polls**
+instead of taking webhooks:
+
+- Every `poll_interval` (`[github] poll_interval`, default 60 s), the
+  engine reads each repository's followed pull requests (those of tickets
+  in a state other than `done` and `cancelled`, and of tickets that left
+  `cancelled` or `done` with the pull request still open) in one request
+  per repository (GitHub's GraphQL API): its state, draft or ready, merged,
+  mergeability and merge state, auto-merge, head commit, and the required
+  checks with their conclusions. A pull request the engine just changed is
+  read again 10 s later as well.
+- **Rate limit:** each answer says how much of the forge's budget is left.
+  Under 10 % of it, the engine spreads the rest evenly until the budget's
+  reset, polling less often; when it is used up, or the forge asks it to
+  wait (GitHub's secondary limits, `Retry-After`), it sends nothing until
+  then. Writes (pushes aside, which don't count) wait the same way and go
+  before reads. `/v1/health` lists a forge that is waiting, with until
+  when (`problems.forges`, §13.3).
+- A poll that fails (an unreachable forge, an error) is tried at the next
+  interval, and a forge that has failed for 10 minutes is listed in
+  `/v1/health` with the error. A failed poll moves nothing.
+- What the poll sees is the ticket's `pr` that the views show (§3.1, §3.4,
+  §13.3); each change reaches the change feed as a change of the ticket's
+  project.
+
+#### Rework from the forge
+
+While a ticket is in `merging`, the poll may find that the pull request
+can't merge as it is:
+
+- **Failing required checks:** a check that the base branch's rules
+  require ended in failure, a time-out or cancellation, at the pull
+  request's head. The fix request names each failing check with its link and
+  output (title, summary and text), and, for a GitHub Actions job, the last
+  200 lines of its log (this needs the App's `actions: read` permission;
+  without it, the output and the link only).
+- **A conflict:** the forge reports that the pull request can't be merged
+  (GitHub: `CONFLICTING`). The fix request asks for a rebase onto
+  `origin/<base_branch>`.
+- **Only behind the base,** where the rules ask for a branch that is up to
+  date: no fix run. The engine updates the branch on the forge (GitHub's
+  "update branch", which merges the base into it) and goes on waiting.
+
+A fix request is stored as `reviews/<KEY>/fix-<n>.json` (§5.4, committed as
+`system`); auto-merge is turned off, and the ticket takes the system
+transition `merging → in_progress` (guard `pr_fix_needed`). The dispatcher
+starts its rework run as for a rejected review (§8.3): when the ticket is in
+an `active` state, isn't `agent: never`, its latest review, decision or fix
+request is the fix request, and none of its implementation runs started
+since; with the profile and node of its latest implementation run, in the
+same worktree and branch. Before it starts, the engine fetches, and
+fast-forwards `board/<KEY>` to the pull request's head when that is ahead
+(after an update on the forge). Its `.board/ticket.md` and its task
+(`{{pr.fix}}`, §12.3) carry the failing checks with their output and logs,
+or the rebase: "rebase `board/<KEY>` onto `origin/<base_branch>`, resolve
+the conflicts, run the tests, then submit". The run submits as any run; its
+push replaces the branch (`--force-with-lease`, above), and the ticket goes
+through agent review and the human review policy again. As after Request
+changes (§8.4), the review that follows counts as a further round.
+
+- **Limit:** `[integrate] max_fix_runs` (default 2) fix requests per ticket
+  since the person's latest decision (since the start without one). A
+  failing check or a conflict that comes with none left sends the ticket
+  to human review instead (system transition `merging → human_review`,
+  guard `pr_fix_exhausted`) with a `pr_blocked` notice naming the checks
+  or the conflict. The person can Approve again (which counts afresh),
+  Request changes or Cancel.
+- **Blocked for another reason:** a pull request that waits for something
+  the engine can't do (an approval a rule asks for, a rule the board's
+  identity can't meet; GitHub's merge state `BLOCKED` with no check failing
+  or pending) stays in `merging` with a `pr_blocked` notice that says what
+  it waits for. The notice goes when the pull request moves on.
+
+#### Merge mode
+
+- **The commit:** after a fetch (an unreachable remote isn't a failure
+  without `push_base`), the squash commit is made in a temporary worktree,
   `<worktree_root>/<project>/<KEY>-integrate`, detached at the local
   `base_branch`, or at the remote's when the local one is behind it or
   missing, so the commit holds only the ticket's changes. The worktree is
@@ -2027,25 +2314,97 @@ Details:
   ever reset. A branch whose changes the base already has integrates
   without a commit. A conflict, a refused fast-forward, or a node that
   can't be reached is a failure.
-- **Push:** a refused push or a failed `gh pr create` is a failure.
-- **On failure:** the ticket stays where it is, or, when the engine was
-  closing it after a review (§8.2, §8.4), goes to the workflow's human
-  review state instead (the first `review` state with `notify`): an inbox
-  item `integration_failed` with the reason replaces its `human_review`
-  item (§11), and the ticket's earlier `integration_failed` item, so
-  failing again shows one item with the latest reason. The person's move
-  gets a 409 `integration_failed` (§13.3).
-  Approving again tries again; a branch the person merged by hand in the
-  meantime integrates without a commit.
+- **`push_base = true`:** the fetch must work, and the squash commit is
+  made on the remote's `base_branch` and pushed there (a fast-forward,
+  refused if the remote moved meanwhile) before the local `base_branch`
+  follows; a local base that has commits of its own is left as it is, with
+  a warning in the answer. A refused push is a failure. A GitHub remote
+  pushes with the App's token as above, any other with the node's own git
+  credentials.
+
+#### In every mode
+
+- **What integrates:** the ticket's branch, from the node of its latest
+  implementation run that checked out the branch (the run's node). A
+  ticket without one (no run, or none got as far as its worktree, so any
+  work was done elsewhere) has nothing to integrate and moves at once, as
+  under `none`, also under `pr`, where it then has no pull request. A
+  clone that has lost `board/<KEY>` since is a failure, naming the branch,
+  so the ticket doesn't close with its work silently left behind (D83).
+- **On failure** (any mode): the ticket stays where it is, or, when the
+  engine was moving it after a review (§8.2, §8.4), goes to the workflow's
+  human review state instead (the first `review` state with `notify`): an
+  inbox item `integration_failed` with the reason replaces its
+  `human_review` item (§11), and the ticket's earlier `integration_failed`
+  item, so failing again shows one item with the latest reason. The
+  person's move or decision gets a 409 `integration_failed` (§13.3).
+  Approving again tries again; under `merge`, a branch the person merged by
+  hand in the meantime integrates without a commit.
 - One ticket's integrations take turns, so a double click merges once. A
   move into an `integrate` state (the person's move or decision, or the
   engine's after a review) and its integration are one turn of the
   ticket: another move of the ticket waits for both (D83). The store's
-  queue isn't held during the merge, so other writes go on; once the
-  branch has integrated, the move follows if the ticket is still in the
-  state it was moved from, even if an edit changed a guard meanwhile (the
-  merge can't be taken back); a ticket moved elsewhere meanwhile stays
-  there, and the person's answer says the branch was integrated.
+  queue isn't held during the integration, so other writes go on; once the
+  branch has integrated (under `pr`: auto-merge is on, or the pull request
+  merged), the move follows if the ticket is still in the state it was
+  moved from, even if an edit changed a guard meanwhile (the merge can't be
+  taken back); a ticket moved elsewhere meanwhile stays there, and the
+  person's answer says the branch was integrated.
+
+### 8.6 Forges
+
+The engine reaches a forge through an **adapter** with these steps: push a
+branch; open, update, reopen and close a pull request; mark it ready; post a
+review with inline comments; approve or request changes; turn on auto-merge
+or merge; update a branch from its base; and read pull requests' state,
+checks and check logs. The lifecycle (§8.5) is the same for every forge.
+
+| Forge | State | Where its steps run |
+|---|---|---|
+| **GitHub** (`github.com`) | Built in M6 | API calls from the engine, as the board's GitHub App; pushes from the run's node, with a token for that push only |
+| **Bitbucket** (Data Center and Server first, Cloud where it costs little) | M6.15 | On the engine when it can reach the forge; otherwise on a node with the project's required capability (M5.12), through the node runtime, with the credentials kept on that node. While that node is unreachable, the steps and polls wait, with an inbox item |
+| GitLab, Forgejo, Gitea, Azure DevOps and others | Not supported | A `pr` project there works as `none` (§8.5); `merge` and `none` work as everywhere |
+
+**A forge without a feature** keeps the same states, and the adapter does
+this instead:
+- no draft pull requests: the pull request opens as an ordinary one at the
+  first submission, and marking it ready does nothing;
+- no auto-merge: the engine merges once the forge reports the pull request
+  mergeable with its required checks passed;
+- no inline comments: findings go in the review's body, with their place;
+- no approvals or change requests by the board's identity: comment
+  reviews that name the verdict or decision;
+- no required checks: nothing to fix but conflicts.
+
+**The board's GitHub App** is the board's identity on GitHub, so pull
+requests come from the App, not from the person's account.
+
+- **What it needs:** repository permissions Contents (read and write:
+  pushes and branch updates), Pull requests (read and write), Checks (read
+  and write) and Metadata (read); optionally Actions (read), for job logs
+  in fix requests, and Workflows (read and write), for pushing changes to
+  `.github/workflows` (a push that changes them is refused without it, and
+  reported as `pr_failed`). It is installed on every repository of a
+  project in `pr` mode. The repository should allow auto-merge (otherwise
+  the engine merges, above) and the `merge_method` the project uses.
+- **Its private key** lives on the control node only: a file named by
+  `[github] private_key_file` (§12.1), mode `0600`, never in the data
+  folder or its git history, never sent to a worker. `board doctor` checks
+  that it reads, and that the App is installed on each `pr` project's
+  repository with the permissions above.
+- **Tokens:** with the key, the engine signs a JWT and gets an
+  installation token for each repository's installation (looked up per
+  repository), which lasts an hour; it uses it for its own API calls and
+  gets a new one five minutes before it ends. For a push, the engine mints
+  a token limited to that repository with Contents (and Workflows) write,
+  and hands it to the run's node for that `git push` only: in the
+  environment of the node runtime's `exec`, read by a one-shot credential
+  helper given on the command line. It is never written to a file, a
+  worktree or the git config, never in an agent's environment or terminal,
+  and never in an `omac` sandbox; it lapses within the hour. Worker nodes
+  need HTTPS access to `github.com` for the push.
+- Creating the App and installing it is the person's step; its setup
+  guide comes with M6.10.
 
 ---
 
@@ -2071,8 +2430,8 @@ Details:
   (§7.3: the project's `default_node`, else the global one), which must be a
   reachable worker. The engine prepares the clone and fetches as for any run
   (§7.5), then adds a worktree of the run's own,
-  `<worktree_root>/<project>/plan-<run id>`, detached at the base (no
-  branch), and writes `.board/request.md` (the prompt) into it, excluded
+  `<worktree_root>/<project>/plan-<run id>`, detached at the remote's base,
+  `origin/<base_branch>` (no branch), and writes `.board/request.md` (the prompt) into it, excluded
   from git like `.board/ticket.md`. The run's terminal has no `board.ticket`
   label and the tab `plan`; `BOARD_TICKET` is empty, and `BOARD_URL` is
   the engine's URL as that node reaches it, as for any run (§7.6). The
@@ -2195,7 +2554,7 @@ cause is resolved:
 
 | Kind | Raised by | Open while |
 |---|---|---|
-| `human_review` | A ticket in a `review` state whose `on_enter` has `notify` (D32) | The ticket stays in that state, unless an `integration_failed` item explains it |
+| `human_review` | A ticket in a `review` state whose `on_enter` has `notify` (D32) | The ticket stays in that state, unless an `integration_failed`, `pr_closed` or `pr_blocked` item explains it |
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
@@ -2207,7 +2566,9 @@ The other kinds come from events the files can't show afterwards: a
 workflow change moved a ticket (`state_removed`), a merge failed
 (`integration_failed`), a schedule run was skipped (`schedule_skipped`), a
 ticket was closed without human review (`auto_done`), a node was unreachable
-(`agent_stopped`, §7.3). For these the engine records a **notice** in
+(`agent_stopped`, §7.3), and the ticket's pull request was closed
+(`pr_closed`), can't merge (`pr_blocked`) or has a step that fails
+(`pr_failed`, §8.5). For these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was
 raised (D40). Its item is open while the ticket has stayed in that state
 since then, judged by when the ticket entered its current state, so leaving
@@ -2222,7 +2583,10 @@ memory only, §5.6). While the ticket is still in the recorded state, the later
 of the two times counts, so a return made by hand and committed later still
 shows. Without either (a state change made by hand and not yet committed, no
 history), the ticket's `updated` time stands in. A `schedule_skipped` item is open while the schedule's
-open ticket isn't done or cancelled. Each notice is its own item, so
+open ticket isn't done or cancelled. A `pr_failed` item is open while the step it
+names still fails, and a `pr_blocked` item while the ticket stays in its
+state and its pull request still can't merge for that reason (§8.5); a
+ticket's newer `pr_failed` or `pr_blocked` notice replaces its earlier one. Each notice is its own item, so
 dismissing one doesn't hide a later one of the same kind. The engine drops a
 notice once it is resolved, and the notice of a deleted ticket (its file is
 gone): keys are never reused (§5.2), so it can never hold again. A notice
@@ -2233,7 +2597,8 @@ Toasts (§3.2) go only to new items of the kinds listed there (D32).
 
 Items are sorted by:
 1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
-   `agent_stopped` 70, `state_removed` 70, `integration_failed` 70, `due` 60, `draft` 50, `triage` 40,
+   `agent_stopped` 70, `state_removed` 70, `integration_failed` 70,
+   `pr_closed` 80, `pr_blocked` 75, `pr_failed` 70, `due` 60, `draft` 50, `triage` 40,
    `schedule_skipped` 10, `auto_done` 5;
 2. the ticket's unblock count (§7.2), highest first;
 3. age, oldest first: `human_review`, `review_exhausted` and `triage` are as
@@ -2309,6 +2674,12 @@ max_agents = 4
 engine_url = "https://homelab.tailnet.example:7317"  # optional: BOARD_URL for agents here (§7.6)
 git_author = "Board Agent <agent@example.com>"  # optional: runs' git identity here (§7.6); default: the node's own
 
+[github]                        # the board's GitHub App (§8.6); without it, pr projects on GitHub work as none
+app_id = 123456
+private_key_file = "~/.config/herdr-board/github-app.pem"  # mode 0600, on the control node only
+# person_token_file = "~/.config/herdr-board/github-person-token"  # optional: the person's decisions posted as the person (§8.5, Q7)
+poll_interval = "60s"           # how often open pull requests are read (§8.5)
+
 [inbox.weights]
 agent_blocked = 100
 ```
@@ -2358,8 +2729,9 @@ How the engine passes them depends on the sandbox:
 - `sandbox = "omac"`: the engine passes them to omac-herdr as `--model` and
   `--effort` (§7.9).
 
-A leading `~` in `data_dir`, `tls_cert` and `tls_key` is the control node's
-home folder; in `worktree_root` and a project's `clone` paths (§12.2) it is
+A leading `~` in `data_dir`, `tls_cert`, `tls_key` and the `[github]`
+files is the control node's home folder; in `worktree_root` and a project's
+`clone` paths (§12.2) it is
 the home folder of the node the path is on, asked of that node. Prompt
 paths can't use `~` (§12.3), and `client.toml`'s `token_file` (§12.4) is
 expanded on the client's machine.
@@ -2386,7 +2758,10 @@ clone = "~/Projects/herdr-project-dashboard"
 human = "always"
 
 [integrate]
-mode = "merge"
+mode = "pr"                     # the default: pr | merge | none (§8.5)
+merge_method = "squash"         # pr: squash (the default) | merge | rebase
+max_fix_runs = 2                # pr: fix runs from failing checks or conflicts before the person is asked (§8.5)
+push_base = false               # merge: also push the squash commit to the remote's base_branch
 
 [cleanup]
 terminals = "at_close"          # the default: a closed ticket's finished terminals go at once; "with_worktrees" keeps them for keep_worktrees (§6.3)
@@ -2396,6 +2771,12 @@ argv = ["opencode"]
 model = "<provider>/<model>"    # omac-herdr sets it through its OpenCode plugin (§7.9)
 sandbox = "omac"
 ```
+
+`[integrate] mode = "push"`, the mode before `pr`, is invalid, and the
+message names `pr`. A `[github]` file that can't be read (missing, or
+readable by others than its owner) is a problem `board doctor` and
+`/v1/health` report; the projects that need it then work as `none` with
+that message (§8.5).
 
 **Precedence:** built-in defaults < global config < project config. Agent
 profiles are replaced as a whole, not merged field by field. The workflow
@@ -2409,14 +2790,18 @@ out of it). The built-in templates are `implement`, `review` and `plan`
 (`prompts/` in the repository, embedded in the engine).
 Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 `{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
-`{{board.submit}}` (the exact submit command).
+`{{pr.fix}}`, `{{board.submit}}` (the exact submit command).
 
 - `{{ticket.file}}` is `.board/ticket.md`; a planning run has no ticket, so
   its file is `.board/request.md`, holding the person's prompt, and
   `{{ticket.key}}` and `{{ticket.title}}` are empty.
-- `{{review.findings}}` (the latest review's findings and unmet criteria) and
-  `{{human.comment}}` (the comment from "Request changes", quoted) come with
-  their own heading, and are empty when there is nothing to say. A template
+- `{{review.findings}}` (the latest review's findings and unmet criteria),
+  `{{human.comment}}` (the comment from "Request changes", quoted) and
+  `{{pr.fix}}` (the latest fix request from the pull request, §8.5: the
+  failing checks with their output and logs, or the rebase onto
+  `origin/<base_branch>` to make; only while it is newer than the ticket's
+  latest review and decision) come with their own heading, and are empty
+  when there is nothing to say. A template
   line that holds only placeholders whose values are empty is dropped, with
   the one blank line it would leave (one of the blank lines around it, or
   next to the start or end of the template). Nothing else is tidied: a
@@ -2790,7 +3175,8 @@ the cause.
     "invalid_files": [
       { "path": "projects/dash/tickets/DASH-7.md", "message": "…", "field": "status", "line": 4 }
     ],
-    "unreachable_nodes": [{ "node": "gpu-box", "message": "…" }]
+    "unreachable_nodes": [{ "node": "gpu-box", "message": "…" }],
+    "forges": [{ "forge": "github", "message": "rate limited", "until": "2026-12-01T09:00:00.000Z" }]
   }
 }
 ```
@@ -2803,7 +3189,9 @@ nodes were first checked; `unreachable_nodes` is then empty but says nothing,
 and the status doesn't count it as a problem. `unreachable_nodes` also lists
 reachable workers that aren't ready (§4.3), their `message` starting with
 "not ready:"; `board engine status` and the dev-feed mod show these as
-"not ready", the others as unreachable.
+"not ready", the others as unreachable. `forges` lists a forge the engine
+waits for (a rate limit, with `until`), one that has failed for 10 minutes,
+and `[github]` settings it can't use (§8.5, §8.6).
 
 Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the
@@ -2811,7 +3199,10 @@ Read responses (D45), all JSON objects:
 - `/v1/inbox`: `{ items }`, ranked (§11), each with the ticket's `title` (a
   draft's: its prompt's first line). An unknown `project` is a 404.
 - `/v1/projects`, `/v1/projects/:slug`: `{ projects }`, `{ project }`, the
-  settings as in `project.toml` with the `slug`.
+  settings as in `project.toml` with the `slug`, and `integration: { mode,
+  effective, problem }`: the configured mode, the one in effect (`none`
+  for a `pr` project without a supported forge or its credentials, §8.5),
+  and why, or `null`.
 - `/v1/projects/:slug/workflow`: `{ project, workflow, customised, global,
   profiles }`: the effective workflow, whether the project has its own file
   (otherwise the editor shows it read-only, §3.1), whether the global file
@@ -2822,14 +3213,21 @@ Read responses (D45), all JSON objects:
   column in dispatch order; a card has its state (§3.1) and badges, with
   whether `not_before` is still ahead (`deferred`) and `due` has passed
   (`overdue`), decided by the engine in its host's time zone (D39), so the
-  views don't read a date alone in their own.
+  views don't read a date alone in their own; and its pull request's badge
+  (§3.1) as `pr: { number, url, state, checks, merge }`, or `null`.
 - `/v1/projects/:slug/tickets`: `{ tickets }` in key order, front matter
   without the body. `status` and `type` take one or more values (commas or
   repeated); `q` matches words in the key, title, labels and body, ignoring
   case. An unknown `type` is a 400 `invalid_query`.
 - `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria, dependencies,
-  dependents, children, reviews, decisions }`; `reviews` are its review
-  rounds (§5.4) and `decisions` the person's decisions, oldest first. A key whose file can't be loaded is a 404 whose
+  dependents, children, reviews, decisions, fixes, pr }`; `reviews` are its review
+  rounds (§5.4), `decisions` the person's decisions and `fixes` the fix
+  requests (§5.4), oldest first. `pr` is the ticket's pull request as the
+  engine last saw it (§8.5), or `null`: `{ forge, repo, number, url, state
+  (draft, ready, merged or closed), auto_merge, head, checks: [{ name,
+  required, state (pending, passing or failing), url }], merge (mergeable,
+  behind, conflict, blocked or unknown), blocked_reason, polled_at, error
+  }`, `error` being the step that fails (`pr_failed`) or `null`. A key whose file can't be loaded is a 404 whose
   details list the file's problems.
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
   other state in workflow order, allowed or with the reasons of §6.2.
@@ -2928,7 +3326,8 @@ that file), and `board draft discard <id>` discards it (§9.1).
 
 ## 14. GitHub compatibility
 
-No sync with GitHub is built (§1.2). The local format still maps onto GitHub
+No sync of tickets with GitHub's issues is built (§1.2); a ticket's pull
+request is opened and followed by the board (§8.5). The local format still maps onto GitHub
 without loss, so tickets can be exported or moved there by hand or with a
 script. The mapping:
 
@@ -2941,7 +3340,7 @@ script. The mapping:
 | `status` | A Projects (v2) single-select field, or a `status:<id>` label |
 | `body` | Issue body |
 | `key` | Kept locally; `external.id` / `external.url` point to the issue |
-| Reviews | Comments on the issue or pull request |
+| Reviews | Reviews on the ticket's pull request, posted by the board under `pr` (§8.5) |
 
 ---
 
@@ -2961,6 +3360,8 @@ script. The mapping:
 | Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback (§13.1) |
 | A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
+| The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, live within the hour, and reach a worker only for the engine's own `git push`, never an agent's environment, terminal or sandbox (§8.6) |
+| Someone merges a ticket's work without review | Merging under `pr` follows the forge's own rules (required checks, approvals); the board turns auto-merge on only after the person's approval, or a passing review its policy lets close the ticket (§8.4, §8.5) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
 ---
@@ -2985,9 +3386,10 @@ script. The mapping:
 
 | Id | Question | Proposal |
 |---|---|---|
-| Q1 | Default integration mode when a ticket is done | `merge` (squash into the base branch in the project clone) |
+| Q1 | Default integration mode when a ticket is done | **Answered** (2026-12-09): `pr`, a pull request that follows the ticket, `done` once merged (§8.5, D?) |
 | Q2 | omac details | **Answered** by spike S4: task via `send`; a model option in omac-herdr and a `board-bridge` omac skill are needed (§7.9) |
 | Q3 | Do `herdr.space`/`herdr.tab` labels create spaces and tabs in the app? | **Yes** (spike S2); the board mod renames them (§7.6) |
 | Q4 | Can mods stream? | **No** streaming `fetch`; long poll ≤ 20 s and WebSocket instead (spike S1, §13.1) |
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
 | Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |
+| Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | The agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). The alternative: pull requests opened with the person's token, so the App can approve and request changes |
