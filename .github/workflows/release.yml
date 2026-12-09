@@ -1,7 +1,7 @@
 name: Release
 
 # A pushed `v*` tag (created by an admin; tags are protected, see
-# .github/rulesets/) builds the engine binaries and attaches them to the
+# .github/rulesets/) builds the engine and board CLI binaries and attaches them to the
 # tag's GitHub release. The workflow never creates or moves a tag.
 on:
   push:
@@ -38,17 +38,19 @@ jobs:
         run: bun run build:binaries --tag "$GITHUB_REF_NAME" --outdir dist
       - name: Smoke test
         run: |
-          version="$(dist/board-engine-linux-x64 --version)"
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "binary reports $version"; exit 1; }
+          for bin in dist/board-engine-linux-x64 dist/board-linux-x64; do
+            version="$("$bin" --version)"
+            test "v$version" = "$GITHUB_REF_NAME" || { echo "$bin reports $version"; exit 1; }
+          done
       - name: Checksums
         working-directory: dist
-        run: sha256sum board-engine-* > SHA256SUMS
+        run: sha256sum board-* > SHA256SUMS
       # --verify-tag: fail rather than create a tag if it doesn't exist.
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=(dist/board-engine-linux-x64 dist/board-engine-linux-arm64 dist/board-engine-darwin-arm64 dist/SHA256SUMS)
+          files=(dist/board-engine-linux-x64 dist/board-engine-linux-arm64 dist/board-engine-darwin-arm64 dist/board-linux-x64 dist/board-linux-arm64 dist/board-darwin-arm64 dist/SHA256SUMS)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
           else

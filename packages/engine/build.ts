@@ -1,9 +1,11 @@
 /**
- * Compiles `board-engine` into one binary per platform with
- * `bun build --compile` (plan M10). The release workflow runs it on `v*` tags
- * and attaches the binaries to the release; nothing it writes is committed.
+ * Compiles `board-engine` and the `board` CLI into one binary per platform
+ * with `bun build --compile` (plan M10): the engine for control nodes, the
+ * CLI for workers (`board nodes setup`, §4.3). The release workflow runs it
+ * on `v*` tags and attaches the binaries to the release; nothing it writes
+ * is committed.
  *
- *   bun packages/engine/build.ts [--tag v0.10.0 | --version 0.10.0] [--target linux-x64 …] [--outdir dist]
+ *   bun packages/engine/build.ts [--tag v0.10.0 | --version 0.10.0] [--target linux-x64 …] [--program board …] [--outdir dist]
  */
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -13,12 +15,21 @@ import packageJson from "./package.json" with { type: "json" };
 export const TARGETS = ["linux-x64", "linux-arm64", "darwin-arm64"] as const;
 export type Target = (typeof TARGETS)[number];
 
+/** The programs a release ships: the engine, and the CLI agents on workers need. */
+export const PROGRAMS = ["board-engine", "board"] as const;
+export type Program = (typeof PROGRAMS)[number];
+
 export const ENTRY = join(import.meta.dir, "bin.ts");
 const ROOT = resolve(import.meta.dir, "..", "..");
+/** Each program's entry point. */
+export const ENTRIES: Readonly<Record<Program, string>> = {
+  "board-engine": ENTRY,
+  board: join(ROOT, "packages", "cli", "main.ts"),
+};
 
-/** The binary's file name for a target, for example `board-engine-linux-x64`. */
-export function binaryName(target: Target): string {
-  return `board-engine-${target}`;
+/** The binary's file name for a target, for example `board-engine-linux-x64` or `board-linux-x64`. */
+export function binaryName(target: Target, program: Program = "board-engine"): string {
+  return `${program}-${target}`;
 }
 
 /** A tag such as `v0.10.0` as the version the binary reports (`0.10.0`). */
@@ -29,14 +40,22 @@ export function versionFromTag(tag: string): string {
   return tag.slice(1);
 }
 
-/** The `bun build` arguments that compile one target. */
-export function buildArgs(target: Target, version: string, outfile: string): string[] {
+/**
+ * The `bun build` arguments that compile one program for one target. Both
+ * report the version (`--version`): the CLI shares the engine's.
+ */
+export function buildArgs(
+  target: Target,
+  version: string,
+  outfile: string,
+  program: Program = "board-engine",
+): string[] {
   return [
     "build",
     "--compile",
     `--target=bun-${target}`,
     `--define=BOARD_ENGINE_VERSION=${JSON.stringify(version)}`,
-    ENTRY,
+    ENTRIES[program],
     `--outfile=${outfile}`,
   ];
 }
@@ -44,6 +63,8 @@ export function buildArgs(target: Target, version: string, outfile: string): str
 export interface BuildOptions {
   version: string;
   targets: readonly Target[];
+  /** The programs to compile; the engine alone by default. */
+  programs?: readonly Program[];
   outdir: string;
   /**
    * Where `bun build`'s progress goes: this process's stdout (the default)
@@ -65,6 +86,7 @@ export interface SpawnOptions {
 export function parseArgs(argv: readonly string[]): BuildOptions {
   let version = packageJson.version;
   const targets: Target[] = [];
+  const programs: Program[] = [];
   let outdir = join(ROOT, "dist");
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -79,25 +101,38 @@ export function parseArgs(argv: readonly string[]): BuildOptions {
         throw new Error(`unknown target ${value} (one of ${TARGETS.join(", ")})`);
       }
       targets.push(value as Target);
+    } else if (flag === "--program") {
+      if (!(PROGRAMS as readonly string[]).includes(value)) {
+        throw new Error(`unknown program ${value} (one of ${PROGRAMS.join(", ")})`);
+      }
+      programs.push(value as Program);
     } else throw new Error(`unknown argument ${flag}`);
   }
-  return { version, targets: targets.length > 0 ? targets : [...TARGETS], outdir };
+  return {
+    version,
+    targets: targets.length > 0 ? targets : [...TARGETS],
+    programs: programs.length > 0 ? programs : [...PROGRAMS],
+    outdir,
+  };
 }
 
-/** Compiles each target into the output folder; returns the binaries' paths. */
+/** Compiles each program for each target into the output folder; returns the binaries' paths. */
 export async function build(options: BuildOptions): Promise<string[]> {
   await mkdir(options.outdir, { recursive: true });
   const built: string[] = [];
   const spawn = options.spawn ?? ((argv, spawnOptions) => Bun.spawn(argv, spawnOptions));
-  for (const target of options.targets) {
-    const outfile = join(options.outdir, binaryName(target));
-    const proc = spawn([process.execPath, ...buildArgs(target, options.version, outfile)], {
-      cwd: ROOT,
-      stdout: options.progress === "stderr" ? 2 : "inherit",
-      stderr: "inherit",
-    });
-    if ((await proc.exited) !== 0) throw new Error(`bun build failed for ${target}`);
-    built.push(outfile);
+  for (const program of options.programs ?? ["board-engine"]) {
+    for (const target of options.targets) {
+      const outfile = join(options.outdir, binaryName(target, program));
+      const args = buildArgs(target, options.version, outfile, program);
+      const proc = spawn([process.execPath, ...args], {
+        cwd: ROOT,
+        stdout: options.progress === "stderr" ? 2 : "inherit",
+        stderr: "inherit",
+      });
+      if ((await proc.exited) !== 0) throw new Error(`bun build failed for ${program} ${target}`);
+      built.push(outfile);
+    }
   }
   return built;
 }

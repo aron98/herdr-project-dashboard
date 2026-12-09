@@ -26,6 +26,7 @@ import { INSTALL_USAGE } from "./commands/engine-install.ts";
 import { MOVE_USAGE } from "./commands/engine-move.ts";
 import { MODS_USAGE, modsCommand } from "./commands/mods.ts";
 import { NODES_USAGE, nodesCommand } from "./commands/nodes.ts";
+import { SETUP_USAGE } from "./commands/nodes-setup.ts";
 import { REVIEW_USAGE, reviewCommand } from "./commands/review.ts";
 import { SCHEDULE_USAGE, scheduleCommand } from "./commands/schedule.ts";
 import { SUBMIT_USAGE, submitCommand } from "./commands/submit.ts";
@@ -49,6 +50,7 @@ Commands:
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
   attach <KEY>               The ticket's agent terminal here (ctrl+\\ detaches)
   nodes connect              Show the workers' agents in the Herdr app here
+  nodes setup --on <host>    Put board on a worker; check what its runs need
   review submit <KEY> --file …  Submit a review (a review run's agent)
   mods install | uninstall   Put the board's mods into the Herdr app; take them out
   token rotate               Replace the human token; end every web session
@@ -122,7 +124,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   },
   submit: { usage: SUBMIT_USAGE },
   attach: { usage: ATTACH_USAGE },
-  nodes: { usage: NODES_USAGE, subcommands: subs(["connect"], NODES_USAGE) },
+  nodes: { usage: NODES_USAGE, subcommands: { connect: NODES_USAGE, setup: SETUP_USAGE } },
   plan: { usage: PLAN_USAGE },
   draft: {
     usage: DRAFT_USAGE,
