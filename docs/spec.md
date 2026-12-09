@@ -653,6 +653,14 @@ max_agents = 4
 ```
 
 - The control node's herdr-core must know every worker (`hc machine add`).
+  That gives it **every terminal** of the user it logs in as on the worker,
+  not only the agent runs: it can list them, read their screens and type
+  into them, the person's own shells and agents included. On a personal
+  computer that is also a worker, run the agents under a dedicated user
+  (its own herdr-core, added with `hc machine add <user>@<host>`), so the
+  control node reaches only that user's terminals; that user then needs
+  its own login of each coding agent, its own git identity and access to
+  the repositories.
 - The engine checks every worker's reachability (at start-up and every
   30 s; concurrent checks share one; each `GET /v1/nodes` asks herdr-core
   afresh too, §13.3) and shows
@@ -751,7 +759,10 @@ terminal, it checks the global config's `bind`, `allow_public_bind`,
 `tls_cert` and `tls_key` as the engine would (§13.1) and refuses what the
 engine would refuse; if the terminal ends first, its output is the error.
 The Herdr app shows it like any terminal; `board engine status` reports on
-it (the terminal, and the engine's health at the client's address).
+it (the terminal, and the engine's health at the client's address). On a
+machine whose `client.toml`, as `install` or `move` wrote it, points at an
+engine on a node, it says the engine runs there and this machine is its
+client, rather than suggesting `board engine start`.
 
 At start-up the engine moves tickets out of states their workflow no longer
 has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
@@ -765,7 +776,17 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    tries it there (`--version`) before it replaces an installed one, checks
    that herdr-core is installed and that the node keeps programs running
    after logout (lingering on Linux), and creates the global config there if
-   missing, with the address the engine listens on (`--bind`, required then).
+   missing, with the address the engine listens on (`--bind`, required then;
+   with a config there, a `--bind` equal to its `bind` is taken, so the same
+   command can run again, and another is refused). When `hc` is in
+   `~/.local/bin` but not on the `PATH` of a non-interactive SSH shell there
+   (Ubuntu adds that folder for login shells only), it says so, with the
+   line to put at the top of `~/.bashrc`; `install` and the start script add
+   the folder themselves. It says where agent runs go (`default_node`) and,
+   when that is the node itself, how to keep them off it: `roles =
+   ["control"]` for the node, a worker, and `default_node` set to it. The
+   engine refuses to start with a default node that isn't a worker, and
+   its error names a worker to set `default_node` to.
 2. It starts the engine there as a kept herdr-core terminal, as above. The
    terminal survives SSH disconnects and is restarted as a shell after a crash
    or reboot, so `install` also writes a start script
@@ -773,7 +794,19 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    start left and starts the engine as `board engine start` does, since the
    node has no `board`) and a startup entry that runs it at boot (a systemd
    user unit on Linux, enabled; a launchd agent on macOS, which runs at
-   login). If the same version answers already, nothing is restarted.
+   login). If the same version answers already, nothing is restarted. The
+   script waits until the engine says it listens (up to 30 s) and prints
+   that line; if the engine ends first, as on a config error, it prints the
+   engine's output and exits with 1. It is how to restart the engine on the
+   node, for example after changing its config: run it there as the
+   engine's user (`ssh <node> .local/bin/board-engine-start`, or `sudo -iu
+   <user> .local/bin/board-engine-start`; `systemctl --user` fails under
+   `sudo -iu`, which sets no `XDG_RUNTIME_DIR`). When the engine doesn't
+   answer at the client's address in time, `install` asks it on the node
+   itself over SSH (with `curl` or `wget` there); if it answers there, the
+   error says the way from this machine (a tunnel or the network) is the
+   problem, not the engine: an SSH tunnel must forward to exactly the
+   address its key's `permitopen` names (`127.0.0.1`, not `localhost`).
 3. It copies the human token to the person's computer
    (`~/.config/herdr-board/<node>.token`), printing it the first time, and
    writes the client config there (`~/.config/herdr-board/client.toml`,
@@ -816,6 +849,13 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    still points there). The local data folder is kept as it was. While
    the mods can't reach the engine, the pulse names the address they tried
    (§3.1).
+
+**What the control node holds:** the data folder (§5) is on the control
+node: every project's tickets with their bodies and comments, reviews, run
+records with their summaries, drafts, schedules and the git history of
+them all, and the tokens. Workers hold only the clones, worktrees and the
+agents' terminals; clients hold a copy of the human token. For a company's
+projects, put the control node where that company's data may be kept.
 
 **Upgrades:** `board engine install --on <node>` with a newer binary replaces
 it and restarts the engine; only the engine's own terminal is ended. Runs are
@@ -2791,7 +2831,11 @@ duplicate as a comment instead. The CLI finds the engine through `BOARD_URL` and
 is at hand; a ticket's key stands for its latest implementation run. A
 refusal is printed with its reason and code, and exits with 1.
 `board init` creates `config.toml` with `data_dir` if it is missing and the
-data folder as a git repository. `board nodes setup --on <worker>` puts
+data folder as a git repository. An option that takes a path (`--data-dir`,
+`--bin`, `--file`, `--body-file`, `--prompt-file`) refuses a value that is
+empty or starts with `-`, such as `--help` given where the path belongs;
+`--body-file -` reads the body from standard input (`board ticket new`,
+`edit`, `board schedule new`, `edit`). `board nodes setup --on <worker>` puts
 `board` on a worker and reports what else its runs lack (§4.3). `board ticket move` names the reasons and
 the failed guard of a refused transition. `board workflow validate
 <project>` reports the problems the engine found in the project's
