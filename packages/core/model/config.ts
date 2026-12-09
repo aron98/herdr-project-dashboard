@@ -135,6 +135,14 @@ export const INTEGRATE_MODES = ["none", "merge", "push"] as const;
 export const IntegrateModeSchema = z.enum(INTEGRATE_MODES);
 export type IntegrateMode = z.infer<typeof IntegrateModeSchema>;
 
+/**
+ * When a closed ticket's finished terminals go (`cleanup`, §6.3): as it
+ * closes, or with its worktrees after `keep_worktrees`.
+ */
+export const CLEANUP_TERMINALS = ["at_close", "with_worktrees"] as const;
+export const CleanupTerminalsSchema = z.enum(CLEANUP_TERMINALS);
+export type CleanupTerminals = z.infer<typeof CleanupTerminalsSchema>;
+
 /** Built-in defaults for values the configs may leave out. */
 export const CONFIG_DEFAULTS = {
   data_dir: "~/.local/share/herdr-board",
@@ -151,6 +159,8 @@ export const CONFIG_DEFAULTS = {
   integrate: { mode: "merge" },
   /** How long a done or cancelled ticket keeps its worktree (`cleanup`, §6.3). */
   keep_worktrees: "7d",
+  /** When a done or cancelled ticket's finished terminals go (`cleanup`, §6.3). */
+  cleanup: { terminals: "at_close" },
 } as const;
 
 /** Settings the global config sets and each project may override (§12). */
@@ -264,6 +274,7 @@ export const ProjectConfigSchema = z.strictObject({
   keep_worktrees: DurationSchema.optional(),
   nodes: z.record(IdSchema, ProjectNodeSchema).optional(),
   integrate: z.strictObject({ mode: IntegrateModeSchema.optional() }).optional(),
+  cleanup: z.strictObject({ terminals: CleanupTerminalsSchema.optional() }).optional(),
   ...overridableShape,
 });
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;

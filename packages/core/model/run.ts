@@ -70,6 +70,12 @@ export const RunSchema = z
      * terminal (§6.3, §12.2), so it isn't done again.
      */
     cleaned_at: DateTimeSchema.optional(),
+    /**
+     * When the `cleanup` effect removed the run's finished terminal on its
+     * own, as the ticket closed (`[cleanup] terminals = "at_close"`, §6.3),
+     * before the worktree goes.
+     */
+    terminal_cleaned_at: DateTimeSchema.optional(),
   })
   .superRefine((run, ctx) => {
     if (run.kind !== "plan" && run.ticket === null) {
