@@ -160,3 +160,30 @@ test("the project switcher changes project in one step", async ({ page, request 
   await expect(switcher).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`/projects/${first}/workflow$`));
 });
+
+test("the project switcher goes from a ticket to the other project's board", async ({
+  page,
+  request,
+}) => {
+  const first = await createProject(request);
+  const second = await createProject(request);
+  const key = await createTicket(request, first, { title: "Switch from here", body: "Body" });
+  await signIn(page);
+
+  // The ticket's project part shows once the ticket has loaded, with its switcher.
+  await open(page, `/tickets/${key}`);
+  await expectParts(page, ["Home", first, key]);
+  await breadcrumb(page).getByRole("button", { name: "Switch project" }).click();
+  const filter = page.getByTestId("project-switcher").getByLabel("Find a project");
+  await expect(filter).toBeFocused();
+  await filter.fill(second);
+  await filter.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`/projects/${second}$`));
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(second);
+  await expectParts(page, ["Home", second]);
+
+  // Back on the ticket, its project part comes back.
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/tickets/${key}$`));
+  await expectParts(page, ["Home", first, key]);
+});
