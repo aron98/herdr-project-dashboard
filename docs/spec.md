@@ -423,8 +423,8 @@ large screen; the web shows the same graph to look at.
   first included, reloads the page too, so a change made between the
   page's first load and the connection isn't missed. One part doesn't
   follow the feed: the Settings page's Nodes section loads on open and on
-  **Check again**, since each `GET /v1/nodes` checks the nodes afresh
-  (§13.3) and the feed carries no reachability changes.
+  **Check again**, since each `GET /v1/nodes` asks herdr-core afresh for
+  reachability (§13.3) and the feed carries no reachability changes.
 - **Moving cards:** by dragging on large screens. On phones, the card's menu
   offers **Move to…** with only the allowed target states
   (`GET /v1/tickets/:key/transitions`).
@@ -589,8 +589,9 @@ max_agents = 4
 ```
 
 - The control node's herdr-core must know every worker (`hc machine add`).
-- The engine checks every worker's reachability (at start-up, every 30 s,
-  and on each `GET /v1/nodes`; concurrent checks share one) and shows
+- The engine checks every worker's reachability (at start-up and every
+  30 s; concurrent checks share one; each `GET /v1/nodes` asks herdr-core
+  afresh too, §13.3) and shows
   unreachable ones in `/v1/health`,
   in the pulse and on affected cards. The control node is reachable when its
   herdr-core answers; a worker when the control node's herdr-core knows its
@@ -607,17 +608,21 @@ max_agents = 4
   node that lacks one is **not ready**: no run starts there (§7.3), and it
   is listed with the problems and how to fix them in `GET /v1/nodes`
   (§13.3) and, with unreachable ones, in `/v1/health`. A check that can't
-  run counts as not ready. A `board` of another version than the engine's
-  is a warning only. A ready node is checked again after 5 minutes, one
-  not ready at every check, and one that was unreachable once it is back
-  (D89).
+  run counts as not ready, and so does one whose answer names neither the
+  `board` version nor a problem. A `board` of another version than the
+  engine's is a warning only. A ready node is checked again after 5
+  minutes, one not ready at every check, and one that was unreachable once
+  it is back (D89). The control node's fix is to install `board` on it
+  (a release's binary, or `bun run build:binaries`); a worker's is
+  `board nodes setup`.
 - `board nodes setup --on <worker>` puts `board` on a worker over SSH
   (`~/.local/bin/board`), built for its platform from the checkout as
   `board engine install` builds the engine (§4.5), or `--bin`; it tries it
   there before it replaces an installed one, and reports whether a
   non-interactive shell there finds it on its `PATH` and whether git there
   has an identity, with how to fix either. It changes neither. Releases
-  carry `board` binaries next to the engine's.
+  carry `board` binaries next to the engine's. A compiled `board` (a
+  release's) can't compile, so it asks for `--bin`.
 - Workers need to reach the control node's API. In the remote-control
   topology, that is the same private network the clients use.
 - **What a worker needs**, in sum: herdr-core, known to the control node's;
@@ -2595,7 +2600,8 @@ the global `workflow.toml`'s (§5.6); `field` and `line` are given when known.
 nodes were first checked; `unreachable_nodes` is then empty but says nothing,
 and the status doesn't count it as a problem. `unreachable_nodes` also lists
 reachable workers that aren't ready (§4.3), their `message` starting with
-"not ready:".
+"not ready:"; `board engine status` and the dev-feed mod show these as
+"not ready", the others as unreachable.
 
 Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the
@@ -2640,7 +2646,10 @@ Read responses (D45), all JSON objects:
   change with every author of the batch. A version that can't be parsed is
   skipped; without git history only the current state is listed.
 
-`GET /v1/nodes` checks the nodes and answers every configured node:
+`GET /v1/nodes` asks herdr-core afresh for reachability and running agents
+and answers every configured node, with readiness as the last periodic
+check found it (§4.3), so a worker whose check hangs can't hold the request
+up; the request doesn't change what `/v1/health` reports:
 
 ```json
 {
@@ -2666,7 +2675,7 @@ terminals couldn't be listed, and `running_agents_error` says why. `ssh`
 is how the control node reaches the worker, for `board nodes connect` (§7.10).
 `ready` is whether a reachable worker can take runs (§4.3): `false` with
 its `problems` (and a `message` starting with "not ready:"), `null` for a
-node that isn't a worker or isn't reachable. `warnings` don't hold runs
+node that isn't a worker, isn't reachable, or no check has looked at yet. `warnings` don't hold runs
 back (a `board` of another version); `board_version` is what
 `board --version` printed there.
 
