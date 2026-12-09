@@ -329,6 +329,8 @@ export class Store {
       if (options.watch ?? true) {
         store.watcher = store.startWatcher();
         store.runtimeWatcher = store.startRuntimeWatcher();
+        // Returned once both report events, so an edit made after it is seen.
+        await store.watchersReady([store.watcher, store.runtimeWatcher]);
       }
       return store;
     } catch (error) {
@@ -1568,6 +1570,18 @@ export class Store {
     return watcher;
   }
 
+  /**
+   * Waits until watchers started together report events (see
+   * {@link FolderWatcher.ready}). One that doesn't in time is logged: edits it
+   * misses are still found by git at the next commit.
+   */
+  private async watchersReady(watchers: (FolderWatcher | undefined)[]): Promise<void> {
+    const ready = await Promise.all(watchers.map((w) => w?.ready() ?? true));
+    if (ready.includes(false)) {
+      console.error("the folder watcher reported no events yet; hand edits may be seen late");
+    }
+  }
+
   private watcherFailed(watcher: FolderWatcher, error: unknown): void {
     if (this.closed || this.watcher !== watcher) return;
     this.watchError = error;
@@ -1581,16 +1595,22 @@ export class Store {
     this.watchRetryTimer = setTimeout(() => {
       this.watchRetryTimer = undefined;
       if (this.closed) return;
+      let watcher: FolderWatcher;
       try {
-        this.watcher = this.startWatcher();
+        watcher = this.startWatcher();
       } catch (error) {
         this.watchError = error;
         this.retryWatcher();
         return;
       }
-      this.watchError = undefined;
-      // Edits made while nothing watched are found by git and reloaded as `manual`.
-      this.history.schedule();
+      this.watcher = watcher;
+      // The failure is reported until the new watcher sees edits.
+      this.watchersReady([watcher]).then(() => {
+        if (this.closed || this.watcher !== watcher) return;
+        this.watchError = undefined;
+        // Edits made while nothing watched are found by git and reloaded as `manual`.
+        this.history.schedule();
+      });
     }, this.loadOptions.watchRetry ?? DEFAULT_WATCH_RETRY);
   }
 
