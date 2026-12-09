@@ -16,6 +16,11 @@ import type { TerminalView } from "./terminal.ts";
 
 export interface AgentPageProps {
   run: string;
+  /**
+   * The change feed said hello (or its first connection failed): the page
+   * may load. Its ticket's project never changes, so it loads it only once.
+   */
+  feedReady: boolean;
   /** The engine closed the socket for an ended session. */
   onSessionEnded: () => void;
 }
@@ -29,7 +34,7 @@ export const END_MESSAGES: Record<AttachEnd, string> = {
   "signed-out": "The session ended.",
 };
 
-export function AgentPage({ run, onSessionEnded }: AgentPageProps) {
+export function AgentPage({ run, feedReady, onSessionEnded }: AgentPageProps) {
   const box = useRef<HTMLDivElement>(null);
   const view = useRef<TerminalView | null>(null);
   const client = useRef<AttachClient | null>(null);
@@ -112,7 +117,8 @@ export function AgentPage({ run, onSessionEnded }: AgentPageProps) {
   const ticket = info?.ticket ?? null;
   const detail = useResource<{ project: string }>(
     ticket === null ? null : ticketApiPath(ticket),
-    0,
+    // Revision 0 waits for the feed's hello (resource.ts); 1 loads once.
+    feedReady ? 1 : 0,
     onSessionEnded,
   );
   useCrumbFacts(detail.data?.project, ticket);

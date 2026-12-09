@@ -453,7 +453,12 @@ function Board({
       <Boundary reset={route} fallback={() => <PageFailed />}>
         {route.page === "agent" ? (
           // Full screen: the terminal takes the whole page, outside `Page`.
-          <AgentPage key={route.run} run={route.run} onSessionEnded={onSessionEnded} />
+          <AgentPage
+            key={route.run}
+            run={route.run}
+            feedReady={revision > 0}
+            onSessionEnded={onSessionEnded}
+          />
         ) : (
           <Page>
             {route.page === "home" ? (
