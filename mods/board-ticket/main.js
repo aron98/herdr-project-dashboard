@@ -20,7 +20,10 @@
  * - Runs: the ticket's runs, newest first (profile, node, state, start and
  *   end time), each with "Go to agent" (§7.10: `agent.focus` when the app
  *   shows its terminal, else a pane with `board attach <KEY>`) and "Peek"
- *   (`terminal.peek`) when the app shows it.
+ *   (`terminal.peek`) when the app shows it. The latest implementation run
+ *   offers Restart, Take over and Cancel run (§7.8, `runTabOffer`); Take
+ *   over and Cancel run ask first, and the engine's refusals are shown with
+ *   their reason.
  * - History: the state changes, with who made them and when
  *   (`GET /v1/tickets/:key/history`).
  *
@@ -60,6 +63,7 @@ import { goToAgent, peekCommand, runsPath } from "./lib/board-agent.js";
 import { createBoardClient, takeAgentRoute } from "./lib/board-io.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
 import {
+  asksFirst,
   buildPatch,
   CANCEL_QUESTION,
   CHOICES,
@@ -80,13 +84,21 @@ import {
   findingPlace,
   historyPath,
   historyText,
+  inActiveState,
   keyFromProps,
+  latestImplementationRun,
   markedTabs,
   NODE_GLYPHS,
   pendingEdits,
   problemsAfterEdit,
+  RUN_ACTION_LABELS,
   reviewRounds,
+  runActionDone,
+  runActionFailed,
+  runActionPath,
+  runActionQuestion,
   runsNewestFirst,
+  runTabOffer,
   runText,
   saveProblems,
   TAB_NAMES,
@@ -187,6 +199,10 @@ export default class BoardTicket extends View {
     this.deciding = null;
     /** Whether the decision box is asking before Cancel is sent. */
     this.confirmingCancel = false;
+    /** @type {import("./ticket.js").RunAction | null} The run action that asks first. */
+    this.runConfirming = null;
+    /** @type {import("./ticket.js").RunAction | null} The run action under way. */
+    this.runActing = null;
 
     const draft = draftFromProps(p);
     /** @type {DraftPanel | null} The draft view, when the props name a draft. */
@@ -426,6 +442,7 @@ export default class BoardTicket extends View {
     this.revert();
     this.comment.set_value("");
     this.confirmingCancel = false;
+    this.runConfirming = null;
     this.detail.moveTo(ticketPath(key));
     this.history.moveTo(this.historyWanted());
     this.runs.moveTo(this.runsWanted());
@@ -464,6 +481,11 @@ export default class BoardTicket extends View {
         if (e.key === "s" && (e.modifiers.platform || e.modifiers.control)) {
           cx.stop_propagation();
           this.save(cx);
+        } else if (e.key === "escape" && this.runConfirming !== null) {
+          // Esc answers the run action's question only: the run is kept.
+          cx.stop_propagation();
+          this.runConfirming = null;
+          cx.notify();
         } else if (e.key === "escape" && this.overlay !== null) {
           cx.stop_propagation();
           this.escape(false, cx);
@@ -1274,11 +1296,17 @@ export default class BoardTicket extends View {
     const runs = runsNewestFirst(data);
     if (runs.length === 0) return note(t, "No agent has worked on this ticket yet.");
     const app = { terminals: terminals(), agents: agents() };
+    const latest = latestImplementationRun(runs);
+    // Restart and Take over only while the ticket is in an active state
+    // (§7.8): they wait for the workflow, and say why if it doesn't load.
+    const active = inActiveState(this.workflow.data, this.ticket()?.status);
+    const workflowProblem = active === null ? (this.workflow.error?.message ?? null) : null;
     return v_flex()
       .gap(6)
       .children(
         runs.map((r) => {
           const text = runText(r);
+          const offer = runTabOffer(r, latest, active, workflowProblem);
           const route = goToAgent(r, app);
           const peek = peekCommand(r, app);
           return v_flex()
@@ -1323,9 +1351,107 @@ export default class BoardTicket extends View {
                   .text_color(r.error ? t.blocked : t.muted)
                   .child(text.note),
               ),
-            );
+            )
+            .when(offer.note !== null, (el) =>
+              el.child(
+                div()
+                  .id(`run-wait-${r.id}`)
+                  .pl(28)
+                  .text_size(SMALL)
+                  .text_color(offer.error ? t.blocked : t.muted)
+                  .child(offer.note ?? ""),
+              ),
+            )
+            .when(offer.actions.length > 0, (el) => el.child(this.runActions(t, r, offer.actions)));
         }),
       );
+  }
+
+  /**
+   * Restart, Take over and Cancel run on the latest implementation run
+   * (§7.8), or the question before one that asks first.
+   *
+   * @param {any} t
+   * @param {import("./ticket.js").Run} r
+   * @param {import("./ticket.js").RunAction[]} actions
+   */
+  runActions(t, r, actions) {
+    const row = h_flex().pl(28).pt(2).gap(8).items_center();
+    const asking = this.runConfirming;
+    if (asking !== null && actions.includes(asking)) {
+      const question = runActionQuestion(asking, this.key ?? r.id);
+      return row
+        .p(8)
+        .rounded(6)
+        .border(1)
+        .border_color(t.blocked)
+        .child(div().flex_1().min_w(0).text_size(SMALL).text_color(t.blocked).child(question.text))
+        .child(
+          button(t, `keep-run-${r.id}`, question.keep, (_e, cx) => {
+            this.runConfirming = null;
+            cx.notify();
+          }),
+        )
+        .child(
+          button(
+            t,
+            `confirm-${asking}-${r.id}`,
+            this.runActing === asking ? "Sending…" : question.act,
+            (_e, cx) => this.runAction(r, asking, cx, true),
+            true,
+          ),
+        );
+    }
+    return row
+      .child(div().flex_1())
+      .children(
+        actions.map((action) =>
+          button(
+            t,
+            `${action}-${r.id}`,
+            this.runActing === action ? "Sending…" : RUN_ACTION_LABELS[action],
+            (_e, cx) => this.runAction(r, action, cx),
+          ),
+        ),
+      );
+  }
+
+  /**
+   * Sends a run action (`POST /v1/runs/:id/<action>`); the footer says what
+   * happened or why the engine refused. Take over and Cancel run ask first.
+   *
+   * @param {import("./ticket.js").Run} r
+   * @param {import("./ticket.js").RunAction} action
+   * @param {boolean} [confirmed]
+   */
+  runAction(r, action, cx, confirmed = false) {
+    const key = this.key;
+    if (key === null || this.runActing !== null) return;
+    if (asksFirst(action) && !confirmed) {
+      this.runConfirming = action;
+      cx.notify();
+      return;
+    }
+    this.runActing = action;
+    this.message = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const answer = await this.client.request("POST", runActionPath(r.id, action));
+        if (key !== this.key) return;
+        this.message = runActionDone(action, key, answer);
+        this.syncedAt = null;
+        await Promise.all([this.detail.reload(), this.runs.reload()]);
+        this.sync();
+      } catch (error) {
+        if (key === this.key) this.message = runActionFailed(action, key, error);
+        await this.runs.reload();
+      } finally {
+        this.runActing = null;
+        this.runConfirming = null;
+        cx.notify();
+      }
+    });
   }
 
   /**

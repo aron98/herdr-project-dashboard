@@ -367,9 +367,14 @@
   min-width: 0;
 }
 
-.runs .note {
+.runs .note,
+.runs .run-wait {
   flex-basis: 100%;
   font-size: 0.9rem;
+}
+
+.runs .run-wait {
+  margin: 0;
 }
 
 .run.state-working .glyph {

@@ -5,6 +5,8 @@
  */
 import { z } from "zod";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
+import { RunKindSchema } from "./run.ts";
+import { StateCategorySchema } from "./workflow.ts";
 
 export const INBOX_KINDS = [
   "agent_blocked",
@@ -64,6 +66,19 @@ export const InboxItemSchema = z
      */
     ticket: TicketKeySchema.nullable(),
     run: z.string().min(1).nullish(),
+    /**
+     * The kind of the item's run (`implement`, `review` or `plan`), on an
+     * item that names a run: only an implementation run can be restarted or
+     * taken over (§7.8).
+     */
+    run_kind: RunKindSchema.nullish(),
+    /**
+     * The category of the ticket's state, on an item that names a run of a
+     * ticket: a run is restarted or taken over only while its ticket is in
+     * an `active` state (§7.8). Absent when the workflow doesn't have the
+     * ticket's state.
+     */
+    state_category: StateCategorySchema.nullish(),
     draft: z.string().min(1).nullish(),
     schedule: IdSchema.nullish(),
     /** Why the item is here, such as "node unreachable" (§7.3). */

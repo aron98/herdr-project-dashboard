@@ -3,7 +3,7 @@
  * The ticket dialog without the app (spec §3.1 Ticket dialog). Its rules
  * (the tabs, the form's fields and the change an edit makes, the engine's
  * validation problems, the dependency graph, the review rounds and
- * decisions, the runs and the history lines) are shared with the web
+ * decisions, the runs and their actions, and the history lines) are shared with the web
  * board's Ticket page, so they live in `packages/core/ticket-dialog` and
  * reach the mod bundled in `lib/ticket-dialog.js`; this module re-exports
  * them. What is about the app only is here: the props, Esc, the Diff
@@ -14,6 +14,7 @@
 import { decisionMessage, TABS } from "./lib/ticket-dialog.js";
 
 export {
+  asksFirst,
   buildPatch,
   CHOICE_FIELDS,
   CHOICES,
@@ -34,14 +35,22 @@ export {
   findingPlace,
   historyPath,
   historyText,
+  latestImplementationRun,
   markedTabs,
   NODE_GLYPHS,
   pendingEdits,
   problemsAfterEdit,
+  RUN_ACTION_LABELS,
   RUN_COLOURS,
   RUN_GLYPHS,
   reviewRounds,
+  runActionDone,
+  runActionFailed,
+  runActionPath,
+  runActionQuestion,
   runsNewestFirst,
+  runTabActions,
+  runTabOffer,
   runText,
   saveProblems,
   shortTime,
@@ -58,6 +67,7 @@ export {
 /** @typedef {import("./lib/ticket-dialog.js").StatusChange} StatusChange */
 /** @typedef {import("./lib/ticket-dialog.js").DecisionKind} DecisionKind */
 /** @typedef {import("./lib/ticket-dialog.js").Run} Run */
+/** @typedef {import("./lib/ticket-dialog.js").RunAction} RunAction */
 
 /**
  * The tab to open on: the `tab` prop when it names one (a toast's `details`,
@@ -119,6 +129,22 @@ export function takesDecision(view, status) {
   const states = view?.workflow?.states;
   if (!Array.isArray(states) || status === undefined) return null;
   return states.find((s) => s.id === status)?.category === "review";
+}
+
+/**
+ * Whether the ticket is in an `active` state of its project's workflow:
+ * only then can its latest implementation run be restarted or taken over
+ * (§7.8), so the Runs tab offers only Cancel run otherwise. Null until the
+ * workflow is loaded.
+ *
+ * @param {{ workflow?: { states?: readonly { id: string; category: string }[] } } | null | undefined} view
+ * @param {string | undefined} status The ticket's state.
+ * @returns {boolean | null}
+ */
+export function inActiveState(view, status) {
+  const states = view?.workflow?.states;
+  if (!Array.isArray(states) || status === undefined) return null;
+  return states.find((s) => s.id === status)?.category === "active";
 }
 
 /**

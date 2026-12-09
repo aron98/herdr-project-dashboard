@@ -38,6 +38,7 @@ import {
   type GraphNode,
   historyPath,
   historyText,
+  latestImplementationRun,
   markedTabs,
   NODE_GLYPHS,
   pendingEdits,
@@ -47,6 +48,7 @@ import {
   type Run,
   reviewRounds,
   runsNewestFirst,
+  runTabOffer,
   runText,
   type StatusChange,
   saveProblems,
@@ -63,6 +65,7 @@ import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
 import { agentPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
+import { type RunActionMessage, RunActionNote, RunActions } from "./run-actions.tsx";
 import type { WorkflowAnswer } from "./workflow.ts";
 import "./ticket.css";
 
@@ -119,10 +122,11 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
   const commented = comment.trim() !== "";
   // The Review tab offers the decisions only while the ticket's state is a
   // review state (the engine refuses them otherwise, D78). A typed comment
-  // follows the state on the other tabs too.
+  // follows the state on the other tabs too. The Runs tab offers Restart and
+  // Take over only while the ticket's state is an active one (§7.8).
   const project = detail.data?.project ?? null;
   const workflow = useResource<WorkflowAnswer>(
-    (shown === "review" || commented) && project !== null
+    (shown === "review" || shown === "runs" || commented) && project !== null
       ? `/v1/projects/${encodeURIComponent(project)}/workflow`
       : null,
     revision,
@@ -214,7 +218,17 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
             }}
           />
         )}
-        {shown === "runs" && <RunsTab answer={runs.data} error={runs.error} />}
+        {shown === "runs" && (
+          <RunsTab
+            ticketKey={ticketKey}
+            active={workflow.data === null ? null : category === "active"}
+            workflowProblem={workflow.data === null ? (workflow.error?.message ?? null) : null}
+            answer={runs.data}
+            error={runs.error}
+            reload={() => Promise.all([runs.reload(), detail.reload()]).then(() => {})}
+            onSessionEnded={onSessionEnded}
+          />
+        )}
         {shown === "history" && <HistoryTab answer={history.data} error={history.error} />}
       </section>
       {saveBar && <SaveBar form={form} leaving={leaving} unsaved={unsaved} />}
@@ -816,7 +830,27 @@ function reachable(run: Run): boolean {
   return run.terminal !== null && run.ended_at === null;
 }
 
-function RunsTab({ answer, error }: { answer: { runs: Run[] } | null; error: ApiFailure | null }) {
+function RunsTab({
+  ticketKey,
+  active,
+  workflowProblem,
+  answer,
+  error,
+  reload,
+  onSessionEnded,
+}: {
+  ticketKey: string;
+  /** Whether the ticket is in an `active` state; null until the workflow is loaded. */
+  active: boolean | null;
+  /** Why the workflow couldn't be loaded, if it couldn't. */
+  workflowProblem: string | null;
+  answer: { runs: Run[] } | null;
+  error: ApiFailure | null;
+  reload: () => Promise<void>;
+  onSessionEnded: () => void;
+}) {
+  // What the last run action did, or why not (§7.8).
+  const [acted, setActed] = useState<RunActionMessage | null>(null);
   if (answer === null) {
     return error ? (
       <p role="alert" class="problem">
@@ -828,28 +862,52 @@ function RunsTab({ answer, error }: { answer: { runs: Run[] } | null; error: Api
   }
   const runs = runsNewestFirst(answer);
   if (runs.length === 0) return <p class="muted">No runs yet.</p>;
+  const latest = latestImplementationRun(runs);
   return (
-    <ul class="runs" data-testid="runs">
-      {runs.map((run) => {
-        const line = runText(run);
-        return (
-          <li key={run.id} class={`run state-${run.state}`}>
-            <span class="glyph" aria-hidden="true">
-              {line.glyph}
-            </span>
-            <span class="what">{line.what}</span>
-            <span class="state">{line.state}</span>
-            <span class="when muted">{line.when}</span>
-            {line.note !== "" && <span class="note muted">{line.note}</span>}
-            {reachable(run) && (
-              <a class="go" href={agentPath(run.id)}>
-                Go to agent
-              </a>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+    <>
+      <RunActionNote message={acted} />
+      <ul class="runs" data-testid="runs">
+        {runs.map((run) => {
+          const line = runText(run);
+          const offer = runTabOffer(run, latest, active, workflowProblem);
+          return (
+            <li key={run.id} class={`run state-${run.state}`}>
+              <span class="glyph" aria-hidden="true">
+                {line.glyph}
+              </span>
+              <span class="what">{line.what}</span>
+              <span class="state">{line.state}</span>
+              <span class="when muted">{line.when}</span>
+              {line.note !== "" && <span class="note muted">{line.note}</span>}
+              {reachable(run) && (
+                <a class="go" href={agentPath(run.id)}>
+                  Go to agent
+                </a>
+              )}
+              {offer.note !== null && (
+                <p
+                  class={`run-wait ${offer.error ? "problem" : "muted"}`}
+                  role={offer.error ? "alert" : "status"}
+                  data-testid="run-wait"
+                >
+                  {offer.note}
+                </p>
+              )}
+              {offer.actions.length > 0 && (
+                <RunActions
+                  run={run.id}
+                  subject={ticketKey}
+                  actions={offer.actions}
+                  onMessage={setActed}
+                  reload={reload}
+                  onSessionEnded={onSessionEnded}
+                />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 

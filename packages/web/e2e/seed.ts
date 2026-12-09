@@ -8,8 +8,22 @@
  *   of its acceptance criteria and has a finding per severity it names.
  * - `POST /draft` `{ project, id, tickets }`: stores a planning run's
  *   draft (§9.1).
+ * - `POST /run` `{ project, key, state, kind?, status?, terminal? }`: moves
+ *   the ticket to `status` (`in_progress` by default) and stores a run of
+ *   it of that `kind` (`implement` by default) in that state (`starting`,
+ *   `stopped`, `failed`, `blocked`, `working`), on `self`, with a terminal
+ *   the fake runtime doesn't have (so ending its agent finds it gone), or
+ *   none with `terminal: null` (a run still starting, or whose start
+ *   failed). Answers with the run.
  */
-import { type DraftTicket, extractAcceptanceCriteria, type Review } from "@herdr-board/core";
+import {
+  type DraftTicket,
+  extractAcceptanceCriteria,
+  type Review,
+  type Run,
+  type RunKind,
+  type RunState,
+} from "@herdr-board/core";
 import type { Store } from "../../engine/index.ts";
 
 export function seedHandler(store: Store): (request: Request) => Promise<Response> {
@@ -19,6 +33,9 @@ export function seedHandler(store: Store): (request: Request) => Promise<Respons
       const body = (await request.json()) as Record<string, unknown>;
       if (request.method === "POST" && url.pathname === "/review") {
         return Response.json(await seedReview(store, body as unknown as ReviewSeed));
+      }
+      if (request.method === "POST" && url.pathname === "/run") {
+        return Response.json(await seedRun(store, body as unknown as RunSeed));
       }
       if (request.method === "POST" && url.pathname === "/draft") {
         return Response.json(await seedDraft(store, body as unknown as DraftSeed));
@@ -99,4 +116,43 @@ async function seedDraft(store: Store, seed: DraftSeed) {
     },
     "system",
   );
+}
+
+interface RunSeed {
+  project: string;
+  key: string;
+  state: RunState;
+  kind?: RunKind;
+  status?: string;
+  /** `null`: the run has no terminal (still starting, or its start failed). */
+  terminal?: null;
+}
+
+let seededRuns = 0;
+
+async function seedRun(store: Store, seed: RunSeed): Promise<Run> {
+  await store.updateTicket(
+    seed.project,
+    seed.key,
+    (t) => ({ ...t, status: seed.status ?? "in_progress" }),
+    "system",
+  );
+  const id = `r_e2e_seed${++seededRuns}_${seed.key.toLowerCase()}`;
+  const now = new Date().toISOString();
+  const over = seed.state === "stopped" || seed.state === "failed";
+  return store.writeRun({
+    id,
+    kind: seed.kind ?? "implement",
+    project: seed.project,
+    ticket: seed.key,
+    profile: seed.kind === "review" ? "reviewer" : "implementer",
+    node: "self",
+    terminal: seed.terminal === null ? null : `self/${id}`,
+    worktree: `/tmp/e2e/${seed.key}`,
+    branch: `board/${seed.key}`,
+    state: seed.state,
+    ...(seed.state === "failed" && { error: "the agent exited" }),
+    started_at: now,
+    ended_at: over ? now : null,
+  });
 }

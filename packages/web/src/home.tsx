@@ -4,6 +4,7 @@
  * the pulse drawer's `⚑` does.
  */
 import type { Pulse } from "@herdr-board/core";
+import { inboxRunActions } from "@herdr-board/core/run-actions";
 import { useState } from "preact/hooks";
 import { ApiFailure, post } from "./api.ts";
 import {
@@ -21,6 +22,7 @@ import {
 import { askForNotifications, notificationPermission } from "./notify.ts";
 import { rowView, STATE_LABELS } from "./pulse.ts";
 import { boardPath, homePath } from "./routes.ts";
+import { type RunActionMessage, RunActionNote, RunActions } from "./run-actions.tsx";
 
 export interface HomeProps {
   pulse: Pulse | null;
@@ -32,9 +34,11 @@ export interface HomeProps {
   now: Date;
   /** Reload after a change made here. */
   reload: () => void;
+  /** The session expired: back to sign-in. */
+  onSessionEnded: () => void;
 }
 
-export function Home({ pulse, inbox, error, project, now, reload }: HomeProps) {
+export function Home({ pulse, inbox, error, project, now, reload, onSessionEnded }: HomeProps) {
   return (
     <div class="home">
       {error && (
@@ -43,7 +47,13 @@ export function Home({ pulse, inbox, error, project, now, reload }: HomeProps) {
         </p>
       )}
       <PulseRows pulse={pulse} now={now} />
-      <InboxList items={inbox} project={project} now={now} reload={reload} />
+      <InboxList
+        items={inbox}
+        project={project}
+        now={now}
+        reload={reload}
+        onSessionEnded={onSessionEnded}
+      />
       <NotificationsOffer />
     </div>
   );
@@ -116,16 +126,20 @@ interface InboxListProps {
   project: string | null;
   now: Date;
   reload: () => void;
+  onSessionEnded: () => void;
 }
 
-function InboxList({ items, project, now, reload }: InboxListProps) {
+function InboxList({ items, project, now, reload, onSessionEnded }: InboxListProps) {
   const [problem, setProblem] = useState<string | null>(null);
+  // What the last run action did: it stays after its item has gone.
+  const [acted, setActed] = useState<RunActionMessage | null>(null);
   const shown = items?.filter((item) => project === null || item.project === project) ?? null;
   const dismiss = async (id: string) => {
     setProblem(null);
     try {
       await post(dismissPath(id));
     } catch (error) {
+      if (error instanceof ApiFailure && error.signedOut) onSessionEnded();
       // An item no longer open has gone already: the reload shows that.
       if (!(error instanceof ApiFailure && error.status === 404)) {
         setProblem(error instanceof Error ? error.message : String(error));
@@ -151,12 +165,14 @@ function InboxList({ items, project, now, reload }: InboxListProps) {
           {problem}
         </p>
       )}
+      <RunActionNote message={acted} />
       {shown === null && <p class="muted">Loading…</p>}
       {shown !== null && shown.length === 0 && <p class="muted">Nothing waits on you.</p>}
       {shown !== null && shown.length > 0 && (
         <ul class="inbox-items" data-testid="inbox">
           {shown.map((item) => {
             const agent = agentLink(item);
+            const runActions = inboxRunActions(item);
             return (
               <li key={item.id} class={`inbox-item tone-${tone(item.kind)}`} data-kind={item.kind}>
                 <span class="glyph" aria-hidden="true">
@@ -177,6 +193,16 @@ function InboxList({ items, project, now, reload }: InboxListProps) {
                     </button>
                   )}
                 </span>
+                {runActions.length > 0 && typeof item.run === "string" && (
+                  <RunActions
+                    run={item.run}
+                    subject={subject(item)}
+                    actions={runActions}
+                    onMessage={setActed}
+                    reload={reload}
+                    onSessionEnded={onSessionEnded}
+                  />
+                )}
               </li>
             );
           })}

@@ -11,6 +11,7 @@
  */
 import {
   isRunInProgress,
+  latestImplementationRun,
   type Project,
   type Run,
   type Ticket,
@@ -147,11 +148,12 @@ function latestOfTicket(
       kind: run.kind,
     });
   }
-  const latest = store
-    .runs()
-    .filter((r) => r.kind === "implement" && r.ticket === ticket.key && r.project === run.project)
-    .reduce((a, b) => (Date.parse(b.started_at) >= Date.parse(a.started_at) ? b : a));
-  if (latest.id !== run.id) {
+  // The same rule as the views and `board run <KEY>`, so the run they offer
+  // the action on is the one accepted here.
+  const latest = latestImplementationRun(
+    store.runs().filter((r) => r.ticket === ticket.key && r.project === run.project),
+  );
+  if (latest !== undefined && latest.id !== run.id) {
     throw new RunActionError(
       "not_latest",
       `run ${run.id} isn't ${ticket.key}'s latest implementation run`,

@@ -169,6 +169,20 @@ Actions per item:
   the draft view (below) in the same dialog.
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
+- **Restart**, **Take over** and **Cancel run** act on the item's run
+  (§7.8): all three for an implementation run's `agent_stopped`, Take over
+  and Cancel run for its `agent_blocked`, and only Cancel run for the item
+  of any other run, a review run or a planning run (the engine restarts and
+  takes over only implementation runs; the item's `run_kind` says which it
+  is). Restart and Take over need the ticket in an `active` state, so an
+  implementation run's item whose ticket is in another state, such as
+  `review`, offers only Cancel run too (the item's `state_category` says
+  which). Take over and
+  Cancel run ask first (Enter and Esc keep the run). The engine's refusal is
+  shown with its reason (`not_restartable`, `cannot_take_over`,
+  `at_capacity`, `not_latest`, …); after an action, a line says what it did,
+  since the item goes once its cause is resolved. In the inbox mod they
+  show under the selected item, with the keys `r`, `t` and `c`.
 - **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`,
   `state_removed`).
   The other kinds disappear when their cause is resolved.
@@ -255,7 +269,16 @@ Tabs:
    Cancel asks first: in the default workflow `cancelled` has no way out,
    and its `cleanup` effect removes the ticket's worktrees.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
-   and end time) with a button to focus or peek the terminal.
+   and end time) with a button to focus or peek the terminal. The ticket's
+   latest implementation run (§7.8) offers Restart, Take over and Cancel run
+   while the ticket is in an `active` state, and only Cancel run otherwise,
+   as the inbox does, unless it is `submitted` or `cancelled`, or still
+   starting (no terminal yet): one that failed or stopped before it got a
+   terminal offers them too. Take over and Cancel run ask first, and the
+   engine's refusals are shown with their reason. Until the project's
+   workflow has loaded, which says whether the ticket's state is `active`,
+   the actions wait with a line saying so; if it can't be loaded, the line
+   says why and only Cancel run is offered.
 5. **History**: status changes, with who made them and when
    (`GET /v1/tickets/:key/history`). A time git can only bound (commits are
    batched, §5.6) reads as `≤ time`: the change was made at or before it.
@@ -402,9 +425,9 @@ the same private network as the API (§13.1).
 
 | Page | Content | Matches |
 |---|---|---|
-| **Home** | The pulse rows (§3.1) above the inbox (§3.1, level 1) | Pulse drawer + inbox mod |
+| **Home** | The pulse rows (§3.1) above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item) | Pulse drawer + inbox mod |
 | **Board** | One project's board: columns, swimlanes, cards, glyphs, filter | Board mod |
-| **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs, History | Ticket mod |
+| **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs (with Restart, Take over, Cancel run), History | Ticket mod |
 | **Draft** | A breakdown proposal as a checkbox tree, with Accept and Discard (§9.1) | Draft view |
 | **Agent** | The agent's terminal through the attach WebSocket (§7.10), full screen, with a key bar on phones (Esc, Tab, Ctrl, arrows, Enter) | "Go to agent" |
 | **Workflow** | The project's workflow graph, read-only | Workflow editor |
@@ -1508,7 +1531,8 @@ Profiles can point to their own template (§12.3).
   change nothing: a stopped run whose agent works again stays stopped.
 - A stopped or failed run leaves the ticket in `in_progress`. From the inbox,
   the person can act on the ticket's latest implementation run (runs of
-  other kinds don't count):
+  other kinds don't count; on a tie in start time, the one with the greater
+  id, the same run for the engine, the views and `board run`):
   - **restart**: a run still under way is ended (its terminal killed, the run
     `cancelled`); a stopped run's agent, which still rests in the worktree,
     is killed; then a new run starts for the ticket on the same node, in the
@@ -1528,7 +1552,8 @@ Profiles can point to their own template (§12.3).
   A run the person ended or cancelled is `cancelled` without an `error`,
   even when the tracker saw its terminal end first.
 
-  A run still starting (no terminal yet) can't be acted on. A stopped run's
+  A run still starting (no terminal yet) can't be acted on; one that failed
+  before it got a terminal (a checkout or start that failed) can. A stopped run's
   terminal is left for the person to read until the next implementation run
   of the ticket starts on its node (a restart, a rework run, or a new run
   once agents may take the ticket again after a take over): before that run
@@ -2127,6 +2152,12 @@ Items are sorted by:
    review, or `created` for `triage`);
 4. the item's id, so the order is total.
 
+An item about a run (`agent_blocked`, and `agent_stopped` raised by a run)
+names it in `run`, its kind (`implement`, `review` or `plan`) in
+`run_kind`, and, for a ticket's run, the category of the ticket's state in
+`state_category`, so the views offer only the actions the engine allows
+(§3.1).
+
 The weights are configurable (`[inbox.weights]`). An item's `rank` is its
 kind's weight; items without a ticket (drafts, planning runs) have an unblock
 count of 0.
@@ -2723,7 +2754,8 @@ back (a `board` of another version); `board_version` is what
 `board schedule list | show | new |
 edit | enable | disable | delete`, `board inbox`,
 `board workflow show | validate`, `board engine start | status | install | move`,
-`board nodes connect | setup`, `board attach`, `board token rotate`, `board doctor`,
+`board nodes connect | setup`, `board attach`, `board run restart | cancel |
+take-over`, `board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
 body) as JSON, and `--help` (or `-h`), which prints the command's or
@@ -2734,6 +2766,10 @@ creates a discovered ticket with a run's token (§9.2), finding the project
 from `<KEY>` when it is left out, and says when the engine added it to a
 duplicate as a comment instead. The CLI finds the engine through `BOARD_URL` and
 `BOARD_TOKEN` (set in agent runs, §7.6), else `client.toml` (§12.4).
+`board run restart | cancel | take-over <run id or KEY>` acts on a run
+(§7.8) as the inbox and the Runs tab do, for scripts and for when no view
+is at hand; a ticket's key stands for its latest implementation run. A
+refusal is printed with its reason and code, and exits with 1.
 `board init` creates `config.toml` with `data_dir` if it is missing and the
 data folder as a git repository. `board nodes setup --on <worker>` puts
 `board` on a worker and reports what else its runs lack (§4.3). `board ticket move` names the reasons and

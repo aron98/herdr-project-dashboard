@@ -460,6 +460,7 @@ function Board({
                 project={route.project}
                 now={now}
                 reload={overview.reload}
+                onSessionEnded={onSessionEnded}
               />
             ) : route.page === "board" ? (
               <BoardPage

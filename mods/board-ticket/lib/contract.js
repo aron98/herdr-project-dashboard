@@ -281,6 +281,8 @@
  * @property {Id} project
  * @property {TicketKey | null} ticket
  * @property {string | null} [run]
+ * @property {RunKind | null} [run_kind]
+ * @property {StateCategory | null} [state_category]
  * @property {string | null} [draft]
  * @property {Id | null} [schedule]
  * @property {string} [reason]

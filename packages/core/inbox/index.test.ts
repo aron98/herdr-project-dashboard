@@ -28,6 +28,7 @@ function ticket(key: string, status: string, extra: Partial<InboxTicket> = {}): 
 function run(id: string, ticketKey: string | null, extra: Partial<InboxRun> = {}): InboxRun {
   return {
     id,
+    kind: ticketKey === null ? "plan" : "implement",
     ticket: ticketKey,
     state: "working",
     started_at: "2026-11-30T10:00:00Z",
@@ -223,6 +224,25 @@ describe("inbox kinds", () => {
     ]);
   });
 
+  test("a run's item names the run's kind (§7.8)", () => {
+    const ended = "2026-11-30T11:00:00Z";
+    const items = inbox([
+      project({
+        tickets: [ticket("DASH-1", "in_progress"), ticket("DASH-2", "agent_review")],
+        runs: [
+          run("r1", "DASH-1", { state: "blocked" }),
+          run("r2", "DASH-2", { kind: "review", state: "failed", ended_at: ended }),
+          run("r3", null, { state: "stopped", ended_at: ended }),
+        ],
+      }),
+    ]);
+    expect(items.map((i) => [i.kind, i.run, i.run_kind, i.state_category])).toEqual([
+      ["agent_blocked", "r1", "implement", "active"],
+      ["agent_stopped", "r2", "review", "review"],
+      ["agent_stopped", "r3", "plan", undefined],
+    ]);
+  });
+
   test("agent_stopped: a run that failed to start names why", () => {
     const failed = run("r1", "DASH-1", {
       state: "failed",
@@ -253,6 +273,19 @@ describe("inbox kinds", () => {
     // A stopped planning run stays until a later planning run starts or it is cancelled.
     const plan = run("p1", null, { state: "failed", ended_at: "2026-11-30T11:00:00Z" });
     expect(kinds(inbox([project({ runs: [plan] })]))).toEqual(["agent_stopped p1"]);
+  });
+
+  test("agent_stopped: on a tie in started_at, the run with the greater id is the latest, in any order", () => {
+    const ended = { state: "failed", ended_at: "2026-11-30T11:00:00Z" } as const;
+    const a = run("r_a", "DASH-1", ended);
+    const b = run("r_b", "DASH-1", ended);
+    for (const runs of [
+      [a, b],
+      [b, a],
+    ]) {
+      const items = inbox([project({ tickets: [ticket("DASH-1", "in_progress")], runs })]);
+      expect(items.map((i) => [i.kind, i.run])).toEqual([["agent_stopped", "r_b"]]);
+    }
   });
 
   test("due: within due_warning of the due date, until done or cancelled (§10)", () => {
