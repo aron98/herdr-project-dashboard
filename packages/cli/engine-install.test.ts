@@ -29,6 +29,7 @@ case "$1" in
     "$bin" --version > "$d/engine" || exit 1
     mkdir -p "$HOME/.config/herdr-board"
     [ -f "$HOME/.config/herdr-board/token" ] || echo "human-token-1" > "$HOME/.config/herdr-board/token"
+    echo "board-engine $(cat "$d/engine") listening on http://100.64.0.5:7317/" > "$d/output"
     echo '{"address":"t9"}' ;;
   ls)
     if [ -f "$d/engine" ]; then s=live; else s=finished; fi
@@ -368,6 +369,115 @@ describe("board engine install --on <node>", () => {
     expect(await lstat(node(".config/systemd")).catch(() => null)).toBeNull();
   });
 
+  test("running the same command again takes a --bind equal to the node's", async () => {
+    const bin = await engineBinary("1.2.3");
+    expect(await cli(["--bin", bin, "--bind", "100.64.0.5:7317"]).run()).toBe(0);
+    const config = await readFile(node(".config/herdr-board/config.toml"), "utf8");
+    const again = cli(["--bin", bin, "--bind", "100.64.0.5:7317"]);
+    expect(await again.run()).toBe(0);
+    expect(again.err).toEqual([]);
+    expect(again.text()).toContain("board-engine 1.2.3 is running on homelab");
+    expect(await readFile(node(".config/herdr-board/config.toml"), "utf8")).toBe(config);
+  });
+
+  test("an engine that answers on the node but not at the URL: the way to it is the problem", async () => {
+    // The node's curl reaches the engine (401 without the token); this machine can't.
+    await writeFile(
+      join(fakeBin, "curl"),
+      '#!/bin/sh\necho "$*" >> "$HOME/.fake/curl"\nprintf 401\n',
+      {
+        mode: 0o755,
+      },
+    );
+    const reset = (async () => {
+      throw Object.assign(new Error("The socket connection was closed unexpectedly"), {
+        code: "ECONNRESET",
+      });
+    }) as unknown as typeof fetch;
+    const t = cli(
+      [
+        "--bin",
+        await engineBinary("1.2.3"),
+        "--bind",
+        "127.0.0.1:7317",
+        "--url",
+        "http://100.64.0.5:7317",
+      ],
+      reset,
+    );
+    expect(await t.run()).toBe(1);
+    const err = t.err.join("\n");
+    expect(err).toContain(
+      "board-engine runs on homelab and answers there at http://127.0.0.1:7317",
+    );
+    expect(err).toContain("but not at http://100.64.0.5:7317");
+    expect(err).toContain("the way here is the problem, not the engine");
+    expect(err).toContain("permitopen");
+    expect(err).toContain("127.0.0.1, not localhost");
+    expect(await readFile(node(".fake/curl"), "utf8")).toContain("http://127.0.0.1:7317/v1/health");
+  });
+
+  test("an engine that answers nowhere gets the usual message", async () => {
+    await writeFile(join(fakeBin, "curl"), "#!/bin/sh\nprintf 000\nexit 7\n", { mode: 0o755 });
+    const refused = (async () => {
+      throw new TypeError("connection refused");
+    }) as unknown as typeof fetch;
+    const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"], refused);
+    expect(await t.run()).toBe(1);
+    const err = t.err.join("\n");
+    expect(err).toContain("didn't answer at http://100.64.0.5:7317");
+    expect(err).not.toContain("the way here");
+  });
+
+  test("hc only in ~/.local/bin, off a non-interactive SSH shell's PATH: says how to fix it", async () => {
+    await mkdir(node(".local/bin"), { recursive: true });
+    await rm(join(fakeBin, "hc"));
+    await writeFile(node(".local/bin/hc"), FAKE_HC, { mode: 0o755 });
+    const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]);
+    expect(await t.run()).toBe(0);
+    expect(t.text()).toContain(`herdr-core at ${nodeHome}/.local/bin/hc`);
+    expect(t.text()).toContain("a non-interactive SSH shell on homelab doesn't find hc");
+    expect(t.text()).toContain('export PATH="$HOME/.local/bin:$PATH"');
+    expect(t.text()).toContain("at the top of ~/.bashrc there");
+  });
+
+  test("hc on the PATH: no note", async () => {
+    const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]);
+    expect(await t.run()).toBe(0);
+    expect(t.text()).not.toContain("doesn't find hc");
+  });
+
+  test("says where agent runs go, and how to keep them off a control node", async () => {
+    const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]);
+    expect(await t.run()).toBe(0);
+    expect(t.text()).toContain('Agent runs go to homelab itself (default_node = "self")');
+    expect(t.text()).toContain(
+      '[nodes.self] roles = ["control"], add a worker and set default_node to it',
+    );
+    expect(t.text()).toContain("~/.local/bin/board-engine-start");
+
+    await writeFile(
+      node(".config/herdr-board/config.toml"),
+      'bind = "100.64.0.5:7317"\ndefault_node = "gpu-box"\n[nodes.self]\nroles = ["control"]\n[nodes.gpu-box]\nroles = ["worker"]\n',
+    );
+    const control = cli(["--bin", await engineBinary("1.2.3")]);
+    expect(await control.run()).toBe(0);
+    expect(control.text()).toContain("Agent runs go to gpu-box (default_node), not to homelab");
+  });
+
+  test("a control-only node without a worker as default_node: says what to set", async () => {
+    await mkdir(node(".config/herdr-board"), { recursive: true });
+    await writeFile(
+      node(".config/herdr-board/config.toml"),
+      'bind = "100.64.0.5:7317"\n[nodes.self]\nroles = ["control"]\n[nodes.gpu-box]\nroles = ["worker"]\n',
+    );
+    const t = cli(["--bin", await engineBinary("1.2.3")]);
+    expect(await t.run()).toBe(1);
+    expect(t.err.join("\n")).toContain(
+      'default node self must have the worker role; set default_node = "gpu-box"',
+    );
+  });
+
   describe("refuses", () => {
     test("a node name ssh would read as an option", async () => {
       for (const argv of [
@@ -441,13 +551,52 @@ describe("board engine install --on <node>", () => {
       expect(t.err.join("\n")).toContain("bind 8.8.8.8:7317");
     });
 
-    test("--bind when the node has a config", async () => {
+    test("a --bind other than the node's config has", async () => {
       await mkdir(node(".config/herdr-board"), { recursive: true });
       await writeFile(node(".config/herdr-board/config.toml"), 'bind = "100.64.0.5:7317"\n');
       const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.6:7317"]);
       expect(await t.run()).toBe(1);
       expect(t.err.join("\n")).toContain("exists already");
     });
+  });
+});
+
+describe("the start script, run on the node (board-engine-start)", () => {
+  /** Runs the start script on the pretend node with `engine` as the installed binary. */
+  async function start(engine: string): Promise<{ code: number; stdout: string; stderr: string }> {
+    await mkdir(node(".local/bin"), { recursive: true });
+    await writeFile(node(".local/bin/board-engine"), engine, { mode: 0o755 });
+    await writeFile(node(".local/bin/board-engine-start"), startScript(join(fakeBin, "hc")), {
+      mode: 0o755,
+    });
+    const proc = Bun.spawn(["/bin/sh", node(".local/bin/board-engine-start")], {
+      cwd: nodeHome,
+      env: { HOME: nodeHome, PATH: `${fakeBin}:/usr/bin:/bin` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { code, stdout, stderr };
+  }
+
+  test("waits until the engine listens and says where", async () => {
+    const result = await start("#!/bin/sh\necho 1.2.3\n");
+    expect(result).toEqual({
+      code: 0,
+      stdout: "board-engine 1.2.3 listening on http://100.64.0.5:7317/\n",
+      stderr: "",
+    });
+  });
+
+  test("an engine that ends at start (a config error) is not silent: its output, and exit 1", async () => {
+    const result = await start("#!/bin/sh\n# BROKEN\necho 1.2.3\n");
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("board-engine ended:\nboard-engine: bind refused\n");
   });
 });
 
