@@ -5,19 +5,21 @@
  * tell the shell what their address doesn't say (`useCrumbFacts`).
  */
 import { createContext } from "preact";
-import { useContext, useEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type Crumb, type CrumbFacts, matchProjects, splitForPhone } from "./crumbs.ts";
 
-/** Where pages report their facts; the shell provides it. */
+/**
+ * Where pages report their facts; the shell provides it, bound to the page
+ * shown (`factsKey`), and keeps what each page has learned.
+ */
 export const CrumbFactsContext = createContext<(facts: CrumbFacts) => void>(() => {});
 
-/** Reports the page's facts while it is shown. */
+/** Reports the page's facts once it has them. */
 export function useCrumbFacts(project: string | null | undefined, ticket?: string | null): void {
   const report = useContext(CrumbFactsContext);
   useEffect(() => {
     report({ project: project ?? null, ticket: ticket ?? null });
   }, [report, project, ticket]);
-  useEffect(() => () => report({}), [report]);
 }
 
 export interface BreadcrumbProps {
@@ -26,13 +28,17 @@ export interface BreadcrumbProps {
   projects: readonly string[] | null;
   /** The address the switcher opens for a project. */
   switchTo: (project: string) => string;
+  /** Opens an address within the board, as a link would. */
+  navigate: (href: string) => void;
 }
 
-export function Breadcrumb({ crumbs, projects, switchTo }: BreadcrumbProps) {
+export function Breadcrumb({ crumbs, projects, switchTo, navigate }: BreadcrumbProps) {
   const [open, setOpen] = useState<"more" | "switch" | null>(null);
   const strip = useRef<HTMLElement>(null);
-  // Closes on a click elsewhere, on Esc, and when the page changes.
-  useEffect(() => {
+  // Closes on a click elsewhere and on Esc wherever the focus is. Attached
+  // before the browser paints the menu, so an Esc pressed at once (WebKit
+  // doesn't focus a clicked button, so it lands on the page) still closes it.
+  useLayoutEffect(() => {
     if (open === null) return;
     const outside = (event: Event) => {
       if (!strip.current?.contains(event.target as Node)) setOpen(null);
@@ -47,8 +53,9 @@ export function Breadcrumb({ crumbs, projects, switchTo }: BreadcrumbProps) {
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+  // And when the page changes.
   const page = crumbs.map((c) => c.href ?? c.label).join("\n");
-  useEffect(() => setOpen(null), [page]);
+  useLayoutEffect(() => setOpen(null), [page]);
 
   const { hidden } = splitForPhone(crumbs);
   const close = () => setOpen(null);
@@ -117,6 +124,7 @@ export function Breadcrumb({ crumbs, projects, switchTo }: BreadcrumbProps) {
                 current={crumb.project}
                 projects={projects}
                 switchTo={switchTo}
+                navigate={navigate}
                 open={open === "switch"}
                 toggle={() => setOpen(open === "switch" ? null : "switch")}
                 close={close}
@@ -129,11 +137,12 @@ export function Breadcrumb({ crumbs, projects, switchTo }: BreadcrumbProps) {
   );
 }
 
-/** The project part's quick switcher: a filter and a link per project. */
+/** The project part's quick switcher: its button, and its menu while open. */
 function ProjectSwitcher({
   current,
   projects,
   switchTo,
+  navigate,
   open,
   toggle,
   close,
@@ -141,19 +150,11 @@ function ProjectSwitcher({
   current: string;
   projects: readonly string[];
   switchTo: (project: string) => string;
+  navigate: (href: string) => void;
   open: boolean;
   toggle: () => void;
   close: () => void;
 }) {
-  const [query, setQuery] = useState("");
-  const filter = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLUListElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    setQuery("");
-    filter.current?.focus();
-  }, [open]);
-  const shown = matchProjects(projects, query);
   return (
     <>
       <button
@@ -167,37 +168,80 @@ function ProjectSwitcher({
         ▾
       </button>
       {open && (
-        <div class="crumb-menu crumb-switcher" data-testid="project-switcher">
-          <input
-            ref={filter}
-            type="search"
-            aria-label="Find a project"
-            placeholder="Find a project"
-            value={query}
-            onInput={(event) => setQuery(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              // Enter opens the first match.
-              if (event.key !== "Enter") return;
-              event.preventDefault();
-              list.current?.querySelector<HTMLAnchorElement>("a")?.click();
-            }}
-          />
-          <ul ref={list} aria-label="Projects">
-            {shown.map((slug) => (
-              <li key={slug}>
-                <a
-                  href={switchTo(slug)}
-                  aria-current={slug === current ? "true" : undefined}
-                  onClick={close}
-                >
-                  {slug}
-                </a>
-              </li>
-            ))}
-            {shown.length === 0 && <li class="muted">No project matches.</li>}
-          </ul>
-        </div>
+        <SwitcherMenu
+          current={current}
+          projects={projects}
+          switchTo={switchTo}
+          navigate={navigate}
+          close={close}
+        />
       )}
     </>
+  );
+}
+
+/**
+ * The switcher's menu: a filter and a link per project. It starts empty
+ * each time it opens, with the focus in the filter.
+ */
+function SwitcherMenu({
+  current,
+  projects,
+  switchTo,
+  navigate,
+  close,
+}: {
+  current: string;
+  projects: readonly string[];
+  switchTo: (project: string) => string;
+  navigate: (href: string) => void;
+  close: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const filter = useRef<HTMLInputElement>(null);
+  // Before the paint, so keys typed at once go to the filter.
+  useLayoutEffect(() => filter.current?.focus(), []);
+  const shown = matchProjects(projects, query);
+  return (
+    <div class="crumb-menu crumb-switcher" data-testid="project-switcher">
+      <input
+        ref={filter}
+        type="search"
+        aria-label="Find a project"
+        placeholder="Find a project"
+        value={query}
+        onInput={(event) => setQuery(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          // Esc closes, without waiting for the document's listener.
+          if (event.key === "Escape") {
+            event.preventDefault();
+            close();
+            return;
+          }
+          // Enter opens the first match of the filter as it reads now, not
+          // the list drawn for an earlier text.
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          const target = matchProjects(projects, event.currentTarget.value)[0];
+          if (target === undefined) return;
+          close();
+          navigate(switchTo(target));
+        }}
+      />
+      <ul aria-label="Projects">
+        {shown.map((slug) => (
+          <li key={slug}>
+            <a
+              href={switchTo(slug)}
+              aria-current={slug === current ? "true" : undefined}
+              onClick={close}
+            >
+              {slug}
+            </a>
+          </li>
+        ))}
+        {shown.length === 0 && <li class="muted">No project matches.</li>}
+      </ul>
+    </div>
   );
 }

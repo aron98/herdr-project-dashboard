@@ -1,7 +1,7 @@
 /**
  * The breadcrumb every web board page shows (§3.4): where the page sits, as
- * Home › Project › Ticket (and its tab) › Agent, or Draft; Project ›
- * Workflow; Settings. Every part but the last is a link; the last is the page
+ * Home › Project, then › Workflow, › Draft, › Ticket (› its tab) or
+ * › Ticket › Agent; Home › Settings. Every part but the last is a link; the last is the page
  * itself and gives the tab its title. Pure, so it can be tested without a
  * browser (`breadcrumb.tsx` draws it).
  */
@@ -32,6 +32,36 @@ export interface Crumb {
 export interface CrumbFacts {
   project?: string | null;
   ticket?: string | null;
+}
+
+/**
+ * Which page a page's facts belong to: a ticket, draft or agent's run, the
+ * same across a ticket's tabs. The shell keeps facts by it, so a page that
+ * left can't change, or clear, what another page's breadcrumb shows.
+ */
+export function factsKey(route: Route): string | null {
+  switch (route.page) {
+    case "ticket":
+      return `ticket:${route.key}`;
+    case "draft":
+      return `draft:${route.id}`;
+    case "agent":
+      return `agent:${route.run}`;
+    default:
+      return null;
+  }
+}
+
+/**
+ * `known` with what a page has just reported: a fact once learned stays (a
+ * ticket's project doesn't change, and a run's ticket only gets attached),
+ * so a page reloading its data doesn't make a part blink away.
+ */
+export function addFacts(known: CrumbFacts, reported: CrumbFacts): CrumbFacts {
+  return {
+    project: reported.project ?? known.project ?? null,
+    ticket: reported.ticket ?? known.ticket ?? null,
+  };
 }
 
 /** The tab title for Home, and the end of every other page's title. */

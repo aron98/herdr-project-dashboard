@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  addFacts,
   type Crumb,
   crumbsFor,
   crumbTitle,
+  factsKey,
   matchProjects,
   splitForPhone,
   switchTo,
@@ -149,5 +151,39 @@ describe("matchProjects", () => {
     expect(matchProjects(["dash", "Herdr", "web"], "ER")).toEqual(["Herdr"]);
     expect(matchProjects(["dash", "web"], "  ")).toEqual(["dash", "web"]);
     expect(matchProjects(["dash"], "zzz")).toEqual([]);
+  });
+});
+
+describe("factsKey", () => {
+  test("a ticket's tabs share one key, other tickets don't", () => {
+    expect(factsKey(route("/tickets/DASH-1"))).toBe("ticket:DASH-1");
+    expect(factsKey(route("/tickets/DASH-1?tab=history"))).toBe("ticket:DASH-1");
+    expect(factsKey(route("/tickets/DASH-2"))).toBe("ticket:DASH-2");
+  });
+
+  test("drafts and agents have their own keys, pages whose address says all have none", () => {
+    expect(factsKey(route("/drafts/d1"))).toBe("draft:d1");
+    expect(factsKey(route("/runs/r1/agent"))).toBe("agent:r1");
+    for (const href of ["/", "/projects/dash", "/projects/dash/workflow", "/settings"]) {
+      expect(factsKey(route(href))).toBeNull();
+    }
+  });
+});
+
+describe("addFacts", () => {
+  test("a fact once learned stays while the page reloads", () => {
+    const known = addFacts({}, { project: "dash", ticket: null });
+    expect(addFacts(known, { project: null, ticket: null })).toEqual({
+      project: "dash",
+      ticket: null,
+    });
+  });
+
+  test("a later fact adds to what is known", () => {
+    const known = addFacts({}, { project: null, ticket: "DASH-1" });
+    expect(addFacts(known, { project: "dash", ticket: "DASH-1" })).toEqual({
+      project: "dash",
+      ticket: "DASH-1",
+    });
   });
 });
