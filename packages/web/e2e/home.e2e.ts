@@ -88,6 +88,29 @@ test("the pulse and the inbox update live, without a reload", async ({ page, req
   expect(reloaded).toBe(false);
 });
 
+test("a click on a project's name opens its board", async ({ page, request }) => {
+  const { slug, prefix } = uniqueProject();
+  // Only this project's row: other tests add projects to the list all the
+  // time, and a row that moves between Playwright's check and its click would
+  // send the click to another project.
+  await page.route("**/v1/pulse", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { rows: { project: string }[] };
+    await route.fulfill({
+      response,
+      json: { ...body, rows: body.rows.filter((row) => row.project === slug) },
+    });
+  });
+  await createProject(request, slug, prefix);
+  await signIn(page);
+  await page.getByTestId(`pulse-${slug}`).getByRole("link", { name: slug }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(slug);
+  await expect(page.getByTestId("board")).toBeVisible();
+  // A pulse load still on its way when the page closes isn't a failure.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("a new item shows a toast and the tab title counts the inbox", async ({ page, request }) => {
   const { slug, prefix } = uniqueProject();
   // Only this project's items: other tests running at once add their own
@@ -168,18 +191,19 @@ test("when the feed drops, a bar says so and the page reconnects and catches up"
   request,
 }) => {
   // The feed is played by the test: one batch per connection, then it drops
-  // the first. The second connection answers only once the change below is
-  // made, so a reconnect faster than the change can't miss it.
+  // the first. It answers the next connection only once the test lets it, so
+  // the page stays cut off until the change below is made: answered at once,
+  // the page would be back (and have reloaded) before a slow engine had made
+  // the project, and the feed sends nothing more to name it.
   const sockets: { close: () => Promise<void> }[] = [];
-  let changed: () => void = () => {};
-  const made = new Promise<void>((resolve) => {
-    changed = resolve;
+  let reconnect!: () => void;
+  const reconnected = new Promise<void>((resolve) => {
+    reconnect = resolve;
   });
   await page.routeWebSocket(/\/v1\/events\/ws$/, (ws) => {
-    sockets.push({ close: () => ws.close({ code: 1011, reason: "test drop" }) });
-    const n = sockets.length;
+    const n = sockets.push({ close: () => ws.close({ code: 1011, reason: "test drop" }) });
     ws.onMessage(async () => {
-      if (n > 1) await made;
+      if (n > 1) await reconnected;
       ws.send(JSON.stringify({ cursor: `c${n}`, changes: [], reset: false }));
     });
   });
@@ -195,7 +219,8 @@ test("when the feed drops, a bar says so and the page reconnects and catches up"
   // A change made while the page was cut off shows once it is back.
   const { slug, prefix } = uniqueProject();
   await createProject(request, slug, prefix);
-  changed();
+  await expect(page.getByTestId(`pulse-${slug}`)).toHaveCount(0);
+  reconnect();
   await expect.poll(() => sockets.length, { timeout: 10_000 }).toBe(2);
   await expect(bar).toHaveCount(0);
   await expect(page.getByTestId(`pulse-${slug}`)).toBeVisible();

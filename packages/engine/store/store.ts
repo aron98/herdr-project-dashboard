@@ -329,6 +329,8 @@ export class Store {
       if (options.watch ?? true) {
         store.watcher = store.startWatcher();
         store.runtimeWatcher = store.startRuntimeWatcher();
+        // Returned once both report events, so an edit made after it is seen.
+        await store.watchersReady([store.watcher, store.runtimeWatcher]);
       }
       return store;
     } catch (error) {
@@ -1568,6 +1570,18 @@ export class Store {
     return watcher;
   }
 
+  /**
+   * Waits until watchers started together report events (see
+   * {@link FolderWatcher.ready}). One that doesn't in time is logged: edits it
+   * misses are still found by git at the next commit.
+   */
+  private async watchersReady(watchers: (FolderWatcher | undefined)[]): Promise<void> {
+    const ready = await Promise.all(watchers.map((w) => w?.ready() ?? true));
+    if (ready.includes(false)) {
+      console.error("the folder watcher reported no events yet; hand edits may be seen late");
+    }
+  }
+
   private watcherFailed(watcher: FolderWatcher, error: unknown): void {
     if (this.closed || this.watcher !== watcher) return;
     this.watchError = error;
@@ -1581,16 +1595,23 @@ export class Store {
     this.watchRetryTimer = setTimeout(() => {
       this.watchRetryTimer = undefined;
       if (this.closed) return;
+      let watcher: FolderWatcher;
       try {
-        this.watcher = this.startWatcher();
+        watcher = this.startWatcher();
       } catch (error) {
         this.watchError = error;
         this.retryWatcher();
         return;
       }
-      this.watchError = undefined;
-      // Edits made while nothing watched are found by git and reloaded as `manual`.
-      this.history.schedule();
+      this.watcher = watcher;
+      // The failure is reported until the new watcher sees edits, or until
+      // its wait times out (logged; git still finds what it missed).
+      this.watchersReady([watcher]).then(() => {
+        if (this.closed || this.watcher !== watcher) return;
+        this.watchError = undefined;
+        // Edits made while nothing watched are found by git and reloaded as `manual`.
+        this.history.schedule();
+      });
     }, this.loadOptions.watchRetry ?? DEFAULT_WATCH_RETRY);
   }
 
@@ -1705,22 +1726,31 @@ export class Store {
   }
 
   /**
-   * Reads a project's review rounds and human decisions again; each ticket
-   * whose rounds or decisions changed goes to the feed.
+   * Inside the queue: reads a project's review rounds and human decisions
+   * again; each ticket whose rounds or decisions changed goes to the feed.
+   * Everything is read first and then swapped in at once, with the changes
+   * recorded, so no reader sees new reviews before the feed names them, or
+   * their problems gone while the files are read. Being inside the queue is
+   * what keeps two reloads (and a reload and a write) from overlapping, so an
+   * older read is never swapped in over a newer one.
    */
   private async reloadReviews(slug: string): Promise<void> {
     const records = this.records.get(slug);
     if (!records) return;
+    const problems: StoreProblem[] = [];
+    const report = (p: StoreProblem) => problems.push(p);
+    const reviews = await loadReviews(this.folder, slug, report);
+    const decisions = await loadDecisions(this.folder, slug, report);
     this.clearProblems(`${PROJECTS_DIR}/${slug}/${REVIEWS_DIR}/`);
+    for (const p of problems) this.addProblem(p);
     const byTicket = (list: readonly { ticket: string }[]) => {
       const map = new Map<string, string>();
       for (const r of list) map.set(r.ticket, `${map.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
       return map;
     };
     const before = byTicket([...records.reviews, ...records.decisions]);
-    const report = (p: StoreProblem) => this.addProblem(p);
-    records.reviews = await loadReviews(this.folder, slug, report);
-    records.decisions = await loadDecisions(this.folder, slug, report);
+    records.reviews = reviews;
+    records.decisions = decisions;
     const after = byTicket([...records.reviews, ...records.decisions]);
     const keys = new Set([...before.keys(), ...after.keys()]);
     for (const key of [...keys].sort()) {
@@ -1730,13 +1760,19 @@ export class Store {
     }
   }
 
-  /** Reads a project's drafts again. */
+  /**
+   * Inside the queue: reads a project's drafts again; swapped in at once, as
+   * {@link reloadReviews} does.
+   */
   private async reloadDrafts(slug: string): Promise<void> {
     const records = this.records.get(slug);
     if (!records) return;
+    const problems: StoreProblem[] = [];
+    const drafts = await loadDrafts(this.folder, slug, (p) => problems.push(p));
     this.clearProblems(`${PROJECTS_DIR}/${slug}/${DRAFTS_DIR}/`);
+    for (const p of problems) this.addProblem(p);
     const before = new Map(records.drafts.map((d) => [d.id, JSON.stringify(d)]));
-    records.drafts = await loadDrafts(this.folder, slug, (p) => this.addProblem(p));
+    records.drafts = drafts;
     const after = new Map(records.drafts.map((d) => [d.id, JSON.stringify(d)]));
     for (const id of [...new Set([...before.keys(), ...after.keys()])].sort()) {
       if (before.get(id) !== after.get(id))

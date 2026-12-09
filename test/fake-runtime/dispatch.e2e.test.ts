@@ -99,9 +99,22 @@ async function setup(commits: number, programs: (runtime: FakeRuntime) => void):
   return { engine, runtime: runtime as FakeRuntime, humanToken };
 }
 
-/** A fake agent that runs the real `board submit` from inside its terminal. */
+/**
+ * A fake agent that runs the real `board submit` from inside its terminal.
+ * It reports itself idle, which the tracker takes as the run's end (§7.8),
+ * only once the test calls `release()`, so the test can look at the run
+ * between the submission and the end.
+ */
 function agentSubmitting(runtime: FakeRuntime, summary: string) {
   const output: string[] = [];
+  let submit: (code: number) => void = () => {};
+  const submitted = new Promise<number>((resolve) => {
+    submit = resolve;
+  });
+  let release: () => void = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let exit: (code: number) => void = () => {};
   const exited = new Promise<number>((resolve) => {
     exit = resolve;
@@ -117,11 +130,13 @@ function agentSubmitting(runtime: FakeRuntime, summary: string) {
         out: (text) => output.push(text),
         err: (text) => output.push(text),
       });
+      submit(code);
+      await released;
       agent.status("idle", { app: "fake-agent" });
       exit(code);
     },
   });
-  return { output, exited };
+  return { output, submitted, release: () => release(), exited };
 }
 
 async function waitFor(check: () => boolean, what: string): Promise<void> {
@@ -133,13 +148,15 @@ async function waitFor(check: () => boolean, what: string): Promise<void> {
 }
 
 test("the dispatcher takes a refined ticket to Agent review through board submit", async () => {
-  let agent = { output: [] as string[], exited: Promise.resolve(-1) };
+  const agents: ReturnType<typeof agentSubmitting>[] = [];
   const { engine, runtime } = await setup(2, (r) => {
-    agent = agentSubmitting(r, "Added GET /health");
+    agents.push(agentSubmitting(r, "Added GET /health"));
   });
+  const [agent] = agents;
+  if (!agent) throw new Error("no agent");
   // The engine started the dispatcher; the first node check lets it start the run.
-  expect(await agent.exited).toBe(0);
-  await runtime.settle();
+  // Not `runtime.settle()`: it would wait for the agent, which waits for the test.
+  expect(await agent.submitted).toBe(0);
   const { store } = engine;
 
   expect(store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
@@ -162,7 +179,8 @@ test("the dispatcher takes a refined ticket to Agent review through board submit
     summary: "Added GET /health",
   });
   expect(run.submitted_at).toBeString();
-  // The run stays unfinished until the tracker sees its agent idle (§7.8).
+  // The run stays unfinished until the tracker sees its agent idle (§7.8):
+  // the agent holds that back until it is released below.
   expect(run.state).toBe("working");
 
   // The terminal: the profile's argv with the task, labels and environment (§7.6).
@@ -207,13 +225,22 @@ test("the dispatcher takes a refined ticket to Agent review through board submit
   const runsText = await readFile(runsFile, "utf8");
   expect(runsText).not.toContain(token);
   expect(runsText).toContain(createHash("sha256").update(token).digest("hex"));
+
+  // Once the agent is idle, the tracker ends the run as submitted (§7.8).
+  agent.release();
+  expect(await agent.exited).toBe(0);
+  await waitFor(() => store.run(run.id)?.state === "submitted", "the run to end");
 });
 
 test("a submission without commits is refused and the ticket stays in progress", async () => {
-  let agent = { output: [] as string[], exited: Promise.resolve(-1) };
+  const agents: ReturnType<typeof agentSubmitting>[] = [];
   const { engine, runtime } = await setup(0, (r) => {
-    agent = agentSubmitting(r, "Nothing to do");
+    agents.push(agentSubmitting(r, "Nothing to do"));
   });
+  const [agent] = agents;
+  if (!agent) throw new Error("no agent");
+  expect(await agent.submitted).toBe(1);
+  agent.release();
   expect(await agent.exited).toBe(1);
   await runtime.settle();
   expect(engine.store.ticket("dash", "DASH-1")?.status).toBe("in_progress");

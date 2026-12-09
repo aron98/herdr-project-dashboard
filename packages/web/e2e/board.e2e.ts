@@ -8,7 +8,7 @@
  * Every test makes its own project, so tests running at once don't meet.
  */
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
-import { isPhone } from "./support.ts";
+import { isPhone, quietInbox } from "./support.ts";
 import { E2E_TOKEN } from "./token.ts";
 
 const AUTH = { Authorization: `Bearer ${E2E_TOKEN}` };
@@ -23,15 +23,6 @@ function uniqueProject(): { slug: string; prefix: string } {
   }
   const hash = h.toString(36);
   return { slug: `b${hash}`, prefix: `B${hash.toUpperCase()}` };
-}
-
-/**
- * Gives the page an empty inbox, so items that other tests running at once
- * add (for example a ticket in `human_review`) don't toast here and push out
- * the toast a test is looking for.
- */
-async function quietInbox(page: Page): Promise<void> {
-  await page.route("**/v1/inbox", (route) => route.fulfill({ json: { items: [] } }));
 }
 
 interface Fixture {
@@ -80,8 +71,10 @@ async function openBoard(page: Page, slug: string): Promise<void> {
   await page.getByLabel("Human token").fill(E2E_TOKEN);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
-  await page.getByTestId(`pulse-${slug}`).getByRole("link", { name: slug }).click();
-  await expect(page).toHaveURL(new RegExp(`/projects/${slug}$`));
+  // By its address, not a click on Home: other tests add projects to Home's
+  // list all the time, and a row that moves between Playwright's check and
+  // its click sends the click to another project (home.e2e.ts clicks through).
+  await page.goto(`/projects/${slug}`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(slug);
   await expect(page.getByTestId("board")).toBeVisible();
 }

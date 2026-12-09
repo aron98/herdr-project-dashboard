@@ -21,6 +21,16 @@ export function isPhone(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) < 640;
 }
 
+/**
+ * Gives the page an empty inbox. Every test shares one engine, so items that
+ * other tests running at once add (a ticket in `human_review`, a decision)
+ * would toast here: they crowd out a toast a test looks for, and on a phone,
+ * where toasts sit at the bottom, they cover the buttons a test clicks.
+ */
+export async function quietInbox(page: Page): Promise<void> {
+  await page.route("**/v1/inbox", (route) => route.fulfill({ json: { items: [] } }));
+}
+
 /** Opens an address of the board; the session cookie keeps the page signed in. */
 export async function open(page: Page, path: string): Promise<void> {
   await page.goto(path);
