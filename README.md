@@ -62,7 +62,8 @@ On the node:
   `~/.local/bin/board-engine-start` as the engine's user (`sudo -iu <user>
   .local/bin/board-engine-start`; `systemctl --user` fails under `sudo -iu`
   without `XDG_RUNTIME_DIR`). It waits until the engine listens, or prints
-  why it ended.
+  why it ended; an engine still starting after 30 s runs on, with a note
+  (see `hc read board-engine --lines 30`).
 - **`hc` over SSH:** herdr-core installs `hc` in `~/.local/bin`, which Ubuntu
   puts on the `PATH` of login shells only, so `ssh <node> hc …` can't find
   it. Put `export PATH="$HOME/.local/bin:$PATH"` at the top of `~/.bashrc`

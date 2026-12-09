@@ -26,6 +26,7 @@ case "$1" in
     for a; do bin="$a"; done
     if [ -f "$d/engine" ]; then echo "the name board-engine is taken" >&2; exit 1; fi
     if grep -q BROKEN "$bin"; then echo "board-engine: bind refused" > "$d/output"; exit 0; fi
+    if grep -q SLOW "$bin"; then echo 0.0.0 > "$d/engine"; echo "opening the data folder" > "$d/output"; exit 0; fi
     "$bin" --version > "$d/engine" || exit 1
     mkdir -p "$HOME/.config/herdr-board"
     [ -f "$HOME/.config/herdr-board/token" ] || echo "human-token-1" > "$HOME/.config/herdr-board/token"
@@ -401,7 +402,7 @@ describe("board engine install --on <node>", () => {
         "--bind",
         "127.0.0.1:7317",
         "--url",
-        "http://100.64.0.5:7317",
+        "http://127.0.0.1:17317",
       ],
       reset,
     );
@@ -410,11 +411,37 @@ describe("board engine install --on <node>", () => {
     expect(err).toContain(
       "board-engine runs on homelab and answers there at http://127.0.0.1:7317",
     );
-    expect(err).toContain("but not at http://100.64.0.5:7317");
+    expect(err).toContain("but not at http://127.0.0.1:17317");
     expect(err).toContain("the way here is the problem, not the engine");
     expect(err).toContain("permitopen");
     expect(err).toContain("127.0.0.1, not localhost");
+    expect(err).not.toContain("listens only on its bind address");
     expect(await readFile(node(".fake/curl"), "utf8")).toContain("http://127.0.0.1:7317/v1/health");
+  });
+
+  test("an engine bound to another address than the URL's: the bind is the problem, not the network", async () => {
+    await writeFile(join(fakeBin, "curl"), "#!/bin/sh\nprintf 401\n", { mode: 0o755 });
+    const reset = (async () => {
+      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    }) as unknown as typeof fetch;
+    const t = cli(
+      [
+        "--bin",
+        await engineBinary("1.2.3"),
+        "--bind",
+        "127.0.0.1:7317",
+        "--url",
+        "http://100.64.0.5:7317",
+      ],
+      reset,
+    );
+    expect(await t.run()).toBe(1);
+    const err = t.err.join("\n");
+    expect(err).toContain("but not at http://100.64.0.5:7317");
+    expect(err).toContain("it listens only on its bind address, 127.0.0.1");
+    expect(err).toContain("Set bind in ~/.config/herdr-board/config.toml on homelab");
+    expect(err).not.toContain("the way here");
+    expect(err).not.toContain("firewall");
   });
 
   test("an engine that answers nowhere gets the usual message", async () => {
@@ -563,12 +590,19 @@ describe("board engine install --on <node>", () => {
 
 describe("the start script, run on the node (board-engine-start)", () => {
   /** Runs the start script on the pretend node with `engine` as the installed binary. */
-  async function start(engine: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  async function start(
+    engine: string,
+    waitS?: number,
+  ): Promise<{ code: number; stdout: string; stderr: string }> {
     await mkdir(node(".local/bin"), { recursive: true });
     await writeFile(node(".local/bin/board-engine"), engine, { mode: 0o755 });
-    await writeFile(node(".local/bin/board-engine-start"), startScript(join(fakeBin, "hc")), {
-      mode: 0o755,
-    });
+    await writeFile(
+      node(".local/bin/board-engine-start"),
+      startScript(join(fakeBin, "hc"), waitS),
+      {
+        mode: 0o755,
+      },
+    );
     const proc = Bun.spawn(["/bin/sh", node(".local/bin/board-engine-start")], {
       cwd: nodeHome,
       env: { HOME: nodeHome, PATH: `${fakeBin}:/usr/bin:/bin` },
@@ -597,6 +631,19 @@ describe("the start script, run on the node (board-engine-start)", () => {
     expect(result.code).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("board-engine ended:\nboard-engine: bind refused\n");
+  });
+
+  test("a slow start runs on: a note and exit 0, so the boot unit isn't marked failed", async () => {
+    const result = await start("#!/bin/sh\n# SLOW\necho 1.2.3\n", 1);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("board-engine is still starting after 1 s (it runs on");
+    expect(result.stderr).toContain("hc read board-engine --lines 30");
+    // Left running: neither killed nor removed after the start.
+    const log = (await hcLog()).split("\n");
+    const after = log.slice(log.findIndex((l) => l.startsWith("run --bg")) + 1);
+    expect(after.filter((l) => /^(keep|kill|rm) /.test(l))).toEqual([]);
+    expect(await readFile(node(".hc/engine"), "utf8")).toBe("0.0.0\n");
   });
 });
 

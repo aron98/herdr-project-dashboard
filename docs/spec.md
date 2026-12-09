@@ -797,7 +797,11 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    login). If the same version answers already, nothing is restarted. The
    script waits until the engine says it listens (up to 30 s) and prints
    that line; if the engine ends first, as on a config error, it prints the
-   engine's output and exits with 1. It is how to restart the engine on the
+   engine's output and exits with 1. An engine still starting after 30 s
+   (a large data folder) is left to run, with a note and exit 0, so the
+   systemd unit isn't marked failed while the engine keeps running; its
+   terminal shows how far it got (`hc read board-engine --lines 30`). It is
+   how to restart the engine on the
    node, for example after changing its config: run it there as the
    engine's user (`ssh <node> .local/bin/board-engine-start`, or `sudo -iu
    <user> .local/bin/board-engine-start`; `systemctl --user` fails under
@@ -807,6 +811,10 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    error says the way from this machine (a tunnel or the network) is the
    problem, not the engine: an SSH tunnel must forward to exactly the
    address its key's `permitopen` names (`127.0.0.1`, not `localhost`).
+   When the engine's `bind` names one address and the client's address is
+   another IP address that isn't loopback, the error says instead that the
+   engine listens only on its bind address, and to change `bind` or
+   `--url`.
 3. It copies the human token to the person's computer
    (`~/.config/herdr-board/<node>.token`), printing it the first time, and
    writes the client config there (`~/.config/herdr-board/client.toml`,

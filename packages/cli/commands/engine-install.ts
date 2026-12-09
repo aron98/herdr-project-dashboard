@@ -22,6 +22,7 @@
  */
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
@@ -130,10 +131,13 @@ export const START_WAIT_S = 30;
  * as `board engine start` does. Other terminals are left alone. It then
  * waits until the engine says it listens (and prints that line), or ends
  * (and prints its output, exiting with 1), as `board engine start` does: a
- * config error is never silent. It is also how to restart the engine on the
- * node after changing its config.
+ * config error is never silent. An engine still starting after `waitS`
+ * seconds is left to run, with a note and exit 0: the systemd unit runs this
+ * script at boot, and a slow start must not mark it failed while the engine
+ * keeps running. It is also how to restart the engine on the node after
+ * changing its config.
  */
-export function startScript(hc: string): string {
+export function startScript(hc: string, waitS = START_WAIT_S): string {
   return `#!/bin/sh
 # Written by \`board engine install\` (spec §4.5), which replaces it on every
 # install; the startup entry runs it at boot. Starts board-engine as a kept
@@ -141,28 +145,34 @@ export function startScript(hc: string): string {
 # start left (after a reboot it holds a shell, after an upgrade the old
 # binary). Agent runs are other terminals and are left alone. Run it to
 # restart the engine, for example after changing its config. It waits until
-# the engine listens, or prints why it ended.
+# the engine listens, or prints why it ended (exit 1); an engine still
+# starting after ${waitS} s runs on (exit 0, with a note).
 PATH="$HOME/.local/bin:$PATH"
 export PATH
 HC=${shQuote(hc)}
 ${STOP_ENGINE}"$HC" run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd "$HOME" -- "$HOME/${BIN}" >/dev/null || exit 1
 i=0
-while [ "$i" -lt ${START_WAIT_S} ]; do
-  out=$("$HC" read board-engine 2>/dev/null)
+while [ "$i" -lt ${waitS} ]; do
+  out=$("$HC" read board-engine --lines 30 2>/dev/null)
   if printf '%s\\n' "$out" | grep -q 'listening on'; then
     printf '%s\\n' "$out" | grep 'listening on' | tail -n 1
     exit 0
   fi
   if "$HC" ls --all --label board.engine=1 --json 2>/dev/null | grep -q '"state": *"finished"'; then
     echo "board-engine ended:" >&2
-    "$HC" read board-engine 2>&1 | tail -n 30 >&2
+    "$HC" read board-engine --lines 30 2>&1 | tail -n 30 >&2
     exit 1
   fi
   sleep 1
   i=$((i + 1))
 done
-echo "board-engine didn't say it listens within ${START_WAIT_S} s; look at its terminal: hc read board-engine" >&2
-exit 1
+if "$HC" ls --all --label board.engine=1 --json 2>/dev/null | grep -q '"state": *"finished"'; then
+  echo "board-engine ended:" >&2
+  "$HC" read board-engine --lines 30 2>&1 | tail -n 30 >&2
+  exit 1
+fi
+echo "board-engine is still starting after ${waitS} s (it runs on; a large data folder takes longer); look at its terminal: hc read board-engine --lines 30" >&2
+exit 0
 `;
 }
 
@@ -848,6 +858,16 @@ async function waitUntilUp(context: CliContext, prepared: PreparedNode): Promise
     }
     if (Date.now() >= until) {
       const local = unreachable ? await answersOnNode(node, global) : undefined;
+      const bindOnly = local === undefined ? undefined : bindExcludes(global, url);
+      if (local !== undefined && bindOnly !== undefined) {
+        throw new CliError(
+          `board-engine runs on ${node.name} and answers there at ${local}, but not at ${url} ` +
+            `from this machine (${last}): it listens only on its bind address, ${bindOnly}, ` +
+            `so it never answers at ${new URL(url).hostname}. Set bind in ~/${CONFIG} on ` +
+            `${node.name} to the address this machine reaches it at (or name ${bindOnly} ` +
+            "with --url), then run the install again.",
+        );
+      }
       if (local !== undefined) {
         throw new CliError(
           `board-engine runs on ${node.name} and answers there at ${local}, but not at ${url} ` +
@@ -860,11 +880,38 @@ async function waitUntilUp(context: CliContext, prepared: PreparedNode): Promise
       throw new CliError(
         `board-engine on ${node.name} didn't answer at ${url} within ` +
           `${Math.round(timeout / 1000)} s (${last}); look at its terminal there ` +
-          "(hc read board-engine)",
+          "(hc read board-engine --lines 30)",
       );
     }
     await Bun.sleep(poll);
   }
+}
+
+/**
+ * The engine's bind host when it can't answer at `url` because of it: the
+ * bind names one address (not `0.0.0.0` or `::`) and `url` names another IP
+ * address that isn't loopback. Loopback is this machine's end of an SSH
+ * tunnel, and a host name may resolve to the bind address, so neither is
+ * blamed on the bind.
+ */
+export function bindExcludes(global: GlobalConfig, url: string): string | undefined {
+  let bindHost: string;
+  try {
+    bindHost = resolveBind(global.bind ?? CONFIG_DEFAULTS.bind, {
+      allowPublicBind: global.allow_public_bind ?? false,
+      tls: Boolean(global.tls_cert && global.tls_key),
+    }).hostname;
+  } catch {
+    return undefined;
+  }
+  if (bindHost === "0.0.0.0" || bindHost === "::") return undefined;
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) === 0 || isLoopback(host) || host === bindHost) return undefined;
+  return bindHost;
+}
+
+function isLoopback(host: string): boolean {
+  return host === "::1" || /^127\./.test(host);
 }
 
 /**
@@ -930,7 +977,9 @@ async function engineEnded(node: Node, hc: string): Promise<string | undefined> 
   if (engine.some((t) => t.state !== "finished")) return undefined;
   const address = engine.at(-1)?.address;
   if (!address) return "";
-  const read = await node.run(`${shQuote(hc)} read ${shQuote(address)} 2>&1 | tail -n 30\n`);
+  const read = await node.run(
+    `${shQuote(hc)} read ${shQuote(address)} --lines 30 2>&1 | tail -n 30\n`,
+  );
   return read.stdout.trim();
 }
 
