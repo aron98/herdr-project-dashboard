@@ -414,6 +414,21 @@ The workflow is edited only in the Herdr app. Its canvas needs a pointer and a
 large screen; the web shows the same graph to look at.
 
 **Behaviour:**
+- **Breadcrumb:** every page shows a breadcrumb under the bar, so moving
+  between pages doesn't need the browser's Back button: Home › Project ›
+  Ticket › tab › Agent, Home › Project › Draft, Home › Project › Workflow,
+  Home › Settings. The ticket's tab is a part of its own past Details (the
+  ticket's own address), and the Agent page's ticket part opens its Runs
+  tab. Every part leads to its page through the addresses above; the last
+  is the page itself, not a link, and gives the tab its title, last part
+  first (`Review · DASH-12 · dash · Herdr Board`; Home is `Herdr Board`). A
+  part the address doesn't say, such as a ticket's project, shows once the
+  page has loaded it. The project part also opens a quick switcher: a
+  filter (Enter opens the first match) and every project, each opening the
+  same page of that project (its board, workflow or filtered inbox), or its
+  board from a ticket, draft or agent. It replaces the board's project
+  menu. On phones the breadcrumb shows its last two parts, with the rest in
+  an overflow menu (…), and the page doesn't scroll sideways.
 - **Live:** every page follows the change feed (`/v1/events/ws`) and updates
   in place. When the connection drops, a thin bar says so and the page
   reconnects with backoff. The backoff (here and on the Agent page's
