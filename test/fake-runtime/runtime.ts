@@ -14,6 +14,8 @@
  * herdr-core adapter's processes and wire format; this tests what the engine
  * does with a runtime.
  */
+import { ENGINE_VERSION } from "../../packages/engine/api/health.ts";
+import { READINESS_CHECK } from "../../packages/engine/nodes/service.ts";
 import { Topology } from "../../packages/engine/nodes/topology.ts";
 import {
   type AttachOptions,
@@ -65,7 +67,11 @@ export interface FakeProgram {
   keys?(terminal: FakeTerminal, keys: string[]): void | Promise<void>;
 }
 
-/** Answers `exec`; a partial result is completed with a successful, empty one. */
+/**
+ * Answers `exec`; a partial result is completed with a successful, empty
+ * one. The node readiness check's (§4.3) is completed as a ready worker
+ * answers it, unless the handler gives `stdout`.
+ */
 export type ExecHandler = (
   node: string,
   argv: string[],
@@ -397,10 +403,11 @@ export class FakeRuntime implements NodeRuntime {
     if (argv.length === 0) throw new RuntimeError("invalid_params", "exec needs a program");
     this.reach(node);
     const result = await this.execHandler(node, argv, options);
+    const ready = argv[3] === READINESS_CHECK ? `board_version=${ENGINE_VERSION}\n` : "";
     return {
       code: 0,
       signal: null,
-      stdout: "",
+      stdout: ready,
       stderr: "",
       timedOut: false,
       truncated: false,

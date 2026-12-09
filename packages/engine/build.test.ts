@@ -7,7 +7,9 @@ import {
   binaryName,
   build,
   buildArgs,
+  ENTRIES,
   ENTRY,
+  PROGRAMS,
   parseArgs,
   type SpawnOptions,
   TARGETS,
@@ -17,7 +19,7 @@ import {
 describe("build targets", () => {
   test("Linux x64, Linux arm64 and macOS arm64 (plan M10)", () => {
     expect([...TARGETS]).toEqual(["linux-x64", "linux-arm64", "darwin-arm64"]);
-    expect(TARGETS.map(binaryName)).toEqual([
+    expect(TARGETS.map((t) => binaryName(t))).toEqual([
       "board-engine-linux-x64",
       "board-engine-linux-arm64",
       "board-engine-darwin-arm64",
@@ -32,6 +34,16 @@ describe("build targets", () => {
     expect(args).toContain(ENTRY);
     expect(ENTRY.endsWith("/bin.ts")).toBe(true);
     expect(args).toContain("--outfile=/out/board-engine-linux-arm64");
+  });
+
+  test("compiles the board CLI from packages/cli/main.ts, with the same version (§4.3)", () => {
+    expect([...PROGRAMS]).toEqual(["board-engine", "board"]);
+    expect(binaryName("darwin-arm64", "board")).toBe("board-darwin-arm64");
+    const args = buildArgs("linux-x64", "0.10.1", "/out/board-linux-x64", "board");
+    expect(args).toContain(ENTRIES.board);
+    expect(ENTRIES.board.endsWith("/packages/cli/main.ts")).toBe(true);
+    expect(args).toContain('--define=BOARD_ENGINE_VERSION="0.10.1"');
+    expect(args).not.toContain(ENTRY);
   });
 });
 
@@ -57,6 +69,35 @@ describe("build", () => {
     return spawned[0]?.stdout as SpawnOptions["stdout"];
   }
 
+  test("compiles the engine alone unless asked for programs", async () => {
+    const outdir = await mkdtemp(join(tmpdir(), "board-engine-build-"));
+    const spawned: string[][] = [];
+    const spawn = (argv: string[]) => {
+      spawned.push(argv);
+      return { exited: Promise.resolve(0) };
+    };
+    try {
+      const engine = await build({ version: "1.0.0", targets: ["linux-x64"], outdir, spawn });
+      expect(engine).toEqual([join(outdir, "board-engine-linux-x64")]);
+      const both = await build({
+        version: "1.0.0",
+        targets: ["linux-x64", "darwin-arm64"],
+        programs: ["board-engine", "board"],
+        outdir,
+        spawn,
+      });
+      expect(both.map((p) => p.slice(outdir.length + 1))).toEqual([
+        "board-engine-linux-x64",
+        "board-engine-darwin-arm64",
+        "board-linux-x64",
+        "board-darwin-arm64",
+      ]);
+      expect(spawned.at(-1)).toContain(ENTRIES.board);
+    } finally {
+      await rm(outdir, { recursive: true, force: true });
+    }
+  });
+
   test("bun build's progress goes to stdout, or to stderr for a caller answering in JSON", async () => {
     expect(await progressOf()).toBe("inherit");
     expect(await progressOf("stdout")).toBe("inherit");
@@ -78,11 +119,14 @@ describe("versionFromTag", () => {
 });
 
 describe("parseArgs", () => {
-  test("builds every target by default", () => {
+  test("builds every program for every target by default", () => {
     expect(parseArgs(["--tag", "v0.10.2"])).toMatchObject({
       version: "0.10.2",
       targets: [...TARGETS],
+      programs: [...PROGRAMS],
     });
+    expect(parseArgs(["--program", "board"]).programs).toEqual(["board"]);
+    expect(() => parseArgs(["--program", "hc"])).toThrow("unknown program");
   });
 
   test("takes chosen targets and an output folder", () => {
@@ -108,9 +152,13 @@ describe("release workflow", () => {
     expect(runs).toContain('on:\n  push:\n    tags: ["v*"]\n\n');
   });
 
-  test("builds the binaries from the tag and attaches all three to the release", () => {
+  test("builds the binaries from the tag and attaches all of them to the release", () => {
     expect(runs).toContain('bun run build:binaries --tag "$GITHUB_REF_NAME"');
-    for (const target of TARGETS) expect(runs).toContain(`dist/${binaryName(target)}`);
+    for (const target of TARGETS) {
+      for (const program of PROGRAMS) {
+        expect(runs).toContain(`dist/${binaryName(target, program)}`);
+      }
+    }
     expect(runs).toMatch(/gh release (create|upload) "\$GITHUB_REF_NAME"/);
   });
 

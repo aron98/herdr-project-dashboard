@@ -1,8 +1,13 @@
-import { describe, expect, test } from "bun:test";
-import { FakeTransport } from "../runtime/fixtures.test-helpers.ts";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { ENGINE_VERSION } from "../api/health.ts";
+import { FakeTransport, readyTransport } from "../runtime/fixtures.test-helpers.ts";
 import { HcRuntime } from "../runtime/hc-runtime.ts";
 import { RuntimeError } from "../runtime/types.ts";
-import { NodesService } from "./service.ts";
+import { canTakeRuns, checkReadiness, NodesService, READINESS_CHECK } from "./service.ts";
 import { Topology } from "./topology.ts";
 
 /** Machines as recorded in fixtures/calls.json: server connected, gpu-box unreachable, build-vm needs a login. */
@@ -18,7 +23,7 @@ const topology = Topology.fromConfig({
 });
 const NOW = new Date("2026-12-01T08:00:00.000Z");
 
-function setup(transport = new FakeTransport()) {
+function setup(transport = readyTransport()) {
   const runtime = new HcRuntime(topology, { transport });
   return { transport, service: new NodesService(topology, runtime, { now: () => NOW }) };
 }
@@ -41,6 +46,10 @@ describe("check", () => {
       // t1m has no run label, t8d has finished.
       running_agents: 0,
       ssh: null,
+      ready: true,
+      problems: [],
+      warnings: [],
+      board_version: ENGINE_VERSION,
     });
     expect(byName.server).toEqual({
       node: "server",
@@ -52,6 +61,10 @@ describe("check", () => {
       message: null,
       running_agents: 1,
       ssh: { host: "server", target: "dev@server", via: false },
+      ready: true,
+      problems: [],
+      warnings: [],
+      board_version: ENGINE_VERSION,
     });
     expect(byName["gpu-box"]).toMatchObject({
       reachable: false,
@@ -59,6 +72,9 @@ describe("check", () => {
       message:
         "machine gpu-box is unreachable: ssh: connect to host gpu-box port 22: No route to host",
       ssh: { host: "gpu-box", target: "ssh -J dev@homelab dev@gpu-box", via: true },
+      // Not checked: it can't be reached.
+      ready: null,
+      problems: [],
     });
     expect(byName["build-vm"]).toMatchObject({ reachable: false, state: "needs_login" });
     expect(byName["build-vm"]?.message).toContain("hc machine login build-vm");
@@ -66,6 +82,7 @@ describe("check", () => {
     expect(byName.spare?.message).toContain("hc machine add spare-box");
     // A client node has no machine on the control node, but is listed with its roles.
     expect(byName.laptop?.roles).toEqual(["client"]);
+    expect(byName.laptop?.ready).toBeNull();
   });
 
   test("unreachable lists what the last check found; before it, nothing", async () => {
@@ -157,5 +174,235 @@ describe("check", () => {
     expect(checks).toBeGreaterThanOrEqual(2);
     await Bun.sleep(50);
     expect(transport.calls.filter((c) => c.method === "machine.list").length).toBe(checks);
+  });
+});
+
+/**
+ * Readiness (§4.3): the check runs in the real `sh`, as on a node, with a
+ * home folder and PATH of the test's own: a pretend `board` and the real
+ * `git`, reading the pretend home's git config.
+ */
+describe("readiness", () => {
+  let root: string;
+  let homes: Record<string, string>;
+
+  /** A node's home, with `board` (printing `board`, or failing for `false`) and a git identity. */
+  async function nodeHome(name: string, setup: { board?: string | false; git?: boolean }) {
+    const home = join(root, name);
+    await mkdir(join(home, "bin"), { recursive: true });
+    if (setup.board !== undefined) {
+      const body =
+        setup.board === false ? "echo 'exec format error' >&2; exit 126" : `echo ${setup.board}`;
+      await writeFile(join(home, "bin", "board"), `#!/bin/sh\n${body}\n`);
+      await chmod(join(home, "bin", "board"), 0o755);
+    }
+    if (setup.git) {
+      await writeFile(
+        join(home, ".gitconfig"),
+        "[user]\n\tname = Dev\n\temail = dev@example.com\n",
+      );
+    }
+    return home;
+  }
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "board-readiness-"));
+    homes = {
+      self: await nodeHome("self", { board: ENGINE_VERSION, git: true }),
+      server: await nodeHome("server", { git: true }),
+      "gpu-box": await nodeHome("gpu-box", { board: ENGINE_VERSION }),
+      "build-vm": await nodeHome("build-vm", { board: false, git: true }),
+      spare: await nodeHome("spare", { board: "0.0.1-old", git: true }),
+    };
+  });
+
+  afterAll(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const workers = Topology.fromConfig({
+    nodes: {
+      self: { roles: ["control", "worker"] },
+      server: { roles: ["worker"] },
+      "gpu-box": { roles: ["worker"] },
+      "build-vm": { roles: ["worker"] },
+      spare: { roles: ["worker"] },
+      named: {
+        roles: ["worker"],
+        runtime: "gpu-box",
+        git_author: "Board Agent <agent@example.com>",
+      },
+    },
+  });
+
+  /** A fake runtime whose `exec` runs the command in `sh` on the node's pretend home. */
+  function runtimeOnHomes(): FakeRuntime {
+    const runtime = new FakeRuntime({ topology: workers });
+    for (const name of ["server", "gpu-box", "build-vm", "spare"])
+      runtime.machine(name, "connected");
+    return runtime.onExec((node, argv) => {
+      const home = homes[node === "named" ? "gpu-box" : node] as string;
+      const proc = Bun.spawnSync(argv, {
+        cwd: home,
+        env: { HOME: home, PATH: `${home}/bin:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1" },
+      });
+      return {
+        code: proc.exitCode,
+        stdout: proc.stdout.toString(),
+        stderr: proc.stderr.toString(),
+      };
+    });
+  }
+
+  test("a worker with board and a git identity is ready", async () => {
+    const result = await checkReadiness(runtimeOnHomes(), workers.node("self"));
+    expect(result).toEqual({
+      ready: true,
+      problems: [],
+      warnings: [],
+      board_version: ENGINE_VERSION,
+    });
+  });
+
+  test("a worker without board is not ready, and says how to fix it", async () => {
+    const result = await checkReadiness(runtimeOnHomes(), workers.node("server"));
+    expect(result.ready).toBe(false);
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain("board isn't on the PATH");
+    expect(result.problems[0]).toContain("board nodes setup");
+  });
+
+  test("a board that doesn't run is not ready", async () => {
+    const result = await checkReadiness(runtimeOnHomes(), workers.node("build-vm"));
+    expect(result.ready).toBe(false);
+    expect(result.problems[0]).toContain("doesn't run: exec format error");
+  });
+
+  test("a worker without a git identity is not ready, unless the config gives it one", async () => {
+    const runtime = runtimeOnHomes();
+    const bare = await checkReadiness(runtime, workers.node("gpu-box"));
+    expect(bare.ready).toBe(false);
+    expect(bare.problems[0]).toContain("git on gpu-box has no identity");
+    expect(bare.problems[0]).toContain('git_author = "Name <email>"');
+    // The same machine, as a node with git_author: the identity isn't looked for.
+    const named = await checkReadiness(runtime, workers.node("named"));
+    expect(named).toMatchObject({ ready: true, problems: [] });
+    const calls = runtime.callsOf("exec");
+    expect(calls.at(-1)?.argv.slice(3)).toEqual([READINESS_CHECK, "skip-git"]);
+  });
+
+  test("a board of another version is a warning, not a problem", async () => {
+    const result = await checkReadiness(runtimeOnHomes(), workers.node("spare"));
+    expect(result.ready).toBe(true);
+    expect(result.board_version).toBe("0.0.1-old");
+    expect(result.warnings[0]).toContain(`version 0.0.1-old, the engine ${ENGINE_VERSION}`);
+  });
+
+  test("a check that fails is a problem: nobody could look", async () => {
+    const runtime = runtimeOnHomes().onExec(() => ({ code: 127, stderr: "sh: not found" }));
+    const result = await checkReadiness(runtime, workers.node("server"));
+    expect(result).toMatchObject({ ready: false });
+    expect(result.problems[0]).toBe("couldn't check node server: sh: not found");
+  });
+
+  test("a check whose output has neither board_version= nor problem= is not ready", async () => {
+    for (const stdout of ["", "user.name=Dev\n", "board_versi"]) {
+      const runtime = runtimeOnHomes().onExec(() => ({ code: 0, stdout }));
+      const result = await checkReadiness(runtime, workers.node("server"));
+      expect(result).toMatchObject({ ready: false, board_version: null });
+      expect(result.problems[0]).toStartWith("couldn't check node server: the check printed");
+    }
+    // A problem line alone is an answer: the node lacks board.
+    const missing = runtimeOnHomes().onExec(() => ({ code: 0, stdout: "problem=board_missing\n" }));
+    const result = await checkReadiness(missing, workers.node("server"));
+    expect(result.problems[0]).toContain("board isn't on the PATH");
+  });
+
+  test("the control node's fix is to install board there, not over ssh", async () => {
+    const runtime = runtimeOnHomes().onExec(() => ({ code: 0, stdout: "problem=board_missing\n" }));
+    const self = await checkReadiness(runtime, workers.node("self"));
+    expect(self.problems[0]).toContain("install board on the control machine itself");
+    expect(self.problems[0]).not.toContain("--on");
+    const server = await checkReadiness(runtime, workers.node("server"));
+    expect(server.problems[0]).toContain("board nodes setup --on <its ssh host>");
+  });
+
+  test("current serves the last check's readiness without checking again", async () => {
+    const runtime = runtimeOnHomes();
+    const service = new NodesService(workers, runtime, { now: () => NOW });
+    const execs = () => runtime.callsOf("exec").length;
+    // Before any check: reachability, but no readiness yet.
+    const early = await service.current();
+    expect(early.nodes.find((n) => n.node === "server")).toMatchObject({
+      reachable: true,
+      ready: null,
+    });
+    expect(execs()).toBe(0);
+    expect(service.latest()).toBeUndefined();
+    const checked = await service.check();
+    const after = execs();
+    // A worker whose check would hang doesn't hold it up.
+    runtime.onExec(() => new Promise(() => {}));
+    const served = await service.current();
+    expect(execs()).toBe(after);
+    expect(served.nodes.map((n) => [n.node, n.ready, n.message])).toEqual(
+      checked.nodes.map((n) => [n.node, n.ready, n.message]),
+    );
+    expect(service.latest()).toBe(checked);
+    // Reachability is asked afresh.
+    runtime.machine("server", "unreachable");
+    const away = await service.current();
+    expect(away.nodes.find((n) => n.node === "server")).toMatchObject({ reachable: false });
+  });
+
+  test("the node check reports readiness; not-ready nodes count as problems in health", async () => {
+    const service = new NodesService(workers, runtimeOnHomes(), { now: () => NOW });
+    const result = await service.check();
+    const byName = Object.fromEntries(result.nodes.map((n) => [n.node, n]));
+    expect(byName.self).toMatchObject({ reachable: true, ready: true, message: null });
+    expect(byName.server).toMatchObject({ reachable: true, ready: false });
+    expect(byName.server?.message).toStartWith("not ready: board isn't on the PATH");
+    expect(canTakeRuns(byName.self as never)).toBe(true);
+    expect(canTakeRuns(byName.server as never)).toBe(false);
+    expect(service.unreachable().map((n) => n.node)).toEqual(["server", "gpu-box", "build-vm"]);
+  });
+
+  test("a ready node is trusted for a while; one not ready is checked every time", async () => {
+    let clock = NOW.getTime();
+    const runtime = runtimeOnHomes();
+    const service = new NodesService(workers, runtime, {
+      now: () => new Date(clock),
+      readyTtlMs: 60_000,
+    });
+    const checksOf = (node: string) =>
+      runtime.callsOf("exec").filter((c) => c.node === node && c.argv[3] === READINESS_CHECK)
+        .length;
+    await service.check();
+    await service.check();
+    expect(checksOf("self")).toBe(1);
+    expect(checksOf("server")).toBe(2);
+    clock += 60_000;
+    await service.check();
+    expect(checksOf("self")).toBe(2);
+  });
+
+  test("an unreachable node isn't checked, and is checked afresh once it is back", async () => {
+    const runtime = runtimeOnHomes();
+    const service = new NodesService(workers, runtime, { now: () => NOW });
+    const checksOf = (node: string) =>
+      runtime.callsOf("exec").filter((c) => c.node === node && c.argv[3] === READINESS_CHECK)
+        .length;
+    await service.check();
+    expect(checksOf("spare")).toBe(1);
+    runtime.machine("spare", "unreachable");
+    const away = await service.check();
+    expect(away.nodes.find((n) => n.node === "spare")).toMatchObject({
+      reachable: false,
+      ready: null,
+    });
+    expect(checksOf("spare")).toBe(1);
+    runtime.machine("spare", "connected");
+    await service.check();
+    expect(checksOf("spare")).toBe(2);
   });
 });

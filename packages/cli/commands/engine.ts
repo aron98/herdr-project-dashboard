@@ -414,7 +414,12 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
       lines.push(`  invalid file ${f.path}${f.line ? `:${f.line}` : ""}: ${f.message}`);
     }
     for (const n of health.problems.unreachable_nodes) {
-      lines.push(`  node ${n.node} unreachable: ${n.message}`);
+      // The list holds workers that are reachable but not ready too (D89).
+      lines.push(
+        n.message.startsWith("not ready:")
+          ? `  node ${n.node} ${n.message}`
+          : `  node ${n.node} unreachable: ${n.message}`,
+      );
     }
   } else {
     lines.push(`Engine: not answering at ${url} (${engineError})`);

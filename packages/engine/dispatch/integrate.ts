@@ -23,7 +23,7 @@ import {
   type Ticket,
   type Workflow,
 } from "@herdr-board/core";
-import { Topology } from "../nodes/topology.ts";
+import { gitAuthorEnv, Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import {
@@ -200,6 +200,8 @@ interface Target {
   branch: string;
   /** The base branch's name, without `origin/`. */
   base: string;
+  /** The node's configured git identity for commits (`git_author`, §7.6); empty without one. */
+  gitEnv: Record<string, string>;
 }
 
 /**
@@ -242,7 +244,16 @@ async function integrationTarget(
       `the clone at ${clone} on ${node} has no branch ${branch}: restore it, or set [integrate] mode = "none" to close the ticket without integrating`,
     );
   }
-  return { node, exec, must, clone, home, branch, base: await baseBranch(must, clone, project) };
+  return {
+    node,
+    exec,
+    must,
+    clone,
+    home,
+    branch,
+    base: await baseBranch(must, clone, project),
+    gitEnv: gitAuthorEnv(spec),
+  };
 }
 
 /** `base_branch`, else the remote's default branch (D52), without `origin/`. */
@@ -336,7 +347,11 @@ async function squashMerge(
     if ((await exec("merge", inWorktree("diff", "--cached", "--quiet"))).code === 0) {
       return { ok: true, result: "unchanged" };
     }
-    await must("merge", inWorktree("commit", "-q", "-m", `${ticket.key}: ${ticket.title}`));
+    await must(
+      "merge",
+      inWorktree("commit", "-q", "-m", `${ticket.key}: ${ticket.title}`),
+      Object.keys(target.gitEnv).length > 0 ? { env: target.gitEnv } : {},
+    );
     const commit = (await must("merge", inWorktree("rev-parse", "HEAD"))).stdout.trim();
 
     const listed = await must("merge", git("worktree", "list", "--porcelain"));

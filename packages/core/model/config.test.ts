@@ -5,6 +5,7 @@ import {
   GlobalConfigSchema,
   ProjectConfigSchema,
   ProjectSchema,
+  parseGitAuthor,
 } from "./config.ts";
 
 /** The example of §12.1. */
@@ -158,6 +159,21 @@ describe("global config", () => {
     });
     expect(messages(GlobalConfigSchema, nodes("http://100.64.0.1:7317"))).toEqual([]);
     expect(messages(GlobalConfigSchema, nodes("not a url"))).not.toEqual([]);
+  });
+
+  test("a node's git_author is Name <email>", () => {
+    const nodes = (git_author: string) => ({
+      nodes: { self: { roles: ["control", "worker"], git_author } },
+    });
+    expect(messages(GlobalConfigSchema, nodes("Board Agent <agent@example.com>"))).toEqual([]);
+    for (const bad of ["agent@example.com", "<agent@example.com>", "A <b> <c>", "A <a b@c>"]) {
+      expect(messages(GlobalConfigSchema, nodes(bad))).not.toEqual([]);
+    }
+    expect(parseGitAuthor("  Board Agent   <agent@example.com> ")).toEqual({
+      name: "Board Agent",
+      email: "agent@example.com",
+    });
+    expect(parseGitAuthor("nobody")).toBeUndefined();
   });
 
   test("allow_public_bind is a boolean", () => {

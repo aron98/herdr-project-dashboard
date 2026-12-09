@@ -14,6 +14,7 @@ import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import {
   capacityFor,
+  NODE_NOT_READY,
   NODE_UNREACHABLE,
   type PlanOptions,
   placeTicket,
@@ -318,6 +319,40 @@ describe("planDispatch (§7.1–§7.4)", () => {
     await planDispatch(store, project(), { ...options, now: new Date(NOW.getTime() + 30_000) });
     expect(store.inbox().notices).toHaveLength(1);
     expect(stopped()).toHaveLength(1);
+  });
+
+  test("a node that isn't ready: the ticket waits with a 'node not ready' notice until it is (§4.3)", async () => {
+    await open({
+      tickets: {
+        "DASH-1": ["priority: 1", "labels: ['node:gpu-box']"],
+        "DASH-2": ["priority: 2"],
+      },
+    });
+    // gpu-box has no board on its PATH.
+    const missing = (runtime: FakeRuntime) =>
+      // Other nodes answer as the fake runtime does by default: ready.
+      runtime.onExec((node) => (node === "gpu-box" ? { stdout: "problem=board_missing\n" } : {}));
+    const { options } = await nodes(missing);
+    const plan = await planDispatch(store, project(), options);
+    expect(plan.next).toMatchObject({ ticket: { key: "DASH-2" }, node: { name: "self" } });
+    expect(plan.skipped).toHaveLength(1);
+    expect(plan.skipped[0]?.reason).toStartWith("not ready: board isn't on the PATH");
+    const stopped = () => inboxItems(store, NOW).filter((i) => i.kind === "agent_stopped");
+    expect(stopped()).toMatchObject([{ ticket: "DASH-1", reason: NODE_NOT_READY }]);
+    expect(
+      placeTicket(topology, store, project(), ticket("DASH-1"), options.reachability),
+    ).toMatchObject({ ok: false, unchecked: false, notReady: true });
+
+    // Unreachable now: the notice says so instead.
+    const down = await nodes((runtime) => missing(runtime.machine("gpu-box", "unreachable")));
+    await planDispatch(store, project(), down.options);
+    expect(stopped()).toMatchObject([{ ticket: "DASH-1", reason: NODE_UNREACHABLE }]);
+
+    // Fixed: the ticket starts there, and the notice goes.
+    const fixed = await nodes();
+    const next = await planDispatch(store, project(), fixed.options);
+    expect(next.next).toMatchObject({ ticket: { key: "DASH-1" }, node: { name: "gpu-box" } });
+    expect(stopped()).toEqual([]);
   });
 
   test("before the first node check, the ticket waits without a notice", async () => {

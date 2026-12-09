@@ -2,7 +2,7 @@
  * Settings (§3.4): the engine's status (`/v1/health`), the nodes and their
  * reachability (`/v1/nodes`), and signing out. The status follows the change
  * feed; the nodes are checked when the page opens and with **Check again**,
- * since each `GET /v1/nodes` asks herdr-core afresh (§13.3).
+ * since each `GET /v1/nodes` asks herdr-core afresh for reachability (§13.3).
  */
 import type { Health } from "@herdr-board/core";
 import { useCallback, useEffect, useState } from "preact/hooks";

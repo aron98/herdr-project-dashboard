@@ -22,8 +22,12 @@ import type { Store } from "../store/store.ts";
 import { inboxInput } from "../views/inbox.ts";
 import { effectiveSettings } from "../views/settings.ts";
 
-/** The reason of the inbox item for a ticket whose node can't take it (§7.3). */
+/** The reason of the inbox item for a ticket whose node can't be reached (§7.3). */
 export const NODE_UNREACHABLE = "node unreachable";
+/** The reason of the inbox item for a ticket whose node lacks what runs need (§4.3, §7.3). */
+export const NODE_NOT_READY = "node not ready";
+/** The reasons of the notices about a ticket's node. */
+export const NODE_NOTICE_REASONS: ReadonlySet<string> = new Set([NODE_UNREACHABLE, NODE_NOT_READY]);
 
 export type Placement =
   | { ok: true; node: NodeSpec; choice: NodeChoice }
@@ -39,13 +43,15 @@ export type Placement =
        * waits, but nothing says the node is unreachable.
        */
       unchecked: boolean;
+      /** The node is reachable but lacks what runs need (§4.3). */
+      notReady?: boolean;
     };
 
 /**
  * The node a ticket's run goes to (§7.3), and whether it can take it: it is
- * in the config, has the `worker` role and was reachable at the last check
- * (`reachability`; without one, no worker is known to be reachable, and the
- * failure is `unchecked`).
+ * in the config, has the `worker` role and was reachable and ready at the
+ * last check (`reachability`; without one, no worker is known to be
+ * reachable, and the failure is `unchecked`).
  */
 export function placeTicket(
   topology: Topology,
@@ -56,18 +62,22 @@ export function placeTicket(
 ): Placement {
   const choice = chooseNode(ticket, project, store.global);
   const spec = findNode(topology, choice.node);
-  const fail = (message: string, unchecked = false): Placement => ({
+  const fail = (message: string, unchecked = false, notReady = false): Placement => ({
     ok: false,
     node: choice.node,
     choice,
     message,
     unchecked,
+    ...(notReady ? { notReady } : {}),
   });
   if (!spec) return fail(`no node named ${choice.node} in the config`);
   if (!spec.roles.includes("worker")) return fail(`node ${spec.name} isn't a worker`);
   const seen = reachability?.nodes.find((n) => n.node === spec.name);
   if (!seen) return fail(`node ${spec.name} hasn't been checked yet`, true);
   if (!seen.reachable) return fail(seen.message ?? `node ${spec.name} is ${seen.state}`);
+  if (seen.ready === false) {
+    return fail(seen.message ?? `node ${spec.name} isn't ready`, false, true);
+  }
   return { ok: true, node: spec, choice };
 }
 
@@ -208,7 +218,13 @@ export async function planDispatch(
     if (!placement.ok) {
       let reason = placement.message;
       try {
-        await raiseNodeUnreachable(store, project, candidate.ticket, now);
+        await raiseNodeUnreachable(
+          store,
+          project,
+          candidate.ticket,
+          now,
+          placement.notReady ? NODE_NOT_READY : NODE_UNREACHABLE,
+        );
       } catch (error) {
         // An invalid runtime/inbox.json: the ticket still waits.
         reason += ` (no inbox item: ${error instanceof Error ? error.message : String(error)})`;
@@ -243,12 +259,16 @@ export async function resolveNodeNotices(
   const inbox = store.inbox();
   const notices = inbox.notices ?? [];
   const kept = notices.filter((n) => {
-    if (n.kind !== "agent_stopped" || n.reason !== NODE_UNREACHABLE) return true;
+    if (n.kind !== "agent_stopped" || !NODE_NOTICE_REASONS.has(n.reason ?? "")) return true;
     if (project !== undefined && n.project !== project) return true;
     const p = store.project(n.project);
     const ticket = p && store.ticket(n.project, n.ticket);
     if (!p || !ticket) return true;
-    return !placeTicket(topology, store, p, ticket, reachability).ok;
+    const placement = placeTicket(topology, store, p, ticket, reachability);
+    // A notice whose reason no longer holds goes; the next pass raises the right one.
+    if (placement.ok) return false;
+    if (placement.unchecked) return true;
+    return (placement.notReady ? NODE_NOT_READY : NODE_UNREACHABLE) === n.reason;
   });
   const dropped = notices.length - kept.length;
   if (dropped === 0) return 0;
@@ -262,22 +282,23 @@ export async function resolveNodeNotices(
 }
 
 /**
- * Records an `agent_stopped` notice with reason "node unreachable" for the
- * ticket (§7.3, §11), unless one is already open for it in its current
- * state. Returns whether it raised one.
+ * Records an `agent_stopped` notice with reason "node unreachable" (or
+ * "node not ready") for the ticket (§7.3, §11), unless one is already open
+ * for it in its current state. Returns whether it raised one.
  */
 export async function raiseNodeUnreachable(
   store: Store,
   project: Project,
   ticket: Ticket,
   now: Date,
+  reason: string = NODE_UNREACHABLE,
 ): Promise<boolean> {
   const open = deriveInbox(inboxInput(store, now)).some(
     (item) =>
       item.kind === "agent_stopped" &&
       item.project === project.slug &&
       item.ticket === ticket.key &&
-      item.reason === NODE_UNREACHABLE,
+      item.reason === reason,
   );
   if (open) return false;
   const inbox = store.inbox();
@@ -290,7 +311,7 @@ export async function raiseNodeUnreachable(
         project: project.slug,
         ticket: ticket.key,
         status: ticket.status,
-        reason: NODE_UNREACHABLE,
+        reason,
         since: now.toISOString(),
       },
     ],

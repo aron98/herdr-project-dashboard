@@ -93,7 +93,7 @@ export default class DevFeed extends View {
               t,
               "Problems",
               `${health.problems.invalid_files.length} invalid files, ` +
-                `${health.problems.unreachable_nodes.length} unreachable nodes`,
+                nodeProblems(health.problems.unreachable_nodes),
             ),
           ),
       )
@@ -130,6 +130,16 @@ function row(t, label, value) {
     .gap(8)
     .child(div().w(70).text_color(t.muted).child(label))
     .child(div().flex_1().truncate().child(value));
+}
+
+/**
+ * The nodes that can't take runs, in words: `unreachable_nodes` lists
+ * workers that are reachable but not ready too, with a message starting
+ * "not ready:" (D89).
+ */
+function nodeProblems(nodes) {
+  const notReady = nodes.filter((n) => n.message.startsWith("not ready:")).length;
+  return `${nodes.length - notReady} unreachable nodes, ${notReady} not ready`;
 }
 
 /** The ticket key or schedule id a change names; empty for a whole project or the inbox. */

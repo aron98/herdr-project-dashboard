@@ -1,12 +1,19 @@
 /**
- * Node reachability and the view `GET /v1/nodes` answers (§4.3, §13.3).
+ * Node reachability and readiness, and the view `GET /v1/nodes` answers
+ * (§4.3, §13.3).
  *
  * The control node is reachable when its herdr-core answers. A worker is
  * reachable when the control node's herdr-core knows its machine and is
  * connected to it. Workers are reached through the control node's
  * herdr-core, so when that doesn't answer, no node is reachable.
+ *
+ * A reachable node with the `worker` role is ready when the environment
+ * herdr-core runs programs with there finds `board`, and git there has an
+ * identity (unless the config gives the node one, `git_author`). Runs start
+ * only on ready nodes.
  */
 import type { NodeRole } from "@herdr-board/core";
+import { ENGINE_VERSION } from "../api/health.ts";
 import { type NodeRuntime, RuntimeError, type TerminalInfo } from "../runtime/types.ts";
 import type { NodeSpec, Topology } from "./topology.ts";
 
@@ -31,7 +38,23 @@ export interface SshEntry {
   via: boolean;
 }
 
-export interface NodeView extends NodeReachability {
+/** Whether a reachable worker can take runs (§4.3). */
+export interface NodeReadiness {
+  /**
+   * `true` when it can take runs, `false` when something it needs is
+   * missing (`problems`); `null` when it wasn't checked: it isn't a worker,
+   * or isn't reachable.
+   */
+  ready: boolean | null;
+  /** What it lacks, and how to fix it; empty when ready or not checked. */
+  problems: string[];
+  /** What may cause trouble but doesn't hold runs back (a `board` of another version). */
+  warnings: string[];
+  /** `board --version` there; `null` when it wasn't found or not checked. */
+  board_version: string | null;
+}
+
+export interface NodeView extends NodeReachability, NodeReadiness {
   roles: NodeRole[];
   /** The machine in `hc machine ls` on the control node; `null` for the control node. */
   runtime: string | null;
@@ -53,6 +76,8 @@ export interface NodesResponse {
 export interface NodesServiceOptions {
   /** Clock, for tests. */
   now?: () => Date;
+  /** How long a ready node's readiness is trusted before it is checked again, in ms (default 5 min). */
+  readyTtlMs?: number;
   /** Called with errors of the periodic check. Logs to stderr by default. */
   onError?: (error: unknown) => void;
 }
@@ -65,6 +90,9 @@ export class NodesService {
   private started = 0;
   private landed = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
+  /** The last readiness check of each node, by name; a node not ready is checked every time. */
+  private readonly readiness = new Map<string, { at: number; result: NodeReadiness }>();
+  private readonly readyTtlMs: number;
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
 
@@ -74,6 +102,7 @@ export class NodesService {
     options: NodesServiceOptions = {},
   ) {
     this.now = options.now ?? (() => new Date());
+    this.readyTtlMs = options.readyTtlMs ?? 5 * 60_000;
     this.onError = options.onError ?? ((error) => console.error("node check:", error));
   }
 
@@ -85,7 +114,7 @@ export class NodesService {
   check(): Promise<NodesResponse> {
     if (this.inflight) return this.inflight;
     const generation = ++this.started;
-    const run = this.run().then((result) => {
+    const run = this.run("check").then((result) => {
       if (generation > this.landed) {
         this.landed = generation;
         this.last = result;
@@ -98,7 +127,24 @@ export class NodesService {
     return this.inflight;
   }
 
-  private async run(): Promise<NodesResponse> {
+  /**
+   * The view `GET /v1/nodes` answers: reachability and running agents
+   * asked afresh (two quick `hc` calls), readiness as the last check found
+   * it, so a request never waits for a worker's readiness check (up to
+   * 30 s when it hangs). A reachable worker no check has looked at yet is
+   * `ready: null`. Neither starts a check nor changes {@link latest}.
+   */
+  current(): Promise<NodesResponse> {
+    return this.run("cached");
+  }
+
+  /** `check` checks readiness where due and keeps what it found; `cached` only reads it. */
+  private async run(mode: "check" | "cached"): Promise<NodesResponse> {
+    const ready = (spec: NodeSpec): Promise<NodeReadiness> =>
+      mode === "check" ? this.ready(spec) : Promise.resolve(this.cachedReadiness(spec));
+    const forget = (name: string) => {
+      if (mode === "check") this.readiness.delete(name);
+    };
     const checkedAt = this.now().toISOString();
     let machines: Awaited<ReturnType<NodeRuntime["machines"]>>;
     let terminals: TerminalInfo[] = [];
@@ -113,6 +159,7 @@ export class NodesService {
           view(
             spec,
             { node: spec.name, reachable: false, state: "unreachable", message },
+            NOT_CHECKED,
             null,
             null,
           ),
@@ -133,34 +180,66 @@ export class NodesService {
       if (t.state !== "live" || t.node === undefined || !(RUN_LABEL in t.labels)) continue;
       running.set(t.node, (running.get(t.node) ?? 0) + 1);
     }
-    const nodes = this.topology.nodes.map((spec): NodeView => {
-      const count = agentsError === null ? (running.get(spec.name) ?? 0) : null;
-      if (spec.machine === undefined) {
-        return view(
-          spec,
-          { node: spec.name, reachable: true, state: "connected", message: null },
-          count,
-          null,
-        );
-      }
-      const machine = byMachine.get(spec.machine);
-      if (!machine) {
-        return view(
-          spec,
-          {
+    const nodes = await Promise.all(
+      this.topology.nodes.map(async (spec): Promise<NodeView> => {
+        const count = agentsError === null ? (running.get(spec.name) ?? 0) : null;
+        if (spec.machine === undefined) {
+          const reachability = {
             node: spec.name,
-            reachable: false,
-            state: "unknown",
-            message: `herdr-core on the control node doesn't know machine ${spec.machine}; add it there with: hc machine add ${spec.machine}`,
-          },
-          count,
-          null,
-        );
-      }
-      const ssh: SshEntry = { host: machine.name, target: machine.target, via: machine.via };
-      return view(spec, machineReachability(spec.name, machine), count, ssh);
-    });
+            reachable: true,
+            state: "connected",
+            message: null,
+          };
+          return view(spec, reachability, await ready(spec), count, null);
+        }
+        const machine = byMachine.get(spec.machine);
+        if (!machine) {
+          forget(spec.name);
+          return view(
+            spec,
+            {
+              node: spec.name,
+              reachable: false,
+              state: "unknown",
+              message: `herdr-core on the control node doesn't know machine ${spec.machine}; add it there with: hc machine add ${spec.machine}`,
+            },
+            NOT_CHECKED,
+            count,
+            null,
+          );
+        }
+        const ssh: SshEntry = { host: machine.name, target: machine.target, via: machine.via };
+        const reachability = machineReachability(spec.name, machine);
+        if (!reachability.reachable) {
+          // Checked afresh once it is back: it may have changed meanwhile.
+          forget(spec.name);
+          return view(spec, reachability, NOT_CHECKED, count, ssh);
+        }
+        return view(spec, reachability, await ready(spec), count, ssh);
+      }),
+    );
     return { checked_at: checkedAt, running_agents_error: agentsError, nodes };
+  }
+
+  /**
+   * Whether a reachable node can take runs: checked on the node unless it
+   * was found ready within the last `readyTtlMs`. A node without the
+   * `worker` role isn't checked.
+   */
+  private async ready(spec: NodeSpec): Promise<NodeReadiness> {
+    if (!spec.roles.includes("worker")) return NOT_CHECKED;
+    const now = this.now().getTime();
+    const cached = this.readiness.get(spec.name);
+    if (cached?.result.ready === true && now - cached.at < this.readyTtlMs) return cached.result;
+    const result = await checkReadiness(this.runtime, spec);
+    this.readiness.set(spec.name, { at: now, result });
+    return result;
+  }
+
+  /** A reachable node's readiness as the last check found it; not checked when none has. */
+  private cachedReadiness(spec: NodeSpec): NodeReadiness {
+    if (!spec.roles.includes("worker")) return NOT_CHECKED;
+    return this.readiness.get(spec.name)?.result ?? NOT_CHECKED;
   }
 
   /** The last check's result, or `undefined` before the first. Calls no `hc`. */
@@ -168,10 +247,10 @@ export class NodesService {
     return this.last;
   }
 
-  /** Unreachable nodes as of the last check, for `/v1/health`. */
+  /** Nodes that can't take runs as of the last check, unreachable or not ready, for `/v1/health`. */
   unreachable(): { node: string; message: string }[] {
     return (this.last?.nodes ?? [])
-      .filter((n) => !n.reachable)
+      .filter((n) => !canTakeRuns(n))
       .map((n) => ({ node: n.node, message: n.message ?? n.state }));
   }
 
@@ -206,14 +285,132 @@ function machineReachability(
   return { node, reachable: false, state: machine.state, message };
 }
 
+/** Whether a node, as a check saw it, can take runs: reachable, and not found unready (§4.3). */
+export function canTakeRuns(node: Pick<NodeView, "reachable" | "ready">): boolean {
+  return node.reachable && node.ready !== false;
+}
+
+const NOT_CHECKED: NodeReadiness = { ready: null, problems: [], warnings: [], board_version: null };
+
+/** The argument that names the readiness check in `exec` calls (its `$0`). */
+export const READINESS_CHECK = "board-node-check";
+
+/**
+ * Looks for what runs need on the node, with the environment herdr-core
+ * runs programs with there: `board` on the `PATH` (and that it runs), and
+ * git's `user.name` and `user.email` unless `$1` is `skip-git`. Prints one
+ * `key=value` line per finding; `problem=` lines hold runs back, and
+ * output with neither a `problem=` nor a `board_version=` line means the
+ * check didn't run as it should, so the node isn't ready either.
+ */
+const READINESS_SCRIPT = `if b=$(command -v board 2>/dev/null); then
+  if v=$("$b" --version 2>&1); then
+    printf 'board_version=%s\\n' "$(printf '%s' "$v" | head -n 1)"
+  else
+    printf 'problem=board_broken\\nboard_path=%s\\nboard_error=%s\\n' "$b" "$(printf '%s' "$v" | tail -n 1)"
+  fi
+else
+  echo problem=board_missing
+fi
+if [ "$1" != skip-git ]; then
+  n=$(git config --get user.name 2>/dev/null)
+  e=$(git config --get user.email 2>/dev/null)
+  if [ -z "$n" ] || [ -z "$e" ]; then echo problem=git_identity; fi
+fi
+`;
+
+/**
+ * Checks on the node whether it can take runs (§4.3): `board` must be on
+ * the `PATH` herdr-core runs programs with there and run, and git must have
+ * an identity, unless the node's `git_author` gives runs one. A `board` of
+ * another version than the engine's is a warning. A check that can't run is
+ * a problem too, so no run starts on a node nobody could look at.
+ */
+export async function checkReadiness(runtime: NodeRuntime, spec: NodeSpec): Promise<NodeReadiness> {
+  const argv = ["sh", "-c", READINESS_SCRIPT, READINESS_CHECK];
+  if (spec.gitAuthor) argv.push("skip-git");
+  let output: string;
+  try {
+    const result = await runtime.exec(spec.name, argv, { timeoutSeconds: 30 });
+    if (result.code !== 0 || result.timedOut) {
+      const why = result.timedOut
+        ? "it timed out"
+        : (result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`).slice(
+            0,
+            500,
+          );
+      return notReady([`couldn't check node ${spec.name}: ${why}`]);
+    }
+    output = result.stdout;
+  } catch (error) {
+    return notReady([`couldn't check node ${spec.name}: ${describe(error)}`]);
+  }
+  const facts = new Map<string, string>();
+  const found = new Set<string>();
+  for (const line of output.split("\n")) {
+    const at = line.indexOf("=");
+    if (at <= 0) continue;
+    const key = line.slice(0, at);
+    const value = line.slice(at + 1).trim();
+    if (key === "problem") found.add(value);
+    else facts.set(key, value);
+  }
+  if (!facts.has("board_version") && found.size === 0) {
+    // The script always prints one of them: what came back isn't its answer.
+    const said = output.trim().slice(0, 200);
+    return notReady([
+      `couldn't check node ${spec.name}: the check printed ${said ? `only: ${said}` : "nothing"}`,
+    ]);
+  }
+  const problems: string[] = [];
+  // The control node has no SSH host to set up over: board goes on it by hand.
+  const control = spec.machine === undefined;
+  const fix = control
+    ? "install board on the control machine itself, on that PATH (a release's board binary, or one from bun run build:binaries; spec §4.3)"
+    : "run: board nodes setup --on <its ssh host> (spec §4.3)";
+  if (found.has("board_missing")) {
+    problems.push(
+      `board isn't on the PATH herdr-core runs agents with on ${spec.name}, so its agents couldn't submit; ${fix}`,
+    );
+  }
+  if (found.has("board_broken")) {
+    problems.push(
+      `board on ${spec.name} (${facts.get("board_path") ?? "board"}) doesn't run: ${facts.get("board_error") || "it failed"}; ${fix}`,
+    );
+  }
+  if (found.has("git_identity")) {
+    problems.push(
+      `git on ${spec.name} has no identity (user.name and user.email), so its agents' commits would fail; set them there with git config --global, or give the node one: [nodes.${spec.name}] git_author = "Name <email>"`,
+    );
+  }
+  const version = facts.get("board_version") || null;
+  const warnings: string[] = [];
+  if (version !== null && version !== ENGINE_VERSION) {
+    warnings.push(
+      `board on ${spec.name} is version ${version}, the engine ${ENGINE_VERSION}; update it ${control ? "on the control machine" : "with board nodes setup"}`,
+    );
+  }
+  return { ready: problems.length === 0, problems, warnings, board_version: version };
+}
+
+function notReady(problems: string[]): NodeReadiness {
+  return { ready: false, problems, warnings: [], board_version: null };
+}
+
 function view(
   spec: NodeSpec,
   reachability: NodeReachability,
+  readiness: NodeReadiness,
   runningAgents: number | null,
   ssh: SshEntry | null,
 ): NodeView {
+  const message =
+    reachability.message ??
+    (readiness.ready === false ? `not ready: ${readiness.problems.join("; ")}` : null);
   return {
     ...reachability,
+    message,
+    ...readiness,
     roles: spec.roles,
     runtime: spec.machine ?? null,
     max_agents: spec.maxAgents ?? null,

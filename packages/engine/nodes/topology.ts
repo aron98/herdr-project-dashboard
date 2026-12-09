@@ -3,7 +3,7 @@
  * §12.1), and how node names map to herdr-core machines and terminal
  * addresses.
  */
-import { type GlobalConfig, type NodeRole, SELF_NODE } from "@herdr-board/core";
+import { type GlobalConfig, type NodeRole, parseGitAuthor, SELF_NODE } from "@herdr-board/core";
 import { RuntimeError, type TerminalAddress } from "../runtime/types.ts";
 
 export interface NodeSpec {
@@ -19,6 +19,24 @@ export interface NodeSpec {
   maxAgents: number | undefined;
   /** `engine_url`: the engine's URL as agents on this node reach it (§7.6). */
   engineUrl?: string | undefined;
+  /** `git_author`: the git identity of runs on this node (§7.6); its own git config's without one. */
+  gitAuthor?: { name: string; email: string } | undefined;
+}
+
+/**
+ * The environment that gives git commands on a node its configured
+ * identity (`[nodes.<name>] git_author`, §7.6): `GIT_AUTHOR_*` and
+ * `GIT_COMMITTER_*`. Empty without one.
+ */
+export function gitAuthorEnv(node: Pick<NodeSpec, "gitAuthor">): Record<string, string> {
+  const author = node.gitAuthor;
+  if (!author) return {};
+  return {
+    GIT_AUTHOR_NAME: author.name,
+    GIT_AUTHOR_EMAIL: author.email,
+    GIT_COMMITTER_NAME: author.name,
+    GIT_COMMITTER_EMAIL: author.email,
+  };
 }
 
 /** The nodes when the config declares none: a single node (§4.3). */
@@ -56,6 +74,7 @@ export class Topology {
         machine: control ? undefined : (node.runtime ?? name),
         maxAgents: node.max_agents,
         ...(node.engine_url ? { engineUrl: node.engine_url } : {}),
+        ...(node.git_author ? { gitAuthor: parseGitAuthor(node.git_author) } : {}),
       };
     });
     return new Topology(nodes);

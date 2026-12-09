@@ -350,8 +350,11 @@ chosen; invalid edits can't be saved.
 
 **Goal:** the engine runs on an always-on node (spec §4.5).
 
-- Compiled engine binary (`bun build --compile`) for Linux x64, Linux arm64
-  and macOS arm64, attached to releases.
+- Compiled engine and `board` binaries (`bun build --compile`) for Linux
+  x64, Linux arm64 and macOS arm64, attached to releases.
+- Ready workers (§4.3): `board nodes setup --on <worker>` puts `board` there;
+  the node check holds runs back from a worker without `board` or a git
+  identity (or `[nodes.<name>] git_author`).
 - `board engine install --on <node>`: copy the binary, check herdr-core and
   lingering, create the config, start the engine as a kept terminal, add the
   startup entry (systemd user unit or launchd agent), write the client config.

@@ -423,8 +423,8 @@ large screen; the web shows the same graph to look at.
   first included, reloads the page too, so a change made between the
   page's first load and the connection isn't missed. One part doesn't
   follow the feed: the Settings page's Nodes section loads on open and on
-  **Check again**, since each `GET /v1/nodes` checks the nodes afresh
-  (§13.3) and the feed carries no reachability changes.
+  **Check again**, since each `GET /v1/nodes` asks herdr-core afresh for
+  reachability (§13.3) and the feed carries no reachability changes.
 - **Moving cards:** by dragging on large screens. On phones, the card's menu
   offers **Move to…** with only the allowed target states
   (`GET /v1/tickets/:key/transitions`).
@@ -589,8 +589,9 @@ max_agents = 4
 ```
 
 - The control node's herdr-core must know every worker (`hc machine add`).
-- The engine checks every worker's reachability (at start-up, every 30 s,
-  and on each `GET /v1/nodes`; concurrent checks share one) and shows
+- The engine checks every worker's reachability (at start-up and every
+  30 s; concurrent checks share one; each `GET /v1/nodes` asks herdr-core
+  afresh too, §13.3) and shows
   unreachable ones in `/v1/health`,
   in the pulse and on affected cards. The control node is reachable when its
   herdr-core answers; a worker when the control node's herdr-core knows its
@@ -598,8 +599,39 @@ max_agents = 4
   herdr-core doesn't answer, no node is reachable. Until the first check,
   reachability is unknown, and `/v1/health` says so. The checks start
   once the engine listens.
+- **Ready workers:** each check also asks every reachable node with the
+  `worker` role, through the node runtime (`exec`, so with the environment
+  herdr-core runs agents with there), whether its runs could work: `board`
+  must be on the `PATH` and run (`board --version`), since every agent
+  submits with it; and git must have `user.name` and `user.email`, unless
+  the node's `git_author` (§12.1) gives its runs an identity (§7.6). A
+  node that lacks one is **not ready**: no run starts there (§7.3), and it
+  is listed with the problems and how to fix them in `GET /v1/nodes`
+  (§13.3) and, with unreachable ones, in `/v1/health`. A check that can't
+  run counts as not ready, and so does one whose answer names neither the
+  `board` version nor a problem. A `board` of another version than the
+  engine's is a warning only. A ready node is checked again after 5
+  minutes, one not ready at every check, and one that was unreachable once
+  it is back (D89). The control node's fix is to install `board` on it
+  (a release's binary, or `bun run build:binaries`); a worker's is
+  `board nodes setup`.
+- `board nodes setup --on <worker>` puts `board` on a worker over SSH
+  (`~/.local/bin/board`), built for its platform from the checkout as
+  `board engine install` builds the engine (§4.5), or `--bin`; it tries it
+  there before it replaces an installed one, and reports whether a
+  non-interactive shell there finds it on its `PATH` and whether git there
+  has an identity, with how to fix either. It changes neither. Releases
+  carry `board` binaries next to the engine's. A compiled `board` (a
+  release's) can't compile, so it asks for `--bin`.
 - Workers need to reach the control node's API. In the remote-control
   topology, that is the same private network the clients use.
+- **What a worker needs**, in sum: herdr-core, known to the control node's;
+  `board` and git with an identity (above), on the non-interactive `PATH`;
+  the coding agent of each profile, logged in and trusting the folders under
+  `worktree_root`, so it starts without asking; a clock in sync, for agents
+  that sign requests (AWS-signed connections fail with a skewed clock); and
+  the control node's API (`BOARD_URL`, §7.6). The engine checks the first
+  two; the README lists them all.
 
 ### 4.4 Node runtime
 
@@ -1269,8 +1301,11 @@ If the chosen node is unreachable, not a worker or not in the config, the
 ticket stays ready, its card shows a warning, and an inbox item
 `agent_stopped` with reason "node unreachable" is raised once per spell:
 the engine drops it when the node can take the ticket again, and raises a
-new one if it becomes unreachable later. Before the first node check after a
-start, the ticket only waits (D52).
+new one if it becomes unreachable later. A reachable node that isn't ready
+(§4.3) does the same with the reason "node not ready"; a notice whose reason
+no longer holds is dropped, and the right one raised. Before the first node
+check after a start, the ticket only waits (D52). Review, rework and
+planning runs start only on reachable, ready nodes too.
 
 ### 7.4 Capacity
 
@@ -1366,7 +1401,12 @@ sequenceDiagram
   set one of them, since its agent couldn't reach the engine. A URL the
   person sets is used as it is, a loopback one too (an SSH tunnel).
   A run in an `omac` sandbox (§7.9) gets `BOARD_BRIDGE_CODE` instead of
-  `BOARD_TOKEN`, so the token never enters the sandbox.
+  `BOARD_TOKEN`, so the token never enters the sandbox. On a node with a
+  `git_author` (§12.1), the run also gets `GIT_AUTHOR_NAME`,
+  `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` from it,
+  and so does the squash commit of an integration there (§8.5); without
+  one, git uses the node's own identity, which the node check requires
+  (§4.3).
 - **Profile:** the run uses the profile of the `dispatch` effect of the state
   the ticket moves to (`implementer` in the default workflow, and when the
   state names none).
@@ -1392,7 +1432,11 @@ sequenceDiagram
 
 ### 7.7 Task prompt
 
-Prompt templates are markdown files with placeholders. The built-in
+Prompt templates are markdown files with placeholders. Every built-in
+template first has the agent run `board --version` and, if `board` is
+missing or fails, say so in the terminal at once and wait, so a run that
+couldn't submit shows as blocked before any work is done (the node check,
+§4.3, should already have kept it off such a node). The built-in
 implementer template tells the agent to:
 - read `.board/ticket.md`;
 - work only in the current worktree and commit on `board/<KEY>`;
@@ -2106,6 +2150,7 @@ roles = ["worker"]
 runtime = "gpu-box"             # name in `hc machine ls` on the control node
 max_agents = 4
 engine_url = "https://homelab.tailnet.example:7317"  # optional: BOARD_URL for agents here (§7.6)
+git_author = "Board Agent <agent@example.com>"  # optional: runs' git identity here (§7.6); default: the node's own
 
 [inbox.weights]
 agent_blocked = 100
@@ -2336,7 +2381,7 @@ and wait a second before reconnecting.
 | `GET /` and static files | The web board (§3.4) |
 | `POST /v1/session` / `DELETE /v1/session` | Web sign-in with the human token / sign-out (§13.2) |
 | `POST /v1/token/rotate` | Bearer human token only: replace the human token and end all sessions; answers `{ token }` (§13.2) |
-| `GET /v1/health` | Engine status, version, problems (invalid files, unreachable nodes) |
+| `GET /v1/health` | Engine status, version, problems (invalid files, unreachable or not ready nodes) |
 | `GET /v1/pulse` | One summary row per project (§3.1) |
 | `GET /v1/inbox?project=` | Ranked inbox items |
 | `POST /v1/inbox/:id/dismiss` | Dismiss an informational item |
@@ -2553,7 +2598,10 @@ either way. An invalid file's `path` is relative to the data folder, except
 the global `workflow.toml`'s (§5.6); `field` and `line` are given when known.
 `node_reachability` is `unknown` (and `nodes_checked_at` `null`) until the
 nodes were first checked; `unreachable_nodes` is then empty but says nothing,
-and the status doesn't count it as a problem.
+and the status doesn't count it as a problem. `unreachable_nodes` also lists
+reachable workers that aren't ready (§4.3), their `message` starting with
+"not ready:"; `board engine status` and the dev-feed mod show these as
+"not ready", the others as unreachable.
 
 Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the
@@ -2598,7 +2646,10 @@ Read responses (D45), all JSON objects:
   change with every author of the batch. A version that can't be parsed is
   skipped; without git history only the current state is listed.
 
-`GET /v1/nodes` checks the nodes and answers every configured node:
+`GET /v1/nodes` asks herdr-core afresh for reachability and running agents
+and answers every configured node, with readiness as the last periodic
+check found it (§4.3), so a worker whose check hangs can't hold the request
+up; the request doesn't change what `/v1/health` reports:
 
 ```json
 {
@@ -2606,10 +2657,12 @@ Read responses (D45), all JSON objects:
   "running_agents_error": null,
   "nodes": [
     { "node": "self", "roles": ["control", "worker"], "runtime": null, "max_agents": null,
-      "reachable": true, "state": "connected", "message": null, "running_agents": 1, "ssh": null },
+      "reachable": true, "state": "connected", "message": null, "running_agents": 1, "ssh": null,
+      "ready": true, "problems": [], "warnings": [], "board_version": "0.10.2" },
     { "node": "gpu-box", "roles": ["worker"], "runtime": "gpu-box", "max_agents": 4,
       "reachable": false, "state": "unreachable", "message": "machine gpu-box is unreachable: …",
-      "running_agents": 0, "ssh": { "host": "gpu-box", "target": "dev@gpu-box", "via": false } }
+      "running_agents": 0, "ssh": { "host": "gpu-box", "target": "dev@gpu-box", "via": false },
+      "ready": null, "problems": [], "warnings": [], "board_version": null }
   ]
 }
 ```
@@ -2620,6 +2673,11 @@ doesn't know; `message` says what to do. `running_agents` counts live
 terminals with a `board.run` label; it is `null` on every node when the
 terminals couldn't be listed, and `running_agents_error` says why. `ssh`
 is how the control node reaches the worker, for `board nodes connect` (§7.10).
+`ready` is whether a reachable worker can take runs (§4.3): `false` with
+its `problems` (and a `message` starting with "not ready:"), `null` for a
+node that isn't a worker, isn't reachable, or no check has looked at yet. `warnings` don't hold runs
+back (a `board` of another version); `board_version` is what
+`board --version` printed there.
 
 ### 13.4 CLI
 
@@ -2629,7 +2687,7 @@ is how the control node reaches the worker, for `board nodes connect` (§7.10).
 `board schedule list | show | new |
 edit | enable | disable | delete`, `board inbox`,
 `board workflow show | validate`, `board engine start | status | install | move`,
-`board nodes connect`, `board attach`, `board token rotate`, `board doctor`,
+`board nodes connect | setup`, `board attach`, `board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
 body) as JSON, and `--help` (or `-h`), which prints the command's or
@@ -2641,7 +2699,8 @@ from `<KEY>` when it is left out, and says when the engine added it to a
 duplicate as a comment instead. The CLI finds the engine through `BOARD_URL` and
 `BOARD_TOKEN` (set in agent runs, §7.6), else `client.toml` (§12.4).
 `board init` creates `config.toml` with `data_dir` if it is missing and the
-data folder as a git repository. `board ticket move` names the reasons and
+data folder as a git repository. `board nodes setup --on <worker>` puts
+`board` on a worker and reports what else its runs lack (§4.3). `board ticket move` names the reasons and
 the failed guard of a refused transition. `board workflow validate
 <project>` reports the problems the engine found in the project's
 workflow (and the global one); with `--file` it checks a file as the

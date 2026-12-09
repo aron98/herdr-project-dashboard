@@ -16,6 +16,7 @@ import {
   type Run,
   reworkNeeded,
 } from "@herdr-board/core";
+import { canTakeRuns } from "../nodes/service.ts";
 import type { Store } from "../store/store.ts";
 import { effectiveSettings } from "../views/settings.ts";
 import { killAgent } from "./actions.ts";
@@ -73,7 +74,8 @@ export function planRework(
       implementation?.node ?? chooseNode(ticket, project, store.global).node,
     );
     if (!node?.roles.includes("worker")) continue;
-    if (reachability?.nodes.find((n) => n.node === node.name)?.reachable !== true) continue;
+    const seen = reachability?.nodes.find((n) => n.node === node.name);
+    if (!seen || !canTakeRuns(seen)) continue;
     const ids = new Set(replaced.map((r) => r.id));
     if (capacityFor(store, topology, project, "implement", undefined, ids) !== true) continue;
     if (capacityFor(store, topology, project, "implement", node.name, ids) !== true) continue;

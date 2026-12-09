@@ -22,7 +22,7 @@ import {
 } from "@herdr-board/core";
 import { generateToken } from "../api/token.ts";
 import { RUN_LABEL } from "../nodes/service.ts";
-import type { NodeSpec, Topology } from "../nodes/topology.ts";
+import { gitAuthorEnv, type NodeSpec, type Topology } from "../nodes/topology.ts";
 import type { NodeRuntime, TerminalInfo } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
@@ -59,13 +59,18 @@ export function runLabels(run: Pick<Run, "id" | "project" | "ticket">): Record<s
   };
 }
 
-/** The environment of a run's terminal (§7.6). */
+/**
+ * The environment of a run's terminal (§7.6), with the node's git identity
+ * when the config gives it one.
+ */
 export function runEnv(
   run: Pick<Run, "id" | "ticket">,
   token: string,
   engineUrl: string,
+  node?: Pick<NodeSpec, "gitAuthor">,
 ): Record<string, string> {
   return {
+    ...(node ? gitAuthorEnv(node) : {}),
     BOARD_URL: engineUrl,
     BOARD_TOKEN: token,
     BOARD_TICKET: run.ticket ?? "",
@@ -226,7 +231,7 @@ export async function startRun(
     const terminal: TerminalInfo = await runtime.start(node.name, runArgv(profile, task), {
       cwd: checkout.worktree,
       labels: runLabels(run),
-      env: runEnv(run, token, engineUrl),
+      env: runEnv(run, token, engineUrl, node),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,

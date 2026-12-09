@@ -11,6 +11,7 @@ import { join } from "node:path";
 import type { Health } from "@herdr-board/core";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
+import { READINESS_CHECK } from "../engine/nodes/service.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import { ENGINE_LABEL, ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
 import { type CliOptions, globalFlags, main } from "./main.ts";
@@ -453,6 +454,17 @@ describe("board engine status", () => {
     expect(status.terminal.state).toBe("live");
     expect(status.engine.status).toBe("ok");
     expect(await ok("engine", "status")).toMatch(/^Terminal: t\d+, live\nEngine: ok at http/);
+  });
+
+  test("a reachable worker that isn't ready reads as not ready, not unreachable", async () => {
+    runtime.onExec((_node, argv) =>
+      argv[3] === READINESS_CHECK ? { stdout: "problem=board_missing\n" } : {},
+    );
+    await initAndStart();
+    await engine?.nodes.check();
+    const said = await board(["engine", "status"]);
+    expect(said.out).toContain("node self not ready: board isn't on the PATH");
+    expect(said.out).not.toContain("unreachable");
   });
 
   test("says so when no engine runs, and exits with 1", async () => {

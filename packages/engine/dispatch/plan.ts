@@ -128,7 +128,7 @@ export async function startPlanRun(
     const terminal: TerminalInfo = await runtime.start(node.name, runArgv(profile, task), {
       cwd: checkout.worktree,
       labels: runLabels(run),
-      env: runEnv(run, token, engineUrl),
+      env: runEnv(run, token, engineUrl, node),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,

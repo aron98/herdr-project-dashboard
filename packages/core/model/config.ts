@@ -98,8 +98,26 @@ export const NodeSchema = z.strictObject({
    * overrides `public_url`.
    */
   engine_url: z.url({ protocol: /^https?$/ }).optional(),
+  /**
+   * The git identity of runs on this node, `Name <email>`: passed to them as
+   * `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (§7.6). Without one, the node's own
+   * git config must have `user.name` and `user.email` (§4.3).
+   */
+  git_author: z
+    .string()
+    .refine((value) => parseGitAuthor(value) !== undefined, {
+      message: 'expected "Name <email>"',
+    })
+    .optional(),
 });
 export type Node = z.infer<typeof NodeSchema>;
+
+/** A git identity, `Name <email>`, as its name and email; `undefined` when it isn't one. */
+export function parseGitAuthor(value: string): { name: string; email: string } | undefined {
+  const match = /^([^<>\n]*[^<>\s])\s*<([^<>\s]+)>$/.exec(value.trim());
+  if (!match) return undefined;
+  return { name: match[1] as string, email: match[2] as string };
+}
 
 // ── Shared sections ───────────────────────────────────────────────────────────
 

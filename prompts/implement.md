@@ -2,6 +2,11 @@
 
 You are implementing ticket {{ticket.key}} of the project {{project.name}}.
 
+## Before you start
+
+Run `board --version`. If the command isn't found or fails, you couldn't submit your work: say
+so here in the terminal at once, and wait, instead of starting.
+
 ## Your task
 
 1. Read `{{ticket.file}}`. It holds the ticket, the titles of the tickets it

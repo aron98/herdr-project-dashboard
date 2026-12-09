@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { type NodesResponse, NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
-import { FakeTransport } from "../runtime/fixtures.test-helpers.ts";
+import { readyTransport } from "../runtime/fixtures.test-helpers.ts";
 import { HcRuntime } from "../runtime/hc-runtime.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
@@ -35,7 +35,7 @@ function handler(nodes?: NodesService) {
 }
 
 function nodesService(): NodesService {
-  return new NodesService(topology, new HcRuntime(topology, { transport: new FakeTransport() }));
+  return new NodesService(topology, new HcRuntime(topology, { transport: readyTransport() }));
 }
 
 test("GET /v1/nodes checks the nodes and answers the view", async () => {
@@ -48,6 +48,24 @@ test("GET /v1/nodes checks the nodes and answers the view", async () => {
     ["self", true, "connected"],
     ["gpu-box", false, "unreachable"],
   ]);
+});
+
+test("GET /v1/nodes serves the last check's readiness and keeps no result of its own", async () => {
+  const nodes = nodesService();
+  const handle = handler(nodes);
+  const get = async () =>
+    (await (
+      await handle(new Request("http://127.0.0.1/v1/nodes", { headers: auth }))
+    ).json()) as NodesResponse;
+  const before = await get();
+  // No check has looked at readiness yet, and the request starts none.
+  expect(before.nodes.find((n) => n.node === "self")?.ready).toBeNull();
+  expect(nodes.latest()).toBeUndefined();
+  await nodes.check();
+  const after = await get();
+  expect(after.nodes.find((n) => n.node === "self")?.ready).toBe(
+    nodes.latest()?.nodes.find((n) => n.node === "self")?.ready ?? null,
+  );
 });
 
 test("GET /v1/nodes needs the token", async () => {
