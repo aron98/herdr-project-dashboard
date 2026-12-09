@@ -53,6 +53,7 @@ import {
   inboxPath,
   isDismissible,
   openProps,
+  pendingQuestion,
   RUN_ACTION_KEYS,
   runActionForKey,
   runActionKey,
@@ -299,6 +300,7 @@ export default class BoardInbox extends View {
     const t = theme();
     const items = this.items();
     this.selected = Math.max(0, Math.min(this.selected, items.length - 1));
+    this.confirming = pendingQuestion(this.confirming, items, this.selected);
     const loaded = this.inbox?.data !== undefined;
     return v_flex()
       .id("board-inbox")

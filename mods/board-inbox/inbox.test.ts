@@ -23,6 +23,7 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
+  pendingQuestion,
   runActionForKey,
   runActionKey,
   tone,
@@ -519,6 +520,18 @@ describe("run actions", () => {
     expect(runActionForKey({ ...stopped, kind: "human_review" as const }, "c")).toBeNull();
     expect(runActionForKey(stopped, "q")).toBeNull();
     expect(runActionKey("take-over")).toBe("t");
+  });
+
+  test("a question asking first is dropped when the selection moves or its item leaves", () => {
+    const items = [{ id: "a" }, { id: "b" }];
+    const asking = { item: "a", action: "take-over" as const };
+    expect(pendingQuestion(null, items, 0)).toBeNull();
+    expect(pendingQuestion(asking, items, 0)).toBe(asking);
+    // Another line clicked, or j/k.
+    expect(pendingQuestion(asking, items, 1)).toBeNull();
+    // The item left the inbox on a reload: the line now shows another item.
+    expect(pendingQuestion(asking, [{ id: "b" }], 0)).toBeNull();
+    expect(pendingQuestion(asking, [], 0)).toBeNull();
   });
 
   test("taking over a blocked run from the inbox resolves its item; again is refused", async () => {

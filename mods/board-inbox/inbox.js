@@ -223,6 +223,23 @@ export function duplicateTicketTab(spaces, panes, ticket, mod) {
   return other ? { keep: other.id, close: mine.id } : null;
 }
 
+/**
+ * The run action still asking first, if any: a question is about the
+ * selected item, so it is dropped once the selection moves to another item
+ * (a click or a key) or the item leaves the inbox (a reload), else it would
+ * hide and keep swallowing keys.
+ *
+ * @template {{ item: string }} Q
+ * @param {Q | null} confirming
+ * @param {readonly { id: string }[]} items The inbox's items, as shown.
+ * @param {number} selected The selected line.
+ * @returns {Q | null}
+ */
+export function pendingQuestion(confirming, items, selected) {
+  if (confirming === null) return null;
+  return items[selected]?.id === confirming.item ? confirming : null;
+}
+
 /** The keys of the run actions on the selected line (§7.8). */
 export const RUN_ACTION_KEYS = Object.freeze(
   /** @type {Record<string, RunAction>} */ ({ r: "restart", t: "take-over", c: "cancel" }),
