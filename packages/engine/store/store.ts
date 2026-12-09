@@ -1725,11 +1725,13 @@ export class Store {
   }
 
   /**
-   * Reads a project's review rounds and human decisions again; each ticket
-   * whose rounds or decisions changed goes to the feed. Everything is read
-   * first and then swapped in at once, with the changes recorded, so no
-   * reader sees new reviews before the feed names them, or their problems
-   * gone while the files are read.
+   * Inside the queue: reads a project's review rounds and human decisions
+   * again; each ticket whose rounds or decisions changed goes to the feed.
+   * Everything is read first and then swapped in at once, with the changes
+   * recorded, so no reader sees new reviews before the feed names them, or
+   * their problems gone while the files are read. Being inside the queue is
+   * what keeps two reloads (and a reload and a write) from overlapping, so an
+   * older read is never swapped in over a newer one.
    */
   private async reloadReviews(slug: string): Promise<void> {
     const records = this.records.get(slug);
@@ -1757,7 +1759,10 @@ export class Store {
     }
   }
 
-  /** Reads a project's drafts again; swapped in at once, as {@link reloadReviews} does. */
+  /**
+   * Inside the queue: reads a project's drafts again; swapped in at once, as
+   * {@link reloadReviews} does.
+   */
   private async reloadDrafts(slug: string): Promise<void> {
     const records = this.records.get(slug);
     if (!records) return;
