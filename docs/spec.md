@@ -610,7 +610,7 @@ max_agents = 4
   run counts as not ready. A `board` of another version than the engine's
   is a warning only. A ready node is checked again after 5 minutes, one
   not ready at every check, and one that was unreachable once it is back
-  (D?).
+  (D89).
 - `board nodes setup --on <worker>` puts `board` on a worker over SSH
   (`~/.local/bin/board`), built for its platform from the checkout as
   `board engine install` builds the engine (§4.5), or `--bin`; it tries it
