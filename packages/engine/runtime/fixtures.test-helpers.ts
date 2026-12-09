@@ -4,6 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ENGINE_VERSION } from "../api/health.ts";
 import { parseRpcError } from "./hc-protocol.ts";
 import type { CallOptions, HcSubscription, HcTransport, Json } from "./hc-transport.ts";
 import type { AttachOptions, AttachSession, RuntimeError } from "./types.ts";
@@ -35,17 +36,23 @@ export interface RecordedCall {
   options: CallOptions | undefined;
 }
 
+/** How {@link FakeTransport} answers a method. */
+export type Reply = string | Error | ((params: Json) => unknown);
+
 /** Answers calls with recorded messages and records what was asked. */
 export class FakeTransport implements HcTransport {
   readonly calls: RecordedCall[] = [];
   readonly attached: { terminal: string; options: AttachOptions }[] = [];
-  /** The answer to give per method: a recorded answer's name, or an error to throw. */
-  readonly replies = new Map<string, string | Error>();
+  /**
+   * The answer to give per method: a recorded answer's name, an error to
+   * throw, or a function giving the result for the call's parameters.
+   */
+  readonly replies = new Map<string, Reply>();
   subscription:
     | { params: Json; push(message: Json): void; end(error?: RuntimeError): void }
     | undefined;
 
-  reply(method: string, with_: string | Error): this {
+  reply(method: string, with_: Reply): this {
     this.replies.set(method, with_);
     return this;
   }
@@ -54,6 +61,7 @@ export class FakeTransport implements HcTransport {
     this.calls.push({ method, params, options });
     const reply = this.replies.get(method) ?? method;
     if (reply instanceof Error) throw reply;
+    if (typeof reply === "function") return reply(params);
     const message = answer(reply);
     if ("error" in message) throw parseRpcError(message.error);
     return message.result;
@@ -95,4 +103,15 @@ export class FakeTransport implements HcTransport {
       closed: Promise.resolve(),
     };
   }
+}
+
+/**
+ * A transport whose `machine.exec` answers the node readiness check as a
+ * ready worker would; the recorded answer prints something else, which the
+ * check can't count as ready (§4.3).
+ */
+export function readyTransport(): FakeTransport {
+  const recorded = answer("machine.exec").result as Record<string, unknown>;
+  const stdout = Buffer.from(`board_version=${ENGINE_VERSION}\n`).toString("base64");
+  return new FakeTransport().reply("machine.exec", () => ({ ...recorded, stdout }));
 }

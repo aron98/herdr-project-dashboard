@@ -330,9 +330,8 @@ describe("planDispatch (§7.1–§7.4)", () => {
     });
     // gpu-box has no board on its PATH.
     const missing = (runtime: FakeRuntime) =>
-      runtime.onExec((node) =>
-        node === "gpu-box" ? { stdout: "problem=board_missing\n" } : { stdout: "" },
-      );
+      // Other nodes answer as the fake runtime does by default: ready.
+      runtime.onExec((node) => (node === "gpu-box" ? { stdout: "problem=board_missing\n" } : {}));
     const { options } = await nodes(missing);
     const plan = await planDispatch(store, project(), options);
     expect(plan.next).toMatchObject({ ticket: { key: "DASH-2" }, node: { name: "self" } });

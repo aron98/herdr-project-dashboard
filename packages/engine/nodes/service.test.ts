@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { ENGINE_VERSION } from "../api/health.ts";
-import { FakeTransport } from "../runtime/fixtures.test-helpers.ts";
+import { FakeTransport, readyTransport } from "../runtime/fixtures.test-helpers.ts";
 import { HcRuntime } from "../runtime/hc-runtime.ts";
 import { RuntimeError } from "../runtime/types.ts";
 import { canTakeRuns, checkReadiness, NodesService, READINESS_CHECK } from "./service.ts";
@@ -23,7 +23,7 @@ const topology = Topology.fromConfig({
 });
 const NOW = new Date("2026-12-01T08:00:00.000Z");
 
-function setup(transport = new FakeTransport()) {
+function setup(transport = readyTransport()) {
   const runtime = new HcRuntime(topology, { transport });
   return { transport, service: new NodesService(topology, runtime, { now: () => NOW }) };
 }
@@ -49,7 +49,7 @@ describe("check", () => {
       ready: true,
       problems: [],
       warnings: [],
-      board_version: null,
+      board_version: ENGINE_VERSION,
     });
     expect(byName.server).toEqual({
       node: "server",
@@ -64,7 +64,7 @@ describe("check", () => {
       ready: true,
       problems: [],
       warnings: [],
-      board_version: null,
+      board_version: ENGINE_VERSION,
     });
     expect(byName["gpu-box"]).toMatchObject({
       reachable: false,
@@ -303,6 +303,56 @@ describe("readiness", () => {
     const result = await checkReadiness(runtime, workers.node("server"));
     expect(result).toMatchObject({ ready: false });
     expect(result.problems[0]).toBe("couldn't check node server: sh: not found");
+  });
+
+  test("a check whose output has neither board_version= nor problem= is not ready", async () => {
+    for (const stdout of ["", "user.name=Dev\n", "board_versi"]) {
+      const runtime = runtimeOnHomes().onExec(() => ({ code: 0, stdout }));
+      const result = await checkReadiness(runtime, workers.node("server"));
+      expect(result).toMatchObject({ ready: false, board_version: null });
+      expect(result.problems[0]).toStartWith("couldn't check node server: the check printed");
+    }
+    // A problem line alone is an answer: the node lacks board.
+    const missing = runtimeOnHomes().onExec(() => ({ code: 0, stdout: "problem=board_missing\n" }));
+    const result = await checkReadiness(missing, workers.node("server"));
+    expect(result.problems[0]).toContain("board isn't on the PATH");
+  });
+
+  test("the control node's fix is to install board there, not over ssh", async () => {
+    const runtime = runtimeOnHomes().onExec(() => ({ code: 0, stdout: "problem=board_missing\n" }));
+    const self = await checkReadiness(runtime, workers.node("self"));
+    expect(self.problems[0]).toContain("install board on the control machine itself");
+    expect(self.problems[0]).not.toContain("--on");
+    const server = await checkReadiness(runtime, workers.node("server"));
+    expect(server.problems[0]).toContain("board nodes setup --on <its ssh host>");
+  });
+
+  test("current serves the last check's readiness without checking again", async () => {
+    const runtime = runtimeOnHomes();
+    const service = new NodesService(workers, runtime, { now: () => NOW });
+    const execs = () => runtime.callsOf("exec").length;
+    // Before any check: reachability, but no readiness yet.
+    const early = await service.current();
+    expect(early.nodes.find((n) => n.node === "server")).toMatchObject({
+      reachable: true,
+      ready: null,
+    });
+    expect(execs()).toBe(0);
+    expect(service.latest()).toBeUndefined();
+    const checked = await service.check();
+    const after = execs();
+    // A worker whose check would hang doesn't hold it up.
+    runtime.onExec(() => new Promise(() => {}));
+    const served = await service.current();
+    expect(execs()).toBe(after);
+    expect(served.nodes.map((n) => [n.node, n.ready, n.message])).toEqual(
+      checked.nodes.map((n) => [n.node, n.ready, n.message]),
+    );
+    expect(service.latest()).toBe(checked);
+    // Reachability is asked afresh.
+    runtime.machine("server", "unreachable");
+    const away = await service.current();
+    expect(away.nodes.find((n) => n.node === "server")).toMatchObject({ reachable: false });
   });
 
   test("the node check reports readiness; not-ready nodes count as problems in health", async () => {
