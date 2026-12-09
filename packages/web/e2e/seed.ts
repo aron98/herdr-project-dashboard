@@ -8,12 +8,13 @@
  *   of its acceptance criteria and has a finding per severity it names.
  * - `POST /draft` `{ project, id, tickets }`: stores a planning run's
  *   draft (§9.1).
- * - `POST /run` `{ project, key, state, kind?, status? }`: moves the
- *   ticket to `status` (`in_progress` by default) and stores a run of it of
- *   that `kind` (`implement` by default) in that state (`stopped`,
- *   `failed`, `blocked`, `working`), on `self`, with a terminal the fake
- *   runtime doesn't have (so ending its agent finds it gone). Answers with
- *   the run.
+ * - `POST /run` `{ project, key, state, kind?, status?, terminal? }`: moves
+ *   the ticket to `status` (`in_progress` by default) and stores a run of
+ *   it of that `kind` (`implement` by default) in that state (`starting`,
+ *   `stopped`, `failed`, `blocked`, `working`), on `self`, with a terminal
+ *   the fake runtime doesn't have (so ending its agent finds it gone), or
+ *   none with `terminal: null` (a run still starting, or whose start
+ *   failed). Answers with the run.
  */
 import {
   type DraftTicket,
@@ -123,6 +124,8 @@ interface RunSeed {
   state: RunState;
   kind?: RunKind;
   status?: string;
+  /** `null`: the run has no terminal (still starting, or its start failed). */
+  terminal?: null;
 }
 
 let seededRuns = 0;
@@ -144,7 +147,7 @@ async function seedRun(store: Store, seed: RunSeed): Promise<Run> {
     ticket: seed.key,
     profile: seed.kind === "review" ? "reviewer" : "implementer",
     node: "self",
-    terminal: `self/${id}`,
+    terminal: seed.terminal === null ? null : `self/${id}`,
     worktree: `/tmp/e2e/${seed.key}`,
     branch: `board/${seed.key}`,
     state: seed.state,

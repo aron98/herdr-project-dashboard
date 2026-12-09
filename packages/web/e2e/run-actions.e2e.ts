@@ -1,8 +1,11 @@
 /**
  * Run actions (§7.8) on the web: Restart, Take over and Cancel run on a
  * stopped or blocked run's inbox item (Home), and on the latest
- * implementation run on the Ticket page's Runs tab. Take over and Cancel
- * run ask first; the engine's refusals are shown with their reason.
+ * implementation run on the Ticket page's Runs tab, including one that
+ * failed before it got a terminal (but not one still starting). Take over
+ * and Cancel run ask first; the engine's refusals are shown with their
+ * reason. Until the project's workflow loads the Runs tab's actions wait,
+ * and if it can't be loaded the tab says why and offers only Cancel run.
  *
  * The e2e engine has no dispatcher, so a restart's answer (and the refusals
  * the engine gives only under load) come from `page.route`; take over and
@@ -23,12 +26,13 @@ const BODY = "## Acceptance criteria\n\n- [ ] It works\n";
 
 /**
  * A ticket of a project of the test's own, with a run of it in `state`
- * (an implementation run, the ticket in `in_progress`, unless `over` says).
+ * (an implementation run with a terminal, the ticket in `in_progress`,
+ * unless `over` says).
  */
 async function ticketWithRun(
   request: APIRequestContext,
-  state: "stopped" | "failed" | "blocked" | "working",
-  over: { kind?: "implement" | "review"; status?: string } = {},
+  state: "starting" | "stopped" | "failed" | "blocked" | "working",
+  over: { kind?: "implement" | "review"; status?: string; terminal?: null } = {},
 ): Promise<{ slug: string; key: string; run: string }> {
   const project = await createProject(request);
   const key = await createTicket(request, project, { title: "Make it go", body: BODY });
@@ -50,12 +54,17 @@ async function openQuiet(page: Page, path: string): Promise<void> {
 }
 
 /**
- * Home with the inbox of the test's project only: the shared engine's inbox
- * holds every other test's items and refetches on each change, so a long
- * list would move under the click.
+ * Home with the inbox of the test's project only, and without the pulse
+ * rows above it: the shared engine holds every other test's projects and
+ * items and refetches on each change, so a growing list above the item
+ * would move it under the click (on a phone, between the scroll and the
+ * click).
  */
 async function openInbox(page: Page, slug: string): Promise<void> {
   await openQuiet(page, `/?project=${slug}`);
+  await page.getByTestId("pulse").evaluate((rows: HTMLElement) => {
+    rows.style.display = "none";
+  });
 }
 
 function inboxItem(page: Page, key: string) {
@@ -161,6 +170,33 @@ test.describe("the inbox", () => {
     );
   });
 
+  test("a run that failed before it got a terminal offers all three", async ({ page, request }) => {
+    await signIn(page);
+    const { slug, key } = await ticketWithRun(request, "failed", { terminal: null });
+    await openInbox(page, slug);
+    await expect(inboxItem(page, key).locator(".run-actions button")).toHaveText([
+      "Restart",
+      "Take over",
+      "Cancel run",
+    ]);
+  });
+
+  test("an action after the session ended goes back to sign-in", async ({ page, request }) => {
+    await signIn(page);
+    const { slug, key, run } = await ticketWithRun(request, "stopped");
+    await openInbox(page, slug);
+    const item = inboxItem(page, key);
+    await expect(item.locator(".run-actions button")).toHaveCount(3);
+    // Only the action, and the session check it leads to, find the session
+    // ended: the rest of the page, which refetches as other tests change
+    // things, stays signed in, so only the action can lead to sign-in.
+    const signedOut = { status: 401, json: { error: { code: "unauthorized", message: "no" } } };
+    await page.route(`**/v1/runs/${run}/restart`, (route) => route.fulfill(signedOut));
+    await page.route("**/v1/health", (route) => route.fulfill(signedOut));
+    await item.getByRole("button", { name: "Restart" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in");
+  });
+
   for (const [action, button, code, reason] of [
     ["restart", "Restart", "at_capacity", "there is no room for another agent now"],
     ["restart", "Restart", "not_restartable", "it can't be restarted"],
@@ -243,6 +279,84 @@ test.describe("the Runs tab", () => {
     await expect(page.getByTestId("runs").locator(".run-actions button")).toHaveText([
       "Cancel run",
     ]);
+  });
+
+  test("a latest run that failed before it got a terminal offers them; Take over acts", async ({
+    page,
+    request,
+  }) => {
+    await signIn(page);
+    const { key } = await ticketWithRun(request, "failed", { terminal: null });
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
+    const run = page.getByTestId("runs").locator("li").first();
+    await expect(run.locator(".run-actions button")).toHaveText([
+      "Restart",
+      "Take over",
+      "Cancel run",
+    ]);
+    await run.getByRole("button", { name: "Take over" }).click();
+    await run.getByRole("alertdialog").getByRole("button", { name: "Take over" }).click();
+    await expect(page.getByTestId("run-action-message")).toContainText(`Took over ${key}`);
+    expect(await ticketState(request, key)).toMatchObject({ status: "refined", agent: "never" });
+  });
+
+  test("a run still starting offers nothing", async ({ page, request }) => {
+    await signIn(page);
+    const { key } = await ticketWithRun(request, "starting", { terminal: null });
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
+    await expect(page.getByTestId("runs").locator("li")).toHaveCount(1);
+    await expect(page.getByTestId("status")).toHaveText("in_progress");
+    await expect(page.getByTestId("runs").locator(".run-actions")).toHaveCount(0);
+    await expect(page.getByTestId("run-wait")).toHaveCount(0);
+  });
+
+  test("while the workflow loads, the actions wait, and a line says so", async ({
+    page,
+    request,
+  }) => {
+    await signIn(page);
+    const { slug, key } = await ticketWithRun(request, "stopped");
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(`**/v1/projects/${slug}/workflow`, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
+    const runs = page.getByTestId("runs");
+    await expect(runs.getByTestId("run-wait")).toHaveText("Loading the project's workflow…");
+    await expect(runs.locator(".run-actions")).toHaveCount(0);
+    release();
+    await expect(runs.locator(".run-actions button")).toHaveText([
+      "Restart",
+      "Take over",
+      "Cancel run",
+    ]);
+    await expect(runs.getByTestId("run-wait")).toHaveCount(0);
+  });
+
+  test("a workflow that can't be loaded: only Cancel run, and the line says why", async ({
+    page,
+    request,
+  }) => {
+    await signIn(page);
+    const { slug, key } = await ticketWithRun(request, "stopped");
+    await page.route(`**/v1/projects/${slug}/workflow`, (route) =>
+      route.fulfill({
+        status: 500,
+        json: { error: { code: "internal", message: "The workflow file is broken" } },
+      }),
+    );
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
+    const runs = page.getByTestId("runs");
+    const wait = runs.getByTestId("run-wait");
+    await expect(wait).toHaveAttribute("role", "alert");
+    await expect(wait).toHaveText(
+      "The workflow file is broken. Restart and Take over show once the project's workflow loads.",
+    );
+    await expect(runs.locator(".run-actions button")).toHaveText(["Cancel run"]);
   });
 
   test("a refused restart says why", async ({ page, request }) => {
