@@ -6,6 +6,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { RUN_ACTIONS } from "@herdr-board/core/run-actions";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import type { CliContext } from "./context.ts";
 import { type CliOptions, COMMAND_NAMES, COMMANDS, HELP, main } from "./main.ts";
@@ -184,12 +185,15 @@ describe("subcommands", () => {
   });
 
   test("every subcommand a dispatcher handles is in the table, and every one listed is handled", () => {
+    // Dispatchers that check their first argument against a list, not by name.
+    const byList: Readonly<Record<string, readonly string[]>> = { run: RUN_ACTIONS };
     for (const [name, command] of Object.entries(COMMANDS)) {
       // The names the dispatcher compares its first argument with.
       const handled = new Set(
-        [...command.toString().matchAll(/\b(?:sub|argv\[0\])\s*[!=]==\s*"([\w-]+)"/g)].map(
-          (match) => match[1] as string,
-        ),
+        byList[name] ??
+          [...command.toString().matchAll(/\b(?:sub|argv\[0\])\s*[!=]==\s*"([\w-]+)"/g)].map(
+            (match) => match[1] as string,
+          ),
       );
       const listed = Object.keys(HELP[name]?.subcommands ?? {});
       expect({ name, handled: [...handled].sort() }).toEqual({ name, handled: listed.sort() });
