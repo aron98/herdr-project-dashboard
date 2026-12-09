@@ -237,7 +237,11 @@ function useRoute(): [Route, (href: string) => void] {
   return [route, navigate];
 }
 
-/** The change feed, as its state and a counter that goes up with every change. */
+/**
+ * The change feed, as its state and a counter that goes up with every
+ * change. It is 0 until the feed's hello (or its first connection failed):
+ * pages load nothing before, so each loads its data once (feed.ts).
+ */
 function useFeed(): {
   feed: FeedState;
   revision: number;
@@ -355,9 +359,9 @@ function useOverview(
       mounted.current = false;
     };
   }, []);
-  // Reload on every change the feed reports.
+  // Reload on every change the feed reports; the first load waits for its hello.
   useEffect(() => {
-    load();
+    if (revision > 0) load();
   }, [revision, load]);
   return { ...overview, reload: load };
 }

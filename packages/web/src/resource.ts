@@ -18,7 +18,8 @@ export interface Resource<T> {
 
 /**
  * Loads `path` whenever it or `revision` changes; a `null` path loads
- * nothing. `load` replaces the plain `GET` when the page needs more than one
+ * nothing, and neither does revision 0: the first load waits for the feed's
+ * hello (feed.ts), so a page loads its data once. `load` replaces the plain `GET` when the page needs more than one
  * request.
  */
 export function useResource<T>(
@@ -88,8 +89,9 @@ export function useResource<T>(
       latest.current.mounted = false;
     };
   }, []);
+  // Revision 0: the feed hasn't said hello yet, and the first load waits for it.
   useEffect(() => {
-    reload();
+    if (revision > 0) reload();
   }, [path, revision, reload]);
 
   const current = state.path === path;

@@ -7,13 +7,15 @@
  * restarted, or the page fell behind) or a reconnect counts as a change, so
  * nothing missed stays stale.
  *
- * The first batch of every connection counts as a change too, the very first
- * included: a page's first load races the first connection, which starts
- * from the engine's current cursor, so a change made between the load's
- * answer and the socket's first batch would otherwise show only with the
- * next change. The backoff starts over only once a connection has stayed up
- * for {@link STABLE_MS}, so an engine that accepts and drops at once isn't
- * asked again every second.
+ * Pages load their data only once the feed says so: the first batch of the
+ * first connection (its hello, which takes the engine's current cursor) is
+ * the first change, so a page loads once, after the cursor is taken, and
+ * nothing made in between is missed. When the first connection fails before
+ * its hello, the feed says so once with a `null` change, and pages load
+ * without it. The first batch of every later connection counts as a change
+ * too. The backoff starts over only once a connection has stayed up for
+ * {@link STABLE_MS}, so an engine that accepts and drops at once isn't asked
+ * again every second.
  */
 import type { ChangeBatch } from "@herdr-board/core";
 
@@ -68,7 +70,10 @@ export interface SocketLike {
 }
 
 export interface FeedHandlers {
-  /** Something changed: reload. */
+  /**
+   * Something changed: reload. The first call is the page's first load: at
+   * the first connection's hello, or (`null`) when that connection fails.
+   */
   onChange: (batch: ChangeBatch | null) => void;
   onState: (state: FeedState) => void;
 }
@@ -104,6 +109,8 @@ export class LiveFeed {
   /** When the current connection delivered its first batch, or null. */
   private liveSince: number | null = null;
   private stopped = false;
+  /** Whether the page has been told to load (the first {@link FeedHandlers.onChange}). */
+  private greeted = false;
   private state: FeedState = { status: "connecting", retryAt: null };
 
   constructor(
@@ -182,12 +189,13 @@ export class LiveFeed {
       }
       if (!isBatch(batch)) return;
       this.cursor = batch.cursor;
-      // The page may be stale: after a drop, and also after its first load,
-      // which ran before this connection took its cursor.
+      // The hello of the first connection is the page's first load; after a
+      // drop, the page may be stale.
       const connected = first;
       if (first) {
         first = false;
         this.everLive = true;
+        this.greeted = true;
         this.liveSince = this.io.now();
         this.setState({ status: "live", retryAt: null });
       }
@@ -250,6 +258,11 @@ export class LiveFeed {
     if (state.status === this.state.status && state.retryAt === this.state.retryAt) return;
     this.state = state;
     this.handlers.onState(state);
+    // The first connection failed before its hello: the page loads without it.
+    if (!this.greeted && state.status !== "connecting" && state.status !== "live") {
+      this.greeted = true;
+      this.handlers.onChange(null);
+    }
   }
 }
 

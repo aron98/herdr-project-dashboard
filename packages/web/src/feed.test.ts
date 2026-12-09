@@ -140,12 +140,14 @@ describe("LiveFeed", () => {
     expect(t.feed.current).toEqual({ status: "live", retryAt: null });
   });
 
-  test("the first batch of the first connection reloads; later ones only with changes", () => {
+  test("the first batch of the first connection is the first load; later ones only with changes", () => {
     const t = setup();
     t.feed.start();
+    // Nothing loads before the hello: the page loads once, after the
+    // connection took the engine's cursor, so nothing made between is missed.
+    expect(t.changes).toHaveLength(0);
     t.last().open();
-    // The page's first load ran before this connection took the engine's
-    // cursor: a change made in between shows only if the page reloads now.
+    expect(t.changes).toHaveLength(0);
     t.last().push({ cursor: "c1" });
     expect(t.changes).toHaveLength(1);
     t.last().push({ cursor: "c2", changes: [{ ...CHANGE }] });
@@ -203,16 +205,19 @@ describe("LiveFeed", () => {
     expect(t.timers.map((timer) => timer.ms)).toEqual([1_000, 2_000, 4_000, 8_000]);
   });
 
-  test("a first connection that fails is retried, and its first batch reloads", () => {
+  test("a first connection that fails: the page loads without it; its first batch reloads", () => {
     const t = setup();
     t.feed.start();
     t.last().drop();
     expect(t.feed.current.status).toBe("reconnecting");
+    expect(t.changes).toEqual([null]);
     t.fire();
-    expect(t.feed.current.status).toBe("reconnecting");
+    t.last().drop();
+    expect(t.changes).toEqual([null]);
+    t.fire();
     t.last().open();
     t.last().push({ cursor: "c1" });
-    expect(t.changes).toHaveLength(1);
+    expect(t.changes).toHaveLength(2);
   });
 
   test("a session that ended closes with 1008: no retry", () => {
@@ -242,7 +247,8 @@ describe("LiveFeed", () => {
     t.last().open();
     t.last().push({ cursor: "c1" });
     expect(t.feed.current.status).toBe("live");
-    expect(t.changes).toHaveLength(1);
+    // The ended first connection let the page load (and find out it signed out).
+    expect(t.changes).toHaveLength(2);
   });
 
   test("offline: says so and waits for the network instead of retrying", () => {
@@ -267,6 +273,7 @@ describe("LiveFeed", () => {
     t.feed.start();
     expect(t.feed.current.status).toBe("offline");
     expect(t.sockets).toEqual([]);
+    expect(t.changes).toEqual([null]);
   });
 
   test("retry skips the wait", () => {
