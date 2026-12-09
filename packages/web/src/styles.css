@@ -361,6 +361,41 @@ code {
   padding: 0.1rem 0.6rem;
 }
 
+/* Run actions (§7.8): Restart, Take over, Cancel run, on the inbox and the Runs tab. */
+.run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: baseline;
+}
+
+.page .run-actions button {
+  font-size: 0.85rem;
+  padding: 0.1rem 0.6rem;
+}
+
+.run-actions .confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.page .run-actions button.danger {
+  border-color: var(--blocked);
+  color: var(--blocked);
+}
+
+.inbox-item .run-actions,
+.runs .run-actions {
+  grid-column: 2 / -1;
+  flex-basis: 100%;
+}
+
+.inbox .note {
+  color: var(--done);
+}
+
 /* Toasts (§3.4): new inbox items while the page is open. */
 .toasts {
   position: fixed;

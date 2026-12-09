@@ -4,6 +4,7 @@
  * the pulse drawer's `⚑` does.
  */
 import type { Pulse } from "@herdr-board/core";
+import { inboxRunActions } from "@herdr-board/core/run-actions";
 import { useState } from "preact/hooks";
 import { ApiFailure, post } from "./api.ts";
 import {
@@ -21,6 +22,7 @@ import {
 import { askForNotifications, notificationPermission } from "./notify.ts";
 import { rowView, STATE_LABELS } from "./pulse.ts";
 import { boardPath, homePath } from "./routes.ts";
+import { type RunActionMessage, RunActionNote, RunActions } from "./run-actions.tsx";
 
 export interface HomeProps {
   pulse: Pulse | null;
@@ -120,6 +122,8 @@ interface InboxListProps {
 
 function InboxList({ items, project, now, reload }: InboxListProps) {
   const [problem, setProblem] = useState<string | null>(null);
+  // What the last run action did: it stays after its item has gone.
+  const [acted, setActed] = useState<RunActionMessage | null>(null);
   const shown = items?.filter((item) => project === null || item.project === project) ?? null;
   const dismiss = async (id: string) => {
     setProblem(null);
@@ -151,12 +155,14 @@ function InboxList({ items, project, now, reload }: InboxListProps) {
           {problem}
         </p>
       )}
+      <RunActionNote message={acted} />
       {shown === null && <p class="muted">Loading…</p>}
       {shown !== null && shown.length === 0 && <p class="muted">Nothing waits on you.</p>}
       {shown !== null && shown.length > 0 && (
         <ul class="inbox-items" data-testid="inbox">
           {shown.map((item) => {
             const agent = agentLink(item);
+            const runActions = inboxRunActions(item);
             return (
               <li key={item.id} class={`inbox-item tone-${tone(item.kind)}`} data-kind={item.kind}>
                 <span class="glyph" aria-hidden="true">
@@ -177,6 +183,15 @@ function InboxList({ items, project, now, reload }: InboxListProps) {
                     </button>
                   )}
                 </span>
+                {runActions.length > 0 && typeof item.run === "string" && (
+                  <RunActions
+                    run={item.run}
+                    subject={subject(item)}
+                    actions={runActions}
+                    onMessage={setActed}
+                    reload={reload}
+                  />
+                )}
               </li>
             );
           })}

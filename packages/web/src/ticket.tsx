@@ -38,6 +38,7 @@ import {
   type GraphNode,
   historyPath,
   historyText,
+  latestImplementationRun,
   markedTabs,
   NODE_GLYPHS,
   pendingEdits,
@@ -47,6 +48,7 @@ import {
   type Run,
   reviewRounds,
   runsNewestFirst,
+  runTabActions,
   runText,
   type StatusChange,
   saveProblems,
@@ -62,7 +64,8 @@ import { CANCEL_QUESTION, type DecidedTicket, decisionNote } from "./decision.ts
 import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
-import { agentPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
+import { agentPath, boardPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
+import { type RunActionMessage, RunActionNote, RunActions } from "./run-actions.tsx";
 import type { WorkflowAnswer } from "./workflow.ts";
 import "./ticket.css";
 
@@ -214,7 +217,15 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
             }}
           />
         )}
-        {shown === "runs" && <RunsTab answer={runs.data} error={runs.error} />}
+        {shown === "runs" && (
+          <RunsTab
+            ticketKey={ticketKey}
+            answer={runs.data}
+            error={runs.error}
+            reload={() => Promise.all([runs.reload(), detail.reload()]).then(() => {})}
+            onSessionEnded={onSessionEnded}
+          />
+        )}
         {shown === "history" && <HistoryTab answer={history.data} error={history.error} />}
       </section>
       {saveBar && <SaveBar form={form} leaving={leaving} unsaved={unsaved} />}
@@ -816,7 +827,21 @@ function reachable(run: Run): boolean {
   return run.terminal !== null && run.ended_at === null;
 }
 
-function RunsTab({ answer, error }: { answer: { runs: Run[] } | null; error: ApiFailure | null }) {
+function RunsTab({
+  ticketKey,
+  answer,
+  error,
+  reload,
+  onSessionEnded,
+}: {
+  ticketKey: string;
+  answer: { runs: Run[] } | null;
+  error: ApiFailure | null;
+  reload: () => Promise<void>;
+  onSessionEnded: () => void;
+}) {
+  // What the last run action did, or why not (§7.8).
+  const [acted, setActed] = useState<RunActionMessage | null>(null);
   if (answer === null) {
     return error ? (
       <p role="alert" class="problem">
@@ -828,28 +853,43 @@ function RunsTab({ answer, error }: { answer: { runs: Run[] } | null; error: Api
   }
   const runs = runsNewestFirst(answer);
   if (runs.length === 0) return <p class="muted">No runs yet.</p>;
+  const latest = latestImplementationRun(runs);
   return (
-    <ul class="runs" data-testid="runs">
-      {runs.map((run) => {
-        const line = runText(run);
-        return (
-          <li key={run.id} class={`run state-${run.state}`}>
-            <span class="glyph" aria-hidden="true">
-              {line.glyph}
-            </span>
-            <span class="what">{line.what}</span>
-            <span class="state">{line.state}</span>
-            <span class="when muted">{line.when}</span>
-            {line.note !== "" && <span class="note muted">{line.note}</span>}
-            {reachable(run) && (
-              <a class="go" href={agentPath(run.id)}>
-                Go to agent
-              </a>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+    <>
+      <RunActionNote message={acted} />
+      <ul class="runs" data-testid="runs">
+        {runs.map((run) => {
+          const line = runText(run);
+          const actions = runTabActions(run, latest);
+          return (
+            <li key={run.id} class={`run state-${run.state}`}>
+              <span class="glyph" aria-hidden="true">
+                {line.glyph}
+              </span>
+              <span class="what">{line.what}</span>
+              <span class="state">{line.state}</span>
+              <span class="when muted">{line.when}</span>
+              {line.note !== "" && <span class="note muted">{line.note}</span>}
+              {reachable(run) && (
+                <a class="go" href={agentPath(run.id)}>
+                  Go to agent
+                </a>
+              )}
+              {actions.length > 0 && (
+                <RunActions
+                  run={run.id}
+                  subject={ticketKey}
+                  actions={actions}
+                  onMessage={setActed}
+                  reload={reload}
+                  onSessionEnded={onSessionEnded}
+                />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 

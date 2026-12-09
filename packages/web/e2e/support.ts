@@ -77,14 +77,15 @@ export async function read<T>(request: APIRequestContext, path: string): Promise
 /** Calls the e2e server's seed endpoint (`seed.ts`). */
 export async function seed(
   request: APIRequestContext,
-  what: "review" | "draft",
+  what: "review" | "draft" | "run",
   body: Record<string, unknown>,
-): Promise<void> {
+): Promise<unknown> {
   const base = new URL(test.info().project.use.baseURL ?? "http://127.0.0.1:7399");
   base.port = String(seedPort(Number(base.port)));
   base.pathname = `/${what}`;
   const response = await request.post(base.href, { data: body });
   expect(response.status(), await response.text()).toBe(200);
+  return response.json();
 }
 
 /** The page doesn't scroll sideways (N8: phones from 360 px). */
