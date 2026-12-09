@@ -167,12 +167,20 @@ test("when the feed drops, a bar says so and the page reconnects and catches up"
   page,
   request,
 }) => {
-  // The feed is played by the test: one batch per connection, then it drops the first.
+  // The feed is played by the test: one batch per connection, then it drops
+  // the first. The second connection answers only once the change below is
+  // made, so a reconnect faster than the change can't miss it.
   const sockets: { close: () => Promise<void> }[] = [];
+  let changed: () => void = () => {};
+  const made = new Promise<void>((resolve) => {
+    changed = resolve;
+  });
   await page.routeWebSocket(/\/v1\/events\/ws$/, (ws) => {
     sockets.push({ close: () => ws.close({ code: 1011, reason: "test drop" }) });
-    ws.onMessage(() => {
-      ws.send(JSON.stringify({ cursor: `c${sockets.length}`, changes: [], reset: false }));
+    const n = sockets.length;
+    ws.onMessage(async () => {
+      if (n > 1) await made;
+      ws.send(JSON.stringify({ cursor: `c${n}`, changes: [], reset: false }));
     });
   });
   await signIn(page);
@@ -187,6 +195,7 @@ test("when the feed drops, a bar says so and the page reconnects and catches up"
   // A change made while the page was cut off shows once it is back.
   const { slug, prefix } = uniqueProject();
   await createProject(request, slug, prefix);
+  changed();
   await expect.poll(() => sockets.length, { timeout: 10_000 }).toBe(2);
   await expect(bar).toHaveCount(0);
   await expect(page.getByTestId(`pulse-${slug}`)).toBeVisible();
