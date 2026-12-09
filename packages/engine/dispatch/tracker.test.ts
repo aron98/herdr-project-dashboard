@@ -281,6 +281,41 @@ test("a restart is refused when its node's limit is reached", async () => {
   expect(runtime.callsOf("kill")).toEqual([]);
 });
 
+test("on a tie in started_at, the latest run is the one with the greater id, as in the views", async () => {
+  const runtime = new FakeRuntime({ topology });
+  const options = { store, runtime, now, topology, configDir: dir, engineUrl: "http://x" };
+  const ended = { state: "failed", ended_at: NOW.toISOString() } as const;
+  // r_b is written first, so r_a comes last in the store's order.
+  await store.writeRun(run("r_b", { ...ended, started_at: "2026-12-01T11:00:00Z" }));
+  await store.writeRun(run("r_a", { ...ended, started_at: "2026-12-01T11:00:00Z" }));
+  expect(await refusal(takeOver(options, store.run("r_a") as Run))).toBe("not_latest");
+  expect(await refusal(restartRun(options, store.run("r_a") as Run))).toBe("not_latest");
+  const { run: next } = await restartRun(options, store.run("r_b") as Run);
+  expect(next.id).not.toBe("r_b");
+});
+
+test("a run that failed before it got a terminal can be restarted, taken over or cancelled", async () => {
+  const runtime = new FakeRuntime({ topology });
+  const options = { store, runtime, now, topology, configDir: dir, engineUrl: "http://x" };
+  const failed = { state: "failed", terminal: null, ended_at: NOW.toISOString() } as const;
+  await store.writeRun(run("r_1", { ...failed, error: "the checkout failed" }));
+  const { run: next } = await restartRun(options, store.run("r_1") as Run);
+  expect(next.id).not.toBe("r_1");
+  // It was over already: it stays failed, and there was no agent to end.
+  expect(store.run("r_1")?.state).toBe("failed");
+  expect(runtime.callsOf("kill")).toEqual([]);
+
+  // The new run fails before it gets a terminal too; then it is taken over.
+  await store.updateRun(next.id, (r) => ({ ...r, ...failed }));
+  const taken = await takeOver(options, store.run(next.id) as Run);
+  expect(taken.ticket).toMatchObject({ agent: "never" });
+  expect(taken.ticket.status).not.toBe("in_progress");
+  expect(runtime.callsOf("kill")).toEqual([]);
+
+  await store.writeRun(run("r_3", { ...failed, started_at: "2026-12-01T11:59:00Z" }));
+  expect((await cancelRun(options, store.run("r_3") as Run)).state).toBe("cancelled");
+});
+
 test("two restarts of one run at once start one new run; the second is refused", async () => {
   const runtime = new FakeRuntime({ topology });
   const options = { store, runtime, now, topology, configDir: dir, engineUrl: "http://x" };

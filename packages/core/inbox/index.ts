@@ -41,6 +41,7 @@ import {
   type InboxNotice,
   TOAST_INBOX_KINDS,
 } from "../model/inbox.ts";
+import { isLaterRun } from "../model/latest-run.ts";
 import type { Review } from "../model/review.ts";
 import type { Run } from "../model/run.ts";
 import type { Ticket } from "../model/ticket.ts";
@@ -348,15 +349,13 @@ function latestReviews(reviews: readonly InboxReview[]): Map<string, InboxReview
   return latest;
 }
 
-/** Each ticket's latest run: the last one started, or the last listed on a tie. */
+/** Each ticket's latest run, of any kind ({@link isLaterRun}). */
 function latestRuns(runs: readonly InboxRun[]): Map<string, InboxRun> {
   const latest = new Map<string, InboxRun>();
   for (const run of runs) {
     if (run.ticket === null) continue;
     const seen = latest.get(run.ticket);
-    if (!seen || Date.parse(run.started_at) >= Date.parse(seen.started_at)) {
-      latest.set(run.ticket, run);
-    }
+    if (!seen || isLaterRun(run, seen)) latest.set(run.ticket, run);
   }
   return latest;
 }

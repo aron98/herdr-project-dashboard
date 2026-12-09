@@ -275,6 +275,19 @@ describe("inbox kinds", () => {
     expect(kinds(inbox([project({ runs: [plan] })]))).toEqual(["agent_stopped p1"]);
   });
 
+  test("agent_stopped: on a tie in started_at, the run with the greater id is the latest, in any order", () => {
+    const ended = { state: "failed", ended_at: "2026-11-30T11:00:00Z" } as const;
+    const a = run("r_a", "DASH-1", ended);
+    const b = run("r_b", "DASH-1", ended);
+    for (const runs of [
+      [a, b],
+      [b, a],
+    ]) {
+      const items = inbox([project({ tickets: [ticket("DASH-1", "in_progress")], runs })]);
+      expect(items.map((i) => [i.kind, i.run])).toEqual([["agent_stopped", "r_b"]]);
+    }
+  });
+
   test("due: within due_warning of the due date, until done or cancelled (§10)", () => {
     const items = inbox([
       project({
