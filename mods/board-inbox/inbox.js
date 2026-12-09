@@ -236,7 +236,7 @@ export function runActionKey(/** @type {RunAction} */ action) {
  * The run action a key asks for on an item, if the item offers it
  * (`inboxRunActions`), else null.
  *
- * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined }} item
+ * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined; run_kind?: "implement" | "review" | "plan" | null | undefined }} item
  * @param {string} key
  * @returns {RunAction | null}
  */

@@ -84,6 +84,7 @@ import {
   findingPlace,
   historyPath,
   historyText,
+  inActiveState,
   keyFromProps,
   latestImplementationRun,
   markedTabs,
@@ -1296,6 +1297,8 @@ export default class BoardTicket extends View {
     if (runs.length === 0) return note(t, "No agent has worked on this ticket yet.");
     const app = { terminals: terminals(), agents: agents() };
     const latest = latestImplementationRun(runs);
+    // Restart and Take over only while the ticket is in an active state (§7.8).
+    const active = inActiveState(this.workflow.data, this.ticket()?.status) === true;
     return v_flex()
       .gap(6)
       .children(
@@ -1346,8 +1349,8 @@ export default class BoardTicket extends View {
                   .child(text.note),
               ),
             )
-            .when(runTabActions(r, latest).length > 0, (el) =>
-              el.child(this.runActions(t, r, runTabActions(r, latest))),
+            .when(runTabActions(r, latest, active).length > 0, (el) =>
+              el.child(this.runActions(t, r, runTabActions(r, latest, active))),
             );
         }),
       );

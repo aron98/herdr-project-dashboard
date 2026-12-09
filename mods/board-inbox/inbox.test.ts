@@ -492,7 +492,12 @@ describe("go to agent", () => {
 
 describe("run actions", () => {
   test("keys act only on what the item offers", () => {
-    const stopped = { kind: "agent_stopped" as const, ticket: "DASH-42", run: "r_1" };
+    const stopped = {
+      kind: "agent_stopped" as const,
+      ticket: "DASH-42",
+      run: "r_1",
+      run_kind: "implement" as const,
+    };
     const blocked = { ...stopped, kind: "agent_blocked" as const };
     expect(runActionForKey(stopped, "r")).toBe("restart");
     expect(runActionForKey(stopped, "t")).toBe("take-over");
@@ -500,6 +505,11 @@ describe("run actions", () => {
     expect(runActionForKey(blocked, "r")).toBeNull();
     expect(runActionForKey(blocked, "t")).toBe("take-over");
     expect(runActionForKey({ ...stopped, ticket: null }, "t")).toBeNull();
+    // A review run's item: only Cancel run (§7.8).
+    const review = { ...stopped, run_kind: "review" as const };
+    expect(runActionForKey(review, "r")).toBeNull();
+    expect(runActionForKey(review, "t")).toBeNull();
+    expect(runActionForKey(review, "c")).toBe("cancel");
     expect(runActionForKey({ ...stopped, kind: "human_review" as const }, "c")).toBeNull();
     expect(runActionForKey(stopped, "q")).toBeNull();
     expect(runActionKey("take-over")).toBe("t");
@@ -512,6 +522,7 @@ describe("run actions", () => {
     if (!blocked || typeof blocked.run !== "string") {
       throw new Error("the fixture has a blocked run of DASH-11");
     }
+    expect(blocked.run_kind).toBe("implement");
     expect(inboxRunActions(blocked)).toEqual(["take-over", "cancel"]);
     const answer = await client.request("POST", runActionPath(blocked.run, "take-over"));
     expect(runActionDone("take-over", "DASH-11", answer)).toEqual({

@@ -122,10 +122,11 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
   const commented = comment.trim() !== "";
   // The Review tab offers the decisions only while the ticket's state is a
   // review state (the engine refuses them otherwise, D78). A typed comment
-  // follows the state on the other tabs too.
+  // follows the state on the other tabs too. The Runs tab offers Restart and
+  // Take over only while the ticket's state is an active one (§7.8).
   const project = detail.data?.project ?? null;
   const workflow = useResource<WorkflowAnswer>(
-    (shown === "review" || commented) && project !== null
+    (shown === "review" || shown === "runs" || commented) && project !== null
       ? `/v1/projects/${encodeURIComponent(project)}/workflow`
       : null,
     revision,
@@ -220,6 +221,7 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
         {shown === "runs" && (
           <RunsTab
             ticketKey={ticketKey}
+            active={category === "active"}
             answer={runs.data}
             error={runs.error}
             reload={() => Promise.all([runs.reload(), detail.reload()]).then(() => {})}
@@ -829,12 +831,15 @@ function reachable(run: Run): boolean {
 
 function RunsTab({
   ticketKey,
+  active,
   answer,
   error,
   reload,
   onSessionEnded,
 }: {
   ticketKey: string;
+  /** Whether the ticket is in an `active` state; false until the workflow is loaded. */
+  active: boolean;
   answer: { runs: Run[] } | null;
   error: ApiFailure | null;
   reload: () => Promise<void>;
@@ -860,7 +865,7 @@ function RunsTab({
       <ul class="runs" data-testid="runs">
         {runs.map((run) => {
           const line = runText(run);
-          const actions = runTabActions(run, latest);
+          const actions = runTabActions(run, latest, active);
           return (
             <li key={run.id} class={`run state-${run.state}`}>
               <span class="glyph" aria-hidden="true">

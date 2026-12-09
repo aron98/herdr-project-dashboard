@@ -31,31 +31,39 @@ function run(over: Partial<Run>): Run {
 }
 
 describe("inboxRunActions", () => {
-  test("a stopped run offers restart, take over and cancel", () => {
-    expect(inboxRunActions({ kind: "agent_stopped", ticket: "DASH-4", run: "r_1" })).toEqual([
+  const impl = { ticket: "DASH-4", run: "r_1", run_kind: "implement" } as const;
+  test("an implementation run's stopped item offers restart, take over and cancel", () => {
+    expect(inboxRunActions({ kind: "agent_stopped", ...impl })).toEqual([
       "restart",
       "take-over",
       "cancel",
     ]);
   });
-  test("a blocked run offers take over and cancel", () => {
-    expect(inboxRunActions({ kind: "agent_blocked", ticket: "DASH-4", run: "r_1" })).toEqual([
-      "take-over",
-      "cancel",
-    ]);
+  test("an implementation run's blocked item offers take over and cancel", () => {
+    expect(inboxRunActions({ kind: "agent_blocked", ...impl })).toEqual(["take-over", "cancel"]);
   });
-  test("a planning run offers cancel only", () => {
-    expect(inboxRunActions({ kind: "agent_stopped", ticket: null, run: "r_1" })).toEqual([
-      "cancel",
-    ]);
+  test("a review run's item offers cancel only", () => {
+    for (const kind of ["agent_stopped", "agent_blocked"] as const) {
+      expect(inboxRunActions({ kind, ...impl, run_kind: "review" })).toEqual(["cancel"]);
+    }
+  });
+  test("a planning run's item offers cancel only", () => {
+    expect(
+      inboxRunActions({ kind: "agent_stopped", ticket: null, run: "r_1", run_kind: "plan" }),
+    ).toEqual(["cancel"]);
     expect(inboxRunActions({ kind: "agent_blocked", ticket: null, run: "r_1" })).toEqual([
       "cancel",
     ]);
   });
+  test("an item that doesn't say its run's kind offers cancel only", () => {
+    expect(inboxRunActions({ kind: "agent_stopped", ticket: "DASH-4", run: "r_1" })).toEqual([
+      "cancel",
+    ]);
+  });
   test("other kinds, and items without a run, offer nothing", () => {
-    expect(inboxRunActions({ kind: "human_review", ticket: "DASH-4", run: "r_1" })).toEqual([]);
+    expect(inboxRunActions({ kind: "human_review", ...impl })).toEqual([]);
     expect(inboxRunActions({ kind: "agent_stopped", ticket: "DASH-4" })).toEqual([]);
-    expect(inboxRunActions({ kind: "agent_stopped", ticket: "DASH-4", run: null })).toEqual([]);
+    expect(inboxRunActions({ kind: "agent_stopped", ...impl, run: null })).toEqual([]);
   });
 });
 
@@ -70,24 +78,40 @@ describe("latestImplementationRun and runTabActions", () => {
     expect(latestImplementationRun([])).toBeUndefined();
   });
 
+  test("on a tie in started_at, the greater id, whatever the order", () => {
+    const a = run({ id: "r_a", started_at: "2026-12-01T12:00:00.000Z" });
+    const b = run({ id: "r_b", started_at: "2026-12-01T12:00:00.000Z" });
+    expect(latestImplementationRun([a, b])?.id).toBe("r_b");
+    expect(latestImplementationRun([b, a])?.id).toBe("r_b");
+  });
+
   test("only the latest implementation run offers actions", () => {
     const latest = latestImplementationRun([first, second, review]);
-    expect(runTabActions(second, latest)).toEqual([...RUN_ACTIONS]);
-    expect(runTabActions(first, latest)).toEqual([]);
-    expect(runTabActions(review, latest)).toEqual([]);
+    expect(runTabActions(second, latest, true)).toEqual([...RUN_ACTIONS]);
+    expect(runTabActions(first, latest, true)).toEqual([]);
+    expect(runTabActions(review, latest, true)).toEqual([]);
+  });
+
+  test("out of an active state, only cancel", () => {
+    for (const state of ["working", "stopped", "failed"] as const) {
+      const r = run({ state });
+      expect(runTabActions(r, r, false)).toEqual(["cancel"]);
+    }
+    const done = run({ state: "submitted" });
+    expect(runTabActions(done, done, false)).toEqual([]);
   });
 
   test("by state: under way or stopped, yes; starting, submitted or cancelled, no", () => {
     for (const state of ["working", "blocked", "stopped", "failed"] as const) {
       const r = run({ state });
-      expect(runTabActions(r, r)).toEqual([...RUN_ACTIONS]);
+      expect(runTabActions(r, r, true)).toEqual([...RUN_ACTIONS]);
     }
     for (const state of ["submitted", "cancelled", "starting"] as const) {
       const r = run({ state });
-      expect(runTabActions(r, r)).toEqual([]);
+      expect(runTabActions(r, r, true)).toEqual([]);
     }
     const noTerminal = run({ state: "working", terminal: null });
-    expect(runTabActions(noTerminal, noTerminal)).toEqual([]);
+    expect(runTabActions(noTerminal, noTerminal, true)).toEqual([]);
   });
 });
 

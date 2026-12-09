@@ -20,6 +20,7 @@ import {
   escapeAction,
   fieldText,
   historyPath,
+  inActiveState,
   keyFromProps,
   latestImplementationRun,
   pendingEdits,
@@ -472,6 +473,10 @@ describe("decisions", () => {
     expect(takesDecision(view, "gone")).toBe(false);
     expect(takesDecision(undefined, "human_review")).toBeNull();
     expect(takesDecision(view, undefined)).toBeNull();
+    // The Runs tab offers Restart and Take over only in an active state (§7.8).
+    expect(inActiveState(view, "in_progress")).toBe(true);
+    expect(inActiveState(view, "human_review")).toBe(false);
+    expect(inActiveState(undefined, "in_progress")).toBeNull();
     expect(workflowPath("a b")).toBe("/v1/projects/a%20b/workflow");
   });
 });
@@ -508,7 +513,13 @@ describe("the runs tab's actions against the engine", () => {
     const runs = runsNewestFirst(await client.request("GET", "/v1/tickets/DASH-11/runs"));
     const latest = latestImplementationRun(runs);
     if (!latest) throw new Error("the fixture has a run of DASH-11");
-    expect(runTabActions(latest, latest)).toEqual(["restart", "take-over", "cancel"]);
+    const detail = (await client.request("GET", "/v1/tickets/DASH-11")) as {
+      project: string;
+      ticket: { status: string };
+    };
+    const view = await client.request("GET", workflowPath(detail.project));
+    expect(inActiveState(view as never, detail.ticket.status)).toBe(true);
+    expect(runTabActions(latest, latest, true)).toEqual(["restart", "take-over", "cancel"]);
     const answer = await client.request("POST", runActionPath(latest.id, "cancel"));
     expect(runActionDone("cancel", "DASH-11", answer)).toEqual({
       text: "Cancelled the run of DASH-11.",
@@ -517,9 +528,9 @@ describe("the runs tab's actions against the engine", () => {
     const after = runsNewestFirst(await client.request("GET", "/v1/tickets/DASH-11/runs"));
     const now = after.find((r) => r.id === latest.id);
     expect(now?.state).toBe("cancelled");
-    expect(runTabActions(now as NonNullable<typeof now>, latestImplementationRun(after))).toEqual(
-      [],
-    );
+    expect(
+      runTabActions(now as NonNullable<typeof now>, latestImplementationRun(after), true),
+    ).toEqual([]);
   });
 
   test("a refusal says why", async () => {

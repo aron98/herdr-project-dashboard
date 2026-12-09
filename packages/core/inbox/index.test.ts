@@ -28,6 +28,7 @@ function ticket(key: string, status: string, extra: Partial<InboxTicket> = {}): 
 function run(id: string, ticketKey: string | null, extra: Partial<InboxRun> = {}): InboxRun {
   return {
     id,
+    kind: ticketKey === null ? "plan" : "implement",
     ticket: ticketKey,
     state: "working",
     started_at: "2026-11-30T10:00:00Z",
@@ -220,6 +221,25 @@ describe("inbox kinds", () => {
     expect(items.map((i) => [i.kind, i.ticket, i.run, i.reason, i.since])).toEqual([
       ["agent_stopped", "DASH-1", "r1", "the run stopped without submitting", ended],
       ["agent_stopped", "DASH-2", "r2", "the run failed", ended],
+    ]);
+  });
+
+  test("a run's item names the run's kind (§7.8)", () => {
+    const ended = "2026-11-30T11:00:00Z";
+    const items = inbox([
+      project({
+        tickets: [ticket("DASH-1", "in_progress"), ticket("DASH-2", "agent_review")],
+        runs: [
+          run("r1", "DASH-1", { state: "blocked" }),
+          run("r2", "DASH-2", { kind: "review", state: "failed", ended_at: ended }),
+          run("r3", null, { state: "stopped", ended_at: ended }),
+        ],
+      }),
+    ]);
+    expect(items.map((i) => [i.kind, i.run, i.run_kind])).toEqual([
+      ["agent_blocked", "r1", "implement"],
+      ["agent_stopped", "r2", "review"],
+      ["agent_stopped", "r3", "plan"],
     ]);
   });
 

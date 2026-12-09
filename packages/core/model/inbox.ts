@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
+import { RunKindSchema } from "./run.ts";
 
 export const INBOX_KINDS = [
   "agent_blocked",
@@ -64,6 +65,12 @@ export const InboxItemSchema = z
      */
     ticket: TicketKeySchema.nullable(),
     run: z.string().min(1).nullish(),
+    /**
+     * The kind of the item's run (`implement`, `review` or `plan`), on an
+     * item that names a run: only an implementation run can be restarted or
+     * taken over (§7.8).
+     */
+    run_kind: RunKindSchema.nullish(),
     draft: z.string().min(1).nullish(),
     schedule: IdSchema.nullish(),
     /** Why the item is here, such as "node unreachable" (§7.3). */

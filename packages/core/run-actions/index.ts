@@ -6,7 +6,7 @@
  * the mods (bundled into their `lib/`), the web board and the CLI share it.
  */
 import type { InboxKind } from "../model/inbox.ts";
-import type { Run } from "../model/run.ts";
+import type { Run, RunKind } from "../model/run.ts";
 
 export const RUN_ACTIONS = ["restart", "take-over", "cancel"] as const;
 export type RunAction = (typeof RUN_ACTIONS)[number];
@@ -60,20 +60,22 @@ export function runActionQuestion(
 }
 
 /**
- * The actions an inbox item offers (§3.1 Level 1, §7.8). A stopped run's
- * item (`agent_stopped`) offers restart, take over and cancel; a blocked
- * run's (`agent_blocked`) take over and cancel, next to "Go to agent". A
- * planning run's item (no ticket) offers cancel only: there is no ticket to
- * take over, and the engine restarts only implementation runs.
+ * The actions an inbox item offers (§3.1 Level 1, §7.8). An implementation
+ * run's stopped item (`agent_stopped`) offers restart, take over and cancel;
+ * its blocked item (`agent_blocked`) take over and cancel, next to "Go to
+ * agent". Any other run's item, a review run's or a planning run's, offers
+ * cancel only: the engine restarts and takes over only implementation runs.
+ * An item that doesn't say its run's kind is treated the same way.
  */
 export function inboxRunActions(item: {
   kind: InboxKind;
   ticket: string | null;
   run?: string | null | undefined;
+  run_kind?: RunKind | null | undefined;
 }): RunAction[] {
   if (typeof item.run !== "string" || item.run === "") return [];
   if (item.kind !== "agent_stopped" && item.kind !== "agent_blocked") return [];
-  if (item.ticket === null) return ["cancel"];
+  if (item.ticket === null || item.run_kind !== "implement") return ["cancel"];
   return item.kind === "agent_stopped"
     ? ["restart", "take-over", "cancel"]
     : ["take-over", "cancel"];
@@ -81,15 +83,23 @@ export function inboxRunActions(item: {
 
 /**
  * The ticket's latest implementation run (§7.8: runs of other kinds don't
- * count), which the Runs tab and `board run <KEY>` act on.
+ * count), which the Runs tab and `board run <KEY>` act on. On a tie in
+ * `started_at`, the greater id, so every caller picks the same run whatever
+ * the order it lists them in.
  */
-export function latestImplementationRun<R extends Pick<Run, "kind" | "started_at">>(
+export function latestImplementationRun<R extends Pick<Run, "id" | "kind" | "started_at">>(
   runs: readonly R[],
 ): R | undefined {
   let latest: R | undefined;
   for (const run of runs) {
     if (run.kind !== "implement") continue;
-    if (!latest || Date.parse(run.started_at) >= Date.parse(latest.started_at)) latest = run;
+    if (!latest) {
+      latest = run;
+      continue;
+    }
+    const a = Date.parse(run.started_at);
+    const b = Date.parse(latest.started_at);
+    if (a > b || (a === b && run.id > latest.id)) latest = run;
   }
   return latest;
 }
@@ -98,16 +108,20 @@ export function latestImplementationRun<R extends Pick<Run, "kind" | "started_at
  * The actions the Runs tab offers on a run: only on the ticket's latest
  * implementation run, once it has a terminal (a run still starting can't be
  * acted on) and while it isn't `submitted` or `cancelled`. A run still
- * under way is ended first by each of them.
+ * under way is ended first by each of them. Restart and take over need the
+ * ticket in an `active` state (§7.8); out of one, only cancel is offered.
+ *
+ * @param ticketActive Whether the ticket's state is in the `active` category.
  */
 export function runTabActions(
   run: Pick<Run, "id" | "state" | "terminal">,
   latest: Pick<Run, "id"> | undefined,
+  ticketActive: boolean,
 ): RunAction[] {
   if (latest === undefined || run.id !== latest.id) return [];
   if (run.state === "submitted" || run.state === "cancelled") return [];
   if (run.terminal === null || run.state === "starting") return [];
-  return [...RUN_ACTIONS];
+  return ticketActive ? [...RUN_ACTIONS] : ["cancel"];
 }
 
 /** Why the engine refused an action, by its error code (§7.8, §13.3). */

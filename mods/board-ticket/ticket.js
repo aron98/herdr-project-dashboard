@@ -131,6 +131,22 @@ export function takesDecision(view, status) {
 }
 
 /**
+ * Whether the ticket is in an `active` state of its project's workflow:
+ * only then can its latest implementation run be restarted or taken over
+ * (§7.8), so the Runs tab offers only Cancel run otherwise. Null until the
+ * workflow is loaded.
+ *
+ * @param {{ workflow?: { states?: readonly { id: string; category: string }[] } } | null | undefined} view
+ * @param {string | undefined} status The ticket's state.
+ * @returns {boolean | null}
+ */
+export function inActiveState(view, status) {
+  const states = view?.workflow?.states;
+  if (!Array.isArray(states) || status === undefined) return null;
+  return states.find((s) => s.id === status)?.category === "active";
+}
+
+/**
  * What a decision button does: Cancel asks first, as Esc does before it
  * drops edits. In the default workflow `cancelled` has no way out, and its
  * `cleanup` effect removes the ticket's worktrees. Clicked again while
