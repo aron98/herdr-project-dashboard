@@ -304,7 +304,7 @@ flowchart TD
 - Ticket dialog Review tab: findings, criteria, diff (opens Herdr's Changes
   panel on the worktree, or a diff view), Approve / Request changes / Cancel.
 - Inbox kinds `human_review`, `review_exhausted`, `auto_done`,
-  `integration_failed`, `pr_closed`, `pr_blocked`, `pr_failed`.
+  `integration_failed`, `pr_closed`, `pr_blocked`, `pr_failed`, `pr_merged`.
 
 **Done when:** a seeded faulty change is rejected and fixed in a second round;
 a low-risk change closes by itself under policy `risk`; approving merges as

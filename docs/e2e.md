@@ -515,7 +515,10 @@ above, `repo` the repository's address.
 - [ ] A pull request closed on GitHub without merging while its ticket is
       in `merging` sends the ticket to `human_review` with a `pr_closed`
       item and a toast; **Approve** reopens it. **Cancel** on another
-      ticket closes its pull request with the comment. `[M6-e]`
+      ticket closes its pull request with the comment. A ticket cancelled
+      while the engine can't reach GitHub (closing fails, `pr_failed`) whose
+      pull request is then merged on GitHub stays `cancelled` once GitHub
+      is reachable again, with a `pr_merged` item. `[M6-e]`
 
 ## M7: Scheduling
 

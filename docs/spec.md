@@ -165,6 +165,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `pr_closed` | `⊗` | The ticket's pull request was closed without merging; an approved ticket goes back to human review (§8.5) |
 | `pr_blocked` | `⧖` | The ticket's pull request can't merge: fix runs used up, or it waits for something the board can't do, such as an approval a rule asks for (§8.5) |
 | `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5) |
+| `pr_merged` | `⇲` | The pull request of a cancelled ticket was merged anyway; the ticket stays cancelled (informational, §8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
 | `draft` | `✎` | A breakdown proposal is ready for acceptance |
@@ -1343,7 +1344,7 @@ Guards:
 | `not_auto_done_allowed` | Negation of `auto_done_allowed` |
 | `agent_allowed` | The ticket's `agent` isn't `never` |
 | `integrated` | The ticket's integration (§8.5) has finished since it entered its state: under `pr`, its pull request is merged; under `merge` and `none`, and for a ticket with nothing to integrate, always (their integration is done before the ticket enters a state with `integrate`) |
-| `pr_merged` | Under `pr`, the ticket's pull request was merged after the ticket entered its current state; never under `merge` and `none` |
+| `pr_merged` | Under `pr`, the ticket's pull request was merged after the ticket entered its current state; never under `merge` and `none`, and never for a ticket in a `cancelled` state, which has no way out (§3.1, §8.5) |
 | `pr_closed` | Under `pr`, the ticket's pull request was closed without merging after the ticket entered its current state |
 | `pr_fix_needed` | The ticket's latest fix request (§8.5) came after it entered its current state |
 | `pr_fix_exhausted` | The ticket's pull request has failing required checks or a conflict at its head, and `max_fix_runs` fix requests were made since the person's latest decision (§8.5) |
@@ -1406,7 +1407,8 @@ stateDiagram-v2
 
 One more transition isn't drawn: `* → done`, actor `system`, guard
 `pr_merged`, so a pull request merged by hand closes its ticket from any
-state (§8.5).
+state but `cancelled`: a cancelled ticket stays cancelled and gets a
+`pr_merged` inbox item instead (§8.5).
 
 **`merging`** is where an approved ticket waits for its pull request to
 merge (§8.5): `done` means merged. Under `merge` and `none` the ticket
@@ -2251,7 +2253,16 @@ into `base_branch`, and the engine moves it along with the ticket:
   (by the person or anyone else) moves the ticket to `done` from whatever
   state it is in, through the default workflow's `* → done` system
   transition (guard `pr_merged`). Its runs still under way are ended as
-  `cancelled`.
+  `cancelled`, and a submission that arrives from one afterwards (a review
+  run in `agent_review`, say) is refused like any submission from an ended
+  run. A **cancelled** ticket is the exception: `cancelled` has no way out
+  (§3.1), so `pr_merged` doesn't hold there and the ticket stays where it
+  is (for example, one whose pull request was merged while the engine was
+  still trying to close it, `pr_failed`). The engine stops trying to close
+  it, which resolves that `pr_failed` item, and records a `pr_merged`
+  notice instead (§11), saying that the pull request of a cancelled ticket
+  was merged, with a link to it; its work is in the base, and undoing it is
+  the person's call.
 - **Closed without merging:** a pull request closed on the forge sends a
   ticket in `merging` back to human review (system transition
   `merging → human_review`, guard `pr_closed`). In any state but a
@@ -2625,8 +2636,9 @@ workflow change moved a ticket (`state_removed`), a merge failed
 (`integration_failed`), a schedule run was skipped (`schedule_skipped`), a
 ticket was closed without human review (`auto_done`), a node was unreachable
 (`agent_stopped`, §7.3), and the ticket's pull request was closed
-(`pr_closed`), can't merge (`pr_blocked`) or has a step that fails
-(`pr_failed`, §8.5). For these the engine records a **notice** in
+(`pr_closed`), can't merge (`pr_blocked`), has a step that fails
+(`pr_failed`) or was merged although the ticket is cancelled (`pr_merged`,
+§8.5). For these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was
 raised (D40). Its item is open while the ticket has stayed in that state
 since then, judged by when the ticket entered its current state, so leaving
@@ -2656,7 +2668,7 @@ Toasts (§3.2) go only to new items of the kinds listed there (D32).
 Items are sorted by:
 1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
    `pr_closed` 80, `pr_blocked` 75, `agent_stopped` 70, `state_removed` 70,
-   `integration_failed` 70, `pr_failed` 70, `due` 60, `draft` 50, `triage` 40,
+   `integration_failed` 70, `pr_failed` 70, `pr_merged` 70, `due` 60, `draft` 50, `triage` 40,
    `schedule_skipped` 10, `auto_done` 5;
 2. the ticket's unblock count (§7.2), highest first;
 3. age, oldest first: `human_review`, `review_exhausted` and `triage` are as
