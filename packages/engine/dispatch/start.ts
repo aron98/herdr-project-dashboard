@@ -249,23 +249,35 @@ export async function startRun(
  * Kills the agents of the ticket's earlier implementation runs on the node
  * that have ended (§7.8): a stopped run's agent still rests in the worktree
  * after a cancel or a take over, as does one that submitted while resting,
- * and the new run must work there alone. Killing a terminal that has
- * already finished changes nothing.
+ * and the new run must work there alone. Only live terminals on the node
+ * whose `board.run` label names one of those runs are killed: a run's
+ * stored address may since have been reused by an unrelated terminal.
  */
 async function endRestingAgents(options: StartRunOptions, current: Run): Promise<void> {
-  const ended = options.store
-    .runs()
-    .filter(
-      (r) =>
-        r.kind === "implement" &&
-        r.project === current.project &&
-        r.ticket === current.ticket &&
-        r.node === current.node &&
-        r.id !== current.id &&
-        r.terminal !== null &&
-        !isRunInProgress(r),
-    );
-  for (const run of ended) await killAgent(options.runtime, run);
+  const ended = new Map(
+    options.store
+      .runs()
+      .filter(
+        (r) =>
+          r.kind === "implement" &&
+          r.project === current.project &&
+          r.ticket === current.ticket &&
+          r.node === current.node &&
+          r.id !== current.id &&
+          r.terminal !== null &&
+          !isRunInProgress(r),
+      )
+      .map((r) => [r.id, r]),
+  );
+  if (ended.size === 0) return;
+  const labels: Record<string, string> = { [PROJECT_LABEL]: current.project };
+  if (current.ticket !== null) labels[TICKET_LABEL] = current.ticket;
+  const terminals = await options.runtime.list(current.node, labels);
+  for (const terminal of terminals) {
+    const run = ended.get(terminal.labels[RUN_LABEL] ?? "");
+    if (run === undefined || terminal.state !== "live") continue;
+    await killAgent(options.runtime, { ...run, terminal: terminal.address });
+  }
 }
 
 /** Delivers a `send` task in the background; a failure fails the run (§7.6). */

@@ -388,6 +388,35 @@ test("a stopped run's agent, left resting by a take over, ends when the next run
   await waitFor(() => r.engine.store.run(next?.id as string)?.state === "working", "the next run");
 });
 
+test("a resting agent's address, reused by an unrelated terminal, isn't killed when the next run starts", async () => {
+  const h = await makeHome();
+  const r = await start(h, 10);
+  const agent = await runningAgent(h, r);
+  const first = onlyRun(r.engine);
+  agent.status("idle");
+  await waitFor(() => r.engine.store.run(first.id)?.state === "stopped", "stopped");
+  expect((await api(r, "POST", `/v1/runs/${first.id}/take-over`)).status).toBe(200);
+  // The person ends the agent; its address is later given to someone else's terminal.
+  agent.exit(0);
+  const unrelated = await h.runtime.start("gpu-box", ["bash"], { labels: { owner: "person" } });
+  await r.engine.store.updateRun(first.id, (run) => ({ ...run, terminal: unrelated.address }));
+
+  await r.engine.store.updateTicket(
+    "dash",
+    "DASH-1",
+    (t) => {
+      const { agent: _agent, ...rest } = t;
+      return rest;
+    },
+    "human",
+  );
+  await r.engine.dispatcher.pass();
+  const next = r.engine.store.runs().find((x) => x.id !== first.id);
+  await waitFor(() => r.engine.store.run(next?.id as string)?.state === "working", "the next run");
+  expect(h.runtime.terminal(unrelated.address).live).toBe(true);
+  expect(h.runtime.callsOf("kill")).toEqual([]);
+});
+
 test("a removed project's unfinished runs don't count against the node's max_agents", async () => {
   const h = await makeHome();
   const config = join(h.configDir, "config.toml");
