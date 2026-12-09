@@ -2,8 +2,9 @@
  * The server Playwright tests against: the engine's API server with an empty
  * temporary data folder, a fresh build of the web board, and two nodes on a
  * fake node runtime (`test/fake-runtime`): `self`, and `gpu-box`, which is
- * unreachable. Run by `playwright.config.ts`; never touches the person's own
- * config or data, and never runs the real `hc`.
+ * unreachable, checked before the server starts and then every 30 s. Run
+ * by `playwright.config.ts`; never touches the person's own config or data,
+ * and never runs the real `hc`.
  *
  * Next to it, on the following port, a fixture makes runs with fake
  * terminals for the agent page (`fixture.ts`):
@@ -45,9 +46,15 @@ const runtime = new FakeRuntime({ topology }).machine(
   "unreachable",
   "it is switched off",
 );
+const nodes = new NodesService(topology, runtime, { onError: () => {} });
+// As the engine does (`main.ts`), nodes are checked periodically; the first
+// check lands before the server answers, so `/v1/health` counts gpu-box from
+// the start (`GET /v1/nodes` only reads the last check's readiness, D89).
+nodes.start();
+await nodes.check();
 const server = startServer({
   store,
-  nodes: new NodesService(topology, runtime, { onError: () => {} }),
+  nodes,
   humanToken: E2E_TOKEN,
   bind: `127.0.0.1:${port}`,
   web: await buildWebBundle(),
@@ -126,6 +133,7 @@ const fixture = Bun.serve({
 });
 
 async function shutdown(): Promise<void> {
+  nodes.stop();
   fixture.stop(true);
   await seeder.stop();
   await server.stop();
