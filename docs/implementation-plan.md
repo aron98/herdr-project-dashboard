@@ -244,7 +244,8 @@ sequenceDiagram
 - Nodes and roles (§4.3), the node runtime interface with its herdr-core
   implementation (§4.4), reachability checks, `GET /v1/nodes`.
 - Agent profiles, prompt templates, task delivery (`argv`, `send`).
-- Node choice (§7.3), capacity (§7.4), checkout preparation (§7.5).
+- Node choice (§7.3), with node capabilities and the project's, ticket's
+  and profiles' requirements; capacity (§7.4), checkout preparation (§7.5).
 - Runs: start, labels, run tokens, tracking via `hc events`, stop grace,
   reconciliation, restart and cancel.
 - `board submit`; actor `agent` for transitions.
