@@ -120,7 +120,12 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
     return () => document.removeEventListener("keydown", onKey);
   }, [accept]);
   // Accepted or discarded elsewhere: the engine answers 404 (§3.1 Draft view).
-  const gone = resource.error?.status === 404;
+  // A draft never comes back, so it stays gone: a later load that fails
+  // otherwise (a browser that cancels the page's requests as it leaves, as
+  // WebKit does before `beforeunload`) mustn't bring back its edits' guard.
+  const goneOnce = useRef(false);
+  if (resource.error?.status === 404) goneOnce.current = true;
+  const gone = goneOnce.current;
   // The guard asks only while the tree, and with it the question, is shown:
   // once the draft is accepted, discarded or gone, the edits have nowhere to
   // go and leaving is free.
