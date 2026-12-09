@@ -1706,21 +1706,28 @@ export class Store {
 
   /**
    * Reads a project's review rounds and human decisions again; each ticket
-   * whose rounds or decisions changed goes to the feed.
+   * whose rounds or decisions changed goes to the feed. Everything is read
+   * first and then swapped in at once, with the changes recorded, so no
+   * reader sees new reviews before the feed names them, or their problems
+   * gone while the files are read.
    */
   private async reloadReviews(slug: string): Promise<void> {
     const records = this.records.get(slug);
     if (!records) return;
+    const problems: StoreProblem[] = [];
+    const report = (p: StoreProblem) => problems.push(p);
+    const reviews = await loadReviews(this.folder, slug, report);
+    const decisions = await loadDecisions(this.folder, slug, report);
     this.clearProblems(`${PROJECTS_DIR}/${slug}/${REVIEWS_DIR}/`);
+    for (const p of problems) this.addProblem(p);
     const byTicket = (list: readonly { ticket: string }[]) => {
       const map = new Map<string, string>();
       for (const r of list) map.set(r.ticket, `${map.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
       return map;
     };
     const before = byTicket([...records.reviews, ...records.decisions]);
-    const report = (p: StoreProblem) => this.addProblem(p);
-    records.reviews = await loadReviews(this.folder, slug, report);
-    records.decisions = await loadDecisions(this.folder, slug, report);
+    records.reviews = reviews;
+    records.decisions = decisions;
     const after = byTicket([...records.reviews, ...records.decisions]);
     const keys = new Set([...before.keys(), ...after.keys()]);
     for (const key of [...keys].sort()) {
@@ -1730,13 +1737,16 @@ export class Store {
     }
   }
 
-  /** Reads a project's drafts again. */
+  /** Reads a project's drafts again; swapped in at once, as {@link reloadReviews} does. */
   private async reloadDrafts(slug: string): Promise<void> {
     const records = this.records.get(slug);
     if (!records) return;
+    const problems: StoreProblem[] = [];
+    const drafts = await loadDrafts(this.folder, slug, (p) => problems.push(p));
     this.clearProblems(`${PROJECTS_DIR}/${slug}/${DRAFTS_DIR}/`);
+    for (const p of problems) this.addProblem(p);
     const before = new Map(records.drafts.map((d) => [d.id, JSON.stringify(d)]));
-    records.drafts = await loadDrafts(this.folder, slug, (p) => this.addProblem(p));
+    records.drafts = drafts;
     const after = new Map(records.drafts.map((d) => [d.id, JSON.stringify(d)]));
     for (const id of [...new Set([...before.keys(), ...after.keys()])].sort()) {
       if (before.get(id) !== after.get(id))
