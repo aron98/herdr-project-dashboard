@@ -96,10 +96,9 @@ test("shows the default workflow as a graph and as lists, read-only", async ({ p
 
   // Read-only: nothing to edit or save, and the way back to the board.
   await expect(page.locator(".workflow").getByRole("button")).toHaveCount(0);
-  await expect(page.getByRole("link", { name: `← ${slug}` })).toHaveAttribute(
-    "href",
-    `/projects/${slug}`,
-  );
+  await expect(
+    page.getByTestId("breadcrumb").getByRole("link", { name: slug, exact: true }),
+  ).toHaveAttribute("href", `/projects/${slug}`);
 });
 
 test("follows a change to the workflow without a reload", async ({ page, request }) => {

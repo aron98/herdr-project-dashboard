@@ -32,6 +32,7 @@ import {
 } from "@herdr-board/core/ticket-dialog";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { send } from "./api.ts";
+import { useCrumbFacts } from "./breadcrumb.tsx";
 import { LeaveConfirm, useLeaveGuard } from "./leave.tsx";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
@@ -49,6 +50,7 @@ type Outcome = { kind: "accepted"; text: string; keys: string[] } | { kind: "dis
 export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
   const resource = useResource<{ draft: Draft }>(draftApiPath(id), revision, onSessionEnded);
   const stored = resource.data?.draft ?? null;
+  useCrumbFacts(stored?.project);
   const [edited, setEdited] = useState<DraftTicket[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [problems, setProblems] = useState<Map<string, string[]>>(new Map());
@@ -184,9 +186,6 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
   return (
     <div class="draft-page" data-testid="draft">
       <header class="ticket-head">
-        <a class="ticket-project" href={boardPath(stored.project)}>
-          {stored.project}
-        </a>
         <h1>Draft</h1>
       </header>
       <Markdown source={stored.prompt} class="prompt" />

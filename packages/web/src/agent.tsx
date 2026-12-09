@@ -6,10 +6,12 @@
  * detaches; the agent keeps running.
  */
 import type { AttachReady } from "@herdr-board/core";
+import { ticketPath as ticketApiPath } from "@herdr-board/core/ticket-dialog";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type AttachClient, type AttachEnd, type AttachState, browserAttach } from "./attach.ts";
+import { useCrumbFacts } from "./breadcrumb.tsx";
 import { BAR_KEYS, barPress, withCtrl } from "./keys.ts";
-import { ticketPath } from "./routes.ts";
+import { useResource } from "./resource.ts";
 import type { TerminalView } from "./terminal.ts";
 
 export interface AgentPageProps {
@@ -106,6 +108,15 @@ export function AgentPage({ run, onSessionEnded }: AgentPageProps) {
 
   useVisualViewportHeight();
 
+  // The breadcrumb: the run's ticket, once attached, and that ticket's project.
+  const ticket = info?.ticket ?? null;
+  const detail = useResource<{ project: string }>(
+    ticket === null ? null : ticketApiPath(ticket),
+    0,
+    onSessionEnded,
+  );
+  useCrumbFacts(detail.data?.project, ticket);
+
   const press = (key: (typeof BAR_KEYS)[number]["key"]) => {
     const terminal = view.current;
     const pressed = barPress(key, {
@@ -120,7 +131,6 @@ export function AgentPage({ run, onSessionEnded }: AgentPageProps) {
     <main class="agent" data-testid="agent">
       <div class="agent-head">
         <h1>Agent</h1>
-        {info?.ticket && <a href={ticketPath(info.ticket, "runs")}>{info.ticket}</a>}
         <span class="agent-status" role="status" data-testid="agent-status">
           {problem ?? statusText(state)}
         </span>

@@ -35,7 +35,7 @@ import {
   toggled,
 } from "./board.ts";
 import type { Notice } from "./inbox.ts";
-import { agentPath, boardPath, homePath, ticketPath, workflowPath } from "./routes.ts";
+import { agentPath, homePath, ticketPath, workflowPath } from "./routes.ts";
 
 /** How far, in px, a press moves before it is a drag (a click otherwise). */
 const DRAG_THRESHOLD = 4;
@@ -46,26 +46,14 @@ const PHONE_QUERY = "(max-width: 639px)";
 
 export interface BoardPageProps {
   project: string;
-  /** The projects to switch between, once known. */
-  projects: readonly string[] | null;
   /** Goes up with every change the feed reports. */
   revision: number;
   now: Date;
   toast: (notice: Notice) => void;
-  /** Goes to an address of the board without a reload. */
-  navigate: (href: string) => void;
   onSessionEnded: () => void;
 }
 
-export function BoardPage({
-  project,
-  projects,
-  revision,
-  now,
-  toast,
-  navigate,
-  onSessionEnded,
-}: BoardPageProps) {
+export function BoardPage({ project, revision, now, toast, onSessionEnded }: BoardPageProps) {
   const { board, error, missing, reload } = useBoard(project, revision, onSessionEnded);
   const phone = useMediaQuery(PHONE_QUERY);
   const [filterText, setFilterText] = useState("");
@@ -110,11 +98,9 @@ export function BoardPage({
     <div class="board-page">
       <Toolbar
         project={project}
-        projects={projects}
         filterText={filterText}
         setFilterText={setFilterText}
         view={view}
-        navigate={navigate}
       />
       {error && (
         <p role="alert" class="problem">
@@ -276,42 +262,21 @@ function useCollapsedLanes(project: string): [ReadonlySet<string>, (lanes: Set<s
 
 // ── Toolbar ───────────────────────────────────────────────────────────────────
 
+/** The board's tools; the breadcrumb above switches projects (§3.4). */
 function Toolbar({
   project,
-  projects,
   filterText,
   setFilterText,
   view,
-  navigate,
 }: {
   project: string;
-  projects: readonly string[] | null;
   filterText: string;
   setFilterText: (text: string) => void;
   view: BoardView | null;
-  navigate: (href: string) => void;
 }) {
-  const choices =
-    projects === null || projects.includes(project) ? projects : [project, ...projects];
   return (
     <div class="board-toolbar">
       <h1>{project}</h1>
-      {choices !== null && choices.length > 1 && (
-        <select
-          aria-label="Project"
-          value={project}
-          onChange={(event) => {
-            const next = event.currentTarget.value;
-            if (next !== project) navigate(boardPath(next));
-          }}
-        >
-          {choices.map((slug) => (
-            <option key={slug} value={slug}>
-              {slug}
-            </option>
-          ))}
-        </select>
-      )}
       <input
         type="search"
         class="board-filter"

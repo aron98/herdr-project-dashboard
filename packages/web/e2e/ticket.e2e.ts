@@ -10,6 +10,8 @@ import {
   browserDialogs,
   createProject,
   createTicket,
+  crumb,
+  crumbLink,
   expectNoSidewaysScroll,
   isPhone,
   open,
@@ -48,7 +50,7 @@ test("details: the body as markdown without raw HTML; edit, save and revert", as
   const ticket = page.getByTestId("ticket");
   await expect(ticket.getByRole("heading", { level: 1 })).toContainText("Show the pulse");
   await expect(page.getByTestId("status")).toHaveText("todo");
-  await expect(ticket.getByRole("link", { name: slug })).toHaveAttribute(
+  await expect(crumb(page).getByRole("link", { name: slug, exact: true })).toHaveAttribute(
     "href",
     `/projects/${slug}`,
   );
@@ -276,8 +278,7 @@ test("leaving with unsaved edits asks on the page first", async ({ page, request
   const key = await createTicket(request, slug, { title: "Keep my edits", body: "Body" });
   await signIn(page);
   await open(page, `/tickets/${key}`);
-  const ticket = page.getByTestId("ticket");
-  const project = ticket.getByRole("link", { name: slug });
+  const project = crumbLink(page, slug);
   const title = page.getByLabel("Title");
   const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
 
@@ -405,7 +406,7 @@ test("the decisions show only in a review state; a typed comment asks before lea
   await expect(comment).toHaveValue("Half a thought");
 
   // Leaving the page asks in the decision box; Stay keeps the comment.
-  const project = page.getByTestId("ticket").getByRole("link", { name: slug });
+  const project = crumbLink(page, slug);
   await project.click();
   await expect(page.locator(".decision").getByRole("alertdialog")).toContainText(
     "Leave without sending your comment?",
@@ -476,7 +477,7 @@ test("a ticket that can't be loaded keeps its edits and still asks", async ({ pa
   await expect(title).toHaveValue("Hard to read, edited");
 
   // The question shows in the save bar, on every tab.
-  const project = page.getByTestId("ticket").getByRole("link", { name: slug });
+  const project = crumbLink(page, slug);
   for (const tab of ["Details", "Review", "History"]) {
     await page.getByRole("link", { name: new RegExp(`^${tab}`) }).click();
     await project.click();
@@ -503,7 +504,7 @@ test("a comment for a ticket decided elsewhere doesn't ask before leaving", asyn
   await page.getByLabel("Comment").fill("Half a thought");
   // On another tab, the comment still asks while it can be sent.
   await page.getByRole("link", { name: /^History/ }).click();
-  const project = page.getByTestId("ticket").getByRole("link", { name: slug });
+  const project = crumbLink(page, slug);
   await project.click();
   await expect(question).toBeVisible();
   await question.getByRole("button", { name: "Stay" }).click();

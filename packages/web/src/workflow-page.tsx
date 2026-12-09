@@ -7,7 +7,7 @@
  */
 import { Fragment } from "preact";
 import { useResource } from "./resource.ts";
-import { boardPath, homePath } from "./routes.ts";
+import { homePath } from "./routes.ts";
 import {
   ACTOR_NAMES,
   type ArrowView,
@@ -46,9 +46,6 @@ export function WorkflowPage({ project, revision, onSessionEnded }: WorkflowPage
   const view = data === null ? null : workflowView(data);
   return (
     <div class="workflow">
-      <nav class="crumbs">
-        <a href={boardPath(project)}>← {project}</a>
-      </nav>
       <h1>Workflow</h1>
       {error && (
         <p role="alert" class="problem">
