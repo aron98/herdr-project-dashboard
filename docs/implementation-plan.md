@@ -437,7 +437,8 @@ without the terminal view.
   and `--effort`, or, with `sandbox = "none"`, to Claude Code as its own
   flags.
 - Validation and `board doctor`: omac-herdr version, `board-bridge` installed
-  on the run's node.
+  on the run's node; `board doctor` runs them through `POST /v1/nodes/check`
+  (D111).
 
 **Done when:** a ticket is implemented and reviewed by agents running in omac
 sandboxes, with the model chosen per profile; the sandbox never contains the
@@ -512,8 +513,8 @@ config files, can also be done in the web board and the Herdr mods (spec
   writes that keep the file's comments and order; the copy of `config.toml`
   committed to the data folder's history; watching `config.toml` and
   applying changes without a restart where §12.5 says so; node checks after
-  a node's change and `POST /v1/nodes/check`; the omac checks of `board
-  doctor` among a node's warnings (spec §7.9); `restart_pending`, for
+  a node's change; the omac checks of `board doctor` among a node's
+  warnings (spec §7.9); `restart_pending`, for
   hand edits of the settings that stay in files too, and `check_pending`,
   with a `nodes` change on the feed when a check starts and ends; refusing
   to remove a node a project's `clone` names (M14.2).

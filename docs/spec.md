@@ -2398,7 +2398,8 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   on an exchange the engine doesn't answer within 10 seconds, trying 3
   times, so a hung engine leaves the agent with `bridge_unavailable`
   instead of a sidecar that never serves; a refusal after a try that got
-  no answer says that try may have spent the code.
+  no answer (timed out or aborted, not one that couldn't connect) says
+  that try may have spent the code.
 - The sidecar is a client of the engine like `board` and speaks the
   contract of the checkout it was built from (§4.6): it sends its own
   `Board-Contract` on every request, the code exchange included, and
@@ -2418,7 +2419,9 @@ if omac-herdr is missing or older than 0.5.0 (the first version with `--model`
 and `--effort`), or `board-bridge` isn't installed on the run's node. `board
 doctor` checks all three. The engine looks with the environment herdr-core
 runs programs with on the node: `omac-herdr` must be on its `PATH`; its
-version is the `herdr-plugin.toml` of the checkout its wrapper runs, else,
+version is the `version` in the top-level table of the `herdr-plugin.toml`
+of the checkout its wrapper runs (a pre-release of 0.5.0, such as
+`0.5.0-rc1`, is older than 0.5.0), else,
 when that can't be read, whether `omac-herdr start --help` lists `--model`
 and `--effort`; `board-bridge` is installed when omac's skill store holds a
 registered snapshot of it with its built binary
@@ -4197,7 +4200,7 @@ with the author `human`:
   unfinished `omac` run (§7.9), and answers `{ token }`, the run's token. A
   code works once: a wrong, used or expired code, an unknown run or a
   finished run is a 403 `bridge_code_refused`, always with the same message
-  (§13.2).
+  (§13.2). A body over 1 KiB is a 413 `payload_too_large`, read no further.
 - `PATCH /v1/tickets/:key` takes the editable fields; `null` clears one. A
   ticket's state changes only through its transition.
 - A ticket that breaks a rule of §5.2 (a field, a parent that isn't a
