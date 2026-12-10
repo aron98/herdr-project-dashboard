@@ -22,8 +22,9 @@ case "$1" in
   --version) echo "hc 0.1.23" ;;
   machine)
     case "$2" in
-      ls) printf '{"machines":['; sep=""; [ -f "$names" ] && while read -r n; do printf '%s{"name":"%s"}' "$sep" "$n"; sep=","; done < "$names"; echo ']}' ;;
-      add) echo "$*" >> "$HOME/.hc-log"; echo "$4" >> "$names" ;;
+      ls) printf '{"machines":['; sep=""; [ -f "$names" ] && while read -r n t; do printf '%s{"name":"%s","target":"%s"}' "$sep" "$n" "$t"; sep=","; done < "$names"; echo ']}' ;;
+      add) echo "$*" >> "$HOME/.hc-log"; echo "$4 $5" >> "$names" ;;
+      rm) echo "$*" >> "$HOME/.hc-log"; grep -v "^$3 " "$names" > "$names.new"; mv "$names.new" "$names" ;;
     esac ;;
 esac
 `;
@@ -496,6 +497,42 @@ describe("board nodes add --tunnel", () => {
     expect(await Bun.file(join(worker, ".ssh", "board-tunnel-engine")).exists()).toBe(false);
     // Again: board is on the PATH there now (the .bashrc line), nothing is asked.
     const again = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    expect(again.asked).toEqual([]);
+  });
+
+  test("a machine known under another target is shown with both, and replaced only with a yes", async () => {
+    // First without a tunnel: herdr-core reaches the worker as gpu-box.
+    await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    expect(await read(join(control, ".hc-names"))).toBe("gpu-box gpu-box\n");
+    const port = tunnelPort("gpu-box");
+    const tunnelTarget = `${USER}@127.0.0.1:${port}`;
+
+    const declined = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin],
+      (q) => !q.startsWith("Replace gpu-box"),
+    );
+    expect(declined.code).toBe(0);
+    expect(declined.asked).toContain("Replace gpu-box in the control node's herdr-core?");
+    const text = declined.out.join("\n");
+    expect(text).toContain(
+      `herdr-core on the control node knows gpu-box as gpu-box, but this run reaches it as ${tunnelTarget}.`,
+    );
+    expect(text).toContain(
+      `    hc machine rm 'gpu-box'\n    hc machine add --name 'gpu-box' '${tunnelTarget}'`,
+    );
+    expect(await read(join(control, ".hc-names"))).toBe("gpu-box gpu-box\n");
+    expect(text).toMatch(/\d+ step\(s\) left to do by hand/);
+
+    const replaced = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(replaced.code).toBe(0);
+    expect(await read(join(control, ".hc-names"))).toBe(`gpu-box ${tunnelTarget}\n`);
+    expect((await read(join(control, ".hc-log"))).trim().split("\n").slice(-2)).toEqual([
+      "machine rm gpu-box",
+      `machine add --name gpu-box ${tunnelTarget}`,
+    ]);
+
+    // Again: the same target, nothing is asked.
+    const again = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
     expect(again.asked).toEqual([]);
   });
 

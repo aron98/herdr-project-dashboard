@@ -1476,7 +1476,12 @@ computer when the engine runs here.
    (running `nodes add` again once the tunnel is made), since herdr-core
    and the engine would get a worker they can't reach.
 3. **The control node:** `hc machine add --name <name> <target>` (`<target>`
-   is `--ssh`, or `<user>@127.0.0.1:<port>` through a tunnel), and the
+   is `--ssh`, or `<user>@127.0.0.1:<port>` through a tunnel); a machine of
+   that name with another target (its `--ssh` one, before a tunnel; a
+   missing user is the control node's, a missing port 22) is shown with
+   both and replaced (`hc machine rm`, then `add`; its terminals keep
+   running) with the person's yes, and one reached through `--via` is kept;
+   and the
    worker's section appended to its config: `[nodes.<name>]` with `roles =
    ["worker"]`, `runtime = "<name>"` and, through a tunnel, `engine_url =
    "http://127.0.0.1:<api port>"`. A config that declares no control node

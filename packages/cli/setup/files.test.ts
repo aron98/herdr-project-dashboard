@@ -19,6 +19,7 @@ import {
   nodeSection,
   PATH_LINE,
   restrictedKey,
+  sameSshTarget,
   startTunnelScript,
   systemdTunnelUnit,
   type Tunnel,
@@ -255,6 +256,14 @@ describe("nodeSection", () => {
     });
     expect(same?.config).toBe(update?.config);
     expect(updateNodeSection(config, { name: "build-vm", runtime: "build-vm" })).toBeUndefined();
+  });
+
+  test("sameSshTarget fills in the user and port 22, and compares the rest", () => {
+    expect(sameSshTarget("patika", "dev@patika", "dev")).toBe(true);
+    expect(sameSshTarget("dev@patika:22", "patika", "dev")).toBe(true);
+    expect(sameSshTarget("gpu-box", "dev@127.0.0.1:20001", "dev")).toBe(false);
+    expect(sameSshTarget("dev@127.0.0.1:20001", "dev@127.0.0.1:20002", "dev")).toBe(false);
+    expect(sameSshTarget("patika", "other@patika", "dev")).toBe(false);
   });
 
   test("hasNodeSection finds [nodes.<name>] and its quoted form only", () => {

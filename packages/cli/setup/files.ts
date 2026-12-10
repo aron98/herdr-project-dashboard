@@ -342,6 +342,20 @@ function rolesOf(body: string[], at: number): string[] {
   return [...text.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => (m[1] ?? m[2]) as string);
 }
 
+/**
+ * Whether two SSH targets (`host`, `user@host`, `user@host:port`) name the
+ * same login: a missing user is `user` (as ssh fills it in), a missing port
+ * 22. A `Host` of `~/.ssh/config` compares by its name.
+ */
+export function sameSshTarget(a: string, b: string, user: string): boolean {
+  const normal = (target: string) => {
+    let t = target.trim();
+    if (!t.includes("@") && user) t = `${user}@${t}`;
+    return t.replace(/:22$/, "");
+  };
+  return normal(a) === normal(b);
+}
+
 /** The line that puts `~/.local/bin` on the `PATH` of non-interactive shells too. */
 export const PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"  # added by board (spec §4.6)';
 

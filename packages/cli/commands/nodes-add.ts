@@ -43,6 +43,7 @@ import {
   nodeAddition,
   PATH_LINE,
   restrictedKey,
+  sameSshTarget,
   startTunnelScript,
   type Tunnel,
   tunnelKeyPath,
@@ -103,7 +104,8 @@ interface ControlFacts {
   hcVersion: string;
   /** Its SSH public key (`~/.ssh/id_*.pub`), for the worker's `authorized_keys`. */
   publicKey: string;
-  machines: { name: string; target: string }[];
+  /** herdr-core's machines there; `via`: reached through a command rather than ssh. */
+  machines: { name: string; target: string; via: boolean }[];
   configText: string;
   global: GlobalConfig;
 }
@@ -286,13 +288,13 @@ cat "$HOME/${CONFIG}" 2>/dev/null || true
       `the engine's config on ${control.name} (~/${CONFIG}) isn't valid: ${parsed.issues.map((i) => i.message).join("; ")}`,
     );
   }
-  let machines: { name: string; target: string }[] = [];
+  let machines: ControlFacts["machines"] = [];
   try {
     const list = JSON.parse(head.get("machines") || "{}") as {
-      machines?: { name?: string; target?: string }[];
+      machines?: { name?: string; target?: string; via?: boolean }[];
     };
     machines = (list.machines ?? [])
-      .map((m) => ({ name: m.name ?? "", target: m.target ?? "" }))
+      .map((m) => ({ name: m.name ?? "", target: m.target ?? "", via: m.via === true }))
       .filter((m) => m.name);
   } catch {}
   return {
@@ -824,8 +826,15 @@ async function addToControl(
   asker: Asker,
 ): Promise<boolean> {
   const add = `hc machine add --name ${shQuote(name)} ${shQuote(target)}`;
-  if (c.machines.some((m) => m.name === name)) {
-    asker.say(`herdr-core on the control node knows ${name} already.`);
+  const known = c.machines.find((m) => m.name === name);
+  if (known && (known.via || !known.target || sameSshTarget(known.target, target, c.user))) {
+    asker.say(
+      known.via
+        ? `herdr-core on the control node knows ${name} already, reached through a command (--via); it is kept.`
+        : `herdr-core on the control node knows ${name} already.`,
+    );
+  } else if (known) {
+    await replaceMachine(name, known.target, target, control, asker);
   } else if (
     await asker.confirm(
       `Add ${name} to the control node's herdr-core?`,
@@ -869,6 +878,39 @@ async function addToControl(
   );
   asker.say(`Added [nodes.${name}].`);
   return true;
+}
+
+/**
+ * herdr-core on the control node knows the worker under another target (an
+ * `--ssh` one, say, now that it is reached through a tunnel): both are
+ * shown, and it is replaced (`hc machine rm`, then `add`) only with a yes.
+ */
+async function replaceMachine(
+  name: string,
+  was: string,
+  target: string,
+  control: Host,
+  asker: Asker,
+): Promise<void> {
+  const commands = `hc machine rm ${shQuote(name)}\nhc machine add --name ${shQuote(name)} ${shQuote(target)}`;
+  asker.say(
+    `herdr-core on the control node knows ${name} as ${was}, but this run reaches it as ${target}. Replacing it forgets the machine and adds it again; its terminals keep running there:`,
+  );
+  if (
+    !(await asker.confirm(
+      `Replace ${name} in the control node's herdr-core?`,
+      commands,
+      `on the control node: ${commands.replace("\n", " && ")}`,
+    ))
+  ) {
+    return;
+  }
+  await control.sh(
+    `PATH="$HOME/.local/bin:$PATH"\nhc machine rm ${shQuote(name)} </dev/null\nhc machine add --name ${shQuote(name)} ${shQuote(target)} </dev/null\n`,
+    "replacing the machine",
+    { timeoutMs: 180_000 },
+  );
+  asker.say(`herdr-core on the control node reaches ${name} as ${target}.`);
 }
 
 /**

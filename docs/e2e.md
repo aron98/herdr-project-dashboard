@@ -692,8 +692,9 @@ profiles configured on `homelab`. `project.toml` as in §3
       the step to do by hand; a no to a tunnel step (its key, say) leaves
       `hc machine add`, the engine's config and the restart to do (and, in
       `board setup`, the engine install) instead of offering them. A
-      `[nodes.<name>]` written before without a tunnel is shown with what
-      it would become, and replaced only with a yes. `board doctor` then
+      `[nodes.<name>]` and herdr-core machine written before without a
+      tunnel are shown with what they would become, and replaced only with
+      a yes. `board doctor` then
       shows every node ready;
       record the steps, and anything done by hand, below this item.
       `[M10-b]`
