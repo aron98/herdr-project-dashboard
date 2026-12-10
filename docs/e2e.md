@@ -792,6 +792,9 @@ providers (spec §7.11, §12.1).
 - [ ] With both subscriptions marked and the API account removed from the
       pool, the ticket waits, and the inbox shows `accounts_exhausted` with
       the earliest reset; clearing a mark starts the hand-off. `[M17-b]`
+- [ ] A review run that hits the limit while every account is marked shows
+      no `agent_stopped` item; its ticket's Runs tab says it waits for an
+      account and offers Cancel run, which drops the hand-off. `[M17-b]`
 - [ ] With `[review] model_family = "different"`, the review of a ticket
       implemented on `company` runs on the API account's provider; with
       `"any"`, on `company`. `[M17-c]`

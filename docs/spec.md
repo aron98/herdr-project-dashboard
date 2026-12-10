@@ -334,7 +334,9 @@ Tabs:
    while the ticket is in an `active` state, and only Cancel run otherwise,
    as the inbox does, unless it is `submitted` or `cancelled`, or still
    starting (no terminal yet): one that failed or stopped before it got a
-   terminal offers them too. Take over and Cancel run ask first, and the
+   terminal offers them too. A review run whose hand-off waits for an
+   account (§7.11) offers Cancel run as well, whatever the ticket's state,
+   since no inbox item stands for it. Take over and Cancel run ask first, and the
    engine's refusals are shown with their reason. Until the project's
    workflow has loaded, which says whether the ticket's state is `active`,
    the actions wait with a line saying so; if it can't be loaded, the line
@@ -2586,6 +2588,13 @@ order = ["company", "personal", "openai-api"]
   and `env` isn't used. A run on an account without `omac_profile` never
   runs in omac, and one without `env` runs outside omac with the harness's
   default credentials on the node.
+- The node check (§4.3) looks, on each worker a `sandbox = "none"` profile
+  can run on, for every account's `env` value that is a path (one starting
+  with `~` or `/`), and lists one that doesn't exist there among that node's
+  `warnings` (`GET /v1/nodes`, `board doctor`): a harness pointed at a
+  missing folder would start logged out, or on the node's default account,
+  without saying so. It doesn't make the node not ready, since runs on other
+  accounts still work there.
 
 **Tiers.** A tier says how strong a model a ticket needs: `light`, `standard`
 or `strong`. `[tiers.<tier>]` maps it to a model, and optionally a reasoning
@@ -2625,13 +2634,19 @@ the router tries only the accounts whose harness is the profile's (the base
 name of `argv[0]`) and, with `models`, that list the model; the profile's own
 `effort` goes with it. A profile that doesn't set `model` is routed, and its
 `effort` is used when the tier's entry gives none (for OpenCode, as the
-routed model's variant, §12.1). With an account pool, a routed profile with
+routed model's variant, §12.1). Since the routed account's harness may not
+be the profile's, that `effort` is checked, as a tier entry is, for the
+harness of every account the profile could be routed to (each account in
+`[pool] order` that fits its sandbox, below): one that any of them would
+refuse (for example `minimal` with a `claude` account) is rejected by config
+validation and `board doctor`, naming the profile and the account, so a
+routed run never starts only to fail in its terminal (§7.9). With an account pool, a routed profile with
 `--model` or `--effort` in its `argv` is rejected, as §12.1 rejects them next
 to `model` and `effort`: the router sets them, so `argv` can't set them too.
 
 **Routing.** A pure router (`packages/core`) takes the run's kind and tier,
 the profile, the pool and the accounts' marks (below) at the current time,
-and for a review run the family of the ticket's latest implementation run.
+and for a review run the families that wrote the code under review (below).
 It returns the first account in `[pool] order` that:
 - is **available**: no mark, or its mark's time has passed;
 - has an entry for the tier for its provider (or, for a pinned profile, takes
@@ -2640,10 +2655,18 @@ It returns the first account in `[pool] order` that:
   `none`, its harness is `claude`, since §12.1 rejects a model for OpenCode
   outside omac (its interactive interface has no `--model`, spike S7);
 - for a review run with `[review] model_family = "different"` (§8.1), has a
-  `family` other than the implementation run's. When that run has no
-  `account` (it started before the pool was configured, or there is none,
-  such as a ticket the person implemented after a take over), its family is
-  unknown and any account fits, as with `"any"`.
+  `family` other than each family that wrote the code under review: the
+  families of the ticket's implementation runs (rework and hand-offs
+  included) started since its latest submitted review, or of all of them
+  when none was submitted. After a hand-off from `company` to `openai-api`,
+  both `anthropic` and `openai` are avoided, since both wrote the branch. A
+  run without an `account` (it started before the pool was configured, or
+  the person implemented after a take over), or whose account is no longer
+  in the pool, adds no family. When no account of the pool lies outside all
+  of them, only the latest implementation run's family is avoided, so a
+  review never waits for an account that can't exist; when that family is
+  unknown too, or there is no implementation run, any account fits, as with
+  `"any"`.
 
 With the account comes the run's model and effort. The run's command is the
 profile's `argv` when its harness is the account's, and otherwise the
@@ -2684,6 +2707,14 @@ notices when an agent says its account is out.
   that saw it. Marks survive a restart of the engine; one whose time has
   passed is dropped. The person can clear a mark early
   (`POST /v1/accounts/:name/clear`, `board accounts clear <name>`).
+- **An invalid `runtime/accounts.json`** (one edited by hand, say) goes to
+  the engine's status and is never written over (§5.1, §5.6). The router
+  then reads it as holding no marks, so every account counts as available:
+  an account that is still out only shows its limit message again, which
+  marks it anew, whereas treating all as unavailable would stop every run.
+  New marks, and clears, are kept in memory only, used by the router as
+  any mark, and lost when the engine restarts, until the person fixes or
+  removes the file.
 - **Extra usage:** with `use_extra_usage = false` (the default), a harness's
   offer to go on with paid extra usage at a limit counts as the limit, and
   the engine never accepts it, so the subscription's credit buffer isn't
@@ -2717,23 +2748,28 @@ once, without the stop grace:
    waiting run shows in the `accounts_exhausted` item's list (§3.1) and on
    its ticket's Runs tab as "waiting for an account until <time>".
    Meanwhile the person can act on the stopped run as §7.8 allows for its
-   kind, from the ticket's Runs tab (ticket dialog, web Ticket page) or with
-   `board run`. The `accounts_exhausted` item has no ticket, so it offers no
-   action itself: its list opens each waiting run's ticket, and offers
-   Cancel run on a waiting planning run, which has none:
+   kind, with `board run` or in a view. No `agent_stopped` item stands for
+   it (step 1) and the `accounts_exhausted` item has no ticket, so the
+   views offer the actions here:
    - an implementation run, the ticket's latest: **restart**, **take over**
-     or **cancel run** (§7.8). A restart is routed too: while no account
-     fits it is refused with `accounts_exhausted` and nothing is ended; a
-     take over or a cancel drops the waiting hand-off.
-   - a review run or a planning run: only **cancel run**, as for any run of
-     those kinds (§7.8, §3.1). It drops the waiting hand-off: a review is
-     then not started again by itself (§8.2, D65) until the ticket enters
-     the review state again; a planning request is dropped.
+     or **cancel run** (§7.8), on the ticket's Runs tab (ticket dialog, web
+     Ticket page, §3.1), as for any latest implementation run. A restart is
+     routed too: while no account fits it is refused with
+     `accounts_exhausted` and nothing is ended; a take over or a cancel
+     drops the waiting hand-off.
+   - a review run: only **cancel run**, as for any review run (§7.8), on
+     the ticket's Runs tab, which offers it on a review run whose hand-off
+     waits (§3.1). It drops the waiting hand-off: a review is then not
+     started again by itself (§8.2, D65) until the ticket enters the review
+     state again.
+   - a planning run, which has no ticket: only **cancel run**, in the
+     `accounts_exhausted` item's list (§3.1). It drops the waiting hand-off
+     and the planning request.
 
 **Views:** the pulse's Accounts row shows marked accounts and when they
 reset (§3.1); the Runs tab of the ticket dialog and the web board's Ticket
 page show each run's account, model and tier, its hand-offs, and a hand-off
-that waits (§3.1); the settings view's and the web board's Settings page's
+that waits, with Cancel run on a review run whose hand-off waits (§3.1); the settings view's and the web board's Settings page's
 Accounts section lists the accounts in order with their marks and **Clear**,
 and edits the accounts, `[pool]` and `[tiers.*]` as other global settings
 (§3.1, §3.4, §12.5). `GET /v1/accounts` and `board accounts` give the same
@@ -2750,10 +2786,12 @@ and edits the accounts, `[pool]` and `[tiers.*]` as other global settings
   reasons to reject.
 - **Model family:** with an account pool (§7.11), `[review] model_family`
   (§12.1, §12.2) says whether a review run must use a model of another family
-  than the ticket's latest implementation run: `"different"` (the router
-  skips accounts of the implementer's family; when the implementation run
-  had no account, its family is unknown and any account fits) or `"any"`
-  (the default; the reviewer takes the first account that fits). Both are valid choices: a
+  than the runs that wrote the code under review: `"different"` (the router
+  skips accounts of every family whose implementation runs wrote the branch
+  since the latest submitted review, falling back to the latest run's family
+  alone when the pool has nothing outside them all; a run without an account
+  adds no family, §7.11) or `"any"` (the default; the reviewer takes the
+  first account that fits). Both are valid choices: a
   different family catches other mistakes, the same family keeps reviews
   running when only one provider has room.
 - The reviewer **does not see** the implementer's transcript or summary. It
@@ -3394,7 +3432,7 @@ cause is resolved:
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
-| `agent_stopped` | A `stopped` or `failed` run | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
+| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a ticket, giving the earliest reset and how many wait | Something waits for an account |
@@ -4487,7 +4525,7 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board schedule enable` / `disable` | Schedules page: a schedule's switch | Schedules view: the same |
 | `board inbox` | Home | Inbox |
 | `board inbox dismiss` | Home: Dismiss | Inbox: Dismiss |
-| `board run restart` / `cancel` / `take-over` | Home and Ticket's Runs tab | Inbox and the ticket dialog's Runs tab |
+| `board run restart` / `cancel` / `take-over` | Home (also a waiting planning run's Cancel run in the `accounts_exhausted` item) and Ticket's Runs tab | Inbox (the same) and the ticket dialog's Runs tab |
 | `board attach` | Agent page | Go to agent |
 | `board accounts` / `board accounts clear` | Settings: Accounts, with Clear; Home: the Accounts row | Settings view: Accounts, with Clear; the pulse drawer's Accounts row |
 | `board workflow show` | Workflow page | Workflow editor |

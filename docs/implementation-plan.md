@@ -554,7 +554,7 @@ account when a usage limit is reached (spec §7.11).
   `accounts_exhausted` inbox item, `GET /v1/accounts`,
   `POST /v1/accounts/:name/clear` and `board accounts`.
 - Views: each run's account, model and tier and a waiting hand-off in the
-  Runs tab; the pulse's Accounts row with marked accounts and their reset
+  Runs tab, with Cancel run on a review run whose hand-off waits; the pulse's Accounts row with marked accounts and their reset
   times; the `accounts_exhausted` item's list; the Accounts page of the
   settings view and the web board's Settings page (marks with Clear, and
   the accounts, `[pool]` and `[tiers.*]` edited as other settings); the
