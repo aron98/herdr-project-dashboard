@@ -3059,7 +3059,7 @@ the nodes and the agent profiles) and each project's settings (§12.2,
 `[integrate]`, `[review]`, `[cleanup]`, the clones and the project's
 profiles included) can be read and edited in the web board (§3.4) and the
 mods (§3.1), through the API (§13.3). The files stay the source of truth:
-the views are another way to write them (D?).
+the views are another way to write them (D102).
 
 **Writing a setting:**
 - Each change is validated exactly as the engine validates the file when it
@@ -3694,7 +3694,7 @@ planning run; `board draft show <id>` prints a draft as a checkbox tree,
 `board draft accept <id>` accepts it (with `--file`, the edited tickets of
 that file), and `board draft discard <id>` discards it (§9.1).
 
-**Every action in the views (D?).** Each `board` command that acts on the
+**Every action in the views (D102).** Each `board` command that acts on the
 board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 
 | Command | Web board | Mods |
