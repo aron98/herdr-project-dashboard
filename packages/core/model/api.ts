@@ -42,6 +42,15 @@ const inboxChange = z.strictObject({
   kind: z.literal("inbox"),
 });
 
+/** `config.toml` changed, through the API or by hand (§12.5). Views reload the settings. */
+const settingsChange = z.strictObject({
+  kind: z.literal("settings"),
+});
+/** A node check after a node's change, or one asked for, started or ended (§4.3, §12.5). */
+const nodesChange = z.strictObject({
+  kind: z.literal("nodes"),
+});
+
 /** What changed; views reload the thing named. More kinds come with later milestones. */
 export const ChangeSubjectSchema = z.discriminatedUnion("kind", [
   ticketChange,
@@ -49,6 +58,8 @@ export const ChangeSubjectSchema = z.discriminatedUnion("kind", [
   projectChange,
   draftChange,
   inboxChange,
+  settingsChange,
+  nodesChange,
 ]);
 export type ChangeSubject = z.infer<typeof ChangeSubjectSchema>;
 
@@ -64,6 +75,8 @@ export const ChangeSchema = z.discriminatedUnion("kind", [
   projectChange.extend(changeFields),
   draftChange.extend(changeFields),
   inboxChange.extend(changeFields),
+  settingsChange.extend(changeFields),
+  nodesChange.extend(changeFields),
 ]);
 export type Change = z.infer<typeof ChangeSchema>;
 
@@ -152,7 +165,7 @@ export type AttachReady = z.infer<typeof AttachReadySchema>;
 
 /** A file the engine couldn't load (§5.6). */
 export const InvalidFileSchema = z.strictObject({
-  /** Relative to the data folder, except the global `workflow.toml`'s. */
+  /** Relative to the data folder, except the global `workflow.toml`'s and `config.toml`'s. */
   path: z.string().min(1),
   message: z.string(),
   /** The field, as a dotted path, if the problem is in one. */
@@ -167,6 +180,17 @@ export const UnreachableNodeSchema = z.strictObject({
   message: z.string(),
 });
 export type UnreachableNode = z.infer<typeof UnreachableNodeSchema>;
+
+/**
+ * A setting written but not yet in use (§12.5): it waits for the engine's
+ * next start. `running` is the value in use, `file` the one written.
+ */
+export const RestartPendingSchema = z.strictObject({
+  setting: z.string().min(1),
+  running: z.unknown(),
+  file: z.unknown(),
+});
+export type RestartPending = z.infer<typeof RestartPendingSchema>;
 
 export const HEALTH_STATUSES = ["ok", "degraded"] as const;
 export const NODE_REACHABILITIES = ["unknown", "checked"] as const;
@@ -188,6 +212,8 @@ export const HealthSchema = z.strictObject({
     invalid_files: z.array(InvalidFileSchema),
     unreachable_nodes: z.array(UnreachableNodeSchema),
   }),
+  /** Settings written but not yet in use (§12.5); not a problem. Older engines leave it out. */
+  restart_pending: z.array(RestartPendingSchema).optional(),
 });
 export type Health = z.infer<typeof HealthSchema>;
 

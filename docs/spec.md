@@ -3979,7 +3979,11 @@ the views are another way to write them (D102).
   its comments, order and layout. A setting removed goes with the comment on
   its line; a new one goes at the end of its table, a new table at the end
   of the file. Agent profiles are replaced as a whole (§12.2), so a profile
-  is written as one table.
+  is written as one table. A value written over several lines (an array)
+  is written again as a whole when it changes, without the comments inside
+  it. Should a change not fit the file as it is written, the file is written
+  afresh, without its comments, and the write's answer says so in its
+  `warnings` (§13.3); the earlier text stays in the history.
 - Every write is committed to the data folder's history with the author
   `human` (§5.6). `config.toml` lives outside the data folder, so the engine
   keeps a copy of it at `config/config.toml` in the data folder and commits
@@ -3991,7 +3995,15 @@ the views are another way to write them (D102).
   write through the API, including the settings that stay in files, which
   wait for the next start (below); an invalid one is reported in its status
   (`invalid_files`, with the file's full path) and the engine keeps the
-  settings it had. `project.toml` is reloaded as before (§5.6).
+  settings it had. A hand edit the API would refuse with `invalid_workflow`
+  (it takes away a profile a project's workflow needs) is invalid too, its
+  problem naming the project and the profile. A write follows a symbolic
+  link to the file it names and keeps the file's mode; a temporary file a
+  write cut short left beside it is removed at start-up. When `config.toml`
+  is a symbolic link, the engine also looks at the file it names every
+  second (an edit there raises no event where the link is), so a hand edit
+  through the link is applied as any other. `project.toml` is
+  reloaded as before (§5.6).
 - **Conflicts:** every read of a file's settings carries its `version`, a
   hash of the file's bytes, and every write sends the version it was based
   on. When the file changed in between (a hand edit, another view), the
@@ -4011,7 +4023,7 @@ the views are another way to write them (D102).
 
 | Settings | Takes effect |
 |---|---|
-| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `keep_worktrees`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
+| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
 | Agent profiles, the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
 | `allow_public_bind` | At the next start of the engine. |
@@ -4024,7 +4036,10 @@ listed under `restart_pending`, and the engine keeps running with the value
 it started with. A hand edit of a project's `key_prefix` makes its
 `project.toml` invalid (`invalid_files`, "key_prefix can't change"): the
 engine keeps the settings it had for the project until the old prefix is
-back.
+back. A prefix changed while the engine was stopped is caught at its next
+start by the tickets' keys (when no ticket file's key begins with the new
+prefix and those that are keys all begin with one other), and the project
+isn't loaded until the old prefix is back.
 
 A setting that needs a restart is written (through the API only
 `allow_public_bind`; the others by hand), and the engine keeps running
@@ -4040,10 +4055,14 @@ node while its state is `unknown` (§13.3). A node can't be removed while
 runs are unfinished on it, nor while a project's `project.toml` has a
 `[nodes.<name>] clone` for it (the node's page names those projects; the
 entry is removed in each project's settings first), and a node named by
-`default_node` (global or a project's) only together with that setting. A
+`default_node` only together with that setting (the global one in the same
+change; a project's is changed first, in that project's settings, and the
+node's removal is refused with `node_in_use` until then, §13.3). A
 node removed from `config.toml` by hand while a project still has a
 `clone` for it leaves that entry unused, and the project's problems in
-`/v1/health` name it until it is removed.
+`/v1/health` name it until it is removed (`invalid_files`, the project's
+`project.toml` with the field `nodes.<name>`; the rest of its settings stay
+in use).
 
 **Stays in files.** These settings are shown in the views, read-only, with
 the file and line to change and why:
@@ -4256,7 +4275,10 @@ with the author `human`:
   Settings that would make the workflow invalid (an effect's profile
   removed) are a 400 `invalid_workflow`. The engine changes only the
   settings the patch names and keeps the rest of `project.toml` as it is
-  written, comments included (§12.5).
+  written, comments included (§12.5). A `default_node` or `[nodes.<name>]`
+  in the patch naming a node `config.toml` doesn't declare isn't refused:
+  the answer's `warnings` list it, `{ field, message }`, and no run is
+  placed there until the node is declared.
 - `GET /v1/settings` answers `{ file, version, settings, effective, sources,
   restart_pending }`: the path of `config.toml`, its version (§12.5), the
   settings the file sets, the effective settings (with the built-in
@@ -4281,16 +4303,29 @@ with the author `human`:
     `details.problems` list `{ field, message }`, `field` the setting's
     dotted path (`nodes.gpu-box.max_agents`); a setting that stays in files
     (§12.5) is a 400 `not_editable` naming it; a profile an effect of a
-    project's workflow needs, removed, a 400 `invalid_workflow`.
+    project's workflow needs, removed, a 400 `invalid_workflow`. Only the
+    problems the patch itself makes count: a workflow already invalid
+    doesn't refuse an unrelated change.
   - A change to an elevated setting (§12.5) whose dotted path isn't in
     `confirm` is a 409 `confirmation_required` whose details list the
-    `settings` to confirm; nothing changes.
-  - Removing a node with unfinished runs, or one a project's
-    `[nodes.<name>] clone` names, is a 409 `node_in_use` with `{ node, runs,
-    projects }` (the projects with such an entry).
+    `settings` to confirm; nothing changes. The bare merge patch that
+    `PATCH /v1/projects/:slug` also takes can't carry `confirm`, so a
+    change to an elevated setting needs the `{ patch, confirm }` form
+    (`version` may be left out of it there).
+  - Removing a node with unfinished runs, one a project's `[nodes.<name>]
+    clone` names, or one a project's `default_node` names, is a 409
+    `node_in_use` with `{ node, runs, projects }` (`projects`: those with
+    such an entry or such a `default_node`); the project's setting is
+    changed first. (The global `default_node` changes in the same patch as
+    the node.)
   - `dry_run: true` validates and answers as a write would, with `changes`
     and the `diff` of the file's text (unified), and writes nothing; a
-    conflict, a problem or a missing confirmation answers as above.
+    conflict, a problem or a missing confirmation answers as above. Its
+    `version` is the file's current one, since nothing was written: the
+    real write sends that.
+  - `warnings` lists, as `{ field?, message }`, what the view should say
+    about a write that stands: the file written afresh because the change
+    couldn't be placed in its text (§12.5).
   - `config.toml` that is invalid on disk is a 409 `invalid_file`; the view
     says to fix it by hand first.
 - `GET /v1/settings/schema` answers `{ settings }`, one entry per setting
@@ -4301,9 +4336,11 @@ with the author `human`:
   The views build their forms from it, so a setting the engine gains shows
   up in them.
 - `POST /v1/nodes/check` (human token only) takes no body, checks every
-  node at once as the periodic check does (§4.3), readiness included, and
-  answers as `GET /v1/nodes` when the check has ended; a check already
-  running is joined.
+  node at once as the periodic check does (§4.3), readiness included and
+  checked afresh on every node (a ready node's readiness isn't taken from
+  an earlier check), and answers as `GET /v1/nodes` when the check has
+  ended. A fresh check already running is joined; a periodic check running
+  is waited for, and the fresh one follows it (D111).
 - `PUT /v1/projects/:slug/workflow` takes `{ workflow, moves? }`: the
   sections of a `workflow.toml` (§6.4) and, optionally, where the tickets of
   deleted states go, as the workflow editor chose (§3.1): an object from a
@@ -4667,6 +4704,11 @@ is at hand; a ticket's key stands for its latest implementation run. A
 refusal is printed with its reason and code, and exits with 1.
 `board accounts` lists the account pool as `GET /v1/accounts` gives it
 (§7.11), and `board accounts clear <name>` clears an account's mark.
+No `board` command writes settings: they are edited in the views or in the
+files (§12.5). A client that writes a project's settings with the bare
+merge patch (§13.3) can't confirm an elevated setting; it sends `{ patch,
+confirm }` for that, as the views do, and a 409 `confirmation_required`
+names what to put in `confirm`.
 `board init` creates `config.toml` with `data_dir` if it is missing and the
 data folder as a git repository. An option that takes a path (`--data-dir`,
 `--bin`, `--file`, `--body-file`, `--prompt-file`) refuses a value that is

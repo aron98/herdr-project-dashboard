@@ -25,8 +25,10 @@ import {
   maxDiscoveredPerRun,
   type Project,
   type ProjectConfig,
+  ProjectConfigSchema,
   type Run,
   type State,
+  settingChanges,
   type Ticket,
   TicketSchema,
   type TicketType,
@@ -43,14 +45,32 @@ import {
 } from "../dispatch/integrate.ts";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
+import {
+  applySettingsPatch,
+  checkConfirmed,
+  checkEditable,
+  mergePatch,
+  readSettingsRequest,
+  rewrittenWarning,
+  settingsVersion,
+  undeclaredNodeWarnings,
+  unifiedDiff,
+  validSettings,
+} from "../settings/patch.ts";
 import type { Author } from "../store/commits.ts";
-import { type Store, UnknownTicketError, type WriteProblem } from "../store/store.ts";
+import {
+  type Store,
+  StoreConflictError,
+  UnknownTicketError,
+  type WriteProblem,
+} from "../store/store.ts";
 import { inboxItems, prunedInbox, pruneStoredInbox } from "../views/inbox.ts";
 import { ticketDetail, transitionContext } from "../views/tickets.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
 import { findTicketOr404, settings, workflowView } from "./read.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
+import { projectSettingsView } from "./settings.ts";
 
 /** Ticket fields the person sets when creating or changing a ticket. */
 export const EDITABLE_TICKET_FIELDS = [
@@ -66,6 +86,8 @@ export const EDITABLE_TICKET_FIELDS = [
   "not_before",
   "due",
 ] as const;
+
+export { mergePatch };
 
 export function writeRoutes(router: Router, context: ApiContext): void {
   const { store } = context;
@@ -85,19 +107,61 @@ export function writeRoutes(router: Router, context: ApiContext): void {
 
   router.patch("/v1/projects/:slug", async ({ params, request }) => {
     const slug = projectOr404(store, params.slug).slug;
-    const patch = await readObject(request);
-    if ("slug" in patch && patch.slug !== slug) {
-      throw invalid("invalid_settings", "a project's slug can't change", [
-        { field: "slug", message: "the slug is the project's folder and can't change" },
-      ]);
+    const write = readSettingsRequest(await readObject(request), true);
+    const { slug: given, ...patch } = write.patch;
+    if (given !== undefined && given !== slug) {
+      throw new ApiError(
+        400,
+        "not_editable",
+        "a project's slug is its folder's name and can't change (spec §12.5)",
+        { setting: "slug" },
+      );
     }
-    const { slug: _, ...rest } = patch;
-    const project = await store.writeProjectSettings(
+    let next: ProjectConfig | undefined;
+    const result = await store.writeProjectSettings(
       slug,
-      (current) => mergePatch(current, rest) as ProjectConfig,
+      (current, text) => {
+        const version = settingsVersion(text);
+        if (write.version !== undefined && write.version !== version) {
+          throw new StoreConflictError(
+            "settings_conflict",
+            "project.toml changed since it was read; read it again and send the edits on the new version",
+            { version, settings: current },
+          );
+        }
+        const patched = applySettingsPatch("project", current, patch);
+        checkEditable("project", current, patched);
+        const valid = validSettings(ProjectConfigSchema, patched);
+        checkConfirmed("project", current, valid, write.confirm, store.global?.agents);
+        next = valid;
+        return valid;
+      },
       "human",
+      { dryRun: write.dryRun },
     );
-    return json({ project: settings(project) });
+    const config = write.dryRun ? (next as ProjectConfig) : withoutSlug(result.project);
+    // A dry run's version stays the file's: nothing was written.
+    const view = projectSettingsView(
+      context,
+      slug,
+      config,
+      write.dryRun ? result.before : result.text,
+    );
+    const changes = settingChanges(
+      "project",
+      result.previous as Record<string, unknown>,
+      config as Record<string, unknown>,
+    );
+    return json({
+      ...view,
+      changes,
+      checking: [],
+      warnings: [
+        ...undeclaredNodeWarnings(store.global, patch, config),
+        ...(result.rewritten ? [rewrittenWarning("project.toml")] : []),
+      ],
+      ...(write.dryRun ? { diff: unifiedDiff(result.before, result.text, "project.toml") } : {}),
+    });
   });
 
   router.put("/v1/projects/:slug/workflow", async ({ params, request }) => {
@@ -606,6 +670,11 @@ function ticketProjectOr404(store: Store, key: string | undefined): Project {
   return findTicketOr404(store, key).project;
 }
 
+function withoutSlug(project: Project): ProjectConfig {
+  const { slug: _, workflow: __, ...config } = project;
+  return config;
+}
+
 function projectOr404(store: Store, slug: string | undefined): Project {
   const p = slug === undefined ? undefined : store.project(slug);
   if (!p) throw notFound(`unknown project: ${slug}`, { project: slug });
@@ -755,30 +824,4 @@ function checkTicket(
   }
   if (problems.length > 0) throw invalid("invalid_ticket", "the ticket is invalid", problems);
   return ticket;
-}
-
-/**
- * JSON merge patch (RFC 7396): objects merge field by field, `null` removes
- * a field, anything else replaces it.
- */
-export function mergePatch(target: unknown, patch: unknown): unknown {
-  if (!isObject(patch)) return patch;
-  const result: Record<string, unknown> = isObject(target) ? { ...target } : {};
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === null) delete result[key];
-    else {
-      // An own property, even for `__proto__`, so a body can't change a prototype.
-      Object.defineProperty(result, key, {
-        value: mergePatch(result[key], value),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
-  }
-  return result;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

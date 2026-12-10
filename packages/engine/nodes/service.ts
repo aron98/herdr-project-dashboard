@@ -64,6 +64,11 @@ export interface NodeView extends NodeReachability, NodeReadiness {
   running_agents: number | null;
   /** `null` for the control node, and for a worker the control node doesn't know. */
   ssh: SshEntry | null;
+  /**
+   * Whether a check of the node, after a change to its settings or one asked
+   * for (`POST /v1/nodes/check`), hasn't answered yet (§12.5, §13.3).
+   */
+  check_pending: boolean;
 }
 
 export interface NodesResponse {
@@ -83,6 +88,11 @@ export interface NodesServiceOptions {
   onError?: (error: unknown) => void;
   /** What the workers' agents need, looked at by `board nodes check` there (§4.7). */
   agentCheck?: AgentCheck;
+  /**
+   * Called when a check after a node's change, or one asked for, starts and
+   * when it ends, so the change feed can name it (`nodes`, §13.1).
+   */
+  onChecking?: () => void;
   /**
    * Whether a `sandbox = "omac"` profile can run on the node (§7.9): the
    * check then also looks for what omac runs need there, and lists what's
@@ -118,6 +128,9 @@ export class NodesService {
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
   private readonly agentCheck: AgentCheck | undefined;
+  private readonly onChecking: () => void;
+  /** Nodes being checked after a change or on request, with how many such checks wait. */
+  private readonly pending = new Map<string, number>();
   private readonly omac: (spec: NodeSpec) => boolean;
 
   constructor(
@@ -129,7 +142,73 @@ export class NodesService {
     this.readyTtlMs = options.readyTtlMs ?? 5 * 60_000;
     this.onError = options.onError ?? ((error) => console.error("node check:", error));
     this.agentCheck = options.agentCheck;
+    this.onChecking = options.onChecking ?? (() => {});
     this.omac = options.omac ?? (() => false);
+  }
+
+  /**
+   * Checks `names` afresh, readiness included, after their settings changed
+   * (§12.5): until that check has answered they are `check_pending`, and
+   * {@link latest} leaves them out, so no run starts on them. A check already
+   * in flight started before the change, so a new one follows it.
+   */
+  async recheck(names: readonly string[]): Promise<NodesResponse | undefined> {
+    if (names.length === 0) return undefined;
+    this.markPending(names);
+    try {
+      await this.inflight?.catch(() => {});
+      // Readiness from before the change, the check in flight's included, doesn't count.
+      for (const name of names) this.readiness.delete(name);
+      await this.check();
+    } finally {
+      this.unmarkPending(names);
+    }
+    return this.withPending(this.last);
+  }
+
+  /**
+   * `POST /v1/nodes/check` (§13.3, `board doctor`): checks every node
+   * afresh, readiness included ({@link check} with `fresh`), and answers
+   * the view `GET /v1/nodes` would once it has ended. Meanwhile every node
+   * is `check_pending`.
+   */
+  async checkNow(): Promise<NodesResponse> {
+    const names = this.topology.nodes.map((n) => n.name);
+    this.markPending(names);
+    try {
+      await this.check({ fresh: true });
+    } finally {
+      this.unmarkPending(names);
+    }
+    return this.current();
+  }
+
+  /** The nodes being checked after a change or on request. */
+  checking(): string[] {
+    return [...this.pending.keys()];
+  }
+
+  private markPending(names: readonly string[]): void {
+    for (const name of names) this.pending.set(name, (this.pending.get(name) ?? 0) + 1);
+    this.onChecking();
+  }
+
+  private unmarkPending(names: readonly string[]): void {
+    for (const name of names) {
+      const left = (this.pending.get(name) ?? 1) - 1;
+      if (left > 0) this.pending.set(name, left);
+      else this.pending.delete(name);
+    }
+    this.onChecking();
+  }
+
+  /** A response with each node's `check_pending` as it is now. */
+  private withPending(response: NodesResponse | undefined): NodesResponse | undefined {
+    if (!response) return undefined;
+    return {
+      ...response,
+      nodes: response.nodes.map((n) => ({ ...n, check_pending: this.pending.has(n.node) })),
+    };
   }
 
   /**
@@ -180,8 +259,8 @@ export class NodesService {
    * 30 s when it hangs). A reachable worker no check has looked at yet is
    * `ready: null`. Neither starts a check nor changes {@link latest}.
    */
-  current(): Promise<NodesResponse> {
-    return this.run("cached");
+  async current(): Promise<NodesResponse> {
+    return this.withPending(await this.run("cached")) as NodesResponse;
   }
 
   /** `check` checks readiness where due and keeps what it found; `cached` only reads it. */
@@ -292,9 +371,17 @@ export class NodesService {
     return this.readiness.get(spec.name)?.result ?? NOT_CHECKED;
   }
 
-  /** The last check's result, or `undefined` before the first. Calls no `hc`. */
+  /**
+   * The last check's result, or `undefined` before the first. Calls no `hc`.
+   * Nodes being checked after a change are left out until that check has
+   * answered: to placement they are nodes no check has seen yet (§12.5).
+   */
   latest(): NodesResponse | undefined {
-    return this.last;
+    const last = this.last;
+    // Every node's check_pending is false as a check made it.
+    if (!last || this.pending.size === 0) return last;
+    const response = this.withPending(last) as NodesResponse;
+    return { ...response, nodes: response.nodes.filter((n) => !n.check_pending) };
   }
 
   /** Nodes that can't take runs as of the last check, unreachable or not ready, for `/v1/health`. */
@@ -516,6 +603,7 @@ function view(
     max_agents: spec.maxAgents ?? null,
     running_agents: runningAgents,
     ssh,
+    check_pending: false,
   };
 }
 

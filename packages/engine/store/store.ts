@@ -5,7 +5,7 @@
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { access, appendFile, chmod, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import {
   BUILTIN_PROFILES,
   type ChosenMoves,
@@ -15,6 +15,7 @@ import {
   type Draft,
   durationMs,
   type EnteredFile,
+  editTomlReport,
   type FileIssue,
   type GlobalConfig,
   ID_PATTERN,
@@ -165,6 +166,19 @@ export class UnknownDraftError extends Error {
     super(`unknown draft: ${id}`);
     this.name = "UnknownDraftError";
   }
+}
+
+/** What {@link Store.writeProjectSettings} did, or would do on a dry run. */
+export interface ProjectSettingsWrite {
+  /** The project as loaded afterwards (unchanged on a dry run). */
+  project: Project;
+  /** `project.toml` before the write, and after it. */
+  before: string;
+  text: string;
+  /** Whether the change couldn't be placed in the file's text, so it was written afresh. */
+  rewritten: boolean;
+  /** The settings before the write. */
+  previous: ProjectConfig;
 }
 
 /** One problem with a value the store was asked to write. */
@@ -380,9 +394,73 @@ export class Store {
     return this.folder.root;
   }
 
-  /** The global config (§12.1) the store was opened with, if any. */
+  /** The global config (§12.1) in use: the one the store was opened with, or the last applied. */
   get global(): GlobalConfig | undefined {
     return this.loadOptions.global;
+  }
+
+  /**
+   * Uses a changed global config (§12.5): profiles, limits and the commit
+   * interval apply from now on. Settings that need a restart are the
+   * caller's to keep as they were.
+   */
+  setGlobal(global: GlobalConfig): void {
+    this.loadOptions.global = global;
+    if (this.loadOptions.commitInterval === undefined) {
+      this.history.setInterval(durationMs(global.commit_interval ?? DEFAULT_COMMIT_INTERVAL));
+    }
+  }
+
+  /**
+   * The problems the projects' workflows would have with `global`'s
+   * profiles (§6.4): an effect's profile removed. Empty when every workflow
+   * stays valid.
+   */
+  workflowProblemsWith(global: GlobalConfig): WriteProblem[] {
+    const problems: WriteProblem[] = [];
+    for (const loaded of this.loaded.values()) {
+      const { slug, workflow: _, ...settings } = loaded.project;
+      try {
+        this.checkWorkflow(settings, this.texts(slug).workflow, global);
+      } catch (error) {
+        if (!(error instanceof StoreValidationError)) throw error;
+        for (const p of error.problems) {
+          problems.push({ ...p, message: `project ${slug}: ${p.message}` });
+        }
+      }
+    }
+    return problems;
+  }
+
+  /** The text of a project's `project.toml` and `workflow.toml` as last read or written. */
+  private texts(slug: string): { settings: string | undefined; workflow: string | null } {
+    return {
+      settings: this.known.get(this.folder.projectFile(slug)),
+      workflow: this.known.get(this.folder.workflowFile(slug)) ?? null,
+    };
+  }
+
+  /**
+   * Keeps the copy of `config.toml` at `config/config.toml` (§12.5), for
+   * history only: written and committed as `author` when it differs from
+   * `text`, removed when `config.toml` is gone (`null`).
+   */
+  async writeConfigCopy(text: string | null, author: Author): Promise<void> {
+    this.check();
+    await this.serial(async () => {
+      const path = this.folder.configCopy;
+      const onDisk = await readText(path);
+      if (text === null) {
+        if (onDisk === undefined) return;
+        await rm(path, { force: true });
+        this.known.delete(path);
+        this.history.record({ path: this.rel(path), author });
+        return;
+      }
+      if (onDisk === text) return;
+      await mkdir(dirname(path), { recursive: true });
+      await this.putFile(path, text, author);
+    });
   }
 
   /** Whether the global `workflow.toml` (§6.4) replaces parts of the built-in workflow. */
@@ -949,7 +1027,7 @@ export class Store {
           project: slug,
         });
       }
-      const text = this.checkSettings(slug, config, null);
+      const text = serialiseProjectConfig(this.checkSettings(slug, config, null));
       await mkdir(dir, { recursive: true });
       await this.putFile(this.folder.projectFile(slug), text, author);
       await this.reloadProject(slug);
@@ -960,33 +1038,60 @@ export class Store {
   }
 
   /**
-   * Replaces a project's settings (§12.2) with what `change` makes of the
-   * current ones. Refused if they are invalid, would make the workflow
-   * invalid (an effect's profile removed), or change the key prefix, which
-   * names every ticket file.
+   * Changes a project's settings (§12.2, §12.5) to what `change` makes of
+   * the current ones, given with the file's text. Only the settings that
+   * differ are written: the rest of `project.toml` keeps its comments, order
+   * and layout. Refused if they are invalid, would make the workflow invalid
+   * (an effect's profile removed), or change the key prefix, which names
+   * every ticket file; `change` may refuse too (a stale version, a missing
+   * confirmation). With `dryRun`, nothing is written.
    */
   async writeProjectSettings(
     slug: string,
-    change: (current: ProjectConfig) => ProjectConfig,
+    change: (current: ProjectConfig, text: string) => ProjectConfig,
     author: Author,
-  ): Promise<Project> {
+    options: { dryRun?: boolean } = {},
+  ): Promise<ProjectSettingsWrite> {
     this.check();
     this.get(slug);
     return this.serial(async () => {
       const path = this.folder.projectFile(slug);
       await this.handleProjectEdits(slug);
       const { slug: _, workflow: __, ...current } = this.get(slug).project;
-      const next = change(current);
+      const before = this.known.get(path) ?? (await readText(path)) ?? "";
+      const next = change(current, before);
       if (next.key_prefix !== current.key_prefix) {
         throw new StoreValidationError("invalid_settings", "the key prefix can't change", [
           { field: "key_prefix", message: "the key prefix names every ticket and can't change" },
         ]);
       }
-      const text = this.checkSettings(slug, next, await readText(this.folder.workflowFile(slug)));
+      const valid = this.checkSettings(slug, next, this.texts(slug).workflow);
+      const { text, rewritten } = editTomlReport(before, valid as Record<string, unknown>);
+      if (options.dryRun || text === before) {
+        return { project: this.get(slug).project, before, text, rewritten, previous: current };
+      }
       await this.putFile(path, text, author);
       await this.reloadProject(slug);
-      return this.get(slug).project;
+      return { project: this.get(slug).project, before, text, rewritten, previous: current };
     });
+  }
+
+  /**
+   * The text of a project's `project.toml` (§12.5), after reading a hand
+   * edit of it not yet seen, so its version is the file's. While the file is
+   * invalid on disk, the text of the settings in use.
+   */
+  async projectText(slug: string): Promise<string | undefined> {
+    this.check();
+    this.get(slug);
+    await this.serial(async () => {
+      try {
+        await this.handleProjectEdits(slug);
+      } catch (error) {
+        if (!(error instanceof InvalidFileError)) throw error;
+      }
+    });
+    return this.texts(slug).settings;
   }
 
   /**
@@ -1392,7 +1497,7 @@ export class Store {
     this.changes.record({ kind: "schedule", project: slug, id: schedule.id });
   }
 
-  /** Inside the queue: the text of `project.toml` for `config`, if it is valid with the workflow. */
+  /** Inside the queue: `config` as `project.toml` holds it, if it is valid with the workflow. */
   private checkSettings(
     slug: string,
     config: ProjectConfig,
@@ -1420,17 +1525,21 @@ export class Store {
       );
     }
     this.checkWorkflow(parsed.data, workflowText ?? null);
-    return serialiseProjectConfig(parsed.data);
+    return parsed.data;
   }
 
   /**
    * The effective workflow `settings` and `projectWorkflow` make; throws a
    * {@link StoreValidationError} if it would be invalid (§6.4).
    */
-  private checkWorkflow(settings: ProjectConfig, projectWorkflow: string | null): Workflow {
+  private checkWorkflow(
+    settings: ProjectConfig,
+    projectWorkflow: string | null,
+    global: GlobalConfig | undefined = this.loadOptions.global,
+  ): Workflow {
     const profiles = new Set<string>([
       ...BUILTIN_PROFILES,
-      ...Object.keys(this.loadOptions.global?.agents ?? {}),
+      ...Object.keys(global?.agents ?? {}),
       ...Object.keys(settings.agents ?? {}),
     ]);
     const result = loadWorkflow({
@@ -1989,7 +2098,18 @@ export class Store {
     const other = [...this.loaded.entries()].find(
       ([s, p]) => s !== slug && p.project.key_prefix === prefix,
     );
-    const ok = loaded !== undefined && other === undefined;
+    const before = this.loaded.get(slug)?.project.key_prefix;
+    // The prefix begins every ticket's key and file name (§12.5).
+    const renamed = loaded !== undefined && before !== undefined && prefix !== before;
+    const ok = loaded !== undefined && other === undefined && !renamed;
+    if (renamed) {
+      reported.push(
+        problem(this.folder, this.folder.projectFile(slug), {
+          path: "key_prefix",
+          message: `key_prefix can't change: it is ${before}, which begins every ticket's key; put it back`,
+        }),
+      );
+    }
     if (loaded && other) {
       reported.push(
         problem(this.folder, this.folder.projectFile(slug), {

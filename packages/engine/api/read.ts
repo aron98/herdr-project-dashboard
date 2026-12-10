@@ -15,6 +15,7 @@ import { searchTickets, ticketDetail, ticketTransitions, unknownTypes } from "..
 import { badRequest, json, notFound } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
+import { projectSettingsView } from "./settings.ts";
 
 /** A project's settings as the API shows them: the file's values and the slug (§12.2). */
 export type ProjectSettings = Omit<Project, "workflow">;
@@ -40,7 +41,13 @@ export function readRoutes(router: Router, context: ApiContext): void {
 
   router.get(
     "/v1/projects/:slug",
-    ({ params }) => json({ project: settings(project(params.slug)) }),
+    async ({ params, caller }) => {
+      // A run reads its project, not the file behind it (§12.5).
+      if (caller?.type === "run") return json({ project: settings(project(params.slug)) });
+      const text = await store.projectText(project(params.slug).slug);
+      const { slug, workflow: _, ...config } = project(params.slug);
+      return json(projectSettingsView(context, slug, config, text));
+    },
     { runToken: true },
   );
 

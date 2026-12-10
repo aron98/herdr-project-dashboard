@@ -38,6 +38,9 @@ export const GITIGNORE_LINES: readonly { line: string; same: readonly string[] }
   ...EDITOR_FILES.map((line) => ({ line, same: [line] })),
 ];
 
+/** The copy of `config.toml` kept for its history (§12.5); the engine never reads it. */
+export const CONFIG_COPY = "config/config.toml";
+
 /** Files inside a project's folder. */
 export const PROJECT_FILE = "project.toml";
 export const WORKFLOW_FILE = "workflow.toml";
@@ -72,6 +75,9 @@ export class DataFolder {
   }
   get gitignore(): string {
     return join(this.root, GITIGNORE);
+  }
+  get configCopy(): string {
+    return join(this.root, CONFIG_COPY);
   }
   get projects(): string {
     return join(this.root, PROJECTS_DIR);

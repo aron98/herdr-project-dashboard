@@ -13,10 +13,8 @@ export function nodesRoutes(router: Router, context: ApiContext): void {
   const nodes = context.nodes;
   if (!nodes) return;
   router.get("/v1/nodes", async () => json(await nodes.current()));
-  // Check now (§3.1, §13.3): every node, readiness included; a running check is joined.
+  // Check now (§3.1, §13.3): every node afresh, readiness included; a fresh
+  // check running is joined, and each node is `check_pending` until it ends.
   // Not for run tokens: the route isn't marked for them.
-  router.post("/v1/nodes/check", async () => {
-    await nodes.check({ fresh: true });
-    return json(await nodes.current());
-  });
+  router.post("/v1/nodes/check", async () => json(await nodes.checkNow()));
 }

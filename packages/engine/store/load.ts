@@ -169,11 +169,24 @@ export async function loadProject(
 
   const project: Project = { ...settings.value, slug, workflow: workflow.value };
   const prefix = project.key_prefix;
+  const ticketFiles = await markdownFiles(folder.tickets(slug));
+  // A key_prefix changed while the engine was stopped (§12.5): the tickets'
+  // keys still begin with the old one.
+  const previous = previousPrefix(prefix, ticketFiles);
+  if (previous !== undefined) {
+    report(settingsPath, [
+      {
+        path: "key_prefix",
+        message: `key_prefix can't change: it is ${previous}, which begins every ticket's key; put it back`,
+      },
+    ]);
+    return undefined;
+  }
 
   const texts = new Map<string, string>([[settingsPath, settingsText]]);
   if (workflowText !== undefined) texts.set(workflowPath, workflowText);
   const tickets = new Map<string, Ticket>();
-  for (const name of await markdownFiles(folder.tickets(slug))) {
+  for (const name of ticketFiles) {
     const path = join(folder.tickets(slug), name);
     const loaded = await loadTicketFile(path, prefix);
     texts.set(path, loaded.text);
@@ -210,6 +223,23 @@ export async function loadProject(
     hasWorkflowFile: workflowText !== undefined,
     texts,
   };
+}
+
+/**
+ * The prefix the project's tickets were made with, when it isn't `prefix`:
+ * no ticket file's key begins with `prefix`, and those named as keys all
+ * begin with one other prefix. `undefined` otherwise (a ticket file named
+ * otherwise is that file's problem alone).
+ */
+function previousPrefix(prefix: string, ticketFiles: readonly string[]): string | undefined {
+  const others = new Set<string>();
+  for (const name of ticketFiles) {
+    const match = /^([A-Z][A-Z0-9]*)-[1-9][0-9]*\.md$/.exec(name);
+    if (!match) continue;
+    if (match[1] === prefix) return undefined;
+    others.add(match[1] as string);
+  }
+  return others.size === 1 ? [...others][0] : undefined;
 }
 
 /** A file read and checked; `text` is what was read, valid or not. */

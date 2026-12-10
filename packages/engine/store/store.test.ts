@@ -100,6 +100,37 @@ describe("Store.open: the data folder", () => {
 });
 
 describe("Store.open: loading projects", () => {
+  test("a key_prefix changed while the engine was stopped is caught by the tickets' keys", async () => {
+    await put("projects/dash/project.toml", PROJECT.replace('"DASH"', '"DB"'));
+    await put("projects/dash/tickets/DASH-1.md", ticketText("DASH-1"));
+    await put("projects/dash/tickets/DASH-2.md", ticketText("DASH-2"));
+    const s = await open();
+    expect(s.project("dash")).toBeUndefined();
+    expect(s.problems()).toEqual([
+      {
+        path: "projects/dash/project.toml",
+        field: "key_prefix",
+        message:
+          "key_prefix can't change: it is DASH, which begins every ticket's key; put it back",
+      },
+    ]);
+    // Put back, the project loads with its tickets.
+    await put("projects/dash/project.toml", PROJECT);
+    const again = await open();
+    expect(again.project("dash")?.key_prefix).toBe("DASH");
+    expect(again.tickets("dash").map((t) => t.key)).toEqual(["DASH-1", "DASH-2"]);
+    expect(again.problems()).toEqual([]);
+  });
+
+  test("a ticket file of another prefix beside the project's own is that file's problem alone", async () => {
+    await put("projects/dash/project.toml", PROJECT);
+    await put("projects/dash/tickets/DASH-1.md", ticketText("DASH-1"));
+    await put("projects/dash/tickets/OPS-1.md", ticketText("OPS-1"));
+    const s = await open();
+    expect(s.project("dash")?.key_prefix).toBe("DASH");
+    expect(s.problems().map((p) => p.path)).toEqual(["projects/dash/tickets/OPS-1.md"]);
+  });
+
   test("loads every project with its workflow, tickets and schedules", async () => {
     await put("projects/dash/project.toml", PROJECT);
     await put("projects/dash/tickets/DASH-1.md", ticketText("DASH-1"));

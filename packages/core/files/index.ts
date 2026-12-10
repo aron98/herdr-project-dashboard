@@ -5,3 +5,4 @@ export * from "./global-config-file.ts";
 export * from "./project-file.ts";
 export * from "./schedule-file.ts";
 export * from "./ticket-file.ts";
+export * from "./toml-edit.ts";

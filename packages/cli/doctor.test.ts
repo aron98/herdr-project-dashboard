@@ -57,6 +57,7 @@ function node(name: string, extra: Partial<NodeView> = {}): NodeView {
     reachable: true,
     state: "connected",
     message: null,
+    check_pending: false,
     ready: true,
     problems: [],
     warnings: [],

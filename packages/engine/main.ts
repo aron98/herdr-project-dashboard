@@ -31,6 +31,7 @@ import { type NodeSpec, Topology } from "./nodes/topology.ts";
 import { HcRuntime } from "./runtime/hc-runtime.ts";
 import type { NodeRuntime } from "./runtime/types.ts";
 import { Scheduler } from "./schedule/scheduler.ts";
+import { GlobalSettings } from "./settings/global.ts";
 import { isNotFound } from "./store/keys.ts";
 import { Store, type StoreOptions } from "./store/store.ts";
 import { pruneStoredInbox } from "./views/inbox.ts";
@@ -147,6 +148,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     },
   });
   let nodes: NodesService | undefined;
+  let settings: GlobalSettings | undefined;
   const scheduler = new Scheduler({ store, now });
   try {
     // Workflows changed while the engine was stopped (§6.4), then notices
@@ -169,6 +171,20 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         worktreeRoot: global.worktree_root ?? CONFIG_DEFAULTS.worktree_root,
         agents: agentCommands(global),
       },
+      // A check after a node's change, or one asked for, is named on the feed (§13.1).
+      onChecking: () => store.changes.record({ kind: "nodes" }),
+    });
+    // config.toml, read and written through the API and watched (§12.5).
+    settings = await GlobalSettings.open({
+      configDir,
+      store,
+      topology,
+      nodes,
+      running: global,
+      watch: options.store?.watch ?? true,
+      ...(options.store?.watchDebounce !== undefined
+        ? { watchDebounce: options.store.watchDebounce }
+        : {}),
     });
     let url: URL | undefined;
     const dispatcher = new Dispatcher({
@@ -178,7 +194,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       configDir,
       engineUrl: (node) =>
         agentEngineUrl(topology, node, {
-          publicUrl: global.public_url,
+          // A changed public_url applies to runs that start after it (§12.5).
+          publicUrl: store.global?.public_url,
           listenUrl: (url as URL).origin,
         }),
       now,
@@ -196,6 +213,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       scheduler,
       humanToken,
       nodes,
+      settings,
       runtime,
       now,
       dispatcher,
@@ -208,6 +226,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     // Only once the server is up: a refused bind starts no checks.
     nodes.start(options.nodeCheckInterval);
     const started = nodes;
+    const watched = settings;
     // Runs left from before are reconciled before new ones start (§7.8).
     try {
       await tracker.start();
@@ -231,12 +250,14 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         await dispatcher.stop();
         await tracker.stop();
         started.stop();
+        await watched.close();
         await server.stop();
         await store.close();
       },
     };
   } catch (error) {
     nodes?.stop();
+    await settings?.close();
     await scheduler.stop();
     await store.close();
     throw error;
