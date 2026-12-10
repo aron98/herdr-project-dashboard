@@ -8,6 +8,7 @@ import {
   NonBlankStringSchema,
   uniqueItems,
 } from "./common.ts";
+import { profileProblems } from "./harness.ts";
 import { InboxKindSchema } from "./inbox.ts";
 import { WorkflowSchema } from "./workflow.ts";
 
@@ -51,7 +52,8 @@ function isInsideConfigDir(path: string): boolean {
 /**
  * An agent profile. Profiles are replaced as a whole (§12.2), so only `argv`
  * is required; `task` defaults to `send` for omac profiles and to `argv`
- * otherwise, `sandbox` to `none`.
+ * otherwise, `sandbox` to `none`. `model` and `effort` follow omac-herdr's
+ * rules for the profile's harness (§12.1, `harness.ts`).
  */
 export const AgentProfileSchema = z
   .strictObject({
@@ -61,8 +63,15 @@ export const AgentProfileSchema = z
     prompt: PromptRefSchema.optional(),
     /** Capabilities a node needs for this profile's runs (§7.3). */
     requires: CapabilitiesSchema.optional(),
+    /** The agent's model (§12.1); the harness's default when left out. */
+    model: z.string().min(1).optional(),
+    /** The agent's reasoning effort (§12.1); the harness's default when left out. */
+    effort: z.string().min(1).optional(),
   })
   .superRefine((profile, ctx) => {
+    for (const problem of profileProblems(profile)) {
+      ctx.addIssue({ code: "custom", message: problem.message, path: [problem.path] });
+    }
     if (profile.sandbox === "omac" && profile.task === "argv") {
       ctx.addIssue({
         code: "custom",
