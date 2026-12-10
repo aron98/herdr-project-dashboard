@@ -16,6 +16,7 @@ import {
   type Run,
   requestedChanges,
   resolveProfile,
+  type Sandbox,
   SELF_NODE,
   type Ticket,
   type Workflow,
@@ -24,6 +25,7 @@ import { generateToken } from "../api/token.ts";
 import { RUN_LABEL } from "../nodes/service.ts";
 import { gitAuthorEnv, type NodeSpec, type Topology } from "../nodes/topology.ts";
 import type { NodeRuntime, TerminalInfo } from "../runtime/types.ts";
+import { requireOmac, runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
 import { killAgent } from "./actions.ts";
@@ -31,7 +33,7 @@ import { briefFor } from "./brief.ts";
 import { prepareCheckout } from "./checkout.ts";
 import type { DispatchCandidate } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
-import { type DeliverOptions, deliverTask, runArgv } from "./task.ts";
+import { type DeliverOptions, deliverTask } from "./task.ts";
 
 /** The labels every run terminal carries (§7.6). */
 export const TICKET_LABEL = "board.ticket";
@@ -59,23 +61,68 @@ export function runLabels(run: Pick<Run, "id" | "project" | "ticket">): Record<s
   };
 }
 
+/** How long an omac run's one-time bridge code can be spent (§7.9). */
+export const BRIDGE_CODE_TTL_MS = 5 * 60_000;
+
+/**
+ * What a run gets to act on the board with (§7.6, §13.2): its run token, or
+ * for a run in the `omac` sandbox a one-time bridge code, which the
+ * `board-bridge` sidecar exchanges for the token outside the sandbox (§7.9).
+ */
+export type RunCredential = { token: string } | { bridgeCode: string; expiresAt: Date };
+
+/** A new credential for a run of a profile with this sandbox. */
+export function newCredential(sandbox: Sandbox | undefined, now: Date): RunCredential {
+  return sandbox === "omac"
+    ? { bridgeCode: generateToken(), expiresAt: new Date(now.getTime() + BRIDGE_CODE_TTL_MS) }
+    : { token: generateToken() };
+}
+
+/** The credential as `Store.writeRun` keeps it: the token's or the code's hash. */
+export function storedCredential(
+  credential: RunCredential,
+): { token: string } | { bridgeCode: { code: string; expiresAt: Date } } {
+  return "token" in credential
+    ? { token: credential.token }
+    : { bridgeCode: { code: credential.bridgeCode, expiresAt: credential.expiresAt } };
+}
+
 /**
  * The environment of a run's terminal (§7.6), with the node's git identity
- * when the config gives it one.
+ * when the config gives it one. An omac run gets `BOARD_BRIDGE_CODE` instead
+ * of `BOARD_TOKEN`, so the token never enters the sandbox (§7.9).
  */
 export function runEnv(
   run: Pick<Run, "id" | "ticket">,
-  token: string,
+  credential: string | RunCredential,
   engineUrl: string,
   node?: Pick<NodeSpec, "gitAuthor">,
 ): Record<string, string> {
+  const secret =
+    typeof credential === "string"
+      ? { BOARD_TOKEN: credential }
+      : "token" in credential
+        ? { BOARD_TOKEN: credential.token }
+        : { BOARD_BRIDGE_CODE: credential.bridgeCode };
   return {
     ...(node ? gitAuthorEnv(node) : {}),
     BOARD_URL: engineUrl,
-    BOARD_TOKEN: token,
+    ...secret,
     BOARD_TICKET: run.ticket ?? "",
     BOARD_RUN: run.id,
   };
+}
+
+/**
+ * Checks that the run's node has what the profile's sandbox needs (§7.9):
+ * for `omac`, omac-herdr 0.5.0 or newer and `board-bridge`. Throws why not.
+ */
+export async function checkSandbox(
+  runtime: NodeRuntime,
+  profile: Pick<ResolvedProfile, "sandbox">,
+  node: string,
+): Promise<void> {
+  if (profile.sandbox === "omac") await requireOmac(runtime, node);
 }
 
 /** The profile of the `dispatch` effect of a state (§6.3), if it has one. */
@@ -147,7 +194,10 @@ export async function startRun(
   const { store, runtime, now } = options;
   const { ticket, to, node } = candidate;
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
-  const token = generateToken();
+  const credential = newCredential(
+    resolveProfile(profileName, store.global, project)?.sandbox,
+    now(),
+  );
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -163,7 +213,7 @@ export async function startRun(
       started_at: now().toISOString(),
       ended_at: null,
     },
-    { token },
+    storedCredential(credential),
   );
   const end = async (state: "failed" | "cancelled", error?: string): Promise<Run> =>
     store.updateRun(run.id, (current) => ({
@@ -206,10 +256,8 @@ export async function startRun(
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
     const profile = resolveProfile(profileName, store.global, project);
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
-    if (profile.sandbox !== "none") {
-      throw new Error(`the ${profile.sandbox} sandbox (§7.9) isn't available in this version`);
-    }
     const task = await renderTask(profile, promptContext(store, project, moved), options.configDir);
+    await checkSandbox(runtime, profile, node.name);
 
     // 3. The checkout, without an agent of an earlier run still in it.
     await endRestingAgents(options, run);
@@ -228,11 +276,15 @@ export async function startRun(
     }));
 
     // 4. The terminal.
-    const terminal: TerminalInfo = await runtime.start(node.name, runArgv(profile, task), {
-      cwd: checkout.worktree,
-      labels: runLabels(run),
-      env: runEnv(run, token, engineUrl, node),
-    });
+    const terminal: TerminalInfo = await runtime.start(
+      node.name,
+      runCommand(profile, task, checkout.worktree),
+      {
+        cwd: checkout.worktree,
+        labels: runLabels(run),
+        env: runEnv(run, credential, engineUrl, node),
+      },
+    );
     run = await store.updateRun(run.id, (current) => ({
       ...current,
       terminal: terminal.address,

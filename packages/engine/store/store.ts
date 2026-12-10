@@ -3,7 +3,7 @@
  * out the folder, takes the engine lock, removes what an interrupted write left
  * behind and loads every project. All writes go through it and are atomic.
  */
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { access, appendFile, chmod, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import {
@@ -253,6 +253,12 @@ export class Store {
    */
   private readonly tokenRuns = new Map<string, string>();
   private readonly runTokens = new Map<string, string>();
+  /**
+   * One-time bridge codes (§7.9) of unfinished omac runs that haven't spent
+   * theirs, by run id: the code's SHA-256 and when it expires. Kept like run
+   * tokens, as `bridge_code_sha256` and `bridge_code_expires_at`.
+   */
+  private readonly bridgeCodes = new Map<string, BridgeCode>();
 
   private constructor(
     readonly folder: DataFolder,
@@ -268,11 +274,23 @@ export class Store {
   ) {
     this.enteredReadable = entered !== undefined;
     for (const [i, run] of runList.entries()) {
-      const hash = (run as Run & { [TOKEN_HASH_FIELD]?: unknown })[TOKEN_HASH_FIELD];
+      const stored = run as Run & Record<string, unknown>;
+      const hash = stored[TOKEN_HASH_FIELD];
+      const codeHash = stored[BRIDGE_CODE_HASH_FIELD];
+      const codeExpires = stored[BRIDGE_CODE_EXPIRES_FIELD];
       const rest = withoutToken(run);
       runList[i] = rest;
       if (typeof hash === "string" && TOKEN_HASH_PATTERN.test(hash) && isRunInProgress(rest)) {
         this.grantHash(rest.id, hash);
+      }
+      if (
+        typeof codeHash === "string" &&
+        TOKEN_HASH_PATTERN.test(codeHash) &&
+        typeof codeExpires === "string" &&
+        !Number.isNaN(Date.parse(codeExpires)) &&
+        isRunInProgress(rest)
+      ) {
+        this.bridgeCodes.set(rest.id, { hash: codeHash, expiresAt: codeExpires });
       }
     }
     this.stateEntries = new Map(
@@ -625,15 +643,58 @@ export class Store {
   /**
    * Records a new run or a run's new version in `runtime/runs.jsonl` (§7.8),
    * appending one line. `token` grants a run token to an unfinished run; a
-   * run that has ended loses its token (§13.2). Records a change of the
-   * run's ticket for the change feed, since its card shows the run.
+   * run that has ended loses its token (§13.2). `bridgeCode` gives an omac
+   * run a one-time code instead (§7.9), which {@link exchangeBridgeCode}
+   * turns into its token. Records a change of the run's ticket for the
+   * change feed, since its card shows the run.
    */
-  async writeRun(run: Run, options: { token?: string } = {}): Promise<Run> {
+  async writeRun(
+    run: Run,
+    options: { token?: string; bridgeCode?: { code: string; expiresAt: Date } } = {},
+  ): Promise<Run> {
     this.check();
     const parsed = RunSchema.parse(withoutToken(run));
     return this.serial(async () => {
+      if (options.bridgeCode !== undefined && isRunInProgress(parsed)) {
+        this.bridgeCodes.set(parsed.id, {
+          hash: tokenHash(options.bridgeCode.code),
+          expiresAt: options.bridgeCode.expiresAt.toISOString(),
+        });
+      }
       await this.putRun(parsed, options.token);
       return parsed;
+    });
+  }
+
+  /**
+   * Spends an omac run's one-time bridge code (§7.9, `POST
+   * /v1/runs/:id/bridge`): grants the run a new run token and returns it.
+   * Throws {@link BridgeCodeRefusedError} for a run that isn't unfinished, a
+   * wrong or spent code, or one that has expired. A code works once, also
+   * when two exchanges race.
+   */
+  async exchangeBridgeCode(id: string, code: string, now: Date, token: string): Promise<Run> {
+    this.check();
+    return this.serial(async () => {
+      const run = this.run(id);
+      const held = this.bridgeCodes.get(id);
+      if (!run || !isRunInProgress(run) || held === undefined) {
+        throw new BridgeCodeRefusedError(
+          "the run has no bridge code to spend: it is unknown, finished, or spent its code",
+        );
+      }
+      const given = Buffer.from(tokenHash(code), "hex");
+      if (!timingSafeEqual(given, Buffer.from(held.hash, "hex"))) {
+        throw new BridgeCodeRefusedError("the bridge code is wrong");
+      }
+      // Spent from here on, whatever comes next.
+      this.bridgeCodes.delete(id);
+      if (now.getTime() > Date.parse(held.expiresAt)) {
+        await this.putRun(run, undefined);
+        throw new BridgeCodeRefusedError("the bridge code has expired");
+      }
+      await this.putRun(run, token);
+      return run;
     });
   }
 
@@ -664,7 +725,15 @@ export class Store {
         ? tokenHash(token)
         : this.runTokens.get(run.id)
       : undefined;
-    const line = `${JSON.stringify(kept === undefined ? run : { ...run, [TOKEN_HASH_FIELD]: kept })}\n`;
+    if (!isRunInProgress(run)) this.bridgeCodes.delete(run.id);
+    const code = this.bridgeCodes.get(run.id);
+    const line = `${JSON.stringify({
+      ...run,
+      ...(kept !== undefined ? { [TOKEN_HASH_FIELD]: kept } : {}),
+      ...(code !== undefined
+        ? { [BRIDGE_CODE_HASH_FIELD]: code.hash, [BRIDGE_CODE_EXPIRES_FIELD]: code.expiresAt }
+        : {}),
+    })}\n`;
     await appendFile(this.folder.runs, line, { mode: RUNS_FILE_MODE });
     const index = this.runList.findIndex((r) => r.id === run.id);
     if (index === -1) this.runList.push(run);
@@ -2041,15 +2110,37 @@ function tokenHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-/** A run without token fields: a plain `token` is never kept, the hash only by the store. */
+/** The fields of a run's line with its unspent bridge code's SHA-256 and expiry (§7.9). */
+export const BRIDGE_CODE_HASH_FIELD = "bridge_code_sha256";
+export const BRIDGE_CODE_EXPIRES_FIELD = "bridge_code_expires_at";
+
+interface BridgeCode {
+  hash: string;
+  /** ISO 8601. */
+  expiresAt: string;
+}
+
+/** A bridge code that can't be spent (§13.3, 403 `bridge_code_refused`). */
+export class BridgeCodeRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BridgeCodeRefusedError";
+  }
+}
+
+/** A run without token fields: a plain `token` is never kept, the hashes only by the store. */
 function withoutToken(run: Run): Run {
   const {
     token: _,
     [TOKEN_HASH_FIELD]: __,
+    [BRIDGE_CODE_HASH_FIELD]: ___,
+    [BRIDGE_CODE_EXPIRES_FIELD]: ____,
     ...rest
   } = run as Run & {
     token?: unknown;
     [TOKEN_HASH_FIELD]?: unknown;
+    [BRIDGE_CODE_HASH_FIELD]?: unknown;
+    [BRIDGE_CODE_EXPIRES_FIELD]?: unknown;
   };
   return rest;
 }

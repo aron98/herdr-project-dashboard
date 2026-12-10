@@ -5,23 +5,25 @@
  * `board draft submit`.
  */
 import { combineRequirements, type Project, type Run, resolveProfile } from "@herdr-board/core";
-import { generateToken } from "../api/token.ts";
 import type { NodesResponse } from "../nodes/service.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
+import { runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { preparePlanCheckout } from "./checkout.ts";
 import { capacityFor, placeTicket } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
 import {
+  checkSandbox,
   deliver,
+  newCredential,
   newRunId,
   nodeAliases,
   runEnv,
   runLabels,
   type StartRunOptions,
   type StartRunResult,
+  storedCredential,
 } from "./start.ts";
-import { runArgv } from "./task.ts";
 
 /** The profile planning runs use (§9.1, §12.1). */
 export const PLANNER_PROFILE = "planner";
@@ -100,7 +102,10 @@ export async function startPlanRun(
       node: node.name,
     });
   }
-  const token = generateToken();
+  const credential = newCredential(
+    resolveProfile(PLANNER_PROFILE, store.global, project)?.sandbox,
+    now(),
+  );
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -117,7 +122,7 @@ export async function startPlanRun(
       started_at: now().toISOString(),
       ended_at: null,
     },
-    { token },
+    storedCredential(credential),
   );
   try {
     // A loopback engine URL fails a run on a worker (§7.6), as for implementation runs.
@@ -125,14 +130,12 @@ export async function startPlanRun(
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
     const profile = resolveProfile(PLANNER_PROFILE, store.global, project);
     if (!profile) throw new Error(`no agent profile named ${PLANNER_PROFILE}`);
-    if (profile.sandbox !== "none") {
-      throw new Error(`the ${profile.sandbox} sandbox (§7.9) isn't available in this version`);
-    }
     const task = await renderTask(
       profile,
       { kind: "plan", ticket: null, project: { name: project.name } },
       options.configDir,
     );
+    await checkSandbox(runtime, profile, node.name);
     const checkout = await preparePlanCheckout(runtime, {
       node: node.name,
       aliases: nodeAliases(topology, node, placement.choice.node),
@@ -142,11 +145,15 @@ export async function startPlanRun(
       request: requestFile(prompt),
     });
     run = await store.updateRun(run.id, (current) => ({ ...current, worktree: checkout.worktree }));
-    const terminal: TerminalInfo = await runtime.start(node.name, runArgv(profile, task), {
-      cwd: checkout.worktree,
-      labels: runLabels(run),
-      env: runEnv(run, token, engineUrl, node),
-    });
+    const terminal: TerminalInfo = await runtime.start(
+      node.name,
+      runCommand(profile, task, checkout.worktree),
+      {
+        cwd: checkout.worktree,
+        labels: runLabels(run),
+        env: runEnv(run, credential, engineUrl, node),
+      },
+    );
     run = await store.updateRun(run.id, (current) => ({
       ...current,
       terminal: terminal.address,

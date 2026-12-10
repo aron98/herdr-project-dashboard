@@ -1,0 +1,488 @@
+/**
+ * The `omac` sandbox (§7.9): the run's command, the node check, and omac
+ * runs end to end with a temporary data folder and the fake runtime: started
+ * through omac-herdr with the profile's model and effort, given a one-time
+ * bridge code instead of the run token, and refused with a clear message
+ * when the node lacks omac-herdr 0.5.0 or board-bridge.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { type GlobalConfig, parseGlobalConfig } from "@herdr-board/core";
+import { type ExecHandler, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { bridgeExchange } from "../api/bridge.ts";
+import { json } from "../api/errors.ts";
+import { Router } from "../api/router.ts";
+import { createHandler } from "../api/server.ts";
+import { Dispatcher } from "../dispatch/dispatcher.ts";
+import { BRIDGE_CODE_TTL_MS } from "../dispatch/start.ts";
+import { checkReadiness, NodesService, READINESS_CHECK } from "../nodes/service.ts";
+import { Topology } from "../nodes/topology.ts";
+import { BridgeCodeRefusedError, Store } from "../store/store.ts";
+import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import {
+  compareVersions,
+  OMAC_CHECK,
+  omacFacts,
+  parseFacts,
+  requireOmac,
+  runCommand,
+} from "./omac.ts";
+
+const NOW = new Date("2026-12-01T12:00:00Z");
+const URL = "http://127.0.0.1:7317";
+
+describe("runCommand (§7.9, §12.1)", () => {
+  test("without a sandbox: argv, Claude Code's flags, then the task", () => {
+    expect(
+      runCommand(
+        { argv: ["claude"], task: "argv", sandbox: "none", model: "opus", effort: "high" },
+        "Do it",
+        "/w",
+      ),
+    ).toEqual(["claude", "--model", "opus", "--effort", "high", "Do it"]);
+    expect(
+      runCommand({ argv: ["claude", "-c"], task: "send", sandbox: "none" }, "Do it", "/w"),
+    ).toEqual(["claude", "-c"]);
+  });
+
+  test("an omac run starts omac-herdr with the harness, the worktree, model and effort", () => {
+    expect(
+      runCommand(
+        {
+          argv: ["claude"],
+          task: "send",
+          sandbox: "omac",
+          model: "claude-opus-5-5",
+          effort: "max",
+        },
+        "Do it",
+        "/wt/DASH-1",
+      ),
+    ).toEqual([
+      "omac-herdr",
+      "start",
+      "claude-code",
+      "--workdir",
+      "/wt/DASH-1",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "max",
+    ]);
+    expect(
+      runCommand({ argv: ["opencode"], task: "send", sandbox: "omac" }, "Do it", "/w"),
+    ).toEqual(["omac-herdr", "start", "opencode", "--workdir", "/w"]);
+  });
+
+  test("refuses an omac profile whose argv isn't a harness", () => {
+    expect(() => runCommand({ argv: ["pi"], task: "send", sandbox: "omac" }, "", "/w")).toThrow(
+      "names the harness and nothing else",
+    );
+  });
+});
+
+describe("the omac check (§7.9)", () => {
+  const facts = (lines: string) => omacFacts("gpu-box", parseFacts(lines));
+
+  test("nothing missing with omac-herdr 0.5.0 and a registered board-bridge", () => {
+    expect(
+      facts(
+        "omac_herdr_path=/h/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nboard_bridge=yes\n",
+      ),
+    ).toEqual({
+      problems: [],
+      omacHerdrVersion: "0.5.0",
+    });
+    expect(facts("omac_herdr_version=0.10.1\nboard_bridge=yes")?.problems).toEqual([]);
+    // A wrapper without a readable version, whose start takes --model and --effort.
+    expect(facts("omac_herdr_options=yes\nboard_bridge=yes")?.problems).toEqual([]);
+  });
+
+  test("names what is missing, and how to fix it", () => {
+    expect(facts("omac_herdr=missing\nboard_bridge=no")?.problems).toEqual([
+      expect.stringContaining(
+        "omac-herdr isn't on the PATH herdr-core runs agents with on gpu-box",
+      ),
+      expect.stringContaining("omac register board-bridge"),
+    ]);
+    expect(facts("omac_herdr_version=0.4.1\nboard_bridge=yes")?.problems).toEqual([
+      expect.stringContaining(
+        "omac-herdr on gpu-box is version 0.4.1; omac runs need 0.5.0 or newer",
+      ),
+    ]);
+    expect(facts("omac_herdr_options=no\nboard_bridge=yes")?.problems).toEqual([
+      expect.stringContaining("omac-herdr on gpu-box is too old"),
+    ]);
+    expect(facts("board_version=1.0.0")).toBeUndefined();
+  });
+
+  test("versions compare by number", () => {
+    expect(compareVersions("0.10.0", "0.5.0")).toBeGreaterThan(0);
+    expect(compareVersions("v0.5.0", "0.5.0")).toBe(0);
+    expect(compareVersions("0.5.0-rc1", "0.5.0")).toBe(0);
+    expect(compareVersions("0.4.9", "0.5.0")).toBeLessThan(0);
+  });
+
+  test("requireOmac runs the check on the node and throws what is missing", async () => {
+    const runtime = new FakeRuntime({ topology: Topology.fromConfig(gpuBox) }).onExec(
+      omacAnswers("omac_herdr_version=0.4.1\nboard_bridge=no\n"),
+    );
+    await expect(requireOmac(runtime, "gpu-box")).rejects.toThrow(
+      /the omac sandbox isn't ready on gpu-box: omac-herdr on gpu-box is version 0.4\.1.*board-bridge omac skill isn't installed/,
+    );
+    const call = runtime.callsOf("exec")[0];
+    expect(call?.node).toBe("gpu-box");
+    expect(call?.argv[3]).toBe(OMAC_CHECK);
+  });
+
+  test("a check that fails or prints nothing is a problem too", async () => {
+    const topology = Topology.fromConfig(gpuBox);
+    const failing = new FakeRuntime({ topology }).onExec(() => ({ code: 2, stderr: "sh: boom" }));
+    await expect(requireOmac(failing, "gpu-box")).rejects.toThrow(
+      "couldn't check node gpu-box for the omac sandbox: sh: boom",
+    );
+    const silent = new FakeRuntime({ topology }).onExec(() => ({ stdout: "" }));
+    await expect(requireOmac(silent, "gpu-box")).rejects.toThrow("the check printed nothing");
+  });
+
+  test("the node check lists what omac runs lack as warnings; the node stays ready", async () => {
+    const topology = Topology.fromConfig(gpuBox);
+    const runtime = new FakeRuntime({ topology }).onExec((_node, argv) =>
+      argv[3] === READINESS_CHECK && argv[2]?.includes("omac-herdr")
+        ? { stdout: "board_version=1.0.0\nomac_herdr=missing\nboard_bridge=no\n" }
+        : { stdout: "board_version=1.0.0\n" },
+    );
+    const spec = topology.node("gpu-box");
+    const withOmac = await checkReadiness(runtime, spec, { omac: true });
+    expect(withOmac.ready).toBe(true);
+    expect(withOmac.warnings).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("omac runs can't start: omac-herdr isn't on the PATH"),
+        expect.stringContaining(
+          "omac runs can't start: the board-bridge omac skill isn't installed",
+        ),
+      ]),
+    );
+    const without = await checkReadiness(runtime, spec);
+    expect(without.warnings.some((w) => w.includes("omac"))).toBe(false);
+  });
+
+  test("NodesService checks omac only on the nodes an omac profile can run on", async () => {
+    const topology = Topology.fromConfig(gpuBox);
+    const scripts: Record<string, string> = {};
+    const runtime = new FakeRuntime({ topology }).onExec((node, argv) => {
+      scripts[node] = argv[2] ?? "";
+      return { stdout: "board_version=1.0.0\nomac_herdr=missing\nboard_bridge=yes\n" };
+    });
+    const nodes = new NodesService(topology, runtime, {
+      now: () => NOW,
+      omac: (spec) => spec.name === "gpu-box",
+    });
+    const result = await nodes.check();
+    expect(scripts["gpu-box"]).toContain("omac-herdr");
+    expect(scripts.self).not.toContain("omac-herdr");
+    const box = result.nodes.find((n) => n.node === "gpu-box");
+    expect(box?.ready).toBe(true);
+    expect(box?.warnings.join("\n")).toContain("omac-herdr isn't on the PATH");
+  });
+});
+
+// ── Omac runs end to end ──────────────────────────────────────────────────────
+
+const gpuBox: GlobalConfig = {
+  nodes: { self: { roles: ["control", "worker"] }, "gpu-box": { roles: ["worker"] } },
+};
+
+/** Answers the omac check with `facts`, and everything else as `rest`. */
+function omacAnswers(facts: string, rest: ExecHandler = () => ({})): ExecHandler {
+  return (node, argv, options) =>
+    argv[3] === OMAC_CHECK ? { stdout: facts } : rest(node, argv, options);
+}
+
+/** What checkout asks of git on the node. */
+const gitAnswers: ExecHandler = (_node, argv) => {
+  const line = argv.join(" ");
+  if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+  if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
+  if (line.includes("rev-parse --verify")) return { code: 1 };
+  if (line.includes("rev-list --count")) return { stdout: "1\n" };
+  return {};
+};
+
+const READY =
+  "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nboard_bridge=yes\n";
+
+describe("omac runs (§7.6, §7.9)", () => {
+  let dir: string;
+  let configDir: string;
+  let store: Store;
+
+  beforeEach(async () => {
+    dir = await tempDir();
+    configDir = await tempDir();
+  });
+  afterEach(async () => {
+    await store?.close();
+    await removeDir(dir);
+    await removeDir(configDir);
+  });
+
+  async function open(global: GlobalConfig): Promise<void> {
+    await mkdir(join(dir, "projects/dash/tickets"), { recursive: true });
+    await writeFile(
+      join(dir, "projects/dash/project.toml"),
+      'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\n',
+    );
+    await writeFile(
+      join(dir, "projects/dash/tickets/DASH-1.md"),
+      "---\nkey: DASH-1\ntype: task\ntitle: Ticket DASH-1\nstatus: refined\ncreated: 2026-11-30T10:00:00Z\nupdated: 2026-11-30T10:00:00Z\n---\nDo it.\n",
+    );
+    store = await Store.open({ dataDir: dir, global, watch: false });
+  }
+
+  function dispatcher(runtime: FakeRuntime, topology: Topology): Dispatcher {
+    return new Dispatcher({
+      store,
+      runtime,
+      nodes: new NodesService(topology, runtime, { now: () => NOW }),
+      configDir,
+      engineUrl: URL,
+      now: () => NOW,
+      onError: () => {},
+      delivery: { timeoutMs: 500 },
+    });
+  }
+
+  const omacImplementer: GlobalConfig = {
+    agents: {
+      implementer: { argv: ["claude"], sandbox: "omac", model: "claude-opus-5-5", effort: "high" },
+    },
+  };
+
+  test("starts through omac-herdr with a bridge code instead of the run token, and types the task in", async () => {
+    await open(omacImplementer);
+    const topology = Topology.fromConfig({});
+    const typed: string[] = [];
+    const runtime = new FakeRuntime({ topology })
+      .onExec(omacAnswers(READY, gitAnswers))
+      .program("omac-herdr", {
+        start: (agent) => void agent.status("idle"),
+        send: (_agent, text) => void typed.push(text),
+      });
+    const d = dispatcher(runtime, topology);
+    const [result] = await d.pass();
+    expect(result?.started).toBe(true);
+    const start = runtime.callsOf("start")[0];
+    const worktree = store.runs()[0]?.worktree as string;
+    expect(start?.argv).toEqual([
+      "omac-herdr",
+      "start",
+      "claude-code",
+      "--workdir",
+      worktree,
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high",
+    ]);
+    expect(start?.options.cwd).toBe(worktree);
+    expect(start?.options.labels).toMatchObject({
+      "board.run": result?.run.id,
+      "board.ticket": "DASH-1",
+    });
+    const env = start?.options.env ?? {};
+    expect(env.BOARD_TOKEN).toBeUndefined();
+    expect(env.BOARD_BRIDGE_CODE).toMatch(/^.{20,}$/);
+    expect(env).toMatchObject({
+      BOARD_URL: URL,
+      BOARD_RUN: result?.run.id,
+      BOARD_TICKET: "DASH-1",
+    });
+    // The omac check ran on the run's node before the terminal started.
+    const ops = runtime.calls.map((c) =>
+      c.op === "exec" && c.argv[3] === OMAC_CHECK ? "omac" : c.op,
+    );
+    expect(ops.indexOf("omac")).toBeLessThan(ops.indexOf("start"));
+    await d.delivered();
+    expect(typed).toHaveLength(1);
+    expect(typed[0]).toContain("board submit DASH-1");
+
+    // The code isn't a run token; spent once, it gives the run's token.
+    const code = env.BOARD_BRIDGE_CODE as string;
+    const id = result?.run.id as string;
+    expect(store.runOfToken(code)).toBeUndefined();
+    const exchange = bridgeExchange(store, () => NOW);
+    const token = await exchange(id, code);
+    expect(store.runOfToken(token)?.id).toBe(id);
+    await expect(exchange(id, code)).rejects.toBeInstanceOf(BridgeCodeRefusedError);
+    // The token outlives a restart of the engine; the spent code doesn't come back.
+    await store.close();
+    store = await Store.open({ dataDir: dir, global: omacImplementer, watch: false });
+    expect(store.runOfToken(token)?.id).toBe(id);
+    await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow("spent its code");
+  });
+
+  test("the bridge code survives a restart, expires, and dies with its run", async () => {
+    await open(omacImplementer);
+    const topology = Topology.fromConfig({});
+    const runtime = new FakeRuntime({ topology })
+      .onExec(omacAnswers(READY, gitAnswers))
+      .program("omac-herdr", { start: (agent) => void agent.status("idle") });
+    const d = dispatcher(runtime, topology);
+    const [result] = await d.pass();
+    await d.delivered();
+    const id = result?.run.id as string;
+    const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
+
+    await expect(bridgeExchange(store, () => NOW)(id, "wrong")).rejects.toThrow("is wrong");
+    await store.close();
+    store = await Store.open({ dataDir: dir, global: omacImplementer, watch: false });
+    const late = new Date(NOW.getTime() + BRIDGE_CODE_TTL_MS + 1000);
+    await expect(bridgeExchange(store, () => late)(id, code)).rejects.toThrow("has expired");
+    // Expired is spent: not even in time afterwards.
+    await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow("spent its code");
+  });
+
+  test("a finished run's code is refused", async () => {
+    await open(omacImplementer);
+    const topology = Topology.fromConfig({});
+    const runtime = new FakeRuntime({ topology })
+      .onExec(omacAnswers(READY, gitAnswers))
+      .program("omac-herdr", { start: (agent) => void agent.status("idle") });
+    const d = dispatcher(runtime, topology);
+    const [result] = await d.pass();
+    await d.delivered();
+    const id = result?.run.id as string;
+    const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
+    await store.updateRun(id, (r) => ({ ...r, state: "cancelled", ended_at: NOW.toISOString() }));
+    await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow("finished");
+  });
+
+  test.each([
+    [
+      "omac-herdr is missing",
+      "omac_herdr=missing\nboard_bridge=yes\n",
+      "omac-herdr isn't on the PATH",
+    ],
+    [
+      "omac-herdr is older than 0.5.0",
+      "omac_herdr_version=0.4.1\nboard_bridge=yes\n",
+      "is version 0.4.1; omac runs need 0.5.0 or newer",
+    ],
+    [
+      "board-bridge isn't installed",
+      "omac_herdr_version=0.5.0\nboard_bridge=no\n",
+      "the board-bridge omac skill isn't installed on gpu-box",
+    ],
+  ])("a run is refused with a clear message when %s", async (_, facts, message) => {
+    await open({ ...gpuBox, default_node: "gpu-box", ...omacImplementer });
+    const topology = Topology.fromConfig(gpuBox);
+    const runtime = new FakeRuntime({ topology }).onExec(omacAnswers(facts, gitAnswers));
+    const [result] = await dispatcher(runtime, topology).pass();
+    expect(result).toMatchObject({ started: false, run: { state: "failed", node: "gpu-box" } });
+    expect(result?.run.error).toContain("the omac sandbox isn't ready on gpu-box");
+    expect(result?.run.error).toContain(message);
+    expect(runtime.callsOf("start")).toEqual([]);
+    // Nothing was checked out for a run that can't start.
+    expect(runtime.callsOf("exec").some((c) => c.argv.join(" ").includes("worktree add"))).toBe(
+      false,
+    );
+  });
+
+  test("a sandbox = none run keeps its run token and passes Claude Code's flags", async () => {
+    await open({
+      agents: { implementer: { argv: ["claude"], model: "claude-sonnet-5-5", effort: "low" } },
+    });
+    const topology = Topology.fromConfig({});
+    const runtime = new FakeRuntime({ topology }).onExec(gitAnswers);
+    const [result] = await dispatcher(runtime, topology).pass();
+    expect(result?.started).toBe(true);
+    const start = runtime.callsOf("start")[0];
+    expect(start?.argv.slice(0, 5)).toEqual([
+      "claude",
+      "--model",
+      "claude-sonnet-5-5",
+      "--effort",
+      "low",
+    ]);
+    expect(start?.argv).toHaveLength(6);
+    expect(start?.options.env?.BOARD_BRIDGE_CODE).toBeUndefined();
+    expect(store.runOfToken(start?.options.env?.BOARD_TOKEN as string)?.id).toBe(result?.run.id);
+    // No omac check for an unsandboxed run.
+    expect(runtime.callsOf("exec").some((c) => c.argv[3] === OMAC_CHECK)).toBe(false);
+  });
+});
+
+describe("invalid omac setups are rejected with a clear message (§7.9, §12.1)", () => {
+  test.each([
+    [
+      "an omac profile that isn't a harness",
+      '[agents.implementer]\nargv = ["pi"]\nsandbox = "omac"\n',
+      'argv names the harness and nothing else: ["claude"] or ["opencode"]',
+    ],
+    [
+      "an omac profile with task = argv",
+      '[agents.reviewer]\nargv = ["claude"]\nsandbox = "omac"\ntask = "argv"\n',
+      'omac profiles must use task = "send"',
+    ],
+    [
+      "an OpenCode model without a provider",
+      '[agents.reviewer]\nargv = ["opencode"]\nsandbox = "omac"\nmodel = "sonnet"\n',
+      "OpenCode needs provider/model",
+    ],
+    [
+      "an effort Claude Code doesn't take",
+      '[agents.implementer]\nargv = ["claude"]\nsandbox = "omac"\neffort = "minimal"\n',
+      "Claude Code takes the effort low, medium, high, xhigh, max",
+    ],
+  ])("%s", (_, toml, message) => {
+    const parsed = parseGlobalConfig(toml);
+    expect(parsed.ok).toBe(false);
+    expect(JSON.stringify(parsed)).toContain(message.replaceAll('"', '\\"'));
+  });
+});
+
+describe("POST /v1/runs/:id/bridge (§13.3)", () => {
+  const HUMAN = "human-token-0123456789";
+  const handler = (exchange: (id: string, code: string) => Promise<string>) =>
+    createHandler(
+      new Router().get("/v1/pulse", () => json({})),
+      HUMAN,
+      () => {},
+      () => undefined,
+      undefined,
+      exchange,
+    );
+  const post = (handle: ReturnType<typeof handler>, path: string, body: unknown) =>
+    handle(
+      new Request(`http://127.0.0.1${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      }),
+    );
+
+  test("answers the token for the code, without a bearer token", async () => {
+    const handle = handler(async (id, code) => {
+      if (id === "r_1" && code === "c0de") return "the-token";
+      throw new BridgeCodeRefusedError("the bridge code is wrong");
+    });
+    const ok = await post(handle, "/v1/runs/r_1/bridge", { code: "c0de" });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ token: "the-token" });
+    const refused = await post(handle, "/v1/runs/r_1/bridge", { code: "nope" });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({
+      error: { code: "bridge_code_refused", message: "run r_1: the bridge code is wrong" },
+    });
+  });
+
+  test("a body without a code is a 400; other methods need a token", async () => {
+    const handle = handler(async () => "t");
+    expect((await post(handle, "/v1/runs/r_1/bridge", { token: "x" })).status).toBe(400);
+    expect((await post(handle, "/v1/runs/r_1/bridge", "not json")).status).toBe(400);
+    const get = await handle(new Request("http://127.0.0.1/v1/runs/r_1/bridge"));
+    expect(get.status).toBe(401);
+  });
+});

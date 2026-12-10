@@ -103,3 +103,35 @@ test("without a nodes service there is no /v1/nodes", async () => {
   const response = await handler()(new Request("http://127.0.0.1/v1/nodes", { headers: auth }));
   expect(response.status).toBe(404);
 });
+
+test("POST /v1/nodes/check checks every node now, readiness included", async () => {
+  const nodes = nodesService();
+  const response = await handler(nodes)(
+    new Request("http://127.0.0.1/v1/nodes/check", { method: "POST", headers: auth }),
+  );
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as NodesResponse;
+  expect(nodes.latest()).toBeDefined();
+  // Readiness is the check's, not "not checked yet".
+  expect(body.nodes.find((n) => n.node === "self")?.ready).toBe(
+    nodes.latest()?.nodes.find((n) => n.node === "self")?.ready ?? null,
+  );
+  expect(body.nodes.find((n) => n.node === "self")?.ready).not.toBeNull();
+});
+
+test("POST /v1/nodes/check isn't for run tokens", async () => {
+  const run = { id: "r_1", kind: "implement", project: "dash", ticket: "DASH-1" };
+  const handle = createHandler(
+    apiRouter({ store, startedAt: new Date(), feed: DEFAULT_FEED_OPTIONS, nodes: nodesService() }),
+    TOKEN,
+    () => {},
+    (t) => (t === "run-token" ? (run as never) : undefined),
+  );
+  const response = await handle(
+    new Request("http://127.0.0.1/v1/nodes/check", {
+      method: "POST",
+      headers: { Authorization: "Bearer run-token" },
+    }),
+  );
+  expect(response.status).toBe(403);
+});
