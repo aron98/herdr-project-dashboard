@@ -258,7 +258,7 @@ sequenceDiagram
 - Runs: start, labels, run tokens, tracking via `hc events`, stop grace,
   reconciliation, restart and cancel.
 - `board submit`; actor `agent` for transitions.
-- Sandbox `none`. Sandbox `omac` is milestone M12; until it is done, omac
+- Sandbox `none`. Sandbox `omac` is milestone M12; until it was done, omac
   profiles are rejected at validation (§7.9).
 - Reaching an agent (§7.10): `board nodes connect` for the native path;
   the attach WebSocket and `board attach` for the fallback; "Go to agent"
