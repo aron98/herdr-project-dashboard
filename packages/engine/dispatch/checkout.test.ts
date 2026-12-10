@@ -19,6 +19,7 @@ import {
   preparePlanCheckout,
   prepareReviewCheckout,
   type ReviewCheckoutRequest,
+  redactUrl,
   removePlanWorktree,
   worktreeOfBranch,
 } from "./checkout.ts";
@@ -142,6 +143,16 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
     const { base_branch: _, ...project } = request.project;
     const checkout = await prepareCheckout(runtime, { ...request, project });
     expect(checkout.base).toBe("origin/HEAD");
+    // The clone has no origin/HEAD (the scripted node verifies nothing): it is set from the remote.
+    expect(execs(runtime)).toContainEqual([
+      "git",
+      "-C",
+      "/home/dev/src/dash",
+      "remote",
+      "set-head",
+      "origin",
+      "--auto",
+    ]);
   });
 
   test("a rework run reuses the ticket's worktree and branch", async () => {
@@ -183,6 +194,22 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
       cloned: true,
       branch: false,
       worktrees: "",
+      fail: { argv: "worktree add", result: { code: 128, stderr: "fatal: invalid reference\n" } },
+    });
+    const error = await prepareCheckout(runtime, request).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect(error).toMatchObject({
+      step: "worktree",
+      unreachable: false,
+      message: "worktree on gpu-box failed: fatal: invalid reference",
+    });
+  });
+
+  test("a failed fetch fails the preparation, naming the remote; no worktree is made", async () => {
+    const runtime = scripted({
+      cloned: true,
+      branch: false,
+      worktrees: "",
       fail: { argv: "fetch", result: { code: 128, stderr: "fatal: could not read from remote\n" } },
     });
     const error = await prepareCheckout(runtime, request).catch((e: unknown) => e);
@@ -190,7 +217,63 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
     expect(error).toMatchObject({
       step: "fetch",
       unreachable: false,
-      message: "fetch on gpu-box failed: fatal: could not read from remote",
+      message:
+        "fetch on gpu-box failed for the remote origin (git@example.com:example/dash.git), so no worktree is made from a stale base: fatal: could not read from remote",
+    });
+    expect(execs(runtime).some((argv) => argv.includes("worktree") && argv.includes("add"))).toBe(
+      false,
+    );
+  });
+
+  test("a remote's password or token never shows in the error", () => {
+    expect(redactUrl("https://x-access-token:secret@github.com/example/dash.git")).toBe(
+      "https://github.com/example/dash.git",
+    );
+    expect(redactUrl("ssh://git@example.com/example/dash.git")).toBe(
+      "ssh://example.com/example/dash.git",
+    );
+    expect(redactUrl("git@example.com:example/dash.git")).toBe("git@example.com:example/dash.git");
+    expect(redactUrl("/srv/git/dash.git")).toBe("/srv/git/dash.git");
+    expect(
+      redactUrl(
+        "fatal: unable to access 'https://x-access-token:secret@github.com/a.git/': and https://u:p@host/b",
+      ),
+    ).toBe("fatal: unable to access 'https://github.com/a.git/': and https://host/b");
+  });
+
+  test("a token in git's own message never reaches the error", async () => {
+    const stderr =
+      "fatal: unable to access 'https://x-access-token:secret@github.com/example/dash.git/': The requested URL returned error: 403\n";
+    const runtime = scripted({
+      cloned: true,
+      branch: false,
+      worktrees: "",
+      fail: { argv: "fetch", result: { code: 128, stderr } },
+    });
+    const error = await prepareCheckout(runtime, request).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect((error as Error).message).not.toContain("secret");
+    expect((error as Error).message).toContain(
+      "fatal: unable to access 'https://github.com/example/dash.git/': The requested URL returned error: 403",
+    );
+  });
+
+  test("setting origin/HEAD that fails is reported as its own step, not as the fetch", async () => {
+    const { base_branch: _, ...project } = request.project;
+    const runtime = scripted({
+      cloned: true,
+      branch: false,
+      worktrees: "",
+      fail: {
+        argv: "set-head",
+        result: { code: 1, stderr: "error: Cannot determine remote HEAD\n" },
+      },
+    });
+    const error = await prepareCheckout(runtime, { ...request, project }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect(error).toMatchObject({
+      step: "origin_head",
+      message: "origin_head on gpu-box failed: error: Cannot determine remote HEAD",
     });
   });
 
@@ -461,5 +544,116 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
     expect(third.head).toBe(reworked);
     expect((await must(["git", "-C", third.worktree, "rev-parse", "HEAD"])).trim()).toBe(reworked);
     expect(await must(["git", "-C", third.worktree, "log", "-1", "--format=%s"])).toBe("Rework\n");
+  });
+
+  /** The engine's clone, made earlier, and a person's commit on the remote since. */
+  async function staleClone(): Promise<{
+    runtime: FakeRuntime;
+    project: CheckoutRequest["project"];
+    clone: string;
+    remote: string;
+  }> {
+    const runtime = new FakeRuntime({ topology }).onExec((_node, argv, options) =>
+      sh(argv, options.cwd),
+    );
+    const clone = join(home, ".herdr-board/repos/dash");
+    await must(["git", "clone", "-q", "--", origin, clone]);
+    await must(["git", "-C", origin, "commit", "-q", "--allow-empty", "-m", "Merged elsewhere"]);
+    const remote = (await must(["git", "-C", origin, "rev-parse", "main"])).trim();
+    return {
+      runtime,
+      project: { slug: "dash", repo: origin, base_branch: "main", nodes: {} },
+      clone,
+      remote,
+    };
+  }
+
+  test("a new worktree starts at the remote's base when the clone's main is behind", async () => {
+    const { runtime, project, clone, remote } = await staleClone();
+    const local = (await must(["git", "-C", clone, "rev-parse", "main"])).trim();
+    expect(local).not.toBe(remote);
+
+    const checkout = await prepareCheckout(runtime, { ...request, project });
+    expect(checkout).toMatchObject({ base: "origin/main", cloned: false, reused: false });
+    expect((await must(["git", "-C", checkout.worktree, "rev-parse", "HEAD"])).trim()).toBe(remote);
+    // The clone's own branch is left as it was.
+    expect((await must(["git", "-C", clone, "rev-parse", "main"])).trim()).toBe(local);
+  });
+
+  test("a new worktree starts at the remote's base when the clone's main is ahead", async () => {
+    const { runtime, project, clone, remote } = await staleClone();
+    await must(["git", "-C", clone, "commit", "-q", "--allow-empty", "-m", "Local only"]);
+
+    const checkout = await prepareCheckout(runtime, { ...request, project });
+    expect((await must(["git", "-C", checkout.worktree, "rev-parse", "HEAD"])).trim()).toBe(remote);
+    expect(await must(["git", "-C", checkout.worktree, "log", "--format=%s"])).not.toContain(
+      "Local only",
+    );
+  });
+
+  test("without base_branch, the remote's default branch, even when the clone lacks origin/HEAD", async () => {
+    const { runtime, clone, remote } = await staleClone();
+    await must(["git", "-C", clone, "remote", "set-head", "origin", "--delete"]);
+    await must(["git", "-C", clone, "commit", "-q", "--allow-empty", "-m", "Local only"]);
+
+    const checkout = await prepareCheckout(runtime, {
+      ...request,
+      project: { slug: "dash", repo: origin, nodes: {} },
+    });
+    expect(checkout.base).toBe("origin/HEAD");
+    expect((await must(["git", "-C", checkout.worktree, "rev-parse", "HEAD"])).trim()).toBe(remote);
+  });
+
+  test("planning and review worktrees start from the remote's base too", async () => {
+    const { runtime, project, clone, remote } = await staleClone();
+    await must(["git", "-C", clone, "commit", "-q", "--allow-empty", "-m", "Local only"]);
+
+    const plan = await preparePlanCheckout(runtime, {
+      node: request.node,
+      project,
+      run: "r_abc",
+      request: "# Request\n",
+    });
+    expect((await must(["git", "-C", plan.worktree, "rev-parse", "HEAD"])).trim()).toBe(remote);
+
+    const work = await prepareCheckout(runtime, { ...request, project });
+    await must(["git", "-C", work.worktree, "commit", "-q", "--allow-empty", "-m", "Work"]);
+    // The base moves on again after the ticket's branch was made.
+    await must(["git", "-C", origin, "commit", "-q", "--allow-empty", "-m", "Merged later"]);
+    const review = await prepareReviewCheckout(runtime, {
+      ...request,
+      project,
+      brief: () => "# Review\n",
+    });
+    // The review's base is where the branch left the remote's base.
+    expect(review.base).toEqual({ ref: "origin/main", commit: remote });
+    expect((await must(["git", "-C", clone, "rev-parse", "origin/main"])).trim()).toBe(
+      (await must(["git", "-C", origin, "rev-parse", "main"])).trim(),
+    );
+  });
+
+  test("an unreachable remote fails the preparation with an error naming it", async () => {
+    const { runtime, project, clone } = await staleClone();
+    const gone = join(root, "gone.git");
+    await must(["git", "-C", clone, "remote", "set-url", "origin", gone]);
+
+    const error = await prepareCheckout(runtime, { ...request, project }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect(error).toMatchObject({ step: "fetch", unreachable: false });
+    expect((error as Error).message).toStartWith(
+      `fetch on gpu-box failed for the remote origin (${gone}), so no worktree is made from a stale base: `,
+    );
+    // No branch or worktree from the stale local base.
+    expect(await must(["git", "-C", clone, "branch", "--list", "board/*"])).toBe("");
+    expect(
+      (await sh(["test", "-e", join(home, ".herdr-board/worktrees/dash/DASH-1")])).code,
+    ).not.toBe(0);
+
+    for (const prepare of [
+      () => preparePlanCheckout(runtime, { node: request.node, project, run: "r_x", request: "" }),
+      () => prepareReviewCheckout(runtime, { ...request, project, brief: () => "" }),
+    ]) {
+      expect(await prepare().catch((e: unknown) => e)).toMatchObject({ step: "fetch" });
+    }
   });
 });
