@@ -17,10 +17,12 @@ import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { board } from "../views/board.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { ticketDetail } from "../views/tickets.ts";
+import { Dispatcher } from "./dispatcher.ts";
 import {
   type PlanOptions,
   placeTicket,
   planDispatch,
+  resolveNodeNotices,
   ticketCapacity,
   ticketRequirements,
   waitReason,
@@ -353,6 +355,46 @@ describe("a ticket no node can take waits with a notice (§7.3)", () => {
     expect(store.inbox().notices ?? []).toEqual([]);
   });
 
+  test("while a capable node hasn't been checked yet, it waits without a notice", async () => {
+    await open({ tickets: { "DASH-1": ["labels: ['needs:company-vpn']"] } });
+    const options = await nodes((runtime) => runtime.machine("gpu-box", "unreachable"));
+    // A check that has seen gpu-box (down) but not yet laptop, which may still take the run.
+    const partial = options.reachability as NonNullable<PlanOptions["reachability"]>;
+    const reachability = { ...partial, nodes: partial.nodes.filter((n) => n.node !== "laptop") };
+    expect(placeTicket(topology, store, project(), ticket("DASH-1"), reachability)).toMatchObject({
+      ok: false,
+      unchecked: true,
+    });
+    expect(waitReason(store, topology, project(), ticket("DASH-1"), reachability)).toBe(
+      "unchecked",
+    );
+    const plan = await planDispatch(store, project(), { ...options, reachability });
+    expect(plan.next).toBeUndefined();
+    expect(store.inbox().notices ?? []).toEqual([]);
+
+    // Once laptop has been seen, the run goes there.
+    expect((await planDispatch(store, project(), options)).next).toMatchObject({
+      node: { name: "laptop" },
+    });
+  });
+
+  test("a default node that has every capability but isn't a worker says so", async () => {
+    await open({
+      tickets: { "DASH-1": ["labels: ['needs:gpu']"] },
+      global: {
+        ...GLOBAL,
+        nodes: { ...GLOBAL.nodes, homelab: { roles: ["client"], capabilities: ["gpu"] } },
+      },
+    });
+    const plan = await planDispatch(store, project(), await nodes());
+    expect(plan.next).toBeUndefined();
+    expect(plan.skipped).toEqual([{ ticket: "DASH-1", reason: "node homelab isn't a worker" }]);
+    expect(stopped()).toEqual([["DASH-1", "node isn't a worker"]]);
+    expect(ticketDetail(store, project(), ticket("DASH-1")).node_warning).toBe(
+      "node isn't a worker",
+    );
+  });
+
   test("a node: label still pins the node, and is refused when it lacks a requirement", async () => {
     await open({
       project: '[placement]\nrequires = ["company-vpn"]\n',
@@ -502,6 +544,61 @@ describe("review and rework runs go where the worktree is (§7.3, §8)", () => {
       ticket: { key: "DASH-1" },
       node: { name: "homelab" },
     });
+  });
+});
+
+describe("a dispatcher pass raises the review's notice (§7.3, §8.2)", () => {
+  test("it reaches the inbox, is kept while it holds, and goes when it no longer does", async () => {
+    await open({
+      tickets: { "DASH-1": ["labels: ['needs:mail']"] },
+      status: { "DASH-1": "agent_review" },
+      runs: [
+        run("a", {
+          ticket: "DASH-1",
+          node: "homelab",
+          state: "submitted",
+          submitted_at: "2026-12-01T11:30:00Z",
+          ended_at: "2026-12-01T11:30:00Z",
+        }),
+      ],
+    });
+    const configDir = join(dir, "config");
+    await mkdir(configDir, { recursive: true });
+    const runtime = new FakeRuntime({ topology, now: () => NOW.getTime() });
+    const service = new NodesService(topology, runtime, { now: () => NOW });
+    const errors: unknown[] = [];
+    const dispatcher = new Dispatcher({
+      store,
+      runtime,
+      nodes: service,
+      configDir,
+      engineUrl: "http://127.0.0.1:7317",
+      now: () => NOW,
+      onError: (error) => errors.push(error),
+      delivery: { timeoutMs: 200 },
+    });
+    const reason = "needs mail: homelab, where its worktree is, lacks it";
+
+    expect(await dispatcher.pass()).toEqual([]);
+    expect(errors).toEqual([]);
+    // Written to runtime/inbox.json, not only to the store's memory.
+    const file = JSON.parse(await Bun.file(join(dir, "runtime/inbox.json")).text());
+    expect(file.notices).toMatchObject([
+      { kind: "agent_stopped", ticket: "DASH-1", status: "agent_review", reason },
+    ]);
+    expect(stopped()).toEqual([["DASH-1", reason]]);
+
+    // A second pass keeps it, and raises it only once.
+    await dispatcher.pass();
+    expect(store.inbox().notices).toHaveLength(1);
+    const reachability = service.latest();
+    expect(await resolveNodeNotices(store, topology, reachability, "dash")).toBe(0);
+
+    // Without the label, its reason no longer holds: it goes.
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, labels: [] }), "human");
+    expect(await resolveNodeNotices(store, topology, reachability, "dash")).toBe(1);
+    expect(stopped()).toEqual([]);
+    await dispatcher.stop();
   });
 });
 

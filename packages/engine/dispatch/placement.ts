@@ -32,8 +32,14 @@ import { DEFAULT_IMPLEMENTER } from "./start.ts";
 export const NODE_UNREACHABLE = "node unreachable";
 /** The reason of the inbox item for a ticket whose node lacks what runs need (§4.3, §7.3). */
 export const NODE_NOT_READY = "node not ready";
+/** The reason of the inbox item for a ticket whose node doesn't have the `worker` role (§7.3). */
+export const NODE_NOT_A_WORKER = "node isn't a worker";
 /** The reasons of the notices about a ticket's node, besides {@link isCapabilityReason}'s. */
-export const NODE_NOTICE_REASONS: ReadonlySet<string> = new Set([NODE_UNREACHABLE, NODE_NOT_READY]);
+export const NODE_NOTICE_REASONS: ReadonlySet<string> = new Set([
+  NODE_UNREACHABLE,
+  NODE_NOT_READY,
+  NODE_NOT_A_WORKER,
+]);
 
 /**
  * The reasons of the notices about a missing capability start so (§7.3):
@@ -167,8 +173,9 @@ function candidates(
  *   none has any.
  *
  * The node must be in the config, have the `worker` role and have been
- * reachable and ready at the last check (`reachability`; without one, no
- * worker is known to be reachable, and the failure is `unchecked`).
+ * reachable and ready at the last check (`reachability`). Before a check has
+ * seen the chosen node, or any of the capable workers when none of them can
+ * take the run, the failure is `unchecked`.
  */
 export function placeTicket(
   topology: Topology,
@@ -208,7 +215,7 @@ export function placeTicket(
       return fail(`node ${pinned.name} lacks ${capabilityList(missing)}`, reason);
     }
     if (!pinned.roles.includes("worker")) {
-      return fail(`node ${pinned.name} isn't a worker`, NODE_UNREACHABLE);
+      return fail(`node ${pinned.name} isn't a worker`, NODE_NOT_A_WORKER);
     }
     const seen = reachability?.nodes.find((n) => n.node === pinned.name);
     if (!seen) return fail(`node ${pinned.name} hasn't been checked yet`, NODE_UNREACHABLE, true);
@@ -224,9 +231,13 @@ export function placeTicket(
   const capable: NodeChoice = { node: choice.node, source: "capability" };
   let full: NodeSpec | undefined;
   const down: { node: NodeSpec; reachable: boolean }[] = [];
+  let unseen = false;
   for (const node of nodes) {
     const seen = reachability?.nodes.find((n) => n.node === node.name);
-    if (!seen) continue;
+    if (!seen) {
+      unseen = true;
+      continue;
+    }
     if (!canTakeRuns(seen)) {
       down.push({ node, reachable: seen.reachable });
       continue;
@@ -237,8 +248,10 @@ export function placeTicket(
     full ??= node;
   }
   if (full) return { ok: true, node: full, choice: { ...capable, node: full.name } };
-  if (down.length === 0) {
-    return fail(`no worker with ${capabilityList(required)} has been checked yet`, "", true);
+  // A capable worker no check has seen yet may still take the run: wait
+  // without a notice rather than name only the ones that are down.
+  if (unseen) {
+    return fail(`not every worker with ${capabilityList(required)} has been checked yet`, "", true);
   }
   const reason = `${needs(required)}: ${unavailable(down, required)}`;
   return fail(`no worker with ${capabilityList(required)} can take runs now: ${reason}`, reason);

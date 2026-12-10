@@ -1553,12 +1553,13 @@ review without one is placed as above). They start there only when it has
 every capability the ticket's runs require, which it lacks only when a
 requirement was added after the implementation run started.
 
-If the chosen node is unreachable, not a worker or not in the config, the
+If the chosen node is unreachable or not in the config, the
 ticket stays ready, its card shows a warning, and an inbox item
 `agent_stopped` with reason "node unreachable" is raised once per spell:
 the engine drops it when the node can take the ticket again, and raises a
 new one if it becomes unreachable later. A reachable node that isn't ready
-(§4.3) does the same with the reason "node not ready". When no node that
+(§4.3) does the same with the reason "node not ready", and a chosen node
+without the `worker` role with "node isn't a worker". When no node that
 has the required capabilities can take the ticket, it waits the same way
 with a reason that starts with `needs` and names what is missing:
 
@@ -1572,7 +1573,8 @@ with a reason that starts with `needs` and names what is missing:
 
 A notice whose reason no longer holds is dropped, and the right one
 raised. Before the first node check after a start, the ticket only waits
-(D52). Review, rework and planning runs start only on reachable, ready
+(D52); so does a ticket whose capable workers can't take runs while one of
+them hasn't been checked yet, since it may still take the run. Review, rework and planning runs start only on reachable, ready
 nodes too; a planning run that can't be placed is refused with the reason
 (§9.1).
 
