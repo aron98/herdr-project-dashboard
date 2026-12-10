@@ -42,7 +42,7 @@ export const USAGE = `Usage: board [--json] <command> …
 
 Commands:
   setup                      Set up the engine, guided: where it runs, how it's reached
-  doctor                     Check the setup and say what to fix
+  doctor                     Check the setup and every node now; say what to fix
   init                       Create the config and the data folder
   engine start | status      Run the engine as a herdr-core terminal; report on it
   engine install --on <node> Put the engine on an always-on node; connect to it
@@ -86,13 +86,13 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   attach: attachCommand,
   run: runCommand,
   nodes: nodesCommand,
+  doctor: doctorCommand,
   plan: planCommand,
   draft: draftCommand,
   review: reviewCommand,
   mods: modsCommand,
   token: tokenCommand,
   setup: setupCommand,
-  doctor: doctorCommand,
 };
 
 /**

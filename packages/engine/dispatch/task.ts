@@ -17,9 +17,22 @@ import {
   type TerminalAddress,
 } from "../runtime/types.ts";
 
-/** The command a run's terminal starts: the profile's argv, plus the task for `task = "argv"`. */
-export function runArgv(profile: Pick<ResolvedProfile, "argv" | "task">, task: string): string[] {
-  return profile.task === "argv" ? [...profile.argv, task] : [...profile.argv];
+/**
+ * The command of a run without a sandbox (§7.6, §12.1): the profile's argv,
+ * then Claude Code's `--model` and `--effort` when the profile sets them,
+ * then the task for `task = "argv"`. An omac run's is `runCommand`'s
+ * (`omac.ts`).
+ */
+export function runArgv(
+  profile: Pick<ResolvedProfile, "argv" | "task" | "model" | "effort">,
+  task: string,
+): string[] {
+  return [
+    ...profile.argv,
+    ...(profile.model !== undefined ? ["--model", profile.model] : []),
+    ...(profile.effort !== undefined ? ["--effort", profile.effort] : []),
+    ...(profile.task === "argv" ? [task] : []),
+  ];
 }
 
 // ── Verbatim text ─────────────────────────────────────────────────────────────

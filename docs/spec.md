@@ -1538,11 +1538,15 @@ holds no run back. The same check reads the worker's clock; one more than
 tunnel service here (running or not, and where to look), the token, whether
 the engine answers (if not: where it runs, and that the tunnel or the
 engine is the thing to look at), its version against this `board`'s, this
-computer's clock against the engine's (its `Date` header), and every node as
-`GET /v1/nodes` gives it: unreachable (herdr-core's reason), not ready (each
-problem), each warning, or ready. Readiness is the engine's last check (a
-ready node is checked again every 5 minutes, §4.3), so a change on a ready
-worker shows within 5 minutes. It changes nothing.
+computer's clock against the engine's (its `Date` header), and every node,
+which the engine checks now for it (`POST /v1/nodes/check`, readiness
+included, not the last periodic check's): unreachable (herdr-core's reason),
+not ready (each problem), each warning (the workers' agents, their clocks,
+and on each worker a `sandbox = "omac"` profile can run on, what omac runs
+need there, §7.9), or ready. A last line counts the nodes with problems and
+the warnings; with `--json` it prints the findings and the engine's answer
+about the nodes. A node that is unreachable or not ready is a problem. It
+changes nothing.
 
 ---
 
@@ -2318,8 +2322,8 @@ sequenceDiagram
   (it changed after it was picked), the run is `cancelled`. Once it moved, a
   failure of the checkout, the template or `hc run` makes the run `failed`
   with the reason in its `error`; the ticket stays in its `active` state and
-  the inbox shows `agent_stopped` (§7.8). Until the `omac` sandbox exists
-  (M12), a profile with `sandbox = "omac"` fails its runs this way.
+  the inbox shows `agent_stopped` (§7.8). So does an `omac` run whose node
+  lacks what the sandbox needs (§7.9).
 - **Submitting:** `board submit <KEY> --summary "<one line>"` posts to
   `POST /v1/tickets/:key/submit` with the run token. The engine reads the
   head of `board/<KEY>`, the **submitted commit**, and counts the commits up
@@ -2478,10 +2482,14 @@ Spike S4 found what omac compatibility needs:
 | Labels on the run's terminal | ✓ omac-herdr runs inside the terminal herdr-core started, so `board.*` labels stay | None |
 
 **Starting an omac run:** the engine starts
-`omac-herdr start <harness> --workdir <worktree> --profile <omac profile> [--model <model>] [--effort <effort>]`
+`omac-herdr start <harness> --workdir <worktree> [--model <model>] [--effort <effort>]`
 in the run's terminal, with the same labels and `--no-parent` as any run
-(§7.6). The task is then typed in (`task = "send"`, required for omac
-profiles).
+(§7.6). It passes no `--profile`, so omac-herdr's own `default_profile`
+applies; the permission sets of M16 will choose one. The task is then typed
+in (`task = "send"`, required for omac profiles). Right before, after the
+ticket moved and before the checkout, the engine checks the run's node for
+what omac runs need (validation, below); a node that lacks it fails the run
+with what is missing, so no terminal starts.
 - **Harness:** an omac profile's `argv` names the harness and nothing else:
   `["claude"]` starts omac-herdr's `claude-code`, `["opencode"]` its
   `opencode`. omac-herdr builds the harness's command line itself, so any
@@ -2522,6 +2530,22 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   `GET /v1/tickets/:key`, plus `GET /status` for omac's health check. It
   forwards only the body, and passes back only the status and the body.
   omac's approvals let exactly these routes through without a prompt.
+- The code can be spent for 5 minutes from the moment the run's terminal
+  starts: the engine gives the run its code right before it starts the
+  terminal, after the checkout, which may take far longer. After that, or
+  once spent, the code is refused, and an expired code is spent too. omac
+  starts the sidecar as the sandbox starts, well within the 5 minutes. The
+  window bounds
+  the case where the exchange fails (the engine unreachable from the
+  sidecar): the code is then still unspent, and the agent could read it
+  from its environment. A sidecar that omac restarts or reloads during the
+  run finds its code spent and answers `bridge_unavailable` until the run
+  ends; restart the run (§7.8) to give it a new code. The sidecar gives up
+  on an exchange the engine doesn't answer within 10 seconds, trying 3
+  times, so a hung engine leaves the agent with `bridge_unavailable`
+  instead of a sidecar that never serves; a refusal after a try that got
+  no answer (timed out or aborted, not one that couldn't connect) says
+  that try may have spent the code.
 - The sidecar is a client of the engine like `board` and speaks the
   contract of the checkout it was built from (§4.6): it sends its own
   `Board-Contract` on every request, the code exchange included, and
@@ -2539,11 +2563,21 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
 **Validation:** `sandbox = "omac"` profiles are rejected with a clear message
 if omac-herdr is missing or older than 0.5.0 (the first version with `--model`
 and `--effort`), or `board-bridge` isn't installed on the run's node. `board
-doctor` checks all three. A `model` or `effort` that omac-herdr would refuse
+doctor` checks all three. The engine looks with the environment herdr-core
+runs programs with on the node: `omac-herdr` must be on its `PATH`; its
+version is the `version` in the top-level table of the `herdr-plugin.toml`
+of the checkout its wrapper runs (a pre-release of 0.5.0, such as
+`0.5.0-rc1`, is older than 0.5.0), else,
+when that can't be read, whether `omac-herdr start --help` lists `--model`
+and `--effort`; `board-bridge` is installed when omac's skill store holds a
+registered snapshot of it with its built binary
+(`${XDG_CONFIG_HOME:-~/.config}/omac/skills-v2/board-bridge/*/bin/board-bridge`,
+from `omac register board-bridge`). A `model` or `effort` that omac-herdr would refuse
 for the profile's harness is rejected with it, by the rules of §12.1, so a
 run never starts only to fail in its terminal.
 The node check (§4.3) checks the same on each worker a `sandbox = "omac"`
-profile can run on and lists what's missing among that node's `warnings`
+profile can run on (of the global config or a project, the worker having
+every capability the profile `requires`, §7.3) and lists what's missing among that node's `warnings`
 (`GET /v1/nodes`), so the views show it on the node; it doesn't make the
 node not ready, since unsandboxed runs still work there.
 
@@ -4113,7 +4147,9 @@ runs its agents with the node user's full access (§7.9).
   request needs a valid token (or session cookie), `GET /v1/health` and
   unknown paths included, except `POST /v1/session`, which carries the token
   in its body, `POST /v1/runs/:id/bridge`, which carries the run's one-time
-  code in its body (§7.9), and WebSocket upgrades, which authenticate with the token in
+  code in its body (§7.9) and answers every refusal with one message that
+  doesn't say whether the run exists, has finished or still holds a code,
+  and WebSocket upgrades, which authenticate with the token in
   their first message (below) or, for the web board, with its session cookie
   from the engine's own origin (web sessions, below). The token is checked before the path, so a request without one
   gets `401` even for a path that doesn't exist, and learns nothing about
@@ -4308,8 +4344,9 @@ with the author `human`:
   `discovered_from` is a 400 `invalid_ticket`.
 - `POST /v1/runs/:id/bridge` takes `{ code }`, the one-time code of an
   unfinished `omac` run (§7.9), and answers `{ token }`, the run's token. A
-  code works once: a wrong or used code, or a finished run, is a 403
-  `bridge_code_refused`.
+  code works once: a wrong, used or expired code, an unknown run or a
+  finished run is a 403 `bridge_code_refused`, always with the same message
+  (§13.2). A body over 1 KiB is a 413 `payload_too_large`, read no further.
 - `PATCH /v1/tickets/:key` takes the editable fields; `null` clears one. A
   ticket's state changes only through its transition.
 - A ticket that breaks a rule of §5.2 (a field, a parent that isn't a

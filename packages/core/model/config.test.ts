@@ -25,19 +25,23 @@ const globalExample = {
   review: { human: "risk", max_rounds: 3 },
   agents: {
     implementer: {
-      argv: ["claude", "--model", "claude-opus-5-5"],
+      argv: ["claude"],
+      model: "claude-opus-5-5",
+      effort: "high",
       task: "argv",
       sandbox: "none",
       prompt: "builtin:implement",
     },
     reviewer: {
-      argv: ["claude", "--model", "claude-sonnet-5-5"],
+      argv: ["claude"],
+      model: "claude-sonnet-5-5",
       task: "argv",
       sandbox: "none",
       prompt: "builtin:review",
     },
     planner: {
-      argv: ["claude", "--model", "claude-opus-5-5"],
+      argv: ["claude"],
+      model: "claude-opus-5-5",
       task: "argv",
       sandbox: "none",
       prompt: "builtin:plan",
@@ -78,7 +82,9 @@ const projectExample = {
   integrate: { mode: "merge" },
   cleanup: { terminals: "at_close" },
   placement: { requires: ["company-vpn"] },
-  agents: { reviewer: { argv: ["opencode", "--model", "…"], sandbox: "omac" } },
+  agents: {
+    reviewer: { argv: ["opencode"], model: "anthropic/claude-sonnet-4-5", sandbox: "omac" },
+  },
 };
 
 function messages(
@@ -229,7 +235,7 @@ describe("agent profiles", () => {
     ["a prompt path that climbs out", { argv: ["x"], prompt: "../../etc/passwd" }],
     ["a prompt path that climbs out midway", { argv: ["x"], prompt: "prompts/../../x.md" }],
     ["a Windows prompt path", { argv: ["x"], prompt: "C:\\x.md" }],
-    ["an omac profile with task = argv", { argv: ["x"], sandbox: "omac", task: "argv" }],
+    ["an omac profile with task = argv", { argv: ["claude"], sandbox: "omac", task: "argv" }],
   ])("rejects %s", (_, value) => {
     expect(AgentProfileSchema.safeParse(value).success).toBe(false);
   });
@@ -241,7 +247,7 @@ describe("agent profiles", () => {
   });
 
   test("omac profiles get their task by send", () => {
-    expect(effectiveTaskDelivery({ argv: ["x"], sandbox: "omac" })).toBe("send");
+    expect(effectiveTaskDelivery({ argv: ["claude"], sandbox: "omac" })).toBe("send");
     expect(effectiveTaskDelivery({ argv: ["x"] })).toBe("argv");
     expect(effectiveTaskDelivery({ argv: ["x"], task: "send" })).toBe("send");
   });

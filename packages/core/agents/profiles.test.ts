@@ -5,11 +5,13 @@ import { BUILTIN_AGENT_PROFILES, profileNames, promptRef, resolveProfile } from 
 const global = GlobalConfigSchema.parse({
   agents: {
     implementer: {
-      argv: ["claude", "--model", "claude-opus-5-5"],
+      argv: ["claude"],
+      model: "claude-opus-5-5",
+      effort: "high",
       prompt: "prompts/implement.md",
     },
     reviewer: { argv: ["claude", "--model", "claude-sonnet-5-5"], task: "send" },
-    fixer: { argv: ["pi"], sandbox: "omac" },
+    fixer: { argv: ["claude"], sandbox: "omac" },
   },
 });
 
@@ -17,7 +19,9 @@ const project = ProjectConfigSchema.parse({
   name: "Dashboard",
   key_prefix: "DASH",
   repo: "git@example.com:example/dash.git",
-  agents: { reviewer: { argv: ["opencode", "--model", "x"], sandbox: "omac" } },
+  agents: {
+    reviewer: { argv: ["opencode"], model: "anthropic/claude-sonnet-4-5", sandbox: "omac" },
+  },
 });
 
 describe("resolveProfile", () => {
@@ -38,11 +42,13 @@ describe("resolveProfile", () => {
   test("the global config replaces a built-in profile as a whole", () => {
     expect(resolveProfile("implementer", global)).toEqual({
       name: "implementer",
-      argv: ["claude", "--model", "claude-opus-5-5"],
+      argv: ["claude"],
       task: "argv",
       sandbox: "none",
       prompt: "prompts/implement.md",
       source: "global",
+      model: "claude-opus-5-5",
+      effort: "high",
     });
     // The global reviewer names no prompt: it doesn't inherit builtin:review.
     expect(resolveProfile("reviewer", global)?.prompt).toBeUndefined();
@@ -51,12 +57,13 @@ describe("resolveProfile", () => {
   test("a project's profile replaces the global one as a whole, not field by field", () => {
     expect(resolveProfile("reviewer", global, project)).toEqual({
       name: "reviewer",
-      argv: ["opencode", "--model", "x"],
+      argv: ["opencode"],
       // Not the global profile's `send` by merging: omac profiles default to send.
       task: "send",
       sandbox: "omac",
       prompt: undefined,
       source: "project",
+      model: "anthropic/claude-sonnet-4-5",
     });
     // Profiles the project doesn't define come from the lower layers.
     expect(resolveProfile("implementer", global, project)?.source).toBe("global");

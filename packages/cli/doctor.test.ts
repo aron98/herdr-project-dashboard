@@ -1,12 +1,25 @@
 /**
- * `board doctor` (§4.7) against a pretend engine and this machine's pretend
- * tunnel services: one line per finding, exit 1 when something holds runs back.
+ * `board doctor` (§4.3, §4.7, §7.9, §13.4) against a pretend engine and this
+ * machine's pretend tunnel services: one line per finding, exit 1 when
+ * something holds runs back; and against the engine's API with the fake
+ * runtime, which checks every node now, the omac checks included.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ENGINE_VERSION, type NodeView } from "@herdr-board/engine";
+import {
+  ENGINE_VERSION,
+  type EngineServer,
+  NodesService,
+  type NodeView,
+  READINESS_CHECK,
+  Store,
+  startServer,
+  Topology,
+} from "@herdr-board/engine";
+import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
+import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 
@@ -74,7 +87,8 @@ async function doctor(engine: Engine, tunnels = "", args: string[] = []) {
         headers: { date },
       });
     }
-    if (url.endsWith("/v1/nodes")) {
+    if (url.endsWith("/v1/nodes/check")) {
+      expect(init?.method).toBe("POST");
       return Response.json({
         checked_at: "2026-12-10T08:00:00.000Z",
         running_agents_error: null,
@@ -115,6 +129,7 @@ describe("board doctor", () => {
       `✓ the engine ${ENGINE_VERSION} answers at http://127.0.0.1:7317`,
       "✓ self (control, worker): ready for runs",
       "✓ gpu-box (worker): ready for runs",
+      "0 node(s) with problems, 0 warning(s).",
     ]);
     expect(t.code).toBe(0);
   });
@@ -155,13 +170,14 @@ describe("board doctor", () => {
         /^! this machine's clock is (299|3\d\d) s behind the engine's; turn on time sync/,
       ),
       "✓ self (control): reachable",
-      "✗ gpu-box (worker): herdr-core on the control node can't reach gpu-box: hc: command not found",
+      "✗ gpu-box (worker): unreachable: herdr-core on the control node can't reach gpu-box: hc: command not found",
       expect.stringContaining("✗ laptop: board isn't on the PATH"),
       "✗ laptop: git on laptop has no identity (user.name and user.email)",
       "! laptop: the clock on laptop is 400 s behind the control node's",
       "! build-vm: claude doesn't trust /home/dev/.herdr-board/worktrees yet",
       "✓ build-vm (worker): ready for runs",
-      "! server (worker): reachable, not checked for runs yet; run board doctor again in a minute",
+      "! server (worker): reachable, not checked for runs yet; run board doctor again",
+      "2 node(s) with problems, 2 warning(s).",
     ]);
     expect(t.code).toBe(1);
   });
@@ -193,18 +209,115 @@ describe("board doctor", () => {
     expect(none.out.at(-1)).toContain("can't read the token file");
   });
 
-  test("--json gives the checks", async () => {
-    const t = await doctor(
-      { nodes: [node("gpu-box", { ready: false, problems: ["no board"] })] },
-      "",
-      ["--json"],
-    );
+  test("--json gives the checks and the engine's answer about the nodes", async () => {
+    const gpu = node("gpu-box", { ready: false, problems: ["no board"] });
+    const t = await doctor({ nodes: [gpu] }, "", ["--json"]);
     expect(JSON.parse(t.out.at(-1) as string)).toEqual({
       checks: [
         { level: "ok", message: `the engine ${ENGINE_VERSION} answers at http://127.0.0.1:7317` },
         { level: "problem", message: "gpu-box: no board" },
       ],
+      checked_at: "2026-12-10T08:00:00.000Z",
+      running_agents_error: null,
+      nodes: [gpu],
     });
     expect(t.code).toBe(1);
+  });
+
+  test("a node not ready without a problem named is still one", async () => {
+    const t = await doctor({ nodes: [node("gpu-box", { ready: false })] });
+    expect(t.out).toContain("✗ gpu-box (worker): not ready for runs");
+    expect(t.code).toBe(1);
+  });
+});
+
+describe("board doctor against the engine", () => {
+  const TOKEN = "test-token-0123456789";
+  const topology = Topology.fromConfig({
+    nodes: {
+      self: { roles: ["control", "worker"] },
+      "gpu-box": { roles: ["worker"] },
+      "build-vm": { roles: ["worker"] },
+    },
+  });
+
+  let dir: string;
+  let store: Store;
+  let server: EngineServer;
+  let readinessChecks: number;
+
+  beforeEach(async () => {
+    dir = await tempDir();
+    readinessChecks = 0;
+    await mkdir(join(dir, "config"));
+    await writeFile(join(dir, "client-token"), `${TOKEN}\n`, { mode: 0o600 });
+    store = await Store.open({ dataDir: join(dir, "data"), watch: false });
+    const runtime = new FakeRuntime({ topology })
+      .machine("build-vm", "unreachable", "no route to host")
+      .onExec((node, argv) => {
+        if (argv[3] !== READINESS_CHECK) return {};
+        readinessChecks++;
+        if (node === "gpu-box") {
+          return { stdout: "board_version=0.0.0\nomac_herdr_version=0.4.1\nboard_bridge=no\n" };
+        }
+        return { stdout: "board_version=0.0.0\n" };
+      });
+    const nodes = new NodesService(topology, runtime, { omac: (spec) => spec.name === "gpu-box" });
+    server = startServer({ store, humanToken: TOKEN, bind: "127.0.0.1:0", nodes, runtime });
+    await writeFile(
+      join(dir, "config", "client.toml"),
+      `url = "${server.url.origin}"\ntoken_file = "~/client-token"\n`,
+    );
+  });
+
+  afterEach(async () => {
+    await server.stop();
+    await store.close();
+    await removeDir(dir);
+  });
+
+  async function board(argv: string[]): Promise<{ code: number; out: string; err: string }> {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await main(argv, {
+      env: {},
+      home: dir,
+      configDir: join(dir, "config"),
+      out: (t) => out.push(t),
+      err: (t) => err.push(t),
+      // No tunnel services on this pretend machine.
+      exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+      platform: "linux",
+    });
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  }
+
+  test("checks every node now and lists what each lacks, the omac checks included", async () => {
+    const result = await board(["doctor"]);
+    expect(result.code).toBe(1);
+    expect(readinessChecks).toBe(2);
+    expect(result.out).toContain("self (control, worker): ready");
+    expect(result.out).toContain("gpu-box (worker): ready");
+    expect(result.out).toContain(
+      "! gpu-box: omac runs can't start: omac-herdr on gpu-box is version 0.4.1; omac runs need 0.5.0 or newer",
+    );
+    expect(result.out).toContain(
+      "! gpu-box: omac runs can't start: the board-bridge omac skill isn't installed on gpu-box",
+    );
+    expect(result.out).toContain("build-vm (worker): unreachable: machine build-vm is unreachable");
+    expect(result.out).toContain("1 node(s) with problems");
+  });
+
+  test("--json prints the engine's answer", async () => {
+    const result = await board(["--json", "doctor"]);
+    const answer = JSON.parse(result.out) as { nodes: { node: string; warnings: string[] }[] };
+    expect(answer.nodes.map((n) => n.node)).toEqual(["self", "gpu-box", "build-vm"]);
+    expect(answer.nodes[1]?.warnings).toHaveLength(2);
+  });
+
+  test("--help prints the usage", async () => {
+    const result = await board(["doctor", "--help"]);
+    expect(result).toMatchObject({ code: 0 });
+    expect(result.out).toContain("Usage: board doctor");
   });
 });

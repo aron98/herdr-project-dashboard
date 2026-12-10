@@ -111,6 +111,63 @@ test("exchangeCode tries again only while the engine can't be reached", async ()
   );
 });
 
+test("exchangeCode gives up on a hung engine, and a refusal after it says the code may be spent", async () => {
+  // Never answers, until the request's signal aborts it.
+  const hung = ((_url: string, init?: RequestInit) =>
+    new Promise((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    })) as unknown as typeof fetch;
+  await expect(
+    exchangeCode(ENGINE, "r_1", "c", { fetch: hung, delayMs: 0, timeoutMs: 20, attempts: 2 }),
+  ).rejects.toThrow(/can't reach the board engine/);
+
+  let n = 0;
+  const spentByTheFirst = (async () => {
+    n++;
+    if (n === 1) throw new DOMException("The operation timed out.", "TimeoutError");
+    return Response.json(
+      { error: { code: "bridge_code_refused", message: "spent" } },
+      { status: 403 },
+    );
+  }) as unknown as typeof fetch;
+  await expect(
+    exchangeCode(ENGINE, "r_1", "c", { fetch: spentByTheFirst, delayMs: 0 }),
+  ).rejects.toThrow(
+    "the board engine refused the bridge code (403: spent); an earlier try got no answer (The operation timed out.) and may have spent the code",
+  );
+});
+
+test("a refusal after a try that couldn't connect doesn't say the code may be spent", async () => {
+  let n = 0;
+  const refusedFirst = (async () => {
+    n++;
+    if (n === 1) {
+      throw Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), {
+        code: "ConnectionRefused",
+      });
+    }
+    return Response.json(
+      { error: { code: "bridge_code_refused", message: "spent" } },
+      { status: 403 },
+    );
+  }) as unknown as typeof fetch;
+  const refusal = exchangeCode(ENGINE, "r_1", "c", { fetch: refusedFirst, delayMs: 0 });
+  await expect(refusal).rejects.toThrow("the board engine refused the bridge code (403: spent)");
+  await expect(refusal).rejects.not.toThrow(/may have spent/);
+});
+
+test("a refusal after an aborted try says the code may be spent", async () => {
+  let n = 0;
+  const abortedFirst = (async () => {
+    n++;
+    if (n === 1) throw new DOMException("The operation was aborted.", "AbortError");
+    return Response.json({ error: { message: "spent" } }, { status: 403 });
+  }) as unknown as typeof fetch;
+  await expect(
+    exchangeCode(ENGINE, "r_1", "c", { fetch: abortedFirst, delayMs: 0 }),
+  ).rejects.toThrow(/may have spent the code/);
+});
+
 test("the five operations are forwarded with the run token, and only their body", async () => {
   const e = engine();
   const b = bridge(e.fetcher);

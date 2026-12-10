@@ -277,15 +277,6 @@ describe("the dispatcher (§7.1–§7.6)", () => {
     });
   });
 
-  test("a profile with the omac sandbox isn't started in this version", async () => {
-    await open({ "DASH-1": [] }, { agents: { implementer: { argv: ["agent"], sandbox: "omac" } } });
-    const runtime = fakeRuntime(single);
-    const [result] = await dispatcher(runtime, single).pass();
-    expect(result).toMatchObject({ started: false, run: { state: "failed" } });
-    expect(result?.run.error).toContain("omac sandbox");
-    expect(runtime.callsOf("start")).toEqual([]);
-  });
-
   test("a `send` profile gets its task once the agent is idle", async () => {
     await open({ "DASH-1": [] }, { agents: { implementer: { argv: ["agent"], task: "send" } } });
     const runtime = fakeRuntime(single);

@@ -1,17 +1,20 @@
 /**
- * `board doctor` (§4.7): checks the whole setup from this machine and says
- * what to fix, one line each: this machine's way to the engine (its
- * `client.toml`, token and tunnels), the engine's version and clock, and
- * every node's reachability and readiness as the engine sees them (§4.3),
- * with what the workers' agents lack (`board nodes check`, run there by the
- * engine) and their clocks. It changes nothing. Exits with 1 when something
- * stands in the way of runs.
+ * `board doctor` (§4.3, §4.7, §7.9, §13.4): checks the whole setup from this
+ * machine and says what to fix, one line each: this machine's way to the
+ * engine (its `client.toml`, token and tunnels), the engine's version and
+ * clock, and every node, which the engine checks now (`POST
+ * /v1/nodes/check`): its reachability and readiness (§4.3), what the
+ * workers' agents lack (`board nodes check`, run there by the engine), their
+ * clocks, and what omac runs need on each worker a `sandbox = "omac"`
+ * profile can run on (omac-herdr 0.5.0 or newer, `board-bridge`). It changes
+ * nothing. Exits with 1 when something stands in the way of runs: among
+ * them a node that is unreachable or not ready.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Health } from "@herdr-board/core";
 
-import { ENGINE_VERSION, type NodesResponse } from "@herdr-board/engine";
+import { canTakeRuns, ENGINE_VERSION, type NodesResponse } from "@herdr-board/engine";
 import { parseArgs, positionals } from "../args.ts";
 import { EngineClient, engineToken, engineUrl } from "../client.ts";
 import type { CliContext } from "../context.ts";
@@ -25,10 +28,11 @@ Checks the setup from this machine and says what to fix, one line each
 (spec §4.7): the way to the engine (client.toml, the token, this machine's
 SSH tunnels), the engine's version and clock, and every node: whether the
 control node reaches it, and whether it is ready for runs (board, git's
-identity, the agents, their login and trust of worktree_root, the clock).
-Readiness is the engine's last check: a node not ready is checked every
-30 s, a ready one every 5 minutes. It changes nothing; it exits with 1 when
-something holds runs back.`;
+identity, the agents, their login and trust of worktree_root, the clock,
+and on each worker a sandbox = "omac" profile can run on, omac-herdr 0.5.0
+or newer and the board-bridge omac skill). The engine checks every node
+now for it. It changes nothing; it exits with 1 when something holds runs
+back, among them a node that is unreachable or not ready.`;
 
 /** How far this machine's clock may be off the engine's, in s. */
 const CLOCK_SKEW_S = 60;
@@ -49,15 +53,23 @@ export async function doctorCommand(argv: readonly string[], context: CliContext
     checks.push({ level, message });
     if (!context.json) context.out(`${MARK[level]} ${message}`);
   };
-  await doctor(context, add);
-  if (context.json) context.out(JSON.stringify({ checks }));
+  const nodes = await doctor(context, add);
+  if (context.json) {
+    // The checks, and the engine's answer about the nodes when it gave one.
+    context.out(JSON.stringify(nodes ? { checks, ...nodes } : { checks }));
+  } else if (nodes) {
+    const failing = nodes.nodes.filter((n) => !canTakeRuns(n)).length;
+    const warned = nodes.nodes.reduce((sum, n) => sum + n.warnings.length, 0);
+    context.out(`${failing} node(s) with problems, ${warned} warning(s).`);
+  }
   return checks.some((c) => c.level === "problem") ? 1 : 0;
 }
 
+/** Runs the checks; the engine's fresh check of the nodes, when it got that far. */
 async function doctor(
   context: CliContext,
   add: (level: Level, message: string) => void,
-): Promise<void> {
+): Promise<NodesResponse | undefined> {
   // 1. This machine's way to the engine.
   const url = await engineUrl(context);
   const clientText = await readOptional(join(context.configDir, "client.toml"));
@@ -76,7 +88,7 @@ async function doctor(
     token = await engineToken(context);
   } catch (error) {
     add("problem", (error as Error).message);
-    return;
+    return undefined;
   }
 
   // 2. The engine.
@@ -96,18 +108,18 @@ async function doctor(
         : `the engine runs on ${remote}: does it run there (ssh ${remote} .local/bin/board-engine-start), and does this machine reach that address?`
       : "start it with: board engine start (or board setup)";
     add("problem", `the engine doesn't answer at ${url} (${why}); ${hint}`);
-    return;
+    return undefined;
   }
   if (response.status === 401) {
     add(
       "problem",
       `the engine at ${url} refuses this machine's token; copy the current one from the engine's machine (~/.config/herdr-board/token there)`,
     );
-    return;
+    return undefined;
   }
   if (!response.ok) {
     add("problem", `the engine at ${url} answered ${response.status} to /v1/health`);
-    return;
+    return undefined;
   }
   const health = (await response.json()) as Health;
   add("ok", `the engine ${health.version} answers at ${url}${remote ? ` (on ${remote})` : ""}`);
@@ -131,32 +143,37 @@ async function doctor(
     }
   }
 
-  // 3. The nodes, as the engine sees them: reachability asked afresh,
-  // readiness as its last check found it (a node not ready is checked every
-  // 30 s, a ready one every 5 min, §4.3).
+  // 3. The nodes, which the engine checks now, readiness included (D111):
+  // not as its last periodic check found them.
   const client = new EngineClient(url, token, fetcher);
   let nodes: NodesResponse;
   try {
-    nodes = await client.get<NodesResponse>("/v1/nodes");
+    nodes = await client.post<NodesResponse>("/v1/nodes/check");
   } catch (error) {
-    add("problem", `can't list the nodes: ${(error as Error).message}`);
-    return;
+    add("problem", `can't check the nodes: ${(error as Error).message}`);
+    return undefined;
   }
   for (const node of nodes.nodes) {
     const roles = node.roles.join(", ");
     if (!node.reachable) {
-      add("problem", `${node.node} (${roles}): ${node.message ?? `not reachable (${node.state})`}`);
+      add(
+        "problem",
+        `${node.node} (${roles}): unreachable: ${node.message ?? `not reachable (${node.state})`}`,
+      );
       continue;
     }
     const named = (text: string) =>
       `${node.node}: ${text.startsWith(`on ${node.node}: `) ? text.slice(`on ${node.node}: `.length) : text}`;
     for (const problem of node.problems) add("problem", named(problem));
     for (const warning of node.warnings) add("warning", named(warning));
-    if (node.problems.length > 0) continue;
+    if (node.ready === false && node.problems.length === 0) {
+      add("problem", `${node.node} (${roles}): not ready for runs`);
+    }
+    if (node.ready === false || node.problems.length > 0) continue;
     if (node.ready === null && node.roles.includes("worker")) {
       add(
         "warning",
-        `${node.node} (${roles}): reachable, not checked for runs yet; run board doctor again in a minute`,
+        `${node.node} (${roles}): reachable, not checked for runs yet; run board doctor again`,
       );
     } else {
       add(
@@ -165,6 +182,7 @@ async function doctor(
       );
     }
   }
+  return nodes;
 }
 
 /** The tunnel services guided setup wrote on this machine, each running or not. */
