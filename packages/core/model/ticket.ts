@@ -1,6 +1,7 @@
 /** Ticket file (§5.2) and its model (§5.3). */
 import { z } from "zod";
 import {
+  CapabilitySchema,
   DateOrDateTimeSchema,
   DateTimeSchema,
   IdSchema,
@@ -21,6 +22,9 @@ export type AgentPolicy = z.infer<typeof AgentPolicySchema>;
 /** The label prefix reserved for choosing a node (§7.3). */
 export const NODE_LABEL_PREFIX = "node:";
 
+/** The label prefix for a capability the ticket's runs need on their node (§7.3). */
+export const NEEDS_LABEL_PREFIX = "needs:";
+
 export const LabelSchema = z
   .string()
   .min(1)
@@ -30,6 +34,14 @@ export const LabelSchema = z
       IdSchema.safeParse(label.slice(NODE_LABEL_PREFIX.length)).success,
     {
       message: "a node: label must name a node, like node:gpu-box",
+    },
+  )
+  .refine(
+    (label) =>
+      !label.startsWith(NEEDS_LABEL_PREFIX) ||
+      CapabilitySchema.safeParse(label.slice(NEEDS_LABEL_PREFIX.length)).success,
+    {
+      message: "a needs: label must name a capability, like needs:company-vpn",
     },
   );
 

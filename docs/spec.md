@@ -51,7 +51,9 @@ touched by an agent.
 
 - Syncing with external trackers (GitHub, Jira, GitLab, Bitbucket). Tickets are
   local. Their format is **compatible with GitHub's issue model** (§14), so
-  they can be exported without loss, but no sync is built.
+  they can be exported without loss, but no sync is built. A ticket's
+  pull request is another matter: the board opens and follows it (§8.5),
+  but the ticket stays local.
 - Several people sharing one engine, permissions per person, or team
   features. **One engine serves one person.** Anyone who wants the dashboard
   runs their own engine on their own nodes.
@@ -79,6 +81,9 @@ touched by an agent.
 | **Node runtime** | The interface the engine uses to run commands and terminals on nodes. herdr-core (`hc`) is its implementation (§4.4). |
 | **Engine** | The `board-engine` process: owns all state, serves the API, dispatches runs. |
 | **Inbox item** | Something that waits on the person. |
+| **Forge** | Where a project's repository is hosted and its pull requests live, such as GitHub (§8.6). |
+| **Pull request** | Under `[integrate] mode = "pr"`, the one the engine keeps for a ticket's branch, which the ticket's life follows (§8.5). |
+| **Fix request** | A failing required check or a conflict on a ticket's pull request, which sends it back for a rework run (§8.5). |
 | **Pulse** | The always-visible, at-a-glance status (edge drawer and Dock badge). |
 
 ---
@@ -157,7 +162,11 @@ line: glyph, ticket key, title, why it is here, and age.
 | `agent_blocked` | `⛔` | An agent run reports `blocked` (it is asking something) |
 | `agent_stopped` | `✕` | A run ended without submitting, or failed |
 | `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state or the one chosen in the workflow editor (§6.4; informational) |
-| `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, so it stays in `human_review` (§8.5) |
+| `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, or its pull request couldn't be approved or set to merge, so it stays in `human_review` (§8.5) |
+| `pr_closed` | `⊗` | The ticket's pull request was closed without merging; an approved ticket goes back to human review (§8.5) |
+| `pr_blocked` | `⧖` | The ticket's pull request can't merge: fix runs used up, or it waits for something the board can't do, such as an approval a rule asks for (§8.5) |
+| `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5) |
+| `pr_merged` | `⇲` | The pull request of a cancelled ticket was merged anyway; the ticket stays cancelled (informational, §8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
 | `draft` | `✎` | A breakdown proposal is ready for acceptance |
@@ -224,8 +233,12 @@ No parent     │ ...
   card in *Refined* is the next one an agent picks up.
 - **Card**: glyph, key, title (one line, truncated), and badges for
   `node:<name>`, `risk`, `⏲ notBefore` and `⏰ due`, a warning badge while
-  the ticket's node can't take it (§7.3), and a warning badge without
-  acceptance criteria (§5.2). Blocked cards are dimmed.
+  the ticket's node can't take it (§7.3), a warning badge without
+  acceptance criteria (§5.2), and, under `pr` (§8.5), a pull request badge:
+  its number, `draft`, `ready` or `merged`, and its checks (`✓` passing,
+  `✕` failing, `…` pending), with `conflict` or `blocked` when it can't
+  merge. Clicking the badge opens the pull request in the browser. Blocked
+  cards are dimmed.
 
 | Glyph | Card state |
 |---|---|
@@ -233,6 +246,7 @@ No parent     │ ...
 | `●` | An agent run is working (animated natively with `.frames`) |
 | `⛔` | Blocked: dependencies not done, or the run is blocked |
 | `◐` | Waiting for human review |
+| `⧗` | Merging: approved, waiting for its pull request to merge (§8.5) |
 | `⏲` | Deferred: `notBefore` is in the future |
 | `✓` | Done |
 | `⊘` | Cancelled (shown only when a workflow puts its cancelled state on the board) |
@@ -241,7 +255,8 @@ A card shows the first that applies (D45): done (a `done` state) or
 cancelled (a `cancelled` state the workflow doesn't hide); blocked (a
 `blocked` run, or in a `todo` or `active` state with dependencies that
 aren't done); working (a run in progress); deferred (a `todo` state with
-`notBefore` in the future); waiting for review (a `review` state); ready.
+`notBefore` in the future); merging (a `review` state with the `integrate`
+effect); waiting for review (another `review` state); ready.
 
 Interactions:
 - **Drag a card** to another column to request that transition. The engine
@@ -254,16 +269,33 @@ Interactions:
   the dialog (D66).
 - **Hovering a card** highlights its dependencies and dependents.
 - Toolbar: project switcher, filter (text, label, type), "New ticket",
-  "New from prompt" (§9.1), and "Workflow" (opens the editor). Opened
-  without a project, the board lists the projects to pick from.
+  "New from prompt" (§9.1), "Schedules", "Workflow" (opens the editor) and
+  "Settings" (the project's settings, below). Opened without a project, the
+  board lists the projects to pick from, with **New project** (below).
+- **New ticket** opens the ticket dialog on an empty ticket (Details and
+  Dependencies, in the first `todo` state that doesn't `notify`, §13.3);
+  **Create** (or ⌘S) sends it, the engine's problems show under the fields
+  as on Save, and the dialog then shows the new ticket. **New from prompt**
+  asks for the prompt in a dialog and starts a planning run (§9.1); the
+  draft arrives in the inbox.
 
 #### Ticket dialog
+
+While the ticket's run waits for a node, a line under the title says why,
+as the card's warning badge does: the node is unreachable or not ready, or
+no node that can take the ticket has a capability it needs (§7.3). The web
+board's Ticket page shows the same line (§3.4).
 
 Tabs:
 1. **Details**: title, type, status, parent, labels, priority, risk, agent
    policy, `notBefore`, `due`, and the markdown body (rendered with
    `TextView.markdown`, editable). The status is shown, not edited: it
    changes only through a transition (drag the card on the board).
+   Under `pr` (§8.5), a **Pull request** line shows its link, draft or
+   ready, auto-merge, each required check with its state and link, and its
+   merge state (mergeable, behind, conflict, blocked and why, merged or
+   closed), with when the engine last polled it and a step that is failing
+   (`pr_failed`).
 2. **Dependencies**: a small graph of what this ticket depends on and what
    depends on it, with their states, and its children; `depends_on` is
    edited here. Clicking a ticket in the graph shows it in the dialog.
@@ -274,7 +306,10 @@ Tabs:
    Changes panel shows only uncommitted changes, and agents commit their
    work). **Approve**, **Request changes** (with a comment) and **Cancel**
    are here while the ticket is in a review state (otherwise the tab says
-   where it is), with the person's earlier decisions and their comments.
+   where it is; in `merging`, only Request changes and Cancel, §8.4), with
+   the person's earlier decisions and their comments, and the fix requests
+   from the pull request (§8.5). Under `pr` each round links to its review
+   on the pull request.
    Cancel asks first: in the default workflow `cancelled` has no way out,
    and its `cleanup` effect removes the ticket's worktrees.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
@@ -380,6 +415,49 @@ a tab (`props: {project}`).
 - Every save is a normal commit in the data folder, so earlier versions can be
   restored from its git history.
 
+#### Schedules
+
+Opened from the board's toolbar as a tab of the board mod (`board-view`
+with `props: {project, view: "schedules"}`): the project's schedules (§5.5, §10), one line each with its
+title, `cron` and time zone, the next run (`⏲`) and whether it is enabled.
+A line's switch enables or disables it. **New schedule** and a click on a
+line open the schedule editor under the list: the template's fields as on
+the ticket dialog's Details tab, the template's body, and the schedule's
+own (`cron`, `timezone`, `spawn_into` from the workflow's states, `enabled`,
+`skip_if_open`), with the next run times the engine computes. **Save**
+sends it; the engine's problems (`invalid_schedule`) show under the fields.
+**Delete** asks first, and says the tickets it created stay. Unsaved edits
+behave as in the ticket dialog.
+
+#### Settings view
+
+A settings mod (`board-settings`), opened from the palette ("Board:
+settings") as a tab, and from the board's toolbar (on the project's page).
+Its pages, in a side list:
+
+- **Engine:** status and problems (`/v1/health`), the restart notice
+  (§12.5), and the global settings of §12.1 other than the nodes and
+  profiles.
+- **Nodes:** each node with its roles, reachability, readiness and running
+  agents (`GET /v1/nodes`), **Check now** (`POST /v1/nodes/check`),
+  **Add node**, and per node its settings and **Remove**.
+- **Agent profiles:** the global profiles; add, edit, remove.
+- **Projects:** each project's settings (§12.2), its profiles (effective,
+  with where each comes from, **Override for this project** and **Remove
+  override**), and **New project**.
+
+Every page follows §12.5: fields validated by the engine as they are
+edited (`dry_run`), the settings that stay in files shown read-only with
+where to change them, a diff of the changes before **Save**, confirmation
+for elevated settings, the conflict view, and the notice of what a change
+needs. Unsaved edits are kept while the tab is open and asked about on
+close, as in the workflow editor.
+
+**New project** asks for the settings `board project add` takes (slug,
+name, key prefix, repository, base branch, default node, `max_agents`) and
+a clone path per node, and sends them (`POST /v1/projects`); the engine's
+problems show under the fields. The new project's board opens.
+
 ### 3.2 Notifications
 
 - The engine's events are shown as Herdr toasts with an action. For example,
@@ -391,14 +469,15 @@ a tab (`props: {project}`).
 - The pulse drawer posts the toasts, so they come without an open inbox view;
   an open inbox view posts them too, and each goes out once.
 - Notifications are sent for new inbox items of kinds `human_review`,
-  `agent_blocked`, `agent_stopped`, `review_exhausted`, `due` and
-  `update_failed` (§4.6). The other kinds are only counted.
+  `agent_blocked`, `agent_stopped`, `review_exhausted`, `due`, `pr_closed`,
+  `pr_blocked` and `update_failed` (§4.6). The other kinds are only counted.
 - Herdr's own sounds for blocked and done agents keep working unchanged.
 
 ### 3.3 Palette entries and keys
 
 The mods register palette entries ("Board: open project…", "Board: inbox",
-"Board: new ticket", "Board: new from prompt"). Default keys are suggested in
+"Board: new ticket", "Board: new from prompt", "Board: new project",
+"Board: schedules", "Board: settings"). Default keys are suggested in
 a `keys.json` that ships with the mods. The installer merges it and asks
 before taking a key the person already uses. The suggested keys use `cmd-`;
 on systems other than macOS the installer binds them with `ctrl-`.
@@ -446,13 +525,17 @@ the same private network as the API (§13.1).
 
 | Page | Content | Matches |
 |---|---|---|
-| **Home** | The pulse rows (§3.1) above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item) | Pulse drawer + inbox mod |
-| **Board** | One project's board: columns, swimlanes, cards, glyphs, filter | Board mod |
+| **Home** | The pulse rows (§3.1) above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item), and **New project** | Pulse drawer + inbox mod |
+| **Board** | One project's board: columns, swimlanes, cards, glyphs, filter, with New ticket and New from prompt | Board mod |
+| **New ticket** | An empty ticket's Details and Dependencies, with Create | Ticket dialog on a new ticket |
 | **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs (with Restart, Take over, Cancel run), History | Ticket mod |
+| **Schedules** | The project's schedules, with enable and disable, New schedule, and the schedule editor (Save, Delete) | Schedules view |
+| **Project settings** | The project's settings and profiles (§12.5) | Settings view, Projects |
+| **New project** | The settings `board project add` takes and the clones, with Create | Settings view, New project |
 | **Draft** | A breakdown proposal as a checkbox tree, with Accept and Discard (§9.1) | Draft view |
 | **Agent** | The agent's terminal through the attach WebSocket (§7.10), full screen, with a key bar on phones (Esc, Tab, Ctrl, arrows, Enter) | "Go to agent" |
 | **Workflow** | The project's workflow graph, read-only | Workflow editor |
-| **Settings** | Engine status (`/v1/health`), nodes and their reachability, sign out | — |
+| **Settings** | Engine status (`/v1/health`) and the global settings, nodes (reachability, readiness, Check now, their settings, add and remove), the agent profiles (§12.5); sign out | Settings view |
 
 The workflow is edited only in the Herdr app. Its canvas needs a pointer and a
 large screen; the web shows the same graph to look at.
@@ -467,7 +550,17 @@ large screen; the web shows the same graph to look at.
   - Home › Project › Ticket › Agent, on the Agent page, whose ticket part
     opens the ticket's Runs tab
   - Home › Project › Draft
+  - Home › Project › New ticket
+  - Home › Project › Schedules, and Home › Project › Schedules › schedule
+    while one is open in the editor
+  - Home › Project › Settings
+  - Home › New project
   - Home › Settings
+
+  The addresses of the new pages are `/projects/<slug>/schedules` (with
+  `?id=<id>` for a schedule open in the editor, `?id=new` for a new one),
+  `/projects/<slug>/settings`, `/projects/<slug>/tickets/new` and
+  `/new-project`.
 
   Every part leads to its page through the addresses above; the last is
   the page itself, not a link, and gives the tab its title, last part
@@ -508,7 +601,14 @@ large screen; the web shows the same graph to look at.
   §3.2 show as an in-page toast and update the tab title (`(3) Board`). When
   served over HTTPS and the person allows it, the browser's notifications are
   used too. Nothing is sent while no page is open.
-- **Unsaved edits:** the Ticket and Draft pages keep edits until Save or
+- **Settings and schedules:** the Settings, Project settings, New project
+  and Schedules pages behave as the settings view and the schedules view do
+  (§3.1, §12.5): the engine's validation per field, a diff before saving,
+  confirmation of elevated settings, the conflict view and the notice of
+  what a change needs. On phones a page's sections are collapsible, and the
+  diff and confirmations are full-screen sheets.
+- **Unsaved edits:** the Ticket, New ticket, Draft, Settings, Project
+  settings, New project and Schedules pages keep edits until Save, Create or
   Accept, as the dialog and the draft view do. Leaving the page with edits
   (a link within the board, Back or Forward) asks on the page first, as Esc
   does in the dialog (§3.1); another tab of the same ticket keeps them. A
@@ -528,6 +628,11 @@ large screen; the web shows the same graph to look at.
   ticket; Enter and Esc keep it), since a cancelled ticket may have no way
   back and its worktree is cleaned up. After Request changes the page says the dispatcher starts a rework
   run when it can, or, for a ticket set to `agent: never`, that none starts.
+  In `merging`, it offers Request changes and Cancel only (§8.4).
+- **Pull request:** under `pr` (§8.5), the Ticket page shows the pull
+  request as the dialog's Details do (§3.1): its link, draft or ready,
+  auto-merge, the required checks and the merge state, live from the
+  change feed; the board's cards carry its badge.
 - **Markdown:** ticket bodies, review comments and finding details are
   drawn as markdown without raw HTML. Only the first 100 000 characters of
   a text are read as markdown, and quotes, lists and inline spans nest at
@@ -659,8 +764,25 @@ roles = ["control", "worker"]
 roles = ["worker"]
 runtime = "gpu-box"              # the name in `hc machine ls` on the control node
 max_agents = 4
+capabilities = ["gpu"]
+
+[nodes.laptop]                   # the person's laptop, also a worker
+roles = ["worker", "client"]
+capabilities = ["company-vpn", "bitbucket:company", "omac", "mail", "slack"]
 ```
 
+- **Capabilities:** a node declares what it offers runs, as names the
+  person chooses (`company-vpn`, `bitbucket:company`, `omac`, `mail`,
+  `slack`, …; no spaces or commas). Projects, tickets and agent profiles
+  require them, and the dispatcher places a run only on a worker that has
+  every capability it requires (§7.3). Some projects' repositories are
+  reachable only from some nodes (a company Bitbucket behind a VPN, reached
+  only from the laptop), and some tools exist only on some (an omac
+  sandbox with mail or Slack access). The engine doesn't check that a node
+  really has what it declares. A capability says where a run can go, not
+  what the agent may do there: tools such as mail or Slack usually also
+  need an elevated permission set (M16), which is a separate setting of
+  the run.
 - The control node's herdr-core must know every worker (`hc machine add`).
   That gives it **every terminal** of the user it logs in as on the worker,
   not only the agent runs: it can list them, read their screens and type
@@ -1267,6 +1389,8 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 ~/.local/share/herdr-board/
 ├── .git/                         auto-committed history (§5.6)
 ├── .gitignore                    ignores runtime/ and temporary files
+├── config/
+│   └── config.toml               a copy of the global config, for history only (§12.5)
 ├── data-format                   the data format's version, an integer (§4.6)
 ├── projects/
 │   └── dash/
@@ -1280,7 +1404,8 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 │       │   └── DASH-42/
 │       │       ├── round-1.json
 │       │       ├── round-2.json
-│       │       └── decision-1.json   the person's decision (§8.4)
+│       │       ├── decision-1.json   the person's decision (§8.4)
+│       │       └── fix-1.json        a fix request from the forge (§8.5)
 │       ├── schedules/
 │       │   └── weekly-deps.md
 │       └── drafts/
@@ -1290,17 +1415,19 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── inbox.json                inbox notices and dismissals (§11)
     ├── entered.json              when the engine moved tickets into their states (§11)
     ├── schedules.json            the latest cron time handled per schedule (§10)
+    ├── prs.json                  each ticket's pull request as last seen (§8.5)
     ├── attach.jsonl              attach sessions: who, which run, when, how long (§7.10)
     └── engine.lock
 ```
 
-`runtime/inbox.json`, `runtime/entered.json` and `runtime/schedules.json`
-are the engine's own; one that is invalid is reported and never written over
+`runtime/inbox.json`, `runtime/entered.json`, `runtime/schedules.json` and
+`runtime/prs.json` are the engine's own; one that is invalid is reported and never written over
 (§5.6).
 
 Global configuration lives separately, in `~/.config/herdr-board/`:
 `config.toml` (§12.1) and an optional `workflow.toml` that replaces the
-built-in workflow for every project (§6.4).
+built-in workflow for every project (§6.4). The engine commits a copy of
+`config.toml` to the data folder's history (§12.5).
 
 ### 5.2 Ticket file
 
@@ -1509,6 +1636,31 @@ committed as `human`:
 without one; `round` is the ticket's latest review round when the person
 decided (`null` without one); `from` and `to` are the move it made.
 
+Each fix request the engine takes from the ticket's pull request (§8.5) is
+stored as `reviews/<KEY>/fix-<n>.json`, numbered from 1 per ticket,
+committed as `system`:
+
+```json
+{
+  "ticket": "DASH-42",
+  "number": 1,
+  "reason": "checks",
+  "pr": "https://github.com/aron98/herdr-project-dashboard/pull/123",
+  "head": "board/DASH-42@9e8d7b6",
+  "base": "main@3f2c1a0",
+  "checks": [
+    { "name": "test", "conclusion": "failure", "url": "https://github.com/…",
+      "output": "2 tests failed", "log": "…the last 200 lines…" }
+  ],
+  "at": "2026-11-29T19:10:00Z"
+}
+```
+
+`reason` is `checks` (failing required checks, listed in `checks`) or
+`conflict` (the pull request can't merge; `checks` is empty, and the run is
+asked to rebase onto `base`). `log` is left out when the forge gives none
+(§8.5).
+
 ### 5.5 Schedule file
 
 `schedules/<id>.md`: front matter for the schedule, and the ticket template as
@@ -1661,6 +1813,11 @@ Guards:
 | `auto_done_allowed` | The project's review policy closes the ticket without a human (§8.4): always under `never`, under `risk` when `low_risk` holds, never under `always` |
 | `not_auto_done_allowed` | Negation of `auto_done_allowed` |
 | `agent_allowed` | The ticket's `agent` isn't `never` |
+| `integrated` | The ticket's integration (§8.5) has finished since it entered its state: under `pr`, its pull request is merged; under `merge` and `none`, and for a ticket with nothing to integrate, always (their integration is done before the ticket enters a state with `integrate`) |
+| `pr_merged` | Under `pr`, the ticket's pull request was merged after the ticket entered its current state; never under `merge` and `none`, and never for a ticket in a `cancelled` state, which has no way out (§3.1, §8.5) |
+| `pr_closed` | Under `pr`, the ticket's pull request was closed without merging after the ticket entered its current state |
+| `pr_fix_needed` | The ticket's latest fix request (§8.5) came after it entered its current state |
+| `pr_fix_exhausted` | The ticket's pull request has failing required checks or a conflict at its head, and `max_fix_runs` fix requests were made since the person's latest decision (§8.5) |
 
 Effects, attached to states:
 
@@ -1675,7 +1832,7 @@ on_enter = [{ effect = "dispatch", profile = "implementer" }]
 | `dispatch` | Starts an implementation run with the given profile (§7) |
 | `review` | Starts a review run with the given profile (§8) |
 | `notify` | Always raises an inbox item; a toast is shown only for the kinds listed in §3.2 |
-| `integrate` | Integrates the ticket branch into the base branch (§8.5), before the ticket enters the state |
+| `integrate` | Integrates the ticket branch (§8.5), before the ticket enters the state: under `pr`, marks the pull request ready, posts the person's approval, if any, and turns on auto-merge; under `merge`, squash-merges the branch into the base branch. In a project in `pr` mode, a `done` state with `integrate` is a validation problem, since the ticket would be done before its pull request merged |
 | `cleanup` | As soon as the ticket enters the state, removes the terminals of its finished runs, and with them their tabs in the Herdr app (§7.8): a run still under way keeps its terminal. Each such run records `terminal_cleaned_at`. With `[cleanup] terminals = "with_worktrees"` (§12.2; the default is `"at_close"`) the terminals wait for the worktrees instead. Once the ticket has been in the state for `keep_worktrees` (§12.2, default 7 days), removes the worktrees of its runs, and their finished terminals if still there, when none of its runs is still under way; branches stay. Each run is cleaned once and records `cleaned_at`. A run whose cleaning fails is tried again a minute later, then after a wait that doubles with each failure, up to six hours (D83) |
 
 ### 6.4 Default workflow and overrides
@@ -1690,14 +1847,18 @@ stateDiagram-v2
     in_progress --> agent_review : agent submits<br/>has_submission
     agent_review --> in_progress : system<br/>review_failed
     agent_review --> human_review : system<br/>review_passed + not_auto_done_allowed,<br/>or review_exhausted
-    agent_review --> done : system<br/>review_passed + auto_done_allowed
-    human_review --> done : human approves
+    agent_review --> merging : system<br/>review_passed + auto_done_allowed
+    human_review --> merging : human approves
     human_review --> in_progress : human requests changes
+    merging --> done : system<br/>integrated
+    merging --> in_progress : system pr_fix_needed,<br/>or human requests changes
+    merging --> human_review : system<br/>pr_closed, or pr_fix_exhausted
     done --> in_progress : human reopens
     triage --> cancelled : human
     todo --> cancelled : human
     refined --> cancelled : human
     human_review --> cancelled : human
+    merging --> cancelled : human
     done --> [*]
     cancelled --> [*]
 ```
@@ -1710,8 +1871,25 @@ stateDiagram-v2
 | `in_progress` | active | `dispatch: implementer` (only when entered by an agent or the dispatcher) |
 | `agent_review` | review | `review: reviewer` |
 | `human_review` | review | `notify` |
-| `done` | done | `integrate`, `cleanup` |
+| `merging` | review | `integrate` |
+| `done` | done | `cleanup` |
 | `cancelled` | cancelled | `cleanup` (hidden on the board) |
+
+One more transition isn't drawn: `* → done`, actor `system`, guard
+`pr_merged`, so a pull request merged by hand closes its ticket from any
+state but `cancelled`: a cancelled ticket stays cancelled and gets a
+`pr_merged` inbox item instead (§8.5).
+
+**`merging`** is where an approved ticket waits for its pull request to
+merge (§8.5): `done` means merged. Under `merge` and `none` the ticket
+passes through it at once. Its transitions follow the pull request: merged
+(`integrated`), closed without merging (`pr_closed`), failing required
+checks or a conflict (`pr_fix_needed`, or `pr_fix_exhausted` once
+`max_fix_runs` are used up). The person can still request changes or cancel
+there. The engine takes the first `system` transition from the ticket's
+state whose guards hold, in file order, after a review is stored (§8.2),
+after the ticket enters a state, and after a poll of its pull request saw a
+change (§8.5).
 
 **Editor layout:** a workflow file may have a `[layout]` section with the
 positions of its states in the workflow editor (§3.1), one table per state:
@@ -1740,6 +1918,8 @@ keeps the default states. This keeps the effective workflow easy to predict.
 - There is at least one `todo` state.
 - At least one `done` state can be reached from every `todo` state.
 - Every effect's profile exists.
+- In a project in `pr` mode (§8.5), no `done` state has the `integrate`
+  effect.
 - No transition has the same state as `from` and `to`.
 - No two transitions with the same `from`, `to`, actor and guards. Guards
   only combine with "and", so an "or" takes two transitions with different
@@ -1789,21 +1969,62 @@ The board uses the same order inside a cell.
 
 ### 7.3 Choosing the node
 
-1. A `node:<name>` label on the ticket wins. With several, the first one is
-   used.
-2. Otherwise the project's `default_node` (§12.2).
-3. Otherwise the engine's global `default_node`, which by default is `self`
-   (the control node; it must have the `worker` role).
+A run **requires** capabilities (§4.3), and the requirements add up:
 
-If the chosen node is unreachable, not a worker or not in the config, the
+- the project's `[placement] requires` (§12.2), which holds for every run
+  of the project, reviews and planning included;
+- the ticket's labels `needs:<capability>`, for every run of the ticket;
+- the `requires` of the run's agent profile (§12.1).
+
+A ticket's implementation, review and rework runs share its worktree, and
+so its node: that node must have what all of them require. A ticket's
+runs therefore require the project's and the ticket's capabilities and
+those of every profile the project's workflow runs (`implementer`, and the
+profile of each `dispatch` and `review` effect, §6.3). A planning run
+(§9.1) requires the project's and the `planner` profile's.
+
+The node:
+
+1. A `node:<name>` label on the ticket pins it. With several, the first one
+   is used. A pinned node that lacks a required capability is refused.
+2. Otherwise the project's `default_node` (§12.2), else the engine's global
+   `default_node`, which by default is `self` (the control node; it must
+   have the `worker` role), when that node has every required capability.
+   Without requirements, it always has.
+3. Otherwise the first worker, in the order of the global config, that has
+   every required capability, is reachable and ready (§4.3), and has room
+   (§7.4); when every such worker is full, the ticket waits.
+
+Review and rework runs go to the node of the ticket's latest
+implementation run, where its worktree is (a ticket the person moved into
+review without one is placed as above). They start there only when it has
+every capability the ticket's runs require, which it lacks only when a
+requirement was added after the implementation run started.
+
+If the chosen node is unreachable or not in the config, the
 ticket stays ready, its card shows a warning, and an inbox item
 `agent_stopped` with reason "node unreachable" is raised once per spell:
 the engine drops it when the node can take the ticket again, and raises a
 new one if it becomes unreachable later. A reachable node that isn't ready
-(§4.3) does the same with the reason "node not ready"; a notice whose reason
-no longer holds is dropped, and the right one raised. Before the first node
-check after a start, the ticket only waits (D52). Review, rework and
-planning runs start only on reachable, ready nodes too.
+(§4.3) does the same with the reason "node not ready", and a chosen node
+without the `worker` role with "node isn't a worker". When no node that
+has the required capabilities can take the ticket, it waits the same way
+with a reason that starts with `needs` and names what is missing:
+
+| Case | Reason |
+|---|---|
+| No worker has a capability | `needs company-vpn: no node has it` |
+| Each exists, but no worker has them all | `needs gpu and mail: no node has them all` |
+| The workers that have them can't take runs | `needs mail: laptop has it but is unreachable` (or `isn't ready`) |
+| A `node:<name>` label pins a node that lacks one | `needs company-vpn: homelab (its node: label) lacks it` |
+| The worktree's node lacks one (review, rework) | `needs mail: gpu-box, where its worktree is, lacks it` |
+
+A notice whose reason no longer holds is dropped, and the right one
+raised. Before the first node check after a start, the ticket only waits
+(D52); so does a ticket whose capable workers can't take runs while one of
+them hasn't been checked yet, since it may still take the run. Review, rework and planning runs start only on reachable, ready
+nodes too; a planning run that can't be placed is refused with the reason
+(§9.1).
 
 ### 7.4 Capacity
 
@@ -1831,10 +2052,23 @@ through the node runtime (`hc exec --on <node>`):
    `~/.herdr-board/repos/<project>`, D52). If missing, clone it from `repo`.
 2. Fetch, then create a worktree for the ticket:
    `<worktree_root>/<project>/<KEY>` on branch `board/<KEY>`, from the
-   project's `base_branch` on the remote (without one, the remote's default
-   branch, `origin/HEAD`). A rework run (after a rejected review) reuses the
-   ticket's existing worktree and branch; a branch whose worktree was
-   removed gets a worktree again.
+   project's `base_branch` **on the remote**, `origin/<base_branch>`
+   (without one, the remote's default branch, `origin/HEAD`), never from the
+   clone's local branch, which may be behind or carry commits of its own.
+   A fetch that fails (an unreachable remote) fails the preparation, and so
+   the run, with an `error` naming the remote, instead of branching from a
+   stale base. A rework run (after a rejected review, a request for
+   changes or a fix request, §8.3–§8.5) reuses the ticket's existing
+   worktree and branch, fast-forwarded to `origin/board/<KEY>` (its pull
+   request's head) when that is ahead; a remote branch that has diverged
+   from it is left as it is. The head taken in is the run's expected head,
+   which its push may replace and nothing else (§8.5). A branch whose
+   worktree was removed gets a worktree again. A ticket whose pull request
+   was merged starts `board/<KEY>` afresh from `origin/<base_branch>`, as
+   its work is in the base already; its expected head is then the remote
+   branch's head, if the forge kept it, as the merged pull request no
+   longer needs it (§8.5). Review and planning worktrees are made after a
+   fetch too (§8.2, §9.1).
 3. Write `.board/ticket.md` into the worktree (the ticket, its dependencies'
    titles and the latest review findings, if any). This file is never
    committed: the engine adds it to the worktree's `info/exclude` (which git
@@ -1926,7 +2160,11 @@ sequenceDiagram
   records `summary` and `submitted_at` and stays unfinished until its agent
   goes idle (§7.8), so its token still works meanwhile; a second submission
   is refused. Commits the agent makes after submitting aren't part of the
-  submission: the review reads the submitted commit (§8.2).
+  submission: the review reads the submitted commit (§8.2). Under
+  `[integrate] mode = "pr"` (§8.5), an accepted submission also has the
+  engine push the submitted commit and open the ticket's draft pull
+  request, or update it; this happens after the answer, and a push or a
+  forge that fails doesn't undo the submission (§8.5).
 
 ### 7.7 Task prompt
 
@@ -1939,6 +2177,8 @@ implementer template tells the agent to:
 - read `.board/ticket.md`;
 - work only in the current worktree and commit on `board/<KEY>`;
 - when finished, run `board submit <KEY> --summary "<one line>"`;
+- never push or open pull requests: the engine does (§8.5), and the agent
+  is given no credentials for it (§8.6);
 - report newly found, unrelated problems with
   `board ticket new --discovered-from <KEY> …` instead of fixing them;
 - when stuck on a decision only the person can make, ask in the terminal (the
@@ -2059,16 +2299,29 @@ Spike S4 found what omac compatibility needs:
 |---|---|---|
 | Non-interactive start in the worktree | ✓ `omac-herdr start <harness> --workdir <dir> [--profile <p>]` | None |
 | Task | omac-herdr has no task option for its own agents | Omac profiles must use `task = "send"` |
-| Model | Not selectable per launch | Add an option to omac-herdr that passes extra harness arguments (`--model …`) |
+| Model and reasoning effort | Not selectable per launch | Add `--model` and `--effort` options to `omac-herdr start` (below) |
 | Reaching the engine | Network access from the sandbox goes through omac's approval prompts | The `board-bridge` omac skill (below) |
 | Labels on the run's terminal | ✓ omac-herdr runs inside the terminal herdr-core started, so `board.*` labels stay | None |
 
 **Starting an omac run:** the engine starts
-`omac-herdr start <harness> --workdir <worktree> --profile <omac profile> --harness-arg --model --harness-arg <model>`
+`omac-herdr start <harness> --workdir <worktree> --profile <omac profile> [--model <model>] [--effort <effort>]`
 in the run's terminal, with the same labels and `--no-parent` as any run
 (§7.6). The task is then typed in (`task = "send"`, required for omac
-profiles). `--harness-arg` is the new omac-herdr option, contributed to
-omac-herdr as part of this work.
+profiles).
+- **Harness:** an omac profile's `argv` names the harness and nothing else:
+  `["claude"]` starts omac-herdr's `claude-code`, `["opencode"]` its
+  `opencode`. omac-herdr builds the harness's command line itself, so any
+  other `argv`, or extra arguments, are rejected.
+- **Model and effort:** `--model` is passed when the profile sets `model`,
+  and `--effort` when it sets `effort` (§12.1); without them the harness uses
+  its own default. These are omac-herdr options, contributed to omac-herdr
+  as part of this work (version 0.5.0, its SPEC §4.1 step 5a). They mean the
+  same for every harness, and omac-herdr turns them into the harness's own
+  settings: Claude Code's `--model` and `--effort` flags; for OpenCode, whose
+  interactive interface has no `--model`, its plugin sets the model of
+  OpenCode's visible primary agents (spike S7), and the effort picks that
+  model's variant (`provider/model#<effort>`). omac-herdr checks both values
+  again and refuses to start on a value it doesn't take.
 
 **`board-bridge`:** an omac skill, built and published from this repository,
 following omac's skill contract (`SKILL.md` plus `omac.yaml`):
@@ -2110,8 +2363,15 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   longer act for it.
 
 **Validation:** `sandbox = "omac"` profiles are rejected with a clear message
-if omac-herdr is missing or too old (no `--harness-arg`), or `board-bridge`
-isn't installed on the run's node. `board doctor` checks all three.
+if omac-herdr is missing or older than 0.5.0 (the first version with `--model`
+and `--effort`), or `board-bridge` isn't installed on the run's node. `board
+doctor` checks all three. A `model` or `effort` that omac-herdr would refuse
+for the profile's harness is rejected with it, by the rules of §12.1, so a
+run never starts only to fail in its terminal.
+The node check (§4.3) checks the same on each worker a `sandbox = "omac"`
+profile can run on and lists what's missing among that node's `warnings`
+(`GET /v1/nodes`), so the views show it on the node; it doesn't make the
+node not ready, since unsandboxed runs still work there.
 
 ### 7.10 Reaching an agent
 
@@ -2296,8 +2556,11 @@ shows (`terminal.peek`).
      is refused, naming it, so the reviewer can submit again (D73, D83).
 4. The engine stores the review as `round-<n>.json` and takes the first
    `system` transition from the ticket's state whose guards hold (§6.4), as
-   the actor `system`. A ticket it closes (a `done` state) gets an
-   `auto_done` inbox item (§8.4). If the engine stopped (or the move
+   the actor `system`. A ticket it closes without the person gets an
+   `auto_done` inbox item (§8.4) as it reaches its `done` state: one the
+   review sent there, or into the state with the `integrate` effect
+   (`merging`), with no decision of the person's since. Under `pr` the
+   review is also posted on the ticket's pull request (§8.5). If the engine stopped (or the move
    failed) after storing the review, the dispatcher takes that transition
    on its next pass: for a ticket still in a state with a `review` effect
    whose latest review came after it entered the state, unless an
@@ -2339,12 +2602,17 @@ guard (§6.3); a rejected review goes by the rounds (§8.3) under every policy.
 
 In human review, the person sees, in this order: the reviewer's findings, the
 acceptance criteria checklist, then the diff. **Approve** moves the ticket to
-`done`. **Request changes** takes a comment, moves the ticket to
+`merging`, which integrates it (§8.5): under `pr` it reaches `done` once its
+pull request merges. **Request changes** takes a comment, moves the ticket to
 `in_progress`, and starts a rework run whose task includes the comment.
 **Cancel** moves it to `cancelled`. Each decision (`POST
-/v1/tickets/:key/decision`, §13.3) takes the first state of its category
-(`done`, `active`, `cancelled`), in workflow order, that a human transition
-from the ticket's `review` state allows now, and is stored (§5.4).
+/v1/tickets/:key/decision`, §13.3) takes the first state, in workflow order,
+that a human transition from the ticket's `review` state allows now: for
+Approve, a state with the `integrate` effect, else one of the `done`
+category; for Request changes, an `active` state; for Cancel, a `cancelled`
+one. It is stored (§5.4), and under `pr` posted on the pull request (§8.5).
+In `merging` the person can Request changes (turning auto-merge off) or
+Cancel; Approve has no transition there.
 
 The rework run after Request changes is started by the dispatcher as in
 §8.3, under every policy and also after `review_exhausted`: when the
@@ -2358,31 +2626,261 @@ rework run; the review that follows it counts as a further round, so a
 ticket that had used up its rounds comes back to human review after one
 more rejection.
 
-### 8.5 Integration
+### 8.5 Integration and the pull request
 
-What happens to the branch when a ticket reaches `done` is configured per
-project, `[integrate] mode = …`:
+What happens to a ticket's branch is configured per project,
+`[integrate] mode = …` (§12.2):
 
 | Mode | Behaviour |
 |---|---|
+| `pr` (default) | The ticket's life follows a pull request on the project's forge (below): a draft while the work goes on, the reviews posted on it, ready for review in human review, and **`done` once it is merged**. |
+| `merge` | When the person approves, squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with `<KEY>: <title>` as the commit message. With `push_base = true`, the commit is pushed to the remote's base branch as well (below). |
 | `none` | The branch is left as it is. |
-| `merge` (default) | Squash-merge `board/<KEY>` into `base_branch` in the project clone on the run's node, with the ticket key and title as the commit message (`<KEY>: <title>`). If it doesn't apply cleanly, the ticket stays in `human_review` with an inbox item `integration_failed`. |
-| `push` | Push `board/<KEY>` to the clone's remote, and open a pull request (`gh pr create`, titled `<KEY>: <title>`, into the base branch) when the remote is GitHub and `gh` is available. A pull request already open for the branch is kept. |
 
-Whether the default should be `merge` or `none` is open question Q1.
+`pr` is the default (Q1, D95): merging into a local base branch doesn't
+reach the forge, where the work is shared, checked and kept, and a
+person's local clone may be anywhere.
 
-Details:
+A project in `pr` mode **works as `none`** when its remote isn't on a
+supported forge (§8.6), or its forge has no credentials configured (no
+`[github]` App, §12.1), and says so: `GET /v1/projects/:slug` gives
+`integration: { mode, effective, problem }` (§13.3), the board's toolbar
+and the web Settings page show the problem ("`git.example.com` isn't a
+supported forge: tickets close without a pull request", "pull requests need
+the board's GitHub App, §12.1"), and `board doctor` lists it. A forge that
+is configured but can't reach the repository (the App isn't installed on
+it, or lacks a permission) is no fallback: its steps fail with `pr_failed`
+(below), since the person meant to use it.
 
-- **When:** the engine integrates **before** the ticket enters a state with
-  the `integrate` effect, so a ticket in `done` has integrated. The run's
-  node is the node of the ticket's latest implementation run that checked
-  out its branch. A ticket without one (no run, or none got as far as its
-  worktree, so any work was done elsewhere) has nothing to integrate and
-  moves at once, as under `none`. A clone that has lost `board/<KEY>`
-  since is a failure, naming the branch, so the ticket doesn't close with
-  its work silently left behind (D83).
-- **Merge:** after a fetch (an unreachable remote isn't a failure), the
-  squash commit is made in a temporary worktree,
+#### The pull request's life
+
+Under `pr`, a ticket has one pull request at a time, from `board/<KEY>`
+into `base_branch`, and the engine moves it along with the ticket:
+
+| When | On the pull request |
+|---|---|
+| An implementation run's submission is accepted (§7.6) | The engine pushes the submitted commit to `board/<KEY>` on the remote. At the first submission it opens a **draft** pull request; later ones update the same pull request, its title and body included |
+| A review is stored (§8.2) | The review is posted on the pull request, at the reviewed commit (below) |
+| The ticket enters a `review` state with `notify` (`human_review`) | The pull request is marked **ready for review** |
+| The person decides (§8.4) | Approve: an approval, then merging (below). Request changes: a change request with the comment. Cancel: the pull request is closed, with the comment |
+| The ticket enters a state with the `integrate` effect (`merging`), by the person's approval or after a passing review the policy closes by itself | The pull request is marked ready if it is still a draft, and **auto-merge** is turned on with `merge_method` (`squash` by default) |
+| The ticket enters a `cancelled` state other than by Cancel (a card dragged there) | The pull request is closed, with a comment naming the state |
+| The forge merges it, by auto-merge or by hand | The ticket moves to `done` (below) |
+
+- **Push:** from the project's clone on the run's node, through the node
+  runtime: `git push` of the submitted commit to `refs/heads/board/<KEY>`
+  at the repository's HTTPS address, with `--force-with-lease` against
+  the run's **expected head**: the head of `board/<KEY>` on the remote
+  that the run's preparation fetched and took in (§7.5), which the run
+  keeps with its record; without a branch on the remote then, the branch
+  must not exist. The engine then fetches, so `origin/board/<KEY>`
+  follows. For GitHub, the push carries a token that exists for that
+  `git push` only (§8.6); agents never push (§7.7).
+- **Whose commits the push may replace:** the preparation of a run takes
+  in the remote branch's head when it is the run's branch or ahead of it,
+  fast-forwarding the branch to it, whoever made the commits: the
+  engine's own pushes, its own branch update on the forge ("Rework from
+  the forge", below), or someone's push. The run builds on them, so its
+  submission carries them (a rebase in a fix run rewrites them along with
+  the rest), and its push, though it may replace the branch, drops nothing
+  the run didn't have. (A branch started afresh after its pull request
+  merged takes the remote branch's head as its expected head instead, if
+  the forge kept the branch, §7.5.) Such commits are part of the ticket's work from
+  then on: the agent review and the person see them in the pull request's
+  diff like the agent's own. Commits pushed **after** the preparation,
+  which the submission doesn't contain, are never overwritten: the lease
+  refuses that push. One exception is the engine's own: a branch update
+  it asked the forge for, landing while a run was under way, leaves a
+  merge of the base on the branch whose first parent is the expected head;
+  the engine records each head its updates produce (in `runtime/prs.json`,
+  below), and when a push is refused for such a head only, it pushes again
+  against that head, as the merge it drops held nothing but the base,
+  which a later update brings back.
+- **A refused push:** a remote branch that has **diverged** from the
+  run's branch at its preparation (commits replaced on the forge) isn't
+  taken in either, and that run's push is refused too. A refused push
+  raises a `pr_failed` item saying that the pull request has commits the
+  board didn't push, and isn't tried again before the next submission,
+  whose run's preparation takes in what it can: someone's later push, once
+  fetched, is ahead and taken in; a diverged branch stays refused until
+  someone joins the two on the forge or resets the branch there.
+- **Title and body:** the title is `<KEY>: <title>`. The body holds the
+  ticket's body, its acceptance criteria as a checklist, the summary of the
+  latest submission, and a last line `herdr-board: <KEY>`. The engine
+  writes both at each submission; an edit made on the forge in between is
+  replaced.
+- **Finding it again:** the engine keeps the ticket's pull request in
+  `runtime/prs.json` (§5.1): its number and address, the commit it pushed
+  last, the heads its own branch updates produced, and the state the last
+  poll saw. Without a record (a new data folder, an invalid file), it
+  looks the pull request up by its head branch, `board/<KEY>`; a ticket
+  without one opens one at its next submission. The lease doesn't depend
+  on the record, since the expected head is the run's (above). While the
+  file is invalid, the engine keeps its records in memory only, never
+  writing over the file, and loses them when it restarts: a branch update
+  of its own whose head is lost so is treated as anyone's commits, and a
+  push it refuses waits for the next submission. A closed pull request is
+  reopened at the next submission,
+  or a new one opened when the forge can't reopen it.
+- **Agent reviews:** posted by the board's identity at the reviewed commit,
+  as one review. Its body has the verdict, the risk, the criteria checklist
+  (met or not, with the evidence) and the findings that name no place. A
+  finding with `file` and `line` inside the pull request's diff becomes an
+  inline comment on that line; one whose place is outside the diff goes in
+  the body with its place. A `reject` is a change request and a `pass` a
+  comment, where the forge lets the board's identity do so. GitHub doesn't
+  let a pull request's author approve or request changes on it, and the
+  board's App is the author, so on GitHub both are comment reviews whose
+  first line is the verdict (Q7).
+- **The person's decisions:** Approve becomes an approval, Request changes
+  a change request with the person's comment, Cancel a comment and the
+  pull request closed. They are posted as the person when the engine has a
+  token of theirs (`[github] person_token_file`, §12.1), which also meets a
+  branch rule that asks for an approval. Without one, the App posts them as
+  comment reviews naming the decision and that the person took it in the
+  board, and an approval a rule asks for has to be given on the forge: the
+  pull request then waits in `merging`, and its `pr_blocked` item says so
+  (Q7).
+- **Failures:** a push, an opening, an update, a review posted or a pull
+  request marked ready that fails holds no move of the ticket: the ticket
+  goes on through its workflow, and the step is tried again a minute
+  later, then after a wait that doubles with each failure, up to six hours,
+  as cleanup is (§6.3). The first failure raises a `pr_failed` notice with
+  the reason; a later one replaces it, so the ticket shows one item with
+  the latest reason, and it goes once the step has worked. A refused push
+  (commits the board didn't push) isn't tried again before the next
+  submission (above). Approving a ticket whose pull request doesn't exist yet
+  fails as below.
+
+#### Merging
+
+- **Approve** takes the ticket into the state with the `integrate` effect
+  (`merging` in the default workflow, §6.4, §8.4). The engine integrates
+  **before** the ticket enters it, as in every mode: under `pr`, the pull
+  request is marked ready, reopened if it was closed, the person's approval
+  posted, and auto-merge turned on with `merge_method`: `squash` (the
+  default), `merge` or `rebase`. A pull request that can merge at once
+  (its required checks passed and nothing else holds it) is merged at once,
+  since GitHub turns auto-merge on only for one that still waits; so is one
+  in a repository that doesn't allow auto-merge, once the forge reports it
+  mergeable, at a later poll. A pull request the engine can't find, or a
+  forge that refuses the approval or the merge, is a failure (below).
+- **`done` means merged.** Under `pr` the ticket waits in `merging`, a
+  `review` state without `notify` (so it raises no inbox item), until the
+  engine sees the pull request merged; then it takes the system transition
+  `merging → done` (guard `integrated`, §6.3), and `deps_done` holds for its
+  dependents. Under `merge` and `none`, the integration is done as the
+  ticket enters `merging`, so `integrated` holds and the ticket goes on to
+  `done` at once.
+- **Merged by hand:** a pull request merged on the forge in any other way
+  (by the person or anyone else) moves the ticket to `done` from whatever
+  state it is in, through the default workflow's `* → done` system
+  transition (guard `pr_merged`). Its runs still under way are ended as
+  `cancelled`, and a submission that arrives from one afterwards (a review
+  run in `agent_review`, say) is refused like any submission from an ended
+  run. A **cancelled** ticket is the exception: `cancelled` has no way out
+  (§3.1), so `pr_merged` doesn't hold there and the ticket stays where it
+  is (for example, one whose pull request was merged while the engine was
+  still trying to close it, `pr_failed`). The engine stops trying to close
+  it, which resolves that `pr_failed` item, and records a `pr_merged`
+  notice instead (§11), saying that the pull request of a cancelled ticket
+  was merged, with a link to it; its work is in the base, and undoing it is
+  the person's call.
+- **Closed without merging:** a pull request closed on the forge sends a
+  ticket in `merging` back to human review (system transition
+  `merging → human_review`, guard `pr_closed`). In any state but a
+  `cancelled` one, a `pr_closed` notice is raised; it replaces the ticket's
+  `human_review` item, as `integration_failed` does (§11). Approving again
+  reopens the pull request; the next submission does too.
+- **A done ticket reopened:** its merged work is in the base, so its next
+  implementation run starts `board/<KEY>` afresh from `origin/<base_branch>`
+  (§7.5), and its next submission opens a new pull request.
+
+#### Following the forge
+
+The engine has no public address that a forge could call, so it **polls**
+instead of taking webhooks:
+
+- Every `poll_interval` (`[github] poll_interval`, default 60 s), the
+  engine reads each repository's followed pull requests (those of tickets
+  in a state other than `done` and `cancelled`, and of tickets in `done`
+  or `cancelled` whose pull request the last poll saw open, such as one
+  dragged to `done` by hand or one whose closing failed) in one request
+  per repository (GitHub's GraphQL API): its state, draft or ready, merged,
+  mergeability and merge state, auto-merge, head commit, and the required
+  checks with their conclusions. A pull request the engine just changed is
+  read again 10 s later as well.
+- **Rate limit:** each answer says how much of the forge's budget is left.
+  Under 10 % of it, the engine spreads the rest evenly until the budget's
+  reset, polling less often; when it is used up, or the forge asks it to
+  wait (GitHub's secondary limits, `Retry-After`), it sends nothing until
+  then. Writes (pushes aside, which don't count) wait the same way and go
+  before reads. `/v1/health` lists a forge that is waiting, with until
+  when (`problems.forges`, §13.3).
+- A poll that fails (an unreachable forge, an error) is tried at the next
+  interval, and a forge that has failed for 10 minutes is listed in
+  `/v1/health` with the error. A failed poll moves nothing.
+- What the poll sees is the ticket's `pr` that the views show (§3.1, §3.4,
+  §13.3); each change reaches the change feed as a change of the ticket's
+  project.
+
+#### Rework from the forge
+
+While a ticket is in `merging`, the poll may find that the pull request
+can't merge as it is:
+
+- **Failing required checks:** a check that the base branch's rules
+  require ended in failure, a time-out or cancellation, at the pull
+  request's head. The fix request names each failing check with its link and
+  output (title, summary and text), and, for a GitHub Actions job, the last
+  200 lines of its log (this needs the App's `actions: read` permission;
+  without it, the output and the link only).
+- **A conflict:** the forge reports that the pull request can't be merged
+  (GitHub: `CONFLICTING`). The fix request asks for a rebase onto
+  `origin/<base_branch>`.
+- **Only behind the base,** where the rules ask for a branch that is up to
+  date: no fix run. The engine updates the branch on the forge (GitHub's
+  "update branch", which merges the base into it) and goes on waiting.
+  The next poll that sees the branch's head as a merge of the base whose
+  first parent is the head before the update records that head as the
+  engine's own (§8.5 "Whose commits the push may replace").
+
+A fix request is stored as `reviews/<KEY>/fix-<n>.json` (§5.4, committed as
+`system`); auto-merge is turned off, and the ticket takes the system
+transition `merging → in_progress` (guard `pr_fix_needed`). The dispatcher
+starts its rework run as for a rejected review (§8.3): when the ticket is in
+an `active` state, isn't `agent: never`, its latest review, decision or fix
+request is the fix request, and none of its implementation runs started
+since; with the profile and node of its latest implementation run, in the
+same worktree and branch. Before it starts, the engine fetches, and
+fast-forwards `board/<KEY>` to the pull request's head when that is ahead
+(after an update on the forge, or someone's push): the run builds on that
+head, and its push may replace only it (§7.5, "Whose commits the push may
+replace" above). Its `.board/ticket.md` and its task
+(`{{pr.fix}}`, §12.3) carry the failing checks with their output and logs,
+or the rebase: "rebase `board/<KEY>` onto `origin/<base_branch>`, resolve
+the conflicts, run the tests, then submit". The run submits as any run; its
+push replaces the branch (`--force-with-lease`, above), and the ticket goes
+through agent review and the human review policy again. As after Request
+changes (§8.4), the review that follows counts as a further round.
+
+- **Limit:** `[integrate] max_fix_runs` (default 2) fix requests per ticket
+  since the person's latest decision (since the start without one). A
+  failing check or a conflict that comes with none left sends the ticket
+  to human review instead (system transition `merging → human_review`,
+  guard `pr_fix_exhausted`) with a `pr_blocked` notice naming the checks
+  or the conflict. The person can Approve again (which counts afresh),
+  Request changes or Cancel.
+- **Blocked for another reason:** a pull request that waits for something
+  the engine can't do (an approval a rule asks for, a rule the board's
+  identity can't meet; GitHub's merge state `BLOCKED` with no check failing
+  or pending) stays in `merging` with a `pr_blocked` notice that says what
+  it waits for. The notice goes when the pull request moves on.
+
+#### Merge mode
+
+- **The commit:** after a fetch (an unreachable remote isn't a failure
+  without `push_base`), the squash commit is made in a temporary worktree,
   `<worktree_root>/<project>/<KEY>-integrate`, detached at the local
   `base_branch`, or at the remote's when the local one is behind it or
   missing, so the commit holds only the ticket's changes. The worktree is
@@ -2393,25 +2891,112 @@ Details:
   ever reset. A branch whose changes the base already has integrates
   without a commit. A conflict, a refused fast-forward, or a node that
   can't be reached is a failure.
-- **Push:** a refused push or a failed `gh pr create` is a failure.
-- **On failure:** the ticket stays where it is, or, when the engine was
-  closing it after a review (§8.2, §8.4), goes to the workflow's human
-  review state instead (the first `review` state with `notify`): an inbox
-  item `integration_failed` with the reason replaces its `human_review`
-  item (§11), and the ticket's earlier `integration_failed` item, so
-  failing again shows one item with the latest reason. The person's move
-  gets a 409 `integration_failed` (§13.3).
-  Approving again tries again; a branch the person merged by hand in the
-  meantime integrates without a commit.
+- **`push_base = true`:** the fetch must work, and the squash commit is
+  made on the remote's `base_branch` and pushed there (a fast-forward,
+  refused if the remote moved meanwhile) before the local `base_branch`
+  follows; a local base that has commits of its own is left as it is, with
+  a warning in the answer. A refused push is a failure. A GitHub remote
+  pushes with the App's token as above, any other with the node's own git
+  credentials.
+
+#### In every mode
+
+- **What integrates:** the ticket's branch, from the node of its latest
+  implementation run that checked out the branch (the run's node). A
+  ticket without one (no run, or none got as far as its worktree, so any
+  work was done elsewhere) has nothing to integrate and moves at once, as
+  under `none`, also under `pr`, where it then has no pull request. A
+  clone that has lost `board/<KEY>` since is a failure, naming the branch,
+  so the ticket doesn't close with its work silently left behind (D83).
+- **On failure** (any mode): the ticket stays where it is, or, when the
+  engine was moving it after a review (§8.2, §8.4), goes to the workflow's
+  human review state instead (the first `review` state with `notify`): an
+  inbox item `integration_failed` with the reason replaces its
+  `human_review` item (§11), and the ticket's earlier `integration_failed`
+  item, so failing again shows one item with the latest reason. The
+  person's move or decision gets a 409 `integration_failed` (§13.3).
+  Approving again tries again; under `merge`, a branch the person merged by
+  hand in the meantime integrates without a commit.
 - One ticket's integrations take turns, so a double click merges once. A
   move into an `integrate` state (the person's move or decision, or the
   engine's after a review) and its integration are one turn of the
   ticket: another move of the ticket waits for both (D83). The store's
-  queue isn't held during the merge, so other writes go on; once the
-  branch has integrated, the move follows if the ticket is still in the
-  state it was moved from, even if an edit changed a guard meanwhile (the
-  merge can't be taken back); a ticket moved elsewhere meanwhile stays
-  there, and the person's answer says the branch was integrated.
+  queue isn't held during the integration, so other writes go on; once the
+  branch has integrated (under `pr`: auto-merge is on, or the pull request
+  merged), the move follows if the ticket is still in the state it was
+  moved from, even if an edit changed a guard meanwhile (the merge can't be
+  taken back); a ticket moved elsewhere meanwhile stays there, and the
+  person's answer says the branch was integrated.
+
+### 8.6 Forges
+
+The engine reaches a forge through an **adapter** with these steps: push a
+branch; open, update, reopen and close a pull request; mark it ready; post a
+review with inline comments; approve or request changes; turn on auto-merge
+or merge; update a branch from its base; and read pull requests' state,
+checks and check logs. The lifecycle (§8.5) is the same for every forge.
+
+| Forge | State | Where its steps run |
+|---|---|---|
+| **GitHub** (`github.com`) | Built in M6 | API calls from the engine, as the board's GitHub App; pushes from the run's node, with a token for that push only |
+| **Bitbucket** (Data Center and Server first, Cloud where it costs little) | M6.15 | On the engine when it can reach the forge; otherwise on a node with the project's required capability (M5.12), through the node runtime, with the credentials kept on that node. While that node is unreachable, the steps and polls wait, with an inbox item |
+| GitLab, Forgejo, Gitea, Azure DevOps and others | Not supported | A `pr` project there works as `none` (§8.5); `merge` and `none` work as everywhere |
+
+**A forge without a feature** keeps the same states, and the adapter does
+this instead:
+- no draft pull requests: the pull request opens as an ordinary one at the
+  first submission, and marking it ready does nothing;
+- no auto-merge: the engine merges once the forge reports the pull request
+  mergeable with its required checks passed;
+- no inline comments: findings go in the review's body, with their place;
+- no approvals or change requests by the board's identity: comment
+  reviews that name the verdict or decision;
+- no required checks: nothing to fix but conflicts.
+
+**The board's GitHub App** is the board's identity on GitHub, so pull
+requests come from the App, not from the person's account.
+
+- **What it needs:** repository permissions Contents (read and write:
+  pushes and branch updates), Pull requests (read and write), Checks (read
+  and write) and Metadata (read); optionally Actions (read), for job logs
+  in fix requests, and Workflows (read and write), for pushing changes to
+  `.github/workflows` (a push that changes them is refused without it, and
+  reported as `pr_failed`). It is installed on every repository of a
+  project in `pr` mode. The repository should allow auto-merge (otherwise
+  the engine merges, above) and the `merge_method` the project uses.
+- **Its private key** lives on the control node only: a file named by
+  `[github] private_key_file` (§12.1), mode `0600`, never in the data
+  folder or its git history, never sent to a worker. `board doctor` checks
+  that it reads, and that the App is installed on each `pr` project's
+  repository with the permissions above.
+- **Tokens:** with the key, the engine signs a JWT and gets an
+  installation token for each repository's installation (looked up per
+  repository), which lasts an hour; it uses it for its own API calls and
+  gets a new one five minutes before it ends. For a push, the engine mints
+  a token limited to that repository with Contents (and Workflows) write,
+  and hands it to the run's node for that `git push` only: in the
+  environment of the node runtime's `exec`, read by a one-shot credential
+  helper given on the command line. It is never written to a file, a
+  worktree or the git config, and never put in an agent's environment or
+  terminal. The engine revokes it as soon as the push ends (it would lapse
+  within the hour anyway). Worker nodes need HTTPS access to `github.com`
+  for the push.
+- **What that keeps from agents:** an agent in an `omac` sandbox (§7.9)
+  can't reach the token at all. An agent without one (a profile with
+  `sandbox = "none"`) runs as the same OS user as the `git push`, and can
+  read that process's environment while the push runs
+  (`/proc/<pid>/environ`); its terminal is usually still open then
+  (§7.6). Such an agent could take the token for those seconds and push
+  with it to any branch or tag of the repository that no rule protects.
+  The engine narrows this without closing it: the token lives only for the
+  push and allows Contents (and Workflows) on one repository only, so it
+  can't merge, approve or change settings; and `board doctor` warns about
+  a `pr` project whose base branch has no rule against direct pushes, as
+  far as the App can read the repository's rules. Only a sandbox keeps
+  the token out of an agent's reach: profiles that must not be able to
+  push use `sandbox = "omac"`.
+- Creating the App and installing it is the person's step; its setup
+  guide comes with M6.10.
 
 ---
 
@@ -2437,8 +3022,8 @@ Details:
   (§7.3: the project's `default_node`, else the global one), which must be a
   reachable worker. The engine prepares the clone and fetches as for any run
   (§7.5), then adds a worktree of the run's own,
-  `<worktree_root>/<project>/plan-<run id>`, detached at the base (no
-  branch), and writes `.board/request.md` (the prompt) into it, excluded
+  `<worktree_root>/<project>/plan-<run id>`, detached at the remote's base,
+  `origin/<base_branch>` (no branch), and writes `.board/request.md` (the prompt) into it, excluded
   from git like `.board/ticket.md`. The run's terminal has no `board.ticket`
   label and the tab `plan`; `BOARD_TICKET` is empty, and `BOARD_URL` is
   the engine's URL as that node reaches it, as for any run (§7.6). The
@@ -2561,7 +3146,7 @@ cause is resolved:
 
 | Kind | Raised by | Open while |
 |---|---|---|
-| `human_review` | A ticket in a `review` state whose `on_enter` has `notify` (D32) | The ticket stays in that state, unless an `integration_failed` item explains it |
+| `human_review` | A ticket in a `review` state whose `on_enter` has `notify` (D32) | The ticket stays in that state, unless an `integration_failed`, `pr_closed` or `pr_blocked` item explains it |
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
@@ -2572,8 +3157,11 @@ cause is resolved:
 The other kinds come from events the files can't show afterwards: a
 workflow change moved a ticket (`state_removed`), a merge failed
 (`integration_failed`), a schedule run was skipped (`schedule_skipped`), a
-ticket was closed without human review (`auto_done`), a node was unreachable
-(`agent_stopped`, §7.3). For these the engine records a **notice** in
+ticket was closed without human review (`auto_done`), no node could take a
+ticket's run (`agent_stopped`, §7.3), and the ticket's pull request was
+closed (`pr_closed`), can't merge (`pr_blocked`), has a step that fails
+(`pr_failed`) or was merged although the ticket is cancelled (`pr_merged`,
+§8.5). For these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was
 raised (D40). Its item is open while the ticket has stayed in that state
 since then, judged by when the ticket entered its current state, so leaving
@@ -2588,7 +3176,10 @@ memory only, §5.6). While the ticket is still in the recorded state, the later
 of the two times counts, so a return made by hand and committed later still
 shows. Without either (a state change made by hand and not yet committed, no
 history), the ticket's `updated` time stands in. A `schedule_skipped` item is open while the schedule's
-open ticket isn't done or cancelled. Each notice is its own item, so
+open ticket isn't done or cancelled. A `pr_failed` item is open while the step it
+names still fails, and a `pr_blocked` item while the ticket stays in its
+state and its pull request still can't merge for that reason (§8.5); a
+ticket's newer `pr_failed` or `pr_blocked` notice replaces its earlier one. Each notice is its own item, so
 dismissing one doesn't hide a later one of the same kind. The engine drops a
 notice once it is resolved, and the notice of a deleted ticket (its file is
 gone): keys are never reused (§5.2), so it can never hold again. A notice
@@ -2605,9 +3196,10 @@ Toasts (§3.2) go only to new items of the kinds listed there (D32).
 
 Items are sorted by:
 1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
-   `agent_stopped` 70, `state_removed` 70, `integration_failed` 70, `due` 60, `draft` 50, `triage` 40,
-   `update_failed` 30, `update_available` 10, `schedule_skipped` 10,
-   `auto_done` 5, `update_done` 1;
+   `pr_closed` 80, `pr_blocked` 75, `agent_stopped` 70, `state_removed` 70,
+   `integration_failed` 70, `pr_failed` 70, `pr_merged` 70, `due` 60,
+   `draft` 50, `triage` 40, `update_failed` 30, `update_available` 10,
+   `schedule_skipped` 10, `auto_done` 5, `update_done` 1;
 2. the ticket's unblock count (§7.2), highest first;
 3. age, oldest first: `human_review`, `review_exhausted` and `triage` are as
    old as the ticket's stay in its state (above; without it, the latest
@@ -2651,19 +3243,24 @@ human = "risk"                  # risk | always | never
 max_rounds = 3
 
 [agents.implementer]
-argv = ["claude", "--model", "claude-opus-5-5"]
+argv = ["claude"]
+model = "claude-opus-5-5"       # optional: the agent's model
+effort = "high"                 # optional: its reasoning effort
 task = "argv"                   # argv | send
 sandbox = "none"                # none | omac
 prompt = "builtin:implement"
+# requires = ["omac"]           # capabilities its runs need on their node (§7.3)
 
 [agents.reviewer]
-argv = ["claude", "--model", "claude-sonnet-5-5"]
+argv = ["claude"]
+model = "claude-sonnet-5-5"
 task = "argv"
 sandbox = "none"
 prompt = "builtin:review"
 
 [agents.planner]
-argv = ["claude", "--model", "claude-opus-5-5"]
+argv = ["claude"]
+model = "claude-opus-5-5"
 task = "argv"
 sandbox = "none"
 prompt = "builtin:plan"
@@ -2675,8 +3272,15 @@ roles = ["control", "worker"]
 roles = ["worker"]
 runtime = "gpu-box"             # name in `hc machine ls` on the control node
 max_agents = 4
+capabilities = ["gpu"]          # optional: what the node offers runs (§4.3, §7.3)
 engine_url = "https://homelab.tailnet.example:7317"  # optional: BOARD_URL for agents here (§7.6)
 git_author = "Board Agent <agent@example.com>"  # optional: runs' git identity here (§7.6); default: the node's own
+
+[github]                        # the board's GitHub App (§8.6); without it, pr projects on GitHub work as none
+app_id = 123456
+private_key_file = "~/.config/herdr-board/github-app.pem"  # mode 0600, on the control node only
+# person_token_file = "~/.config/herdr-board/github-person-token"  # optional: the person's decisions posted as the person (§8.5, Q7)
+poll_interval = "60s"           # how often open pull requests are read (§8.5)
 
 [inbox.weights]
 agent_blocked = 100
@@ -2696,8 +3300,45 @@ otherwise, one without `sandbox` gets `none`, and one without `prompt` gets the
 built-in template of its run's kind (`builtin:implement`, `builtin:review` or
 `builtin:plan`).
 
-A leading `~` in `data_dir`, `tls_cert` and `tls_key` is the control node's
-home folder; in `worktree_root` and a project's `clone` paths (§12.2) it is
+**Model and effort:** a profile states its agent's model with `model` and its
+reasoning effort with `effort`, both optional, and the same way for both
+sandboxes. The engine checks them by omac-herdr's rules (its SPEC §4.1 step
+5a, version 0.5.0) whatever the sandbox, so a profile that is valid stays
+valid when it switches between `none` and `omac`:
+- `model` is a name that starts with a letter or digit and has at most 128
+  letters, digits and `. _ - / : @` (`[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}`),
+  optionally followed by `#` and a variant
+  (`[A-Za-z0-9][A-Za-z0-9._-]{0,31}`). Other model names, such as Claude
+  Code's `[1m]` suffix, are rejected.
+  - Claude Code: no `#variant` (use `effort`).
+  - OpenCode: `provider/model`, with a `/` and a model name after it that
+    doesn't start with `/`, for example `anthropic/claude-sonnet-4-5`. The
+    `#variant` names one of the model's variants, OpenCode's request presets.
+- `effort` is one word from the harness's fixed set:
+  - Claude Code: `low`, `medium`, `high`, `xhigh` or `max`.
+  - OpenCode: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
+    It picks the model's variant of that name (`effort = "high"` is the same
+    as `model = "<provider>/<model>#high"`), so it needs `model`, and a
+    profile that sets `effort` and a `model` with a `#variant` is rejected. A
+    model without a variant of that name runs with its default variant
+    (OpenCode's choice, without an error).
+
+How the engine passes them depends on the sandbox:
+- `sandbox = "none"`: the engine adds the harness's own flags after `argv`,
+  before the task when `task = "argv"`. It knows Claude Code's
+  (`--model <model>`, `--effort <effort>`, when the base name of `argv[0]`
+  is `claude`, so `/usr/local/bin/claude` counts). For any other command, or
+  OpenCode, whose interactive interface has no `--model` (spike S7), a
+  profile with `model` or `effort` is rejected: put the command's own flags
+  in `argv`. A profile that sets `model` and also has `--model` or
+  `--model=…` in `argv` (or `effort` and `--effort` or `--effort=…`) is
+  rejected.
+- `sandbox = "omac"`: the engine passes them to omac-herdr as `--model` and
+  `--effort` (§7.9).
+
+A leading `~` in `data_dir`, `tls_cert`, `tls_key` and the `[github]`
+files is the control node's home folder; in `worktree_root` and a project's
+`clone` paths (§12.2) it is
 the home folder of the node the path is on, asked of that node. Prompt
 paths can't use `~` (§12.3), and `client.toml`'s `token_file` (§12.4) is
 expanded on the client's machine.
@@ -2724,15 +3365,28 @@ clone = "~/Projects/herdr-project-dashboard"
 human = "always"
 
 [integrate]
-mode = "merge"
+mode = "pr"                     # the default: pr | merge | none (§8.5)
+merge_method = "squash"         # pr: squash (the default) | merge | rebase
+max_fix_runs = 2                # pr: fix runs from failing checks or conflicts before the person is asked (§8.5)
+push_base = false               # merge: also push the squash commit to the remote's base_branch
 
 [cleanup]
 terminals = "at_close"          # the default: a closed ticket's finished terminals go at once; "with_worktrees" keeps them for keep_worktrees (§6.3)
 
+[placement]
+requires = ["company-vpn", "bitbucket:company"]  # capabilities every run of the project needs on its node (§7.3)
+
 [agents.reviewer]               # overrides the global profile for this project
-argv = ["opencode", "--model", "…"]
+argv = ["opencode"]
+model = "<provider>/<model>"    # omac-herdr sets it through its OpenCode plugin (§7.9)
 sandbox = "omac"
 ```
+
+`[integrate] mode = "push"`, the mode before `pr`, is invalid, and the
+message names `pr`. A `[github]` file that can't be read (missing, or
+readable by others than its owner) is a problem `board doctor` and
+`/v1/health` report; the projects that need it then work as `none` with
+that message (§8.5).
 
 **Precedence:** built-in defaults < global config < project config. Agent
 profiles are replaced as a whole, not merged field by field. The workflow
@@ -2746,14 +3400,18 @@ out of it). The built-in templates are `implement`, `review` and `plan`
 (`prompts/` in the repository, embedded in the engine).
 Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 `{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
-`{{board.submit}}` (the exact submit command).
+`{{pr.fix}}`, `{{board.submit}}` (the exact submit command).
 
 - `{{ticket.file}}` is `.board/ticket.md`; a planning run has no ticket, so
   its file is `.board/request.md`, holding the person's prompt, and
   `{{ticket.key}}` and `{{ticket.title}}` are empty.
-- `{{review.findings}}` (the latest review's findings and unmet criteria) and
-  `{{human.comment}}` (the comment from "Request changes", quoted) come with
-  their own heading, and are empty when there is nothing to say. A template
+- `{{review.findings}}` (the latest review's findings and unmet criteria),
+  `{{human.comment}}` (the comment from "Request changes", quoted) and
+  `{{pr.fix}}` (the latest fix request from the pull request, §8.5: the
+  failing checks with their output and logs, or the rebase onto
+  `origin/<base_branch>` to make; only while it is newer than the ticket's
+  latest review and decision) come with their own heading, and are empty
+  when there is nothing to say. A template
   line that holds only placeholders whose values are empty is dropped, with
   the one blank line it would leave (one of the blank lines around it, or
   next to the start or end of the template). Nothing else is tidied: a
@@ -2790,6 +3448,123 @@ They follow the change feed by WebSocket and fall back to the long poll
 (§13.1); while the engine can't be reached, refuses the token or isn't set up,
 they say so and keep retrying. When the WebSocket closes they say so at once
 and wait a second before reconnecting.
+
+### 12.5 Editing settings from the views
+
+The global settings (§12.1: the engine's own, `[review]`, `[inbox.weights]`,
+the nodes and the agent profiles) and each project's settings (§12.2,
+`[integrate]`, `[review]`, `[cleanup]`, the clones and the project's
+profiles included) can be read and edited in the web board (§3.4) and the
+mods (§3.1), through the API (§13.3). The files stay the source of truth:
+the views are another way to write them (D102).
+
+**Writing a setting:**
+- Each change is validated exactly as the engine validates the file when it
+  loads it (§12, §13.1, §6.4 for profiles an effect uses), and refused as a
+  whole with its problems, each naming its setting, when it isn't valid.
+- It is written to the file the setting lives in: a global setting to
+  `config.toml`, a project's to its `project.toml`. Precedence (§12.2) is
+  unchanged; a view says where an effective value comes from (built-in,
+  global or project) and can set or remove the project's own value.
+- The write changes only the settings it names: the rest of the file keeps
+  its comments, order and layout. A setting removed goes with the comment on
+  its line; a new one goes at the end of its table, a new table at the end
+  of the file. Agent profiles are replaced as a whole (§12.2), so a profile
+  is written as one table.
+- Every write is committed to the data folder's history with the author
+  `human` (§5.6). `config.toml` lives outside the data folder, so the engine
+  keeps a copy of it at `config/config.toml` in the data folder and commits
+  that copy whenever `config.toml` changes, through the API (`human`) or by
+  hand (`manual`). The copy is for history only: the engine never reads it,
+  and writes it again when it differs from `config.toml`.
+- **Edits by hand stay possible.** The engine watches `config.toml` as it
+  watches the data folder (§5.6) and applies a valid hand edit as it would a
+  write through the API, including the settings that stay in files, which
+  wait for the next start (below); an invalid one is reported in its status
+  (`invalid_files`, with the file's full path) and the engine keeps the
+  settings it had. `project.toml` is reloaded as before (§5.6).
+- **Conflicts:** every read of a file's settings carries its `version`, a
+  hash of the file's bytes, and every write sends the version it was based
+  on. When the file changed in between (a hand edit, another view), the
+  write is refused as a conflict and changes nothing; the answer carries the
+  file's current settings. The view then shows which of the settings being
+  edited changed underneath, with both values, and offers **Keep mine**
+  (send the edits again on the new version) or **Take theirs** (drop the
+  edits of those settings). Settings nobody is editing follow changes made
+  elsewhere while the view is open (the `settings` and `project` changes of
+  the feed, §13.1).
+- Before saving, a view shows the change: every setting that changes, old
+  and new value, and what the change needs (below). The engine computes this
+  without writing (`dry_run`, §13.3), so the view shows the engine's own
+  validation, field by field, before the save.
+
+**What a change needs.** The engine applies a change at once where it can:
+
+| Settings | Takes effect |
+|---|---|
+| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `keep_worktrees`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
+| Agent profiles, `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
+| A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
+| `allow_public_bind` | At the next start of the engine. |
+| `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
+| A project's `slug` and `key_prefix` | Never: they can't change (below). |
+
+A hand edit of `config.toml` ("Edits by hand", above) follows the same
+table: a valid edit of a next-start setting is kept in the file and
+listed under `restart_pending`, and the engine keeps running with the value
+it started with. A hand edit of a project's `key_prefix` makes its
+`project.toml` invalid (`invalid_files`, "key_prefix can't change"): the
+engine keeps the settings it had for the project until the old prefix is
+back.
+
+A setting that needs a restart is written (through the API only
+`allow_public_bind`; the others by hand), and the engine keeps running
+with the value it started with: `GET /v1/settings` and `/v1/health` list it
+under `restart_pending` with both values, and the views show a notice
+("Restart the engine to use the new `bind`") with how to
+restart it on its node (§4.5: end its `board-engine` terminal and run
+`board engine start`, or restart the startup entry `install` wrote) until it
+has restarted. The views don't restart the engine themselves. A node being checked shows as "checking…" in the views
+(`check_pending`, §13.3). Adding a worker in the views doesn't add it to
+herdr-core: the node's page says to run `hc machine add` on the control
+node while its state is `unknown` (§13.3). A node can't be removed while
+runs are unfinished on it, nor while a project's `project.toml` has a
+`[nodes.<name>] clone` for it (the node's page names those projects; the
+entry is removed in each project's settings first), and a node named by
+`default_node` (global or a project's) only together with that setting. A
+node removed from `config.toml` by hand while a project still has a
+`clone` for it leaves that entry unused, and the project's problems in
+`/v1/health` name it until it is removed.
+
+**Stays in files.** These settings are shown in the views, read-only, with
+the file and line to change and why:
+
+| Setting | Why |
+|---|---|
+| `data_dir`, `worktree_root` | Paths the engine's data and the tickets' worktrees are under; changing one would leave them behind, and the engine doesn't move them (`board engine move` moves a whole setup, §4.5). |
+| `bind`, `tls_cert`, `tls_key` | The address and certificate the views reach the engine with: a wrong value would lock the views out of the engine they'd need to fix it. They need a restart, and the key file holds a secret. `board engine start` checks them before it starts the engine (§4.5). |
+| A project's `slug` and `key_prefix` | The `slug` is the project's folder name (§5.1), and the `key_prefix` begins every ticket's key and file name; changing either would orphan the tickets and every reference to them. Set once, with the project (New project, `POST /v1/projects`). |
+| The human token, `sessions.json`, `client.toml` | Secrets, and the client's own settings on its own machine (§12.4, §13.2); never sent over the API. `board token rotate` replaces the token. |
+| Prompt template files (§12.3) | The views set a profile's `prompt` (`builtin:<name>` or a path, validated by §12.3), not the template's text. |
+| The global `workflow.toml` (§6.4) | The workflow editor edits a project's workflow (§3.1); the global one replaces the built-in workflow for every project and stays a file. |
+
+**Who may edit:** the human token, or on the web its session (§13.2,
+with the `Origin` check). A run token can neither read nor write the global
+settings, nor write a project's (403 `run_token_refused`); it still reads
+its own project (§13.3).
+
+**Elevated settings** ask for confirmation in the view before they are
+sent, and the engine refuses them without it (`confirm`, §13.3):
+`allow_public_bind`, and any change to the effective `sandbox` of a profile
+(setting it, or removing a project's profile so the global one applies).
+Adding a profile counts as a change when its effective `sandbox` is
+`"none"` (set so, or left out); adding one with `sandbox = "omac"` needs no
+confirmation.
+The permission sets planned for milestone M16 (issue #200; not yet in
+the implementation plan) join this list when they exist. The view's
+confirmation says what the setting allows: a public bind exposes the
+engine beyond the private network (§13.1, §15); a profile without a sandbox
+runs its agents with the node user's full access (§7.9).
 
 ---
 
@@ -2829,7 +3604,10 @@ and wait a second before reconnecting.
     `{ seq, at, kind: "draft", project, id }` when a draft appears, changes
     or goes (§9.1),
     `{ seq, at, kind: "inbox" }` when `runtime/inbox.json` changes (an item
-    dismissed, a notice raised or pruned); more kinds come with later
+    dismissed, a notice raised or pruned), `{ seq, at, kind: "settings" }`
+    when `config.toml` changes (§12.5) and `{ seq, at, kind: "nodes" }` when
+    a node check starts or ends (§4.3), so every open view shows
+    `check_pending`; more kinds come with later
     milestones) and the view reloads it. Edits
     made by hand (§5.6) reach the feed like the engine's own changes.
     Without `since`, the long poll answers at once with the current cursor
@@ -2923,12 +3701,12 @@ and wait a second before reconnecting.
 | `GET /v1/inbox?project=` | Ranked inbox items |
 | `POST /v1/inbox/:id/dismiss` | Dismiss an informational or update item |
 | `GET /v1/projects` / `POST /v1/projects` | List / create projects |
-| `GET /v1/projects/:slug` / `PATCH` | Project settings |
+| `GET /v1/projects/:slug` / `PATCH` | Project settings (§12.5) |
 | `GET /v1/projects/:slug/workflow` / `PUT` | Effective workflow / replace the project's workflow (validated) |
 | `GET /v1/projects/:slug/board` | Columns, lanes and cards in display order |
 | `GET /v1/projects/:slug/tickets?status=&type=&q=` | Search tickets |
 | `POST /v1/projects/:slug/tickets` | Create a ticket |
-| `GET /v1/tickets/:key` / `PATCH` | Read / update fields and body |
+| `GET /v1/tickets/:key` / `PATCH` | Read / update fields and body; the read says why its run waits for a node (`node_warning`, §7.3) |
 | `POST /v1/tickets/:key/transition` | `{ "to": "refined" }`; validated against actor and guards |
 | `GET /v1/tickets/:key/transitions` | Which transitions are allowed now, and why not for the others (used while dragging) |
 | `GET /v1/tickets/:key/history` | The ticket's state changes, with who made them and when (the ticket dialog's History) |
@@ -2940,6 +3718,9 @@ and wait a second before reconnecting.
 | `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
+| `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
+| `GET /v1/settings` / `PATCH` | Human token only: the global settings of `config.toml` / change them (§12.5) |
+| `GET /v1/settings/schema` | Human token only: every setting: where it lives, its type, default, how it takes effect, whether it can be edited and whether it is elevated (§12.5) |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `POST /v1/drafts` | Run token of a planning run: submit its draft (`board draft submit`) |
@@ -2953,12 +3734,63 @@ with the author `human`:
   `invalid_project`, an existing project folder a 409 `project_exists`, a
   key prefix another project uses a 409 `key_prefix_taken`, invalid
   settings a 400 `invalid_settings`.
-- `PATCH /v1/projects/:slug` takes a JSON merge patch (RFC 7396) of the
-  settings and answers `{ project }`. The `slug` and `key_prefix` can't
-  change (it names every ticket file). Settings that would make the
-  workflow invalid (an effect's profile removed) are a 400
-  `invalid_workflow`. The engine writes `project.toml` afresh, so comments in
-  it aren't kept.
+- `PATCH /v1/projects/:slug` takes `{ patch, version?, confirm?, dry_run? }`
+  as `PATCH /v1/settings` does (below), `patch` being a JSON merge patch
+  (RFC 7396) of the project's settings, and answers as that does with `{
+  project }` in place of `settings`. (For the CLI's sake, a body that is
+  only a merge patch, without `patch`, is taken as one, with no `version`.)
+  The `slug` and `key_prefix` can't change (it names every ticket file).
+  Settings that would make the workflow invalid (an effect's profile
+  removed) are a 400 `invalid_workflow`. The engine changes only the
+  settings the patch names and keeps the rest of `project.toml` as it is
+  written, comments included (§12.5).
+- `GET /v1/settings` answers `{ file, version, settings, effective, sources,
+  restart_pending }`: the path of `config.toml`, its version (§12.5), the
+  settings the file sets, the effective settings (with the built-in
+  defaults), where each effective value comes from (`builtin` or `global`,
+  by its dotted path), and the settings written but not yet in use, each
+  `{ setting, running, file }`. A missing `config.toml` reads as empty, with
+  the version `null`. With a project, `GET /v1/projects/:slug` answers the
+  same fields for its `project.toml` beside `project` (`sources` then also
+  name `project`); a run token reads `project` only.
+- `PATCH /v1/settings` takes `{ patch, version, confirm?, dry_run? }`:
+  `patch` is a JSON merge patch of the settings, in which a profile
+  (`agents.<name>`) or a node (`nodes.<name>`) given as an object replaces
+  that table as a whole and `null` removes it; `version` is the version the
+  edit is based on (`null` when there was no file, which the write then
+  creates). It answers as `GET` does, plus `changes`, each `{ setting, from,
+  to, takes_effect }` (`now`, `new_runs`, `node_check` or `restart`,
+  §12.5), and `checking`, the nodes now being checked.
+  - A version that isn't the file's current one is a 409
+    `settings_conflict` whose details are `{ version, settings }`, the
+    file's current ones; nothing changes.
+  - Settings that break §12 are a 400 `invalid_settings` whose
+    `details.problems` list `{ field, message }`, `field` the setting's
+    dotted path (`nodes.gpu-box.max_agents`); a setting that stays in files
+    (§12.5) is a 400 `not_editable` naming it; a profile an effect of a
+    project's workflow needs, removed, a 400 `invalid_workflow`.
+  - A change to an elevated setting (§12.5) whose dotted path isn't in
+    `confirm` is a 409 `confirmation_required` whose details list the
+    `settings` to confirm; nothing changes.
+  - Removing a node with unfinished runs, or one a project's
+    `[nodes.<name>] clone` names, is a 409 `node_in_use` with `{ node, runs,
+    projects }` (the projects with such an entry).
+  - `dry_run: true` validates and answers as a write would, with `changes`
+    and the `diff` of the file's text (unified), and writes nothing; a
+    conflict, a problem or a missing confirmation answers as above.
+  - `config.toml` that is invalid on disk is a 409 `invalid_file`; the view
+    says to fix it by hand first.
+- `GET /v1/settings/schema` answers `{ settings }`, one entry per setting
+  of §12.1 and §12.2: `{ setting, file, type, values?, default, takes_effect,
+  editable, why_not?, elevated }`, `file` being `global`, `project` or
+  `both`, `setting` its dotted path with `<name>` for a node or profile
+  (`nodes.<name>.roles`), and `why_not` the reason a setting stays in files.
+  The views build their forms from it, so a setting the engine gains shows
+  up in them.
+- `POST /v1/nodes/check` (human token only) takes no body, checks every
+  node at once as the periodic check does (§4.3), readiness included, and
+  answers as `GET /v1/nodes` when the check has ended; a check already
+  running is joined.
 - `PUT /v1/projects/:slug/workflow` takes `{ workflow, moves? }`: the
   sections of a `workflow.toml` (§6.4) and, optionally, where the tickets of
   deleted states go, as the workflow editor chose (§3.1): an object from a
@@ -3126,6 +3958,10 @@ with the author `human`:
   `update_refused` with the step, a switch already under way a 409
   `updating`. While the engine switches, and during a probation after a
   migration (§4.6), changing requests are a 503 `updating`.
+- The changing endpoints that take the human token refuse a run token
+  with a 403 `run_token_refused` unless §13.2 lists them for it; `GET
+  /v1/settings`, `GET /v1/settings/schema` and `POST /v1/nodes/check` are
+  for the human token (or a session) only.
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`: every kind but
@@ -3168,7 +4004,8 @@ the cause.
     "invalid_files": [
       { "path": "projects/dash/tickets/DASH-7.md", "message": "…", "field": "status", "line": 4 }
     ],
-    "unreachable_nodes": [{ "node": "gpu-box", "message": "…" }]
+    "unreachable_nodes": [{ "node": "gpu-box", "message": "…" }],
+    "forges": [{ "forge": "github", "message": "rate limited", "until": "2026-12-01T09:00:00.000Z" }]
   }
 }
 ```
@@ -3181,15 +4018,20 @@ binary waits for a quiet moment), `blocked` (it waits for workers' `board`,
 newer and not installed; `previous` the version kept as
 `board-engine.previous`; `failed` the versions marked failed;
 `last` the latest switch's result (`updated`, `rolled_back` or `refused`,
-with the reason), `null` before the first. An invalid file's `path` is
-relative to the data folder, except the global `workflow.toml`'s (§5.6);
-`field` and `line` are given when known.
+with the reason), `null` before the first. Beside `problems`,
+`restart_pending` lists the settings written but not yet in use (§12.5), as
+`GET /v1/settings` does; it isn't a problem and doesn't change the status.
+An invalid file's `path` is relative to the data folder, except the global
+`workflow.toml`'s (§5.6) and `config.toml`'s (§12.5); `field` and `line`
+are given when known.
 `node_reachability` is `unknown` (and `nodes_checked_at` `null`) until the
 nodes were first checked; `unreachable_nodes` is then empty but says nothing,
 and the status doesn't count it as a problem. `unreachable_nodes` also lists
 reachable workers that aren't ready (§4.3), their `message` starting with
 "not ready:"; `board engine status` and the dev-feed mod show these as
-"not ready", the others as unreachable.
+"not ready", the others as unreachable. `forges` lists a forge the engine
+waits for (a rate limit, with `until`), one that has failed for 10 minutes,
+and `[github]` settings it can't use (§8.5, §8.6).
 
 Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the
@@ -3197,7 +4039,10 @@ Read responses (D45), all JSON objects:
 - `/v1/inbox`: `{ items }`, ranked (§11), each with the ticket's `title` (a
   draft's: its prompt's first line). An unknown `project` is a 404.
 - `/v1/projects`, `/v1/projects/:slug`: `{ projects }`, `{ project }`, the
-  settings as in `project.toml` with the `slug`.
+  settings as in `project.toml` with the `slug`, and `integration: { mode,
+  effective, problem }`: the configured mode, the one in effect (`none`
+  for a `pr` project without a supported forge or its credentials, §8.5),
+  and why, or `null`.
 - `/v1/projects/:slug/workflow`: `{ project, workflow, customised, global,
   profiles }`: the effective workflow, whether the project has its own file
   (otherwise the editor shows it read-only, §3.1), whether the global file
@@ -3208,14 +4053,21 @@ Read responses (D45), all JSON objects:
   column in dispatch order; a card has its state (§3.1) and badges, with
   whether `not_before` is still ahead (`deferred`) and `due` has passed
   (`overdue`), decided by the engine in its host's time zone (D39), so the
-  views don't read a date alone in their own.
+  views don't read a date alone in their own; and its pull request's badge
+  (§3.1) as `pr: { number, url, state, checks, merge }`, or `null`.
 - `/v1/projects/:slug/tickets`: `{ tickets }` in key order, front matter
   without the body. `status` and `type` take one or more values (commas or
   repeated); `q` matches words in the key, title, labels and body, ignoring
   case. An unknown `type` is a 400 `invalid_query`.
 - `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria, dependencies,
-  dependents, children, reviews, decisions }`; `reviews` are its review
-  rounds (§5.4) and `decisions` the person's decisions, oldest first. A key whose file can't be loaded is a 404 whose
+  dependents, children, reviews, decisions, fixes, pr }`; `reviews` are its review
+  rounds (§5.4), `decisions` the person's decisions and `fixes` the fix
+  requests (§5.4), oldest first. `pr` is the ticket's pull request as the
+  engine last saw it (§8.5), or `null`: `{ forge, repo, number, url, state
+  (draft, ready, merged or closed), auto_merge, head, checks: [{ name,
+  required, state (pending, passing or failing), url }], merge (mergeable,
+  behind, conflict, blocked or unknown), blocked_reason, polled_at, error
+  }`, `error` being the step that fails (`pr_failed`) or `null`. A key whose file can't be loaded is a 404 whose
   details list the file's problems.
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
   other state in workflow order, allowed or with the reasons of §6.2.
@@ -3246,11 +4098,11 @@ up; the request doesn't change what `/v1/health` reports:
   "nodes": [
     { "node": "self", "roles": ["control", "worker"], "runtime": null, "max_agents": null,
       "reachable": true, "state": "connected", "message": null, "running_agents": 1, "ssh": null,
-      "ready": true, "problems": [], "warnings": [], "board_version": "0.10.2" },
+      "check_pending": false, "ready": true, "problems": [], "warnings": [], "board_version": "0.10.2" },
     { "node": "gpu-box", "roles": ["worker"], "runtime": "gpu-box", "max_agents": 4,
       "reachable": false, "state": "unreachable", "message": "machine gpu-box is unreachable: …",
       "running_agents": 0, "ssh": { "host": "gpu-box", "target": "dev@gpu-box", "via": false },
-      "ready": null, "problems": [], "warnings": [], "board_version": null }
+      "check_pending": false, "ready": null, "problems": [], "warnings": [], "board_version": null }
   ]
 }
 ```
@@ -3261,6 +4113,10 @@ doesn't know; `message` says what to do. `running_agents` counts live
 terminals with a `board.run` label; it is `null` on every node when the
 terminals couldn't be listed, and `running_agents_error` says why. `ssh`
 is how the control node reaches the worker, for `board nodes connect` (§7.10).
+`check_pending` (on every node) is `true` while a check of that node, after
+a change to its settings (§12.5) or `POST /v1/nodes/check`, hasn't
+answered; the views show it as "checking…". The change feed sends a
+`nodes` change when a check starts and when it ends (§13.1).
 `ready` is whether a reachable worker can take runs (§4.3): `false` with
 its `problems` (and a `message` starting with "not ready:"), `null` for a
 node that isn't a worker, isn't reachable, or no check has looked at yet. `warnings` don't hold runs
@@ -3273,7 +4129,7 @@ back (a `board` of another version); `board_version` is what
 | show | list | edit | move`, `board submit`, `board review submit`,
 `board draft submit | show | accept | discard`, `board plan`,
 `board schedule list | show | new |
-edit | enable | disable | delete`, `board inbox`,
+edit | enable | disable | delete`, `board inbox [dismiss]`,
 `board workflow show | validate`,
 `board engine start | status | install | move | update`,
 `board nodes connect | setup`, `board attach`, `board run restart | cancel |
@@ -3314,11 +4170,59 @@ planning run; `board draft show <id>` prints a draft as a checkbox tree,
 `board draft accept <id>` accepts it (with `--file`, the edited tickets of
 that file), and `board draft discard <id>` discards it (§9.1).
 
+**Every action in the views (D102).** Each `board` command that acts on the
+board has a counterpart in both the web board (§3.4) and the mods (§3.1):
+
+| Command | Web board | Mods |
+|---|---|---|
+| `board project add` | Home: **New project**, under the pulse rows, opens the New project page | Settings view: New project; the board's project list |
+| `board ticket new` | Board: New ticket | Board: New ticket; palette "Board: new ticket" |
+| `board ticket show` | Ticket page | Ticket dialog |
+| `board ticket list` | Board: filter | Board: filter |
+| `board ticket edit` | Ticket: Details, Dependencies | Ticket dialog: Details, Dependencies |
+| `board ticket move` | Board: drag, or the card's **Move to…** | Board: drag |
+| `board plan` | Board: New from prompt | Board: New from prompt; palette "Board: new from prompt" |
+| `board draft show` / `accept` / `discard` | Draft page | Draft view |
+| `board schedule list` / `show` | Schedules page | Schedules view |
+| `board schedule new` / `edit` / `delete` | Schedules page: New schedule, the editor's Save and Delete | Schedules view: the same |
+| `board schedule enable` / `disable` | Schedules page: a schedule's switch | Schedules view: the same |
+| `board inbox` | Home | Inbox |
+| `board inbox dismiss` | Home: Dismiss | Inbox: Dismiss |
+| `board run restart` / `cancel` / `take-over` | Home and Ticket's Runs tab | Inbox and the ticket dialog's Runs tab |
+| `board attach` | Agent page | Go to agent |
+| `board workflow show` | Workflow page | Workflow editor |
+| `board workflow validate <project>` | Workflow page: the engine's problems with the workflow, from `/v1/health` | Workflow editor: its validation and the engine's problems |
+| `board engine status` | Settings: Engine | Settings view: Engine; the pulse drawer's connection dot |
+| `board doctor` | Settings: Nodes, each node's problems and warnings, the omac checks included (§7.9), with Check now | Settings view: Nodes, the same |
+
+These have no counterpart in the views, and the parity test (M14) lists
+them as exceptions:
+
+| Command | Why not in the views |
+|---|---|
+| `board init`, `board engine start`, `board engine install`, `board engine move` | They make, start or move the engine; the views need a running engine to talk to, and these work on machines over SSH. |
+| `board nodes setup`, `board nodes connect` | They work over SSH on a worker, or on the client's own SSH configuration; the views reach only the engine. A node's problems in the views name the command to run (§4.3). |
+| `board token rotate` | A web session can't rotate the token (§13.2), and a mod would have to write the client's token file. |
+| `board mods install`, `board mods uninstall` | They change the Herdr app's own files on the client's machine. |
+| `board workflow validate --file` | It checks a local file that the engine hasn't seen. |
+| `board submit`, `board review submit`, `board draft submit`, `board ticket new --discovered-from` | For agent runs, with a run token (§13.2); never for the person. |
+
+Every command of the list at the top of this section has a row in exactly
+one of these tables. Two commands have one form in each, told apart by an
+option: `board workflow validate <project>` and `--file`, `board ticket
+new` and `--discovered-from`; the parity test treats each form as its own
+command. A new `board` command gets a row in one of these tables in the
+same change.
+The views' settings pages (§12.5) also do what the CLI can't, so editing
+settings has no CLI command: the files stay the way to change them from a
+terminal.
+
 ---
 
 ## 14. GitHub compatibility
 
-No sync with GitHub is built (§1.2). The local format still maps onto GitHub
+No sync of tickets with GitHub's issues is built (§1.2); a ticket's pull
+request is opened and followed by the board (§8.5). The local format still maps onto GitHub
 without loss, so tickets can be exported or moved there by hand or with a
 script. The mapping:
 
@@ -3331,7 +4235,7 @@ script. The mapping:
 | `status` | A Projects (v2) single-select field, or a `status:<id>` label |
 | `body` | Issue body |
 | `key` | Kept locally; `external.id` / `external.url` point to the issue |
-| Reviews | Comments on the issue or pull request |
+| Reviews | Reviews on the ticket's pull request, posted by the board under `pr` (§8.5) |
 
 ---
 
@@ -3351,6 +4255,9 @@ script. The mapping:
 | Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback (§13.1) |
 | A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
+| The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, reach a worker only for the engine's own `git push`, are never put in an agent's environment or terminal, and are revoked when the push ends. Only an `omac` sandbox keeps them out of an agent's reach: an unsandboxed agent under the same OS user can read the `git push` process's environment while it runs, and so push to branches and tags no rule protects; `board doctor` warns about a base branch without such a rule (§8.6) |
+| Someone merges a ticket's work without review | Merging under `pr` follows the forge's own rules (required checks, approvals); the board turns auto-merge on only after the person's approval, or a passing review its policy lets close the ticket (§8.4, §8.5) |
+| A stolen human token or web session rewrites the settings: an agent profile's `argv` runs any command on every worker; a node's `runtime` or `engine_url`, or `public_url`, sends runs (and their run tokens) elsewhere | Not elevated: the human token or a session already gives shell access to every worker (it starts agents and types into their terminals, §7.10), so these settings add no reach, and `confirm` (§12.5) guards against mistakes, not theft: a thief sends it too. The token and session are protected instead (the rows above, §13.2). Every settings change is committed to the data folder's history as `human` with its diff (§12.5), so it can be seen and undone; run tokens sent elsewhere are short-lived and scoped to their run |
 | A forged or tampered release is installed by the self-update | Only releases signed by a key compiled into the binary are installed, checked before the binary is run; any mismatch refuses the release and raises an item, never retrying with a weaker check; only newer versions are installed by themselves; a new version that isn't healthy is rolled back (§4.6) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
@@ -3377,9 +4284,10 @@ script. The mapping:
 
 | Id | Question | Proposal |
 |---|---|---|
-| Q1 | Default integration mode when a ticket is done | `merge` (squash into the base branch in the project clone) |
+| Q1 | Default integration mode when a ticket is done | **Answered** (2026-12-09): `pr`, a pull request that follows the ticket, `done` once merged (§8.5, D95) |
 | Q2 | omac details | **Answered** by spike S4: task via `send`; a model option in omac-herdr and a `board-bridge` omac skill are needed (§7.9) |
 | Q3 | Do `herdr.space`/`herdr.tab` labels create spaces and tabs in the app? | **Yes** (spike S2); the board mod renames them (§7.6) |
 | Q4 | Can mods stream? | **No** streaming `fetch`; long poll ≤ 20 s and WebSocket instead (spike S1, §13.1) |
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
 | Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |
+| Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | **Open: the person decides before M6.11 (#188).** The person asked for a GitHub App whose reviews approve and request changes (#170), which GitHub doesn't allow for the pull request's author, so the spec can't do what was asked as asked. Proposed, and not settled until the person says so: the agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). The alternative: pull requests opened with the person's token, so the App can approve and request changes |

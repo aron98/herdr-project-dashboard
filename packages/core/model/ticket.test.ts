@@ -129,3 +129,12 @@ describe("parent types", () => {
     expect(isValidParentType("epic", "epic")).toBe(false);
   });
 });
+
+describe("needs: labels (§7.3)", () => {
+  test("name a capability", () => {
+    const labels = (l: string[]) => TicketFrontMatterSchema.shape.labels.safeParse(l).success;
+    expect(labels(["needs:company-vpn", "needs:bitbucket:company"])).toBe(true);
+    expect(labels(["needs:"])).toBe(false);
+    expect(labels(["needs:company vpn"])).toBe(false);
+  });
+});

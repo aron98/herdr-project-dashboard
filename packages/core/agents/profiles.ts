@@ -34,6 +34,8 @@ export interface ResolvedProfile {
   prompt: PromptRef | undefined;
   /** Where the profile came from. */
   source: "builtin" | "global" | "project";
+  /** Capabilities its runs need on their node (§7.3); left out when it names none. */
+  requires?: string[] | undefined;
 }
 
 /**
@@ -63,6 +65,9 @@ export function resolveProfile(
       sandbox: profile.sandbox ?? "none",
       prompt: profile.prompt,
       source,
+      ...(profile.requires && profile.requires.length > 0
+        ? { requires: [...profile.requires] }
+        : {}),
     };
   }
   return undefined;

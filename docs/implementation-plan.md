@@ -63,6 +63,7 @@ herdr-project-dashboard/
 │   ├── board-view/
 │   ├── board-ticket/
 │   ├── board-workflow/
+│   ├── board-settings/
 │   ├── shared/               engine client, copied with contract.js into each mod's lib/
 │   └── build.ts              generates contract.js and the lib/ folders
 ├── omac/
@@ -98,11 +99,13 @@ flowchart LR
     M10 --> M11["M11<br/>Web board"]
     M5 --> M12["M12<br/>omac sandbox"]
     M10 --> M13["M13<br/>Self-update"]
+    M4 --> M14["M14<br/>Everything<br/>from the views"]
+    M11 --> M14
 
     classDef glance fill:#d8ecff,stroke:#2b6cb0,color:#1a365d
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
     classDef ops fill:#fdf0e1,stroke:#c05621,color:#652b19
-    class M3,M4,M9,M11 glance
+    class M3,M4,M9,M11,M14 glance
     class M5,M6,M8,M12 auto
     class M10,M13 ops
 ```
@@ -248,7 +251,8 @@ sequenceDiagram
 - Nodes and roles (§4.3), the node runtime interface with its herdr-core
   implementation (§4.4), reachability checks, `GET /v1/nodes`.
 - Agent profiles, prompt templates, task delivery (`argv`, `send`).
-- Node choice (§7.3), capacity (§7.4), checkout preparation (§7.5).
+- Node choice (§7.3), with node capabilities and the project's, ticket's
+  and profiles' requirements; capacity (§7.4), checkout preparation (§7.5).
 - Runs: start, labels, run tokens, tracking via `hc events`, stop grace,
   reconciliation, restart and cancel.
 - `board submit`; actor `agent` for transitions.
@@ -282,24 +286,40 @@ flowchart TD
     V -- reject, rounds left --> W[Rework run<br/>with findings] --> S
     V -- reject, no rounds left --> H[Human review<br/>review_exhausted]
     V -- pass --> K{Risk low and<br/>policy = risk?}
-    K -- yes --> D[Done<br/>auto_done in inbox]
+    K -- yes --> M[Merging<br/>auto-merge on]
     K -- no --> H
-    H -- approve --> D2[Done → integrate]
+    H -- approve --> M
     H -- request changes --> W
+    M -- merged --> D[Done]
+    M -- failing checks or conflict --> W
+    M -- closed unmerged --> H
 ```
 
 - Review run in a separate worktree; `board review submit`; schema
   validation; `pass` with blockers becomes `reject`.
 - Rounds and `max_review_rounds`.
 - Human review policy (`risk`, `always`, `never`).
-- Integration modes (`none`, `merge`, `push`) per Q1's answer.
+- Integration modes `pr` (the default, Q1), `merge` and `none` (spec §8.5):
+  worktrees from `origin/<base_branch>`; under `pr`, a draft pull request
+  at the first submission, reviews and decisions posted on it, ready in
+  human review, auto-merge on approval, `done` once merged (the `merging`
+  state), the forge polled, fix runs from failing checks and conflicts.
+- The board's GitHub App: its key on the control node, installation
+  tokens, a push token for the worker's `git push` only (spec §8.6).
+- The pull request on cards, the ticket dialog and the web Ticket page.
+- Forge operations on a node and a Bitbucket adapter (spec §8.6), after
+  node capabilities (M5.12).
 - Ticket dialog Review tab: findings, criteria, diff (opens Herdr's Changes
   panel on the worktree, or a diff view), Approve / Request changes / Cancel.
-- Inbox kinds `human_review`, `review_exhausted`, `auto_done`.
+- Inbox kinds `human_review`, `review_exhausted`, `auto_done`,
+  `integration_failed`, `pr_closed`, `pr_blocked`, `pr_failed`, `pr_merged`.
 
 **Done when:** a seeded faulty change is rejected and fixed in a second round;
 a low-risk change closes by itself under policy `risk`; approving merges as
-configured.
+configured; on a real GitHub repository, a ticket's pull request goes from
+draft to merged with the reviews on it and the ticket reaches `done` only
+once it merged; a failing required check and a pull request closed by hand
+are followed.
 
 ---
 
@@ -402,13 +422,18 @@ without the terminal view.
 
 **Goal:** agents can run in an omac sandbox (spec §7.9).
 
-- omac-herdr: contribute a `--harness-arg` option to `omac-herdr start` (in
-  the omac-herdr repository), so the engine can pass `--model`.
+- omac-herdr: contribute `--model` and `--effort` options to
+  `omac-herdr start` (in the omac-herdr repository, version 0.5.0), so the
+  engine can choose each run's model and reasoning effort.
 - `board-bridge` omac skill in `omac/board-bridge/`: `SKILL.md`, `omac.yaml`,
   the in-sandbox `board` commands, and the sidecar that forwards the five
   allowed operations with the run token.
 - Engine: start omac runs through `omac-herdr start`, `task = "send"` for omac
   profiles, one-time bridge codes and `POST /v1/runs/:id/bridge`.
+- Profiles: the `model` and `effort` keys (spec §12.1, D87), checked by
+  omac-herdr's rules whatever the sandbox; passed to omac-herdr as `--model`
+  and `--effort`, or, with `sandbox = "none"`, to Claude Code as its own
+  flags.
 - Validation and `board doctor`: omac-herdr version, `board-bridge` installed
   on the run's node.
 
@@ -471,6 +496,42 @@ engine's contract says so and how to update.
 
 ---
 
+### M14: Everything from the views
+
+**Goal:** everything a person can do with the CLI, and every setting in the
+config files, can also be done in the web board and the Herdr mods (spec
+§3.1, §3.4, §12.5, §13.4).
+
+- Spec: the settings that can be edited and those that stay in files, what
+  a change needs, conflicts, elevated settings, and the list of actions per
+  CLI command (M14.1).
+- Engine: `GET` and `PATCH /v1/settings`, `GET /v1/settings/schema`,
+  `PATCH /v1/projects/:slug` with `version`, `confirm` and `dry_run`;
+  writes that keep the file's comments and order; the copy of `config.toml`
+  committed to the data folder's history; watching `config.toml` and
+  applying changes without a restart where §12.5 says so; node checks after
+  a node's change and `POST /v1/nodes/check`; the omac checks of `board
+  doctor` among a node's warnings (spec §7.9); `restart_pending`, for
+  hand edits of the settings that stay in files too, and `check_pending`,
+  with a `nodes` change on the feed when a check starts and ends; refusing
+  to remove a node a project's `clone` names (M14.2).
+- Web board: Settings, Project settings and New project pages; Schedules
+  page; New ticket and New from prompt on the board (M14.3, M14.5).
+- Mods: the `board-settings` mod; the schedules view; New ticket, New from
+  prompt and New project (M14.4, M14.5).
+- A parity test that lists every `board` command and fails when one has
+  neither a counterpart in both views nor a place on §13.4's list of
+  exceptions (M14.5).
+
+**Done when:** every `board` command that acts on the board has a
+counterpart in both the web board and the mods, checked by the parity test;
+the engine, node and project settings and the agent profiles can be read and
+edited from both, with the engine's validation, the files' precedence, a
+conflict when a file changed underneath, confirmation of elevated settings,
+and each change committed to the data folder's history.
+
+---
+
 ## 4. Testing strategy
 
 | Level | What | Where |
@@ -493,7 +554,8 @@ engine's contract says so and how to update.
 | Phone browsers handle the terminal view poorly (keyboard, resizing) | Answering agents from a phone is awkward | xterm.js with a key bar; Playwright phone viewports; tested on a real phone in M11 |
 | Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
-| Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item |
+| Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item; under `pr`, a conflict starts a fix run that rebases, limited by `max_fix_runs`, then asks the person |
+| GitHub's API limits or outages | Pull requests not followed, tickets wait in `merging` | One poll per repository, the rate budget spread and its reset honoured; forge steps retried, never holding a ticket's move; waiting forges shown in `/v1/health` |
 | A broken release reaches every engine on the `stable` channel | Engines stop working on their own | The health check and automatic rollback (spec §4.6); the failed version isn't retried; releases that aren't ready are drafts or pre-releases |
 | A release raises `min_contract` past the workers' `board` or `board-bridge` | Running agents can't submit; workers not ready | The switch waits until every ready or busy worker's `board` and `board-bridge`, and every running `omac` run's bridge, is in range (spec §4.6, D109) |
 | A mirror or a man in the middle keeps serving an old signed release | Engines silently stop updating | `stale_release` when the newest signed release is older than the running one or over 90 days old (spec §4.6, D110) |

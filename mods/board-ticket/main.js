@@ -105,6 +105,7 @@ import {
   TAB_NAMES,
   TABS,
   tabFromProps,
+  ticketDetailAffects,
   ticketPath,
   ticketViewAffects,
   workflowPath,
@@ -153,7 +154,7 @@ export default class BoardTicket extends View {
     );
     const sameProject = ticketViewAffects(() => this.detail?.data);
     this.detail = this.client.resource(this.key === null ? null : ticketPath(this.key), {
-      affects: sameProject,
+      affects: ticketDetailAffects(() => this.detail?.data),
     });
     this.history = this.client.resource(this.historyWanted(), { affects: sameProject });
     this.runs = this.client.resource(this.runsWanted(), { affects: sameProject });
@@ -487,6 +488,17 @@ export default class BoardTicket extends View {
         }
       })
       .child(this.header(t, detail))
+      .when(detail?.node_warning != null, (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .px(16)
+            .pb(6)
+            .text_size(SMALL)
+            .text_color(t.blocked)
+            .child(`⚠ Waits for a node: ${detail.node_warning}`),
+        ),
+      )
       .child(this.tabBar(t))
       .child(
         v_flex()

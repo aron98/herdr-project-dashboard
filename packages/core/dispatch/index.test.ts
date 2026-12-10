@@ -4,13 +4,17 @@ import type { Run } from "../model/run.ts";
 import type { Ticket } from "../model/ticket.ts";
 import { DEFAULT_WORKFLOW } from "../workflow/default.ts";
 import {
+  capabilityList,
   chooseNode,
+  combineRequirements,
+  missingCapabilities,
   nodeLabel,
   type ReadinessContext,
   readiness,
   readyTickets,
   runCapacity,
   ticketBrief,
+  ticketNeeds,
 } from "./index.ts";
 
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -265,5 +269,31 @@ Findings:
     expect(brief).toContain(
       "- Branch: board/DASH-1\n- Commit: 9e8d7b6\n- Diff: `git diff 3f2c1a0 9e8d7b6`\n",
     );
+  });
+});
+
+describe("capabilities (§7.3)", () => {
+  test("a ticket's needs: labels, in order", () => {
+    expect(
+      ticketNeeds({ labels: ["backend", "needs:company-vpn", "node:gpu-box", "needs:mail"] }),
+    ).toEqual(["company-vpn", "mail"]);
+    expect(ticketNeeds({})).toEqual([]);
+  });
+
+  test("requirements add up, each once", () => {
+    expect(combineRequirements(["a", "b"], undefined, ["b", "c"], [])).toEqual(["a", "b", "c"]);
+    expect(combineRequirements()).toEqual([]);
+  });
+
+  test("what a node lacks", () => {
+    expect(missingCapabilities(["a", "c"], ["a", "b", "c", "d"])).toEqual(["b", "d"]);
+    expect(missingCapabilities(undefined, ["a"])).toEqual(["a"]);
+    expect(missingCapabilities(undefined, [])).toEqual([]);
+  });
+
+  test("a list for a message", () => {
+    expect(capabilityList(["a"])).toBe("a");
+    expect(capabilityList(["a", "b"])).toBe("a and b");
+    expect(capabilityList(["a", "b", "c"])).toBe("a, b and c");
   });
 });
