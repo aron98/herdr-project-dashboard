@@ -5,10 +5,17 @@
  */
 
 import { BridgeCodeRefusedError, type Store } from "../store/store.ts";
-import { badRequest, forbidden, json, readJson } from "./errors.ts";
+import { ApiError, badRequest, forbidden, json } from "./errors.ts";
 import { generateToken } from "./token.ts";
 
 const BRIDGE_PATH = /^\/v1\/runs\/([^/]+)\/bridge$/;
+
+/**
+ * The most an exchange's body may hold. A code is 64 characters or fewer,
+ * so `{ "code": … }` fits many times over; the endpoint takes no bearer
+ * token, so it never reads more than this.
+ */
+export const BRIDGE_BODY_LIMIT = 1024;
 
 /**
  * The run id when the request is a bridge exchange, else `undefined`. Only
@@ -47,7 +54,7 @@ export async function answerBridge(
   runId: string,
   exchange: BridgeExchange,
 ): Promise<Response> {
-  const body = await readJson(request);
+  const body = await readCappedJson(request, BRIDGE_BODY_LIMIT);
   const code =
     typeof body === "object" && body !== null && !Array.isArray(body)
       ? (body as { code?: unknown }).code
@@ -64,5 +71,40 @@ export async function answerBridge(
       throw forbidden(error.message, "bridge_code_refused");
     }
     throw error;
+  }
+}
+
+function tooLarge(limit: number): ApiError {
+  return new ApiError(413, "payload_too_large", `the request body is over ${limit} bytes`);
+}
+
+/**
+ * Reads a JSON body of at most `limit` bytes, and stops reading past it: a
+ * longer body is a 413 `payload_too_large`, one that isn't JSON a 400
+ * `invalid_json`.
+ */
+async function readCappedJson(request: Request, limit: number): Promise<unknown> {
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > limit) throw tooLarge(limit);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (request.body !== null) {
+    const reader = request.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => {});
+        throw tooLarge(limit);
+      }
+      chunks.push(value);
+    }
+  }
+  const text = new TextDecoder().decode(Buffer.concat(chunks));
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw badRequest("invalid_json", "the request body is not valid JSON");
   }
 }

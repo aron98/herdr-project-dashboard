@@ -56,7 +56,8 @@ export function runCommand(
  * programs with there, and prints one `key=value` line per finding:
  *
  * - `omac-herdr` on the `PATH`, and its version from the `herdr-plugin.toml`
- *   of the checkout its wrapper runs (`ROOT=…`); when that can't be read,
+ *   of the checkout its wrapper runs (`ROOT=…`), from its top-level table
+ *   only (before the first `[table]`); when that can't be read,
  *   whether its `start` takes `--model` and `--effort`: `start --dry-run
  *   --help`, with no input, must succeed and name both. omac-herdr's own
  *   `--help` only prints a usage line and fails, so `start` is asked; its
@@ -72,7 +73,7 @@ export const OMAC_SCRIPT = `if o=$(command -v ${OMAC_HERDR} 2>/dev/null); then
   root=$(sed -n 's/^ROOT="\\(.*\\)"$/\\1/p' "$o" 2>/dev/null | head -n 1)
   v=""
   if [ -n "$root" ] && [ -f "$root/herdr-plugin.toml" ]; then
-    v=$(sed -n 's/^version *= *"\\([^"]*\\)".*/\\1/p' "$root/herdr-plugin.toml" | head -n 1)
+    v=$(sed -n '/^[[:space:]]*\\[/q; s/^version *= *"\\([^"]*\\)".*/\\1/p' "$root/herdr-plugin.toml" | head -n 1)
   fi
   if [ -n "$v" ]; then
     printf 'omac_herdr_version=%s\\n' "$v"
@@ -181,19 +182,45 @@ export function parseFacts(output: string): Map<string, string> {
   return facts;
 }
 
-/** Compares dotted versions numerically (`0.10.0` > `0.5.0`); a suffix such as `-rc1` is ignored. */
+/**
+ * Compares versions by semver precedence: the dotted core numerically
+ * (`0.10.0` > `0.5.0`), then a pre-release (`0.5.0-rc1`) before its release,
+ * pre-releases by their dot-separated identifiers; build metadata (`+…`) is
+ * ignored.
+ */
 export function compareVersions(a: string, b: string): number {
-  const parts = (v: string) =>
-    v
-      .replace(/^v/, "")
-      .split(/[-+]/)[0]
-      ?.split(".")
-      .map((p) => Number.parseInt(p, 10) || 0) ?? [];
-  const x = parts(a);
-  const y = parts(b);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
+  const split = (v: string) => {
+    const bare = v.replace(/^v/, "").split("+")[0] ?? "";
+    const dash = bare.indexOf("-");
+    const core = dash < 0 ? bare : bare.slice(0, dash);
+    return {
+      core: core.split(".").map((p) => Number.parseInt(p, 10) || 0),
+      pre: dash < 0 ? [] : bare.slice(dash + 1).split("."),
+    };
+  };
+  const x = split(a);
+  const y = split(b);
+  for (let i = 0; i < Math.max(x.core.length, y.core.length); i++) {
+    const d = (x.core[i] ?? 0) - (y.core[i] ?? 0);
     if (d !== 0) return d;
+  }
+  // A release outranks any of its pre-releases.
+  if (x.pre.length === 0 || y.pre.length === 0) return y.pre.length - x.pre.length;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+    const p = x.pre[i];
+    const q = y.pre[i];
+    if (p === undefined) return -1;
+    if (q === undefined) return 1;
+    const pn = /^\d+$/.test(p);
+    const qn = /^\d+$/.test(q);
+    if (pn && qn) {
+      const d = Number(p) - Number(q);
+      if (d !== 0) return d;
+    } else if (pn !== qn) {
+      return pn ? -1 : 1;
+    } else if (p !== q) {
+      return p < q ? -1 : 1;
+    }
   }
   return 0;
 }

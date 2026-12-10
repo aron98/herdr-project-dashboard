@@ -10,7 +10,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type GlobalConfig, parseGlobalConfig } from "@herdr-board/core";
 import { type ExecHandler, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
-import { bridgeExchange } from "../api/bridge.ts";
+import { BRIDGE_BODY_LIMIT, bridgeExchange } from "../api/bridge.ts";
 import { json } from "../api/errors.ts";
 import { Router } from "../api/router.ts";
 import { createHandler } from "../api/server.ts";
@@ -121,8 +121,20 @@ describe("the omac check (§7.9)", () => {
   test("versions compare by number", () => {
     expect(compareVersions("0.10.0", "0.5.0")).toBeGreaterThan(0);
     expect(compareVersions("v0.5.0", "0.5.0")).toBe(0);
-    expect(compareVersions("0.5.0-rc1", "0.5.0")).toBe(0);
     expect(compareVersions("0.4.9", "0.5.0")).toBeLessThan(0);
+  });
+
+  test("a pre-release sorts before its release, so it fails the minimum", () => {
+    expect(compareVersions("0.5.0-rc1", "0.5.0")).toBeLessThan(0);
+    expect(compareVersions("0.5.0", "0.5.0-rc1")).toBeGreaterThan(0);
+    expect(compareVersions("0.5.0-rc.2", "0.5.0-rc.10")).toBeLessThan(0);
+    expect(compareVersions("0.5.0-alpha", "0.5.0-alpha.1")).toBeLessThan(0);
+    expect(compareVersions("0.5.0-1", "0.5.0-alpha")).toBeLessThan(0);
+    expect(compareVersions("0.5.1-rc1", "0.5.0")).toBeGreaterThan(0);
+    expect(compareVersions("0.5.0+build.7", "0.5.0")).toBe(0);
+    expect(facts("omac_herdr_version=0.5.0-rc1\nboard_bridge=yes")?.problems).toEqual([
+      expect.stringContaining("is version 0.5.0-rc1; omac runs need 0.5.0 or newer"),
+    ]);
   });
 
   test("requireOmac runs the check on the node and throws what is missing", async () => {
@@ -245,6 +257,28 @@ echo started > "${"$"}{HOME}/started"; exit 1
   test("a start --help that fails counts as too old, whatever it prints", async () => {
     const facts = await check(recording("--model --effort", 2));
     expect(facts.get("omac_herdr_options")).toBe("no");
+  });
+
+  test("the version comes from the top-level table, not a later one's", async () => {
+    const root = join(home, "checkout");
+    await mkdir(root);
+    await writeFile(
+      join(root, "herdr-plugin.toml"),
+      'name = "omac-herdr"\n\n[dependencies.omac]\nversion = "9.9.9"\n',
+    );
+    const facts = await check(
+      `ROOT="${root}"\n${recording("usage: start [--model ID] [--effort L]")}`,
+    );
+    expect(facts.get("omac_herdr_version")).toBeUndefined();
+    expect(facts.get("omac_herdr_options")).toBe("yes");
+
+    await writeFile(
+      join(root, "herdr-plugin.toml"),
+      'name = "omac-herdr"\nversion = "0.5.2"\n\n[tool]\nversion = "9.9.9"\n',
+    );
+    expect((await check(`ROOT="${root}"\n${recording("")}`)).get("omac_herdr_version")).toBe(
+      "0.5.2",
+    );
   });
 
   test("a readable version wins: start isn't asked at all", async () => {
@@ -708,5 +742,37 @@ describe("POST /v1/runs/:id/bridge (§13.3)", () => {
     expect((await post(handle, "/v1/runs/r_1/bridge", "not json")).status).toBe(400);
     const get = await handle(new Request("http://127.0.0.1/v1/runs/r_1/bridge"));
     expect(get.status).toBe(401);
+  });
+
+  test("a body over 1 KiB is a 413, and the exchange isn't tried", async () => {
+    let tried = 0;
+    const handle = handler(async () => {
+      tried++;
+      return "t";
+    });
+    expect(BRIDGE_BODY_LIMIT).toBe(1024);
+    const big = { code: "c".repeat(BRIDGE_BODY_LIMIT) };
+    const declared = await post(handle, "/v1/runs/r_1/bridge", big);
+    expect(declared.status).toBe(413);
+    expect(await declared.json()).toMatchObject({ error: { code: "payload_too_large" } });
+    // A streamed body, with no content-length, is cut off as it passes the limit.
+    const chunk = new TextEncoder().encode(" ".repeat(512));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent++;
+        if (sent > 100) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const streamed = await handle(
+      new Request("http://127.0.0.1/v1/runs/r_1/bridge", { method: "POST", body: stream }),
+    );
+    expect(streamed.status).toBe(413);
+    expect(sent).toBeLessThan(100);
+    expect(tried).toBe(0);
+    // Right at the limit still works.
+    const padded = JSON.stringify({ code: "c0de" }).padEnd(BRIDGE_BODY_LIMIT, " ");
+    expect((await post(handle, "/v1/runs/r_1/bridge", padded)).status).toBe(200);
   });
 });
