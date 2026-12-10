@@ -327,6 +327,79 @@ describe("readiness", () => {
     expect(server.problems[0]).toContain("board nodes setup --on <its ssh host>");
   });
 
+  test("a clock more than a minute off the control node's is a warning (§4.7)", async () => {
+    const at = (offsetS: number) =>
+      runtimeOnHomes().onExec(() => ({
+        code: 0,
+        stdout: `board_version=${ENGINE_VERSION}\nclock=${NOW.getTime() / 1000 + offsetS}\n`,
+      }));
+    const behind = await checkReadiness(at(-300), workers.node("server"), { now: () => NOW });
+    expect(behind.ready).toBe(true);
+    expect(behind.warnings).toEqual([
+      expect.stringContaining("the clock on server is 300 s behind the control node's"),
+    ]);
+    const ahead = await checkReadiness(at(90), workers.node("server"), { now: () => NOW });
+    expect(ahead.warnings[0]).toContain("90 s ahead of");
+    const close = await checkReadiness(at(20), workers.node("server"), { now: () => NOW });
+    expect(close.warnings).toEqual([]);
+  });
+
+  test("with an agent check, board nodes check runs there and its problems are warnings", async () => {
+    const runtime = runtimeOnHomes();
+    const agentCheck = {
+      worktreeRoot: "~/.herdr-board/worktrees",
+      agents: ["claude", "codex", "claude"],
+    };
+    await checkReadiness(runtime, workers.node("server"), { agentCheck });
+    expect(runtime.callsOf("exec").at(-1)?.argv.slice(3)).toEqual([
+      READINESS_CHECK,
+      "git",
+      "~/.herdr-board/worktrees",
+      "claude,codex",
+    ]);
+    await checkReadiness(runtime, workers.node("named"), { agentCheck });
+    expect(runtime.callsOf("exec").at(-1)?.argv.slice(3)).toEqual([
+      READINESS_CHECK,
+      "skip-git",
+      "~/.herdr-board/worktrees",
+      "claude,codex",
+    ]);
+
+    // The real script, with a board that answers the check.
+    const home = join(root, "checked");
+    await mkdir(join(home, "bin"), { recursive: true });
+    await writeFile(
+      join(home, "bin", "board"),
+      `#!/bin/sh
+if [ "$2" = nodes ] && [ "$3" = check ]; then
+  echo "$5 $7" > "$HOME/asked"
+  echo '{"findings":[{"check":"agent claude","ok":true,"message":"fine"},{"check":"trust claude","ok":false,"message":"claude does not trust it"}]}'
+  exit 1
+fi
+echo ${ENGINE_VERSION}
+`,
+    );
+    await chmod(join(home, "bin", "board"), 0o755);
+    await writeFile(join(home, ".gitconfig"), "[user]\n\tname = Dev\n\temail = dev@example.com\n");
+    const real = runtimeOnHomes().onExec((_node, argv) => {
+      const proc = Bun.spawnSync(argv, {
+        cwd: home,
+        env: { HOME: home, PATH: `${home}/bin:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1" },
+      });
+      return {
+        code: proc.exitCode,
+        stdout: proc.stdout.toString(),
+        stderr: proc.stderr.toString(),
+      };
+    });
+    const result = await checkReadiness(real, workers.node("server"), { agentCheck });
+    expect(result).toMatchObject({ ready: true, problems: [] });
+    expect(result.warnings).toEqual(["on server: claude does not trust it"]);
+    expect((await Bun.file(join(home, "asked")).text()).trim()).toBe(
+      "~/.herdr-board/worktrees claude,codex",
+    );
+  });
+
   test("current serves the last check's readiness without checking again", async () => {
     const runtime = runtimeOnHomes();
     const service = new NodesService(workers, runtime, { now: () => NOW });

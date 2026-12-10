@@ -72,6 +72,8 @@ node too when it has it) needs, besides herdr-core (spec §4.3):
   Bedrock);
 - a way to the engine's API (`public_url` or the node's `engine_url`).
 
+`board nodes add <worker>` checks and fixes these with your yes, and
+`board doctor` reports what is still missing (spec §4.7).
 `board engine status` lists workers that aren't ready, and the engine
 starts no run on them until they are.
 
@@ -673,6 +675,39 @@ profiles configured on `homelab`. `project.toml` as in §3
       and reports its `PATH` and git identity; once both are fixed, the next
       node check finds it ready and the ticket starts there (spec §4.3).
       `[M10-b]`
+- [ ] **Guided setup** (spec §4.7), from a fresh cloud VM (`server`,
+      reached from the laptop only over SSH, for example through AWS SSM;
+      no inbound port but SSH) and a fresh laptop: `board setup --engine
+      server --reach tunnel` shows the tunnel key it makes, the
+      restricted key line, the first login (which adds the server's host
+      key to `known_hosts`) and the tunnel unit before making them,
+      installs the engine there and writes `client.toml`; `board ticket
+      list` works on the laptop. Then on the laptop `board nodes add
+      laptop --tunnel`, and from the laptop `board nodes add gpu-box --ssh
+      gpu-box --tunnel` for a worker behind NAT: each shows and asks
+      before changing `~/.bashrc`, making the tunnel key, `authorized_keys`
+      (both sides), `known_hosts` (both sides), the tunnel unit, `hc
+      machine add` and the engine's config, and restarts the engine; the
+      two workers' tunnels use different ports. Answering no to one prints
+      the step to do by hand; a no to a tunnel step (its key, say) leaves
+      `hc machine add`, the engine's config and the restart to do (and, in
+      `board setup`, the engine install) instead of offering them. A
+      `[nodes.<name>]` and herdr-core machine written before without a
+      tunnel are shown with what they would become, and replaced only with
+      a yes. `board doctor` then
+      shows every node ready;
+      record the steps, and anything done by hand, below this item.
+      `[M10-b]`
+- [ ] `board doctor` names each problem of the first real install in one
+      line: stop a tunnel unit (`✗ tunnel … isn't running`), put
+      `localhost` in `client.toml`, remove `board` from a worker's
+      `PATH`, unset its git identity, set its clock 5 minutes off, and
+      remove claude's trust of `worktree_root` (`board nodes check
+      --trust` restores it). The engine checks a ready worker again only
+      every 5 minutes (a worker not ready every 30 s): after breaking
+      something on a ready worker, wait 5 minutes before `board doctor`.
+      Running `board setup` or `board nodes add` again with nothing
+      changed asks nothing. `[M10-b]`
 - [ ] Create a schedule due in a few minutes with `spawn_into = "refined"`
       and a template with the label `node:gpu-box`, then close the laptop.
       `[M10-b]`

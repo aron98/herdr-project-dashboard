@@ -33,6 +33,11 @@ export interface CliContext {
    * and `undefined` (not asked, taken as no) without one.
    */
   ask?: (question: string) => Promise<boolean | undefined>;
+  /**
+   * Asks the person for a line of text (`board setup`, `board nodes add`);
+   * default: on the terminal, and `undefined` (not asked) without one.
+   */
+  prompt?: (question: string) => Promise<string | undefined>;
   /** Runs `herdr-app` (`board mods`); tests pass a fake. */
   herdrApp?: HerdrApp;
   /** `process.platform`; tests may pretend another. */
