@@ -438,7 +438,9 @@ five allowed ones.
 - Version contract: `contract` and `min_contract` in `/v1/health`, the
   `Board-Contract` header and `contract_mismatch`; the CLI, the mods (pulse
   note, `board mods install` from the release) and the web board (reload)
-  react; workers whose `board` speaks another contract are not ready.
+  react; workers whose `board` speaks another contract are not ready; a
+  switch waits (`blocked`, `contract_blocked`) while the new contract range
+  would leave out a ready or busy worker's `board` (D109).
 - Data folder migrations: `data-format`, ordered steps each after a commit,
   a failed step put back, a newer data folder refused, the data folder
   restored on a rollback across a migration.
@@ -450,7 +452,9 @@ five allowed ones.
 node, on the `stable` channel, picks up a newly tagged release by itself: it
 verifies the release's signature, replaces its binary, restarts without
 ending any agent run, migrates the data folder if the release needs it, and
-rolls back by itself when the new binary fails its health check. An engine
+rolls back by itself when the new binary fails its health check. A release
+whose contract range leaves out a worker's `board` waits, names the worker,
+and installs once its `board` is updated. An engine
 with the channel `off` never updates by itself. A CLI or mod older than the
 engine's contract says so and how to update.
 
@@ -480,6 +484,7 @@ engine's contract says so and how to update.
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
 | Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item |
 | A broken release reaches every engine on the `stable` channel | Engines stop working on their own | The health check and automatic rollback (spec §4.6); the failed version isn't retried; releases that aren't ready are drafts or pre-releases |
+| A release raises `min_contract` past the workers' `board` | Running agents can't submit; workers not ready | The switch waits until every ready or busy worker's `board` is in range (spec §4.6, D109) |
 | The signing key leaks or is lost | Forged updates, or no way to sign | Key only in the `release` environment and an offline backup; rotation by releases that pin both keys (§6) |
 
 ## 6. Process

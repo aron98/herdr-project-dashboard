@@ -164,10 +164,17 @@ line: glyph, ticket key, title, why it is here, and age.
 | `due` | `⏰` | A due date is close and the ticket isn't done |
 | `schedule_skipped` | `⏲` | A recurring run was skipped because the previous ticket is open |
 | `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
+| `update_available` | `⇡` | A newer release this engine doesn't install by itself (§4.6; informational) |
+| `update_failed` | `↯` | A release was refused, checks kept failing, or an update was rolled back (§4.6) |
+| `update_done` | `↥` | The engine runs a new version after an update (§4.6; informational) |
 
 Actions per item:
 - **Open**: opens the ticket dialog on the right tab; a `draft` item opens
-  the draft view (below) in the same dialog.
+  the draft view (below) in the same dialog. An update item has no ticket:
+  it shows its details under the item instead (the versions, the reason,
+  the command to run and, after a rollback across a migration, the branch),
+  and the web board opens the Settings page, which shows the engine's
+  update state.
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
 - **Restart**, **Take over** and **Cancel run** act on the item's run
@@ -185,8 +192,9 @@ Actions per item:
   since the item goes once its cause is resolved. In the inbox mod they
   show under the selected item, with the keys `r`, `t` and `c`.
 - **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`,
-  `state_removed`).
-  The other kinds disappear when their cause is resolved.
+  `state_removed`) and the update kinds (`update_available`,
+  `update_failed`, `update_done`), whose cause may never be resolved on
+  its own (§4.6). The other kinds disappear when their cause is resolved.
 
 The inbox is shown as a sidebar block (personal layout) or as a popup opened
 from the palette or a key.
@@ -684,11 +692,11 @@ max_agents = 4
   run counts as not ready, and so does one whose answer names neither the
   `board` version nor a problem. A `board` of another version than the
   engine's is a warning only, unless it speaks a contract outside the
-  engine's range (§4.6): then the node is not ready. A ready node is checked again after 5
-  minutes, one not ready at every check, and one that was unreachable once
-  it is back (D89). The control node's fix is to install `board` on it
-  (a release's binary, or `bun run build:binaries`); a worker's is
-  `board nodes setup`.
+  engine's range (§4.6): then the node is not ready. A ready node is
+  checked again after 5 minutes, one not ready at every check, and one that
+  was unreachable once it is back (D89). The control node's fix is to
+  install `board` on it (a release's binary, or `bun run build:binaries`); a
+  worker's is `board nodes setup`.
 - `board nodes setup --on <worker>` puts `board` on a worker over SSH
   (`~/.local/bin/board`), built for its platform from the checkout as
   `board engine install` builds the engine (§4.5), or `--bin`; it tries it
@@ -845,14 +853,15 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    `config.toml`'s settings go too (agent profiles, `[review]`, limits,
    `stop_grace`, `due_warning`, `[inbox.weights]`, `[nodes.*]` …): only
    `data_dir`, `bind`, `public_url`, `allow_public_bind`, `tls_cert`,
-   `tls_key` and `[update]` (§4.6) are the node's own. A node config with nothing else (as
-   `install` writes it) is rewritten with the local settings and the node's
-   own, the old file kept as `config.toml.before-move`; one with the same
-   settings is kept, and the node's config is written only once the local
-   engine has stopped. `[nodes.*]` workers are named as herdr-core on the
-   node knows them, so check them after the move. Settings that name
-   absolute paths (`worktree_root`, an agent's `argv` or `prompt` …) are
-   carried as they are, and `move` names them in a warning: they are the
+   `tls_key` and `[update]` (§4.6) are the node's own. A node config with
+   nothing else (as `install` writes it) is rewritten with the local
+   settings and the node's own, the old file kept as
+   `config.toml.before-move`; one with the same settings is kept, and the
+   node's config is written only once the local engine has stopped.
+   `[nodes.*]` workers are named as herdr-core on the node knows them, so
+   check them after the move. Settings that name absolute paths
+   (`worktree_root`, an agent's `argv` or `prompt` …) are carried as they
+   are, and `move` names them in a warning: they are the
    local machine's paths, which the node may not have. The engine stops when its
    terminal is hung up (SIGHUP, as on SIGINT and SIGTERM) and commits what
    is pending; `move` then opens the data folder once, which commits what
@@ -916,11 +925,12 @@ A config without `[update]` (every config written before this section) is
 itself. `board engine install` asks which channel a new node gets
 (`--update stable|off` answers it; without a terminal and without the
 option, the node gets `off` and install says so) and keeps the channel of a
-node config that has one. The engine checks once a minute after it starts
-to listen (so a restarting engine doesn't check in a loop) and then every
-`[update] interval` (default `6h`, at least `1h`). A check that fails
-(network, a server error) is retried at the next check, without an item;
-three failed checks in a row raise `update_failed` with the reason.
+node config that has one. The engine first checks one minute after it starts
+to listen (not at once, so an engine that keeps restarting doesn't check in
+a loop) and then every `[update] interval` (default `6h`, at least `1h`). A
+check that fails (network, a server error) is retried at the next check,
+without an item; three failed checks in a row raise `update_failed` with the
+reason.
 
 **Where releases come from.** The project's GitHub releases. A check
 downloads `SHA256SUMS` and `SHA256SUMS.minisig` of the latest release
@@ -963,13 +973,18 @@ or the release is refused:
    name in `SHA256SUMS` is one of the names above (the signature files
    aside), so a signed file can't be passed off as another release's.
 3. The downloaded binary's SHA-256 is the one `SHA256SUMS` gives for its
-   name, and its size is under 256 MB.
+   name, and its size is under 256 MB: the download itself stops at that
+   size (and `SHA256SUMS` and its signature at 64 KB), so a hostile mirror
+   or a man in the middle can't fill the disk before the checks run.
 4. The binary, run from its temporary file, prints that version
-   (`--version`), as `install` tries it (§4.5).
+   (`--version`), as `install` tries it (§4.5), with the contract range it
+   serves and its data format (`board-engine --version` prints
+   `<version> contract <min_contract>-<contract> data-format <n>`).
 
 A download that breaks off is a failed check, retried at the next one; a
-complete one that fails a step is refused. A refused release raises
-`update_failed` with the step that failed, the download is deleted and the running binary is never touched. A refused
+complete one that fails a step, or one cut off at the limit, is refused. A
+refused release raises `update_failed` with the step that failed, the
+download is deleted and the running binary is never touched. A refused
 version is marked failed (below) and the engine doesn't download it again;
 it never retries with a weaker check: no HTTP, no checksum without a
 signature, no other key. A signature by an unknown key is refused, not
@@ -990,7 +1005,27 @@ by hand with `install`. The maintainer creates the key pair and keeps the
 private key only as a secret of the release workflow and in an offline
 backup (plan §6).
 
-**Switching.** With a verified binary ready:
+**Workers' `board` first.** A switch never strands the `board` that agent
+runs call: self-update replaces only `board-engine`, never a `board`. The
+new binary's contract range (Trust, step 4) must hold the contract of the
+`board` on every worker that is ready or has a run that hasn't ended, the
+control node included when it is a worker (the node check reads it,
+§4.3). While one falls outside it, the engine doesn't switch, neither by
+itself nor on request: the verified binary waits (`update.state`
+`blocked`), `update_available` names the release and each worker whose
+`board` must be updated first, with the command (`board nodes setup --on
+<worker> --bin <the release's board>`), `board engine update --check` and
+`GET /v1/engine/update` say `contract_blocked` with the same list, and the
+pulse note says the update waits for workers. The engine looks again after
+every node check and switches once every one is in range; the person needs
+to do nothing else. A worker that is unreachable and has no run doesn't
+hold the switch back: when it comes back after it, it is not ready (§4.3)
+until its `board` is updated, and no run ends. The CLI and the mods on the
+person's own computer aren't checked: they run no agent, and after the
+switch they say they are too old and how to update (table below; D109).
+
+**Switching.** With a verified binary ready and the workers' `board` in
+range:
 
 1. The binary sits in a temporary file in the binary's own folder
    (`~/.local/bin/.board-engine-<version>.download`, mode `0755`), so the
@@ -1021,7 +1056,12 @@ address, with the human token and over TLS when configured; the control
 node's herdr-core answers; and it then keeps running for 60 s more. A
 `degraded` status (an unreachable worker, an invalid ticket file) still
 counts as healthy: it says nothing about the new binary. The engine records
-that it is healthy in `update.json`; the start script waits for that record.
+that it is healthy in `update.json`; the start script waits for that record
+and for the engine's terminal to be still running at its end. The script
+doesn't probe the engine itself, so a new binary that writes the record
+wrongly isn't rolled back by it; the signature, the release workflow's
+smoke tests and the `--version` try (Trust) are what stand against such a
+binary (D106).
 
 When it doesn't come in time, or the engine exits first, the script ends
 the new engine's terminal, moves `board-engine.previous` back into place,
@@ -1100,24 +1140,26 @@ in the unfiltered inbox only (§11):
 
 | Kind | When | Open while |
 |---|---|---|
-| `update_available` | A newer verified release that this engine doesn't install by itself (channel `off`, an engine `install` didn't set up, an old start script); once per version | Until dismissed, or an engine of that version or newer runs |
+| `update_available` | A newer verified release that this engine doesn't install by itself (channel `off`, an engine `install` didn't set up, an old start script), or one that waits for workers' `board` (above); once per version | Until dismissed, or an engine of that version or newer runs |
 | `update_failed` | A refused release, three failed checks in a row, or a rollback (with its reason and, after a migration, the branch) | Until dismissed or a later update succeeds |
 | `update_done` | The engine runs a new version after a switch | Until dismissed, for at most 24 h |
 
 `update_failed` also posts a toast (§3.2). The pulse drawer's Inbox row
-names the update state in its note: an update available, the version an
-update failed for, or for 24 h the version just installed; and, from the
-version contract, mods or engine too old.
+names the update state in its note: an update available, one waiting for
+workers' `board`, the version an update failed for, or for 24 h the version
+just installed; and, from the version contract, mods or engine too old.
 
 **Manual commands.** `board engine update --check` asks the engine to check
 now and prints what it would do: the running version, the newest release,
 whether it verifies, and whether it would install it (and why not: the
-channel, a failed mark, an engine that can't switch). `board engine update`
-asks the engine to install the newest release now, whatever the channel and
-a failed mark, and waits until the new engine is healthy or rolled back,
-printing which. Both go through the API (`/v1/engine/update`, §13.3), so
-they work from any client. `board engine status` shows the version, the
-previous version kept, the channel and the last update's result.
+channel, a failed mark, an engine that can't switch, workers whose `board`
+must be updated first). `board engine update` asks the engine to install
+the newest release now, whatever the channel and a failed mark (never past
+workers' `board` out of range), and waits until the new engine is healthy or
+rolled back, printing which. Both go through the API (`/v1/engine/update`,
+§13.3), so they work from any client. `board engine status` shows the
+version, the previous version kept, the channel and the last update's
+result.
 
 ---
 
@@ -2430,8 +2472,7 @@ The other kinds come from events the files can't show afterwards: a
 workflow change moved a ticket (`state_removed`), a merge failed
 (`integration_failed`), a schedule run was skipped (`schedule_skipped`), a
 ticket was closed without human review (`auto_done`), a node was unreachable
-(`agent_stopped`, §7.3). Updates of the engine raise `update_available`,
-`update_failed` and `update_done`, without a ticket, as §4.6 says. For these the engine records a **notice** in
+(`agent_stopped`, §7.3). For these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was
 raised (D40). Its item is open while the ticket has stayed in that state
 since then, judged by when the ticket entered its current state, so leaving
@@ -2452,6 +2493,12 @@ notice once it is resolved, and the notice of a deleted ticket (its file is
 gone): keys are never reused (§5.2), so it can never hold again. A notice
 whose ticket or project can't be loaded (an invalid file) is kept. A
 dismissal goes with its notice.
+
+Updates of the engine raise `update_available`, `update_failed` and
+`update_done` (§4.6). They are notices too, but without a ticket or
+project, so the rule above doesn't apply to them: each is open as §4.6's
+table says (until dismissed, a newer engine running, a later update
+succeeding, or 24 h), and is shown in the unfiltered inbox only.
 
 Toasts (§3.2) go only to new items of the kinds listed there (D32).
 
@@ -2719,14 +2766,13 @@ and wait a second before reconnecting.
 - WebSockets can't: the Herdr app refuses credential headers on WebSocket
   connections (spike S1). The client sends the token as its **first message**
   (`{"token": "…"}`, optionally with `"since": "<cursor>"` to resume and
-`"contract"`, §4.6); the
-  engine closes the socket with code 1008 if no valid token arrives within
-  5 s, or if the first message isn't one. Tokens are never put in URLs, which
-  end up in logs. No message from a client may be over 4 KiB, before the
-  token or after it: the server closes the socket with 1009 before reading
-  more, so a client without a token can't make the engine hold more than
-  that. Clients send a long paste into an attached terminal (§7.10) as
-  several binary messages.
+  `"contract"`, §4.6); the engine closes the socket with code 1008 if no
+  valid token arrives within 5 s, or if the first message isn't one. Tokens
+  are never put in URLs, which end up in logs. No message from a client may
+  be over 4 KiB, before the token or after it: the server closes the socket
+  with 1009 before reading more, so a client without a token can't make the
+  engine hold more than that. Clients send a long paste into an attached
+  terminal (§7.10) as several binary messages.
 - Run tokens are random. The token itself goes only into the run's
   environment (`BOARD_TOKEN`, §7.6); the engine keeps just its SHA-256, in
   memory and as `token_sha256` on the run's line in `runtime/runs.jsonl`
@@ -2773,7 +2819,7 @@ and wait a second before reconnecting.
 | `GET /v1/engine/update` / `POST /v1/engine/update` | Human token only: check for an update now / install the newest release now (§4.6) |
 | `GET /v1/pulse` | One summary row per project (§3.1) |
 | `GET /v1/inbox?project=` | Ranked inbox items |
-| `POST /v1/inbox/:id/dismiss` | Dismiss an informational item |
+| `POST /v1/inbox/:id/dismiss` | Dismiss an informational or update item |
 | `GET /v1/projects` / `POST /v1/projects` | List / create projects |
 | `GET /v1/projects/:slug` / `PATCH` | Project settings |
 | `GET /v1/projects/:slug/workflow` / `PUT` | Effective workflow / replace the project's workflow (validated) |
@@ -2958,19 +3004,24 @@ with the author `human`:
   verified, would_install, reason }`: the running version, the newest
   release (`null` when the check failed), whether it verified, whether the
   engine would install it by itself, and why not (`channel_off`,
-  `marked_failed`, `cannot_switch`, `up_to_date`, or the failed check or
-  verification step). `POST /v1/engine/update` installs the newest release
-  whatever the channel and a failed mark, and answers `202 { from, to }`
-  once the binary is verified and the switch begins; the client then waits
-  for the engine to answer again and reads the result from `/v1/health`.
+  `marked_failed`, `cannot_switch`, `contract_blocked` with `workers`, the
+  workers whose `board` must be updated first, `up_to_date`, or the failed
+  check or verification step). `POST /v1/engine/update` installs the newest
+  release whatever the channel and a failed mark, and answers `202 { from,
+  to }` once the binary is verified and the switch begins; the client then
+  waits for the engine to answer again and reads the result from
+  `/v1/health`.
   Nothing newer is a 409 `up_to_date`, an engine that can't switch (§4.6) a
-  409 `cannot_switch` with the reason, a release that doesn't verify a 409
-  `update_refused` with the step, a switch already under way a 409
-  `updating`. While the engine switches, changing requests are a 503
-  `updating`.
+  409 `cannot_switch` with the reason, a release whose contract range leaves
+  out a worker's `board` a 409 `contract_blocked` naming the workers, a
+  release that doesn't verify a 409 `update_refused` with the step, a switch
+  already under way a 409 `updating`. While the engine switches, changing
+  requests are a 503 `updating`.
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
   again answers the same. An item that isn't open is a 404, one of a kind
-  that can't be dismissed a 409 `not_dismissible`.
+  that can't be dismissed a 409 `not_dismissible`: every kind but
+  `auto_done`, `schedule_skipped`, `state_removed`, `update_available`,
+  `update_failed` and `update_done` (§3.1).
 - A write to a file that is invalid on disk is a 409 `invalid_file`, to a
   ticket deleted by hand a 409 `ticket_deleted` (§5.6), whether the
   deletion was already handled or is still pending. A write to a ticket the
@@ -3016,12 +3067,14 @@ the cause.
 `status` is `ok` with no problems and `degraded` otherwise; the engine runs
 either way. `contract`, `min_contract` and `data_format` are as in §4.6.
 `update.state` is `idle`, `checking`, `downloading`, `ready` (a verified
-binary waits for a quiet moment) or `switching`; `available` the newest
-verified release when it is newer and not installed; `previous` the version
-kept as `board-engine.previous`; `failed` the versions marked failed;
+binary waits for a quiet moment), `blocked` (it waits for workers' `board`,
+§4.6) or `switching`; `available` the newest verified release when it is
+newer and not installed; `previous` the version kept as
+`board-engine.previous`; `failed` the versions marked failed;
 `last` the latest switch's result (`updated`, `rolled_back` or `refused`,
-with the reason), `null` before the first. An invalid file's `path` is relative to the data folder, except
-the global `workflow.toml`'s (§5.6); `field` and `line` are given when known.
+with the reason), `null` before the first. An invalid file's `path` is
+relative to the data folder, except the global `workflow.toml`'s (§5.6);
+`field` and `line` are given when known.
 `node_reachability` is `unknown` (and `nodes_checked_at` `null`) until the
 nodes were first checked; `unreachable_nodes` is then empty but says nothing,
 and the status doesn't count it as a problem. `unreachable_nodes` also lists
@@ -3112,7 +3165,8 @@ back (a `board` of another version); `board_version` is what
 `board draft submit | show | accept | discard`, `board plan`,
 `board schedule list | show | new |
 edit | enable | disable | delete`, `board inbox`,
-`board workflow show | validate`, `board engine start | status | install | move | update`,
+`board workflow show | validate`,
+`board engine start | status | install | move | update`,
 `board nodes connect | setup`, `board attach`, `board run restart | cancel |
 take-over`, `board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
@@ -3138,12 +3192,12 @@ empty or starts with `-`, such as `--help` given where the path belongs;
 `board` on a worker and reports what else its runs lack (§4.3).
 `board engine update [--check]` checks for, or installs, a newer engine
 (§4.6). A command the engine refuses for its contract (`contract_mismatch`)
-says which side is older and how to update it (§4.6). `board ticket move` names the reasons and
-the failed guard of a refused transition. `board workflow validate
-<project>` reports the problems the engine found in the project's
-workflow (and the global one); with `--file` it checks a file as the
-project's `workflow.toml` without changing anything. `board schedule new`
-and `edit` take the template's fields as `board ticket` does, and the
+says which side is older and how to update it (§4.6). `board ticket move`
+names the reasons and the failed guard of a refused transition. `board
+workflow validate <project>` reports the problems the engine found in the
+project's workflow (and the global one); with `--file` it checks a file as
+the project's `workflow.toml` without changing anything. `board schedule
+new` and `edit` take the template's fields as `board ticket` does, and the
 schedule's own as `--cron`, `--timezone`, `--spawn-into`, `--enabled` and
 `--skip-if-open` (`true` or `false`); `enable` and `disable` switch
 `enabled`. `board plan <project> "<prompt>"` (or `--prompt-file`) starts a
