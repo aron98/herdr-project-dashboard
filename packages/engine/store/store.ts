@@ -643,26 +643,32 @@ export class Store {
   /**
    * Records a new run or a run's new version in `runtime/runs.jsonl` (§7.8),
    * appending one line. `token` grants a run token to an unfinished run; a
-   * run that has ended loses its token (§13.2). `bridgeCode` gives an omac
-   * run a one-time code instead (§7.9), which {@link exchangeBridgeCode}
-   * turns into its token. Records a change of the run's ticket for the
-   * change feed, since its card shows the run.
+   * run that has ended loses its token (§13.2). An omac run gets a one-time
+   * bridge code instead, from {@link grantBridgeCode}. Records a change of
+   * the run's ticket for the change feed, since its card shows the run.
    */
-  async writeRun(
-    run: Run,
-    options: { token?: string; bridgeCode?: { code: string; expiresAt: Date } } = {},
-  ): Promise<Run> {
+  async writeRun(run: Run, options: { token?: string } = {}): Promise<Run> {
     this.check();
     const parsed = RunSchema.parse(withoutToken(run));
     return this.serial(async () => {
-      if (options.bridgeCode !== undefined && isRunInProgress(parsed)) {
-        this.bridgeCodes.set(parsed.id, {
-          hash: tokenHash(options.bridgeCode.code),
-          expiresAt: options.bridgeCode.expiresAt.toISOString(),
-        });
-      }
       await this.putRun(parsed, options.token);
       return parsed;
+    });
+  }
+
+  /**
+   * Gives an unfinished omac run its one-time bridge code (§7.9), spendable
+   * until `expiresAt`, replacing any code it had; {@link exchangeBridgeCode}
+   * turns it into the run's token. Kept as a hash, like run tokens. Does
+   * nothing for a run that has ended or that the store doesn't know.
+   */
+  async grantBridgeCode(id: string, code: string, expiresAt: Date): Promise<void> {
+    this.check();
+    await this.serial(async () => {
+      const run = this.run(id);
+      if (!run || !isRunInProgress(run)) return;
+      this.bridgeCodes.set(id, { hash: tokenHash(code), expiresAt: expiresAt.toISOString() });
+      await this.putRun(run, undefined);
     });
   }
 
@@ -670,28 +676,30 @@ export class Store {
    * Spends an omac run's one-time bridge code (§7.9, `POST
    * /v1/runs/:id/bridge`): grants the run a new run token and returns it.
    * Throws {@link BridgeCodeRefusedError} for a run that isn't unfinished, a
-   * wrong or spent code, or one that has expired. A code works once, also
-   * when two exchanges race.
+   * wrong or spent code, or one that has expired, with the same message
+   * every time: the caller isn't authenticated, so a refusal mustn't tell
+   * whether the run exists or still holds a code (§13.2). A code works once,
+   * also when two exchanges race.
    */
   async exchangeBridgeCode(id: string, code: string, now: Date, token: string): Promise<Run> {
     this.check();
     return this.serial(async () => {
       const run = this.run(id);
       const held = this.bridgeCodes.get(id);
-      if (!run || !isRunInProgress(run) || held === undefined) {
-        throw new BridgeCodeRefusedError(
-          "the run has no bridge code to spend: it is unknown, finished, or spent its code",
-        );
-      }
       const given = Buffer.from(tokenHash(code), "hex");
-      if (!timingSafeEqual(given, Buffer.from(held.hash, "hex"))) {
-        throw new BridgeCodeRefusedError("the bridge code is wrong");
+      if (
+        !run ||
+        !isRunInProgress(run) ||
+        held === undefined ||
+        !timingSafeEqual(given, Buffer.from(held.hash, "hex"))
+      ) {
+        throw new BridgeCodeRefusedError();
       }
       // Spent from here on, whatever comes next.
       this.bridgeCodes.delete(id);
       if (now.getTime() > Date.parse(held.expiresAt)) {
         await this.putRun(run, undefined);
-        throw new BridgeCodeRefusedError("the bridge code has expired");
+        throw new BridgeCodeRefusedError();
       }
       await this.putRun(run, token);
       return run;
@@ -2120,10 +2128,20 @@ interface BridgeCode {
   expiresAt: string;
 }
 
-/** A bridge code that can't be spent (§13.3, 403 `bridge_code_refused`). */
+/**
+ * The one message of every bridge code refusal (§13.2, §13.3): it says
+ * nothing about whether the run exists, finished, or holds a code.
+ */
+export const BRIDGE_CODE_REFUSED =
+  "the bridge code was refused: it is wrong, spent or expired, or the run has finished";
+
+/**
+ * A bridge code that can't be spent (§13.3, 403 `bridge_code_refused`),
+ * always with {@link BRIDGE_CODE_REFUSED}.
+ */
 export class BridgeCodeRefusedError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor() {
+    super(BRIDGE_CODE_REFUSED);
     this.name = "BridgeCodeRefusedError";
   }
 }

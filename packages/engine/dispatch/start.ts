@@ -61,7 +61,11 @@ export function runLabels(run: Pick<Run, "id" | "project" | "ticket">): Record<s
   };
 }
 
-/** How long an omac run's one-time bridge code can be spent (§7.9). */
+/**
+ * How long an omac run's one-time bridge code can be spent (§7.9), counted
+ * from the moment its terminal starts: the checkout before it may take far
+ * longer.
+ */
 export const BRIDGE_CODE_TTL_MS = 5 * 60_000;
 
 /**
@@ -69,22 +73,40 @@ export const BRIDGE_CODE_TTL_MS = 5 * 60_000;
  * for a run in the `omac` sandbox a one-time bridge code, which the
  * `board-bridge` sidecar exchanges for the token outside the sandbox (§7.9).
  */
-export type RunCredential = { token: string } | { bridgeCode: string; expiresAt: Date };
+export type RunCredential = { token: string } | { bridgeCode: string };
 
 /** A new credential for a run of a profile with this sandbox. */
-export function newCredential(sandbox: Sandbox | undefined, now: Date): RunCredential {
-  return sandbox === "omac"
-    ? { bridgeCode: generateToken(), expiresAt: new Date(now.getTime() + BRIDGE_CODE_TTL_MS) }
-    : { token: generateToken() };
+export function newCredential(sandbox: Sandbox | undefined): RunCredential {
+  return sandbox === "omac" ? { bridgeCode: generateToken() } : { token: generateToken() };
 }
 
-/** The credential as `Store.writeRun` keeps it: the token's or the code's hash. */
-export function storedCredential(
+/**
+ * The credential as `Store.writeRun` keeps it when the run is first
+ * written: the token. A bridge code is kept only by {@link grantBridgeCode},
+ * as the terminal starts.
+ */
+export function storedCredential(credential: RunCredential): { token?: string } {
+  return "token" in credential ? { token: credential.token } : {};
+}
+
+/**
+ * Right before a run's terminal starts: gives an omac run its bridge code,
+ * spendable for {@link BRIDGE_CODE_TTL_MS} from now (§7.9). The window
+ * starts here, not when the run was written, so a long checkout doesn't
+ * use it up. Does nothing for a run with a token.
+ */
+export async function grantBridgeCode(
+  store: Store,
+  run: Pick<Run, "id">,
   credential: RunCredential,
-): { token: string } | { bridgeCode: { code: string; expiresAt: Date } } {
-  return "token" in credential
-    ? { token: credential.token }
-    : { bridgeCode: { code: credential.bridgeCode, expiresAt: credential.expiresAt } };
+  now: Date,
+): Promise<void> {
+  if (!("bridgeCode" in credential)) return;
+  await store.grantBridgeCode(
+    run.id,
+    credential.bridgeCode,
+    new Date(now.getTime() + BRIDGE_CODE_TTL_MS),
+  );
 }
 
 /**
@@ -194,10 +216,7 @@ export async function startRun(
   const { store, runtime, now } = options;
   const { ticket, to, node } = candidate;
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
-  const credential = newCredential(
-    resolveProfile(profileName, store.global, project)?.sandbox,
-    now(),
-  );
+  const credential = newCredential(resolveProfile(profileName, store.global, project)?.sandbox);
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -275,7 +294,8 @@ export async function startRun(
       branch: checkout.branch,
     }));
 
-    // 4. The terminal.
+    // 4. The terminal; an omac run's bridge code is spendable from here (§7.9).
+    await grantBridgeCode(store, run, credential, now());
     const terminal: TerminalInfo = await runtime.start(
       node.name,
       runCommand(profile, task, checkout.worktree),

@@ -37,7 +37,11 @@ export function bridgeExchange(store: Store, now: () => Date): BridgeExchange {
   };
 }
 
-/** Answers `POST /v1/runs/:id/bridge`: `{ code }` → `{ token }`, or a 403 `bridge_code_refused`. */
+/**
+ * Answers `POST /v1/runs/:id/bridge`: `{ code }` → `{ token }`, or a 403
+ * `bridge_code_refused` with one message for every refusal, naming neither
+ * the run nor why (§13.2).
+ */
 export async function answerBridge(
   request: Request,
   runId: string,
@@ -57,7 +61,7 @@ export async function answerBridge(
     return json({ token: await exchange(runId, code) });
   } catch (error) {
     if (error instanceof BridgeCodeRefusedError) {
-      throw forbidden(`run ${runId}: ${error.message}`, "bridge_code_refused");
+      throw forbidden(error.message, "bridge_code_refused");
     }
     throw error;
   }

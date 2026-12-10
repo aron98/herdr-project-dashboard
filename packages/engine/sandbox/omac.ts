@@ -57,8 +57,13 @@ export function runCommand(
  *
  * - `omac-herdr` on the `PATH`, and its version from the `herdr-plugin.toml`
  *   of the checkout its wrapper runs (`ROOT=…`); when that can't be read,
- *   whether its `start` takes `--model` and `--effort` (`start --help`,
- *   which starts nothing);
+ *   whether its `start` takes `--model` and `--effort`: `start --dry-run
+ *   --help`, with no input, must succeed and name both. omac-herdr's own
+ *   `--help` only prints a usage line and fails, so `start` is asked; its
+ *   options are parsed by argparse in every release, which prints the help
+ *   and exits before starting anything, and `--dry-run` keeps one that
+ *   didn't from starting a harness. A failing `start --help` counts as too
+ *   old;
  * - `board-bridge` registered with omac: a snapshot of the skill, with its
  *   built binary, in omac's skill store (`omac register board-bridge`).
  */
@@ -71,7 +76,7 @@ export const OMAC_SCRIPT = `if o=$(command -v ${OMAC_HERDR} 2>/dev/null); then
   fi
   if [ -n "$v" ]; then
     printf 'omac_herdr_version=%s\\n' "$v"
-  elif h=$("$o" start --help 2>&1) && printf '%s' "$h" | grep -q -- '--effort' && printf '%s' "$h" | grep -q -- '--model'; then
+  elif h=$("$o" start --dry-run --help </dev/null 2>&1) && printf '%s' "$h" | grep -q -- '--effort' && printf '%s' "$h" | grep -q -- '--model'; then
     echo omac_herdr_options=yes
   else
     echo omac_herdr_options=no

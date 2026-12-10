@@ -18,11 +18,12 @@ import { Dispatcher } from "../dispatch/dispatcher.ts";
 import { BRIDGE_CODE_TTL_MS } from "../dispatch/start.ts";
 import { checkReadiness, NodesService, READINESS_CHECK } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
-import { BridgeCodeRefusedError, Store } from "../store/store.ts";
+import { BRIDGE_CODE_REFUSED, BridgeCodeRefusedError, Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import {
   compareVersions,
   OMAC_CHECK,
+  OMAC_SCRIPT,
   omacFacts,
   parseFacts,
   requireOmac,
@@ -188,6 +189,74 @@ describe("the omac check (§7.9)", () => {
   });
 });
 
+describe("the omac check script (§7.9)", () => {
+  let home: string;
+  beforeEach(async () => {
+    home = await tempDir();
+    await mkdir(join(home, "bin"));
+  });
+  afterEach(async () => {
+    await removeDir(home);
+  });
+
+  /** Puts a fake `omac-herdr` on the PATH and runs the check with `sh`. */
+  async function check(omacHerdr: string): Promise<Map<string, string>> {
+    const bin = join(home, "bin/omac-herdr");
+    await writeFile(bin, `#!/bin/sh\n${omacHerdr}`, { mode: 0o755 });
+    const proc = Bun.spawn(["sh", "-c", OMAC_SCRIPT, OMAC_CHECK], {
+      env: { PATH: `${join(home, "bin")}:/usr/bin:/bin`, HOME: home, XDG_CONFIG_HOME: home },
+      stdin: "pipe",
+      stdout: "pipe",
+    });
+    // Input a harness would read: start must get none of it.
+    proc.stdin.write("y\n");
+    proc.stdin.end();
+    const out = await new Response(proc.stdout).text();
+    await proc.exited;
+    return parseFacts(out);
+  }
+
+  // Records how it was called and fails for anything but help.
+  const recording = (help: string, code = 0) => `
+printf '%s|' "$@" > "${"$"}{HOME}/called"
+if IFS= read -r _; then printf 'read input' >> "${"$"}{HOME}/called"; fi
+case "$*" in *--help*) printf '%s\\n' "${help}"; exit ${code} ;; esac
+echo started > "${"$"}{HOME}/started"; exit 1
+`;
+
+  test("without a readable version, asks start for help, with --dry-run and no input", async () => {
+    const facts = await check(
+      recording("usage: omac-herdr start [--workdir W] [--model ID] [--effort LEVEL]"),
+    );
+    expect(facts.get("omac_herdr_options")).toBe("yes");
+    expect(await Bun.file(join(home, "called")).text()).toBe("start|--dry-run|--help|");
+    expect(await Bun.file(join(home, "started")).exists()).toBe(false);
+  });
+
+  test("an old start whose help lacks --model or --effort is too old", async () => {
+    // omac-herdr 0.4.1: argparse help without the options.
+    const facts = await check(
+      recording("usage: omac-herdr launch start [--workdir W] [--profile P]"),
+    );
+    expect(facts.get("omac_herdr_options")).toBe("no");
+    expect(omacFacts("gpu-box", facts)?.problems[0]).toContain("is too old");
+  });
+
+  test("a start --help that fails counts as too old, whatever it prints", async () => {
+    const facts = await check(recording("--model --effort", 2));
+    expect(facts.get("omac_herdr_options")).toBe("no");
+  });
+
+  test("a readable version wins: start isn't asked at all", async () => {
+    const root = join(home, "checkout");
+    await mkdir(root);
+    await writeFile(join(root, "herdr-plugin.toml"), 'name = "omac-herdr"\nversion = "0.5.2"\n');
+    const facts = await check(`ROOT="${root}"\n${recording("")}`);
+    expect(facts.get("omac_herdr_version")).toBe("0.5.2");
+    expect(await Bun.file(join(home, "called")).exists()).toBe(false);
+  });
+});
+
 // ── Omac runs end to end ──────────────────────────────────────────────────────
 
 const gpuBox: GlobalConfig = {
@@ -320,7 +389,7 @@ describe("omac runs (§7.6, §7.9)", () => {
     await store.close();
     store = await Store.open({ dataDir: dir, global: omacImplementer, watch: false });
     expect(store.runOfToken(token)?.id).toBe(id);
-    await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow("spent its code");
+    await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow(BRIDGE_CODE_REFUSED);
   });
 
   test("the bridge code survives a restart, expires, and dies with its run", async () => {
@@ -335,13 +404,87 @@ describe("omac runs (§7.6, §7.9)", () => {
     const id = result?.run.id as string;
     const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
 
-    await expect(bridgeExchange(store, () => NOW)(id, "wrong")).rejects.toThrow("is wrong");
+    await expect(bridgeExchange(store, () => NOW)(id, "wrong")).rejects.toThrow(
+      BRIDGE_CODE_REFUSED,
+    );
     await store.close();
     store = await Store.open({ dataDir: dir, global: omacImplementer, watch: false });
     const late = new Date(NOW.getTime() + BRIDGE_CODE_TTL_MS + 1000);
-    await expect(bridgeExchange(store, () => late)(id, code)).rejects.toThrow("has expired");
+    await expect(bridgeExchange(store, () => late)(id, code)).rejects.toThrow(BRIDGE_CODE_REFUSED);
     // Expired is spent: not even in time afterwards.
-    await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow("spent its code");
+    await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow(BRIDGE_CODE_REFUSED);
+  });
+
+  test("the code's 5 minutes start as the terminal starts, not when the run is written", async () => {
+    await open(omacImplementer);
+    const topology = Topology.fromConfig({});
+    let clock = NOW.getTime();
+    // A slow first clone: 10 minutes pass during the checkout.
+    const slowCheckout: ExecHandler = (node, argv, options) => {
+      if (argv.join(" ").includes("worktree add")) clock += 2 * BRIDGE_CODE_TTL_MS;
+      return gitAnswers(node, argv, options);
+    };
+    let startedAt = 0;
+    const runtime = new FakeRuntime({ topology })
+      .onExec(omacAnswers(READY, slowCheckout))
+      .program("omac-herdr", {
+        start: (agent) => {
+          startedAt = clock;
+          agent.status("idle");
+        },
+      });
+    const d = new Dispatcher({
+      store,
+      runtime,
+      nodes: new NodesService(topology, runtime, { now: () => new Date(clock) }),
+      configDir,
+      engineUrl: URL,
+      now: () => new Date(clock),
+      onError: () => {},
+      delivery: { timeoutMs: 500 },
+    });
+    const [result] = await d.pass();
+    await d.delivered();
+    expect(result?.started).toBe(true);
+    const id = result?.run.id as string;
+    expect(Date.parse(store.run(id)?.started_at as string)).toBe(NOW.getTime());
+    expect(startedAt).toBe(NOW.getTime() + 2 * BRIDGE_CODE_TTL_MS);
+    const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
+    // Almost 5 minutes after the terminal started, 14 after the run was written.
+    const token = await bridgeExchange(
+      store,
+      () => new Date(startedAt + BRIDGE_CODE_TTL_MS - 1000),
+    )(id, code);
+    expect(store.runOfToken(token)?.id).toBe(id);
+  });
+
+  test("a code is spendable for 5 minutes after its terminal starts, and no longer", async () => {
+    await open(omacImplementer);
+    const topology = Topology.fromConfig({});
+    let clock = NOW.getTime();
+    const slowCheckout: ExecHandler = (node, argv, options) => {
+      if (argv.join(" ").includes("worktree add")) clock += 2 * BRIDGE_CODE_TTL_MS;
+      return gitAnswers(node, argv, options);
+    };
+    const runtime = new FakeRuntime({ topology })
+      .onExec(omacAnswers(READY, slowCheckout))
+      .program("omac-herdr", { start: (agent) => void agent.status("idle") });
+    const d = new Dispatcher({
+      store,
+      runtime,
+      nodes: new NodesService(topology, runtime, { now: () => new Date(clock) }),
+      configDir,
+      engineUrl: URL,
+      now: () => new Date(clock),
+      onError: () => {},
+      delivery: { timeoutMs: 500 },
+    });
+    const [result] = await d.pass();
+    await d.delivered();
+    const id = result?.run.id as string;
+    const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
+    const late = new Date(clock + BRIDGE_CODE_TTL_MS + 1000);
+    await expect(bridgeExchange(store, () => late)(id, code)).rejects.toThrow(BRIDGE_CODE_REFUSED);
   });
 
   test("a finished run's code is refused", async () => {
@@ -356,7 +499,45 @@ describe("omac runs (§7.6, §7.9)", () => {
     const id = result?.run.id as string;
     const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
     await store.updateRun(id, (r) => ({ ...r, state: "cancelled", ended_at: NOW.toISOString() }));
-    await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow("finished");
+    await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow(BRIDGE_CODE_REFUSED);
+  });
+
+  test("every refusal looks the same to the unauthenticated caller (§13.2)", async () => {
+    await open(omacImplementer);
+    const topology = Topology.fromConfig({});
+    const runtime = new FakeRuntime({ topology })
+      .onExec(omacAnswers(READY, gitAnswers))
+      .program("omac-herdr", { start: (agent) => void agent.status("idle") });
+    const d = dispatcher(runtime, topology);
+    const [result] = await d.pass();
+    await d.delivered();
+    const id = result?.run.id as string;
+    const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
+    const handle = createHandler(
+      new Router(),
+      "human-token-0123456789",
+      () => {},
+      () => undefined,
+      undefined,
+      bridgeExchange(store, () => NOW),
+    );
+    const refusal = async (run: string, body: string) => {
+      const response = await handle(
+        new Request(`http://127.0.0.1/v1/runs/${run}/bridge`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code: body }),
+        }),
+      );
+      return { status: response.status, body: await response.text() };
+    };
+    const unknown = await refusal("r_000000000000", code);
+    const wrong = await refusal(id, "not-the-code");
+    expect(unknown.status).toBe(403);
+    expect(wrong).toEqual(unknown);
+    expect(unknown.body).not.toContain("r_000000000000");
+    expect((await refusal(id, code)).status).toBe(200);
+    expect(await refusal(id, code)).toEqual(unknown);
   });
 
   test.each([
@@ -466,7 +647,7 @@ describe("POST /v1/runs/:id/bridge (§13.3)", () => {
   test("answers the token for the code, without a bearer token", async () => {
     const handle = handler(async (id, code) => {
       if (id === "r_1" && code === "c0de") return "the-token";
-      throw new BridgeCodeRefusedError("the bridge code is wrong");
+      throw new BridgeCodeRefusedError();
     });
     const ok = await post(handle, "/v1/runs/r_1/bridge", { code: "c0de" });
     expect(ok.status).toBe(200);
@@ -474,7 +655,7 @@ describe("POST /v1/runs/:id/bridge (§13.3)", () => {
     const refused = await post(handle, "/v1/runs/r_1/bridge", { code: "nope" });
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({
-      error: { code: "bridge_code_refused", message: "run r_1: the bridge code is wrong" },
+      error: { code: "bridge_code_refused", message: BRIDGE_CODE_REFUSED },
     });
   });
 

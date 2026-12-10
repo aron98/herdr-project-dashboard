@@ -53,6 +53,7 @@ import { renderTask } from "./prompts.ts";
 import {
   checkSandbox,
   deliver,
+  grantBridgeCode,
   newCredential,
   newRunId,
   nodeAliases,
@@ -287,10 +288,7 @@ export async function startReviewRun(
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
   const { ticket, node, profile: profileName } = candidate;
-  const credential = newCredential(
-    resolveProfile(profileName, store.global, project)?.sandbox,
-    now(),
-  );
+  const credential = newCredential(resolveProfile(profileName, store.global, project)?.sandbox);
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -340,6 +338,7 @@ export async function startReviewRun(
       head: `${checkout.branch}@${checkout.head}`,
     }));
 
+    await grantBridgeCode(store, run, credential, now());
     const terminal: TerminalInfo = await runtime.start(
       node.name,
       runCommand(profile, task, checkout.worktree),

@@ -15,6 +15,7 @@ import { renderTask } from "./prompts.ts";
 import {
   checkSandbox,
   deliver,
+  grantBridgeCode,
   newCredential,
   newRunId,
   nodeAliases,
@@ -102,10 +103,7 @@ export async function startPlanRun(
       node: node.name,
     });
   }
-  const credential = newCredential(
-    resolveProfile(PLANNER_PROFILE, store.global, project)?.sandbox,
-    now(),
-  );
+  const credential = newCredential(resolveProfile(PLANNER_PROFILE, store.global, project)?.sandbox);
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -145,6 +143,7 @@ export async function startPlanRun(
       request: requestFile(prompt),
     });
     run = await store.updateRun(run.id, (current) => ({ ...current, worktree: checkout.worktree }));
+    await grantBridgeCode(store, run, credential, now());
     const terminal: TerminalInfo = await runtime.start(
       node.name,
       runCommand(profile, task, checkout.worktree),

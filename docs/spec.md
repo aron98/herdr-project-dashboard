@@ -2384,9 +2384,12 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   `GET /v1/tickets/:key`, plus `GET /status` for omac's health check. It
   forwards only the body, and passes back only the status and the body.
   omac's approvals let exactly these routes through without a prompt.
-- The code can be spent for 5 minutes after the run starts; after that, or
-  once spent, it is refused, and an expired code is spent too. omac starts
-  the sidecar as the sandbox starts, long before that. The window bounds
+- The code can be spent for 5 minutes from the moment the run's terminal
+  starts: the engine gives the run its code right before it starts the
+  terminal, after the checkout, which may take far longer. After that, or
+  once spent, the code is refused, and an expired code is spent too. omac
+  starts the sidecar as the sandbox starts, well within the 5 minutes. The
+  window bounds
   the case where the exchange fails (the engine unreachable from the
   sidecar): the code is then still unspent, and the agent could read it
   from its environment. A sidecar that omac restarts or reloads during the
@@ -3995,7 +3998,9 @@ runs its agents with the node user's full access (§7.9).
   request needs a valid token (or session cookie), `GET /v1/health` and
   unknown paths included, except `POST /v1/session`, which carries the token
   in its body, `POST /v1/runs/:id/bridge`, which carries the run's one-time
-  code in its body (§7.9), and WebSocket upgrades, which authenticate with the token in
+  code in its body (§7.9) and answers every refusal with one message that
+  doesn't say whether the run exists, has finished or still holds a code,
+  and WebSocket upgrades, which authenticate with the token in
   their first message (below) or, for the web board, with its session cookie
   from the engine's own origin (web sessions, below). The token is checked before the path, so a request without one
   gets `401` even for a path that doesn't exist, and learns nothing about
@@ -4190,8 +4195,9 @@ with the author `human`:
   `discovered_from` is a 400 `invalid_ticket`.
 - `POST /v1/runs/:id/bridge` takes `{ code }`, the one-time code of an
   unfinished `omac` run (§7.9), and answers `{ token }`, the run's token. A
-  code works once: a wrong or used code, or a finished run, is a 403
-  `bridge_code_refused`.
+  code works once: a wrong, used or expired code, an unknown run or a
+  finished run is a 403 `bridge_code_refused`, always with the same message
+  (§13.2).
 - `PATCH /v1/tickets/:key` takes the editable fields; `null` clears one. A
   ticket's state changes only through its transition.
 - A ticket that breaks a rule of §5.2 (a field, a parent that isn't a
