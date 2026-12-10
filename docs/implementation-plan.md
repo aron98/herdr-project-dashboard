@@ -63,6 +63,7 @@ herdr-project-dashboard/
 │   ├── board-view/
 │   ├── board-ticket/
 │   ├── board-workflow/
+│   ├── board-settings/
 │   ├── shared/               engine client, copied with contract.js into each mod's lib/
 │   └── build.ts              generates contract.js and the lib/ folders
 ├── omac/
@@ -455,8 +456,9 @@ config files, can also be done in the web board and the Herdr mods (spec
   applying changes without a restart where §12.5 says so; node checks after
   a node's change and `POST /v1/nodes/check`; the omac checks of `board
   doctor` among a node's warnings (spec §7.9); `restart_pending`, for
-  hand edits of the settings that stay in files too, and `check_pending`
-  (M14.2).
+  hand edits of the settings that stay in files too, and `check_pending`,
+  with a `nodes` change on the feed when a check starts and ends; refusing
+  to remove a node a project's `clone` names (M14.2).
 - Web board: Settings, Project settings and New project pages; Schedules
   page; New ticket and New from prompt on the board (M14.3, M14.5).
 - Mods: the `board-settings` mod; the schedules view; New ticket, New from

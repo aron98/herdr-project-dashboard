@@ -3135,8 +3135,13 @@ has restarted. The views don't restart the engine themselves. A node being check
 (`check_pending`, §13.3). Adding a worker in the views doesn't add it to
 herdr-core: the node's page says to run `hc machine add` on the control
 node while its state is `unknown` (§13.3). A node can't be removed while
-runs are unfinished on it, and a node named by `default_node` (global or a
-project's) only together with that setting.
+runs are unfinished on it, nor while a project's `project.toml` has a
+`[nodes.<name>] clone` for it (the node's page names those projects; the
+entry is removed in each project's settings first), and a node named by
+`default_node` (global or a project's) only together with that setting. A
+node removed from `config.toml` by hand while a project still has a
+`clone` for it leaves that entry unused, and the project's problems in
+`/v1/health` name it until it is removed.
 
 **Stays in files.** These settings are shown in the views, read-only, with
 the file and line to change and why:
@@ -3159,6 +3164,9 @@ its own project (§13.3).
 sent, and the engine refuses them without it (`confirm`, §13.3):
 `allow_public_bind`, and any change to the effective `sandbox` of a profile
 (setting it, or removing a project's profile so the global one applies).
+Adding a profile counts as a change when its effective `sandbox` is
+`"none"` (set so, or left out); adding one with `sandbox = "omac"` needs no
+confirmation.
 The permission sets planned for milestone M16 (issue #200; not yet in
 the implementation plan) join this list when they exist. The view's
 confirmation says what the setting allows: a public bind exposes the
@@ -3203,7 +3211,8 @@ runs its agents with the node user's full access (§7.9).
     `{ seq, at, kind: "inbox" }` when `runtime/inbox.json` changes (an item
     dismissed, a notice raised or pruned), `{ seq, at, kind: "settings" }`
     when `config.toml` changes (§12.5) and `{ seq, at, kind: "nodes" }` when
-    a node check ends (§4.3); more kinds come with later
+    a node check starts or ends (§4.3), so every open view shows
+    `check_pending`; more kinds come with later
     milestones) and the view reloads it. Edits
     made by hand (§5.6) reach the feed like the engine's own changes.
     Without `since`, the long poll answers at once with the current cursor
@@ -3367,8 +3376,9 @@ with the author `human`:
   - A change to an elevated setting (§12.5) whose dotted path isn't in
     `confirm` is a 409 `confirmation_required` whose details list the
     `settings` to confirm; nothing changes.
-  - Removing a node with unfinished runs is a 409 `node_in_use` with `{
-    node, runs }`.
+  - Removing a node with unfinished runs, or one a project's
+    `[nodes.<name>] clone` names, is a 409 `node_in_use` with `{ node, runs,
+    projects }` (the projects with such an entry).
   - `dry_run: true` validates and answers as a write would, with `changes`
     and the `diff` of the file's text (unified), and writes nothing; a
     conflict, a problem or a missing confirmation answers as above.
@@ -3662,7 +3672,8 @@ terminals couldn't be listed, and `running_agents_error` says why. `ssh`
 is how the control node reaches the worker, for `board nodes connect` (§7.10).
 `check_pending` (on every node) is `true` while a check of that node, after
 a change to its settings (§12.5) or `POST /v1/nodes/check`, hasn't
-answered; the views show it as "checking…".
+answered; the views show it as "checking…". The change feed sends a
+`nodes` change when a check starts and when it ends (§13.1).
 `ready` is whether a reachable worker can take runs (§4.3): `false` with
 its `problems` (and a `message` starting with "not ready:"), `null` for a
 node that isn't a worker, isn't reachable, or no check has looked at yet. `warnings` don't hold runs
