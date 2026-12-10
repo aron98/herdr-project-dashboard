@@ -49,6 +49,8 @@ export type CheckoutStep =
   | "home"
   | "clone"
   | "fetch"
+  | "remote"
+  | "origin_head"
   | "worktree"
   | "exclude"
   | "brief"
@@ -289,13 +291,7 @@ export function nodeCommands(runtime: NodeRuntime, node: string): { exec: Exec; 
   const must: Exec = async (step, argv, options = {}) => {
     const result = await exec(step, argv, options);
     if (result.code !== 0 || result.timedOut) {
-      const why = result.timedOut
-        ? "timed out"
-        : (result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`).slice(
-            0,
-            2000,
-          );
-      throw new CheckoutError(step, `${step} on ${node} failed: ${why}`, false);
+      throw new CheckoutError(step, `${step} on ${node} failed: ${failure(result)}`, false);
     }
     return result;
   };
@@ -348,24 +344,18 @@ export async function fetchOrigin(
     timeoutSeconds: NETWORK_TIMEOUT,
   });
   if (fetched.code !== 0 || fetched.timedOut) {
-    const url = (await exec("fetch", ["git", "-C", clone, "remote", "get-url", "origin"])).stdout;
+    const url = (await exec("remote", ["git", "-C", clone, "remote", "get-url", "origin"])).stdout;
     const remote = redactUrl(url.trim() || project.repo);
-    const why = fetched.timedOut
-      ? "timed out"
-      : (fetched.stderr.trim() || fetched.stdout.trim() || `exit code ${fetched.code}`).slice(
-          0,
-          2000,
-        );
     throw new CheckoutError(
       "fetch",
-      `fetch on ${node} failed: could not fetch the remote origin (${remote}), so no worktree is made from a stale base: ${why}`,
+      `fetch on ${node} failed for the remote origin (${remote}), so no worktree is made from a stale base: ${failure(fetched)}`,
       false,
     );
   }
   if (project.base_branch) return;
   const hasHead =
     (
-      await exec("fetch", [
+      await exec("origin_head", [
         "git",
         "-C",
         clone,
@@ -376,15 +366,27 @@ export async function fetchOrigin(
       ])
     ).code === 0;
   if (!hasHead) {
-    await must("fetch", ["git", "-C", clone, "remote", "set-head", "origin", "--auto"], {
+    await must("origin_head", ["git", "-C", clone, "remote", "set-head", "origin", "--auto"], {
       timeoutSeconds: NETWORK_TIMEOUT,
     });
   }
 }
 
-/** A remote's URL without a password or token in it (`https://user:secret@host/…`). */
-export function redactUrl(url: string): string {
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
+/**
+ * `text` with the user part of every URL in it removed: a password or token
+ * (`https://user:secret@host/…`), and also a plain user name
+ * (`ssh://git@host/…` becomes `ssh://host/…`). Works on a URL alone and on
+ * git's messages, which can quote the remote's URL.
+ */
+export function redactUrl(text: string): string {
+  return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/@\s'"]*@/gi, "$1");
+}
+
+/** Why a command failed, for an error: timed out, or its output, without credentials. */
+function failure(result: ExecResult): string {
+  if (result.timedOut) return "timed out";
+  const why = result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`;
+  return redactUrl(why).slice(0, 2000);
 }
 
 /** The node's home folder, when one of `paths` starts with `~/`. */

@@ -194,7 +194,7 @@ describe("the dispatcher (§7.1–§7.6)", () => {
     expect(result).toMatchObject({ started: false, run: { state: "failed" } });
     const run = store.runs()[0] as Run;
     expect(run.error).toContain(
-      "could not fetch the remote origin (git@example.com:example/dash.git)",
+      "fetch on self failed for the remote origin (git@example.com:example/dash.git)",
     );
     expect(run.error).toContain("fatal: no route");
     expect(run.ended_at).toBe(NOW.toISOString());

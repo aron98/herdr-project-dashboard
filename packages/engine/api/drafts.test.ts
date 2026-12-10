@@ -315,7 +315,7 @@ describe("POST /v1/projects/:slug/plan", () => {
       201,
     );
     expect(run).toMatchObject({ state: "failed", ended_at: NOW.toISOString() });
-    expect(run.error).toContain("fetch on self failed: could not fetch the remote origin");
+    expect(run.error).toContain("fetch on self failed for the remote origin");
     expect(run.error).toContain("no route");
     const items = inboxItems(store, NOW).map((i) => [i.kind, i.run]);
     expect(items).toContainEqual(["agent_stopped", run.id]);

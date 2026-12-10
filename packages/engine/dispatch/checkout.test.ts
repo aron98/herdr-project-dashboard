@@ -218,7 +218,7 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
       step: "fetch",
       unreachable: false,
       message:
-        "fetch on gpu-box failed: could not fetch the remote origin (git@example.com:example/dash.git), so no worktree is made from a stale base: fatal: could not read from remote",
+        "fetch on gpu-box failed for the remote origin (git@example.com:example/dash.git), so no worktree is made from a stale base: fatal: could not read from remote",
     });
     expect(execs(runtime).some((argv) => argv.includes("worktree") && argv.includes("add"))).toBe(
       false,
@@ -229,8 +229,52 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
     expect(redactUrl("https://x-access-token:secret@github.com/example/dash.git")).toBe(
       "https://github.com/example/dash.git",
     );
+    expect(redactUrl("ssh://git@example.com/example/dash.git")).toBe(
+      "ssh://example.com/example/dash.git",
+    );
     expect(redactUrl("git@example.com:example/dash.git")).toBe("git@example.com:example/dash.git");
     expect(redactUrl("/srv/git/dash.git")).toBe("/srv/git/dash.git");
+    expect(
+      redactUrl(
+        "fatal: unable to access 'https://x-access-token:secret@github.com/a.git/': and https://u:p@host/b",
+      ),
+    ).toBe("fatal: unable to access 'https://github.com/a.git/': and https://host/b");
+  });
+
+  test("a token in git's own message never reaches the error", async () => {
+    const stderr =
+      "fatal: unable to access 'https://x-access-token:secret@github.com/example/dash.git/': The requested URL returned error: 403\n";
+    const runtime = scripted({
+      cloned: true,
+      branch: false,
+      worktrees: "",
+      fail: { argv: "fetch", result: { code: 128, stderr } },
+    });
+    const error = await prepareCheckout(runtime, request).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect((error as Error).message).not.toContain("secret");
+    expect((error as Error).message).toContain(
+      "fatal: unable to access 'https://github.com/example/dash.git/': The requested URL returned error: 403",
+    );
+  });
+
+  test("setting origin/HEAD that fails is reported as its own step, not as the fetch", async () => {
+    const { base_branch: _, ...project } = request.project;
+    const runtime = scripted({
+      cloned: true,
+      branch: false,
+      worktrees: "",
+      fail: {
+        argv: "set-head",
+        result: { code: 1, stderr: "error: Cannot determine remote HEAD\n" },
+      },
+    });
+    const error = await prepareCheckout(runtime, { ...request, project }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect(error).toMatchObject({
+      step: "origin_head",
+      message: "origin_head on gpu-box failed: error: Cannot determine remote HEAD",
+    });
   });
 
   test("an unreachable node: CheckoutError marked unreachable", async () => {
@@ -597,7 +641,7 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
     expect(error).toBeInstanceOf(CheckoutError);
     expect(error).toMatchObject({ step: "fetch", unreachable: false });
     expect((error as Error).message).toStartWith(
-      `fetch on gpu-box failed: could not fetch the remote origin (${gone}), so no worktree is made from a stale base: `,
+      `fetch on gpu-box failed for the remote origin (${gone}), so no worktree is made from a stale base: `,
     );
     // No branch or worktree from the stale local base.
     expect(await must(["git", "-C", clone, "branch", "--list", "board/*"])).toBe("");
