@@ -260,8 +260,15 @@ Interactions:
   the dialog (D66).
 - **Hovering a card** highlights its dependencies and dependents.
 - Toolbar: project switcher, filter (text, label, type), "New ticket",
-  "New from prompt" (§9.1), and "Workflow" (opens the editor). Opened
-  without a project, the board lists the projects to pick from.
+  "New from prompt" (§9.1), "Schedules", "Workflow" (opens the editor) and
+  "Settings" (the project's settings, below). Opened without a project, the
+  board lists the projects to pick from, with **New project** (below).
+- **New ticket** opens the ticket dialog on an empty ticket (Details and
+  Dependencies, in the first `todo` state that doesn't `notify`, §13.3);
+  **Create** (or ⌘S) sends it, the engine's problems show under the fields
+  as on Save, and the dialog then shows the new ticket. **New from prompt**
+  asks for the prompt in a dialog and starts a planning run (§9.1); the
+  draft arrives in the inbox.
 
 #### Ticket dialog
 
@@ -399,6 +406,49 @@ a tab (`props: {project}`).
 - Every save is a normal commit in the data folder, so earlier versions can be
   restored from its git history.
 
+#### Schedules
+
+Opened from the board's toolbar as a tab of the board mod (`board-view`
+with `props: {project, view: "schedules"}`): the project's schedules (§5.5, §10), one line each with its
+title, `cron` and time zone, the next run (`⏲`) and whether it is enabled.
+A line's switch enables or disables it. **New schedule** and a click on a
+line open the schedule editor under the list: the template's fields as on
+the ticket dialog's Details tab, the template's body, and the schedule's
+own (`cron`, `timezone`, `spawn_into` from the workflow's states, `enabled`,
+`skip_if_open`), with the next run times the engine computes. **Save**
+sends it; the engine's problems (`invalid_schedule`) show under the fields.
+**Delete** asks first, and says the tickets it created stay. Unsaved edits
+behave as in the ticket dialog.
+
+#### Settings view
+
+A settings mod (`board-settings`), opened from the palette ("Board:
+settings") as a tab, and from the board's toolbar (on the project's page).
+Its pages, in a side list:
+
+- **Engine:** status and problems (`/v1/health`), the restart notice
+  (§12.5), and the global settings of §12.1 other than the nodes and
+  profiles.
+- **Nodes:** each node with its roles, reachability, readiness and running
+  agents (`GET /v1/nodes`), **Check now** (`POST /v1/nodes/check`),
+  **Add node**, and per node its settings and **Remove**.
+- **Agent profiles:** the global profiles; add, edit, remove.
+- **Projects:** each project's settings (§12.2), its profiles (effective,
+  with where each comes from, **Override for this project** and **Remove
+  override**), and **New project**.
+
+Every page follows §12.5: fields validated by the engine as they are
+edited (`dry_run`), the settings that stay in files shown read-only with
+where to change them, a diff of the changes before **Save**, confirmation
+for elevated settings, the conflict view, and the notice of what a change
+needs. Unsaved edits are kept while the tab is open and asked about on
+close, as in the workflow editor.
+
+**New project** asks for the settings `board project add` takes (slug,
+name, key prefix, repository, base branch, default node, `max_agents`) and
+a clone path per node, and sends them (`POST /v1/projects`); the engine's
+problems show under the fields. The new project's board opens.
+
 ### 3.2 Notifications
 
 - The engine's events are shown as Herdr toasts with an action. For example,
@@ -418,7 +468,8 @@ a tab (`props: {project}`).
 ### 3.3 Palette entries and keys
 
 The mods register palette entries ("Board: open project…", "Board: inbox",
-"Board: new ticket", "Board: new from prompt"). Default keys are suggested in
+"Board: new ticket", "Board: new from prompt", "Board: new project",
+"Board: schedules", "Board: settings"). Default keys are suggested in
 a `keys.json` that ships with the mods. The installer merges it and asks
 before taking a key the person already uses. The suggested keys use `cmd-`;
 on systems other than macOS the installer binds them with `ctrl-`.
@@ -466,13 +517,17 @@ the same private network as the API (§13.1).
 
 | Page | Content | Matches |
 |---|---|---|
-| **Home** | The pulse rows (§3.1) above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item) | Pulse drawer + inbox mod |
-| **Board** | One project's board: columns, swimlanes, cards, glyphs, filter | Board mod |
+| **Home** | The pulse rows (§3.1) above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item), and **New project** | Pulse drawer + inbox mod |
+| **Board** | One project's board: columns, swimlanes, cards, glyphs, filter, with New ticket and New from prompt | Board mod |
+| **New ticket** | An empty ticket's Details and Dependencies, with Create | Ticket dialog on a new ticket |
 | **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs (with Restart, Take over, Cancel run), History | Ticket mod |
+| **Schedules** | The project's schedules, with enable and disable, New schedule, and the schedule editor (Save, Delete) | Schedules view |
+| **Project settings** | The project's settings and profiles (§12.5) | Settings view, Projects |
+| **New project** | The settings `board project add` takes and the clones, with Create | Settings view, New project |
 | **Draft** | A breakdown proposal as a checkbox tree, with Accept and Discard (§9.1) | Draft view |
 | **Agent** | The agent's terminal through the attach WebSocket (§7.10), full screen, with a key bar on phones (Esc, Tab, Ctrl, arrows, Enter) | "Go to agent" |
 | **Workflow** | The project's workflow graph, read-only | Workflow editor |
-| **Settings** | Engine status (`/v1/health`), nodes and their reachability, sign out | — |
+| **Settings** | Engine status (`/v1/health`) and the global settings, nodes (reachability, readiness, Check now, their settings, add and remove), the agent profiles (§12.5); sign out | Settings view |
 
 The workflow is edited only in the Herdr app. Its canvas needs a pointer and a
 large screen; the web shows the same graph to look at.
@@ -487,7 +542,17 @@ large screen; the web shows the same graph to look at.
   - Home › Project › Ticket › Agent, on the Agent page, whose ticket part
     opens the ticket's Runs tab
   - Home › Project › Draft
+  - Home › Project › New ticket
+  - Home › Project › Schedules, and Home › Project › Schedules › schedule
+    while one is open in the editor
+  - Home › Project › Settings
+  - Home › New project
   - Home › Settings
+
+  The addresses of the new pages are `/projects/<slug>/schedules` (with
+  `?id=<id>` for a schedule open in the editor, `?id=new` for a new one),
+  `/projects/<slug>/settings`, `/projects/<slug>/tickets/new` and
+  `/new-project`.
 
   Every part leads to its page through the addresses above; the last is
   the page itself, not a link, and gives the tab its title, last part
@@ -528,7 +593,14 @@ large screen; the web shows the same graph to look at.
   §3.2 show as an in-page toast and update the tab title (`(3) Board`). When
   served over HTTPS and the person allows it, the browser's notifications are
   used too. Nothing is sent while no page is open.
-- **Unsaved edits:** the Ticket and Draft pages keep edits until Save or
+- **Settings and schedules:** the Settings, Project settings, New project
+  and Schedules pages behave as the settings view and the schedules view do
+  (§3.1, §12.5): the engine's validation per field, a diff before saving,
+  confirmation of elevated settings, the conflict view and the notice of
+  what a change needs. On phones a page's sections are collapsible, and the
+  diff and confirmations are full-screen sheets.
+- **Unsaved edits:** the Ticket, New ticket, Draft, Settings, Project
+  settings, New project and Schedules pages keep edits until Save, Create or
   Accept, as the dialog and the draft view do. Leaving the page with edits
   (a link within the board, Back or Forward) asks on the page first, as Esc
   does in the dialog (§3.1); another tab of the same ticket keeps them. A
@@ -945,6 +1017,8 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 ~/.local/share/herdr-board/
 ├── .git/                         auto-committed history (§5.6)
 ├── .gitignore                    ignores runtime/ and temporary files
+├── config/
+│   └── config.toml               a copy of the global config, for history only (§12.5)
 ├── projects/
 │   └── dash/
 │       ├── project.toml          project settings (§12.2)
@@ -979,7 +1053,8 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 
 Global configuration lives separately, in `~/.config/herdr-board/`:
 `config.toml` (§12.1) and an optional `workflow.toml` that replaces the
-built-in workflow for every project (§6.4).
+built-in workflow for every project (§6.4). The engine commits a copy of
+`config.toml` to the data folder's history (§12.5).
 
 ### 5.2 Ticket file
 
@@ -2977,6 +3052,101 @@ They follow the change feed by WebSocket and fall back to the long poll
 they say so and keep retrying. When the WebSocket closes they say so at once
 and wait a second before reconnecting.
 
+### 12.5 Editing settings from the views
+
+The global settings (§12.1: the engine's own, `[review]`, `[inbox.weights]`,
+the nodes and the agent profiles) and each project's settings (§12.2,
+`[integrate]`, `[review]`, `[cleanup]`, the clones and the project's
+profiles included) can be read and edited in the web board (§3.4) and the
+mods (§3.1), through the API (§13.3). The files stay the source of truth:
+the views are another way to write them (D?).
+
+**Writing a setting:**
+- Each change is validated exactly as the engine validates the file when it
+  loads it (§12, §13.1, §6.4 for profiles an effect uses), and refused as a
+  whole with its problems, each naming its setting, when it isn't valid.
+- It is written to the file the setting lives in: a global setting to
+  `config.toml`, a project's to its `project.toml`. Precedence (§12.2) is
+  unchanged; a view says where an effective value comes from (built-in,
+  global or project) and can set or remove the project's own value.
+- The write changes only the settings it names: the rest of the file keeps
+  its comments, order and layout. A setting removed goes with the comment on
+  its line; a new one goes at the end of its table, a new table at the end
+  of the file. Agent profiles are replaced as a whole (§12.2), so a profile
+  is written as one table.
+- Every write is committed to the data folder's history with the author
+  `human` (§5.6). `config.toml` lives outside the data folder, so the engine
+  keeps a copy of it at `config/config.toml` in the data folder and commits
+  that copy whenever `config.toml` changes, through the API (`human`) or by
+  hand (`manual`). The copy is for history only: the engine never reads it,
+  and writes it again when it differs from `config.toml`.
+- **Edits by hand stay possible.** The engine watches `config.toml` as it
+  watches the data folder (§5.6) and applies a valid hand edit as it would a
+  write through the API (below); an invalid one is reported in its status
+  (`invalid_files`, with the file's full path) and the engine keeps the
+  settings it had. `project.toml` is reloaded as before (§5.6).
+- **Conflicts:** every read of a file's settings carries its `version`, a
+  hash of the file's bytes, and every write sends the version it was based
+  on. When the file changed in between (a hand edit, another view), the
+  write is refused as a conflict and changes nothing; the answer carries the
+  file's current settings. The view then shows which of the settings being
+  edited changed underneath, with both values, and offers **Keep mine**
+  (send the edits again on the new version) or **Take theirs** (drop the
+  edits of those settings). Settings nobody is editing follow changes made
+  elsewhere while the view is open (the `settings` and `project` changes of
+  the feed, §13.1).
+- Before saving, a view shows the change: every setting that changes, old
+  and new value, and what the change needs (below). The engine computes this
+  without writing (`dry_run`, §13.3), so the view shows the engine's own
+  validation, field by field, before the save.
+
+**What a change needs.** The engine applies a change at once where it can:
+
+| Settings | Takes effect |
+|---|---|
+| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `keep_worktrees` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
+| Agent profiles, `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
+| A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
+| `allow_public_bind` | At the next start of the engine. |
+
+A setting that needs a restart is written, and the engine keeps running
+with the value it started with: `GET /v1/settings` and `/v1/health` list it
+under `restart_pending` with both values, and the views show a notice
+("Restart the engine to use the new `allow_public_bind`") with how to
+restart it on its node (§4.5: end its `board-engine` terminal and run
+`board engine start`, or restart the startup entry `install` wrote) until it
+has restarted. The views don't restart the engine themselves. A node being checked shows as "checking…" in the views
+(`check_pending`, §13.3). Adding a worker in the views doesn't add it to
+herdr-core: the node's page says to run `hc machine add` on the control
+node while its state is `unknown` (§13.3). A node can't be removed while
+runs are unfinished on it, and a node named by `default_node` (global or a
+project's) only together with that setting.
+
+**Stays in files.** These settings are shown in the views, read-only, with
+the file and line to change and why:
+
+| Setting | Why |
+|---|---|
+| `data_dir`, `worktree_root` | Paths the engine's data and the tickets' worktrees are under; changing one would leave them behind, and the engine doesn't move them (`board engine move` moves a whole setup, §4.5). |
+| `bind`, `tls_cert`, `tls_key` | The address and certificate the views reach the engine with: a wrong value would lock the views out of the engine they'd need to fix it. They need a restart, and the key file holds a secret. `board engine start` checks them before it starts the engine (§4.5). |
+| The human token, `sessions.json`, `client.toml` | Secrets, and the client's own settings on its own machine (§12.4, §13.2); never sent over the API. `board token rotate` replaces the token. |
+| Prompt template files (§12.3) | The views set a profile's `prompt` (`builtin:<name>` or a path, validated by §12.3), not the template's text. |
+| The global `workflow.toml` (§6.4) | The workflow editor edits a project's workflow (§3.1); the global one replaces the built-in workflow for every project and stays a file. |
+
+**Who may edit:** the human token, or on the web its session (§13.2,
+with the `Origin` check). A run token can neither read nor write the global
+settings, nor write a project's (403 `run_token_refused`); it still reads
+its own project (§13.3).
+
+**Elevated settings** ask for confirmation in the view before they are
+sent, and the engine refuses them without it (`confirm`, §13.3):
+`allow_public_bind`, and any change to the effective `sandbox` of a profile
+(setting it, or removing a project's profile so the global one applies).
+The permission sets of M16 join this list when they exist. The view's
+confirmation says what the setting allows: a public bind exposes the
+engine beyond the private network (§13.1, §15); a profile without a sandbox
+runs its agents with the node user's full access (§7.9).
+
 ---
 
 ## 13. API
@@ -3013,7 +3183,9 @@ and wait a second before reconnecting.
     `{ seq, at, kind: "draft", project, id }` when a draft appears, changes
     or goes (§9.1),
     `{ seq, at, kind: "inbox" }` when `runtime/inbox.json` changes (an item
-    dismissed, a notice raised or pruned); more kinds come with later
+    dismissed, a notice raised or pruned), `{ seq, at, kind: "settings" }`
+    when `config.toml` changes (§12.5) and `{ seq, at, kind: "nodes" }` when
+    a node check ends (§4.3); more kinds come with later
     milestones) and the view reloads it. Edits
     made by hand (§5.6) reach the feed like the engine's own changes.
     Without `since`, the long poll answers at once with the current cursor
@@ -3106,7 +3278,7 @@ and wait a second before reconnecting.
 | `GET /v1/inbox?project=` | Ranked inbox items |
 | `POST /v1/inbox/:id/dismiss` | Dismiss an informational item |
 | `GET /v1/projects` / `POST /v1/projects` | List / create projects |
-| `GET /v1/projects/:slug` / `PATCH` | Project settings |
+| `GET /v1/projects/:slug` / `PATCH` | Project settings (§12.5) |
 | `GET /v1/projects/:slug/workflow` / `PUT` | Effective workflow / replace the project's workflow (validated) |
 | `GET /v1/projects/:slug/board` | Columns, lanes and cards in display order |
 | `GET /v1/projects/:slug/tickets?status=&type=&q=` | Search tickets |
@@ -3123,6 +3295,9 @@ and wait a second before reconnecting.
 | `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
+| `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
+| `GET /v1/settings` / `PATCH` | Human token only: the global settings of `config.toml` / change them (§12.5) |
+| `GET /v1/settings/schema` | Every setting: where it lives, its type, default, how it takes effect, whether it can be edited and whether it is elevated (§12.5) |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `POST /v1/drafts` | Run token of a planning run: submit its draft (`board draft submit`) |
@@ -3136,12 +3311,62 @@ with the author `human`:
   `invalid_project`, an existing project folder a 409 `project_exists`, a
   key prefix another project uses a 409 `key_prefix_taken`, invalid
   settings a 400 `invalid_settings`.
-- `PATCH /v1/projects/:slug` takes a JSON merge patch (RFC 7396) of the
-  settings and answers `{ project }`. The `slug` and `key_prefix` can't
-  change (it names every ticket file). Settings that would make the
-  workflow invalid (an effect's profile removed) are a 400
-  `invalid_workflow`. The engine writes `project.toml` afresh, so comments in
-  it aren't kept.
+- `PATCH /v1/projects/:slug` takes `{ patch, version?, confirm?, dry_run? }`
+  as `PATCH /v1/settings` does (below), `patch` being a JSON merge patch
+  (RFC 7396) of the project's settings, and answers as that does with `{
+  project }` in place of `settings`. (For the CLI's sake, a body that is
+  only a merge patch, without `patch`, is taken as one, with no `version`.)
+  The `slug` and `key_prefix` can't change (it names every ticket file).
+  Settings that would make the workflow invalid (an effect's profile
+  removed) are a 400 `invalid_workflow`. The engine changes only the
+  settings the patch names and keeps the rest of `project.toml` as it is
+  written, comments included (§12.5).
+- `GET /v1/settings` answers `{ file, version, settings, effective, sources,
+  restart_pending }`: the path of `config.toml`, its version (§12.5), the
+  settings the file sets, the effective settings (with the built-in
+  defaults), where each effective value comes from (`builtin` or `global`,
+  by its dotted path), and the settings written but not yet in use, each
+  `{ setting, running, file }`. A missing `config.toml` reads as empty, with
+  the version `null`. With a project, `GET /v1/projects/:slug` answers the
+  same fields for its `project.toml` beside `project` (`sources` then also
+  name `project`); a run token reads `project` only.
+- `PATCH /v1/settings` takes `{ patch, version, confirm?, dry_run? }`:
+  `patch` is a JSON merge patch of the settings, in which a profile
+  (`agents.<name>`) or a node (`nodes.<name>`) given as an object replaces
+  that table as a whole and `null` removes it; `version` is the version the
+  edit is based on (`null` when there was no file, which the write then
+  creates). It answers as `GET` does, plus `changes`, each `{ setting, from,
+  to, takes_effect }` (`now`, `new_runs`, `node_check` or `restart`,
+  §12.5), and `checking`, the nodes now being checked.
+  - A version that isn't the file's current one is a 409
+    `settings_conflict` whose details are `{ version, settings }`, the
+    file's current ones; nothing changes.
+  - Settings that break §12 are a 400 `invalid_settings` whose
+    `details.problems` list `{ field, message }`, `field` the setting's
+    dotted path (`nodes.gpu-box.max_agents`); a setting that stays in files
+    (§12.5) is a 400 `not_editable` naming it; a profile an effect of a
+    project's workflow needs, removed, a 400 `invalid_workflow`.
+  - A change to an elevated setting (§12.5) whose dotted path isn't in
+    `confirm` is a 409 `confirmation_required` whose details list the
+    `settings` to confirm; nothing changes.
+  - Removing a node with unfinished runs is a 409 `node_in_use` with `{
+    node, runs }`.
+  - `dry_run: true` validates and answers as a write would, with `changes`
+    and the `diff` of the file's text (unified), and writes nothing; a
+    conflict, a problem or a missing confirmation answers as above.
+  - `config.toml` that is invalid on disk is a 409 `invalid_file`; the view
+    says to fix it by hand first.
+- `GET /v1/settings/schema` answers `{ settings }`, one entry per setting
+  of §12.1 and §12.2: `{ setting, file, type, values?, default, takes_effect,
+  editable, why_not?, elevated }`, `file` being `global`, `project` or
+  `both`, `setting` its dotted path with `<name>` for a node or profile
+  (`nodes.<name>.roles`), and `why_not` the reason a setting stays in files.
+  The views build their forms from it, so a setting the engine gains shows
+  up in them.
+- `POST /v1/nodes/check` (human token only) takes no body, checks every
+  node at once as the periodic check does (§4.3), readiness included, and
+  answers as `GET /v1/nodes` when the check has ended; a check already
+  running is joined.
 - `PUT /v1/projects/:slug/workflow` takes `{ workflow, moves? }`: the
   sections of a `workflow.toml` (§6.4) and, optionally, where the tickets of
   deleted states go, as the workflow editor chose (§3.1): an object from a
@@ -3285,6 +3510,10 @@ with the author `human`:
   with nothing checked, or that would make a cycle, is a 400
   `invalid_draft`. `DELETE /v1/drafts/:id` answers `{ id, deleted: true }`.
   An unknown draft is a 404.
+- The changing endpoints that take the human token refuse a run token
+  with a 403 `run_token_refused` unless §13.2 lists them for it; `GET
+  /v1/settings`, `GET /v1/settings/schema` and `POST /v1/nodes/check` are
+  for the human token (or a session) only.
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`.
@@ -3320,8 +3549,10 @@ the cause.
 ```
 
 `status` is `ok` with no problems and `degraded` otherwise; the engine runs
-either way. An invalid file's `path` is relative to the data folder, except
-the global `workflow.toml`'s (§5.6); `field` and `line` are given when known.
+either way. Beside `problems`, `restart_pending` lists the settings written
+but not yet in use (§12.5), as `GET /v1/settings` does; it isn't a problem
+and doesn't change the status. An invalid file's `path` is relative to the data folder, except
+the global `workflow.toml`'s (§5.6) and `config.toml`'s (§12.5); `field` and `line` are given when known.
 `node_reachability` is `unknown` (and `nodes_checked_at` `null`) until the
 nodes were first checked; `unreachable_nodes` is then empty but says nothing,
 and the status doesn't count it as a problem. `unreachable_nodes` also lists
@@ -3396,11 +3627,11 @@ up; the request doesn't change what `/v1/health` reports:
   "nodes": [
     { "node": "self", "roles": ["control", "worker"], "runtime": null, "max_agents": null,
       "reachable": true, "state": "connected", "message": null, "running_agents": 1, "ssh": null,
-      "ready": true, "problems": [], "warnings": [], "board_version": "0.10.2" },
+      "check_pending": false, "ready": true, "problems": [], "warnings": [], "board_version": "0.10.2" },
     { "node": "gpu-box", "roles": ["worker"], "runtime": "gpu-box", "max_agents": 4,
       "reachable": false, "state": "unreachable", "message": "machine gpu-box is unreachable: …",
       "running_agents": 0, "ssh": { "host": "gpu-box", "target": "dev@gpu-box", "via": false },
-      "ready": null, "problems": [], "warnings": [], "board_version": null }
+      "check_pending": false, "ready": null, "problems": [], "warnings": [], "board_version": null }
   ]
 }
 ```
@@ -3411,6 +3642,9 @@ doesn't know; `message` says what to do. `running_agents` counts live
 terminals with a `board.run` label; it is `null` on every node when the
 terminals couldn't be listed, and `running_agents_error` says why. `ssh`
 is how the control node reaches the worker, for `board nodes connect` (§7.10).
+`check_pending` (on every node) is `true` while a check of that node, after
+a change to its settings (§12.5) or `POST /v1/nodes/check`, hasn't
+answered; the views show it as "checking…".
 `ready` is whether a reachable worker can take runs (§4.3): `false` with
 its `problems` (and a `message` starting with "not ready:"), `null` for a
 node that isn't a worker, isn't reachable, or no check has looked at yet. `warnings` don't hold runs
@@ -3459,6 +3693,47 @@ schedule's own as `--cron`, `--timezone`, `--spawn-into`, `--enabled` and
 planning run; `board draft show <id>` prints a draft as a checkbox tree,
 `board draft accept <id>` accepts it (with `--file`, the edited tickets of
 that file), and `board draft discard <id>` discards it (§9.1).
+
+**Every action in the views (D?).** Each `board` command that acts on the
+board has a counterpart in both the web board (§3.4) and the mods (§3.1):
+
+| Command | Web board | Mods |
+|---|---|---|
+| `board project add` | Home: **New project**, under the pulse rows, opens the New project page | Settings view: New project; the board's project list |
+| `board ticket new` | Board: New ticket | Board: New ticket; palette "Board: new ticket" |
+| `board ticket show` | Ticket page | Ticket dialog |
+| `board ticket list` | Board: filter | Board: filter |
+| `board ticket edit` | Ticket: Details, Dependencies | Ticket dialog: Details, Dependencies |
+| `board ticket move` | Board: drag, or the card's **Move to…** | Board: drag |
+| `board plan` | Board: New from prompt | Board: New from prompt; palette "Board: new from prompt" |
+| `board draft show` / `accept` / `discard` | Draft page | Draft view |
+| `board schedule list` / `show` | Schedules page | Schedules view |
+| `board schedule new` / `edit` / `delete` | Schedules page: New schedule, the editor's Save and Delete | Schedules view: the same |
+| `board schedule enable` / `disable` | Schedules page: a schedule's switch | Schedules view: the same |
+| `board inbox` | Home | Inbox |
+| `board inbox dismiss` | Home: Dismiss | Inbox: Dismiss |
+| `board run restart` / `cancel` / `take-over` | Home and Ticket's Runs tab | Inbox and the ticket dialog's Runs tab |
+| `board attach` | Agent page | Go to agent |
+| `board workflow show` | Workflow page | Workflow editor |
+| `board workflow validate <project>` | Workflow page: the engine's problems with the workflow, from `/v1/health` | Workflow editor: its validation and the engine's problems |
+| `board engine status` | Settings: Engine | Settings view: Engine; the pulse drawer's connection dot |
+
+These have no counterpart in the views, and the parity test (M14) lists
+them as exceptions:
+
+| Command | Why not in the views |
+|---|---|
+| `board init`, `board engine start`, `board engine install`, `board engine move` | They make, start or move the engine; the views need a running engine to talk to, and these work on machines over SSH. |
+| `board nodes setup`, `board nodes connect` | They work over SSH on a worker, or on the client's own SSH configuration; the views reach only the engine. A node's problems in the views name the command to run (§4.3). |
+| `board token rotate` | A web session can't rotate the token (§13.2), and a mod would have to write the client's token file. |
+| `board mods install`, `board mods uninstall` | They change the Herdr app's own files on the client's machine. |
+| `board workflow validate --file` | It checks a local file that the engine hasn't seen. |
+| `board submit`, `board review submit`, `board draft submit`, `board ticket new --discovered-from` | For agent runs, with a run token (§13.2); never for the person. |
+
+A new `board` command gets a row in one of these tables in the same change.
+The views' settings pages (§12.5) also do what the CLI can't, so editing
+settings has no CLI command: the files stay the way to change them from a
+terminal.
 
 ---
 
