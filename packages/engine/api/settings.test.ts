@@ -187,7 +187,7 @@ function feed(): Change[] {
 async function gatewayNeedsBuilder(): Promise<string | null> {
   let { version } = await get<GlobalSettingsWrite>("/v1/settings");
   ({ version } = await patch<GlobalSettingsWrite>("/v1/settings", {
-    patch: { agents: { builder: { argv: ["build"], sandbox: "omac", task: "send" } } },
+    patch: { agents: { builder: { argv: ["claude"], sandbox: "omac", task: "send" } } },
     version,
   }));
   const workflow = structuredClone(store?.project("gateway")?.workflow);
