@@ -1,0 +1,365 @@
+/**
+ * The files guided setup writes (§4.6): SSH tunnel services (a systemd user
+ * unit or a launchd agent), the restricted `authorized_keys` lines their keys
+ * get, the `[nodes.<name>]` section of a worker, and the `PATH` line for
+ * `~/.bashrc`. Pure functions: what they return is shown to the person
+ * before anything is written.
+ */
+
+/** The engine's port when the config doesn't name one (§12.1). */
+export const DEFAULT_PORT = 7317;
+
+/** One forward of a tunnel: `listen` (`ip:port`) on one end, to `to` (`ip:port`) on the other. */
+export interface Forward {
+  listen: string;
+  to: string;
+}
+
+/** An SSH tunnel kept open by the service manager. */
+export interface Tunnel {
+  /** What the tunnel is for; names its service (`board-tunnel-<id>`). */
+  id: string;
+  /** Where ssh connects: a host, `user@host` or a `Host` of `~/.ssh/config`. */
+  host: string;
+  /** The private key, an absolute path. */
+  key: string;
+  /** `-L`: listens here, connects there. */
+  local: Forward[];
+  /** `-R`: listens there, connects here. */
+  remote: Forward[];
+}
+
+/** The service name of a tunnel: `board-tunnel-<id>` (systemd) or its launchd label. */
+export function tunnelService(id: string, os: string): string {
+  return os === "Darwin" ? `dev.herdr.board-tunnel.${id}` : `board-tunnel-${id}`;
+}
+
+/** Where a tunnel's service file goes, from the home folder. */
+export function tunnelServicePath(id: string, os: string): string {
+  return os === "Darwin"
+    ? `Library/LaunchAgents/${tunnelService(id, os)}.plist`
+    : `.config/systemd/user/${tunnelService(id, os)}.service`;
+}
+
+/** Where a tunnel's key goes, from the home folder. */
+export function tunnelKeyPath(id: string): string {
+  return `.ssh/board-tunnel-${id}`;
+}
+
+/**
+ * The ssh command line of a tunnel. It never asks anything (`BatchMode`),
+ * uses only its own key, fails when a forward can't be set up (so the service
+ * manager tries again), and notices a dead connection within about 90 s.
+ * Every listening address is explicit: sshd's `permitlisten` treats a
+ * forward without one (`localhost`) differently from `127.0.0.1`.
+ */
+export function tunnelArgv(tunnel: Tunnel, ssh: string): string[] {
+  checkId(tunnel.id);
+  const argv = [
+    ssh,
+    "-N",
+    "-i",
+    tunnel.key,
+    "-o",
+    "IdentitiesOnly=yes",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-o",
+    "ServerAliveInterval=30",
+    "-o",
+    "ServerAliveCountMax=3",
+  ];
+  for (const f of tunnel.local) argv.push("-L", `${checkAddress(f.listen)}:${checkAddress(f.to)}`);
+  for (const f of tunnel.remote) argv.push("-R", `${checkAddress(f.listen)}:${checkAddress(f.to)}`);
+  argv.push("--", checkHost(tunnel.host));
+  return argv;
+}
+
+/** The `PATH` a tunnel service runs with: ssh may need a `ProxyCommand` (`aws`, `cloudflared` …). */
+export function servicePath(os: string): string {
+  return os === "Darwin"
+    ? "%h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    : "%h/.local/bin:/usr/local/bin:/usr/bin:/bin";
+}
+
+/**
+ * The systemd user unit that keeps a tunnel open: restarted 10 s after it
+ * ends, however often (a laptop's network comes and goes).
+ */
+export function systemdTunnelUnit(tunnel: Tunnel, ssh: string, command: string): string {
+  const exec = tunnelArgv(tunnel, ssh).map(systemdQuote).join(" ");
+  return `# Written by \`${command}\` (spec §4.6). Keeps an SSH tunnel to ${tunnel.host} open.
+[Unit]
+Description=Herdr board SSH tunnel ${tunnel.id}
+StartLimitIntervalSec=0
+
+[Service]
+Environment=PATH=${servicePath("Linux")}
+ExecStart=${exec}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+/** The launchd agent that keeps a tunnel open: started at login, again 10 s after it ends. */
+export function launchdTunnelAgent(
+  tunnel: Tunnel,
+  ssh: string,
+  home: string,
+  command: string,
+): string {
+  const args = tunnelArgv(tunnel, ssh)
+    .map((a) => `    <string>${xmlEscape(a)}</string>`)
+    .join("\n");
+  const path = servicePath("Darwin").replace("%h", home);
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by ${xmlEscape(command)} (spec §4.6). Keeps an SSH tunnel to ${xmlEscape(tunnel.host)} open. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${tunnelService(tunnel.id, "Darwin")}</string>
+  <key>ProgramArguments</key>
+  <array>
+${args}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>${xmlEscape(path)}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+</dict>
+</plist>
+`;
+}
+
+/** The service file of a tunnel for the machine's OS. */
+export function tunnelServiceFile(
+  tunnel: Tunnel,
+  os: string,
+  ssh: string,
+  home: string,
+  command: string,
+): string {
+  return os === "Darwin"
+    ? launchdTunnelAgent(tunnel, ssh, home, command)
+    : systemdTunnelUnit(tunnel, ssh, command);
+}
+
+/**
+ * The shell lines that (re)start a tunnel's service after its file is written.
+ * Restarting an unchanged unit only reconnects the tunnel.
+ */
+export function startTunnelScript(id: string, os: string): string {
+  const service = tunnelService(id, os);
+  if (os === "Darwin") {
+    const plist = `"$HOME/${tunnelServicePath(id, os)}"`;
+    return `launchctl bootout "gui/$(id -u)/${service}" >/dev/null 2>&1
+launchctl bootstrap "gui/$(id -u)" ${plist}
+`;
+  }
+  return `systemctl --user daemon-reload
+systemctl --user enable ${service}.service >/dev/null 2>&1
+systemctl --user restart ${service}.service
+`;
+}
+
+/** What a tunnel's key may do on the machine it logs in to. */
+export interface KeyLimits {
+  /** `-L` destinations it may open (`ip:port`). */
+  open: string[];
+  /** `-R` addresses it may listen on (`ip:port`); none means it may not listen. */
+  listen: string[];
+  comment: string;
+}
+
+/**
+ * The `authorized_keys` line of a tunnel key: forwarding only, to and from
+ * the named loopback addresses, no shell, no command, no agent or X11
+ * forwarding, no terminal. sshd has no `permitlisten="none"`, so a key that
+ * must not listen at all may listen only on port 1 of the loopback address,
+ * which an unprivileged sshd child can't bind.
+ */
+export function restrictedKey(publicKey: string, limits: KeyLimits): string {
+  const key = checkPublicKey(publicKey);
+  const listen = limits.listen.length > 0 ? limits.listen : ["127.0.0.1:1"];
+  const options = [
+    "restrict",
+    "port-forwarding",
+    ...limits.open.map((a) => `permitopen="${checkAddress(a)}"`),
+    ...listen.map((a) => `permitlisten="${checkAddress(a)}"`),
+    'command="/bin/false"',
+  ];
+  return `${options.join(",")} ${key} ${checkComment(limits.comment)}`;
+}
+
+/**
+ * The `authorized_keys` line that lets the control node's herdr-core log in
+ * to a worker through the worker's tunnel: only from the loopback address,
+ * where the tunnel arrives; herdr-core needs a shell, so nothing else is
+ * restricted.
+ */
+export function tunnelLoginKey(publicKey: string, comment: string): string {
+  return `from="127.0.0.1,::1" ${checkPublicKey(publicKey)} ${checkComment(comment)}`;
+}
+
+/** Whether `authorized_keys` text holds `publicKey` (its type and key), with any options. */
+export function hasKey(authorizedKeys: string, publicKey: string): boolean {
+  const [type, blob] = checkPublicKey(publicKey).split(" ");
+  return authorizedKeys
+    .split("\n")
+    .some((line) =>
+      line.split(/\s+/).some((word, i, words) => word === type && words[i + 1] === blob),
+    );
+}
+
+/** A worker's section of the engine's config (§12.1). */
+export interface NodeSection {
+  name: string;
+  /** The machine in `hc machine ls` on the control node. */
+  runtime: string;
+  /** `engine_url`: the engine as the worker's agents reach it. */
+  engineUrl?: string;
+}
+
+export function nodeSection(section: NodeSection, command: string): string {
+  checkId(section.name);
+  const lines = [
+    `# Added by ${command} (spec §4.6).`,
+    `[nodes.${section.name}]`,
+    `roles = ["worker"]`,
+    `runtime = ${JSON.stringify(section.runtime)}`,
+  ];
+  if (section.engineUrl) lines.push(`engine_url = ${JSON.stringify(section.engineUrl)}`);
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * What `board nodes add` appends to the engine's config for a worker: its
+ * section, after a `[nodes.self]` one when the config declares no control
+ * node yet (a config that declares nodes must name exactly one; §12.1). The
+ * control node keeps its default roles, control and worker.
+ */
+export function nodeAddition(
+  config: string,
+  hasControl: boolean,
+  section: NodeSection,
+  command: string,
+): string {
+  const parts: string[] = [];
+  if (!hasControl) {
+    parts.push(
+      `# Added by ${command} (spec §4.6): the control node, as it was by default.\n[nodes.self]\nroles = ["control", "worker"]\n`,
+    );
+  }
+  parts.push(nodeSection(section, command));
+  const separator =
+    config === "" || config.endsWith("\n\n") ? "" : config.endsWith("\n") ? "\n" : "\n\n";
+  return `${separator}${parts.join("\n")}`;
+}
+
+/** Whether a config's text has a `[nodes.<name>]` section. */
+export function hasNodeSection(config: string, name: string): boolean {
+  const quoted = `\\[nodes\\.(?:${escapeRegExp(name)}|"${escapeRegExp(name)}")\\]`;
+  return new RegExp(`^\\s*${quoted}\\s*(#.*)?$`, "m").test(config);
+}
+
+/** The line that puts `~/.local/bin` on the `PATH` of non-interactive shells too. */
+export const PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"  # added by board (spec §4.6)';
+
+/**
+ * `~/.bashrc` with {@link PATH_LINE} at its top, above the line that returns
+ * early for non-interactive shells (Ubuntu's does); unchanged if it has it.
+ */
+export function withPathLine(bashrc: string): string {
+  if (bashrc.split("\n").some((line) => line.trim() === PATH_LINE)) return bashrc;
+  return `${PATH_LINE}\n${bashrc}`;
+}
+
+/**
+ * The loopback port on the control node where a worker's tunnel brings its
+ * SSH server: from the worker's name, so running setup again picks the same
+ * one; 20000 to 29999.
+ */
+export function tunnelPort(name: string): number {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(name)) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return 20000 + (hash % 10000);
+}
+
+/** A tunnel id or node name: it goes into file, service and TOML names. */
+function checkId(id: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
+    throw new Error(`${JSON.stringify(id)} isn't a name: use letters, digits, _ and -`);
+  }
+  return id;
+}
+
+/** An `ip:port` forward end: only IPv4 addresses and `localhost` are written. */
+function checkAddress(address: string): string {
+  if (!/^(?:\d{1,3}(?:\.\d{1,3}){3}|localhost):\d{1,5}$/.test(address)) {
+    throw new Error(`${JSON.stringify(address)} isn't an ip:port address`);
+  }
+  return address;
+}
+
+function checkHost(host: string): string {
+  if (!/^[A-Za-z0-9._@:[\]-]+$/.test(host) || host.startsWith("-")) {
+    throw new Error(`${JSON.stringify(host)} isn't an SSH host`);
+  }
+  return host;
+}
+
+/** `type base64` of a public key, without its comment; refuses anything else. */
+function checkPublicKey(publicKey: string): string {
+  const [type, blob] = publicKey.trim().split(/\s+/);
+  if (
+    !type ||
+    !blob ||
+    !/^(ssh|ecdsa|sk)-[A-Za-z0-9@.-]+$/.test(type) ||
+    !/^[A-Za-z0-9+/=]+$/.test(blob)
+  ) {
+    throw new Error("that isn't an SSH public key");
+  }
+  return `${type} ${blob}`;
+}
+
+function checkComment(comment: string): string {
+  if (!/^[A-Za-z0-9 ._@-]+$/.test(comment))
+    throw new Error(`bad key comment ${JSON.stringify(comment)}`);
+  return comment;
+}
+
+/** Quotes one word for a systemd `ExecStart=` line. */
+function systemdQuote(word: string): string {
+  const escaped = word.replaceAll("%", "%%");
+  return /^[A-Za-z0-9_./:=@%+-]+$/.test(word)
+    ? escaped
+    : `"${escaped.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+function xmlEscape(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

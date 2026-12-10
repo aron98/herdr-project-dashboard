@@ -80,7 +80,18 @@ export interface NodesServiceOptions {
   readyTtlMs?: number;
   /** Called with errors of the periodic check. Logs to stderr by default. */
   onError?: (error: unknown) => void;
+  /** What the workers' agents need, looked at by `board nodes check` there (§4.6). */
+  agentCheck?: AgentCheck;
 }
+
+/** The global config's `worktree_root` and its agents' commands, for `board nodes check`. */
+export interface AgentCheck {
+  worktreeRoot: string;
+  agents: string[];
+}
+
+/** How far a worker's clock may be off the control node's before it is a warning, in s. */
+export const CLOCK_SKEW_S = 60;
 
 export class NodesService {
   private last: NodesResponse | undefined;
@@ -95,6 +106,7 @@ export class NodesService {
   private readonly readyTtlMs: number;
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
+  private readonly agentCheck: AgentCheck | undefined;
 
   constructor(
     readonly topology: Topology,
@@ -104,6 +116,7 @@ export class NodesService {
     this.now = options.now ?? (() => new Date());
     this.readyTtlMs = options.readyTtlMs ?? 5 * 60_000;
     this.onError = options.onError ?? ((error) => console.error("node check:", error));
+    this.agentCheck = options.agentCheck;
   }
 
   /**
@@ -231,7 +244,10 @@ export class NodesService {
     const now = this.now().getTime();
     const cached = this.readiness.get(spec.name);
     if (cached?.result.ready === true && now - cached.at < this.readyTtlMs) return cached.result;
-    const result = await checkReadiness(this.runtime, spec);
+    const result = await checkReadiness(this.runtime, spec, {
+      now: this.now,
+      ...(this.agentCheck ? { agentCheck: this.agentCheck } : {}),
+    });
     this.readiness.set(spec.name, { at: now, result });
     return result;
   }
@@ -298,8 +314,11 @@ export const READINESS_CHECK = "board-node-check";
 /**
  * Looks for what runs need on the node, with the environment herdr-core
  * runs programs with there: `board` on the `PATH` (and that it runs), and
- * git's `user.name` and `user.email` unless `$1` is `skip-git`. Prints one
- * `key=value` line per finding; `problem=` lines hold runs back, and
+ * git's `user.name` and `user.email` unless `$1` is `skip-git`; the clock
+ * (`clock=`, seconds since 1970); and with `$2` (`worktree_root`) and `$3`
+ * (agent commands, comma-separated), what `board nodes check` finds there
+ * (`agent_check=`, its JSON; an older `board` without it prints nothing).
+ * Prints one `key=value` line per finding; `problem=` lines hold runs back, and
  * output with neither a `problem=` nor a `board_version=` line means the
  * check didn't run as it should, so the node isn't ready either.
  */
@@ -317,6 +336,11 @@ if [ "$1" != skip-git ]; then
   e=$(git config --get user.email 2>/dev/null)
   if [ -z "$n" ] || [ -z "$e" ]; then echo problem=git_identity; fi
 fi
+echo "clock=$(date +%s)"
+if [ -n "$b" ] && [ -n "$2" ]; then
+  c=$("$b" --json nodes check --worktree-root "$2" --agent "$3" 2>/dev/null | tail -n 1)
+  case "$c" in "{"*) printf 'agent_check=%s\\n' "$c" ;; esac
+fi
 `;
 
 /**
@@ -326,9 +350,19 @@ fi
  * another version than the engine's is a warning. A check that can't run is
  * a problem too, so no run starts on a node nobody could look at.
  */
-export async function checkReadiness(runtime: NodeRuntime, spec: NodeSpec): Promise<NodeReadiness> {
+export async function checkReadiness(
+  runtime: NodeRuntime,
+  spec: NodeSpec,
+  options: { now?: () => Date; agentCheck?: AgentCheck } = {},
+): Promise<NodeReadiness> {
   const argv = ["sh", "-c", READINESS_SCRIPT, READINESS_CHECK];
+  const agents = options.agentCheck?.agents.filter((a) => a !== "") ?? [];
   if (spec.gitAuthor) argv.push("skip-git");
+  if (options.agentCheck && agents.length > 0) {
+    if (!spec.gitAuthor) argv.push("git");
+    argv.push(options.agentCheck.worktreeRoot, [...new Set(agents)].join(","));
+  }
+  const asked = (options.now ?? (() => new Date()))().getTime();
   let output: string;
   try {
     const result = await runtime.exec(spec.name, argv, { timeoutSeconds: 30 });
@@ -390,7 +424,32 @@ export async function checkReadiness(runtime: NodeRuntime, spec: NodeSpec): Prom
       `board on ${spec.name} is version ${version}, the engine ${ENGINE_VERSION}; update it ${control ? "on the control machine" : "with board nodes setup"}`,
     );
   }
+  const clock = Number(facts.get("clock"));
+  if (facts.has("clock") && Number.isFinite(clock)) {
+    const skew = Math.round(clock - asked / 1000);
+    if (Math.abs(skew) > CLOCK_SKEW_S) {
+      warnings.push(
+        `the clock on ${spec.name} is ${Math.abs(skew)} s ${skew > 0 ? "ahead of" : "behind"} the control node's, and agents on signed connections (Amazon Bedrock) fail with a skewed clock; turn on time sync there (timedatectl set-ntp true, or Date & Time settings on macOS)`,
+      );
+    }
+  }
+  for (const finding of agentFindings(facts.get("agent_check"))) {
+    warnings.push(`on ${spec.name}: ${finding}`);
+  }
   return { ready: problems.length === 0, problems, warnings, board_version: version };
+}
+
+/** The problems `board nodes check` found, from its JSON; none when it printed none. */
+function agentFindings(json: string | undefined): string[] {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json) as { findings?: { ok?: unknown; message?: unknown }[] };
+    return (parsed.findings ?? [])
+      .filter((f) => f.ok === false && typeof f.message === "string")
+      .map((f) => f.message as string);
+  } catch {
+    return [];
+  }
 }
 
 function notReady(problems: string[]): NodeReadiness {

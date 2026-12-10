@@ -1,0 +1,378 @@
+/**
+ * `board setup` (§4.6): the guided first step on the person's machine. It
+ * asks where the engine runs (here, or an always-on machine over SSH) and
+ * how workers and this machine reach it (the same network, Tailscale, or SSH
+ * tunnels), then installs and starts the engine and writes `client.toml`.
+ *
+ * - Here: creates the config with the address to listen on (asked first),
+ *   lays out the data folder (`board init`) and starts the engine (`board
+ *   engine start`); `client.toml` gets the address when it isn't the default.
+ * - On a machine over SSH: with tunnels, first a key on this machine that
+ *   may only reach the engine's port there (its restricted line in the
+ *   machine's `authorized_keys`, asked first) and a service that keeps the
+ *   tunnel open; then `board engine install`, which writes `client.toml`.
+ *
+ * Workers come next, one `board nodes add` each. Every change is shown first
+ * and made only with a yes (`--yes` agrees to all).
+ */
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
+import { join } from "node:path";
+import { CONFIG_DEFAULTS } from "@herdr-board/core";
+import { expandHome, loadGlobalConfig, resolveBind } from "@herdr-board/engine/main";
+import { parseArgs, positionals, UsageError } from "../args.ts";
+import { CliError } from "../client.ts";
+import type { CliContext } from "../context.ts";
+import { type Asker, askerFor } from "../setup/ask.ts";
+import {
+  DEFAULT_PORT,
+  restrictedKey,
+  startTunnelScript,
+  type Tunnel,
+  tunnelKeyPath,
+  tunnelServiceFile,
+  tunnelServicePath,
+} from "../setup/files.ts";
+import { facts, type Host, LocalHost, SshHost, writeFileScript } from "../setup/hosts.ts";
+import { engineCommand, initCommand } from "./engine.ts";
+import { checkNodeName, engineInstall, shQuote, why } from "./engine-install.ts";
+import { spawnExec } from "./nodes.ts";
+
+export const SETUP_GUIDE_USAGE = `Usage: board setup [--engine here|<ssh-host>] [--reach network|tailscale|tunnel]
+                   [--bind <ip:port>] [--bin <path>] [--yes]
+
+Sets up the engine, guided (spec §4.6). It asks where the engine runs and how
+workers and this machine reach it, then installs and starts it and writes
+~/.config/herdr-board/client.toml. Add workers next: board nodes add. Every
+change is shown first and made only if you agree.
+
+--engine  here (this machine), or the SSH host of an always-on machine (a
+          host, user@host or a Host from ~/.ssh/config; it must log in with
+          a key).
+--reach   How workers and this machine reach the engine: network (a private
+          network; a LAN address needs tls_cert and tls_key, spec §13.1),
+          tailscale (the engine listens on the machine's Tailscale address),
+          or tunnel (the engine listens on 127.0.0.1; each machine keeps an
+          SSH tunnel to it).
+--bind    Where the engine listens (default: from --reach).
+--bin     The engine binary for the machine (see board engine install).
+--yes     Make every change without asking.`;
+
+const COMMAND = "board setup";
+const REACHES = ["network", "tailscale", "tunnel"] as const;
+type Reach = (typeof REACHES)[number];
+/** The first line of a `client.toml` setup wrote for an engine here. */
+export const SETUP_CLIENT_HEADER = "# Written by board setup (spec §4.6, §12.4).";
+
+export async function setupCommand(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, {
+    engine: "string",
+    reach: "string",
+    bind: "string",
+    bin: "path",
+    yes: "boolean",
+  });
+  positionals(args, [], SETUP_GUIDE_USAGE);
+  const asker = askerFor(context, args.booleans.has("yes"));
+  const { say } = asker;
+
+  const where =
+    args.strings.get("engine") ??
+    (await asker.text(
+      "Where does the engine run? here (this machine), or the SSH host of an always-on machine [here]:",
+      "here",
+    )) ??
+    "here";
+  const here = where === "here";
+  if (!here) checkNodeName(where, "--engine");
+  const reachAnswer =
+    args.strings.get("reach") ??
+    (await asker.text(
+      `How do workers${here ? "" : " and this machine"} reach it? network, tailscale or tunnel [${here ? "network" : "tunnel"}]:`,
+      here ? "network" : "tunnel",
+    ));
+  const reach = REACHES.find((r) => r === reachAnswer);
+  if (!reach) throw new UsageError(`--reach is network, tailscale or tunnel, not ${reachAnswer}`);
+  const host: Host = here
+    ? new LocalHost(context.exec ?? spawnExec)
+    : new SshHost(where, context.exec ?? spawnExec);
+  const bind = await chooseBind(args.strings.get("bind"), reach, host, here, asker, context);
+  say(`The engine: ${here ? "this machine" : where}, listening on ${bind} (${reach})`);
+
+  const code = here
+    ? await setUpHere(bind, reach, asker, context)
+    : await setUpThere(
+        where,
+        host as SshHost,
+        bind,
+        reach,
+        args.strings.get("bin"),
+        asker,
+        context,
+      );
+  if (code !== 0) return code;
+  say(
+    `\nNext, add each worker: board nodes add <name> ${reach === "tunnel" ? "--tunnel (run it on the worker, or with --ssh <worker>)" : "--ssh <worker>"}; then check everything with board doctor.`,
+  );
+  if (asker.todo.length > 0) say(`${asker.todo.length} step(s) left to do by hand (above).`);
+  return 0;
+}
+
+/** The address the engine listens on: `--bind`, else what `reach` implies. */
+async function chooseBind(
+  given: string | undefined,
+  reach: Reach,
+  host: Host,
+  here: boolean,
+  asker: Asker,
+  context: CliContext,
+): Promise<string> {
+  if (given !== undefined) return given;
+  if (reach === "tunnel") return CONFIG_DEFAULTS.bind;
+  if (here) {
+    // An engine that runs here may keep the config it has.
+    try {
+      const global = await loadGlobalConfig(context.configDir);
+      if (global.bind && global.bind !== CONFIG_DEFAULTS.bind) return global.bind;
+    } catch {}
+  }
+  if (reach === "tailscale") {
+    const found = await host.run("tailscale ip -4 2>/dev/null | head -n 1\n");
+    const ip = found.stdout.trim();
+    if (found.code === 0 && isIP(ip) === 4) return `${ip}:${DEFAULT_PORT}`;
+    const answer = await asker.text(
+      `Couldn't ask Tailscale on ${host.name} for its address (tailscale ip -4). The engine's Tailscale address and port (100.x.y.z:${DEFAULT_PORT}):`,
+    );
+    if (!answer) throw new CliError("the engine needs an address to listen on: pass --bind");
+    return answer;
+  }
+  const answer = await asker.text(
+    `The engine's address on the private network, with a port (for example 192.168.1.10:${DEFAULT_PORT}; a LAN address needs tls_cert and tls_key in the config):`,
+  );
+  if (!answer) throw new CliError("the engine needs an address to listen on: pass --bind");
+  return answer;
+}
+
+/** The engine on this machine: config, data folder, start, `client.toml`. */
+async function setUpHere(
+  bind: string,
+  reach: Reach,
+  asker: Asker,
+  context: CliContext,
+): Promise<number> {
+  const { say } = asker;
+  const configPath = join(context.configDir, "config.toml");
+  const existing = await readOptional(configPath);
+  if (existing === undefined) {
+    try {
+      resolveBind(bind, { tls: false });
+    } catch (error) {
+      throw new CliError(
+        `${(error as Error).message}\nWrite ${configPath} with bind = ${JSON.stringify(bind)}, tls_cert and tls_key first (spec §12.1, §13.1), then run board setup again.`,
+      );
+    }
+    const text =
+      "# The board's global config (spec §12.1), written by board setup.\n" +
+      "# Every other setting has its default.\n" +
+      `data_dir = ${JSON.stringify(CONFIG_DEFAULTS.data_dir)}\n` +
+      `bind = ${JSON.stringify(bind)}\n`;
+    say(`The engine's config, ${configPath}:`);
+    if (!(await asker.confirm(`Create it?`, text, `create ${configPath} as shown`))) return 1;
+    await mkdir(context.configDir, { recursive: true });
+    await writeFile(configPath, text, { flag: "wx" });
+  } else {
+    const global = await loadGlobalConfig(context.configDir);
+    const configured = global.bind ?? CONFIG_DEFAULTS.bind;
+    if (configured !== bind) {
+      throw new CliError(
+        `${configPath} has bind = ${JSON.stringify(configured)}; set it to ${JSON.stringify(bind)} there, or run board setup --bind ${configured}`,
+      );
+    }
+    say(`Kept ${configPath} (bind = ${configured}).`);
+  }
+
+  let code = await initCommand([], { ...context, json: false, out: say });
+  if (code !== 0) return code;
+  code = await engineCommand(["start"], { ...context, json: false, out: say });
+  if (code !== 0) return code;
+
+  // client.toml: only when the engine isn't at the default address.
+  if (bind !== CONFIG_DEFAULTS.bind) {
+    const global = await loadGlobalConfig(context.configDir);
+    const scheme = global.tls_cert ? "https" : "http";
+    const url = `${scheme}://${bind}`;
+    const clientPath = join(context.configDir, "client.toml");
+    const text = `${SETUP_CLIENT_HEADER}\nurl = ${JSON.stringify(url)}\n`;
+    const current = await readOptional(clientPath);
+    if (current === text) {
+      say(`Kept ${clientPath} (url = ${url}).`);
+    } else if (
+      await asker.confirm(
+        `${current === undefined ? "Write" : "Replace"} ${clientPath} so this machine's board and the mods use ${url}?`,
+        text,
+        `write ${clientPath} with url = "${url}"`,
+      )
+    ) {
+      await writeFile(clientPath, text);
+      say(`Wrote ${clientPath}.`);
+    }
+  }
+  if (reach === "tunnel") {
+    say(
+      "Workers reach this engine through SSH tunnels to this machine: it needs an SSH server they can log in to (board nodes add --tunnel sets up each).",
+    );
+  }
+  return 0;
+}
+
+/** The engine on another machine: this machine's tunnel to it, then `board engine install`. */
+async function setUpThere(
+  node: string,
+  host: SshHost,
+  bind: string,
+  reach: Reach,
+  bin: string | undefined,
+  asker: Asker,
+  context: CliContext,
+): Promise<number> {
+  const port = Number(bind.slice(bind.lastIndexOf(":") + 1)) || DEFAULT_PORT;
+  let url: string | undefined;
+  if (reach === "tunnel") {
+    url = `http://127.0.0.1:${port}`;
+    await clientTunnel(node, host, port, asker, context);
+  }
+  const install = [
+    "--on",
+    node,
+    "--bind",
+    bind,
+    ...(url ? ["--url", url] : []),
+    ...(bin ? ["--bin", expandHome(bin, context.home)] : []),
+  ];
+  asker.say(
+    `Next: board engine install ${install.join(" ")}\n` +
+      `It copies the engine to ${node} (~/.local/bin/board-engine), creates its config there if missing, adds a startup entry, starts it, copies the token here and writes client.toml.`,
+  );
+  if (
+    !(await asker.confirm(
+      `Install the engine on ${node}?`,
+      undefined,
+      `board engine install ${install.join(" ")}`,
+    ))
+  ) {
+    return 0;
+  }
+  return engineInstall(install, { ...context, json: false, out: asker.say });
+}
+
+/**
+ * This machine's tunnel to the engine's machine: a key that may only reach
+ * the engine's port there, and a service that keeps the tunnel open.
+ */
+async function clientTunnel(
+  node: string,
+  host: SshHost,
+  port: number,
+  asker: Asker,
+  context: CliContext,
+): Promise<void> {
+  const { say } = asker;
+  const local = new LocalHost(context.exec ?? spawnExec);
+  const os = (context.platform ?? process.platform) === "darwin" ? "Darwin" : "Linux";
+  const id = "engine";
+  const keyPath = tunnelKeyPath(id);
+  const mine = facts(
+    await local.sh(
+      `k="$HOME/${keyPath}"
+mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+[ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C "board-tunnel client" -f "$k"
+echo "pub=$(cat "$k.pub")"
+echo "ssh=$(command -v ssh || true)"
+`,
+      "making the tunnel's key",
+    ),
+  );
+  const publicKey = mine.get("pub") ?? "";
+  const ssh = mine.get("ssh") || "/usr/bin/ssh";
+  const line = restrictedKey(publicKey, {
+    open: [`127.0.0.1:${port}`],
+    listen: [],
+    comment: "board-tunnel client",
+  });
+  const authorized = await host.run('cat "$HOME/.ssh/authorized_keys" 2>/dev/null || true\n');
+  if (authorized.code !== 0) {
+    throw new CliError(
+      `can't run commands on ${node} over SSH: ${why(authorized)}\nboard setup logs in with a key (for example: ssh-copy-id ${node}).`,
+    );
+  }
+  const blob = publicKey.split(/\s+/)[1] as string;
+  if (authorized.stdout.includes(blob)) {
+    say(`~/.ssh/authorized_keys on ${node} has this machine's tunnel key already.`);
+  } else {
+    say(
+      `~/.ssh/authorized_keys on ${node} needs this line, which lets this machine's tunnel key only reach the engine at 127.0.0.1:${port} there:`,
+    );
+    if (
+      await asker.confirm(
+        `Add it to ~/.ssh/authorized_keys on ${node}?`,
+        line,
+        `add this line to ~/.ssh/authorized_keys on ${node}: ${line}`,
+      )
+    ) {
+      await host.sh(
+        `mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"\nprintf '%s\\n' ${shQuote(line)} >> "$HOME/.ssh/authorized_keys"\nchmod 600 "$HOME/.ssh/authorized_keys"\n`,
+        "changing authorized_keys",
+      );
+      say("Added it.");
+    }
+  }
+  const home = (await local.sh('echo "$HOME"\n', "asking the home folder")).trim();
+  const tunnel: Tunnel = {
+    id,
+    host: node,
+    key: `${home}/${keyPath}`,
+    local: [{ listen: `127.0.0.1:${port}`, to: `127.0.0.1:${port}` }],
+    remote: [],
+  };
+  const file = tunnelServiceFile(tunnel, os, ssh, home, COMMAND);
+  const path = tunnelServicePath(id, os);
+  // Unchanged, or a tunnel board nodes add made here (this machine is a
+  // worker too), which forwards the engine already: kept.
+  const current = await readOptional(join(home, path));
+  if (current === file) {
+    say(`Kept ~/${path}: it is this tunnel already.`);
+    return;
+  }
+  if (current?.includes(`127.0.0.1:${port}:127.0.0.1:${port}`) && current.includes(" -R ")) {
+    say(`Kept ~/${path}: its tunnel reaches the engine at 127.0.0.1:${port} already.`);
+    return;
+  }
+  say(`The tunnel's ${os === "Darwin" ? "launchd agent" : "systemd user unit"}, ~/${path}:`);
+  if (
+    await asker.confirm(
+      "Write it and start the tunnel?",
+      file,
+      `write ~/${path} as shown, then: ${startTunnelScript(id, os).trim().replaceAll("\n", "; ")}`,
+    )
+  ) {
+    // The first login accepts the machine's host key, so the service never has to ask.
+    await local.run(
+      `"${ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -- ${shQuote(node)} true\n`,
+      { timeoutMs: 60_000 },
+    );
+    await local.sh(
+      `${writeFileScript(path, file, "644")}${startTunnelScript(id, os)}`,
+      "starting the tunnel",
+    );
+    say(`The tunnel runs: 127.0.0.1:${port} here reaches the engine on ${node}.`);
+  }
+}
+
+async function readOptional(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}

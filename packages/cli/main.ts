@@ -20,16 +20,20 @@ import {
   WORKFLOW_USAGE,
   workflowCommand,
 } from "./commands/board.ts";
+import { DOCTOR_USAGE, doctorCommand } from "./commands/doctor.ts";
 import { DRAFT_USAGE, draftCommand, PLAN_USAGE, planCommand } from "./commands/draft.ts";
 import { ENGINE_USAGE, engineCommand, INIT_USAGE, initCommand } from "./commands/engine.ts";
 import { INSTALL_USAGE } from "./commands/engine-install.ts";
 import { MOVE_USAGE } from "./commands/engine-move.ts";
 import { MODS_USAGE, modsCommand } from "./commands/mods.ts";
 import { NODES_USAGE, nodesCommand } from "./commands/nodes.ts";
+import { ADD_USAGE } from "./commands/nodes-add.ts";
+import { CHECK_USAGE } from "./commands/nodes-check.ts";
 import { SETUP_USAGE } from "./commands/nodes-setup.ts";
 import { REVIEW_USAGE, reviewCommand } from "./commands/review.ts";
 import { RUN_USAGE, runCommand } from "./commands/run.ts";
 import { SCHEDULE_USAGE, scheduleCommand } from "./commands/schedule.ts";
+import { SETUP_GUIDE_USAGE, setupCommand } from "./commands/setup.ts";
 import { SUBMIT_USAGE, submitCommand } from "./commands/submit.ts";
 import { TOKEN_USAGE, tokenCommand } from "./commands/token.ts";
 import type { CliContext } from "./context.ts";
@@ -37,6 +41,8 @@ import type { CliContext } from "./context.ts";
 export const USAGE = `Usage: board [--json] <command> …
 
 Commands:
+  setup                      Set up the engine, guided: where it runs, how it's reached
+  doctor                     Check the setup and say what to fix
   init                       Create the config and the data folder
   engine start | status      Run the engine as a herdr-core terminal; report on it
   engine install --on <node> Put the engine on an always-on node; connect to it
@@ -51,6 +57,8 @@ Commands:
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
   attach <KEY>               The ticket's agent terminal here (ctrl+\\ detaches)
   run restart | cancel | take-over <run|KEY>  Act on a run, or a ticket's latest
+  nodes add <name> --ssh <target> | --tunnel  Add a worker, guided
+  nodes check                What this machine's agents lack (login, trust)
   nodes connect              Show the workers' agents in the Herdr app here
   nodes setup --on <host>    Put board on a worker; check what its runs need
   review submit <KEY> --file …  Submit a review (a review run's agent)
@@ -83,6 +91,8 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   review: reviewCommand,
   mods: modsCommand,
   token: tokenCommand,
+  setup: setupCommand,
+  doctor: doctorCommand,
 };
 
 /**
@@ -128,7 +138,12 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   submit: { usage: SUBMIT_USAGE },
   attach: { usage: ATTACH_USAGE },
   run: { usage: RUN_USAGE, subcommands: subs(["restart", "cancel", "take-over"], RUN_USAGE) },
-  nodes: { usage: NODES_USAGE, subcommands: { connect: NODES_USAGE, setup: SETUP_USAGE } },
+  nodes: {
+    usage: NODES_USAGE,
+    subcommands: { add: ADD_USAGE, check: CHECK_USAGE, connect: NODES_USAGE, setup: SETUP_USAGE },
+  },
+  setup: { usage: SETUP_GUIDE_USAGE },
+  doctor: { usage: DOCTOR_USAGE },
   plan: { usage: PLAN_USAGE },
   draft: {
     usage: DRAFT_USAGE,
@@ -167,6 +182,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.startTimeoutMs !== undefined ? { startTimeoutMs: options.startTimeoutMs } : {}),
     ...(options.startPollMs !== undefined ? { startPollMs: options.startPollMs } : {}),
     ...(options.ask ? { ask: options.ask } : {}),
+    ...(options.prompt ? { prompt: options.prompt } : {}),
     ...(options.herdrApp ? { herdrApp: options.herdrApp } : {}),
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
     ...(options.cloneWaitMs !== undefined ? { cloneWaitMs: options.cloneWaitMs } : {}),
@@ -227,7 +243,13 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
  * The command options that take no value (`boolean` in args.ts), of every
  * command; `flags.test.ts` checks that none is missing.
  */
-export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["--yes", "--ask-again", "--no-check"]);
+export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set([
+  "--yes",
+  "--ask-again",
+  "--no-check",
+  "--tunnel",
+  "--trust",
+]);
 
 /**
  * Takes `--json`, `--help` and `-h` out of `argv` wherever a command would

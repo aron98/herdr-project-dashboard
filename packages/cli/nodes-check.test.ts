@@ -1,0 +1,152 @@
+/**
+ * `board nodes check` (§4.6): an agent's command, Claude Code's login and
+ * its trust of `worktree_root`, looked at in a temporary home folder.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkWorker, trustedFolder, trustWorktreeRoot } from "./commands/nodes-check.ts";
+import { main } from "./main.ts";
+
+let home: string;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "board-check-"));
+});
+
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+
+const options = (extra: Partial<Parameters<typeof checkWorker>[0]> = {}) => ({
+  home,
+  env: {},
+  worktreeRoot: "~/.herdr-board/worktrees",
+  agents: ["claude"],
+  which: (command: string) => (command === "claude" ? "/usr/bin/claude" : null),
+  ...extra,
+});
+
+async function claudeJson(value: unknown): Promise<void> {
+  await writeFile(join(home, ".claude.json"), JSON.stringify(value));
+}
+
+describe("checkWorker", () => {
+  test("an agent missing from the PATH is a problem, and nothing more is asked of it", async () => {
+    const findings = await checkWorker(options({ agents: ["codex"] }));
+    expect(findings).toEqual([
+      {
+        check: "agent codex",
+        ok: false,
+        message: expect.stringContaining("codex isn't on the PATH here"),
+      },
+    ]);
+  });
+
+  test("claude without a login or trust: two problems, saying what to do", async () => {
+    const findings = await checkWorker(options());
+    expect(findings.map((f) => [f.check, f.ok])).toEqual([
+      ["agent claude", true],
+      ["login claude", false],
+      ["trust claude", false],
+    ]);
+    expect(findings[1]?.message).toContain("run claude once and log in (/login)");
+    expect(findings[2]?.message).toContain(`doesn't trust ${home}/.herdr-board/worktrees`);
+    expect(findings[2]?.message).toContain("board nodes check --trust");
+  });
+
+  test("a login is its credentials file, an API key, Bedrock in its settings or its account", async () => {
+    const login = async () => (await checkWorker(options()))[1];
+    await mkdir(join(home, ".claude"));
+    await writeFile(join(home, ".claude", ".credentials.json"), "{}");
+    expect(await login()).toMatchObject({
+      ok: true,
+      message: expect.stringContaining(".credentials.json"),
+    });
+    await rm(join(home, ".claude", ".credentials.json"));
+    expect((await checkWorker(options({ env: { ANTHROPIC_API_KEY: "k" } })))[1]?.ok).toBe(true);
+    await writeFile(
+      join(home, ".claude", "settings.json"),
+      JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } }),
+    );
+    expect(await login()).toMatchObject({ ok: true, message: expect.stringContaining("BEDROCK") });
+    await rm(join(home, ".claude", "settings.json"));
+    await claudeJson({ oauthAccount: { emailAddress: "dev@example.com" } });
+    expect((await login())?.ok).toBe(true);
+  });
+
+  test("trust of worktree_root or a folder above it counts", async () => {
+    await claudeJson({
+      projects: { [join(home, ".herdr-board")]: { hasTrustDialogAccepted: true } },
+    });
+    expect((await checkWorker(options()))[2]).toMatchObject({ ok: true });
+    await claudeJson({
+      projects: { [join(home, ".herdr-board")]: { hasTrustDialogAccepted: false } },
+    });
+    expect((await checkWorker(options()))[2]).toMatchObject({ ok: false });
+  });
+});
+
+describe("trustWorktreeRoot", () => {
+  test("adds the trust, keeps everything else, and changes nothing the second time", async () => {
+    await claudeJson({ numStartups: 3, projects: { "/srv/x": { allowedTools: ["a"] } } });
+    expect(await trustWorktreeRoot(home, "~/.herdr-board/worktrees")).toBe(true);
+    const config = JSON.parse(await readFile(join(home, ".claude.json"), "utf8"));
+    expect(config.numStartups).toBe(3);
+    expect(config.projects["/srv/x"]).toEqual({ allowedTools: ["a"] });
+    expect(trustedFolder(config, join(home, ".herdr-board", "worktrees", "DASH-1"))).toBe(
+      join(home, ".herdr-board", "worktrees"),
+    );
+    expect((await stat(join(home, ".claude.json"))).mode & 0o777).toBe(0o600);
+    expect(await trustWorktreeRoot(home, "~/.herdr-board/worktrees")).toBe(false);
+  });
+
+  test("creates ~/.claude.json when there is none; refuses one that isn't an object", async () => {
+    expect(await trustWorktreeRoot(home, "/srv/worktrees")).toBe(true);
+    expect(
+      trustedFolder(
+        JSON.parse(await readFile(join(home, ".claude.json"), "utf8")),
+        "/srv/worktrees",
+      ),
+    ).toBe("/srv/worktrees");
+    await writeFile(join(home, ".claude.json"), "[1]");
+    expect(trustWorktreeRoot(home, "/other")).rejects.toThrow("isn't a JSON object");
+  });
+});
+
+describe("board nodes check", () => {
+  test("prints one line per finding, --json the findings; exits 1 with a problem", async () => {
+    const bin = join(home, "bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+    const out: string[] = [];
+    const env = { PATH: bin };
+    const code = await main(["nodes", "check", "--worktree-root", "/srv/wt"], {
+      home,
+      configDir: join(home, ".config", "herdr-board"),
+      env,
+      out: (t) => out.push(t),
+      err: () => {},
+    });
+    expect(code).toBe(1);
+    expect(out[0]).toBe(`ok: claude is ${join(bin, "claude")}`);
+    expect(out[1]).toStartWith("problem: claude doesn't look logged in");
+
+    const json: string[] = [];
+    const trusted = await main(
+      ["--json", "nodes", "check", "--worktree-root", "/srv/wt", "--trust", "--agent", "claude"],
+      {
+        home,
+        configDir: join(home, ".config", "herdr-board"),
+        env: { ...env, ANTHROPIC_API_KEY: "k" },
+        out: (t) => json.push(t),
+        err: () => {},
+      },
+    );
+    expect(trusted).toBe(0);
+    expect(JSON.parse(json.at(-1) as string).findings.every((f: { ok: boolean }) => f.ok)).toBe(
+      true,
+    );
+  });
+});
