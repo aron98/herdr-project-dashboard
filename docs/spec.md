@@ -1030,7 +1030,11 @@ id>.minisig`, so engines from before the rotation can still verify them.
 A release that retires a key stops signing with it and stops pinning it. An
 engine that pins none of a release's keys (one that missed the whole
 transition, or after a leaked key was retired) refuses it and says to update
-by hand with `install`. The maintainer creates the key pair and keeps the
+by hand with `install`. Pinning can't revoke a key in engines already in
+the field: a leaked key stays trusted by every engine that still pins it,
+until that engine updates past the release that retires it or is updated by
+hand, so a forged release signed with it is accepted there in the meantime.
+The maintainer creates the key pair and keeps the
 private key only as a secret of the release workflow and in an offline
 backup (plan §6).
 
@@ -1093,9 +1097,11 @@ Clients lose the change feed and attached terminals for the restart and
 reconnect; the feed answers their old cursor with `reset: true` (§13.1).
 The clients agents use, `board` and the `board-bridge` sidecar, retry a
 request answered with a 503 `updating`, and one that can't connect after
-such an answer, for up to 5 minutes before they fail as before, so a submit
-made during a switch or a probation (below) goes through once the engine
-takes it; the CLI does the same for the person, and the mods and the web
+such an answer, for up to 10 minutes counted from the first such answer
+(longer than the probation's limit of 3 minutes plus 60 s, a previous
+engine's start after a rollback, and the switch itself) before they fail as
+before, so a submit made during a switch or a probation (below) goes
+through once the engine takes it; the CLI does the same for the person, and the mods and the web
 board say the engine is updating and retry when it answers again. On
 macOS the downloaded file has no quarantine attribute (it doesn't come from
 a browser); if the system refuses to run it anyway, step 4 of Trust fails
@@ -3124,7 +3130,7 @@ with the author `human`:
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`: every kind but
   `auto_done`, `schedule_skipped`, `state_removed`, `update_available`,
-  `update_failed` and `update_done` (§3.1).
+  `update_failed` and `update_done` (§3.2).
 - A write to a file that is invalid on disk is a 409 `invalid_file`, to a
   ticket deleted by hand a 409 `ticket_deleted` (§5.6), whether the
   deletion was already handled or is still pending. A write to a ticket the
