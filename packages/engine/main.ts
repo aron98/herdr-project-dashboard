@@ -10,7 +10,12 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CONFIG_DEFAULTS, type GlobalConfig, parseGlobalConfig } from "@herdr-board/core";
+import {
+  BUILTIN_PROFILES,
+  CONFIG_DEFAULTS,
+  type GlobalConfig,
+  parseGlobalConfig,
+} from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
 import { type ResolvedBind, resolveBind } from "./api/bind.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
@@ -162,6 +167,10 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     nodes = new NodesService(topology, runtime, {
       now,
       omac: (spec) => omacCanRunOn(store, spec),
+      agentCheck: {
+        worktreeRoot: global.worktree_root ?? CONFIG_DEFAULTS.worktree_root,
+        agents: agentCommands(global),
+      },
       // A check after a node's change, or one asked for, is named on the feed (§13.1).
       onChecking: () => store.changes.record({ kind: "nodes" }),
     });
@@ -332,6 +341,24 @@ export async function main(argv: readonly string[], options: EngineOptions = {})
   console.log(`board-engine: ${signal}, stopping`);
   await engine.stop();
   return 0;
+}
+
+/**
+ * The commands of the global config's agent profiles that run on a worker
+ * as they are (not in an omac sandbox, §7.9), for `board nodes check`
+ * (§4.7); a built-in profile the config doesn't replace runs `claude`.
+ */
+export function agentCommands(global: GlobalConfig): string[] {
+  const commands = new Set<string>();
+  const profiles = global.agents ?? {};
+  for (const name of BUILTIN_PROFILES) {
+    if (!profiles[name]) commands.add("claude");
+  }
+  for (const profile of Object.values(profiles)) {
+    const command = profile.argv[0];
+    if (command && profile.sandbox !== "omac") commands.add(command);
+  }
+  return [...commands];
 }
 
 /**

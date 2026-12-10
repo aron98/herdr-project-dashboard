@@ -47,6 +47,48 @@ In a checkout, `board engine start --bin <path>` names the engine program
 when `board-engine` isn't on the `PATH` (for example a script that runs
 `bun packages/engine/bin.ts`).
 
+### Guided setup
+
+Three commands set everything up (spec §4.7); each shows every change it
+would make to your computer or another machine, and makes it only if you
+agree:
+
+```sh
+board setup                              # where the engine runs, how it's reached
+board nodes add gpu-box --ssh gpu-box    # a worker the control node reaches over SSH
+board nodes add laptop --tunnel          # this computer as a worker behind NAT or a VPN
+board doctor                             # what's wrong, one line each
+```
+
+1. **`board setup`** on your computer asks where the engine runs (`here`, or
+   the SSH host of an always-on machine, for example a cloud VM reached
+   through AWS SSM in `~/.ssh/config`) and how the other machines reach it:
+   the same private **network**, **Tailscale**, or SSH **tunnels** (the
+   engine listens on `127.0.0.1`, nothing needs an open port but SSH). It
+   starts the engine (`board engine install` for another machine) and
+   writes `client.toml`; with tunnels, it also keeps one from this computer
+   to the engine (a systemd user unit or a launchd agent, with a key that
+   may only reach the engine's port).
+2. **`board nodes add <name>`** once per worker: with `--ssh <target>` for a
+   worker the control node reaches, with `--tunnel` for one it can't (run it
+   on the worker, or add `--ssh` to do it from here). On the worker it puts
+   `~/.local/bin` on the non-interactive `PATH`, installs `board`, sets git's
+   identity and makes the agent trust `worktree_root`; with `--tunnel` it
+   sets up the tunnel and both machines' keys (restricted in
+   `authorized_keys`); on the control node it runs `hc machine add`, adds
+   `[nodes.<name>]` to the engine's config and restarts the engine. The
+   worker's SSH server may listen on `127.0.0.1` only.
+3. **`board doctor`** checks the tunnels, the engine, its version and clock,
+   and every node's reachability and readiness (`board`, git, the agent's
+   login and trust, the clock), and says what to fix. Readiness is the
+   engine's last check: a worker that was ready is checked again every 5
+   minutes, one that wasn't every 30 s.
+
+`--yes` makes every change without asking (for scripts); every command takes
+`--help`.
+
+### By hand
+
 `board engine install --on <node>` puts the engine on an always-on machine
 over SSH (spec §4.5): it compiles the binary for the node's platform from the
 checkout (or takes `--bin`), starts it there as a kept herdr-core terminal,

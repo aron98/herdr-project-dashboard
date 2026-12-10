@@ -385,6 +385,8 @@ chosen; invalid edits can't be saved.
   lingering, create the config, start the engine as a kept terminal, add the
   startup entry (systemd user unit or launchd agent), write the client config.
 - `board engine move --to <node>`: move a running single-node setup.
+- Guided setup (spec §4.7): `board setup`, `board nodes add` (worker fixes,
+  tunnels with restricted keys, the control node's side) and `board doctor`.
 - Bind rules and encryption (§13.1): private addresses only, HTTPS with
   `tls_cert`/`tls_key`, plain HTTP only on loopback and Tailscale addresses.
 - Mods and CLI read `client.toml`; a clear error in the pulse when the engine

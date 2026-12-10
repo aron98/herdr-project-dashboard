@@ -18,11 +18,17 @@ import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
 import type { CliContext, Exec } from "../context.ts";
 import { terminalAsk } from "./mods.ts";
+import { nodesAdd } from "./nodes-add.ts";
+import { nodesCheck } from "./nodes-check.ts";
 import { nodesSetup } from "./nodes-setup.ts";
 
-export const NODES_USAGE = `Usage: board nodes connect [--jump <host>]
+export const NODES_USAGE = `Usage: board nodes add <name> (--ssh <target> | --tunnel) [options]
+       board nodes check [--worktree-root <path>] [--agent <command>]… [--trust]
+       board nodes connect [--jump <host>]
        board nodes setup --on <host> [--bin <path>]
 
+add adds a worker, guided: see board nodes add --help.
+check looks at what this machine's agents lack: see board nodes check --help.
 setup gets a worker ready for agent runs: see board nodes setup --help.
 
 connect lets the Herdr app on this machine show the agents on the workers: checks
@@ -58,6 +64,8 @@ const SSH_CHECK = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
 export async function nodesCommand(argv: readonly string[], context: CliContext): Promise<number> {
   const [sub, ...rest] = argv;
   if (sub === "setup") return nodesSetup(rest, context);
+  if (sub === "add") return nodesAdd(rest, context);
+  if (sub === "check") return nodesCheck(rest, context);
   if (sub !== "connect") {
     throw new UsageError(
       sub === undefined ? NODES_USAGE : `unknown command nodes ${sub}\n\n${NODES_USAGE}`,

@@ -865,7 +865,8 @@ capabilities = ["company-vpn", "bitbucket:company", "omac", "mail", "slack"]
   `worktree_root`, so it starts without asking; a clock in sync, for agents
   that sign requests (AWS-signed connections fail with a skewed clock); and
   the control node's API (`BOARD_URL`, §7.6). The engine checks the first
-  two; the README lists them all.
+  two (they hold runs back) and warns about the agents and the clock (§4.7);
+  the README lists them all.
 
 ### 4.4 Node runtime
 
@@ -1401,6 +1402,151 @@ they work from any client; `GET /v1/engine/update` only reads the last
 check's result and changes nothing. `board engine status` shows the
 version, the previous version kept, the channel and the last update's
 result.
+
+### 4.7 Guided setup
+
+Three commands do what the topologies of §4.3 and §4.5 need, so a person
+doesn't do it by hand: `board setup` once on their computer, `board nodes
+add` once per worker, and `board doctor` whenever something doesn't work.
+**Every change** they make to the person's computer or another machine
+(a file, a key, a `known_hosts` entry, the config, a service) **is shown
+first and made only when the person agrees** (`--yes` agrees to all; with
+`--json`, what is shown goes to standard error). One the person declines is
+printed as what to do by hand, and the command goes on. Nothing changes
+`authorized_keys` or sshd's config without asking, and nothing changes
+sshd's config at all. Running a command again with nothing changed changes
+nothing and asks nothing.
+
+**`board setup`** asks where the engine runs (`here`, or the SSH host of an
+always-on machine) and how workers and this computer reach it: the same
+**network** (a private address; one outside Tailscale needs `tls_cert` and
+`tls_key`, §13.1, which the person writes into the config first), **Tailscale**
+(the engine listens on the machine's Tailscale address, from `tailscale ip
+-4` there), or **tunnels** (the engine listens on `127.0.0.1`; every other
+machine keeps an SSH tunnel to it). `--engine`, `--reach` and `--bind` answer
+without asking.
+- Here: it creates the global config with `bind` (a config with another
+  `bind` is refused, naming both), runs `board init` and `board engine
+  start`, and writes `client.toml` with the engine's URL when it isn't the
+  default (its first line says `board setup` wrote it).
+- On another machine: with tunnels, it first makes a tunnel key on this
+  computer (`~/.ssh/board-tunnel-engine`), adds its restricted line
+  (below, with `-L` to the engine's address only) to the machine's
+  `authorized_keys`, logs in once to accept the machine's host key, and
+  writes and starts a tunnel service here (below). Then it runs `board
+  engine install --on <host> --bind <bind>` (§4.5), with `--url
+  http://127.0.0.1:<port>` for a tunnel; not when one of the tunnel's
+  steps was declined (the install is left to do, since its `client.toml`
+  would name a tunnel that isn't there), and not when `client.toml` names that
+  machine (at that URL) already and the engine there answers with this
+  computer's token (`board engine update` updates it).
+
+**`board nodes add <name> (--ssh <target> | --tunnel)`** adds a worker. The
+worker is the machine `--ssh` names (as SSH reaches it from here and from the
+control node), or this computer. The control node is the machine
+`client.toml` names (as `install` wrote it), or `--control`, or this
+computer when the engine runs here.
+1. **The worker:** it checks, and fixes with the person's yes, `~/.local/bin`
+   on the `PATH` of a non-interactive SSH shell (the line of §4.5 at the top
+   of `~/.bashrc`, or `~/.zshenv` for zsh), herdr-core (a different version
+   from the control node's is a warning; none stops it), `board` (as `board
+   nodes setup`, §4.3; on this computer, a compiled `board` copies itself),
+   git's identity (it asks for `Name <email>`), and what `board nodes check`
+   finds there (below), adding the agent's trust of `worktree_root`.
+2. **With `--tunnel`** (a worker behind NAT or a VPN, which the control node
+   can't reach): a key on the worker (`~/.ssh/board-tunnel-engine`); its
+   restricted line in the control node's `authorized_keys`; the control
+   node's own key (`~/.ssh/id_ed25519.pub`, made with the person's yes if it
+   has none) in the worker's `authorized_keys`, as `from="127.0.0.1,::1"
+   <key>`, so it is accepted only through the tunnel; and a tunnel service on
+   the worker, after a first login that accepts the control node's host key,
+   `-L 127.0.0.1:<api port>:<engine address>` (the engine's API for its
+   agents, at the address its `bind` names, `127.0.0.1` for `0.0.0.0`) and
+   `-R 127.0.0.1:<port>:127.0.0.1:22` (its SSH server for the control
+   node's herdr-core). An engine with TLS is refused (its certificate
+   doesn't name `127.0.0.1`), as is an IPv6 `bind`. `<port>` is `--port`,
+   else the one the worker's tunnel key or machine has already, else one
+   from the worker's name (20000 to 29999), or the next one up when another
+   worker's tunnel key (its `permitlisten`) or machine (`hc machine ls`)
+   uses it; a `--port` in use is refused. The worker's SSH server may
+   listen on `127.0.0.1` only. The control node then logs in once through
+   the tunnel, accepting the worker's host key (asked for unless its
+   `known_hosts` has `[127.0.0.1]:<port>`). When one of these steps is
+   declined, the tunnel isn't complete: step 3 is skipped and left to do
+   (running `nodes add` again once the tunnel is made), since herdr-core
+   and the engine would get a worker they can't reach.
+3. **The control node:** `hc machine add --name <name> <target>` (`<target>`
+   is `--ssh`, or `<user>@127.0.0.1:<port>` through a tunnel); a machine of
+   that name with another target (its `--ssh` one, before a tunnel; a
+   missing user is the control node's, a missing port 22) is shown with
+   both and replaced with the person's yes (its terminals keep running):
+   the new target is added as `<name>-board-new`, the old machine removed
+   (`hc machine rm`) and the new one renamed (`hc machine rename`), so a
+   target that can't be added leaves the old machine as it was; a step that
+   fails says what state herdr-core is left in and how to finish. Through a
+   tunnel whose login from the control node failed, it isn't replaced, and
+   is left to do. One reached through `--via` is kept; and the worker's
+   section appended to its config: `[nodes.<name>]` with `roles =
+   ["worker"]`, `runtime = "<name>"` and, through a tunnel, `engine_url =
+   "http://127.0.0.1:<api port>"`. A config that declares no control node
+   gets `[nodes.self]` with its default roles too (`["control", "worker"]`),
+   since a config with nodes must name it (§12.1); the result is checked as
+   the engine would check it before it is written. A `[nodes.<name>]` that
+   is there already is kept when it says what this run would write;
+   otherwise the command shows it and what it would become (`"worker"`
+   added to its `roles`, `runtime` and `engine_url` set; without a tunnel,
+   an `engine_url` on loopback, a tunnel's, removed and any other kept; its
+   other keys kept) and changes it with the
+   person's yes. Then it restarts the engine with its start script (§4.5);
+   an engine here is restarted by hand.
+
+**Tunnel services** run `ssh -N` with the tunnel's key only, `BatchMode`,
+`ExitOnForwardFailure` and keep-alives (a dead connection ends within about
+90 s), every forward with an explicit `127.0.0.1`. On Linux they are systemd
+user units (`~/.config/systemd/user/board-tunnel-<id>.service`, restarted 10 s
+after they end, without limit; a worker needs lingering to keep one up while
+nobody is logged in); on macOS launchd agents (`dev.herdr.board-tunnel.<id>`,
+kept alive, at login). The service manager restarts the tunnel, so no
+`autossh` is needed. A `ProxyCommand` in `~/.ssh/config` (such as AWS SSM's)
+works: the service's `PATH` has `~/.local/bin`, `/usr/local/bin` and, on
+macOS, `/opt/homebrew/bin`. A computer that is both a client and a worker has
+one tunnel: the worker's, which forwards the engine too.
+
+**Restricted keys:** a tunnel key's line in `authorized_keys` is
+`restrict,port-forwarding,permitopen="<engine address>",permitlisten="127.0.0.1:<port>",command="/bin/false"`:
+it forwards only to the engine and listens only on its own port, with
+no shell, command, terminal, agent or X11 forwarding. sshd has no
+`permitlisten="none"`, so a client's key, which needn't listen, may listen
+only on `127.0.0.1:1`, which sshd can't bind for a user. A key already in the
+file with other options (another port, say) has its line replaced.
+
+**`board nodes check`** looks, on the machine it runs on, at what agent runs
+need besides `board` and git: each agent command on the `PATH` (the global
+config's profiles' `argv[0]`, `claude` for a built-in profile it doesn't
+replace, none for an omac profile, §7.9); and for Claude Code its login (a
+credentials file, an account in `~/.claude.json`, an API key or Bedrock or
+Vertex in the environment or its settings) and whether it trusts
+`worktree_root` or a folder above it (`~/.claude.json`); `--trust` adds that
+trust. The engine's readiness check (§4.3) runs it on each worker, when
+`board` there has it, and reports what it finds as **warnings**: a heuristic
+holds no run back. The same check reads the worker's clock; one more than
+60 s off the control node's is a warning too.
+
+**`board doctor`** checks from this computer and prints one line per finding
+(`✓`, `!` a warning, `✗` a problem), exiting with 1 when there is a problem:
+`client.toml` naming `localhost` (a tunnel key permits `127.0.0.1`), each
+tunnel service here (running or not, and where to look), the token, whether
+the engine answers (if not: where it runs, and that the tunnel or the
+engine is the thing to look at), its version against this `board`'s, this
+computer's clock against the engine's (its `Date` header), and every node,
+which the engine checks now for it (`POST /v1/nodes/check`, readiness
+included, not the last periodic check's): unreachable (herdr-core's reason),
+not ready (each problem), each warning (the workers' agents, their clocks,
+and on each worker a `sandbox = "omac"` profile can run on, what omac runs
+need there, §7.9), or ready. A last line counts the nodes with problems and
+the warnings; with `--json` it prints the findings and the engine's answer
+about the nodes. A node that is unreachable or not ready is a problem. It
+changes nothing.
 
 ---
 
@@ -4539,9 +4685,9 @@ back (a `board` of another version); `board_version` is what
 edit | enable | disable | delete`, `board inbox [dismiss]`,
 `board workflow show | validate`,
 `board engine start | status | install | move | update`,
-`board nodes connect | setup`, `board attach`, `board run restart | cancel |
-take-over`, `board accounts`, `board accounts clear <name>`,
-`board token rotate`, `board doctor`,
+`board nodes add | check | connect | setup`, `board setup`, `board attach`,
+`board run restart | cancel | take-over`, `board accounts`,
+`board accounts clear <name>`, `board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
 body) as JSON, and `--help` (or `-h`), which prints the command's or
@@ -4569,7 +4715,9 @@ data folder as a git repository. An option that takes a path (`--data-dir`,
 empty or starts with `-`, such as `--help` given where the path belongs;
 `--body-file -` reads the body from standard input (`board ticket new`,
 `edit`, `board schedule new`, `edit`). `board nodes setup --on <worker>` puts
-`board` on a worker and reports what else its runs lack (§4.3).
+`board` on a worker and reports what else its runs lack (§4.3). `board
+setup`, `board nodes add`, `board nodes check` and `board doctor` are the
+guided setup (§4.7).
 `board engine update [--check]` checks for, or installs, a newer engine
 (§4.6). A command the engine refuses for its contract (`contract_mismatch`)
 says which side is older and how to update it (§4.6). `board ticket move`
