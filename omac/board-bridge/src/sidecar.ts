@@ -62,12 +62,18 @@ export interface ExchangeOptions {
   attempts?: number;
   /** Milliseconds between them (default 1000). */
   delayMs?: number;
+  /**
+   * Milliseconds one try may take (default 10 000): a hung engine mustn't
+   * keep the sidecar from serving, so the agent gets `bridge_unavailable`.
+   */
+  timeoutMs?: number;
 }
 
 /**
  * Exchanges the one-time code for the run token (`POST /v1/runs/:id/bridge`,
- * §13.3). Only a request that never reached the engine is tried again: one it
- * answered may have spent the code.
+ * §13.3). Only a request that got no answer is tried again: one the engine
+ * answered may have spent the code. A try that timed out may have reached
+ * the engine, so a refusal after it says the code may be spent already.
  */
 export async function exchangeCode(
   engineUrl: string,
@@ -87,6 +93,7 @@ export async function exchangeCode(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ code }),
+        signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
       });
     } catch (error) {
       lastError = error;
@@ -102,8 +109,12 @@ export async function exchangeCode(
   } | null;
   if (!response.ok) {
     const message = typeof body?.error?.message === "string" ? body.error.message : "";
+    const earlier =
+      lastError === undefined
+        ? ""
+        : `; an earlier try got no answer (${lastError instanceof Error ? lastError.message : String(lastError)}) and may have spent the code`;
     throw new BridgeError(
-      `the board engine refused the bridge code (${response.status}${message ? `: ${message}` : ""})`,
+      `the board engine refused the bridge code (${response.status}${message ? `: ${message}` : ""})${earlier}`,
     );
   }
   if (typeof body?.token !== "string" || body.token === "") {
