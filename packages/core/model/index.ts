@@ -3,6 +3,7 @@ export * from "./api.ts";
 export * from "./common.ts";
 export * from "./config.ts";
 export * from "./draft.ts";
+export * from "./harness.ts";
 export * from "./inbox.ts";
 export * from "./latest-run.ts";
 export * from "./review.ts";

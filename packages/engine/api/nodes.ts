@@ -3,6 +3,7 @@
  * node, and the SSH entries `board nodes connect` needs. Each request asks
  * herdr-core afresh for reachability and running agents; readiness is the
  * periodic check's (every 30 s), so a hanging worker can't hold it up (D89).
+ * `POST /v1/nodes/check` checks every node now, readiness included.
  */
 import { json } from "./errors.ts";
 import type { Router } from "./router.ts";
@@ -12,4 +13,10 @@ export function nodesRoutes(router: Router, context: ApiContext): void {
   const nodes = context.nodes;
   if (!nodes) return;
   router.get("/v1/nodes", async () => json(await nodes.current()));
+  // Check now (§3.1, §13.3): every node, readiness included; a running check is joined.
+  // Not for run tokens: the route isn't marked for them.
+  router.post("/v1/nodes/check", async () => {
+    await nodes.check({ fresh: true });
+    return json(await nodes.current());
+  });
 }

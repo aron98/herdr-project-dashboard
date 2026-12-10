@@ -38,7 +38,9 @@ describe("serialiseProjectConfig", () => {
       max_agents: 2,
       nodes: { "gpu-box": { clone: "~/src/dash" } },
       review: { human: "always" as const },
-      agents: { reviewer: { argv: ["opencode", "--model", "x"], sandbox: "omac" as const } },
+      agents: {
+        reviewer: { argv: ["opencode"], model: "anthropic/x", sandbox: "omac" as const },
+      },
     };
     const text = serialiseProjectConfig(config);
     expect(text.endsWith("\n")).toBe(true);

@@ -4,6 +4,7 @@
  * web board's session cookie (§13.2); errors use the shape of §13.3.
  * Everything else is the web board (§3.4).
  */
+
 import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
 import { WS_MAX_MESSAGE } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
@@ -33,6 +34,7 @@ import {
   newAttachSocket,
 } from "./attach.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
+import { answerBridge, type BridgeExchange, bridgeExchange, bridgeRunId } from "./bridge.ts";
 import { draftRoutes } from "./drafts.ts";
 import {
   ApiError,
@@ -229,6 +231,7 @@ export function createHandler(
   onError: ErrorReporter = logError,
   runOf?: RunTokenLookup,
   web?: WebHandler,
+  bridge?: BridgeExchange,
 ): (request: Request) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
@@ -245,6 +248,9 @@ export function createHandler(
       if (request.method === "POST" && url.pathname === SESSION_PATH) {
         return await signIn(request, url, auth);
       }
+      // An omac run's sidecar carries the run's one-time code in its body (§7.9, §13.2).
+      const bridgeRun = bridge ? bridgeRunId(request.method, url.pathname) : undefined;
+      if (bridge && bridgeRun !== undefined) return await answerBridge(request, bridgeRun, bridge);
       const caller = authenticate(request, url, auth, runOf);
       const { handler, params, runToken } = matchRoute(own, router, request.method, url.pathname);
       if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
@@ -438,6 +444,7 @@ export function startServer(options: ServerOptions): EngineServer {
     options.onError,
     (token) => options.store.runOfToken(token),
     options.web ? webHandler(options.web) : undefined,
+    bridgeExchange(options.store, options.now ?? (() => new Date())),
   );
   const open = new Set<ServerWebSocket<SocketData>>();
   const sockets = webSockets(
