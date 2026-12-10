@@ -473,8 +473,13 @@ describe("board engine status", () => {
     await writeFile(join(configDir, "token"), "t\n", { mode: 0o600 });
     const result = await board(["engine", "status"]);
     expect(result.code).toBe(1);
-    expect(result.out).toContain("Terminal: none on this machine");
+    expect(result.out).toContain(
+      "Terminal: none on this machine (start it with: board engine start)",
+    );
+    expect(result.out).not.toContain("client");
     expect(result.out).toContain("Engine: not answering");
+    const json = JSON.parse((await board(["--json", "engine", "status"])).out);
+    expect(json).toMatchObject({ terminal: null, client_of: null });
   });
 
   test("on a client of an engine on a node, says where the engine runs", async () => {
@@ -512,6 +517,48 @@ describe("board engine status", () => {
         (await board(["--json", "engine", "status"], { fetch: answers, ...options })).out,
       );
       expect(json).toMatchObject({ terminal: null, terminal_error: null, engine_node: "homelab" });
+    }
+  });
+
+  test("on a client of an engine elsewhere, says it is a client of the engine at its URL", async () => {
+    // client.toml written by hand, pointing at an SSH tunnel to a control
+    // machine that isn't one of this machine's nodes.
+    await mkdir(configDir, { recursive: true });
+    await writeFile(join(configDir, "client.toml"), 'url = "http://127.0.0.1:17317"\n');
+    await writeFile(join(configDir, "token"), "t\n", { mode: 0o600 });
+    const health = {
+      status: "ok",
+      version: "1.2.3",
+      started_at: "2026-12-09T10:00:00Z",
+      node_reachability: "unknown",
+      nodes_checked_at: null,
+      problems: { invalid_files: [], unreachable_nodes: [] },
+    };
+    const answers = (async (url: string) => {
+      expect(url).toBe("http://127.0.0.1:17317/v1/health");
+      return Response.json(health);
+    }) as unknown as typeof fetch;
+    const noHc = () => {
+      throw new Error("hc: command not found");
+    };
+    for (const options of [{}, { runtime: noHc }]) {
+      const result = await board(["engine", "status"], { fetch: answers, ...options });
+      expect(result.code).toBe(0);
+      expect(result.out).toContain(
+        "Terminal: none here; this machine is a client of the engine at http://127.0.0.1:17317",
+      );
+      expect(result.out).not.toContain("board engine start");
+      expect(result.out).not.toContain("Terminal: unknown");
+      expect(result.out).toContain("Engine: ok at http://127.0.0.1:17317, version 1.2.3");
+      const json = JSON.parse(
+        (await board(["--json", "engine", "status"], { fetch: answers, ...options })).out,
+      );
+      expect(json).toMatchObject({
+        terminal: null,
+        terminal_error: null,
+        engine_node: null,
+        client_of: "http://127.0.0.1:17317",
+      });
     }
   });
 });

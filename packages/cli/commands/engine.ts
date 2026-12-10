@@ -403,11 +403,24 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
   const remote = terminal
     ? undefined
     : await remoteEngine(context, global ?? {}, bindHost(global, context.home));
+  const url = await engineUrl(context);
+  let health: Health | undefined;
+  let engineError: string | null = null;
+  try {
+    health = await (await EngineClient.connect(context)).get<Health>("/v1/health");
+  } catch (error) {
+    engineError = error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error);
+  }
+  const client = !remote && !terminal && health !== undefined;
   if (remote) {
     lines.push(
       `Terminal: none here; the engine runs on ${remote.node} and this machine is its client ` +
         `(${remote.path})`,
     );
+  } else if (client) {
+    // A client of an engine elsewhere, reached through client.toml (an SSH
+    // tunnel, say): it answers, and no terminal here runs it.
+    lines.push(`Terminal: none here; this machine is a client of the engine at ${url}`);
   } else if (terminal) {
     const ended =
       terminal.state === "finished"
@@ -420,14 +433,6 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
         ? `Terminal: unknown (${terminalError})`
         : "Terminal: none on this machine (start it with: board engine start)",
     );
-  }
-  const url = await engineUrl(context);
-  let health: Health | undefined;
-  let engineError: string | null = null;
-  try {
-    health = await (await EngineClient.connect(context)).get<Health>("/v1/health");
-  } catch (error) {
-    engineError = error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error);
   }
   if (health) {
     lines.push(
@@ -458,8 +463,9 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
       terminal: terminal
         ? { address: terminal.address, state: terminal.state, exit_code: terminal.exitCode }
         : null,
-      terminal_error: remote ? null : terminalError,
+      terminal_error: remote || client ? null : terminalError,
       engine_node: remote?.node ?? null,
+      client_of: remote || client ? url : null,
       url,
       engine: health ?? null,
       engine_error: engineError,
