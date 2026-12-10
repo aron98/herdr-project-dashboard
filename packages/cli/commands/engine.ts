@@ -238,6 +238,22 @@ async function terminalState(
   return terminals.find((t) => t.address === address)?.state;
 }
 
+function dataDirOf(
+  global: Awaited<ReturnType<typeof loadGlobalConfig>>,
+  context: CliContext,
+): string {
+  return expandHome(global.data_dir ?? CONFIG_DEFAULTS.data_dir, context.home);
+}
+
+/** Whether an engine on this machine certainly holds the data folder's lock; a lock that can't be tried doesn't count. */
+function lockedHere(dataDir: string): boolean {
+  try {
+    return isEngineLocked(new DataFolder(dataDir).lock);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether an engine holds the data folder's lock (§5.6), tested without
  * writing the lock file. A folder without the lock has no engine; a lock
@@ -389,6 +405,8 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
   const lines: string[] = [];
   let terminal: TerminalInfo | undefined;
   let terminalError: string | null = null;
+  /** No herdr-core on this machine at all: nothing here can run an engine. */
+  let hcMissing = false;
   let global: Awaited<ReturnType<typeof loadGlobalConfig>> | undefined;
   try {
     global = await loadGlobalConfig(context.configDir);
@@ -397,6 +415,7 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
     terminal = terminals.find((t) => t.state === "live") ?? terminals[0];
   } catch (error) {
     terminalError = error instanceof Error ? error.message : String(error);
+    hcMissing = error instanceof RuntimeError && error.kind === "hc_missing";
   }
   // A client of an engine on a node (install or move made it one) has no
   // engine terminal of its own, and shouldn't start one.
@@ -411,15 +430,35 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
   } catch (error) {
     engineError = error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error);
   }
-  const client = !remote && !terminal && health !== undefined;
+  // An engine answers and no terminal here is seen to run it: an engine on
+  // this machine (hc failing, or started outside herdr-core) holds the data
+  // folder's lock (§5.6); otherwise this machine is a client of one elsewhere,
+  // reached through client.toml (an SSH tunnel, say). /v1/health reports no
+  // host, so the URL says where.
+  const answersElsewhere = !remote && !terminal && health !== undefined;
+  const localDataDir = answersElsewhere && global ? dataDirOf(global, context) : undefined;
+  const local = localDataDir !== undefined && lockedHere(localDataDir);
+  const client = answersElsewhere && !local;
+  const unsure = client && terminalError !== null && !hcMissing;
   if (remote) {
     lines.push(
       `Terminal: none here; the engine runs on ${remote.node} and this machine is its client ` +
         `(${remote.path})`,
     );
+  } else if (local) {
+    lines.push(
+      terminalError
+        ? `Terminal: unknown (${terminalError}); an engine on this machine holds the data ` +
+            `folder ${localDataDir}`
+        : `Terminal: none; an engine on this machine runs outside herdr-core (it holds the ` +
+            `data folder ${localDataDir})`,
+    );
+  } else if (unsure) {
+    lines.push(
+      `Terminal: unknown (${terminalError}); this machine is probably a client of the engine ` +
+        `at ${url}`,
+    );
   } else if (client) {
-    // A client of an engine elsewhere, reached through client.toml (an SSH
-    // tunnel, say): it answers, and no terminal here runs it.
     lines.push(`Terminal: none here; this machine is a client of the engine at ${url}`);
   } else if (terminal) {
     const ended =
@@ -463,7 +502,7 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
       terminal: terminal
         ? { address: terminal.address, state: terminal.state, exit_code: terminal.exitCode }
         : null,
-      terminal_error: remote || client ? null : terminalError,
+      terminal_error: remote || (client && !unsure) ? null : terminalError,
       engine_node: remote?.node ?? null,
       client_of: remote || client ? url : null,
       url,

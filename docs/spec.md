@@ -766,7 +766,13 @@ client, rather than suggesting `board engine start`; likewise on any machine
 with no engine terminal of its own where an engine answers at the client's
 address (a `client.toml` pointing through an SSH tunnel at a control machine
 that isn't one of its nodes, say), it says this machine is a client of the
-engine at that address.
+engine at that address. It shows only the address: `/v1/health` doesn't say
+which host the engine runs on. When no engine terminal shows here because
+an engine on this machine runs outside herdr-core, or because listing the
+terminals failed, an engine holding this machine's data folder lock (§5.6)
+is reported as this machine's own; failing that, a failed listing is shown
+with its error, and the machine is called probably a client. A machine
+without herdr-core at all is plainly a client.
 
 At start-up the engine moves tickets out of states their workflow no longer
 has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes

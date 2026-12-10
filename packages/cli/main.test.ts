@@ -9,6 +9,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Health } from "@herdr-board/core";
+import { RuntimeError } from "@herdr-board/engine";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { READINESS_CHECK } from "../engine/nodes/service.ts";
@@ -503,7 +504,7 @@ describe("board engine status", () => {
     }) as unknown as typeof fetch;
     // With herdr-core here or without it.
     const noHc = () => {
-      throw new Error("hc: command not found");
+      throw new RuntimeError("hc_missing", "can't run hc: ENOENT", "install herdr-core");
     };
     for (const options of [{}, { runtime: noHc }]) {
       const result = await board(["engine", "status"], { fetch: answers, ...options });
@@ -539,7 +540,7 @@ describe("board engine status", () => {
       return Response.json(health);
     }) as unknown as typeof fetch;
     const noHc = () => {
-      throw new Error("hc: command not found");
+      throw new RuntimeError("hc_missing", "can't run hc: ENOENT", "install herdr-core");
     };
     for (const options of [{}, { runtime: noHc }]) {
       const result = await board(["engine", "status"], { fetch: answers, ...options });
@@ -560,6 +561,61 @@ describe("board engine status", () => {
         client_of: "http://127.0.0.1:17317",
       });
     }
+    // herdr-core here but failing: probably a client, and the error stays.
+    const hcFails = () => {
+      throw new RuntimeError("unavailable", "herdr-core went away");
+    };
+    const result = await board(["engine", "status"], { fetch: answers, runtime: hcFails });
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(
+      "Terminal: unknown (herdr-core went away); this machine is probably a client of the " +
+        "engine at http://127.0.0.1:17317",
+    );
+    const json = JSON.parse(
+      (await board(["--json", "engine", "status"], { fetch: answers, runtime: hcFails })).out,
+    );
+    expect(json).toMatchObject({
+      terminal_error: "herdr-core went away",
+      client_of: "http://127.0.0.1:17317",
+    });
+  });
+
+  test("on the engine's own machine with hc failing, doesn't call it a client", async () => {
+    await initAndStart();
+    const hcFails = () => {
+      throw new RuntimeError("unavailable", "herdr-core went away");
+    };
+    const result = await board(["engine", "status"], { runtime: hcFails });
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(
+      `Terminal: unknown (herdr-core went away); an engine on this machine holds the data ` +
+        `folder ${join(home, "data")}`,
+    );
+    expect(result.out).not.toContain("client");
+    expect(result.out).toContain(`Engine: ok at http://127.0.0.1:${port}`);
+    const json = JSON.parse(
+      (await board(["--json", "engine", "status"], { runtime: hcFails })).out,
+    );
+    expect(json).toMatchObject({
+      terminal: null,
+      terminal_error: "herdr-core went away",
+      client_of: null,
+    });
+  });
+
+  test("on the engine's own machine outside herdr-core, doesn't call it a client", async () => {
+    await initAndStart();
+    // A runtime in which no board-engine terminal runs, as for an engine
+    // started by hand.
+    const elsewhere = new FakeRuntime();
+    const result = await board(["engine", "status"], { runtime: () => elsewhere });
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(
+      "Terminal: none; an engine on this machine runs outside herdr-core (it holds the data " +
+        `folder ${join(home, "data")})`,
+    );
+    expect(result.out).not.toContain("client");
+    expect(result.out).not.toContain("board engine start");
   });
 });
 
