@@ -120,7 +120,16 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
     return () => document.removeEventListener("keydown", onKey);
   }, [accept]);
   // Accepted or discarded elsewhere: the engine answers 404 (§3.1 Draft view).
-  const gone = resource.error?.status === 404;
+  // A draft never comes back, so it stays gone: a later load that fails
+  // otherwise mustn't bring back its edits' guard. The likely trigger, not
+  // confirmed: WebKit cancelling the page's requests as Back starts, before
+  // `beforeunload`; the fix holds whatever made the load fail.
+  // The ref is per draft only because app.tsx keys DraftPage by route.id, so
+  // another draft mounts a new page with a fresh ref; without that key, "gone"
+  // would carry over to the next draft.
+  const goneOnce = useRef(false);
+  if (resource.error?.status === 404) goneOnce.current = true;
+  const gone = goneOnce.current;
   // The guard asks only while the tree, and with it the question, is shown:
   // once the draft is accepted, discarded or gone, the edits have nowhere to
   // go and leaving is free.

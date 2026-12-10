@@ -248,6 +248,40 @@ for (const { how, leave } of GONE_CASES) {
   });
 }
 
+// WebKit cancels the page's requests when Back starts, before it fires
+// `beforeunload`: a load under way then fails. A draft once gone stays gone.
+// The test doesn't reproduce WebKit's cancelled requests; it simulates them in
+// every browser by failing the next load with `route.abort("failed")`.
+test("a draft gone elsewhere stays gone when a later load fails", async ({ page, request }) => {
+  const { id } = await seedDraft(request);
+  const dialogs = browserDialogs(page);
+  await signIn(page);
+  await open(page, `/drafts/${id}`);
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  await line(page, "row").getByRole("checkbox").uncheck();
+
+  const response = await request.delete(`/v1/drafts/${id}`, { headers: AUTH });
+  expect(response.status()).toBe(200);
+  await expect(page.getByText("This draft is gone")).toBeVisible();
+
+  // The next load fails without an answer, as a request WebKit cancelled does;
+  // a change elsewhere makes the page load again.
+  let failed = false;
+  await page.route(`**/v1/drafts/${id}`, (route) => {
+    failed = true;
+    return route.abort("failed");
+  });
+  await createProject(request);
+  await expect.poll(() => failed).toBe(true);
+  await expect(page.getByText("This draft is gone")).toBeVisible();
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Projects");
+  await expect(question).toHaveCount(0);
+  expect(dialogs).toEqual([]);
+});
+
 test("a draft that can't be loaded keeps its edits and still asks", async ({ page, request }) => {
   const { slug, id } = await seedDraft(request);
   await signIn(page);
