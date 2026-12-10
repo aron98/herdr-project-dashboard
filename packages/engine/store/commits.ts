@@ -147,6 +147,11 @@ export class History {
     return authors;
   }
 
+  /** Changes the time between commits (`commit_interval`, §12.5); the next commit uses it. */
+  setInterval(ms: number): void {
+    this.options.interval = ms;
+  }
+
   /** Makes sure a commit happens within the interval, even with nothing recorded. */
   schedule(): void {
     if (this.closed || this.timer) return;

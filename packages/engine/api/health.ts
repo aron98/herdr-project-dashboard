@@ -20,7 +20,11 @@ export const ENGINE_VERSION: string =
 export type { Health } from "@herdr-board/core";
 
 export function health(context: ApiContext): Health {
-  const invalidFiles = [...context.store.problems(), ...(context.scheduler?.problems() ?? [])];
+  const invalidFiles = [
+    ...context.store.problems(),
+    ...(context.scheduler?.problems() ?? []),
+    ...(context.settings?.problems() ?? []),
+  ];
   const unreachableNodes = context.nodes?.unreachable() ?? [];
   const checkedAt = context.nodes?.latest()?.checked_at ?? null;
   return {
@@ -30,6 +34,7 @@ export function health(context: ApiContext): Health {
     node_reachability: checkedAt === null ? "unknown" : "checked",
     nodes_checked_at: checkedAt,
     problems: { invalid_files: invalidFiles, unreachable_nodes: unreachableNodes },
+    restart_pending: context.settings?.restartPending() ?? [],
   };
 }
 

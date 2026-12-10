@@ -230,9 +230,12 @@ describe("PATCH /v1/projects/:slug", () => {
   test("the key prefix and the slug can't change; invalid values are refused", async () => {
     await start();
     const prefix = await patch<ErrorBody>("/v1/projects/dash", { key_prefix: "DB" }, 400);
-    expect(prefix.error).toMatchObject({ code: "invalid_settings" });
+    expect(prefix.error).toMatchObject({
+      code: "not_editable",
+      details: { setting: "key_prefix" },
+    });
     const slug = await patch<ErrorBody>("/v1/projects/dash", { slug: "other" }, 400);
-    expect(slug.error.code).toBe("invalid_settings");
+    expect(slug.error).toMatchObject({ code: "not_editable", details: { setting: "slug" } });
     const bad = await patch<ErrorBody>("/v1/projects/dash", { max_agents: 0 }, 400);
     expect(bad.error.details?.problems).toEqual([
       { field: "max_agents", message: expect.any(String) },
@@ -244,7 +247,11 @@ describe("PATCH /v1/projects/:slug", () => {
   test("a change that would break the workflow is refused", async () => {
     await start();
     // A workflow that uses a profile only the project defines.
-    await patch("/v1/projects/gateway", { agents: { builder: { argv: ["build"] } } });
+    // A profile without a sandbox needs confirmation (§12.5).
+    await patch("/v1/projects/gateway", {
+      patch: { agents: { builder: { argv: ["build"] } } },
+      confirm: ["agents.builder.sandbox"],
+    });
     const workflow = structuredClone(store?.project("gateway")?.workflow);
     if (!workflow) throw new Error("no workflow");
     workflow.states[1] = {

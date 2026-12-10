@@ -12,6 +12,7 @@ import type { StartRunResult } from "../dispatch/start.ts";
 import type { NodesService } from "../nodes/service.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Scheduler } from "../schedule/scheduler.ts";
+import type { GlobalSettings } from "../settings/global.ts";
 import type { Store } from "../store/store.ts";
 import {
   DeletedTicketError,
@@ -67,6 +68,7 @@ import {
   sessionCookie,
   setSessionCookie,
 } from "./session.ts";
+import { settingsRoutes } from "./settings.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken } from "./token.ts";
 import { type WebHandler, webHandler, withSecurityHeaders } from "./web.ts";
@@ -95,6 +97,8 @@ export interface ServerOptions {
   onWarning?: (message: string) => void;
   /** The nodes and their reachability (§4.3); without it there is no `/v1/nodes`. */
   nodes?: NodesService;
+  /** `config.toml`, read and written through the API (§12.5); without it, 503. */
+  settings?: GlobalSettings;
   /**
    * Called with errors that aren't API errors; they answer 500. `request` is
    * missing for errors Bun raises outside a handler. Logs to stderr by default.
@@ -184,6 +188,8 @@ export interface ApiContext {
    */
   capacity?: ((project: Project, ticket: Ticket) => true | string) | undefined;
   nodes?: NodesService | undefined;
+  /** `config.toml` (§12.5); without it, the global settings answer 503. */
+  settings?: GlobalSettings | undefined;
   /** The node runtime; without it, submissions, run actions and planning runs are refused (503). */
   runtime?: NodeRuntime | undefined;
   /** Restarts runs; without it, restarts are refused (503). */
@@ -200,6 +206,7 @@ export function apiRouter(context: ApiContext): Router {
   writeRoutes(router, context);
   scheduleRoutes(router, context);
   nodesRoutes(router, context);
+  settingsRoutes(router, context);
   runRoutes(router, context);
   attachRoutes(router);
   draftRoutes(router, context);
@@ -428,6 +435,7 @@ export function startServer(options: ServerOptions): EngineServer {
     capacity: options.capacity,
     scheduler: options.scheduler,
     nodes: options.nodes,
+    settings: options.settings,
     runtime: options.runtime,
     dispatcher: options.dispatcher,
     tracker: options.tracker,
