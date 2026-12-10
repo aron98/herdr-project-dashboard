@@ -97,6 +97,7 @@ flowchart LR
     M6 --> M10["M10<br/>Remote<br/>control node"]
     M10 --> M11["M11<br/>Web board"]
     M5 --> M12["M12<br/>omac sandbox"]
+    M10 --> M13["M13<br/>Self-update"]
 
     classDef glance fill:#d8ecff,stroke:#2b6cb0,color:#1a365d
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
@@ -415,6 +416,46 @@ five allowed ones.
 
 ---
 
+### M13: Self-update
+
+**Goal:** an engine left running on a node keeps itself up to date, safely
+(spec §4.6).
+
+- Signed releases: the release workflow signs `SHA256SUMS` with minisign
+  and attaches `SHA256SUMS.minisig` and `board-mods.tar.gz`; the public key
+  is committed and compiled into the engine and `board`; a verification
+  module in `packages/engine` and `bun run verify-release` for people who
+  download by hand; key rotation documented (§6).
+- Update check, download and verification: `[update] channel` and
+  `interval`, the check from the latest release's signed `SHA256SUMS`, the
+  platform's binary verified in a temporary file; `channel = "off"` raises
+  `update_available`; refusals raise `update_failed`; `board engine update
+  [--check]` and `/v1/engine/update`; `board engine install --update`.
+- Swap, restart and rollback: the quiet moment, `board-engine.previous`,
+  the start script run in its own terminal with `--update`, the health check
+  within 3 minutes, the automatic switch back and the failed mark,
+  `~/.local/state/herdr-board/update.json`; `board engine status` shows it.
+- Version contract: `contract` and `min_contract` in `/v1/health`, the
+  `Board-Contract` header and `contract_mismatch`; the CLI, the mods (pulse
+  note, `board mods install` from the release) and the web board (reload)
+  react; workers whose `board` speaks another contract are not ready.
+- Data folder migrations: `data-format`, ordered steps each after a commit,
+  a failed step put back, a newer data folder refused, the data folder
+  restored on a rollback across a migration.
+- Inbox items `update_available`, `update_failed` and `update_done`, and the
+  pulse note.
+- The M13 section of `docs/e2e.md`, run on the Linux engine node.
+
+**Done when:** an engine installed with `board engine install` on a remote
+node, on the `stable` channel, picks up a newly tagged release by itself: it
+verifies the release's signature, replaces its binary, restarts without
+ending any agent run, migrates the data folder if the release needs it, and
+rolls back by itself when the new binary fails its health check. An engine
+with the channel `off` never updates by itself. A CLI or mod older than the
+engine's contract says so and how to update.
+
+---
+
 ## 4. Testing strategy
 
 | Level | What | Where |
@@ -438,6 +479,8 @@ five allowed ones.
 | Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
 | Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item |
+| A broken release reaches every engine on the `stable` channel | Engines stop working on their own | The health check and automatic rollback (spec §4.6); the failed version isn't retried; releases that aren't ready are drafts or pre-releases |
+| The signing key leaks or is lost | Forged updates, or no way to sign | Key only in the `release` environment and an offline backup; rotation by releases that pin both keys (§6) |
 
 ## 6. Process
 
@@ -447,5 +490,25 @@ five allowed ones.
 - **Versions:** SemVer tags `v0.<milestone>.<patch>` while milestones are
   being delivered; `v1.0.0` when every milestone in this plan is done. Release
   tags (`v*`) are protected from being moved or deleted.
+- **Releases:** an admin pushes a `v*` tag; the release workflow
+  (`.github/workflows/release.yml`) runs lint, typecheck and tests, builds
+  the binaries for every platform and `board-mods.tar.gz`, smoke-tests them,
+  writes `SHA256SUMS`, signs it with minisign (`-t "herdr-board <tag>"`)
+  into `SHA256SUMS.minisig`, verifies the signature with the committed
+  public key, and only then publishes the release. The private key is a
+  secret of a GitHub environment `release` that only `v*` tags can use, so
+  no pull request or branch workflow can read it; it is never written to a
+  file the workflow uploads. Engines on the `stable` channel install a
+  release within one check interval of it being published (spec §4.6), so
+  a release that isn't ready is a draft or a pre-release.
+- **Signing key:** the maintainer creates the minisign key pair on their
+  own machine, stores the private key as the `release` environment's
+  secret and in an offline backup, and commits the public key. Rotating it
+  (spec §4.6): commit the new public key next to the old one and release;
+  then sign with the new key, and also with the old one as
+  `SHA256SUMS.<old key id>.minisig` until the key is retired; a release
+  that retires the old key removes it from the committed keys. A leaked key
+  is retired at once, and the release notes say that engines older than
+  that release must be updated by hand.
 - **Decisions** that change the spec are recorded in `docs/decisions.md` and
   the spec is updated in the same pull request.
