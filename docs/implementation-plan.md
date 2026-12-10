@@ -278,24 +278,40 @@ flowchart TD
     V -- reject, rounds left --> W[Rework run<br/>with findings] --> S
     V -- reject, no rounds left --> H[Human review<br/>review_exhausted]
     V -- pass --> K{Risk low and<br/>policy = risk?}
-    K -- yes --> D[Done<br/>auto_done in inbox]
+    K -- yes --> M[Merging<br/>auto-merge on]
     K -- no --> H
-    H -- approve --> D2[Done → integrate]
+    H -- approve --> M
     H -- request changes --> W
+    M -- merged --> D[Done]
+    M -- failing checks or conflict --> W
+    M -- closed unmerged --> H
 ```
 
 - Review run in a separate worktree; `board review submit`; schema
   validation; `pass` with blockers becomes `reject`.
 - Rounds and `max_review_rounds`.
 - Human review policy (`risk`, `always`, `never`).
-- Integration modes (`none`, `merge`, `push`) per Q1's answer.
+- Integration modes `pr` (the default, Q1), `merge` and `none` (spec §8.5):
+  worktrees from `origin/<base_branch>`; under `pr`, a draft pull request
+  at the first submission, reviews and decisions posted on it, ready in
+  human review, auto-merge on approval, `done` once merged (the `merging`
+  state), the forge polled, fix runs from failing checks and conflicts.
+- The board's GitHub App: its key on the control node, installation
+  tokens, a push token for the worker's `git push` only (spec §8.6).
+- The pull request on cards, the ticket dialog and the web Ticket page.
+- Forge operations on a node and a Bitbucket adapter (spec §8.6), after
+  node capabilities (M5.12).
 - Ticket dialog Review tab: findings, criteria, diff (opens Herdr's Changes
   panel on the worktree, or a diff view), Approve / Request changes / Cancel.
-- Inbox kinds `human_review`, `review_exhausted`, `auto_done`.
+- Inbox kinds `human_review`, `review_exhausted`, `auto_done`,
+  `integration_failed`, `pr_closed`, `pr_blocked`, `pr_failed`, `pr_merged`.
 
 **Done when:** a seeded faulty change is rejected and fixed in a second round;
 a low-risk change closes by itself under policy `risk`; approving merges as
-configured.
+configured; on a real GitHub repository, a ticket's pull request goes from
+draft to merged with the reviews on it and the ticket reaches `done` only
+once it merged; a failing required check and a pull request closed by hand
+are followed.
 
 ---
 
@@ -442,7 +458,8 @@ five allowed ones.
 | Phone browsers handle the terminal view poorly (keyboard, resizing) | Answering agents from a phone is awkward | xterm.js with a key bar; Playwright phone viewports; tested on a real phone in M11 |
 | Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
-| Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item |
+| Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item; under `pr`, a conflict starts a fix run that rebases, limited by `max_fix_runs`, then asks the person |
+| GitHub's API limits or outages | Pull requests not followed, tickets wait in `merging` | One poll per repository, the rate budget spread and its reset honoured; forge steps retried, never holding a ticket's move; waiting forges shown in `/v1/health` |
 
 ## 6. Process
 

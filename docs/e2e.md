@@ -158,7 +158,7 @@ pull request that needs them first; the names here are illustrative.
 (`triage`, `human_review` in the default workflow) always raises an inbox
 item. A toast is shown only for new items of the kinds listed in spec §3.2
 (`human_review`, `agent_blocked`, `agent_stopped`, `review_exhausted`,
-`due`); the others, such as `triage` and `draft`, are only counted (D32).
+`due`, `pr_closed`, `pr_blocked`); the others, such as `triage` and `draft`, are only counted (D32).
 
 ## 5. Scripted implementer
 
@@ -393,7 +393,10 @@ scratch project has a clone on both workers (`[nodes.self]` and
 
 > **Done when:** (a) a seeded faulty change is rejected and fixed in a second
 > round; (b) a low-risk change closes by itself under policy `risk`; (c)
-> approving merges as configured.
+> approving merges as configured; (d) on a real GitHub repository, a
+> ticket's pull request goes from draft to merged with the reviews on it,
+> and the ticket reaches `done` only once it merged; (e) a failing required
+> check and a pull request closed by hand are followed.
 
 **Setup:** A, with a real reviewer profile. The scratch repository has a
 test, and every ticket here has the acceptance criterion "the test command
@@ -403,7 +406,8 @@ passes". Settings per part, in `project.toml`:
 |---|---|---|---|
 | M6-a | scripted (§5), `task = "argv"` | `human = "always"`, `max_rounds = 3`, then `max_rounds = 1` | `"none"` |
 | M6-b | real agent, on a different model from the reviewer | `human = "risk"`, `max_rounds = 3` | `"none"` |
-| M6-c | real agent, on a different model from the reviewer | `human = "always"`, `max_rounds = 3` | `"merge"`, then `"push"`, then `"none"` |
+| M6-c | real agent, on a different model from the reviewer | `human = "always"`, `max_rounds = 3` | `"merge"`, then `"merge"` with `push_base = true`, then `"none"` |
+| M6-d, M6-e | real agent, on a different model from the reviewer | `human = "always"`, `max_rounds = 3` | `"pr"`, `merge_method = "squash"`, `max_fix_runs = 1` (see [Pull request lifecycle](#pull-request-lifecycle)) |
 
 - [ ] A ticket implemented by the scripted implementer is submitted with
       the seeded fault; a review run starts in a separate worktree at the
@@ -434,13 +438,87 @@ passes". Settings per part, in `project.toml`:
       and starts a rework run whose task includes the comment. `[M6-c]`
 - [ ] With `mode = "merge"`, **Approve** squash-merges `board/SCR-n` into
       `main` in the project clone on the run's node, with the ticket key and
-      title as the commit message. `[M6-c]`
+      title as the commit message; the ticket passes through `merging` to
+      `done` at once. `[M6-c]`
 - [ ] With `mode = "merge"`, a ticket whose change conflicts with a commit
       made on `main` in that clone while it waited stays in `human_review`
       after **Approve**, with an inbox item. `[M6-c]`
-- [ ] With `mode = "push"`, a GitHub remote and `gh` signed in,
-      **Approve** pushes `board/SCR-n` and opens a pull request. With
-      `mode = "none"`, **Approve** leaves the branch as it is. `[M6-c]`
+- [ ] With `mode = "merge"` and `push_base = true`, **Approve** also pushes
+      the squash commit to `main` on the remote. With `mode = "none"`,
+      **Approve** leaves the branch as it is. `[M6-c]`
+- [ ] A project whose `project.toml` still says `mode = "push"` is
+      reported invalid, the message naming `pr`; one in `pr` mode whose
+      remote isn't on GitHub shows that it works as `none`, and why, on
+      the board's toolbar and in `board doctor`. `[M6-c]`
+
+### Pull request lifecycle
+
+**Setup:** W, so pushes come from a worker. The scratch repository is a
+throwaway repository on GitHub, with a branch rule on `main` that requires
+one check (a CI job running the test command) and allows auto-merge and
+squash merging. The CI job fails while the repository variable `FAIL_CI`
+is set, so a check can fail whatever the change. The board's GitHub App (spec §8.6) is created, installed on
+that repository only, with Contents, Pull requests and Checks (read and
+write), Metadata and Actions (read); `[github]` in the engine's
+`config.toml` has its `app_id` and `private_key_file`, and no
+`person_token_file` unless an item says so. `project.toml` as in the table
+above, `repo` the repository's address.
+
+- [ ] Before the first run, `board doctor` confirms the App's key reads
+      (mode `0600`) and the App is installed on the scratch repository with
+      the permissions it needs; removing Pull requests (write) makes it say
+      which permission is missing. `[M6-d]`
+- [ ] With `main` in the project clone on the worker reset one commit
+      behind GitHub's `main`, a new ticket's worktree starts at
+      `origin/main` (its first commit's parent is GitHub's head of `main`).
+      With the worker's network to GitHub cut, the next new ticket's run
+      fails its preparation, its `agent_stopped` item naming the remote.
+      `[M6-d]`
+- [ ] At the first submission, `board/SCR-n` appears on GitHub and a
+      **draft** pull request opens, authored by the App, titled
+      `SCR-n: <title>`, its body holding the ticket, the acceptance
+      criteria and the run's summary. No token appears in the agent's
+      environment (`env` in its terminal), in the worktree's git config or
+      in the clone's files. `[M6-d]`
+- [ ] The agent review is posted on the pull request at the submitted
+      commit: its verdict first, the criteria and findings in the body, and
+      an inline comment on the line a finding names. After a rejected round
+      and a rework run, the same pull request has the new commit and a
+      second review. `[M6-d]`
+- [ ] When the ticket enters `human_review`, the pull request turns
+      **ready for review**. The card, the ticket dialog's Details and the
+      web Ticket page show its link, `ready`, its check's state and its
+      merge state, and follow a change within the poll interval.
+      `[M6-d]`
+- [ ] **Approve** moves the ticket to `merging` (card `⧗`), posts the
+      decision on the pull request and turns on auto-merge with squash.
+      The ticket stays in `merging` until GitHub merges the pull request
+      once the check passes, then moves to `done` by itself; `main` on
+      GitHub has one squash commit `SCR-n: <title>`. With a
+      `person_token_file`, the decision is an approval by the person's
+      account. `[M6-d]`
+- [ ] A ticket whose pull request is merged by hand on GitHub while it is
+      in `human_review` moves to `done` at the next poll. `[M6-e]`
+- [ ] With `FAIL_CI` set, a ticket is approved; when the check fails, auto-merge
+      is turned off, the ticket goes back to `in_progress` with
+      `fix-1.json` stored, and a rework run starts whose `.board/ticket.md`
+      holds the failing check's log. Unset `FAIL_CI` while it works: its
+      push goes to the same pull request, which goes through review and
+      approval again and merges. `[M6-e]`
+- [ ] With `FAIL_CI` left set and `max_fix_runs = 1`, the second failing
+      check sends the ticket to `human_review` with a `pr_blocked` item
+      naming the check, and a toast. `[M6-e]`
+- [ ] A ticket approved while its pull request conflicts with a commit
+      pushed to `main` on GitHub meanwhile gets a fix run asked to rebase
+      onto `origin/main`; its forced push updates the pull request, which
+      merges after review and approval. `[M6-e]`
+- [ ] A pull request closed on GitHub without merging while its ticket is
+      in `merging` sends the ticket to `human_review` with a `pr_closed`
+      item and a toast; **Approve** reopens it. **Cancel** on another
+      ticket closes its pull request with the comment. A ticket cancelled
+      while the engine can't reach GitHub (closing fails, `pr_failed`) whose
+      pull request is then merged on GitHub stays `cancelled` once GitHub
+      is reachable again, with a `pr_merged` item. `[M6-e]`
 
 ## M7: Scheduling
 
@@ -705,6 +783,8 @@ Every **Done when** clause and the items that check it.
 | M6-a | Seeded fault rejected, fixed in round 2 | M6 |
 | M6-b | Low-risk change closes itself under `risk` | M6 |
 | M6-c | Approving merges as configured | M6 |
+| M6-d | Real GitHub: draft to merged with reviews; `done` only once merged | M6 |
+| M6-e | Failing check and a pull request closed or merged by hand followed | M6 |
 | M7-a | Fake-clock tests cover each rule | M7 (CI link) |
 | M7-b | Weekly schedule end to end with a real agent | M7 |
 | M8-a | Prompt gives an accepted epic with correct dependencies | M8 |
