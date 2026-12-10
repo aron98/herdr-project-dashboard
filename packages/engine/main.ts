@@ -324,7 +324,7 @@ export async function main(argv: readonly string[], options: EngineOptions = {})
 /**
  * The commands of the global config's agent profiles that run on a worker
  * as they are (not in an omac sandbox, §7.9), for `board nodes check`
- * (§4.6); a built-in profile the config doesn't replace runs `claude`.
+ * (§4.7); a built-in profile the config doesn't replace runs `claude`.
  */
 export function agentCommands(global: GlobalConfig): string[] {
   const commands = new Set<string>();

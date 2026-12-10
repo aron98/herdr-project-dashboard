@@ -1,5 +1,5 @@
 /**
- * Where guided setup runs its shell scripts (§4.6): this machine, or another
+ * Where guided setup runs its shell scripts (§4.7): this machine, or another
  * over SSH ({@link Node}). Both run `sh -s` with the script on its standard
  * input, so every step is the same script wherever it runs.
  */

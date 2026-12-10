@@ -1,5 +1,5 @@
 /**
- * How guided setup asks (§4.6): every change to the person's machine or a
+ * How guided setup asks (§4.7): every change to the person's machine or a
  * server is shown first, and made only with a yes (or `--yes`). A change
  * that isn't made is printed as what to do by hand.
  */

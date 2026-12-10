@@ -49,7 +49,7 @@ when `board-engine` isn't on the `PATH` (for example a script that runs
 
 ### Guided setup
 
-Three commands set everything up (spec §4.6); each shows every change it
+Three commands set everything up (spec §4.7); each shows every change it
 would make to your computer or another machine, and makes it only if you
 agree:
 

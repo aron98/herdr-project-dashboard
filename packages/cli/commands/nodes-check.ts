@@ -1,5 +1,5 @@
 /**
- * `board nodes check` (§4.6): what a worker's coding agents need that the
+ * `board nodes check` (§4.7): what a worker's coding agents need that the
  * engine's own check can't see, looked at on the worker itself: each
  * agent's command on the `PATH`, and for Claude Code its login and its trust
  * of the folders under `worktree_root` (or it stops at its trust question).
@@ -16,7 +16,7 @@ import type { CliContext } from "../context.ts";
 export const CHECK_USAGE = `Usage: board nodes check [--worktree-root <path>] [--agent <command>]… [--trust]
 
 Checks, on the machine it runs on, what agent runs need besides board and
-git (spec §4.6): that each agent command is on the PATH, and for claude
+git (spec §4.7): that each agent command is on the PATH, and for claude
 that it is logged in and trusts the folders under worktree_root. board nodes
 add runs it on a worker; the engine's node check runs it there too.
 

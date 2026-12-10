@@ -1,5 +1,5 @@
 /**
- * `board nodes add <name>` (§4.6): adds a worker in one guided command.
+ * `board nodes add <name>` (§4.7): adds a worker in one guided command.
  *
  * 1. The control node: asks it (over SSH, or here when the engine runs here)
  *    for its herdr-core, its SSH key, its machines and its config.
@@ -67,7 +67,7 @@ import { BOARD_BIN, nodesSetup, runningCompiled } from "./nodes-setup.ts";
 export const ADD_USAGE = `Usage: board nodes add <name> (--ssh <target> | --tunnel) [--control <host>]
                        [--tunnel-host <host>] [--port <port>] [--bin <path>] [--yes]
 
-Adds a worker (spec §4.6). On the worker it checks, and with your yes fixes,
+Adds a worker (spec §4.7). On the worker it checks, and with your yes fixes,
 what agent runs need: ~/.local/bin on the PATH of non-interactive shells,
 herdr-core, board (as board nodes setup), git's identity, and each agent's
 command, login and trust of worktree_root. On the control node it adds the

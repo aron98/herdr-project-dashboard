@@ -80,7 +80,7 @@ export interface NodesServiceOptions {
   readyTtlMs?: number;
   /** Called with errors of the periodic check. Logs to stderr by default. */
   onError?: (error: unknown) => void;
-  /** What the workers' agents need, looked at by `board nodes check` there (§4.6). */
+  /** What the workers' agents need, looked at by `board nodes check` there (§4.7). */
   agentCheck?: AgentCheck;
 }
 

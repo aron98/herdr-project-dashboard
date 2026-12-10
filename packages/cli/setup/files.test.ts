@@ -1,5 +1,5 @@
 /**
- * The files guided setup writes (§4.6): tunnel services, restricted keys,
+ * The files guided setup writes (§4.7): tunnel services, restricted keys,
  * node sections and the PATH line. Where the tools are on the machine, the
  * systemd unit is checked by `systemd-analyze` and a restricted key against
  * a real `sshd` on a loopback port.
@@ -83,7 +83,7 @@ describe("systemdTunnelUnit", () => {
   const unit = systemdTunnelUnit(WORKER, "/usr/bin/ssh", "board nodes add");
 
   test("restarts the tunnel forever, 10 s after it ends, with a PATH for ProxyCommands", () => {
-    expect(unit).toContain("# Written by `board nodes add` (spec §4.6).");
+    expect(unit).toContain("# Written by `board nodes add` (spec §4.7).");
     expect(unit).toContain("Restart=always\nRestartSec=10\n");
     expect(unit).toContain("StartLimitIntervalSec=0\n");
     expect(unit).toContain("Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin\n");
@@ -202,7 +202,7 @@ describe("nodeSection", () => {
       "board nodes add",
     );
     expect(section).toBe(
-      "# Added by board nodes add (spec §4.6).\n" +
+      "# Added by board nodes add (spec §4.7).\n" +
         "[nodes.gpu-box]\n" +
         'roles = ["worker"]\n' +
         'runtime = "gpu-box"\n' +
@@ -214,7 +214,7 @@ describe("nodeSection", () => {
     const section = { name: "gpu-box", runtime: "gpu-box", engineUrl: "http://127.0.0.1:7317" };
     const config = 'bind = "127.0.0.1:7317"';
     const text = config + nodeAddition(config, false, section, "board nodes add");
-    expect(text).toContain("\n\n# Added by board nodes add (spec §4.6): the control node");
+    expect(text).toContain("\n\n# Added by board nodes add (spec §4.7): the control node");
     const parsed = parseGlobalConfig(text);
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
@@ -228,7 +228,7 @@ describe("nodeSection", () => {
     // With a control node already, only the worker's section.
     const declared = '[nodes.self]\nroles = ["control", "worker"]\n';
     const more = nodeAddition(declared, true, section, "board nodes add");
-    expect(more).toStartWith("\n# Added by board nodes add (spec §4.6).\n[nodes.gpu-box]");
+    expect(more).toStartWith("\n# Added by board nodes add (spec §4.7).\n[nodes.gpu-box]");
     expect(parseGlobalConfig(declared + more).ok).toBe(true);
   });
 

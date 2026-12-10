@@ -73,7 +73,7 @@ node too when it has it) needs, besides herdr-core (spec §4.3):
 - a way to the engine's API (`public_url` or the node's `engine_url`).
 
 `board nodes add <worker>` checks and fixes these with your yes, and
-`board doctor` reports what is still missing (spec §4.6).
+`board doctor` reports what is still missing (spec §4.7).
 `board engine status` lists workers that aren't ready, and the engine
 starts no run on them until they are.
 
@@ -675,7 +675,7 @@ profiles configured on `homelab`. `project.toml` as in §3
       and reports its `PATH` and git identity; once both are fixed, the next
       node check finds it ready and the ticket starts there (spec §4.3).
       `[M10-b]`
-- [ ] **Guided setup** (spec §4.6), from a fresh cloud VM (`server`,
+- [ ] **Guided setup** (spec §4.7), from a fresh cloud VM (`server`,
       reached from the laptop only over SSH, for example through AWS SSM;
       no inbound port but SSH) and a fresh laptop: `board setup --engine
       server --reach tunnel` shows the tunnel key it makes, the

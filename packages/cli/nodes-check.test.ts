@@ -1,5 +1,5 @@
 /**
- * `board nodes check` (§4.6): an agent's command, Claude Code's login and
+ * `board nodes check` (§4.7): an agent's command, Claude Code's login and
  * its trust of `worktree_root`, looked at in a temporary home folder.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";

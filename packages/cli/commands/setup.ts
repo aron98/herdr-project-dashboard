@@ -1,5 +1,5 @@
 /**
- * `board setup` (§4.6): the guided first step on the person's machine. It
+ * `board setup` (§4.7): the guided first step on the person's machine. It
  * asks where the engine runs (here, or an always-on machine over SSH) and
  * how workers and this machine reach it (the same network, Tailscale, or SSH
  * tunnels), then installs and starts the engine and writes `client.toml`.
@@ -53,7 +53,7 @@ import { spawnExec } from "./nodes.ts";
 export const SETUP_GUIDE_USAGE = `Usage: board setup [--engine here|<ssh-host>] [--reach network|tailscale|tunnel]
                    [--bind <ip:port>] [--bin <path>] [--yes]
 
-Sets up the engine, guided (spec §4.6). It asks where the engine runs and how
+Sets up the engine, guided (spec §4.7). It asks where the engine runs and how
 workers and this machine reach it, then installs and starts it and writes
 ~/.config/herdr-board/client.toml. Add workers next: board nodes add. Every
 change is shown first and made only if you agree.
@@ -74,7 +74,7 @@ const COMMAND = "board setup";
 const REACHES = ["network", "tailscale", "tunnel"] as const;
 type Reach = (typeof REACHES)[number];
 /** The first line of a `client.toml` setup wrote for an engine here. */
-export const SETUP_CLIENT_HEADER = "# Written by board setup (spec §4.6, §12.4).";
+export const SETUP_CLIENT_HEADER = "# Written by board setup (spec §4.7, §12.4).";
 
 export async function setupCommand(argv: readonly string[], context: CliContext): Promise<number> {
   const args = parseArgs(argv, {

@@ -1,5 +1,5 @@
 /**
- * `board doctor` (§4.6): checks the whole setup from this machine and says
+ * `board doctor` (§4.7): checks the whole setup from this machine and says
  * what to fix, one line each: this machine's way to the engine (its
  * `client.toml`, token and tunnels), the engine's version and clock, and
  * every node's reachability and readiness as the engine sees them (§4.3),
@@ -22,7 +22,7 @@ import { spawnExec } from "./nodes.ts";
 export const DOCTOR_USAGE = `Usage: board doctor
 
 Checks the setup from this machine and says what to fix, one line each
-(spec §4.6): the way to the engine (client.toml, the token, this machine's
+(spec §4.7): the way to the engine (client.toml, the token, this machine's
 SSH tunnels), the engine's version and clock, and every node: whether the
 control node reaches it, and whether it is ready for runs (board, git's
 identity, the agents, their login and trust of worktree_root, the clock).

@@ -865,7 +865,7 @@ capabilities = ["company-vpn", "bitbucket:company", "omac", "mail", "slack"]
   `worktree_root`, so it starts without asking; a clock in sync, for agents
   that sign requests (AWS-signed connections fail with a skewed clock); and
   the control node's API (`BOARD_URL`, §7.6). The engine checks the first
-  two (they hold runs back) and warns about the agents and the clock (§4.6);
+  two (they hold runs back) and warns about the agents and the clock (§4.7);
   the README lists them all.
 
 ### 4.4 Node runtime
@@ -1403,7 +1403,7 @@ check's result and changes nothing. `board engine status` shows the
 version, the previous version kept, the channel and the last update's
 result.
 
-### 4.6 Guided setup
+### 4.7 Guided setup
 
 Three commands do what the topologies of §4.3 and §4.5 need, so a person
 doesn't do it by hand: `board setup` once on their computer, `board nodes
@@ -4633,7 +4633,7 @@ empty or starts with `-`, such as `--help` given where the path belongs;
 `edit`, `board schedule new`, `edit`). `board nodes setup --on <worker>` puts
 `board` on a worker and reports what else its runs lack (§4.3). `board
 setup`, `board nodes add`, `board nodes check` and `board doctor` are the
-guided setup (§4.6).
+guided setup (§4.7).
 `board engine update [--check]` checks for, or installs, a newer engine
 (§4.6). A command the engine refuses for its contract (`contract_mismatch`)
 says which side is older and how to update it (§4.6). `board ticket move`

@@ -1,5 +1,5 @@
 /**
- * `board doctor` (§4.6) against a pretend engine and this machine's pretend
+ * `board doctor` (§4.7) against a pretend engine and this machine's pretend
  * tunnel services: one line per finding, exit 1 when something holds runs back.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";

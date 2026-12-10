@@ -327,7 +327,7 @@ describe("readiness", () => {
     expect(server.problems[0]).toContain("board nodes setup --on <its ssh host>");
   });
 
-  test("a clock more than a minute off the control node's is a warning (§4.6)", async () => {
+  test("a clock more than a minute off the control node's is a warning (§4.7)", async () => {
     const at = (offsetS: number) =>
       runtimeOnHomes().onExec(() => ({
         code: 0,

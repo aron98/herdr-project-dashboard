@@ -1,5 +1,5 @@
 /**
- * `board nodes add <name> --tunnel` (§4.6) on a pretend worker (this
+ * `board nodes add <name> --tunnel` (§4.7) on a pretend worker (this
  * machine) and a pretend control node (over "SSH"): temporary home folders
  * whose scripts run in the real `sh`, with the real `ssh-keygen` and `git`,
  * and fake `hc`, `ssh`, `systemctl`, `loginctl` and `uname` (a Linux

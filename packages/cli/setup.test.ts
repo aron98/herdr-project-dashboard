@@ -1,5 +1,5 @@
 /**
- * `board setup` (§4.6). Here: the config, the data folder and `board engine
+ * `board setup` (§4.7). Here: the config, the data folder and `board engine
  * start` through the fake runtime, whose `board-engine` program starts the
  * real engine in this process. On another machine: this machine's tunnel
  * (key, restricted line there, unit here), then `board engine install`.
@@ -129,7 +129,7 @@ describe("board setup, the engine here", () => {
     );
     expect(runtime.callsOf("start")).toHaveLength(1);
     expect(await read(join(configDir, "client.toml"))).toBe(
-      `# Written by board setup (spec §4.6, §12.4).\nurl = "http://127.0.0.1:${port}"\n`,
+      `# Written by board setup (spec §4.7, §12.4).\nurl = "http://127.0.0.1:${port}"\n`,
     );
     expect(t.asked).toEqual([
       "Create it?",

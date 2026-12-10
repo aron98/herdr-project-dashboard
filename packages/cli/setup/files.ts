@@ -1,5 +1,5 @@
 /**
- * The files guided setup writes (§4.6): SSH tunnel services (a systemd user
+ * The files guided setup writes (§4.7): SSH tunnel services (a systemd user
  * unit or a launchd agent), the restricted `authorized_keys` lines their keys
  * get, the `[nodes.<name>]` section of a worker, and the `PATH` line for
  * `~/.bashrc`. Pure functions: what they return is shown to the person
@@ -90,7 +90,7 @@ export function servicePath(os: string): string {
  */
 export function systemdTunnelUnit(tunnel: Tunnel, ssh: string, command: string): string {
   const exec = tunnelArgv(tunnel, ssh).map(systemdQuote).join(" ");
-  return `# Written by \`${command}\` (spec §4.6). Keeps an SSH tunnel to ${tunnel.host} open.
+  return `# Written by \`${command}\` (spec §4.7). Keeps an SSH tunnel to ${tunnel.host} open.
 [Unit]
 Description=Herdr board SSH tunnel ${tunnel.id}
 StartLimitIntervalSec=0
@@ -119,7 +119,7 @@ export function launchdTunnelAgent(
   const path = servicePath("Darwin").replace("%h", home);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Written by ${xmlEscape(command)} (spec §4.6). Keeps an SSH tunnel to ${xmlEscape(tunnel.host)} open. -->
+<!-- Written by ${xmlEscape(command)} (spec §4.7). Keeps an SSH tunnel to ${xmlEscape(tunnel.host)} open. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -236,7 +236,7 @@ export interface NodeSection {
 export function nodeSection(section: NodeSection, command: string): string {
   checkId(section.name);
   const lines = [
-    `# Added by ${command} (spec §4.6).`,
+    `# Added by ${command} (spec §4.7).`,
     `[nodes.${section.name}]`,
     `roles = ["worker"]`,
     `runtime = ${JSON.stringify(section.runtime)}`,
@@ -260,7 +260,7 @@ export function nodeAddition(
   const parts: string[] = [];
   if (!hasControl) {
     parts.push(
-      `# Added by ${command} (spec §4.6): the control node, as it was by default.\n[nodes.self]\nroles = ["control", "worker"]\n`,
+      `# Added by ${command} (spec §4.7): the control node, as it was by default.\n[nodes.self]\nroles = ["control", "worker"]\n`,
     );
   }
   parts.push(nodeSection(section, command));
@@ -357,7 +357,7 @@ export function sameSshTarget(a: string, b: string, user: string): boolean {
 }
 
 /** The line that puts `~/.local/bin` on the `PATH` of non-interactive shells too. */
-export const PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"  # added by board (spec §4.6)';
+export const PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"  # added by board (spec §4.7)';
 
 /**
  * `~/.bashrc` with {@link PATH_LINE} at its top, above the line that returns
