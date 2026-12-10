@@ -1435,7 +1435,9 @@ without asking.
   `authorized_keys`, logs in once to accept the machine's host key, and
   writes and starts a tunnel service here (below). Then it runs `board
   engine install --on <host> --bind <bind>` (§4.5), with `--url
-  http://127.0.0.1:<port>` for a tunnel; not when `client.toml` names that
+  http://127.0.0.1:<port>` for a tunnel; not when one of the tunnel's
+  steps was declined (the install is left to do, since its `client.toml`
+  would name a tunnel that isn't there), and not when `client.toml` names that
   machine (at that URL) already and the engine there answers with this
   computer's token (`board engine update` updates it).
 
@@ -1469,7 +1471,10 @@ computer when the engine runs here.
    uses it; a `--port` in use is refused. The worker's SSH server may
    listen on `127.0.0.1` only. The control node then logs in once through
    the tunnel, accepting the worker's host key (asked for unless its
-   `known_hosts` has `[127.0.0.1]:<port>`).
+   `known_hosts` has `[127.0.0.1]:<port>`). When one of these steps is
+   declined, the tunnel isn't complete: step 3 is skipped and left to do
+   (running `nodes add` again once the tunnel is made), since herdr-core
+   and the engine would get a worker they can't reach.
 3. **The control node:** `hc machine add --name <name> <target>` (`<target>`
    is `--ssh`, or `<user>@127.0.0.1:<port>` through a tunnel), and the
    worker's section appended to its config: `[nodes.<name>]` with `roles =
@@ -1477,8 +1482,13 @@ computer when the engine runs here.
    "http://127.0.0.1:<api port>"`. A config that declares no control node
    gets `[nodes.self]` with its default roles too (`["control", "worker"]`),
    since a config with nodes must name it (§12.1); the result is checked as
-   the engine would check it before it is written. Then it restarts the
-   engine with its start script (§4.5); an engine here is restarted by hand.
+   the engine would check it before it is written. A `[nodes.<name>]` that
+   is there already is kept when it says what this run would write;
+   otherwise the command shows it and what it would become (`"worker"`
+   added to its `roles`, `runtime` and `engine_url` set, `engine_url`
+   removed without a tunnel, its other keys kept) and changes it with the
+   person's yes. Then it restarts the engine with its start script (§4.5);
+   an engine here is restarted by hand.
 
 **Tunnel services** run `ssh -N` with the tunnel's key only, `BatchMode`,
 `ExitOnForwardFailure` and keep-alives (a dead connection ends within about

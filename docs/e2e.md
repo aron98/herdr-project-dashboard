@@ -689,7 +689,12 @@ profiles configured on `homelab`. `project.toml` as in §3
       (both sides), `known_hosts` (both sides), the tunnel unit, `hc
       machine add` and the engine's config, and restarts the engine; the
       two workers' tunnels use different ports. Answering no to one prints
-      the step to do by hand. `board doctor` then shows every node ready;
+      the step to do by hand; a no to a tunnel step (its key, say) leaves
+      `hc machine add`, the engine's config and the restart to do (and, in
+      `board setup`, the engine install) instead of offering them. A
+      `[nodes.<name>]` written before without a tunnel is shown with what
+      it would become, and replaced only with a yes. `board doctor` then
+      shows every node ready;
       record the steps, and anything done by hand, below this item.
       `[M10-b]`
 - [ ] `board doctor` names each problem of the first real install in one
