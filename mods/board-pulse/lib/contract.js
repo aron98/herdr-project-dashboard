@@ -88,7 +88,7 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "draft"; project: Id; id: string; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime }} Change
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "draft"; project: Id; id: string; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime } | { kind: "settings"; seq: number; at: DateTime } | { kind: "nodes"; seq: number; at: DateTime }} Change
  */
 
 /**
@@ -99,7 +99,7 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "draft"; project: Id; id: string } | { kind: "inbox" }} ChangeSubject
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "draft"; project: Id; id: string } | { kind: "inbox" } | { kind: "settings" } | { kind: "nodes" }} ChangeSubject
  */
 
 /**
@@ -261,6 +261,7 @@
  * @property {"unknown" | "checked"} node_reachability
  * @property {DateTime | null} nodes_checked_at
  * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode> }} problems
+ * @property {Array<RestartPending>} [restart_pending]
  */
 
 /**
@@ -459,6 +460,13 @@
 
 /**
  * @typedef {"blocked" | "needs_you" | "working" | "idle"} PulseState
+ */
+
+/**
+ * @typedef {object} RestartPending
+ * @property {string} setting
+ * @property {unknown} running
+ * @property {unknown} file
  */
 
 /**
@@ -1221,6 +1229,492 @@ export const SCHEDULE_FRONT_MATTER_ORDER = deepFreeze({
   }
 });
 export const SELF_NODE = "self";
+export const SETTINGS = deepFreeze([
+  {
+    "setting": "data_dir",
+    "file": "global",
+    "type": "path",
+    "default": "~/.local/share/herdr-board",
+    "takes_effect": "restart",
+    "editable": false,
+    "why_not": "a path the engine's data or the tickets' worktrees are under; changing it would leave them behind (board engine move moves a whole setup)",
+    "elevated": false
+  },
+  {
+    "setting": "bind",
+    "file": "global",
+    "type": "string",
+    "default": "127.0.0.1:7317",
+    "takes_effect": "restart",
+    "editable": false,
+    "why_not": "the address and certificate the views reach the engine with: a wrong value would lock the views out; it needs a restart, and the key file holds a secret",
+    "elevated": false
+  },
+  {
+    "setting": "allow_public_bind",
+    "file": "global",
+    "type": "boolean",
+    "default": false,
+    "takes_effect": "restart",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "tls_cert",
+    "file": "global",
+    "type": "path",
+    "default": "",
+    "takes_effect": "restart",
+    "editable": false,
+    "why_not": "the address and certificate the views reach the engine with: a wrong value would lock the views out; it needs a restart, and the key file holds a secret",
+    "elevated": false
+  },
+  {
+    "setting": "tls_key",
+    "file": "global",
+    "type": "path",
+    "default": "",
+    "takes_effect": "restart",
+    "editable": false,
+    "why_not": "the address and certificate the views reach the engine with: a wrong value would lock the views out; it needs a restart, and the key file holds a secret",
+    "elevated": false
+  },
+  {
+    "setting": "public_url",
+    "file": "global",
+    "type": "url",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "default_node",
+    "file": "both",
+    "type": "node",
+    "default": "self",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "max_agents",
+    "file": "both",
+    "type": "integer",
+    "default": 3,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "max_reviewers",
+    "file": "both",
+    "type": "integer",
+    "default": 2,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "commit_interval",
+    "file": "global",
+    "type": "duration",
+    "default": "30s",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "worktree_root",
+    "file": "global",
+    "type": "path",
+    "default": "~/.herdr-board/worktrees",
+    "takes_effect": "restart",
+    "editable": false,
+    "why_not": "a path the engine's data or the tickets' worktrees are under; changing it would leave them behind (board engine move moves a whole setup)",
+    "elevated": false
+  },
+  {
+    "setting": "stop_grace",
+    "file": "both",
+    "type": "duration",
+    "default": "2m",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "due_warning",
+    "file": "both",
+    "type": "duration",
+    "default": "2d",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "max_discovered_per_run",
+    "file": "both",
+    "type": "integer",
+    "default": 5,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "review.human",
+    "file": "both",
+    "type": "enum",
+    "values": [
+      "risk",
+      "always",
+      "never"
+    ],
+    "default": "risk",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "review.max_rounds",
+    "file": "both",
+    "type": "integer",
+    "default": 3,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "agents.<name>",
+    "file": "both",
+    "type": "profile",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "agents.<name>.argv",
+    "file": "both",
+    "type": "string[]",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "agents.<name>.task",
+    "file": "both",
+    "type": "enum",
+    "values": [
+      "argv",
+      "send"
+    ],
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "agents.<name>.sandbox",
+    "file": "both",
+    "type": "enum",
+    "values": [
+      "none",
+      "omac"
+    ],
+    "default": "none",
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "agents.<name>.prompt",
+    "file": "both",
+    "type": "prompt",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "agents.<name>.requires",
+    "file": "both",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "nodes.<name>",
+    "file": "global",
+    "type": "node",
+    "default": null,
+    "takes_effect": "node_check",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "nodes.<name>.roles",
+    "file": "global",
+    "type": "enum[]",
+    "values": [
+      "control",
+      "worker",
+      "client"
+    ],
+    "default": null,
+    "takes_effect": "node_check",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "nodes.<name>.runtime",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "node_check",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "nodes.<name>.max_agents",
+    "file": "global",
+    "type": "integer",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "nodes.<name>.capabilities",
+    "file": "global",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "nodes.<name>.engine_url",
+    "file": "global",
+    "type": "url",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "nodes.<name>.git_author",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.agent_blocked",
+    "file": "global",
+    "type": "number",
+    "default": 100,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.human_review",
+    "file": "global",
+    "type": "number",
+    "default": 80,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.review_exhausted",
+    "file": "global",
+    "type": "number",
+    "default": 80,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.agent_stopped",
+    "file": "global",
+    "type": "number",
+    "default": 70,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.state_removed",
+    "file": "global",
+    "type": "number",
+    "default": 70,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.integration_failed",
+    "file": "global",
+    "type": "number",
+    "default": 70,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.due",
+    "file": "global",
+    "type": "number",
+    "default": 60,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.draft",
+    "file": "global",
+    "type": "number",
+    "default": 50,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.triage",
+    "file": "global",
+    "type": "number",
+    "default": 40,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.schedule_skipped",
+    "file": "global",
+    "type": "number",
+    "default": 10,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.auto_done",
+    "file": "global",
+    "type": "number",
+    "default": 5,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "slug",
+    "file": "project",
+    "type": "id",
+    "default": null,
+    "takes_effect": "never",
+    "editable": false,
+    "why_not": "the slug is the project's folder name and the key prefix begins every ticket's key and file name; changing either would orphan the tickets",
+    "elevated": false
+  },
+  {
+    "setting": "name",
+    "file": "project",
+    "type": "string",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "key_prefix",
+    "file": "project",
+    "type": "string",
+    "default": null,
+    "takes_effect": "never",
+    "editable": false,
+    "why_not": "the slug is the project's folder name and the key prefix begins every ticket's key and file name; changing either would orphan the tickets",
+    "elevated": false
+  },
+  {
+    "setting": "repo",
+    "file": "project",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "base_branch",
+    "file": "project",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "keep_worktrees",
+    "file": "project",
+    "type": "duration",
+    "default": "7d",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "nodes.<name>.clone",
+    "file": "project",
+    "type": "path",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "integrate.mode",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "none",
+      "merge",
+      "push"
+    ],
+    "default": "merge",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "cleanup.terminals",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "at_close",
+      "with_worktrees"
+    ],
+    "default": "at_close",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "placement.requires",
+    "file": "project",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  }
+]);
 export const SEVERITIES = deepFreeze([
   "blocker",
   "major",
