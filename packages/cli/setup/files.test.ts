@@ -28,6 +28,7 @@ import {
   tunnelPorts,
   tunnelServiceFile,
   tunnelServicePath,
+  updateNodeSection,
   withPathLine,
 } from "./files.ts";
 
@@ -228,6 +229,32 @@ describe("nodeSection", () => {
     const more = nodeAddition(declared, true, section, "board nodes add");
     expect(more).toStartWith("\n# Added by board nodes add (spec §4.6).\n[nodes.gpu-box]");
     expect(parseGlobalConfig(declared + more).ok).toBe(true);
+  });
+
+  test("updateNodeSection changes only what this run writes, and keeps every other line", () => {
+    const config =
+      'bind = "127.0.0.1:7317"\n\n[nodes."gpu-box"]  # the GPU\nroles = [\n  "client",\n]\nruntime = "old"\nengine_url = "http://10.0.0.1:7317"\ncapabilities = ["cuda"]\n\n# Next.\n[nodes.self]\nroles = ["control", "worker"]\n';
+    const update = updateNodeSection(config, { name: "gpu-box", runtime: "gpu-box" });
+    expect(update?.before).toBe(
+      '[nodes."gpu-box"]  # the GPU\nroles = [\n  "client",\n]\nruntime = "old"\nengine_url = "http://10.0.0.1:7317"\ncapabilities = ["cuda"]',
+    );
+    expect(update?.after).toBe(
+      '[nodes."gpu-box"]  # the GPU\nroles = ["client", "worker"]\nruntime = "gpu-box"\ncapabilities = ["cuda"]',
+    );
+    expect(update?.config).toBe(config.replace(update?.before as string, update?.after as string));
+    const parsed = parseGlobalConfig(update?.config as string);
+    expect(parsed.ok && parsed.value.nodes?.["gpu-box"]).toEqual({
+      roles: ["client", "worker"],
+      runtime: "gpu-box",
+      capabilities: ["cuda"],
+    });
+    // What it writes already: unchanged.
+    const same = updateNodeSection(update?.config as string, {
+      name: "gpu-box",
+      runtime: "gpu-box",
+    });
+    expect(same?.config).toBe(update?.config);
+    expect(updateNodeSection(config, { name: "build-vm", runtime: "build-vm" })).toBeUndefined();
   });
 
   test("hasNodeSection finds [nodes.<name>] and its quoted form only", () => {

@@ -319,8 +319,91 @@ describe("board nodes add --tunnel", () => {
     const text = t.out.join("\n");
     expect(text).toContain("ssh-keygen -t ed25519 -N \"\" -C 'board-tunnel gpu-box'");
     expect(text).toContain("The rest of the tunnel needs its key");
-    expect(text).toContain("on the control node: hc machine add --name 'gpu-box'");
+    expect(text).toContain(
+      "The tunnel isn't complete, so gpu-box isn't added to the control node yet",
+    );
     expect(text).toMatch(/\d+ step\(s\) left to do by hand/);
+  });
+
+  test("key declined, machine accepted: nothing is added to the control node, and it is left to do", async () => {
+    const config = await read(join(control, ".config", "herdr-board", "config.toml"));
+    const t = await add(
+      ["gpu-box", "--tunnel", "--bin", boardBin],
+      (q) => !q.startsWith("Make it"),
+    );
+    expect(t.code).toBe(0);
+    expect(t.asked).not.toContain("Add gpu-box to the control node's herdr-core?");
+    expect(t.asked.some((q) => q.includes("config.toml on homelab"))).toBe(false);
+    expect(t.asked.some((q) => q.startsWith("Restart the engine"))).toBe(false);
+    expect(await read(join(control, ".hc-log"))).toBe("");
+    expect(await read(join(control, ".config", "herdr-board", "config.toml"))).toBe(config);
+    expect(await Bun.file(join(control, ".restarted")).exists()).toBe(false);
+    const text = t.out.join("\n");
+    expect(text).toContain(
+      `once the tunnel is complete, run board nodes add again: it adds gpu-box to the control node's herdr-core (hc machine add --name gpu-box ${USER}@127.0.0.1:${tunnelPort("gpu-box")})`,
+    );
+    expect(text).toMatch(/\d+ step\(s\) left to do by hand/);
+    expect(text).not.toContain("Done.");
+
+    // Any declined step of the tunnel does the same: here its service.
+    const service = await add(
+      ["gpu-box", "--tunnel", "--bin", boardBin],
+      (q) => !q.startsWith("Log in once"),
+    );
+    expect(service.code).toBe(0);
+    expect(await Bun.file(join(worker, ".ssh", "board-tunnel-engine")).exists()).toBe(true);
+    expect(service.asked).not.toContain("Add gpu-box to the control node's herdr-core?");
+    expect(await read(join(control, ".hc-log"))).toBe("");
+    expect(service.out.join("\n")).toContain("The tunnel isn't complete");
+  });
+
+  test("a [nodes.<name>] that differs is shown with the difference, and replaced only with a yes", async () => {
+    const configPath = join(control, ".config", "herdr-board", "config.toml");
+    await writeFile(
+      configPath,
+      'data_dir = "~/.local/share/herdr-board"\nbind = "127.0.0.1:7317"\n\n[nodes.self]\nroles = ["control", "worker"]\n\n[nodes.gpu-box]\nroles = ["worker"]\nruntime = "gpu-box"\ncapabilities = ["cuda"]\n\n# The end.\n',
+    );
+    const before = await read(configPath);
+    const declined = await add(
+      ["gpu-box", "--tunnel", "--bin", boardBin],
+      (q) => !q.startsWith("Replace [nodes.gpu-box]"),
+    );
+    expect(declined.code).toBe(0);
+    expect(await read(configPath)).toBe(before);
+    const text = declined.out.join("\n");
+    expect(text).toContain(
+      "has [nodes.gpu-box] already, but it differs from what this run would write",
+    );
+    expect(text).toContain(
+      '    runtime = "gpu-box"\n    capabilities = ["cuda"]\nThis run would make it:',
+    );
+    expect(text).toContain('    engine_url = "http://127.0.0.1:7317"');
+    expect(declined.asked).toContain(
+      "Replace [nodes.gpu-box] in ~/.config/herdr-board/config.toml on homelab?",
+    );
+    expect(declined.asked.some((q) => q.startsWith("Restart the engine"))).toBe(false);
+
+    const replaced = await add(["gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(replaced.code).toBe(0);
+    const after = await read(configPath);
+    expect(after).toEndWith(
+      'capabilities = ["cuda"]\nengine_url = "http://127.0.0.1:7317"\n\n# The end.\n',
+    );
+    const parsed = parseGlobalConfig(after);
+    expect(parsed.ok && parsed.value.nodes?.["gpu-box"]).toEqual({
+      roles: ["worker"],
+      runtime: "gpu-box",
+      capabilities: ["cuda"],
+      engine_url: "http://127.0.0.1:7317",
+    });
+    expect(await Bun.file(join(control, ".restarted")).exists()).toBe(true);
+
+    // Again: it says what this run would write; nothing is asked.
+    const again = await add(["gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(again.asked).toEqual([]);
+    expect(again.out.join("\n")).toContain(
+      "has [nodes.gpu-box] already, as this run would write it",
+    );
   });
 
   test("a port another worker's tunnel or machine uses is skipped; a --port in use is refused", async () => {

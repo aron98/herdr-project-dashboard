@@ -30,6 +30,7 @@ import { type Asker, askerFor } from "../setup/ask.ts";
 import {
   DEFAULT_PORT,
   engineForwardTarget,
+  hasKey,
   restrictedKey,
   startTunnelScript,
   type Tunnel,
@@ -256,7 +257,13 @@ async function setUpThere(
     } catch {
       throw new UsageError(`--bind ${bind}: a tunnel forwards to an IPv4 address and port`);
     }
-    await clientTunnel(node, host, port, engineAt, asker, context);
+    if (!(await clientTunnel(node, host, port, engineAt, asker, context))) {
+      // board engine install would point client.toml at a tunnel that isn't there.
+      const rest = `once the tunnel is complete, run board setup again: it installs the engine on ${node} (board engine install --on ${node} --bind ${bind} --url ${url}) and writes client.toml`;
+      asker.todo.push(rest);
+      asker.say(`The tunnel isn't complete, so the engine isn't installed yet; ${rest}.`);
+      return 0;
+    }
   }
   if (await installedThere(node, url, context)) {
     asker.say(
@@ -299,8 +306,10 @@ async function clientTunnel(
   engineAt: string,
   asker: Asker,
   context: CliContext,
-): Promise<void> {
+): Promise<boolean> {
   const { say } = asker;
+  // Every step that is declined leaves something to do by hand.
+  const todoBefore = asker.todo.length;
   const local = new LocalHost(context.exec ?? spawnExec);
   const os = (context.platform ?? process.platform) === "darwin" ? "Darwin" : "Linux";
   const id = "engine";
@@ -334,7 +343,7 @@ echo "ssh=$(command -v ssh || true)"
       ))
     ) {
       say("The rest of the tunnel needs its key; run board setup again once it is made.");
-      return;
+      return false;
     }
     publicKey = (
       await local.sh(
@@ -357,7 +366,7 @@ cat "$k.pub"
   if (authorized.stdout.split("\n").some((l) => l.trim() === line)) {
     say(`~/.ssh/authorized_keys on ${node} has this machine's tunnel key already.`);
   } else {
-    const replace = authorized.stdout.includes(blob);
+    const replace = hasKey(authorized.stdout, publicKey);
     say(
       `~/.ssh/authorized_keys on ${node} needs this line, which lets this machine's tunnel key only reach the engine at ${engineAt} there${replace ? " (it replaces the key's line there)" : ""}:`,
     );
@@ -387,11 +396,11 @@ cat "$k.pub"
   const current = await readOptional(join(home, path));
   if (current === file) {
     say(`Kept ~/${path}: it is this tunnel already.`);
-    return;
+    return asker.todo.length === todoBefore;
   }
   if (current?.includes(`127.0.0.1:${port}:${engineAt}`) && current.includes(" -R ")) {
     say(`Kept ~/${path}: its tunnel reaches the engine at 127.0.0.1:${port} already.`);
-    return;
+    return asker.todo.length === todoBefore;
   }
   // The first login accepts the machine's host key, so the service never has to ask.
   const firstLogin = `"${ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -- ${shQuote(node)} true`;
@@ -412,6 +421,7 @@ cat "$k.pub"
     );
     say(`The tunnel runs: 127.0.0.1:${port} here reaches the engine on ${node}.`);
   }
+  return asker.todo.length === todoBefore;
 }
 
 /**

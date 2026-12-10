@@ -32,13 +32,14 @@ import { agentCommands } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
 import type { CliContext } from "../context.ts";
-import { type Asker, askerFor } from "../setup/ask.ts";
+import { type Asker, askerFor, indent } from "../setup/ask.ts";
 import {
   DEFAULT_PORT,
   engineForwardTarget,
   freeTunnelPort,
   hasKey,
   hasNodeSection,
+  type NodeSection,
   nodeAddition,
   PATH_LINE,
   restrictedKey,
@@ -49,6 +50,7 @@ import {
   tunnelPorts,
   tunnelServiceFile,
   tunnelServicePath,
+  updateNodeSection,
 } from "../setup/files.ts";
 import {
   appendLineScript,
@@ -202,8 +204,9 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
   let machineTarget = sshTarget as string;
   let engineUrl: string | undefined;
   let port: number | undefined;
+  let complete = true;
   if (tunnel) {
-    port = await setUpTunnel({
+    ({ port, complete } = await setUpTunnel({
       name,
       worker,
       w,
@@ -214,14 +217,21 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
       apiPort,
       engineAt,
       asker,
-    });
+    }));
     machineTarget = `${w.user}@127.0.0.1:${port}`;
     engineUrl = `http://127.0.0.1:${apiPort}`;
   }
 
-  // 4. The control node's side.
-  const changed = await addToControl(name, machineTarget, engineUrl, control, c, asker);
-  if (changed) await restartEngine(control, asker);
+  // 4. The control node's side: only through a tunnel that is all there,
+  // or herdr-core and the engine would get a worker they can't reach.
+  if (complete) {
+    const changed = await addToControl(name, machineTarget, engineUrl, control, c, asker);
+    if (changed) await restartEngine(control, asker);
+  } else {
+    const rest = `once the tunnel is complete, run board nodes add again: it adds ${name} to the control node's herdr-core (hc machine add --name ${name} ${machineTarget}), adds [nodes.${name}] to ~/${CONFIG} there and restarts the engine`;
+    asker.todo.push(rest);
+    say(`The tunnel isn't complete, so ${name} isn't added to the control node yet; ${rest}.`);
+  }
 
   if (asker.todo.length > 0) {
     say(`\n${asker.todo.length} step(s) left to do by hand (above); then run board doctor.`);
@@ -568,9 +578,11 @@ async function setUpTunnel(options: {
   /** The engine's address on the control node (`ip:port`). */
   engineAt: string;
   asker: Asker;
-}): Promise<number> {
+}): Promise<{ port: number; complete: boolean }> {
   const { name, worker, w, control, c, tunnelHost, givenPort, apiPort, engineAt, asker } = options;
   const { say } = asker;
+  // Every step that is declined leaves something to do by hand.
+  const todoBefore = asker.todo.length;
   if (!w.ssh) throw new CliError(`ssh isn't installed on ${worker.name}`);
   if (w.os !== "Linux" && w.os !== "Darwin") {
     throw new CliError(`tunnels are set up on Linux and macOS; ${worker.name} is ${w.os}`);
@@ -612,7 +624,7 @@ async function setUpTunnel(options: {
       ))
     ) {
       say(`The rest of the tunnel needs its key; run board nodes add again once it is made.`);
-      return port;
+      return { port, complete: false };
     }
     publicKey = (
       await worker.sh(
@@ -746,7 +758,7 @@ cat "$k.pub"
 
   // The control node accepts the worker's host key through the tunnel.
   await acceptWorkerHostKey(name, worker, w, control, port, asker);
-  return port;
+  return { port, complete: asker.todo.length === todoBefore };
 }
 
 /**
@@ -826,17 +838,12 @@ async function addToControl(
     });
     asker.say(`herdr-core on the control node knows ${name}.`);
   }
+  const section = { name, runtime: name, ...(engineUrl ? { engineUrl } : {}) };
   if (hasNodeSection(c.configText, name)) {
-    asker.say(`The engine's config has [nodes.${name}] already; it is kept.`);
-    return false;
+    return replaceNodeSection(section, control, c, asker);
   }
   const hasControl = Object.values(c.global.nodes ?? {}).some((n) => n.roles.includes("control"));
-  const addition = nodeAddition(
-    c.configText,
-    hasControl,
-    { name, runtime: name, ...(engineUrl ? { engineUrl } : {}) },
-    COMMAND,
-  );
+  const addition = nodeAddition(c.configText, hasControl, section, COMMAND);
   // Never write a config the engine would refuse at its next start.
   const after = parseGlobalConfig(c.configText + addition);
   if (!after.ok) {
@@ -861,6 +868,45 @@ async function addToControl(
     "changing the engine's config",
   );
   asker.say(`Added [nodes.${name}].`);
+  return true;
+}
+
+/**
+ * `[nodes.<name>]` is there already: kept when it says what this run would
+ * write; otherwise the difference is shown and it is changed with a yes.
+ */
+async function replaceNodeSection(
+  section: NodeSection,
+  control: Host,
+  c: ControlFacts,
+  asker: Asker,
+): Promise<boolean> {
+  const { name } = section;
+  const update = updateNodeSection(c.configText, section);
+  if (update === undefined || update.config === c.configText) {
+    asker.say(`The engine's config has [nodes.${name}] already, as this run would write it.`);
+    return false;
+  }
+  const after = parseGlobalConfig(update.config);
+  if (!after.ok) {
+    throw new CliError(
+      `changing [nodes.${name}] would make the engine's config invalid: ${after.issues.map((i) => i.message).join("; ")}`,
+    );
+  }
+  asker.say(
+    `The engine's config (~/${CONFIG} on the control node) has [nodes.${name}] already, but it differs from what this run would write.\nNow:\n${indent(update.before)}\nThis run would make it:`,
+  );
+  if (
+    !(await asker.confirm(
+      `Replace [nodes.${name}] in ~/${CONFIG} on ${control.name}?`,
+      update.after,
+      `change [nodes.${name}] in ~/${CONFIG} on the control node to:\n${update.after}`,
+    ))
+  ) {
+    return false;
+  }
+  await control.sh(writeFileScript(CONFIG, update.config), "changing the engine's config");
+  asker.say(`Replaced [nodes.${name}].`);
   return true;
 }
 

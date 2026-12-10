@@ -242,14 +242,32 @@ describe("board setup, the engine on another machine, through tunnels", () => {
   test("a no makes no key, no ~/.ssh and no login", async () => {
     const t = await setup(["--engine", "homelab", "--reach", "tunnel"], { ask: () => false });
     expect(t.code).toBe(0);
-    expect(t.asked).toEqual([
-      "Make it (~/.ssh/board-tunnel-engine)?",
-      "Install the engine on homelab?",
-    ]);
+    expect(t.asked).toEqual(["Make it (~/.ssh/board-tunnel-engine)?"]);
     expect(await readdir(join(home, ".ssh")).catch(() => "none")).toBe("none");
     expect(await read(join(home, ".ssh-log"))).toBe("");
     expect(await read(join(node, ".ssh", "authorized_keys"))).toBe("");
     expect(t.out).toContain('ssh-keygen -t ed25519 -N "" -C "board-tunnel client"');
+  });
+
+  test("key declined: the engine install isn't offered, and is left to do", async () => {
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Make it"),
+    });
+    expect(t.code).toBe(0);
+    expect(t.asked).toEqual(["Make it (~/.ssh/board-tunnel-engine)?"]);
+    expect(await Bun.file(join(configDir, "client.toml")).exists()).toBe(false);
+    const text = t.out;
+    expect(text).toContain(
+      "The tunnel isn't complete, so the engine isn't installed yet; once the tunnel is complete, run board setup again: it installs the engine on homelab (board engine install --on homelab --bind 127.0.0.1:7317 --url http://127.0.0.1:7317)",
+    );
+    expect(text).toContain("2 step(s) left to do by hand (above).");
+
+    // Any declined step of the tunnel does the same: here its service.
+    const service = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Log in once"),
+    });
+    expect(service.asked).not.toContain("Install the engine on homelab?");
+    expect(service.out).toContain("The tunnel isn't complete");
   });
 
   test("a line for the key with another port is replaced", async () => {

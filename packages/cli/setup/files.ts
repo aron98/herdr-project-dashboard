@@ -275,6 +275,73 @@ export function hasNodeSection(config: string, name: string): boolean {
   return new RegExp(`^\\s*${quoted}\\s*(#.*)?$`, "m").test(config);
 }
 
+/**
+ * A config's `[nodes.<name>]` section changed to what {@link nodeSection}
+ * would write for `section`: `roles` gets `"worker"` (its other roles stay),
+ * `runtime` and `engine_url` are set (`engine_url` removed when `section` has
+ * none); the section's other keys and every other line stay as they are.
+ * `undefined` when there is no such section; `before` and `after` are the
+ * section's lines, to show the difference.
+ */
+export function updateNodeSection(
+  config: string,
+  section: NodeSection,
+): { config: string; before: string; after: string } | undefined {
+  checkId(section.name);
+  const lines = config.split("\n");
+  const header = new RegExp(
+    `^\\s*\\[nodes\\.(?:${escapeRegExp(section.name)}|"${escapeRegExp(section.name)}")\\]\\s*(#.*)?$`,
+  );
+  const start = lines.findIndex((line) => header.test(line));
+  if (start === -1) return undefined;
+  let end = lines.findIndex((line, i) => i > start && /^\s*\[/.test(line));
+  if (end === -1) end = lines.length;
+  // Blank lines and comments at its end belong to what follows.
+  while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1] as string)) end--;
+  const body = lines.slice(start + 1, end);
+  const keyAt = (key: string) =>
+    body.findIndex((line) => new RegExp(`^\\s*${key}\\s*=`).test(line));
+
+  const set = (key: string, line: string | undefined) => {
+    const at = keyAt(key);
+    if (at === -1) {
+      if (line !== undefined) body.push(line);
+      return;
+    }
+    // A value may run over several lines (an array): up to its closing `]`.
+    let last = at;
+    if (/=\s*\[/.test(body[at] as string)) {
+      while (last < body.length - 1 && !(body[last] as string).includes("]")) last++;
+    }
+    body.splice(at, last - at + 1, ...(line === undefined ? [] : [line]));
+  };
+  const roles = rolesOf(body, keyAt("roles"));
+  if (!roles.includes("worker")) {
+    set("roles", `roles = ${JSON.stringify([...roles, "worker"]).replaceAll(",", ", ")}`);
+  }
+  set("runtime", `runtime = ${JSON.stringify(section.runtime)}`);
+  set(
+    "engine_url",
+    section.engineUrl ? `engine_url = ${JSON.stringify(section.engineUrl)}` : undefined,
+  );
+
+  const before = lines.slice(start, end).join("\n");
+  const after = [lines[start] as string, ...body].join("\n");
+  return {
+    config: [...lines.slice(0, start), after, ...lines.slice(end)].join("\n"),
+    before,
+    after,
+  };
+}
+
+/** The roles named by a section's `roles = [...]` line (and the lines it runs over). */
+function rolesOf(body: string[], at: number): string[] {
+  if (at === -1) return [];
+  let text = body[at] as string;
+  for (let i = at + 1; !text.includes("]") && i < body.length; i++) text += body[i];
+  return [...text.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => (m[1] ?? m[2]) as string);
+}
+
 /** The line that puts `~/.local/bin` on the `PATH` of non-interactive shells too. */
 export const PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"  # added by board (spec §4.6)';
 
