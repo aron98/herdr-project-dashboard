@@ -2603,7 +2603,7 @@ effort, for each provider:
 ```toml
 [tiers.standard]
 anthropic = { model = "claude-sonnet-5-5", effort = "high" }
-openai = { model = "openai/<model>", effort = "medium" }
+openai = { model = "openai/gpt-standard", effort = "medium" }
 ```
 
 An entry's `model` and `effort` follow §12.1's rules ("Model and effort").
@@ -2640,7 +2640,8 @@ harness of every account the profile could be routed to (each account in
 `[pool] order` that fits its sandbox, below): one that any of them would
 refuse (for example `minimal` with a `claude` account) is rejected by config
 validation and `board doctor`, naming the profile and the account, so a
-routed run never starts only to fail in its terminal (§7.9). With an account pool, a routed profile with
+routed run never starts only to fail in its terminal (§7.9). With an account
+pool, a routed profile with
 `--model` or `--effort` in its `argv` is rejected, as §12.1 rejects them next
 to `model` and `effort`: the router sets them, so `argv` can't set them too.
 
@@ -2698,8 +2699,10 @@ notices when an agent says its account is out.
   harness's own message lines, so an agent's test output that mentions 429
   doesn't count.
 - **Reset time:** the time the message gives ("resets 3pm", "resets Dec 12,
-  9am"), in the time zone it names, else the run's node's, as the next such
-  time after the message was seen. A limit message without a reset marks the
+  9am"), in the time zone it names, else the run's node's (the node check
+  reads it with `date +%z` on each worker; the control node's own zone until
+  a check has), as the next such time after the message was seen. An omac
+  sandbox shares its node's time zone. A limit message without a reset marks the
   account for the shortest of its `limits`; a 429 without one, for 15
   minutes.
 - The account is **marked** unavailable until then, in
@@ -3604,15 +3607,15 @@ order = ["company", "personal", "openai-api"]
 
 [tiers.light]
 anthropic = { model = "claude-haiku-5-5" }
-openai = { model = "openai/<small model>" }
+openai = { model = "openai/gpt-small" }
 
 [tiers.standard]
 anthropic = { model = "claude-sonnet-5-5", effort = "high" }
-openai = { model = "openai/<model>", effort = "medium" }
+openai = { model = "openai/gpt-standard", effort = "medium" }
 
 [tiers.strong]
 anthropic = { model = "claude-opus-5-5", effort = "high" }
-openai = { model = "openai/<large model>", effort = "high" }
+openai = { model = "openai/gpt-large", effort = "high" }
 ```
 
 The agent and model values above are examples. Every profile is configurable,
