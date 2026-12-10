@@ -147,6 +147,12 @@ The columns in detail (D38):
   with a short note why, naming the address it tried); clicking it opens the
   whole inbox. Its note also names the engine's update state and a client
   too old or too new for the engine (§4.6).
+- With an account pool (§7.11), an **Accounts** row under the Inbox row
+  shows each account marked after a usage limit and when it is available
+  again (`⏸ company 15:00   ⏸ personal Fri 09:00`); without a marked
+  account it isn't shown. Clicking it opens the settings view's Accounts
+  page (the web board's Settings page, §3.4). A row's `●` runs don't change
+  with the pool.
 - Clicking a row opens that project's board as a tab (`board-view`). Clicking
   `⚑` opens the inbox (`board-inbox`) as a dialog, filtered to the project.
 - The drawer's row colour is the project's most urgent state:
@@ -175,6 +181,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `due` | `⏰` | A due date is close and the ticket isn't done |
 | `schedule_skipped` | `⏲` | A recurring run was skipped because the previous ticket is open |
 | `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
+| `accounts_exhausted` | `⏸` | Runs, hand-offs or ready tickets wait because no account of the pool fits until the earliest reset (§7.11) |
 | `update_available` | `⇡` | A newer release this engine doesn't install by itself (§4.6; informational) |
 | `update_failed` | `↯` | A release was refused, checks kept failing, or an update was rolled back (§4.6) |
 | `update_done` | `↥` | The engine runs a new version after an update (§4.6; informational) |
@@ -185,7 +192,11 @@ Actions per item:
   it shows its details under the item instead (the versions, the reason,
   the command to run and, after a rollback across a migration, the branch),
   and the web board opens the Settings page, which shows the engine's
-  update state.
+  update state. An `accounts_exhausted` item has no ticket either: it shows
+  under the item the earliest reset and what waits, each ticket's key and
+  title and whether it waits to start or for a hand-off (§7.11), each
+  opening its ticket, and a waiting planning run with Cancel run; the web
+  board's Open goes to the Settings page's Accounts section.
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
 - **Restart**, **Take over** and **Cancel run** act on the item's run
@@ -199,7 +210,7 @@ Actions per item:
   which). Take over and
   Cancel run ask first (Enter and Esc keep the run). The engine's refusal is
   shown with its reason (`not_restartable`, `cannot_take_over`,
-  `at_capacity`, `not_latest`, …); after an action, a line says what it did,
+  `at_capacity`, `not_latest`, `accounts_exhausted`, …); after an action, a line says what it did,
   since the item goes once its cause is resolved. In the inbox mod they
   show under the selected item, with the keys `r`, `t` and `c`.
 - **Dismiss**: only for informational kinds (`auto_done`, `schedule_skipped`,
@@ -315,7 +326,10 @@ Tabs:
    Cancel asks first: in the default workflow `cancelled` has no way out,
    and its `cleanup` effect removes the ticket's worktrees.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
-   and end time) with a button to focus or peek the terminal. The ticket's
+   and end time; with an account pool, its account, model and tier, the
+   run it was handed off from or to, and "waiting for an account until
+   <time>" on a stopped run whose hand-off waits, §7.11) with a button to
+   focus or peek the terminal. The ticket's
    latest implementation run (§7.8) offers Restart, Take over and Cancel run
    while the ticket is in an `active` state, and only Cancel run otherwise,
    as the inbox does, unless it is `submitted` or `cancelled`, or still
@@ -444,6 +458,11 @@ Its pages, in a side list:
   agents (`GET /v1/nodes`), **Check now** (`POST /v1/nodes/check`),
   **Add node**, and per node its settings and **Remove**.
 - **Agent profiles:** the global profiles; add, edit, remove.
+- **Accounts** (§7.11): the pool in `[pool] order`, each account's
+  provider, kind, harness, family and running runs, its mark (until when,
+  why, which run) with **Clear**, and the settings of the accounts, `[pool]`
+  and `[tiers.*]`, edited as the other global settings (§12.5). Without a
+  pool it says so and offers **Add account**.
 - **Projects:** each project's settings (§12.2), its profiles (effective,
   with where each comes from, **Override for this project** and **Remove
   override**), and **New project**.
@@ -472,7 +491,10 @@ problems show under the fields. The new project's board opens.
   an open inbox view posts them too, and each goes out once.
 - Notifications are sent for new inbox items of kinds `human_review`,
   `agent_blocked`, `agent_stopped`, `review_exhausted`, `due`, `pr_closed`,
-  `pr_blocked` and `update_failed` (§4.6). The other kinds are only counted.
+  `pr_blocked`, `update_failed` (§4.6) and `accounts_exhausted` (§7.11).
+  `accounts_exhausted` is one item for the pool, so it toasts when it
+  appears, not again for each further run or ticket that waits while it is
+  open. The other kinds are only counted.
 - Herdr's own sounds for blocked and done agents keep working unchanged.
 
 ### 3.3 Palette entries and keys
@@ -527,7 +549,7 @@ the same private network as the API (§13.1).
 
 | Page | Content | Matches |
 |---|---|---|
-| **Home** | The pulse rows (§3.1) above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item), and **New project** | Pulse drawer + inbox mod |
+| **Home** | The pulse rows (§3.1), with the Accounts row, above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item), and **New project** | Pulse drawer + inbox mod |
 | **Board** | One project's board: columns, swimlanes, cards, glyphs, filter, with New ticket and New from prompt | Board mod |
 | **New ticket** | An empty ticket's Details and Dependencies, with Create | Ticket dialog on a new ticket |
 | **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs (with Restart, Take over, Cancel run), History | Ticket mod |
@@ -537,7 +559,7 @@ the same private network as the API (§13.1).
 | **Draft** | A breakdown proposal as a checkbox tree, with Accept and Discard (§9.1) | Draft view |
 | **Agent** | The agent's terminal through the attach WebSocket (§7.10), full screen, with a key bar on phones (Esc, Tab, Ctrl, arrows, Enter) | "Go to agent" |
 | **Workflow** | The project's workflow graph, read-only | Workflow editor |
-| **Settings** | Engine status (`/v1/health`) and the global settings, nodes (reachability, readiness, Check now, their settings, add and remove), the agent profiles (§12.5); sign out | Settings view |
+| **Settings** | Engine status (`/v1/health`) and the global settings, nodes (reachability, readiness, Check now, their settings, add and remove), the agent profiles, the accounts (the pool in order, marks with Clear, accounts, `[pool]` and `[tiers.*]`; §7.11) (§12.5); sign out | Settings view |
 
 The workflow is edited only in the Herdr app. Its canvas needs a pointer and a
 large screen; the web shows the same graph to look at.
@@ -2555,7 +2577,10 @@ order = ["company", "personal", "openai-api"]
   `env` variable whose name looks like a secret (ending in `_KEY`, `_TOKEN`,
   `_SECRET` or `_PASSWORD`) is rejected: an API key belongs in the harness's
   own configuration on the node (in the folder `env` points to) or in the
-  omac profile's secrets.
+  omac profile's secrets. An `env` variable named like one the engine sets
+  itself (§7.6: any `BOARD_*`, `GIT_AUTHOR_*` or `GIT_COMMITTER_*` name) is
+  rejected too, so an account can never change which engine, run, ticket or
+  author a run uses.
 - In an omac sandbox, omac decides what enters the sandbox (its profile's
   mounts and secrets), so there the omac profile is the account's reference
   and `env` isn't used. A run on an account without `omac_profile` never
@@ -2572,10 +2597,17 @@ anthropic = { model = "claude-sonnet-5-5", effort = "high" }
 openai = { model = "openai/<model>", effort = "medium" }
 ```
 
-Each entry is checked by the rules of §12.1 for the harness of every account
-of that provider (an `opencode` account needs `provider/model`). Moving a run
-to an account of another provider keeps its tier and takes that provider's
-entry. A ticket's tier is:
+An entry's `model` and `effort` follow §12.1's rules ("Model and effort").
+An `opencode` account runs `<provider>/<model>`: the entry's model with the
+account's `provider` put in front when it has no `/` (`anthropic` and
+`claude-sonnet-5-5` give `anthropic/claude-sonnet-5-5`); a `claude` account
+runs the entry's model as it is. Each entry is checked, after that, for the
+harness of every account of its provider, so one provider's entry can serve
+Claude Code and OpenCode accounts alike: for example an `effort` that only
+OpenCode takes (`none`, `minimal`), or a `#variant`, is rejected for a
+provider that has a `claude` account. An account's `models` lists models as
+the tiers name them. Moving a run to an account of another provider keeps
+its tier and takes that provider's entry. A ticket's tier is:
 1. the first `tier:<name>` label on the ticket, if any; otherwise
 2. from its `risk`: `low` gives `light`, `med` (or none) `standard`, `high`
    `strong`;
@@ -2591,7 +2623,11 @@ is reviewed alike; planning runs use `strong`.
 A profile that sets `model` (§12.1) is pinned to it and isn't routed by tier:
 the router tries only the accounts whose harness is the profile's (the base
 name of `argv[0]`) and, with `models`, that list the model; the profile's own
-`effort` goes with it.
+`effort` goes with it. A profile that doesn't set `model` is routed, and its
+`effort` is used when the tier's entry gives none (for OpenCode, as the
+routed model's variant, §12.1). With an account pool, a routed profile with
+`--model` or `--effort` in its `argv` is rejected, as §12.1 rejects them next
+to `model` and `effort`: the router sets them, so `argv` can't set them too.
 
 **Routing.** A pure router (`packages/core`) takes the run's kind and tier,
 the profile, the pool and the accounts' marks (below) at the current time,
@@ -2601,17 +2637,24 @@ It returns the first account in `[pool] order` that:
 - has an entry for the tier for its provider (or, for a pinned profile, takes
   its model), allowed by its `models`;
 - **fits the profile's sandbox**: for `omac`, it has an `omac_profile`; for
-  `none`, its harness is `claude`, since OpenCode takes no model outside omac
-  (§12.1);
+  `none`, its harness is `claude`, since §12.1 rejects a model for OpenCode
+  outside omac (its interactive interface has no `--model`, spike S7);
 - for a review run with `[review] model_family = "different"` (§8.1), has a
-  `family` other than the implementation run's.
+  `family` other than the implementation run's. When that run has no
+  `account` (it started before the pool was configured, or there is none,
+  such as a ticket the person implemented after a take over), its family is
+  unknown and any account fits, as with `"any"`.
 
 With the account comes the run's model and effort. The run's command is the
 profile's `argv` when its harness is the account's, and otherwise the
 account's harness alone (`["claude"]` or `["opencode"]`), so flags written for
-one harness never reach another; the model and effort are passed as §7.9 and
-§12.1 say. `task`, `sandbox` and `prompt` stay the profile's. The run records
-its `account`, `model`, `effort` and `tier` (§5.3).
+one harness never reach another. The model and effort reach the harness as a
+profile's `model` and `effort` do (§12.1): with `sandbox = "none"`, as Claude
+Code's `--model` and `--effort` after `argv`; with `sandbox = "omac"`, as
+omac-herdr's `--model` and `--effort` (§7.9), with the account's
+`omac_profile` as `--profile`. `task`, `sandbox` and `prompt` stay the
+profile's. The run records its `account`, `model`, `effort` and `tier`
+(§5.3).
 
 When no account fits, nothing starts: the ticket stays ready (or the review
 or rework run waits), and the inbox shows `accounts_exhausted` (§11) with the
@@ -2670,15 +2713,31 @@ once, without the stop grace:
    count. A hand-off doesn't move the ticket and isn't a review round.
 5. When no account fits, the hand-off waits: the ticket stays in its state,
    and the dispatcher starts the hand-off, before new tickets, once an account
-   that fits is available again (its mark ran out or was cleared).
-   Meanwhile the person can restart, take over or cancel the stopped run as
-   any other (§7.8); a restart is routed too.
+   that fits is available again (its mark ran out or was cleared). The
+   waiting run shows in the `accounts_exhausted` item's list (§3.1) and on
+   its ticket's Runs tab as "waiting for an account until <time>".
+   Meanwhile the person can act on the stopped run as §7.8 allows for its
+   kind, from the ticket's Runs tab (ticket dialog, web Ticket page) or with
+   `board run`. The `accounts_exhausted` item has no ticket, so it offers no
+   action itself: its list opens each waiting run's ticket, and offers
+   Cancel run on a waiting planning run, which has none:
+   - an implementation run, the ticket's latest: **restart**, **take over**
+     or **cancel run** (§7.8). A restart is routed too: while no account
+     fits it is refused with `accounts_exhausted` and nothing is ended; a
+     take over or a cancel drops the waiting hand-off.
+   - a review run or a planning run: only **cancel run**, as for any run of
+     those kinds (§7.8, §3.1). It drops the waiting hand-off: a review is
+     then not started again by itself (§8.2, D65) until the ticket enters
+     the review state again; a planning request is dropped.
 
-**Views:** the pulse shows marked accounts and when they reset; the Runs tab
-of the ticket dialog and the web board's ticket page show each run's account,
-model and tier, and its hand-offs; the web board's Settings page lists the
-accounts in order with their marks. `GET /v1/accounts` and `board accounts`
-give the same (§13.3, §13.4), without the accounts' `env` values.
+**Views:** the pulse's Accounts row shows marked accounts and when they
+reset (§3.1); the Runs tab of the ticket dialog and the web board's Ticket
+page show each run's account, model and tier, its hand-offs, and a hand-off
+that waits (§3.1); the settings view's and the web board's Settings page's
+Accounts section lists the accounts in order with their marks and **Clear**,
+and edits the accounts, `[pool]` and `[tiers.*]` as other global settings
+(§3.1, §3.4, §12.5). `GET /v1/accounts` and `board accounts` give the same
+(§13.3, §13.4), without the accounts' `env` values.
 
 ---
 
@@ -2692,8 +2751,9 @@ give the same (§13.3, §13.4), without the accounts' `env` values.
 - **Model family:** with an account pool (§7.11), `[review] model_family`
   (§12.1, §12.2) says whether a review run must use a model of another family
   than the ticket's latest implementation run: `"different"` (the router
-  skips accounts of the implementer's family) or `"any"` (the default; the
-  reviewer takes the first account that fits). Both are valid choices: a
+  skips accounts of the implementer's family; when the implementation run
+  had no account, its family is unknown and any account fits) or `"any"`
+  (the default; the reviewer takes the first account that fits). Both are valid choices: a
   different family catches other mistakes, the same family keeps reviews
   running when only one provider has room.
 - The reviewer **does not see** the implementer's transcript or summary. It
@@ -3389,7 +3449,8 @@ Items are sorted by:
 2. the ticket's unblock count (§7.2), highest first;
 3. age, oldest first: `human_review`, `review_exhausted` and `triage` are as
    old as the ticket's stay in its state (above; without it, the latest
-   review, or `created` for `triage`);
+   review, or `created` for `triage`); `accounts_exhausted` is as old as the
+   longest wait among what it lists;
 4. the item's id, so the order is total.
 
 An item about a run (`agent_blocked`, and `agent_stopped` raised by a run)
@@ -3399,8 +3460,8 @@ names it in `run`, its kind (`implement`, `review` or `plan`) in
 (§3.1).
 
 The weights are configurable (`[inbox.weights]`). An item's `rank` is its
-kind's weight; items without a ticket (drafts, planning runs, updates) have
-an unblock count of 0.
+kind's weight; items without a ticket (drafts, planning runs, updates,
+`accounts_exhausted`) have an unblock count of 0.
 
 ---
 
@@ -3682,7 +3743,8 @@ and wait a second before reconnecting.
 ### 12.5 Editing settings from the views
 
 The global settings (§12.1: the engine's own, `[review]`, `[inbox.weights]`,
-the nodes and the agent profiles) and each project's settings (§12.2,
+the nodes, the agent profiles, and the accounts, `[pool]` and `[tiers.*]`
+of §7.11) and each project's settings (§12.2,
 `[integrate]`, `[review]`, `[cleanup]`, the clones and the project's
 profiles included) can be read and edited in the web board (§3.4) and the
 mods (§3.1), through the API (§13.3). The files stay the source of truth:
@@ -3733,7 +3795,7 @@ the views are another way to write them (D102).
 | Settings | Takes effect |
 |---|---|
 | `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `keep_worktrees`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
-| Agent profiles, `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
+| Agent profiles, the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
 | `allow_public_bind` | At the next start of the engine. |
 | `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
@@ -4147,7 +4209,9 @@ with the author `human`:
   restarting a run that isn't an implementation run, or whose ticket isn't
   in an `active` state, a 409 `not_restartable`, and taking one over a 409
   `cannot_take_over`; restarting when the limits (§7.4) leave no room for
-  the new run a 409 `at_capacity`; cancelling a `submitted` or `cancelled` run a 409
+  the new run a 409 `at_capacity`; restarting when no account of the pool
+  fits the new run a 409 `accounts_exhausted`, with the earliest reset
+  (§7.11); cancelling a `submitted` or `cancelled` run a 409
   `not_cancellable`; taking over in a workflow without a state to go back to
   a 409 `no_target`; a terminal that can't be killed a 503
   `node_unavailable`.
@@ -4381,6 +4445,8 @@ duplicate as a comment instead. The CLI finds the engine through `BOARD_URL` and
 (§7.8) as the inbox and the Runs tab do, for scripts and for when no view
 is at hand; a ticket's key stands for its latest implementation run. A
 refusal is printed with its reason and code, and exits with 1.
+`board accounts` lists the account pool as `GET /v1/accounts` gives it
+(§7.11), and `board accounts clear <name>` clears an account's mark.
 `board init` creates `config.toml` with `data_dir` if it is missing and the
 data folder as a git repository. An option that takes a path (`--data-dir`,
 `--bin`, `--file`, `--body-file`, `--prompt-file`) refuses a value that is
@@ -4423,6 +4489,7 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board inbox dismiss` | Home: Dismiss | Inbox: Dismiss |
 | `board run restart` / `cancel` / `take-over` | Home and Ticket's Runs tab | Inbox and the ticket dialog's Runs tab |
 | `board attach` | Agent page | Go to agent |
+| `board accounts` / `board accounts clear` | Settings: Accounts, with Clear; Home: the Accounts row | Settings view: Accounts, with Clear; the pulse drawer's Accounts row |
 | `board workflow show` | Workflow page | Workflow editor |
 | `board workflow validate <project>` | Workflow page: the engine's problems with the workflow, from `/v1/health` | Workflow editor: its validation and the engine's problems |
 | `board engine status` | Settings: Engine | Settings view: Engine; the pulse drawer's connection dot |

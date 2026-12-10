@@ -553,8 +553,12 @@ account when a usage limit is reached (spec §7.11).
   `{{handoff}}` note, waiting when every account is out, the
   `accounts_exhausted` inbox item, `GET /v1/accounts`,
   `POST /v1/accounts/:name/clear` and `board accounts`.
-- Views: each run's account and model, marked accounts and their reset times,
-  in the pulse, the Runs tab and the web board.
+- Views: each run's account, model and tier and a waiting hand-off in the
+  Runs tab; the pulse's Accounts row with marked accounts and their reset
+  times; the `accounts_exhausted` item's list; the Accounts page of the
+  settings view and the web board's Settings page (marks with Clear, and
+  the accounts, `[pool]` and `[tiers.*]` edited as other settings); the
+  parity test's row for `board accounts`.
 
 **Done when:** (a) runs use the first available account in the configured
 order, with the tier's model for its provider; (b) a run that hits a usage
