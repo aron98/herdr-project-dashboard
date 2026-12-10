@@ -93,6 +93,10 @@ export class NodesService {
   private last: NodesResponse | undefined;
   /** The check in flight; concurrent callers share it. */
   private inflight: Promise<NodesResponse> | undefined;
+  /** Whether the check in flight checks every node's readiness afresh. */
+  private inflightFresh = false;
+  /** A fresh check waiting for a check in flight that isn't fresh. */
+  private freshNext: Promise<NodesResponse> | undefined;
   /** Generations: a check's result replaces only an older one's. */
   private started = 0;
   private landed = 0;
@@ -119,11 +123,28 @@ export class NodesService {
    * Checks every node and returns the view. Never throws for an unreachable
    * node. While a check is in flight, callers get that check's result instead
    * of starting another (each check runs `hc` twice).
+   *
+   * `fresh` (`POST /v1/nodes/check`, `board doctor`): ready nodes are checked
+   * again too, instead of serving readiness from the last check. A check in
+   * flight that may have used cached readiness isn't joined: the fresh one
+   * starts after it, and fresh callers meanwhile share that one.
    */
   check(options: { fresh?: boolean } = {}): Promise<NodesResponse> {
-    // `fresh` (POST /v1/nodes/check): ready nodes are checked again too.
-    if (options.fresh) this.readiness.clear();
+    if (options.fresh && this.inflight !== undefined && !this.inflightFresh) {
+      this.freshNext ??= this.inflight
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .then(() => {
+          this.freshNext = undefined;
+          return this.check({ fresh: true });
+        });
+      return this.freshNext;
+    }
     if (this.inflight) return this.inflight;
+    if (options.fresh) this.readiness.clear();
+    this.inflightFresh = options.fresh === true;
     const generation = ++this.started;
     const run = this.run("check").then((result) => {
       if (generation > this.landed) {
@@ -134,6 +155,7 @@ export class NodesService {
     });
     this.inflight = run.finally(() => {
       this.inflight = undefined;
+      this.inflightFresh = false;
     });
     return this.inflight;
   }
