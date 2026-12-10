@@ -217,6 +217,11 @@ because it can prompt the person.
 
 ## Recommendation for omac-herdr's `--harness-arg`
 
+> **Superseded by D87.** omac-herdr 0.5.0 shipped dedicated `--model` and
+> `--effort` options instead of `--harness-arg`. The OpenCode route below (the
+> sidecar and the plugin's `setup()`) is what it uses; the effort sets the
+> model's variant. See spec §7.9 and §12.1.
+
 Keep `--harness-arg --model <provider/model>` as the interface for both
 harnesses (spec §7.9's command line stays as it is), but **for OpenCode don't
 put it on OpenCode's command line**:

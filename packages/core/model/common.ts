@@ -95,3 +95,18 @@ export function uniqueItems<T>(
     seen.add(item);
   }
 }
+
+/**
+ * A node capability, or a run's requirement of one (§4.3, §7.3): free text
+ * chosen by the person, such as `company-vpn` or `bitbucket:company`,
+ * without spaces or commas.
+ */
+export const CapabilitySchema = z
+  .string()
+  .regex(/^[^\s,]+$/, "a capability is a name without spaces or commas, like company-vpn");
+export type Capability = z.infer<typeof CapabilitySchema>;
+
+/** A list of capabilities, each once. */
+export const CapabilitiesSchema = z
+  .array(CapabilitySchema)
+  .superRefine((items, ctx) => uniqueItems(items, ctx));

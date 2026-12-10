@@ -63,6 +63,7 @@ herdr-project-dashboard/
 │   ├── board-view/
 │   ├── board-ticket/
 │   ├── board-workflow/
+│   ├── board-settings/
 │   ├── shared/               engine client, copied with contract.js into each mod's lib/
 │   └── build.ts              generates contract.js and the lib/ folders
 ├── omac/
@@ -99,14 +100,20 @@ flowchart LR
     M5 --> M12["M12<br/>omac sandbox"]
     M5 --> M17["M17<br/>Account pool<br/>+ model routing"]
     M12 --> M17
+    M10 --> M13["M13<br/>Self-update"]
+    M4 --> M14["M14<br/>Everything<br/>from the views"]
+    M11 --> M14
 
     classDef glance fill:#d8ecff,stroke:#2b6cb0,color:#1a365d
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
-    class M3,M4,M9,M11 glance
+    classDef ops fill:#fdf0e1,stroke:#c05621,color:#652b19
+    class M3,M4,M9,M11,M14 glance
     class M5,M6,M8,M12,M17 auto
+    class M10,M13 ops
 ```
 
-Blue: what you see. Green: agent automation. M3 is the first milestone that
+Blue: what you see. Green: agent automation. Orange: where the engine runs
+and how it is kept running. M3 is the first milestone that
 gives a daily-usable at-a-glance view. Every milestone is part of the scope;
 the numbers are identifiers, and the arrows give the order that matters.
 
@@ -246,7 +253,8 @@ sequenceDiagram
 - Nodes and roles (§4.3), the node runtime interface with its herdr-core
   implementation (§4.4), reachability checks, `GET /v1/nodes`.
 - Agent profiles, prompt templates, task delivery (`argv`, `send`).
-- Node choice (§7.3), capacity (§7.4), checkout preparation (§7.5).
+- Node choice (§7.3), with node capabilities and the project's, ticket's
+  and profiles' requirements; capacity (§7.4), checkout preparation (§7.5).
 - Runs: start, labels, run tokens, tracking via `hc events`, stop grace,
   reconciliation, restart and cancel.
 - `board submit`; actor `agent` for transitions.
@@ -280,24 +288,40 @@ flowchart TD
     V -- reject, rounds left --> W[Rework run<br/>with findings] --> S
     V -- reject, no rounds left --> H[Human review<br/>review_exhausted]
     V -- pass --> K{Risk low and<br/>policy = risk?}
-    K -- yes --> D[Done<br/>auto_done in inbox]
+    K -- yes --> M[Merging<br/>auto-merge on]
     K -- no --> H
-    H -- approve --> D2[Done → integrate]
+    H -- approve --> M
     H -- request changes --> W
+    M -- merged --> D[Done]
+    M -- failing checks or conflict --> W
+    M -- closed unmerged --> H
 ```
 
 - Review run in a separate worktree; `board review submit`; schema
   validation; `pass` with blockers becomes `reject`.
 - Rounds and `max_review_rounds`.
 - Human review policy (`risk`, `always`, `never`).
-- Integration modes (`none`, `merge`, `push`) per Q1's answer.
+- Integration modes `pr` (the default, Q1), `merge` and `none` (spec §8.5):
+  worktrees from `origin/<base_branch>`; under `pr`, a draft pull request
+  at the first submission, reviews and decisions posted on it, ready in
+  human review, auto-merge on approval, `done` once merged (the `merging`
+  state), the forge polled, fix runs from failing checks and conflicts.
+- The board's GitHub App: its key on the control node, installation
+  tokens, a push token for the worker's `git push` only (spec §8.6).
+- The pull request on cards, the ticket dialog and the web Ticket page.
+- Forge operations on a node and a Bitbucket adapter (spec §8.6), after
+  node capabilities (M5.12).
 - Ticket dialog Review tab: findings, criteria, diff (opens Herdr's Changes
   panel on the worktree, or a diff view), Approve / Request changes / Cancel.
-- Inbox kinds `human_review`, `review_exhausted`, `auto_done`.
+- Inbox kinds `human_review`, `review_exhausted`, `auto_done`,
+  `integration_failed`, `pr_closed`, `pr_blocked`, `pr_failed`, `pr_merged`.
 
 **Done when:** a seeded faulty change is rejected and fixed in a second round;
 a low-risk change closes by itself under policy `risk`; approving merges as
-configured.
+configured; on a real GitHub repository, a ticket's pull request goes from
+draft to merged with the reviews on it and the ticket reaches `done` only
+once it merged; a failing required check and a pull request closed by hand
+are followed.
 
 ---
 
@@ -400,13 +424,18 @@ without the terminal view.
 
 **Goal:** agents can run in an omac sandbox (spec §7.9).
 
-- omac-herdr: contribute a `--harness-arg` option to `omac-herdr start` (in
-  the omac-herdr repository), so the engine can pass `--model`.
+- omac-herdr: contribute `--model` and `--effort` options to
+  `omac-herdr start` (in the omac-herdr repository, version 0.5.0), so the
+  engine can choose each run's model and reasoning effort.
 - `board-bridge` omac skill in `omac/board-bridge/`: `SKILL.md`, `omac.yaml`,
   the in-sandbox `board` commands, and the sidecar that forwards the five
   allowed operations with the run token.
 - Engine: start omac runs through `omac-herdr start`, `task = "send"` for omac
   profiles, one-time bridge codes and `POST /v1/runs/:id/bridge`.
+- Profiles: the `model` and `effort` keys (spec §12.1, D87), checked by
+  omac-herdr's rules whatever the sandbox; passed to omac-herdr as `--model`
+  and `--effort`, or, with `sandbox = "none"`, to Claude Code as its own
+  flags.
 - Validation and `board doctor`: omac-herdr version, `board-bridge` installed
   on the run's node.
 
@@ -414,6 +443,94 @@ without the terminal view.
 sandboxes, with the model chosen per profile; the sandbox never contains the
 run token; a sandboxed agent can't call any engine operation other than the
 five allowed ones.
+
+---
+
+### M13: Self-update
+
+**Goal:** an engine left running on a node keeps itself up to date, safely
+(spec §4.6).
+
+- Signed releases: the release workflow signs `SHA256SUMS` with minisign
+  and attaches `SHA256SUMS.minisig` and `board-mods.tar.gz`; the public key
+  is committed and compiled into the engine and `board`; a verification
+  module in `packages/engine` and `bun run verify-release` for people who
+  download by hand; key rotation documented (§6).
+- Update check, download and verification: `[update] channel` and
+  `interval`, the check from the latest release's signed `SHA256SUMS` (the
+  names the engine uses required, unknown ones ignored), the platform's
+  binary verified in a temporary file; `channel = "off"` raises
+  `update_available`; refusals and a frozen source (`stale_release`) raise
+  `update_failed`; `board engine update [--check]`, `GET` and `POST
+  /v1/engine/update` and `POST /v1/engine/update/check`;
+  `board engine install --update`.
+- Swap, restart and rollback: the quiet moment, `board-engine.previous`,
+  the start script run in its own terminal with `--update`, the health check
+  within 3 minutes, no writes during the probation after a migration, the
+  automatic switch back and the failed mark,
+  `~/.local/state/herdr-board/update.json`; `board` and the `board-bridge`
+  sidecar retry `updating`; `board engine status` shows it.
+- Version contract: `contract` and `min_contract` in `/v1/health`, the
+  `Board-Contract` header (sent by the `board-bridge` sidecar too) checked
+  after the token, and `contract_mismatch`; the CLI, the mods (pulse note,
+  `board mods install` from the release) and the web board (reload) react;
+  workers whose `board` speaks another contract are not ready, and ones
+  whose `board-bridge` does are not ready for `omac` runs; a switch waits
+  (`blocked`, `contract_blocked`) while the new contract range would leave
+  out a ready or busy worker's `board` or `board-bridge`, or a running
+  `omac` run's bridge (D109).
+- Data folder migrations: `data-format`, ordered steps each after a commit,
+  a failed step put back, a newer data folder refused, the data folder
+  restored on a rollback across a migration.
+- Inbox items `update_available`, `update_failed` and `update_done`, and the
+  pulse note.
+- The M13 section of `docs/e2e.md`, run on the Linux engine node.
+
+**Done when:** an engine installed with `board engine install` on a remote
+node, on the `stable` channel, picks up a newly tagged release by itself: it
+verifies the release's signature, replaces its binary, restarts without
+ending any agent run, migrates the data folder if the release needs it, and
+rolls back by itself when the new binary fails its health check. A release
+whose contract range leaves out a worker's `board` or `board-bridge` waits,
+names the worker, and installs once it is updated. An engine
+with the channel `off` never updates by itself. A CLI or mod older than the
+engine's contract says so and how to update.
+
+---
+
+### M14: Everything from the views
+
+**Goal:** everything a person can do with the CLI, and every setting in the
+config files, can also be done in the web board and the Herdr mods (spec
+§3.1, §3.4, §12.5, §13.4).
+
+- Spec: the settings that can be edited and those that stay in files, what
+  a change needs, conflicts, elevated settings, and the list of actions per
+  CLI command (M14.1).
+- Engine: `GET` and `PATCH /v1/settings`, `GET /v1/settings/schema`,
+  `PATCH /v1/projects/:slug` with `version`, `confirm` and `dry_run`;
+  writes that keep the file's comments and order; the copy of `config.toml`
+  committed to the data folder's history; watching `config.toml` and
+  applying changes without a restart where §12.5 says so; node checks after
+  a node's change and `POST /v1/nodes/check`; the omac checks of `board
+  doctor` among a node's warnings (spec §7.9); `restart_pending`, for
+  hand edits of the settings that stay in files too, and `check_pending`,
+  with a `nodes` change on the feed when a check starts and ends; refusing
+  to remove a node a project's `clone` names (M14.2).
+- Web board: Settings, Project settings and New project pages; Schedules
+  page; New ticket and New from prompt on the board (M14.3, M14.5).
+- Mods: the `board-settings` mod; the schedules view; New ticket, New from
+  prompt and New project (M14.4, M14.5).
+- A parity test that lists every `board` command and fails when one has
+  neither a counterpart in both views nor a place on §13.4's list of
+  exceptions (M14.5).
+
+**Done when:** every `board` command that acts on the board has a
+counterpart in both the web board and the mods, checked by the parity test;
+the engine, node and project settings and the agent profiles can be read and
+edited from both, with the engine's validation, the files' precedence, a
+conflict when a file changed underneath, confirmation of elevated settings,
+and each change committed to the data folder's history.
 
 ---
 
@@ -470,7 +587,12 @@ views show which account each run used and when marked accounts reset.
 | Phone browsers handle the terminal view poorly (keyboard, resizing) | Answering agents from a phone is awkward | xterm.js with a key bar; Playwright phone viewports; tested on a real phone in M11 |
 | Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
-| Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item |
+| Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item; under `pr`, a conflict starts a fix run that rebases, limited by `max_fix_runs`, then asks the person |
+| GitHub's API limits or outages | Pull requests not followed, tickets wait in `merging` | One poll per repository, the rate budget spread and its reset honoured; forge steps retried, never holding a ticket's move; waiting forges shown in `/v1/health` |
+| A broken release reaches every engine on the `stable` channel | Engines stop working on their own | The health check and automatic rollback (spec §4.6); the failed version isn't retried; releases that aren't ready are drafts or pre-releases |
+| A release raises `min_contract` past the workers' `board` or `board-bridge` | Running agents can't submit; workers not ready | The switch waits until every ready or busy worker's `board` and `board-bridge`, and every running `omac` run's bridge, is in range (spec §4.6, D109) |
+| A mirror or a man in the middle keeps serving an old signed release | Engines silently stop updating | `stale_release` when the newest signed release is older than the running one or over 90 days old (spec §4.6, D110) |
+| The signing key leaks or is lost | Forged updates, or no way to sign | Key only in the `release` environment and an offline backup; rotation by releases that pin both keys (§6) |
 
 ## 6. Process
 
@@ -480,5 +602,31 @@ views show which account each run used and when marked accounts reset.
 - **Versions:** SemVer tags `v0.<milestone>.<patch>` while milestones are
   being delivered; `v1.0.0` when every milestone in this plan is done. Release
   tags (`v*`) are protected from being moved or deleted.
+- **Releases:** an admin pushes a `v*` tag; the release workflow
+  (`.github/workflows/release.yml`) runs lint, typecheck and tests, builds
+  the binaries for every platform and `board-mods.tar.gz`, smoke-tests them,
+  writes `SHA256SUMS`, signs it with minisign (`-t "herdr-board <tag>
+  <UTC time>"`, the time as `2026-12-01T07:00:00Z`) into
+  `SHA256SUMS.minisig`, verifies the signature with the committed
+  public key, and only then publishes the release. The private key is a
+  secret of a GitHub environment `release` that only `v*` tags can use, so
+  no pull request or branch workflow can read it; it is never written to a
+  file the workflow uploads. Engines on the `stable` channel install a
+  release within one check interval of it being published (spec §4.6), so
+  a release that isn't ready is a draft or a pre-release. A release may add
+  assets (engines ignore names they don't use), but one that renames or
+  drops an asset engines use (`board-engine-<platform>`, `board-<platform>`,
+  `board-mods.tar.gz`) says in its notes that engines must be updated by
+  hand, and one that raises `min_contract` says to update the workers'
+  `board` and rebuild the `board-bridge` skill.
+- **Signing key:** the maintainer creates the minisign key pair on their
+  own machine, stores the private key as the `release` environment's
+  secret and in an offline backup, and commits the public key. Rotating it
+  (spec §4.6): commit the new public key next to the old one and release;
+  then sign with the new key, and also with the old one as
+  `SHA256SUMS.<old key id>.minisig` until the key is retired; a release
+  that retires the old key removes it from the committed keys. A leaked key
+  is retired at once, and the release notes say that engines older than
+  that release must be updated by hand.
 - **Decisions** that change the spec are recorded in `docs/decisions.md` and
   the spec is updated in the same pull request.

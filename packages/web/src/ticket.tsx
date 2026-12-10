@@ -88,6 +88,8 @@ export interface TicketDetail {
   children: Related[];
   reviews?: Review[];
   decisions?: Decision[];
+  /** Why its run waits for a node (§7.3); `null` when nothing holds it back. */
+  node_warning?: string | null;
 }
 
 type Edits = Partial<Record<Field, string>>;
@@ -183,6 +185,11 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
       {detail.error && (
         <p role="alert" class="problem">
           {detail.error.message}
+        </p>
+      )}
+      {data.node_warning != null && (
+        <p class="node-warning" data-testid="node-warning">
+          ⚠ Waits for a node: {data.node_warning}
         </p>
       )}
       <nav class="tabs" aria-label="Ticket">

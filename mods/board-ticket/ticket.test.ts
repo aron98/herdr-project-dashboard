@@ -35,6 +35,7 @@ import {
   TABS,
   tabFromProps,
   takesDecision,
+  ticketDetailAffects,
   ticketPath,
   ticketViewAffects,
   workflowPath,
@@ -89,6 +90,13 @@ describe("the live reload", () => {
     );
     expect(affects(change("gateway"))).toBe(false);
     expect(affects({ kind: "inbox", seq: 3, at: "2026-12-01T00:00:00Z" })).toBe(false);
+  });
+
+  test("the ticket itself reloads on inbox changes too: its node_warning is a notice (§7.3)", () => {
+    const affects = ticketDetailAffects(() => ({ project: "dash" }));
+    expect(affects({ kind: "inbox", seq: 3, at: "2026-12-01T00:00:00Z" })).toBe(true);
+    expect(affects(change("dash"))).toBe(true);
+    expect(affects(change("gateway"))).toBe(false);
   });
 });
 

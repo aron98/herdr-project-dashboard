@@ -15,6 +15,12 @@
   overflow-wrap: anywhere;
 }
 
+.node-warning {
+  margin: 0 0 0.75rem;
+  color: var(--blocked);
+  overflow-wrap: anywhere;
+}
+
 .ticket-key {
   font-weight: 600;
   white-space: nowrap;
