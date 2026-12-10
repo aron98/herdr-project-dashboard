@@ -168,7 +168,6 @@ export class UnknownDraftError extends Error {
   }
 }
 
-/** One problem with a value the store was asked to write. */
 /** What {@link Store.writeProjectSettings} did, or would do on a dry run. */
 export interface ProjectSettingsWrite {
   /** The project as loaded afterwards (unchanged on a dry run). */
@@ -180,6 +179,7 @@ export interface ProjectSettingsWrite {
   previous: ProjectConfig;
 }
 
+/** One problem with a value the store was asked to write. */
 export interface WriteProblem {
   /** The field, as a dotted path, if the problem is in one. */
   field?: string;
