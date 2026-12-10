@@ -126,8 +126,10 @@ const WRITE_SCRIPT = 'mkdir -p "$(dirname "$1/$2")" && printf "%s" "$3" > "$1/$2
  * 1. the project's clone exists at its configured path, else it is cloned
  *    from `repo`;
  * 2. a fetch, then the worktree `<worktree_root>/<project>/<KEY>` on branch
- *    `board/<KEY>` from `base_branch` (the remote's default branch when
- *    unset); a rework run reuses the ticket's worktree and branch;
+ *    `board/<KEY>` from `origin/<base_branch>` (`origin/HEAD` when unset),
+ *    never from the clone's local branch; a failed fetch fails the
+ *    preparation ({@link fetchOrigin}); a rework run reuses the ticket's
+ *    worktree and branch;
  * 3. `.board/ticket.md` is written into the worktree and added to its
  *    `info/exclude`, so it is never committed.
  *
@@ -323,11 +325,66 @@ async function readyClone(
   }
 
   // 2. Fetch, and forget worktrees whose folder is gone.
-  await must("fetch", ["git", "-C", clone, "fetch", "--prune", "origin"], {
-    timeoutSeconds: NETWORK_TIMEOUT,
-  });
+  await fetchOrigin({ exec, must }, node, clone, project);
   await must("worktree", ["git", "-C", clone, "worktree", "prune"]);
   return { clone, home, cloned: !exists };
+}
+
+/**
+ * Fetches the project's remote into the clone (§7.5), so that new branches
+ * and worktrees start from `origin/<base_branch>`, never from the clone's
+ * local branch. A fetch that fails fails the preparation with an error
+ * naming the remote, rather than branching from a stale base. Without a
+ * `base_branch`, `origin/HEAD` is set from the remote when the clone lacks
+ * it (a clone the person made by hand, or with `git init`).
+ */
+export async function fetchOrigin(
+  { exec, must }: { exec: Exec; must: Exec },
+  node: string,
+  clone: string,
+  project: Pick<Project, "repo" | "base_branch">,
+): Promise<void> {
+  const fetched = await exec("fetch", ["git", "-C", clone, "fetch", "--prune", "origin"], {
+    timeoutSeconds: NETWORK_TIMEOUT,
+  });
+  if (fetched.code !== 0 || fetched.timedOut) {
+    const url = (await exec("fetch", ["git", "-C", clone, "remote", "get-url", "origin"])).stdout;
+    const remote = redactUrl(url.trim() || project.repo);
+    const why = fetched.timedOut
+      ? "timed out"
+      : (fetched.stderr.trim() || fetched.stdout.trim() || `exit code ${fetched.code}`).slice(
+          0,
+          2000,
+        );
+    throw new CheckoutError(
+      "fetch",
+      `fetch on ${node} failed: could not fetch the remote origin (${remote}), so no worktree is made from a stale base: ${why}`,
+      false,
+    );
+  }
+  if (project.base_branch) return;
+  const hasHead =
+    (
+      await exec("fetch", [
+        "git",
+        "-C",
+        clone,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "refs/remotes/origin/HEAD",
+      ])
+    ).code === 0;
+  if (!hasHead) {
+    await must("fetch", ["git", "-C", clone, "remote", "set-head", "origin", "--auto"], {
+      timeoutSeconds: NETWORK_TIMEOUT,
+    });
+  }
+}
+
+/** A remote's URL without a password or token in it (`https://user:secret@host/…`). */
+export function redactUrl(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
 }
 
 /** The node's home folder, when one of `paths` starts with `~/`. */
@@ -414,9 +471,7 @@ export async function prepareReviewCheckout(
       false,
     );
   }
-  await must("fetch", ["git", "-C", clone, "fetch", "--prune", "origin"], {
-    timeoutSeconds: NETWORK_TIMEOUT,
-  });
+  await fetchOrigin({ exec, must }, node, clone, project);
   const head = (
     await must("worktree", [
       "git",

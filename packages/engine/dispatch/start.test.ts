@@ -193,7 +193,10 @@ describe("the dispatcher (§7.1–§7.6)", () => {
     const [result] = (await dispatcher(runtime, single).pass()) as StartRunResult[];
     expect(result).toMatchObject({ started: false, run: { state: "failed" } });
     const run = store.runs()[0] as Run;
-    expect(run.error).toContain("fetch on self failed: fatal: no route");
+    expect(run.error).toContain(
+      "could not fetch the remote origin (git@example.com:example/dash.git)",
+    );
+    expect(run.error).toContain("fatal: no route");
     expect(run.ended_at).toBe(NOW.toISOString());
     expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
     expect(runtime.callsOf("start")).toEqual([]);
