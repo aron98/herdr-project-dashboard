@@ -80,7 +80,9 @@ board doctor                             # what's wrong, one line each
    worker's SSH server may listen on `127.0.0.1` only.
 3. **`board doctor`** checks the tunnels, the engine, its version and clock,
    and every node's reachability and readiness (`board`, git, the agent's
-   login and trust, the clock), and says what to fix.
+   login and trust, the clock), and says what to fix. Readiness is the
+   engine's last check: a worker that was ready is checked again every 5
+   minutes, one that wasn't every 30 s.
 
 `--yes` makes every change without asking (for scripts); every command takes
 `--help`.

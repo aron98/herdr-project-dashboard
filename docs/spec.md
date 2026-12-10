@@ -1409,8 +1409,9 @@ Three commands do what the topologies of §4.3 and §4.5 need, so a person
 doesn't do it by hand: `board setup` once on their computer, `board nodes
 add` once per worker, and `board doctor` whenever something doesn't work.
 **Every change** they make to the person's computer or another machine
-(a file, a key, the config, a service) **is shown first and made only when
-the person agrees** (`--yes` agrees to all). One the person declines is
+(a file, a key, a `known_hosts` entry, the config, a service) **is shown
+first and made only when the person agrees** (`--yes` agrees to all; with
+`--json`, what is shown goes to standard error). One the person declines is
 printed as what to do by hand, and the command goes on. Nothing changes
 `authorized_keys` or sshd's config without asking, and nothing changes
 sshd's config at all. Running a command again with nothing changed changes
@@ -1430,11 +1431,13 @@ without asking.
   default (its first line says `board setup` wrote it).
 - On another machine: with tunnels, it first makes a tunnel key on this
   computer (`~/.ssh/board-tunnel-engine`), adds its restricted line
-  (below, with `-L` to the engine's port only) to the machine's
-  `authorized_keys`, accepts the machine's host key, and writes and starts a
-  tunnel service here (below). Then it runs `board engine install --on
-  <host> --bind <bind>` (§4.5), with `--url http://127.0.0.1:<port>` for a
-  tunnel.
+  (below, with `-L` to the engine's address only) to the machine's
+  `authorized_keys`, logs in once to accept the machine's host key, and
+  writes and starts a tunnel service here (below). Then it runs `board
+  engine install --on <host> --bind <bind>` (§4.5), with `--url
+  http://127.0.0.1:<port>` for a tunnel; not when `client.toml` names that
+  machine (at that URL) already and the engine there answers with this
+  computer's token (`board engine update` updates it).
 
 **`board nodes add <name> (--ssh <target> | --tunnel)`** adds a worker. The
 worker is the machine `--ssh` names (as SSH reaches it from here and from the
@@ -1454,12 +1457,19 @@ computer when the engine runs here.
    node's own key (`~/.ssh/id_ed25519.pub`, made with the person's yes if it
    has none) in the worker's `authorized_keys`, as `from="127.0.0.1,::1"
    <key>`, so it is accepted only through the tunnel; and a tunnel service on
-   the worker, `-L 127.0.0.1:<api port>:127.0.0.1:<api port>` (the engine's
-   API for its agents) and `-R 127.0.0.1:<port>:127.0.0.1:22` (its SSH server
-   for the control node's herdr-core). `<port>` is `--port`, else one from
-   the worker's name (20000 to 29999), so running it again picks the same.
-   The worker's SSH server may listen on `127.0.0.1` only. The control node
-   then logs in once through the tunnel, accepting the worker's host key.
+   the worker, after a first login that accepts the control node's host key,
+   `-L 127.0.0.1:<api port>:<engine address>` (the engine's API for its
+   agents, at the address its `bind` names, `127.0.0.1` for `0.0.0.0`) and
+   `-R 127.0.0.1:<port>:127.0.0.1:22` (its SSH server for the control
+   node's herdr-core). An engine with TLS is refused (its certificate
+   doesn't name `127.0.0.1`), as is an IPv6 `bind`. `<port>` is `--port`,
+   else the one the worker's tunnel key or machine has already, else one
+   from the worker's name (20000 to 29999), or the next one up when another
+   worker's tunnel key (its `permitlisten`) or machine (`hc machine ls`)
+   uses it; a `--port` in use is refused. The worker's SSH server may
+   listen on `127.0.0.1` only. The control node then logs in once through
+   the tunnel, accepting the worker's host key (asked for unless its
+   `known_hosts` has `[127.0.0.1]:<port>`).
 3. **The control node:** `hc machine add --name <name> <target>` (`<target>`
    is `--ssh`, or `<user>@127.0.0.1:<port>` through a tunnel), and the
    worker's section appended to its config: `[nodes.<name>]` with `roles =
@@ -1483,12 +1493,12 @@ macOS, `/opt/homebrew/bin`. A computer that is both a client and a worker has
 one tunnel: the worker's, which forwards the engine too.
 
 **Restricted keys:** a tunnel key's line in `authorized_keys` is
-`restrict,port-forwarding,permitopen="127.0.0.1:<api port>",permitlisten="127.0.0.1:<port>",command="/bin/false"`:
-it forwards only to the engine's port and listens only on its own port, with
+`restrict,port-forwarding,permitopen="<engine address>",permitlisten="127.0.0.1:<port>",command="/bin/false"`:
+it forwards only to the engine and listens only on its own port, with
 no shell, command, terminal, agent or X11 forwarding. sshd has no
 `permitlisten="none"`, so a client's key, which needn't listen, may listen
 only on `127.0.0.1:1`, which sshd can't bind for a user. A key already in the
-file with other options has its line replaced.
+file with other options (another port, say) has its line replaced.
 
 **`board nodes check`** looks, on the machine it runs on, at what agent runs
 need besides `board` and git: each agent command on the `PATH` (the global
@@ -1510,7 +1520,9 @@ the engine answers (if not: where it runs, and that the tunnel or the
 engine is the thing to look at), its version against this `board`'s, this
 computer's clock against the engine's (its `Date` header), and every node as
 `GET /v1/nodes` gives it: unreachable (herdr-core's reason), not ready (each
-problem), each warning, or ready. It changes nothing.
+problem), each warning, or ready. Readiness is the engine's last check (a
+ready node is checked again every 5 minutes, §4.3), so a change on a ready
+worker shows within 5 minutes. It changes nothing.
 
 ---
 
