@@ -265,6 +265,11 @@ Interactions:
 
 #### Ticket dialog
 
+While the ticket's run waits for a node, a line under the title says why,
+as the card's warning badge does: the node is unreachable or not ready, or
+no node that can take the ticket has a capability it needs (§7.3). The web
+board's Ticket page shows the same line (§3.4).
+
 Tabs:
 1. **Details**: title, type, status, parent, labels, priority, risk, agent
    policy, `notBefore`, `due`, and the markdown body (rendered with
@@ -679,8 +684,25 @@ roles = ["control", "worker"]
 roles = ["worker"]
 runtime = "gpu-box"              # the name in `hc machine ls` on the control node
 max_agents = 4
+capabilities = ["gpu"]
+
+[nodes.laptop]                   # the person's laptop, also a worker
+roles = ["worker", "client"]
+capabilities = ["company-vpn", "bitbucket:company", "omac", "mail", "slack"]
 ```
 
+- **Capabilities:** a node declares what it offers runs, as names the
+  person chooses (`company-vpn`, `bitbucket:company`, `omac`, `mail`,
+  `slack`, …; no spaces or commas). Projects, tickets and agent profiles
+  require them, and the dispatcher places a run only on a worker that has
+  every capability it requires (§7.3). Some projects' repositories are
+  reachable only from some nodes (a company Bitbucket behind a VPN, reached
+  only from the laptop), and some tools exist only on some (an omac
+  sandbox with mail or Slack access). The engine doesn't check that a node
+  really has what it declares. A capability says where a run can go, not
+  what the agent may do there: tools such as mail or Slack usually also
+  need an elevated permission set (M16), which is a separate setting of
+  the run.
 - The control node's herdr-core must know every worker (`hc machine add`).
   That gives it **every terminal** of the user it logs in as on the worker,
   not only the agent runs: it can list them, read their screens and type
@@ -1499,21 +1521,62 @@ The board uses the same order inside a cell.
 
 ### 7.3 Choosing the node
 
-1. A `node:<name>` label on the ticket wins. With several, the first one is
-   used.
-2. Otherwise the project's `default_node` (§12.2).
-3. Otherwise the engine's global `default_node`, which by default is `self`
-   (the control node; it must have the `worker` role).
+A run **requires** capabilities (§4.3), and the requirements add up:
 
-If the chosen node is unreachable, not a worker or not in the config, the
+- the project's `[placement] requires` (§12.2), which holds for every run
+  of the project, reviews and planning included;
+- the ticket's labels `needs:<capability>`, for every run of the ticket;
+- the `requires` of the run's agent profile (§12.1).
+
+A ticket's implementation, review and rework runs share its worktree, and
+so its node: that node must have what all of them require. A ticket's
+runs therefore require the project's and the ticket's capabilities and
+those of every profile the project's workflow runs (`implementer`, and the
+profile of each `dispatch` and `review` effect, §6.3). A planning run
+(§9.1) requires the project's and the `planner` profile's.
+
+The node:
+
+1. A `node:<name>` label on the ticket pins it. With several, the first one
+   is used. A pinned node that lacks a required capability is refused.
+2. Otherwise the project's `default_node` (§12.2), else the engine's global
+   `default_node`, which by default is `self` (the control node; it must
+   have the `worker` role), when that node has every required capability.
+   Without requirements, it always has.
+3. Otherwise the first worker, in the order of the global config, that has
+   every required capability, is reachable and ready (§4.3), and has room
+   (§7.4); when every such worker is full, the ticket waits.
+
+Review and rework runs go to the node of the ticket's latest
+implementation run, where its worktree is (a ticket the person moved into
+review without one is placed as above). They start there only when it has
+every capability the ticket's runs require, which it lacks only when a
+requirement was added after the implementation run started.
+
+If the chosen node is unreachable or not in the config, the
 ticket stays ready, its card shows a warning, and an inbox item
 `agent_stopped` with reason "node unreachable" is raised once per spell:
 the engine drops it when the node can take the ticket again, and raises a
 new one if it becomes unreachable later. A reachable node that isn't ready
-(§4.3) does the same with the reason "node not ready"; a notice whose reason
-no longer holds is dropped, and the right one raised. Before the first node
-check after a start, the ticket only waits (D52). Review, rework and
-planning runs start only on reachable, ready nodes too.
+(§4.3) does the same with the reason "node not ready", and a chosen node
+without the `worker` role with "node isn't a worker". When no node that
+has the required capabilities can take the ticket, it waits the same way
+with a reason that starts with `needs` and names what is missing:
+
+| Case | Reason |
+|---|---|
+| No worker has a capability | `needs company-vpn: no node has it` |
+| Each exists, but no worker has them all | `needs gpu and mail: no node has them all` |
+| The workers that have them can't take runs | `needs mail: laptop has it but is unreachable` (or `isn't ready`) |
+| A `node:<name>` label pins a node that lacks one | `needs company-vpn: homelab (its node: label) lacks it` |
+| The worktree's node lacks one (review, rework) | `needs mail: gpu-box, where its worktree is, lacks it` |
+
+A notice whose reason no longer holds is dropped, and the right one
+raised. Before the first node check after a start, the ticket only waits
+(D52); so does a ticket whose capable workers can't take runs while one of
+them hasn't been checked yet, since it may still take the run. Review, rework and planning runs start only on reachable, ready
+nodes too; a planning run that can't be placed is refused with the reason
+(§9.1).
 
 ### 7.4 Capacity
 
@@ -2634,9 +2697,9 @@ cause is resolved:
 The other kinds come from events the files can't show afterwards: a
 workflow change moved a ticket (`state_removed`), a merge failed
 (`integration_failed`), a schedule run was skipped (`schedule_skipped`), a
-ticket was closed without human review (`auto_done`), a node was unreachable
-(`agent_stopped`, §7.3), and the ticket's pull request was closed
-(`pr_closed`), can't merge (`pr_blocked`), has a step that fails
+ticket was closed without human review (`auto_done`), no node could take a
+ticket's run (`agent_stopped`, §7.3), and the ticket's pull request was
+closed (`pr_closed`), can't merge (`pr_blocked`), has a step that fails
 (`pr_failed`) or was merged although the ticket is cancelled (`pr_merged`,
 §8.5). For these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was
@@ -2719,6 +2782,7 @@ effort = "high"                 # optional: its reasoning effort
 task = "argv"                   # argv | send
 sandbox = "none"                # none | omac
 prompt = "builtin:implement"
+# requires = ["omac"]           # capabilities its runs need on their node (§7.3)
 
 [agents.reviewer]
 argv = ["claude"]
@@ -2741,6 +2805,7 @@ roles = ["control", "worker"]
 roles = ["worker"]
 runtime = "gpu-box"             # name in `hc machine ls` on the control node
 max_agents = 4
+capabilities = ["gpu"]          # optional: what the node offers runs (§4.3, §7.3)
 engine_url = "https://homelab.tailnet.example:7317"  # optional: BOARD_URL for agents here (§7.6)
 git_author = "Board Agent <agent@example.com>"  # optional: runs' git identity here (§7.6); default: the node's own
 
@@ -2835,6 +2900,9 @@ push_base = false               # merge: also push the squash commit to the remo
 
 [cleanup]
 terminals = "at_close"          # the default: a closed ticket's finished terminals go at once; "with_worktrees" keeps them for keep_worktrees (§6.3)
+
+[placement]
+requires = ["company-vpn", "bitbucket:company"]  # capabilities every run of the project needs on its node (§7.3)
 
 [agents.reviewer]               # overrides the global profile for this project
 argv = ["opencode"]
@@ -3043,7 +3111,7 @@ and wait a second before reconnecting.
 | `GET /v1/projects/:slug/board` | Columns, lanes and cards in display order |
 | `GET /v1/projects/:slug/tickets?status=&type=&q=` | Search tickets |
 | `POST /v1/projects/:slug/tickets` | Create a ticket |
-| `GET /v1/tickets/:key` / `PATCH` | Read / update fields and body |
+| `GET /v1/tickets/:key` / `PATCH` | Read / update fields and body; the read says why its run waits for a node (`node_warning`, §7.3) |
 | `POST /v1/tickets/:key/transition` | `{ "to": "refined" }`; validated against actor and guards |
 | `GET /v1/tickets/:key/transitions` | Which transitions are allowed now, and why not for the others (used while dragging) |
 | `GET /v1/tickets/:key/history` | The ticket's state changes, with who made them and when (the ticket dialog's History) |

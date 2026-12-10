@@ -17,6 +17,7 @@ import {
   type Project,
   type Review,
   type Run,
+  type RunKind,
   resolveProfile,
   reviewNeeded,
   reviewProfile,
@@ -41,7 +42,13 @@ import {
   moveTurn,
   raiseIntegrationFailed,
 } from "./integrate.ts";
-import { capacityFor, findNode } from "./placement.ts";
+import {
+  capacityFor,
+  isCapabilityReason,
+  placeTicket,
+  worktreeNode,
+  worktreeNodeLacks,
+} from "./placement.ts";
 import { renderTask } from "./prompts.ts";
 import {
   deliver,
@@ -67,6 +74,11 @@ export interface ReviewPlanOptions {
   topology: Topology;
   /** The latest node check; without one no node is known to be reachable. */
   reachability: NodesResponse | undefined;
+  /**
+   * Collects the tickets that wait because no node has what their run needs
+   * (§7.3), with the reason of their notice; the caller raises it.
+   */
+  waiting?: { ticket: Ticket; reason: string }[] | undefined;
 }
 
 /**
@@ -79,6 +91,48 @@ export function reviewNode(store: Store, project: Project, ticket: Ticket): stri
     latestImplementation(store, project, ticket)?.node ??
     chooseNode(ticket, project, store.global).node
   );
+}
+
+/**
+ * The node a ticket's review or rework run goes to, when it can take the run
+ * now: where its worktree is (its latest implementation run's node), which
+ * must have what the ticket's runs need (§7.3); without a worktree, the node
+ * chosen as for an implementation run. A reachable, ready worker; a ticket
+ * that waits for a missing capability goes to `options.waiting`.
+ */
+export function runNode(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  options: ReviewPlanOptions,
+  kind: RunKind,
+  replaced: ReadonlySet<string>,
+): NodeSpec | undefined {
+  const { topology, reachability } = options;
+  const worktree = worktreeNode(store, topology, project, ticket);
+  let node: NodeSpec;
+  if (worktree) {
+    const lacks = worktreeNodeLacks(store, project, ticket, worktree);
+    if (lacks !== undefined) {
+      options.waiting?.push({ ticket, reason: lacks });
+      return undefined;
+    }
+    node = worktree;
+  } else {
+    const placement = placeTicket(topology, store, project, ticket, reachability, {
+      hasRoom: (n) => capacityFor(store, topology, project, kind, n, replaced) === true,
+    });
+    if (!placement.ok) {
+      if (!placement.unchecked && isCapabilityReason(placement.reason)) {
+        options.waiting?.push({ ticket, reason: placement.reason });
+      }
+      return undefined;
+    }
+    node = placement.node;
+  }
+  if (!node.roles.includes("worker")) return undefined;
+  const seen = reachability?.nodes.find((n) => n.node === node.name);
+  return seen && canTakeRuns(seen) ? node : undefined;
 }
 
 function implementations(store: Store, project: Project, ticket: Ticket): Run[] {
@@ -149,7 +203,7 @@ export function planReview(
   project: Project,
   options: ReviewPlanOptions,
 ): ReviewCandidate | undefined {
-  const { topology, reachability } = options;
+  const { topology } = options;
   const runs = store.runs().filter((r) => r.project === project.slug);
   // A reviewer resting after its review (§7.8) ends when its ticket's next
   // round starts (§8.2), so it doesn't hold that round back.
@@ -176,11 +230,9 @@ export function planReview(
     // Reviewed since it entered the state: it waits for its move
     // ({@link settleReviews}), not for another review.
     if (reviewedSince(reviews, ticket.key, since)) continue;
-    const node = findNode(topology, reviewNode(store, project, ticket));
-    if (!node?.roles.includes("worker")) continue;
-    const seen = reachability?.nodes.find((n) => n.node === node.name);
-    if (!seen || !canTakeRuns(seen)) continue;
     const replaced = resting(ticket.key);
+    const node = runNode(store, project, ticket, options, "review", replaced);
+    if (!node) continue;
     if (capacityFor(store, topology, project, "review", undefined, replaced) !== true) continue;
     if (capacityFor(store, topology, project, "review", node.name, replaced) !== true) continue;
     return { ticket, profile: needed.profile, node };

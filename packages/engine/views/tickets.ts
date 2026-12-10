@@ -16,7 +16,7 @@ import {
   type TransitionContext,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
-import { compareTicketKeys } from "./board.ts";
+import { compareTicketKeys, nodeWarningsOf } from "./board.ts";
 import { effectiveSettings } from "./settings.ts";
 
 /** A ticket's front matter, without the body: one search result. */
@@ -86,6 +86,12 @@ export interface TicketDetail {
   reviews: Review[];
   /** The person's decisions in human review (§8.4), oldest first. */
   decisions: Decision[];
+  /**
+   * Why its run waits for a node (§7.3), as its open notice says ("node
+   * unreachable", or the capability no node that can take it has); `null`
+   * when nothing holds it back.
+   */
+  node_warning: string | null;
 }
 
 export function ticketDetail(store: Store, project: Project, ticket: Ticket): TicketDetail {
@@ -118,6 +124,7 @@ export function ticketDetail(store: Store, project: Project, ticket: Ticket): Ti
     children: byKeyOrder(tickets.filter((t) => t.parent === ticket.key)),
     reviews: store.reviews(project.slug).filter((r) => r.ticket === ticket.key),
     decisions: store.decisions(project.slug).filter((d) => d.ticket === ticket.key),
+    node_warning: nodeWarningsOf(store, project.slug, byKey).get(ticket.key) ?? null,
   };
 }
 

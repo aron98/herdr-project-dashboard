@@ -49,7 +49,12 @@ const globalExample = {
       roles: ["worker"],
       runtime: "gpu-box",
       max_agents: 4,
+      capabilities: ["gpu"],
       engine_url: "https://homelab.tailnet.example:7317",
+    },
+    laptop: {
+      roles: ["worker", "client"],
+      capabilities: ["company-vpn", "bitbucket:company", "omac", "mail", "slack"],
     },
   },
   inbox: { weights: { agent_blocked: 100 } },
@@ -72,6 +77,7 @@ const projectExample = {
   review: { human: "always" },
   integrate: { mode: "merge" },
   cleanup: { terminals: "at_close" },
+  placement: { requires: ["company-vpn"] },
   agents: { reviewer: { argv: ["opencode", "--model", "…"], sandbox: "omac" } },
 };
 
@@ -106,6 +112,15 @@ describe("global config", () => {
     ["an unknown node role", { nodes: { self: { roles: ["control", "relay"] } } }],
     ["a node without roles", { nodes: { self: { roles: [] } } }],
     ["a duplicate role", { nodes: { self: { roles: ["control", "control"] } } }],
+    [
+      "a capability with a space",
+      { nodes: { self: { roles: ["control", "worker"], capabilities: ["company vpn"] } } },
+    ],
+    [
+      "a duplicate capability",
+      { nodes: { self: { roles: ["control", "worker"], capabilities: ["mail", "mail"] } } },
+    ],
+    ["a profile's capability with a comma", { agents: { a: { argv: ["a"], requires: ["a,b"] } } }],
     ["a bad profile name", { agents: { Reviewer: { argv: ["x"] } } }],
   ])("rejects %s", (_, value) => {
     expect(GlobalConfigSchema.safeParse(value).success).toBe(false);
@@ -249,6 +264,8 @@ describe("project config", () => {
     ["a node without a clone", { nodes: { self: {} } }],
     ["a bad keep_worktrees", { keep_worktrees: "a week" }],
     ["an unknown cleanup.terminals", { cleanup: { terminals: "never" } }],
+    ["an unknown placement key", { placement: { node: "gpu-box" } }],
+    ["an empty requirement", { placement: { requires: [""] } }],
     ["an unknown cleanup key", { cleanup: { worktrees: "7d" } }],
     ["a bad stop_grace", { stop_grace: "soon" }],
     ["a bad due_warning", { due_warning: "2" }],

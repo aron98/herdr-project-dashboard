@@ -4,10 +4,11 @@
  * the prompt in `.board/request.md`. The planner submits a draft with
  * `board draft submit`.
  */
-import { type Project, type Run, resolveProfile } from "@herdr-board/core";
+import { combineRequirements, type Project, type Run, resolveProfile } from "@herdr-board/core";
 import { generateToken } from "../api/token.ts";
 import type { NodesResponse } from "../nodes/service.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
+import type { Store } from "../store/store.ts";
 import { preparePlanCheckout } from "./checkout.ts";
 import { capacityFor, placeTicket } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
@@ -44,11 +45,24 @@ export interface StartPlanOptions extends StartRunOptions {
 }
 
 /**
+ * What a planning run needs on its node (§7.3, §9.1): the project's
+ * `[placement] requires` and the planner profile's `requires`.
+ */
+export function planRequirements(store: Store, project: Project): string[] {
+  return combineRequirements(
+    project.placement?.requires,
+    resolveProfile(PLANNER_PROFILE, store.global, project)?.requires,
+  );
+}
+
+/**
  * Starts a planning run for `prompt` (§9.1):
  *
  * 1. places it as a ticket without labels would go (§7.3): the project's
- *    `default_node`, else the global one; the node must be a reachable
- *    worker, else a {@link PlanError} `node_unavailable`;
+ *    `default_node`, else the global one, or, when that node lacks what the
+ *    run needs ({@link planRequirements}), the first worker that has it;
+ *    the node must be a reachable worker, else a {@link PlanError}
+ *    `node_unavailable`;
  * 2. checks the project's `max_agents`, which planning runs count against,
  *    and the node's (§7.4), else a {@link PlanError} `at_capacity`;
  * 3. records the run (`starting`) with its prompt and a new run token;
@@ -65,7 +79,10 @@ export async function startPlanRun(
   prompt: string,
 ): Promise<StartRunResult> {
   const { store, runtime, topology, now } = options;
-  const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability);
+  const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability, {
+    requires: planRequirements(store, project),
+    hasRoom: (n) => capacityFor(store, topology, project, "plan", n) === true,
+  });
   if (!placement.ok) {
     throw new PlanError(
       "node_unavailable",

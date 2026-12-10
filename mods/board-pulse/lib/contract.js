@@ -17,6 +17,7 @@
  * @property {TaskDelivery} [task]
  * @property {Sandbox} [sandbox]
  * @property {PromptRef} [prompt]
+ * @property {Capabilities} [requires]
  */
 
 /**
@@ -49,6 +50,14 @@
  * @property {Id} project
  * @property {Array<Column>} columns
  * @property {Array<Lane>} lanes
+ */
+
+/**
+ * @typedef {Array<Capability>} Capabilities
+ */
+
+/**
+ * @typedef {string} Capability
  */
 
 /**
@@ -354,6 +363,7 @@
  * @property {Array<NodeRole>} roles
  * @property {string} [runtime]
  * @property {number} [max_agents]
+ * @property {Capabilities} [capabilities]
  * @property {string} [engine_url]
  * @property {string} [git_author]
  */
@@ -388,6 +398,7 @@
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
  * @property {{ mode?: IntegrateMode }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
+ * @property {{ requires?: Capabilities }} [placement]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
  * @property {Duration} [stop_grace]
@@ -410,6 +421,7 @@
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
  * @property {{ mode?: IntegrateMode }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
+ * @property {{ requires?: Capabilities }} [placement]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
  * @property {Duration} [stop_grace]
@@ -1102,6 +1114,7 @@ export const INTEGRATE_MODES = deepFreeze([
   "push"
 ]);
 export const KEY_PREFIX_PATTERN = /^[A-Z][A-Z0-9]*$/;
+export const NEEDS_LABEL_PREFIX = "needs:";
 export const NODE_LABEL_PREFIX = "node:";
 export const NODE_REACHABILITIES = deepFreeze([
   "unknown",

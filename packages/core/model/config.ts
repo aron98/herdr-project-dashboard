@@ -1,6 +1,7 @@
 /** Global and project configuration, agent profiles and nodes (§4.3, §12). */
 import { z } from "zod";
 import {
+  CapabilitiesSchema,
   DurationSchema,
   IdSchema,
   KeyPrefixSchema,
@@ -58,6 +59,8 @@ export const AgentProfileSchema = z
     task: TaskDeliverySchema.optional(),
     sandbox: SandboxSchema.optional(),
     prompt: PromptRefSchema.optional(),
+    /** Capabilities a node needs for this profile's runs (§7.3). */
+    requires: CapabilitiesSchema.optional(),
   })
   .superRefine((profile, ctx) => {
     if (profile.sandbox === "omac" && profile.task === "argv") {
@@ -93,6 +96,8 @@ export const NodeSchema = z.strictObject({
   /** The machine's name in `hc machine ls` on the control node. */
   runtime: z.string().min(1).optional(),
   max_agents: z.int().positive().optional(),
+  /** What the node offers runs, such as `company-vpn` or `mail` (§4.3, §7.3). */
+  capabilities: CapabilitiesSchema.optional(),
   /**
    * The engine's URL as agents on this node reach it (`BOARD_URL`, §7.6);
    * overrides `public_url`.
@@ -284,6 +289,8 @@ export const ProjectConfigSchema = z.strictObject({
   nodes: z.record(IdSchema, ProjectNodeSchema).optional(),
   integrate: z.strictObject({ mode: IntegrateModeSchema.optional() }).optional(),
   cleanup: z.strictObject({ terminals: CleanupTerminalsSchema.optional() }).optional(),
+  /** Capabilities every run of the project needs on its node (§7.3). */
+  placement: z.strictObject({ requires: CapabilitiesSchema.optional() }).optional(),
   ...overridableShape,
 });
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
