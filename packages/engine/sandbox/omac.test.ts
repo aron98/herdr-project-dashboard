@@ -297,7 +297,7 @@ describe("omac runs (§7.6, §7.9)", () => {
     await removeDir(configDir);
   });
 
-  async function open(global: GlobalConfig): Promise<void> {
+  async function open(global: GlobalConfig, status = "refined"): Promise<void> {
     await mkdir(join(dir, "projects/dash/tickets"), { recursive: true });
     await writeFile(
       join(dir, "projects/dash/project.toml"),
@@ -305,7 +305,7 @@ describe("omac runs (§7.6, §7.9)", () => {
     );
     await writeFile(
       join(dir, "projects/dash/tickets/DASH-1.md"),
-      "---\nkey: DASH-1\ntype: task\ntitle: Ticket DASH-1\nstatus: refined\ncreated: 2026-11-30T10:00:00Z\nupdated: 2026-11-30T10:00:00Z\n---\nDo it.\n",
+      `---\nkey: DASH-1\ntype: task\ntitle: Ticket DASH-1\nstatus: ${status}\ncreated: 2026-11-30T10:00:00Z\nupdated: 2026-11-30T10:00:00Z\n---\nDo it.\n`,
     );
     store = await Store.open({ dataDir: dir, global, watch: false });
   }
@@ -415,48 +415,91 @@ describe("omac runs (§7.6, §7.9)", () => {
     await expect(bridgeExchange(store, () => NOW)(id, code)).rejects.toThrow(BRIDGE_CODE_REFUSED);
   });
 
-  test("the code's 5 minutes start as the terminal starts, not when the run is written", async () => {
-    await open(omacImplementer);
-    const topology = Topology.fromConfig({});
-    let clock = NOW.getTime();
-    // A slow first clone: 10 minutes pass during the checkout.
-    const slowCheckout: ExecHandler = (node, argv, options) => {
-      if (argv.join(" ").includes("worktree add")) clock += 2 * BRIDGE_CODE_TTL_MS;
-      return gitAnswers(node, argv, options);
-    };
-    let startedAt = 0;
-    const runtime = new FakeRuntime({ topology })
-      .onExec(omacAnswers(READY, slowCheckout))
-      .program("omac-herdr", {
-        start: (agent) => {
-          startedAt = clock;
-          agent.status("idle");
-        },
+  /** What a review checkout asks of git besides an implementation checkout's. */
+  const reviewGitAnswers: ExecHandler = (node, argv, options) => {
+    const line = argv.join(" ");
+    const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
+    if (commit !== undefined) {
+      return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };
+    }
+    if (line.includes("merge-base")) return { stdout: "3f2c1a0\n" };
+    return gitAnswers(node, argv, options);
+  };
+
+  const omacProfile = { argv: ["claude"], sandbox: "omac" as const };
+
+  test.each([
+    ["an implementation run", "implement"],
+    ["a review run", "review"],
+    ["a planning run", "plan"],
+  ] as const)(
+    "the code's 5 minutes start as the terminal of %s starts, not when the run is written",
+    async (_, kind) => {
+      const profile = { implement: "implementer", review: "reviewer", plan: "planner" }[kind];
+      const global: GlobalConfig = { agents: { [profile]: omacProfile } };
+      await open(global, kind === "review" ? "agent_review" : "refined");
+      if (kind === "review") {
+        // The implementation run that submitted the ticket.
+        await store.writeRun({
+          id: "r_impl_DASH-1",
+          kind: "implement",
+          project: "dash",
+          ticket: "DASH-1",
+          profile: "implementer",
+          node: "self",
+          terminal: "self/t1",
+          worktree: "/home/dev/wt/DASH-1",
+          branch: "board/DASH-1",
+          state: "submitted",
+          submitted_at: "2026-12-01T11:00:00Z",
+          started_at: "2026-12-01T10:00:00Z",
+          ended_at: "2026-12-01T11:01:00Z",
+        });
+      }
+      const topology = Topology.fromConfig({});
+      let clock = NOW.getTime();
+      // A slow first clone: 10 minutes pass during the checkout.
+      const slowCheckout: ExecHandler = (node, argv, options) => {
+        if (argv.join(" ").includes("worktree add")) clock += 2 * BRIDGE_CODE_TTL_MS;
+        return reviewGitAnswers(node, argv, options);
+      };
+      let startedAt = 0;
+      const runtime = new FakeRuntime({ topology })
+        .onExec(omacAnswers(READY, slowCheckout))
+        .program("omac-herdr", {
+          start: (agent) => {
+            startedAt = clock;
+            agent.status("idle");
+          },
+        });
+      const d = new Dispatcher({
+        store,
+        runtime,
+        nodes: new NodesService(topology, runtime, { now: () => new Date(clock) }),
+        configDir,
+        engineUrl: URL,
+        now: () => new Date(clock),
+        onError: () => {},
+        delivery: { timeoutMs: 500 },
       });
-    const d = new Dispatcher({
-      store,
-      runtime,
-      nodes: new NodesService(topology, runtime, { now: () => new Date(clock) }),
-      configDir,
-      engineUrl: URL,
-      now: () => new Date(clock),
-      onError: () => {},
-      delivery: { timeoutMs: 500 },
-    });
-    const [result] = await d.pass();
-    await d.delivered();
-    expect(result?.started).toBe(true);
-    const id = result?.run.id as string;
-    expect(Date.parse(store.run(id)?.started_at as string)).toBe(NOW.getTime());
-    expect(startedAt).toBe(NOW.getTime() + 2 * BRIDGE_CODE_TTL_MS);
-    const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
-    // Almost 5 minutes after the terminal started, 14 after the run was written.
-    const token = await bridgeExchange(
-      store,
-      () => new Date(startedAt + BRIDGE_CODE_TTL_MS - 1000),
-    )(id, code);
-    expect(store.runOfToken(token)?.id).toBe(id);
-  });
+      const project = store.project("dash");
+      if (project === undefined) throw new Error("no project dash");
+      const result = kind === "plan" ? await d.plan(project, "Plan it.") : (await d.pass())[0];
+      await d.delivered();
+      expect(result).toMatchObject({ started: true, run: { kind } });
+      const id = result?.run.id as string;
+      expect(Date.parse(store.run(id)?.started_at as string)).toBe(NOW.getTime());
+      expect(startedAt).toBe(NOW.getTime() + 2 * BRIDGE_CODE_TTL_MS);
+      const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
+      expect(code).toMatch(/^.{20,}$/);
+      // Almost 5 minutes after the terminal started, 14 after the run was written.
+      const token = await bridgeExchange(
+        store,
+        () => new Date(startedAt + BRIDGE_CODE_TTL_MS - 1000),
+      )(id, code);
+      expect(store.runOfToken(token)?.id).toBe(id);
+    },
+  );
 
   test("a code is spendable for 5 minutes after its terminal starts, and no longer", async () => {
     await open(omacImplementer);
