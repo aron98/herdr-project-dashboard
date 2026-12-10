@@ -301,6 +301,64 @@ export function tunnelPort(name: string): number {
   return 20000 + (hash % 10000);
 }
 
+/**
+ * {@link tunnelPort}, or the next one up (20000 to 29999, wrapping) when
+ * another worker's tunnel or machine uses it already.
+ */
+export function freeTunnelPort(name: string, used: ReadonlySet<number>): number {
+  const first = tunnelPort(name);
+  for (let i = 0; i < 10000; i++) {
+    const port = 20000 + ((first - 20000 + i) % 10000);
+    if (!used.has(port)) return port;
+  }
+  throw new Error("every tunnel port from 20000 to 29999 is in use");
+}
+
+/**
+ * The loopback ports on the control node that tunnels or machines other
+ * than `name`'s use: the `permitlisten` of other tunnel keys in its
+ * `authorized_keys` and the ports of machine targets on 127.0.0.1. `own` is
+ * the port `name`'s tunnel key or machine has already, if any.
+ */
+export function tunnelPorts(
+  name: string,
+  authorizedKeys: string,
+  machines: readonly { name: string; target: string }[],
+): { used: Set<number>; own: number | undefined } {
+  const used = new Set<number>();
+  let own: number | undefined;
+  const ownComment = ` board-tunnel ${name}`;
+  for (const line of authorizedKeys.split("\n")) {
+    const listen = /permitlisten="(?:127\.0\.0\.1|localhost):(\d+)"/.exec(line);
+    if (!listen) continue;
+    const port = Number(listen[1]);
+    if (port === 1) continue;
+    if (line.trimEnd().endsWith(ownComment)) own = port;
+    else used.add(port);
+  }
+  for (const machine of machines) {
+    const at = /@?(?:127\.0\.0\.1|localhost):(\d+)$/.exec(machine.target);
+    if (!at) continue;
+    const port = Number(at[1]);
+    if (machine.name === name) own ??= port;
+    else used.add(port);
+  }
+  return { used, own };
+}
+
+/**
+ * Where a tunnel's `-L` reaches the engine on its machine, from the engine's
+ * `bind` (§12.1): the address it listens on, 127.0.0.1 for every address
+ * (`0.0.0.0`). Throws for one a tunnel can't name (IPv6).
+ */
+export function engineForwardTarget(bind: string): string {
+  const at = bind.lastIndexOf(":");
+  const host = at === -1 ? "" : bind.slice(0, at);
+  const port = Number(bind.slice(at + 1)) || DEFAULT_PORT;
+  const ip = host === "" || host === "0.0.0.0" || host === "localhost" ? "127.0.0.1" : host;
+  return checkAddress(`${ip}:${port}`);
+}
+
 /** A tunnel id or node name: it goes into file, service and TOML names. */
 function checkId(id: string): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {

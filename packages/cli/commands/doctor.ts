@@ -26,7 +26,9 @@ Checks the setup from this machine and says what to fix, one line each
 SSH tunnels), the engine's version and clock, and every node: whether the
 control node reaches it, and whether it is ready for runs (board, git's
 identity, the agents, their login and trust of worktree_root, the clock).
-It changes nothing; it exits with 1 when something holds runs back.`;
+Readiness is the engine's last check: a node not ready is checked every
+30 s, a ready one every 5 minutes. It changes nothing; it exits with 1 when
+something holds runs back.`;
 
 /** How far this machine's clock may be off the engine's, in s. */
 const CLOCK_SKEW_S = 60;
@@ -129,7 +131,9 @@ async function doctor(
     }
   }
 
-  // 3. The nodes, as the engine sees them; a fresh check of each.
+  // 3. The nodes, as the engine sees them: reachability asked afresh,
+  // readiness as its last check found it (a node not ready is checked every
+  // 30 s, a ready one every 5 min, §4.3).
   const client = new EngineClient(url, token, fetcher);
   let nodes: NodesResponse;
   try {
@@ -144,8 +148,10 @@ async function doctor(
       add("problem", `${node.node} (${roles}): ${node.message ?? `not reachable (${node.state})`}`);
       continue;
     }
-    for (const problem of node.problems) add("problem", `${node.node}: ${problem}`);
-    for (const warning of node.warnings) add("warning", `${node.node}: ${warning}`);
+    const named = (text: string) =>
+      `${node.node}: ${text.startsWith(`on ${node.node}: `) ? text.slice(`on ${node.node}: `.length) : text}`;
+    for (const problem of node.problems) add("problem", named(problem));
+    for (const warning of node.warnings) add("warning", named(warning));
     if (node.problems.length > 0) continue;
     if (node.ready === null && node.roles.includes("worker")) {
       add(

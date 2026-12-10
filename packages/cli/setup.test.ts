@@ -5,7 +5,7 @@
  * (key, restricted line there, unit here), then `board engine install`.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
@@ -78,7 +78,7 @@ function runIn(at: string, input: string | undefined): ExecResult {
 
 async function setup(
   args: string[],
-  answers: { ask?: (q: string) => boolean; prompts?: string[] } = {},
+  answers: { ask?: (q: string) => boolean; prompts?: string[]; fetch?: typeof fetch } = {},
 ) {
   const out: string[] = [];
   const asked: string[] = [];
@@ -103,6 +103,7 @@ async function setup(
       return answers.ask ? answers.ask(q) : true;
     },
     prompt: async () => prompts.shift(),
+    ...(answers.fetch ? { fetch: answers.fetch } : {}),
   });
   return { code, out: out.join("\n"), asked };
 }
@@ -118,21 +119,21 @@ describe("board setup, the engine here", () => {
       "--reach",
       "network",
       "--bind",
-      `127.0.0.2:${port}`,
+      `127.0.0.1:${port}`,
     ]);
     expect(t.out).not.toContain("err:");
     expect(t.code).toBe(0);
-    expect(await read(join(configDir, "config.toml"))).toContain(`bind = "127.0.0.2:${port}"`);
+    expect(await read(join(configDir, "config.toml"))).toContain(`bind = "127.0.0.1:${port}"`);
     expect((await stat(join(home, ".local", "share", "herdr-board", ".git"))).isDirectory()).toBe(
       true,
     );
     expect(runtime.callsOf("start")).toHaveLength(1);
     expect(await read(join(configDir, "client.toml"))).toBe(
-      `# Written by board setup (spec §4.6, §12.4).\nurl = "http://127.0.0.2:${port}"\n`,
+      `# Written by board setup (spec §4.6, §12.4).\nurl = "http://127.0.0.1:${port}"\n`,
     );
     expect(t.asked).toEqual([
       "Create it?",
-      `Write ${join(configDir, "client.toml")} so this machine's board and the mods use http://127.0.0.2:${port}?`,
+      `Write ${join(configDir, "client.toml")} so this machine's board and the mods use http://127.0.0.1:${port}?`,
     ]);
     expect(t.out).toContain("Next, add each worker: board nodes add <name> --ssh <worker>");
   });
@@ -202,20 +203,70 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     // The first login accepted the host key, with the tunnel's key.
     expect(await read(join(home, ".ssh-log"))).toContain("StrictHostKeyChecking=accept-new");
     expect(t.asked).toEqual([
+      "Make it (~/.ssh/board-tunnel-engine)?",
       "Add it to ~/.ssh/authorized_keys on homelab?",
-      "Write it and start the tunnel?",
+      "Log in once, write it and start the tunnel?",
       "Install the engine on homelab?",
     ]);
     expect(t.out).toContain(
       "board engine install --on homelab --bind 127.0.0.1:7317 --url http://127.0.0.1:7317",
     );
 
-    // Again: the key and unit are there; only the install is asked.
+    // Again, the install declined: the key and unit are there; only the install is asked.
     const again = await setup(["--engine", "homelab", "--reach", "tunnel"], {
       ask: (q) => !q.startsWith("Install the engine"),
     });
     expect(again.asked).toEqual(["Install the engine on homelab?"]);
     expect((await read(join(node, ".ssh", "authorized_keys"))).trim().split("\n")).toHaveLength(1);
+
+    // Again, the engine installed there (client.toml names it) and answering: nothing is asked.
+    await mkdir(configDir, { recursive: true });
+    await writeFile(
+      join(configDir, "client.toml"),
+      '# Written by board engine install --on homelab (spec §4.5, §12.4).\nurl = "http://127.0.0.1:7317"\n',
+    );
+    await writeFile(join(configDir, "token"), "secret\n");
+    const health = (async (input: string | URL | Request, init?: RequestInit) => {
+      expect(String(input)).toBe("http://127.0.0.1:7317/v1/health");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
+      return Response.json({});
+    }) as typeof fetch;
+    const installed = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      fetch: health,
+    });
+    expect(installed.code).toBe(0);
+    expect(installed.asked).toEqual([]);
+    expect(installed.out).toContain("The engine runs on homelab already");
+  });
+
+  test("a no makes no key, no ~/.ssh and no login", async () => {
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], { ask: () => false });
+    expect(t.code).toBe(0);
+    expect(t.asked).toEqual([
+      "Make it (~/.ssh/board-tunnel-engine)?",
+      "Install the engine on homelab?",
+    ]);
+    expect(await readdir(join(home, ".ssh")).catch(() => "none")).toBe("none");
+    expect(await read(join(home, ".ssh-log"))).toBe("");
+    expect(await read(join(node, ".ssh", "authorized_keys"))).toBe("");
+    expect(t.out).toContain('ssh-keygen -t ed25519 -N "" -C "board-tunnel client"');
+  });
+
+  test("a line for the key with another port is replaced", async () => {
+    await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    const keys = join(node, ".ssh", "authorized_keys");
+    const line = (await read(keys)).trim();
+    await writeFile(keys, `ssh-ed25519 AAAAother someone\n${line.replace("7317", "7400")}\n`);
+    const t = await setup(
+      ["--engine", "homelab", "--reach", "tunnel", "--bind", "127.0.0.1:7317"],
+      {
+        ask: (q) => !q.startsWith("Install"),
+      },
+    );
+    expect(t.out).toContain("(it replaces the key's line there)");
+    expect(await read(keys)).toBe(`ssh-ed25519 AAAAother someone\n${line}\n`);
   });
 
   test("a worker tunnel made here already forwards the engine: it is kept", async () => {

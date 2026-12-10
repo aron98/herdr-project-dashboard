@@ -2,11 +2,13 @@
  * `board nodes add <name> --tunnel` (§4.6) on a pretend worker (this
  * machine) and a pretend control node (over "SSH"): temporary home folders
  * whose scripts run in the real `sh`, with the real `ssh-keygen` and `git`,
- * and fake `hc`, `ssh`, `systemctl` and `loginctl` that log what they're
- * asked.
+ * and fake `hc`, `ssh`, `systemctl`, `loginctl` and `uname` (a Linux
+ * worker, on any test machine) that log what they're asked; the fake `ssh`
+ * adds a host key to `known_hosts` for a login with `-p` and `accept-new`,
+ * as the control node's login through the tunnel does.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { parseGlobalConfig } from "@herdr-board/core";
@@ -26,12 +28,15 @@ case "$1" in
 esac
 `;
 
-/** The worker's board: answers `nodes check` with a trust problem until `--trust`. */
+/**
+ * The worker's board: answers `nodes check` with a trust problem until
+ * `--trust` (which does nothing when `~/.trust-fails` exists).
+ */
 const BOARD = `#!/bin/sh
 case " $* " in
   *" nodes check "*)
     echo "$*" >> "$HOME/.board-log"
-    case " $* " in *" --trust "*) touch "$HOME/.trusted" ;; esac
+    case " $* " in *" --trust "*) [ -f "$HOME/.trust-fails" ] || touch "$HOME/.trusted" ;; esac
     if [ -f "$HOME/.trusted" ]; then t=true; else t=false; fi
     echo '{"findings":[{"check":"agent claude","ok":true,"message":"claude is here"},{"check":"trust claude","ok":'"$t"',"message":"trust"}]}' ;;
   *) echo 0.0.0 ;;
@@ -42,6 +47,24 @@ esac
 const USER = userInfo().username;
 
 const LOG = (name: string) => `#!/bin/sh\necho "$*" >> "$HOME/.${name}-log"\n`;
+
+/** ssh: logs, and a login with -p and accept-new adds `[127.0.0.1]:<port>` to known_hosts. */
+const SSH = (hostKey: string) => `#!/bin/sh
+echo "$*" >> "$HOME/.ssh-log"
+case " $* " in
+  *StrictHostKeyChecking=accept-new*)
+    port=""; prev=""
+    for a in "$@"; do [ "$prev" = "-p" ] && port="$a"; prev="$a"; done
+    if [ -n "$port" ]; then
+      mkdir -p "$HOME/.ssh"
+      echo "[127.0.0.1]:$port ${hostKey}" >> "$HOME/.ssh/known_hosts"
+    fi ;;
+esac
+`;
+
+const UNAME = `#!/bin/sh
+case "$1" in -s) echo Linux ;; *) PATH=/usr/bin:/bin exec uname "$@" ;; esac
+`;
 
 let root: string;
 let worker: string;
@@ -69,7 +92,8 @@ beforeEach(async () => {
     await writeFile(path, text);
     await chmod(path, 0o755);
   };
-  await script(join(fakeBin, "ssh"), LOG("ssh"));
+  await script(join(fakeBin, "ssh"), SSH(await key()));
+  await script(join(fakeBin, "uname"), UNAME);
   await script(join(fakeBin, "systemctl"), LOG("systemctl"));
   await script(join(fakeBin, "loginctl"), "#!/bin/sh\necho yes\n");
   await script(join(worker, ".local", "bin", "hc"), HC);
@@ -134,7 +158,11 @@ function runIn(home: string, input: string | undefined, ssh = false): ExecResult
   };
 }
 
-async function add(args: string[], answer: (question: string) => boolean | undefined = () => true) {
+async function add(
+  args: string[],
+  answer: (question: string) => boolean | undefined = () => true,
+  options: string[] = [],
+) {
   const out: string[] = [];
   const asked: string[] = [];
   const exec = async (
@@ -161,7 +189,7 @@ async function add(args: string[], answer: (question: string) => boolean | undef
     ]);
     return runIn(control, opts.input, true);
   };
-  const code = await main(["nodes", "add", ...args], {
+  const code = await main([...options, "nodes", "add", ...args], {
     home: worker,
     configDir,
     env: {},
@@ -239,14 +267,24 @@ describe("board nodes add --tunnel", () => {
       expect.stringContaining("to ~/.local/bin/board on this machine"),
       "Set it on this machine?",
       expect.stringContaining("Make claude on this machine trust ~/.herdr-board/worktrees"),
+      "Make it (~/.ssh/board-tunnel-engine on this machine)?",
       "Add it to ~/.ssh/authorized_keys on homelab?",
       "Add it to ~/.ssh/authorized_keys on this machine?",
-      "Write it and start the tunnel on this machine?",
+      "Log in once, write it and start the tunnel on this machine?",
+      "Log in through the tunnel from the control node once?",
       "Add gpu-box to the control node's herdr-core?",
       "Add it to ~/.config/herdr-board/config.toml on homelab?",
       expect.stringContaining("Restart the engine on homelab"),
     ]);
     expect(t.out.at(-1)).toBe("\nDone. Check it with: board doctor");
+    // The logins that accept host keys: the worker's to the control node, the
+    // control node's to the worker through the tunnel.
+    expect(await read(join(worker, ".ssh-log"))).toContain(
+      "StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -- homelab true",
+    );
+    expect(await read(join(control, ".ssh", "known_hosts"))).toStartWith(
+      `[127.0.0.1]:${port} ssh-ed25519 `,
+    );
 
     // Again: nothing is left to change, nothing is asked.
     const again = await add(["gpu-box", "--tunnel", "--bin", boardBin]);
@@ -261,10 +299,15 @@ describe("board nodes add --tunnel", () => {
 
   test("a no changes nothing there, and says what to do by hand", async () => {
     const config = await read(join(control, ".config", "herdr-board", "config.toml"));
+    const controlSsh = await readdir(join(control, ".ssh"));
     const t = await add(["gpu-box", "--tunnel", "--bin", boardBin], () => false);
     expect(t.code).toBe(0);
-    expect(await read(join(control, ".ssh", "authorized_keys"))).toBe("");
-    expect(await read(join(worker, ".ssh", "authorized_keys"))).toBe("");
+    // No key, no ~/.ssh, no login (which would write known_hosts) anywhere.
+    expect(await readdir(join(worker, ".ssh")).catch(() => "none")).toBe("none");
+    expect(await readdir(join(control, ".ssh"))).toEqual(controlSsh);
+    expect(await read(join(worker, ".ssh-log"))).toBe("");
+    expect(await read(join(control, ".ssh-log"))).toBe("");
+    expect(await read(join(worker, ".gitconfig"))).toBe("");
     expect(await read(join(control, ".config", "herdr-board", "config.toml"))).toBe(config);
     expect(await read(join(control, ".hc-log"))).toBe("");
     expect(
@@ -274,10 +317,82 @@ describe("board nodes add --tunnel", () => {
     ).toBe(false);
     expect(await read(join(worker, ".bashrc"))).not.toContain(PATH_LINE);
     const text = t.out.join("\n");
-    expect(text).toContain(
-      "add this line to ~/.ssh/authorized_keys on the control node: restrict,port-forwarding",
-    );
+    expect(text).toContain("ssh-keygen -t ed25519 -N \"\" -C 'board-tunnel gpu-box'");
+    expect(text).toContain("The rest of the tunnel needs its key");
     expect(text).toContain("on the control node: hc machine add --name 'gpu-box'");
+    expect(text).toMatch(/\d+ step\(s\) left to do by hand/);
+  });
+
+  test("a port another worker's tunnel or machine uses is skipped; a --port in use is refused", async () => {
+    const taken = tunnelPort("gpu-box");
+    await writeFile(
+      join(control, ".ssh", "authorized_keys"),
+      `restrict,port-forwarding,permitopen="127.0.0.1:7317",permitlisten="127.0.0.1:${taken}",command="/bin/false" ${await key()} board-tunnel laptop\n`,
+    );
+    const next = taken === 29999 ? 20000 : taken + 1;
+    await writeFile(join(control, ".hc-names"), "build-vm\n");
+    const t = await add(["gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(t.code).toBe(0);
+    expect((await read(join(control, ".hc-log"))).trim()).toBe(
+      `machine add --name gpu-box ${USER}@127.0.0.1:${next}`,
+    );
+    const keys = (await read(join(control, ".ssh", "authorized_keys"))).trim().split("\n");
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toContain(`permitlisten="127.0.0.1:${next}"`);
+    // Again: its own port is kept.
+    const again = await add(["gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(again.asked).toEqual([]);
+
+    const refused = await add(["other", "--tunnel", "--port", String(taken), "--bin", boardBin]);
+    expect(refused.code).toBe(1);
+    expect(refused.out.join("\n")).toContain(
+      `port ${taken} on homelab is another worker's tunnel or machine already`,
+    );
+  });
+
+  test("an engine on another address is forwarded to there; one with TLS is refused", async () => {
+    const config = join(control, ".config", "herdr-board", "config.toml");
+    await writeFile(config, 'data_dir = "~/.local/share/herdr-board"\nbind = "100.64.0.5:7400"\n');
+    const t = await add(["gpu-box", "--tunnel", "--bin", boardBin, "--yes"]);
+    expect(t.code).toBe(0);
+    expect(await read(join(control, ".ssh", "authorized_keys"))).toContain(
+      'permitopen="100.64.0.5:7400"',
+    );
+    expect(
+      await read(join(worker, ".config", "systemd", "user", "board-tunnel-engine.service")),
+    ).toContain("-L 127.0.0.1:7400:100.64.0.5:7400 ");
+    const parsed = parseGlobalConfig(await read(config));
+    expect(parsed.ok && parsed.value.nodes?.["gpu-box"]?.engine_url).toBe("http://127.0.0.1:7400");
+
+    await writeFile(
+      config,
+      'bind = "192.168.1.10:7317"\ntls_cert = "/etc/board/cert.pem"\ntls_key = "/etc/board/key.pem"\n',
+    );
+    const tls = await add(["build-vm", "--tunnel", "--bin", boardBin, "--yes"]);
+    expect(tls.code).toBe(1);
+    expect(tls.out.join("\n")).toContain("serves HTTPS on 192.168.1.10:7317");
+  });
+
+  test("--json shows each change on stderr before asking; stdout is the JSON answer", async () => {
+    const t = await add(["gpu-box", "--tunnel", "--bin", boardBin], () => false, ["--json"]);
+    expect(t.code).toBe(0);
+    const stdout = t.out.filter((line) => !line.startsWith("err: "));
+    expect(stdout).toHaveLength(1);
+    expect(JSON.parse(stdout[0] as string)).toMatchObject({ node: "gpu-box", tunnel: true });
+    const stderr = t.out.filter((line) => line.startsWith("err: ")).join("\n");
+    expect(stderr).toContain(PATH_LINE);
+    expect(stderr).toContain("ssh-keygen -t ed25519");
+  });
+
+  test("a trust that couldn't be added is reported and left to do", async () => {
+    await writeFile(join(worker, ".trust-fails"), "");
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    expect(t.code).toBe(0);
+    const text = t.out.join("\n");
+    expect(text).toContain(
+      "Warning: claude on gpu-box doesn't trust ~/.herdr-board/worktrees yet: trust",
+    );
+    expect(text).not.toContain("claude on gpu-box trusts");
     expect(text).toMatch(/\d+ step\(s\) left to do by hand/);
   });
 

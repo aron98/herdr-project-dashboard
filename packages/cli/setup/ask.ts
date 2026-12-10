@@ -8,7 +8,7 @@ import { terminalAsk } from "../commands/mods.ts";
 import type { CliContext } from "../context.ts";
 
 export interface Asker {
-  /** Prints progress (not with `--json`). */
+  /** Prints progress; with `--json`, on standard error, and only when it may ask. */
   say(text: string): void;
   /**
    * Shows `what` (a file's text, a command), then asks `question`; true
@@ -22,8 +22,11 @@ export interface Asker {
 }
 
 export function askerFor(context: CliContext, yes: boolean): Asker {
+  // With --json, standard output is the JSON answer only; what each change
+  // is still has to be shown before it is asked for, so it goes to stderr.
   const say = (text: string) => {
     if (!context.json) context.out(text);
+    else if (!yes) context.err(text);
   };
   const ask = context.ask ?? terminalAsk(context, "pass --yes to agree");
   const prompt = context.prompt ?? terminalPrompt;

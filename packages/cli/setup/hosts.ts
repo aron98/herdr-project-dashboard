@@ -92,6 +92,18 @@ fi
 `;
 }
 
+/** Shell lines that put `line` in `~/.ssh/authorized_keys`, replacing any line with the key's `blob`. */
+export function replaceKeyScript(line: string, blob: string): string {
+  return `f="$HOME/.ssh/authorized_keys"
+mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+touch "$f" && chmod 600 "$f"
+grep -vF ${shQuote(blob)} "$f" > "$f.board-new" || true
+printf '%s\\n' ${shQuote(line)} >> "$f.board-new"
+cat "$f.board-new" > "$f"
+rm -f "$f.board-new"
+`;
+}
+
 /** `key=value` lines as a map. */
 export function facts(text: string): Map<string, string> {
   const map = new Map<string, string>();

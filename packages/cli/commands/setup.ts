@@ -9,11 +9,14 @@
  *   engine start`); `client.toml` gets the address when it isn't the default.
  * - On a machine over SSH: with tunnels, first a key on this machine that
  *   may only reach the engine's port there (its restricted line in the
- *   machine's `authorized_keys`, asked first) and a service that keeps the
- *   tunnel open; then `board engine install`, which writes `client.toml`.
+ *   machine's `authorized_keys`) and a service that keeps the tunnel open;
+ *   then `board engine install`, which writes `client.toml`. An engine
+ *   `client.toml` names there already, which answers, isn't installed again
+ *   (`board engine update` updates it).
  *
- * Workers come next, one `board nodes add` each. Every change is shown first
- * and made only with a yes (`--yes` agrees to all).
+ * Workers come next, one `board nodes add` each. Every change (keys and
+ * `known_hosts` entries included) is shown first and made only with a yes
+ * (`--yes` agrees to all); run again with nothing changed, it asks nothing.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -21,11 +24,12 @@ import { join } from "node:path";
 import { CONFIG_DEFAULTS } from "@herdr-board/core";
 import { expandHome, loadGlobalConfig, resolveBind } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
-import { CliError } from "../client.ts";
+import { CliError, engineToken } from "../client.ts";
 import type { CliContext } from "../context.ts";
 import { type Asker, askerFor } from "../setup/ask.ts";
 import {
   DEFAULT_PORT,
+  engineForwardTarget,
   restrictedKey,
   startTunnelScript,
   type Tunnel,
@@ -33,9 +37,16 @@ import {
   tunnelServiceFile,
   tunnelServicePath,
 } from "../setup/files.ts";
-import { facts, type Host, LocalHost, SshHost, writeFileScript } from "../setup/hosts.ts";
+import {
+  facts,
+  type Host,
+  LocalHost,
+  replaceKeyScript,
+  SshHost,
+  writeFileScript,
+} from "../setup/hosts.ts";
 import { engineCommand, initCommand } from "./engine.ts";
-import { checkNodeName, engineInstall, shQuote, why } from "./engine-install.ts";
+import { checkNodeName, clientNode, engineInstall, shQuote, why } from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
 
 export const SETUP_GUIDE_USAGE = `Usage: board setup [--engine here|<ssh-host>] [--reach network|tailscale|tunnel]
@@ -239,7 +250,19 @@ async function setUpThere(
   let url: string | undefined;
   if (reach === "tunnel") {
     url = `http://127.0.0.1:${port}`;
-    await clientTunnel(node, host, port, asker, context);
+    let engineAt: string;
+    try {
+      engineAt = engineForwardTarget(bind);
+    } catch {
+      throw new UsageError(`--bind ${bind}: a tunnel forwards to an IPv4 address and port`);
+    }
+    await clientTunnel(node, host, port, engineAt, asker, context);
+  }
+  if (await installedThere(node, url, context)) {
+    asker.say(
+      `The engine runs on ${node} already, and this machine reaches it (client.toml); board engine update updates it.`,
+    );
+    return 0;
   }
   const install = [
     "--on",
@@ -273,6 +296,7 @@ async function clientTunnel(
   node: string,
   host: SshHost,
   port: number,
+  engineAt: string,
   asker: Asker,
   context: CliContext,
 ): Promise<void> {
@@ -283,34 +307,59 @@ async function clientTunnel(
   const keyPath = tunnelKeyPath(id);
   const mine = facts(
     await local.sh(
-      `k="$HOME/${keyPath}"
-mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
-[ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C "board-tunnel client" -f "$k"
-echo "pub=$(cat "$k.pub")"
+      `echo "pub=$(cat "$HOME/${keyPath}.pub" 2>/dev/null)"
 echo "ssh=$(command -v ssh || true)"
 `,
-      "making the tunnel's key",
+      "looking for the tunnel's key",
     ),
   );
-  const publicKey = mine.get("pub") ?? "";
-  const ssh = mine.get("ssh") || "/usr/bin/ssh";
-  const line = restrictedKey(publicKey, {
-    open: [`127.0.0.1:${port}`],
-    listen: [],
-    comment: "board-tunnel client",
-  });
   const authorized = await host.run('cat "$HOME/.ssh/authorized_keys" 2>/dev/null || true\n');
   if (authorized.code !== 0) {
     throw new CliError(
       `can't run commands on ${node} over SSH: ${why(authorized)}\nboard setup logs in with a key (for example: ssh-copy-id ${node}).`,
     );
   }
+  let publicKey = mine.get("pub") ?? "";
+  const ssh = mine.get("ssh") || "/usr/bin/ssh";
+  if (!publicKey) {
+    const keygen = `mkdir -p ~/.ssh && chmod 700 ~/.ssh\nssh-keygen -t ed25519 -N "" -C "board-tunnel client" -f ~/${keyPath}`;
+    say(
+      "The tunnel needs its own key on this machine, without a passphrase (its service starts it unattended):",
+    );
+    if (
+      !(await asker.confirm(
+        `Make it (~/${keyPath})?`,
+        keygen,
+        `${keygen.replace("\n", " && ")}; then run board setup again`,
+      ))
+    ) {
+      say("The rest of the tunnel needs its key; run board setup again once it is made.");
+      return;
+    }
+    publicKey = (
+      await local.sh(
+        `k="$HOME/${keyPath}"
+mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+[ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C "board-tunnel client" -f "$k"
+cat "$k.pub"
+`,
+        "making the tunnel's key",
+      )
+    ).trim();
+    say(`Made ~/${keyPath}.`);
+  }
+  const line = restrictedKey(publicKey, {
+    open: [engineAt],
+    listen: [],
+    comment: "board-tunnel client",
+  });
   const blob = publicKey.split(/\s+/)[1] as string;
-  if (authorized.stdout.includes(blob)) {
+  if (authorized.stdout.split("\n").some((l) => l.trim() === line)) {
     say(`~/.ssh/authorized_keys on ${node} has this machine's tunnel key already.`);
   } else {
+    const replace = authorized.stdout.includes(blob);
     say(
-      `~/.ssh/authorized_keys on ${node} needs this line, which lets this machine's tunnel key only reach the engine at 127.0.0.1:${port} there:`,
+      `~/.ssh/authorized_keys on ${node} needs this line, which lets this machine's tunnel key only reach the engine at ${engineAt} there${replace ? " (it replaces the key's line there)" : ""}:`,
     );
     if (
       await asker.confirm(
@@ -319,10 +368,7 @@ echo "ssh=$(command -v ssh || true)"
         `add this line to ~/.ssh/authorized_keys on ${node}: ${line}`,
       )
     ) {
-      await host.sh(
-        `mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"\nprintf '%s\\n' ${shQuote(line)} >> "$HOME/.ssh/authorized_keys"\nchmod 600 "$HOME/.ssh/authorized_keys"\n`,
-        "changing authorized_keys",
-      );
+      await host.sh(replaceKeyScript(line, blob), "changing authorized_keys");
       say("Added it.");
     }
   }
@@ -331,7 +377,7 @@ echo "ssh=$(command -v ssh || true)"
     id,
     host: node,
     key: `${home}/${keyPath}`,
-    local: [{ listen: `127.0.0.1:${port}`, to: `127.0.0.1:${port}` }],
+    local: [{ listen: `127.0.0.1:${port}`, to: engineAt }],
     remote: [],
   };
   const file = tunnelServiceFile(tunnel, os, ssh, home, COMMAND);
@@ -343,28 +389,54 @@ echo "ssh=$(command -v ssh || true)"
     say(`Kept ~/${path}: it is this tunnel already.`);
     return;
   }
-  if (current?.includes(`127.0.0.1:${port}:127.0.0.1:${port}`) && current.includes(" -R ")) {
+  if (current?.includes(`127.0.0.1:${port}:${engineAt}`) && current.includes(" -R ")) {
     say(`Kept ~/${path}: its tunnel reaches the engine at 127.0.0.1:${port} already.`);
     return;
   }
-  say(`The tunnel's ${os === "Darwin" ? "launchd agent" : "systemd user unit"}, ~/${path}:`);
+  // The first login accepts the machine's host key, so the service never has to ask.
+  const firstLogin = `"${ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -- ${shQuote(node)} true`;
+  say(
+    `The tunnel's ${os === "Darwin" ? "launchd agent" : "systemd user unit"}, ~/${path}, after a login to ${node} with the tunnel's key that adds its host key to ~/.ssh/known_hosts here:`,
+  );
   if (
     await asker.confirm(
-      "Write it and start the tunnel?",
-      file,
-      `write ~/${path} as shown, then: ${startTunnelScript(id, os).trim().replaceAll("\n", "; ")}`,
+      "Log in once, write it and start the tunnel?",
+      `${firstLogin}\n\n${file}`,
+      `${firstLogin}; write ~/${path} as shown, then: ${startTunnelScript(id, os).trim().replaceAll("\n", "; ")}`,
     )
   ) {
-    // The first login accepts the machine's host key, so the service never has to ask.
-    await local.run(
-      `"${ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -- ${shQuote(node)} true\n`,
-      { timeoutMs: 60_000 },
-    );
+    await local.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
     await local.sh(
       `${writeFileScript(path, file, "644")}${startTunnelScript(id, os)}`,
       "starting the tunnel",
     );
     say(`The tunnel runs: 127.0.0.1:${port} here reaches the engine on ${node}.`);
+  }
+}
+
+/**
+ * Whether the engine on `node` is installed and reached already: this
+ * machine's `client.toml` names it (at `url`, when given) and it answers
+ * `/v1/health` with this machine's token.
+ */
+async function installedThere(
+  node: string,
+  url: string | undefined,
+  context: CliContext,
+): Promise<boolean> {
+  const text = await readOptional(join(context.configDir, "client.toml"));
+  if (text === undefined || clientNode(text) !== node) return false;
+  const at = /^url\s*=\s*"([^"]+)"/m.exec(text)?.[1];
+  if (!at || (url !== undefined && at !== url)) return false;
+  try {
+    const token = await engineToken(context);
+    const response = await (context.fetch ?? fetch)(`${at}/v1/health`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    return response.ok;
+  } catch {
+    return false;
   }
 }
 

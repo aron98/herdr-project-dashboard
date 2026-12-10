@@ -159,7 +159,7 @@ describe("board doctor", () => {
       expect.stringContaining("✗ laptop: board isn't on the PATH"),
       "✗ laptop: git on laptop has no identity (user.name and user.email)",
       "! laptop: the clock on laptop is 400 s behind the control node's",
-      "! build-vm: on build-vm: claude doesn't trust /home/dev/.herdr-board/worktrees yet",
+      "! build-vm: claude doesn't trust /home/dev/.herdr-board/worktrees yet",
       "✓ build-vm (worker): ready for runs",
       "! server (worker): reachable, not checked for runs yet; run board doctor again in a minute",
     ]);

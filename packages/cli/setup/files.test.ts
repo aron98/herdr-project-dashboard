@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseGlobalConfig } from "@herdr-board/core";
 import {
+  engineForwardTarget,
+  freeTunnelPort,
   hasKey,
   hasNodeSection,
   launchdTunnelAgent,
@@ -23,6 +25,7 @@ import {
   tunnelArgv,
   tunnelLoginKey,
   tunnelPort,
+  tunnelPorts,
   tunnelServiceFile,
   tunnelServicePath,
   withPathLine,
@@ -255,6 +258,43 @@ describe("tunnelPort", () => {
       expect(port).toBeLessThan(30000);
     }
     expect(new Set(ports).size).toBe(ports.length);
+  });
+});
+
+describe("tunnel ports in use", () => {
+  test("other tunnel keys' and machines' loopback ports are used; the worker's own is kept", () => {
+    const keys = [
+      'restrict,port-forwarding,permitopen="127.0.0.1:7317",permitlisten="127.0.0.1:21000",command="/bin/false" ssh-ed25519 AAAA board-tunnel gpu-box',
+      'restrict,port-forwarding,permitopen="127.0.0.1:7317",permitlisten="127.0.0.1:22000",command="/bin/false" ssh-ed25519 BBBB board-tunnel laptop',
+      'restrict,port-forwarding,permitopen="127.0.0.1:7317",permitlisten="127.0.0.1:1",command="/bin/false" ssh-ed25519 CCCC board-tunnel client',
+      "ssh-ed25519 DDDD someone@somewhere",
+    ].join("\n");
+    const machines = [
+      { name: "build-vm", target: "dev@127.0.0.1:23000" },
+      { name: "server", target: "dev@server" },
+    ];
+    const { used, own } = tunnelPorts("gpu-box", keys, machines);
+    expect([...used].sort()).toEqual([22000, 23000]);
+    expect(own).toBe(21000);
+    expect(
+      tunnelPorts("new-one", "", [{ name: "new-one", target: "me@127.0.0.1:24000" }]).own,
+    ).toBe(24000);
+  });
+
+  test("a derived port another worker uses is skipped, wrapping at 29999", () => {
+    const first = tunnelPort("gpu-box");
+    expect(freeTunnelPort("gpu-box", new Set())).toBe(first);
+    expect(freeTunnelPort("gpu-box", new Set([first]))).toBe(first === 29999 ? 20000 : first + 1);
+  });
+});
+
+describe("engineForwardTarget", () => {
+  test("the engine's listening address; 127.0.0.1 for every address; IPv6 refused", () => {
+    expect(engineForwardTarget("127.0.0.1:7317")).toBe("127.0.0.1:7317");
+    expect(engineForwardTarget("100.64.0.5:7400")).toBe("100.64.0.5:7400");
+    expect(engineForwardTarget("0.0.0.0:7317")).toBe("127.0.0.1:7317");
+    expect(engineForwardTarget("localhost:7317")).toBe("127.0.0.1:7317");
+    expect(() => engineForwardTarget("[::1]:7317")).toThrow();
   });
 });
 
