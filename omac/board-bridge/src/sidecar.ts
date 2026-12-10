@@ -86,6 +86,9 @@ export async function exchangeCode(
   const url = `${engineUrl}/v1/runs/${encodeURIComponent(runId)}/bridge`;
   let response: Response | undefined;
   let lastError: unknown;
+  // A try that timed out or was aborted may have reached the engine and
+  // spent the code; one that couldn't connect (refused, no route) can't have.
+  let unanswered: unknown;
   for (let i = 0; i < attempts && response === undefined; i++) {
     if (i > 0) await Bun.sleep(options.delayMs ?? 1000);
     try {
@@ -97,6 +100,7 @@ export async function exchangeCode(
       });
     } catch (error) {
       lastError = error;
+      if (gotNoAnswer(error)) unanswered = error;
     }
   }
   if (response === undefined) {
@@ -110,9 +114,9 @@ export async function exchangeCode(
   if (!response.ok) {
     const message = typeof body?.error?.message === "string" ? body.error.message : "";
     const earlier =
-      lastError === undefined
+      unanswered === undefined
         ? ""
-        : `; an earlier try got no answer (${lastError instanceof Error ? lastError.message : String(lastError)}) and may have spent the code`;
+        : `; an earlier try got no answer (${unanswered instanceof Error ? unanswered.message : String(unanswered)}) and may have spent the code`;
     throw new BridgeError(
       `the board engine refused the bridge code (${response.status}${message ? `: ${message}` : ""})${earlier}`,
     );
@@ -121,6 +125,11 @@ export async function exchangeCode(
     throw new BridgeError("the board engine's answer to the bridge code has no token");
   }
   return body.token;
+}
+
+/** Whether a failed try timed out or was aborted, after it may have reached the engine. */
+function gotNoAnswer(error: unknown): boolean {
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
 }
 
 /** An error answer in the engine's format (§13.3). */
