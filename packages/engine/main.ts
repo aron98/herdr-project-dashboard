@@ -22,7 +22,7 @@ import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { agentEngineUrl } from "./dispatch/engine-url.ts";
 import { RunTracker, type RunTrackerOptions } from "./dispatch/tracker.ts";
 import { NodesService } from "./nodes/service.ts";
-import { Topology } from "./nodes/topology.ts";
+import { type NodeSpec, Topology } from "./nodes/topology.ts";
 import { HcRuntime } from "./runtime/hc-runtime.ts";
 import type { NodeRuntime } from "./runtime/types.ts";
 import { Scheduler } from "./schedule/scheduler.ts";
@@ -161,6 +161,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     const runtime = options.runtime?.(topology) ?? new HcRuntime(topology);
     nodes = new NodesService(topology, runtime, {
       now,
+      omac: (spec) => omacCanRunOn(store, spec),
       // A check after a node's change, or one asked for, is named on the feed (§13.1).
       onChecking: () => store.changes.record({ kind: "nodes" }),
     });
@@ -331,4 +332,22 @@ export async function main(argv: readonly string[], options: EngineOptions = {})
   console.log(`board-engine: ${signal}, stopping`);
   await engine.stop();
   return 0;
+}
+
+/**
+ * Whether a `sandbox = "omac"` profile, of the global config or a project,
+ * can run on the node (§7.9): the node is a worker with every capability the
+ * profile requires (§7.3).
+ */
+export function omacCanRunOn(store: Pick<Store, "global" | "projects">, spec: NodeSpec): boolean {
+  if (!spec.roles.includes("worker")) return false;
+  const profiles = [
+    ...Object.values(store.global?.agents ?? {}),
+    ...store.projects().flatMap((p) => Object.values(p.agents ?? {})),
+  ];
+  return profiles.some(
+    (profile) =>
+      profile.sandbox === "omac" &&
+      (profile.requires ?? []).every((c) => spec.capabilities?.includes(c) ?? false),
+  );
 }

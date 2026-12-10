@@ -388,6 +388,30 @@ describe("readiness", () => {
     expect(checksOf("self")).toBe(2);
   });
 
+  test("a fresh check doesn't join one in flight that used cached readiness", async () => {
+    const runtime = runtimeOnHomes();
+    const service = new NodesService(workers, runtime, { now: () => NOW });
+    const checksOf = (node: string) =>
+      runtime.callsOf("exec").filter((c) => c.node === node && c.argv[3] === READINESS_CHECK)
+        .length;
+    await service.check();
+    expect(checksOf("self")).toBe(1);
+    // A periodic check trusts self's readiness; a fresh one asked meanwhile runs after it.
+    const periodic = service.check();
+    const fresh = [service.check({ fresh: true }), service.check({ fresh: true })];
+    expect(fresh[1]).toBe(fresh[0] as ReturnType<typeof service.check>);
+    expect(fresh[0]).not.toBe(periodic);
+    await periodic;
+    await Promise.all(fresh);
+    expect(checksOf("self")).toBe(2);
+    // A check asked while a fresh one runs shares it.
+    const again = service.check({ fresh: true });
+    expect(service.check()).toBe(again);
+    expect(service.check({ fresh: true })).toBe(again);
+    await again;
+    expect(checksOf("self")).toBe(3);
+  });
+
   test("an unreachable node isn't checked, and is checked afresh once it is back", async () => {
     const runtime = runtimeOnHomes();
     const service = new NodesService(workers, runtime, { now: () => NOW });

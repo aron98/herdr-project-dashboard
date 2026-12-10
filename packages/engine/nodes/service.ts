@@ -15,6 +15,7 @@
 import type { NodeRole } from "@herdr-board/core";
 import { ENGINE_VERSION } from "../api/health.ts";
 import { type NodeRuntime, RuntimeError, type TerminalInfo } from "../runtime/types.ts";
+import { OMAC_SCRIPT, omacFacts, parseFacts } from "../sandbox/omac.ts";
 import type { NodeSpec, Topology } from "./topology.ts";
 
 /** The label every run terminal carries (§7.6). */
@@ -90,12 +91,22 @@ export interface NodesServiceOptions {
    * when it ends, so the change feed can name it (`nodes`, §13.1).
    */
   onChecking?: () => void;
+  /**
+   * Whether a `sandbox = "omac"` profile can run on the node (§7.9): the
+   * check then also looks for what omac runs need there, and lists what's
+   * missing among the node's warnings. Never, by default.
+   */
+  omac?: (spec: NodeSpec) => boolean;
 }
 
 export class NodesService {
   private last: NodesResponse | undefined;
   /** The check in flight; concurrent callers share it. */
   private inflight: Promise<NodesResponse> | undefined;
+  /** Whether the check in flight checks every node's readiness afresh. */
+  private inflightFresh = false;
+  /** A fresh check waiting for a check in flight that isn't fresh. */
+  private freshNext: Promise<NodesResponse> | undefined;
   /** Generations: a check's result replaces only an older one's. */
   private started = 0;
   private landed = 0;
@@ -108,6 +119,7 @@ export class NodesService {
   private readonly onChecking: () => void;
   /** Nodes being checked after a change or on request, with how many such checks wait. */
   private readonly pending = new Map<string, number>();
+  private readonly omac: (spec: NodeSpec) => boolean;
 
   constructor(
     readonly topology: Topology,
@@ -118,6 +130,7 @@ export class NodesService {
     this.readyTtlMs = options.readyTtlMs ?? 5 * 60_000;
     this.onError = options.onError ?? ((error) => console.error("node check:", error));
     this.onChecking = options.onChecking ?? (() => {});
+    this.omac = options.omac ?? (() => false);
   }
 
   /**
@@ -129,9 +142,10 @@ export class NodesService {
   async recheck(names: readonly string[]): Promise<NodesResponse | undefined> {
     if (names.length === 0) return undefined;
     this.markPending(names);
-    for (const name of names) this.readiness.delete(name);
     try {
       await this.inflight?.catch(() => {});
+      // Readiness from before the change, the check in flight's included, doesn't count.
+      for (const name of names) this.readiness.delete(name);
       await this.check();
     } finally {
       this.unmarkPending(names);
@@ -140,20 +154,20 @@ export class NodesService {
   }
 
   /**
-   * `POST /v1/nodes/check` (§13.3): checks every node now, readiness
-   * included, and answers when the check has ended. A check already running
-   * is joined.
+   * `POST /v1/nodes/check` (§13.3, `board doctor`): checks every node
+   * afresh, readiness included ({@link check} with `fresh`), and answers
+   * the view `GET /v1/nodes` would once it has ended. Meanwhile every node
+   * is `check_pending`.
    */
   async checkNow(): Promise<NodesResponse> {
     const names = this.topology.nodes.map((n) => n.name);
     this.markPending(names);
     try {
-      if (!this.inflight) this.readiness.clear();
-      await this.check();
+      await this.check({ fresh: true });
     } finally {
       this.unmarkPending(names);
     }
-    return this.withPending(this.last) as NodesResponse;
+    return this.current();
   }
 
   /** The nodes being checked after a change or on request. */
@@ -188,9 +202,28 @@ export class NodesService {
    * Checks every node and returns the view. Never throws for an unreachable
    * node. While a check is in flight, callers get that check's result instead
    * of starting another (each check runs `hc` twice).
+   *
+   * `fresh` (`POST /v1/nodes/check`, `board doctor`): ready nodes are checked
+   * again too, instead of serving readiness from the last check. A check in
+   * flight that may have used cached readiness isn't joined: the fresh one
+   * starts after it, and fresh callers meanwhile share that one.
    */
-  check(): Promise<NodesResponse> {
+  check(options: { fresh?: boolean } = {}): Promise<NodesResponse> {
+    if (options.fresh && this.inflight !== undefined && !this.inflightFresh) {
+      this.freshNext ??= this.inflight
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .then(() => {
+          this.freshNext = undefined;
+          return this.check({ fresh: true });
+        });
+      return this.freshNext;
+    }
     if (this.inflight) return this.inflight;
+    if (options.fresh) this.readiness.clear();
+    this.inflightFresh = options.fresh === true;
     const generation = ++this.started;
     const run = this.run("check").then((result) => {
       if (generation > this.landed) {
@@ -201,6 +234,7 @@ export class NodesService {
     });
     this.inflight = run.finally(() => {
       this.inflight = undefined;
+      this.inflightFresh = false;
     });
     return this.inflight;
   }
@@ -309,7 +343,7 @@ export class NodesService {
     const now = this.now().getTime();
     const cached = this.readiness.get(spec.name);
     if (cached?.result.ready === true && now - cached.at < this.readyTtlMs) return cached.result;
-    const result = await checkReadiness(this.runtime, spec);
+    const result = await checkReadiness(this.runtime, spec, { omac: this.omac(spec) });
     this.readiness.set(spec.name, { at: now, result });
     return result;
   }
@@ -412,8 +446,13 @@ fi
  * another version than the engine's is a warning. A check that can't run is
  * a problem too, so no run starts on a node nobody could look at.
  */
-export async function checkReadiness(runtime: NodeRuntime, spec: NodeSpec): Promise<NodeReadiness> {
-  const argv = ["sh", "-c", READINESS_SCRIPT, READINESS_CHECK];
+export async function checkReadiness(
+  runtime: NodeRuntime,
+  spec: NodeSpec,
+  options: { omac?: boolean } = {},
+): Promise<NodeReadiness> {
+  const script = options.omac ? `${READINESS_SCRIPT}${OMAC_SCRIPT}` : READINESS_SCRIPT;
+  const argv = ["sh", "-c", script, READINESS_CHECK];
   if (spec.gitAuthor) argv.push("skip-git");
   let output: string;
   try {
@@ -431,15 +470,10 @@ export async function checkReadiness(runtime: NodeRuntime, spec: NodeSpec): Prom
   } catch (error) {
     return notReady([`couldn't check node ${spec.name}: ${describe(error)}`]);
   }
-  const facts = new Map<string, string>();
+  const facts = parseFacts(output);
   const found = new Set<string>();
   for (const line of output.split("\n")) {
-    const at = line.indexOf("=");
-    if (at <= 0) continue;
-    const key = line.slice(0, at);
-    const value = line.slice(at + 1).trim();
-    if (key === "problem") found.add(value);
-    else facts.set(key, value);
+    if (line.startsWith("problem=")) found.add(line.slice("problem=".length).trim());
   }
   if (!facts.has("board_version") && found.size === 0) {
     // The script always prints one of them: what came back isn't its answer.
@@ -475,6 +509,17 @@ export async function checkReadiness(runtime: NodeRuntime, spec: NodeSpec): Prom
     warnings.push(
       `board on ${spec.name} is version ${version}, the engine ${ENGINE_VERSION}; update it ${control ? "on the control machine" : "with board nodes setup"}`,
     );
+  }
+  if (options.omac) {
+    // Missing omac pieces don't hold back unsandboxed runs (§7.9).
+    const omac = omacFacts(spec.name, facts);
+    if (omac === undefined) {
+      warnings.push(
+        `couldn't check ${spec.name} for the omac sandbox; its omac runs may fail (§7.9)`,
+      );
+    } else {
+      for (const problem of omac.problems) warnings.push(`omac runs can't start: ${problem}`);
+    }
   }
   return { ready: problems.length === 0, problems, warnings, board_version: version };
 }

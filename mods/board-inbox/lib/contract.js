@@ -18,6 +18,8 @@
  * @property {Sandbox} [sandbox]
  * @property {PromptRef} [prompt]
  * @property {Capabilities} [requires]
+ * @property {string} [model]
+ * @property {string} [effort]
  */
 
 /**
@@ -1093,6 +1095,28 @@ export const GUARDS = deepFreeze([
   "not_auto_done_allowed",
   "agent_allowed"
 ]);
+export const HARNESSES = deepFreeze([
+  "claude",
+  "opencode"
+]);
+export const HARNESS_EFFORTS = deepFreeze({
+  "claude": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "opencode": [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ]
+});
 export const HEALTH_STATUSES = deepFreeze([
   "ok",
   "degraded"
@@ -1140,6 +1164,10 @@ export const NOTICE_INBOX_KINDS = deepFreeze([
   "auto_done",
   "agent_stopped"
 ]);
+export const OMAC_HARNESS_NAMES = deepFreeze({
+  "claude": "claude-code",
+  "opencode": "opencode"
+});
 export const PACKAGE_NAME = "@herdr-board/core";
 export const PARENT_TYPES = deepFreeze({
   "epic": [],

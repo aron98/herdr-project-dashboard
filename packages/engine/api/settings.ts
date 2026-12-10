@@ -1,7 +1,7 @@
 /**
  * The settings endpoints (§12.5, §13.3), for the human token (or a web
- * session) only: `GET` and `PATCH /v1/settings` (`config.toml`), `GET
- * /v1/settings/schema` and `POST /v1/nodes/check`. A project's settings are
+ * session) only: `GET` and `PATCH /v1/settings` (`config.toml`) and `GET
+ * /v1/settings/schema` (`POST /v1/nodes/check` is in `nodes.ts`). A project's settings are
  * read and written at `/v1/projects/:slug` (`read.ts`, `write.ts`).
  */
 import {
@@ -39,11 +39,6 @@ export function settingsRoutes(router: Router, context: ApiContext): void {
   });
 
   router.get("/v1/settings/schema", () => json({ settings: SETTINGS }));
-
-  router.post("/v1/nodes/check", async () => {
-    if (!context.nodes) throw new ApiError(503, "unavailable", "this engine checks no nodes");
-    return json(await context.nodes.checkNow());
-  });
 }
 
 /** What `GET /v1/projects/:slug` answers to the human token (§13.3). */

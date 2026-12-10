@@ -20,6 +20,7 @@ import {
   WORKFLOW_USAGE,
   workflowCommand,
 } from "./commands/board.ts";
+import { DOCTOR_USAGE, doctorCommand } from "./commands/doctor.ts";
 import { DRAFT_USAGE, draftCommand, PLAN_USAGE, planCommand } from "./commands/draft.ts";
 import { ENGINE_USAGE, engineCommand, INIT_USAGE, initCommand } from "./commands/engine.ts";
 import { INSTALL_USAGE } from "./commands/engine-install.ts";
@@ -53,6 +54,7 @@ Commands:
   run restart | cancel | take-over <run|KEY>  Act on a run, or a ticket's latest
   nodes connect              Show the workers' agents in the Herdr app here
   nodes setup --on <host>    Put board on a worker; check what its runs need
+  doctor                     Check every node now; list what each lacks (omac too)
   review submit <KEY> --file …  Submit a review (a review run's agent)
   mods install | uninstall   Put the board's mods into the Herdr app; take them out
   token rotate               Replace the human token; end every web session
@@ -78,6 +80,7 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   attach: attachCommand,
   run: runCommand,
   nodes: nodesCommand,
+  doctor: doctorCommand,
   plan: planCommand,
   draft: draftCommand,
   review: reviewCommand,
@@ -129,6 +132,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   attach: { usage: ATTACH_USAGE },
   run: { usage: RUN_USAGE, subcommands: subs(["restart", "cancel", "take-over"], RUN_USAGE) },
   nodes: { usage: NODES_USAGE, subcommands: { connect: NODES_USAGE, setup: SETUP_USAGE } },
+  doctor: { usage: DOCTOR_USAGE },
   plan: { usage: PLAN_USAGE },
   draft: {
     usage: DRAFT_USAGE,

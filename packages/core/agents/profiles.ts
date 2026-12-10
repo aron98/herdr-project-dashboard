@@ -36,6 +36,10 @@ export interface ResolvedProfile {
   source: "builtin" | "global" | "project";
   /** Capabilities its runs need on their node (§7.3); left out when it names none. */
   requires?: string[] | undefined;
+  /** The agent's model (§12.1); left out for the harness's default. */
+  model?: string | undefined;
+  /** The agent's reasoning effort (§12.1); left out for the harness's default. */
+  effort?: string | undefined;
 }
 
 /**
@@ -68,6 +72,8 @@ export function resolveProfile(
       ...(profile.requires && profile.requires.length > 0
         ? { requires: [...profile.requires] }
         : {}),
+      ...(profile.model !== undefined ? { model: profile.model } : {}),
+      ...(profile.effort !== undefined ? { effort: profile.effort } : {}),
     };
   }
   return undefined;
