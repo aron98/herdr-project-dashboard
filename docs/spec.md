@@ -1987,6 +1987,10 @@ and `--effort`), or `board-bridge` isn't installed on the run's node. `board
 doctor` checks all three. A `model` or `effort` that omac-herdr would refuse
 for the profile's harness is rejected with it, by the rules of §12.1, so a
 run never starts only to fail in its terminal.
+The node check (§4.3) checks the same on each worker a `sandbox = "omac"`
+profile can run on and lists what's missing among that node's `warnings`
+(`GET /v1/nodes`), so the views show it on the node; it doesn't make the
+node not ready, since unsandboxed runs still work there.
 
 ### 7.10 Reaching an agent
 
@@ -3082,7 +3086,8 @@ the views are another way to write them (D102).
   and writes it again when it differs from `config.toml`.
 - **Edits by hand stay possible.** The engine watches `config.toml` as it
   watches the data folder (§5.6) and applies a valid hand edit as it would a
-  write through the API (below); an invalid one is reported in its status
+  write through the API, including the settings that stay in files, which
+  wait for the next start (below); an invalid one is reported in its status
   (`invalid_files`, with the file's full path) and the engine keeps the
   settings it had. `project.toml` is reloaded as before (§5.6).
 - **Conflicts:** every read of a file's settings carries its `version`, a
@@ -3104,15 +3109,26 @@ the views are another way to write them (D102).
 
 | Settings | Takes effect |
 |---|---|
-| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `keep_worktrees` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
+| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `keep_worktrees`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
 | Agent profiles, `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
 | `allow_public_bind` | At the next start of the engine. |
+| `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
+| A project's `slug` and `key_prefix` | Never: they can't change (below). |
 
-A setting that needs a restart is written, and the engine keeps running
+A hand edit of `config.toml` ("Edits by hand", above) follows the same
+table: a valid edit of a next-start setting is kept in the file and
+listed under `restart_pending`, and the engine keeps running with the value
+it started with. A hand edit of a project's `key_prefix` makes its
+`project.toml` invalid (`invalid_files`, "key_prefix can't change"): the
+engine keeps the settings it had for the project until the old prefix is
+back.
+
+A setting that needs a restart is written (through the API only
+`allow_public_bind`; the others by hand), and the engine keeps running
 with the value it started with: `GET /v1/settings` and `/v1/health` list it
 under `restart_pending` with both values, and the views show a notice
-("Restart the engine to use the new `allow_public_bind`") with how to
+("Restart the engine to use the new `bind`") with how to
 restart it on its node (§4.5: end its `board-engine` terminal and run
 `board engine start`, or restart the startup entry `install` wrote) until it
 has restarted. The views don't restart the engine themselves. A node being checked shows as "checking…" in the views
@@ -3129,6 +3145,7 @@ the file and line to change and why:
 |---|---|
 | `data_dir`, `worktree_root` | Paths the engine's data and the tickets' worktrees are under; changing one would leave them behind, and the engine doesn't move them (`board engine move` moves a whole setup, §4.5). |
 | `bind`, `tls_cert`, `tls_key` | The address and certificate the views reach the engine with: a wrong value would lock the views out of the engine they'd need to fix it. They need a restart, and the key file holds a secret. `board engine start` checks them before it starts the engine (§4.5). |
+| A project's `slug` and `key_prefix` | The `slug` is the project's folder name (§5.1), and the `key_prefix` begins every ticket's key and file name; changing either would orphan the tickets and every reference to them. Set once, with the project (New project, `POST /v1/projects`). |
 | The human token, `sessions.json`, `client.toml` | Secrets, and the client's own settings on its own machine (§12.4, §13.2); never sent over the API. `board token rotate` replaces the token. |
 | Prompt template files (§12.3) | The views set a profile's `prompt` (`builtin:<name>` or a path, validated by §12.3), not the template's text. |
 | The global `workflow.toml` (§6.4) | The workflow editor edits a project's workflow (§3.1); the global one replaces the built-in workflow for every project and stays a file. |
@@ -3142,7 +3159,8 @@ its own project (§13.3).
 sent, and the engine refuses them without it (`confirm`, §13.3):
 `allow_public_bind`, and any change to the effective `sandbox` of a profile
 (setting it, or removing a project's profile so the global one applies).
-The permission sets of M16 join this list when they exist. The view's
+The permission sets planned for milestone M16 (issue #200; not yet in
+the implementation plan) join this list when they exist. The view's
 confirmation says what the setting allows: a public bind exposes the
 engine beyond the private network (§13.1, §15); a profile without a sandbox
 runs its agents with the node user's full access (§7.9).
@@ -3297,7 +3315,7 @@ runs its agents with the node user's full access (§7.9).
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
 | `GET /v1/settings` / `PATCH` | Human token only: the global settings of `config.toml` / change them (§12.5) |
-| `GET /v1/settings/schema` | Every setting: where it lives, its type, default, how it takes effect, whether it can be edited and whether it is elevated (§12.5) |
+| `GET /v1/settings/schema` | Human token only: every setting: where it lives, its type, default, how it takes effect, whether it can be edited and whether it is elevated (§12.5) |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `POST /v1/drafts` | Run token of a planning run: submit its draft (`board draft submit`) |
@@ -3657,7 +3675,7 @@ back (a `board` of another version); `board_version` is what
 | show | list | edit | move`, `board submit`, `board review submit`,
 `board draft submit | show | accept | discard`, `board plan`,
 `board schedule list | show | new |
-edit | enable | disable | delete`, `board inbox`,
+edit | enable | disable | delete`, `board inbox [dismiss]`,
 `board workflow show | validate`, `board engine start | status | install | move`,
 `board nodes connect | setup`, `board attach`, `board run restart | cancel |
 take-over`, `board token rotate`, `board doctor`,
@@ -3717,6 +3735,7 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board workflow show` | Workflow page | Workflow editor |
 | `board workflow validate <project>` | Workflow page: the engine's problems with the workflow, from `/v1/health` | Workflow editor: its validation and the engine's problems |
 | `board engine status` | Settings: Engine | Settings view: Engine; the pulse drawer's connection dot |
+| `board doctor` | Settings: Nodes, each node's problems and warnings, the omac checks included (§7.9), with Check now | Settings view: Nodes, the same |
 
 These have no counterpart in the views, and the parity test (M14) lists
 them as exceptions:
@@ -3730,7 +3749,12 @@ them as exceptions:
 | `board workflow validate --file` | It checks a local file that the engine hasn't seen. |
 | `board submit`, `board review submit`, `board draft submit`, `board ticket new --discovered-from` | For agent runs, with a run token (§13.2); never for the person. |
 
-A new `board` command gets a row in one of these tables in the same change.
+Every command of the list at the top of this section has a row in exactly
+one of these tables. Two commands have one form in each, told apart by an
+option: `board workflow validate <project>` and `--file`, `board ticket
+new` and `--discovered-from`; the parity test treats each form as its own
+command. A new `board` command gets a row in one of these tables in the
+same change.
 The views' settings pages (§12.5) also do what the CLI can't, so editing
 settings has no CLI command: the files stay the way to change them from a
 terminal.
@@ -3775,6 +3799,7 @@ script. The mapping:
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
 | The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, reach a worker only for the engine's own `git push`, are never put in an agent's environment or terminal, and are revoked when the push ends. Only an `omac` sandbox keeps them out of an agent's reach: an unsandboxed agent under the same OS user can read the `git push` process's environment while it runs, and so push to branches and tags no rule protects; `board doctor` warns about a base branch without such a rule (§8.6) |
 | Someone merges a ticket's work without review | Merging under `pr` follows the forge's own rules (required checks, approvals); the board turns auto-merge on only after the person's approval, or a passing review its policy lets close the ticket (§8.4, §8.5) |
+| A stolen human token or web session rewrites the settings: an agent profile's `argv` runs any command on every worker; a node's `runtime` or `engine_url`, or `public_url`, sends runs (and their run tokens) elsewhere | Not elevated: the human token or a session already gives shell access to every worker (it starts agents and types into their terminals, §7.10), so these settings add no reach, and `confirm` (§12.5) guards against mistakes, not theft: a thief sends it too. The token and session are protected instead (the rows above, §13.2). Every settings change is committed to the data folder's history as `human` with its diff (§12.5), so it can be seen and undone; run tokens sent elsewhere are short-lived and scoped to their run |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
 ---

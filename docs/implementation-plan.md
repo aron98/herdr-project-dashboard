@@ -453,8 +453,10 @@ config files, can also be done in the web board and the Herdr mods (spec
   writes that keep the file's comments and order; the copy of `config.toml`
   committed to the data folder's history; watching `config.toml` and
   applying changes without a restart where §12.5 says so; node checks after
-  a node's change and `POST /v1/nodes/check`; `restart_pending` and
-  `check_pending` (M14.2).
+  a node's change and `POST /v1/nodes/check`; the omac checks of `board
+  doctor` among a node's warnings (spec §7.9); `restart_pending`, for
+  hand edits of the settings that stay in files too, and `check_pending`
+  (M14.2).
 - Web board: Settings, Project settings and New project pages; Schedules
   page; New ticket and New from prompt on the board (M14.3, M14.5).
 - Mods: the `board-settings` mod; the schedules view; New ticket, New from
