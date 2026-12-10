@@ -63,6 +63,7 @@ herdr-project-dashboard/
 │   ├── board-view/
 │   ├── board-ticket/
 │   ├── board-workflow/
+│   ├── board-settings/
 │   ├── shared/               engine client, copied with contract.js into each mod's lib/
 │   └── build.ts              generates contract.js and the lib/ folders
 ├── omac/
@@ -97,10 +98,12 @@ flowchart LR
     M6 --> M10["M10<br/>Remote<br/>control node"]
     M10 --> M11["M11<br/>Web board"]
     M5 --> M12["M12<br/>omac sandbox"]
+    M4 --> M14["M14<br/>Everything<br/>from the views"]
+    M11 --> M14
 
     classDef glance fill:#d8ecff,stroke:#2b6cb0,color:#1a365d
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
-    class M3,M4,M9,M11 glance
+    class M3,M4,M9,M11,M14 glance
     class M5,M6,M8,M12 auto
 ```
 
@@ -434,6 +437,42 @@ without the terminal view.
 sandboxes, with the model chosen per profile; the sandbox never contains the
 run token; a sandboxed agent can't call any engine operation other than the
 five allowed ones.
+
+---
+
+### M14: Everything from the views
+
+**Goal:** everything a person can do with the CLI, and every setting in the
+config files, can also be done in the web board and the Herdr mods (spec
+§3.1, §3.4, §12.5, §13.4).
+
+- Spec: the settings that can be edited and those that stay in files, what
+  a change needs, conflicts, elevated settings, and the list of actions per
+  CLI command (M14.1).
+- Engine: `GET` and `PATCH /v1/settings`, `GET /v1/settings/schema`,
+  `PATCH /v1/projects/:slug` with `version`, `confirm` and `dry_run`;
+  writes that keep the file's comments and order; the copy of `config.toml`
+  committed to the data folder's history; watching `config.toml` and
+  applying changes without a restart where §12.5 says so; node checks after
+  a node's change and `POST /v1/nodes/check`; the omac checks of `board
+  doctor` among a node's warnings (spec §7.9); `restart_pending`, for
+  hand edits of the settings that stay in files too, and `check_pending`,
+  with a `nodes` change on the feed when a check starts and ends; refusing
+  to remove a node a project's `clone` names (M14.2).
+- Web board: Settings, Project settings and New project pages; Schedules
+  page; New ticket and New from prompt on the board (M14.3, M14.5).
+- Mods: the `board-settings` mod; the schedules view; New ticket, New from
+  prompt and New project (M14.4, M14.5).
+- A parity test that lists every `board` command and fails when one has
+  neither a counterpart in both views nor a place on §13.4's list of
+  exceptions (M14.5).
+
+**Done when:** every `board` command that acts on the board has a
+counterpart in both the web board and the mods, checked by the parity test;
+the engine, node and project settings and the agent profiles can be read and
+edited from both, with the engine's validation, the files' precedence, a
+conflict when a file changed underneath, confirmation of elevated settings,
+and each change committed to the data folder's history.
 
 ---
 
