@@ -1479,10 +1479,14 @@ computer when the engine runs here.
    is `--ssh`, or `<user>@127.0.0.1:<port>` through a tunnel); a machine of
    that name with another target (its `--ssh` one, before a tunnel; a
    missing user is the control node's, a missing port 22) is shown with
-   both and replaced (`hc machine rm`, then `add`; its terminals keep
-   running) with the person's yes, and one reached through `--via` is kept;
-   and the
-   worker's section appended to its config: `[nodes.<name>]` with `roles =
+   both and replaced with the person's yes (its terminals keep running):
+   the new target is added as `<name>-board-new`, the old machine removed
+   (`hc machine rm`) and the new one renamed (`hc machine rename`), so a
+   target that can't be added leaves the old machine as it was; a step that
+   fails says what state herdr-core is left in and how to finish. Through a
+   tunnel whose login from the control node failed, it isn't replaced, and
+   is left to do. One reached through `--via` is kept; and the worker's
+   section appended to its config: `[nodes.<name>]` with `roles =
    ["worker"]`, `runtime = "<name>"` and, through a tunnel, `engine_url =
    "http://127.0.0.1:<api port>"`. A config that declares no control node
    gets `[nodes.self]` with its default roles too (`["control", "worker"]`),
@@ -1490,8 +1494,9 @@ computer when the engine runs here.
    the engine would check it before it is written. A `[nodes.<name>]` that
    is there already is kept when it says what this run would write;
    otherwise the command shows it and what it would become (`"worker"`
-   added to its `roles`, `runtime` and `engine_url` set, `engine_url`
-   removed without a tunnel, its other keys kept) and changes it with the
+   added to its `roles`, `runtime` and `engine_url` set; without a tunnel,
+   an `engine_url` on loopback, a tunnel's, removed and any other kept; its
+   other keys kept) and changes it with the
    person's yes. Then it restarts the engine with its start script (§4.5);
    an engine here is restarted by hand.
 
