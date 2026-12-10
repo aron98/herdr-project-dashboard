@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { parse } from "smol-toml";
-import { editToml, editTomlInPlace, formatValue, type TomlTable } from "./toml-edit.ts";
+import {
+  editToml,
+  editTomlInPlace,
+  editTomlReport,
+  formatValue,
+  type TomlTable,
+} from "./toml-edit.ts";
 
 const CONFIG = `# Engine settings
 data_dir = "~/data"   # where data lives
@@ -237,5 +243,24 @@ describe("formatValue", () => {
     expect(formatValue(["a", 1, true])).toBe('["a", 1, true]');
     expect(formatValue({ a: 1, "b c": "d" })).toBe('{ a = 1, "b c" = "d" }');
     expect(formatValue(1.5)).toBe("1.5");
+  });
+});
+
+describe("editTomlReport", () => {
+  test("says when a change couldn't be placed and the file was written afresh", () => {
+    // Arrays of tables aren't placed in the text: the file is written afresh.
+    const text = "# mine\n[[a]]\nx = 1\n";
+    const report = editTomlReport(text, { a: [{ x: 2 }] });
+    expect(report.rewritten).toBe(true);
+    expect(parse(report.text)).toEqual({ a: [{ x: 2 }] });
+    expect(report.text).not.toContain("# mine");
+  });
+
+  test("an edit in place, or a file without text, isn't a rewrite", () => {
+    expect(editTomlReport("# mine\nx = 1\n", { x: 2 })).toEqual({
+      text: "# mine\nx = 2\n",
+      rewritten: false,
+    });
+    expect(editTomlReport("", { a: [{ x: 2 }] }).rewritten).toBe(false);
   });
 });

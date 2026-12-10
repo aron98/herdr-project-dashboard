@@ -16,7 +16,11 @@
  *
  * The result is parsed back and compared with the wanted values; should it
  * differ (TOML this editor doesn't place), the file is written afresh
- * instead, so the values are always right.
+ * instead, so the values are always right, and {@link editTomlReport} says
+ * so: the file's comments and layout are then gone.
+ *
+ * Comments inside a multi-line value (an array written over several lines)
+ * go when that value changes, since it is written again as a whole.
  */
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 
@@ -25,7 +29,21 @@ export type TomlTable = Record<string, unknown>;
 
 /** The text of a TOML file whose values are `wanted`, edited in place from `text`. */
 export function editToml(text: string, wanted: TomlTable): string {
-  return editTomlInPlace(text, wanted) ?? freshToml(wanted);
+  return editTomlReport(text, wanted).text;
+}
+
+/**
+ * {@link editToml}, saying whether the file was written afresh (`rewritten`)
+ * because the change couldn't be placed in its text: its comments and layout
+ * are then gone. A file without text isn't counted as rewritten.
+ */
+export function editTomlReport(
+  text: string,
+  wanted: TomlTable,
+): { text: string; rewritten: boolean } {
+  const edited = editTomlInPlace(text, wanted);
+  if (edited !== undefined) return { text: edited, rewritten: false };
+  return { text: freshToml(wanted), rewritten: text.trim() !== "" };
 }
 
 /**
