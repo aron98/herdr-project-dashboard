@@ -11,8 +11,8 @@
  *   engine started with and are listed under `restart_pending`.
  * - Every change, through the API (`human`) or by hand (`manual`), is
  *   committed as a copy at `config/config.toml` in the data folder.
- * - A hand edit that makes the file invalid is reported, and the settings in
- *   use stay.
+ * - A hand edit that makes the file invalid, or that takes away a profile a
+ *   project's workflow needs, is reported, and the settings in use stay.
  */
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -31,7 +31,7 @@ import {
 } from "@herdr-board/core";
 import type { NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
-import { writeFileAtomic } from "../store/atomic.ts";
+import { fileMode, linkTarget, removeTempFilesOf, writeFileAtomic } from "../store/atomic.ts";
 import type { Author } from "../store/commits.ts";
 import { isNotFound } from "../store/keys.ts";
 import type { StoreProblem } from "../store/load.ts";
@@ -46,6 +46,7 @@ import {
   applySettingsPatch,
   checkConfirmed,
   checkEditable,
+  newProblems,
   type SettingsWriteRequest,
   settingsVersion,
   unifiedDiff,
@@ -122,6 +123,9 @@ export class GlobalSettings {
    */
   static async open(options: GlobalSettingsOptions): Promise<GlobalSettings> {
     const settings = new GlobalSettings(options);
+    // A write cut short leaves its temporary file next to the file it replaces.
+    await removeTempFilesOf(settings.file);
+    await removeTempFilesOf(await linkTarget(settings.file));
     settings.text = await readOptional(settings.file);
     settings.config = options.running;
     await options.store.writeConfigCopy(settings.text, "manual");
@@ -190,7 +194,12 @@ export class GlobalSettings {
       const patched = applySettingsPatch("global", current, request.patch);
       checkEditable("global", current, patched);
       const next = validSettings(GlobalConfigSchema, patched);
-      const workflow = this.options.store.workflowProblemsWith(next);
+      // Only what this change breaks is its fault; a problem already there stays reported.
+      const { store } = this.options;
+      const workflow = newProblems(
+        store.workflowProblemsWith(this.config),
+        store.workflowProblemsWith(next),
+      );
       if (workflow.length > 0) {
         throw new StoreValidationError(
           "invalid_workflow",
@@ -212,7 +221,9 @@ export class GlobalSettings {
         };
       }
       if (text !== before || this.text === null) {
-        await writeFileAtomic(this.file, text);
+        // Through a symbolic link to the file it names, keeping the file's mode.
+        const target = await linkTarget(this.file);
+        await writeFileAtomic(target, text, await fileMode(target));
         this.text = text;
       }
       this.config = next;
@@ -250,6 +261,20 @@ export class GlobalSettings {
         ...(issue.line !== undefined ? { line: issue.line } : {}),
       }));
       this.options.store.changes.record({ kind: "settings" });
+      return;
+    }
+    // The same check as a write through the API: a hand edit that takes away a
+    // profile a project's workflow needs is invalid too (§12.5).
+    // A field here would be the workflow's, not this file's: the message names
+    // the project and the profile.
+    const { store } = this.options;
+    const workflow = newProblems(
+      store.workflowProblemsWith(this.config),
+      store.workflowProblemsWith(parsed.value),
+    );
+    if (workflow.length > 0) {
+      this.invalid = workflow.map((p) => ({ path: this.file, message: p.message }));
+      store.changes.record({ kind: "settings" });
       return;
     }
     this.invalid = [];

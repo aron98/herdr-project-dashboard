@@ -14,6 +14,7 @@ import {
   type SettingSource,
 } from "@herdr-board/core";
 import { readSettingsRequest, settingsVersion } from "../settings/patch.ts";
+import type { WriteProblem } from "../store/store.ts";
 import { ApiError, badRequest, json, readJson } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
@@ -64,6 +65,8 @@ export interface ProjectSettingsWriteView extends ProjectSettingsView {
   changes: SettingChange[];
   checking: string[];
   diff?: string;
+  /** Nodes the patch names that `config.toml` doesn't declare; the write still stands. */
+  warnings: WriteProblem[];
 }
 
 /** A project's settings as `project.toml` holds them, with its text. */

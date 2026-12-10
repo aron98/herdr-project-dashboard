@@ -9,10 +9,12 @@ import {
   type GlobalConfig,
   isTable,
   notEditable,
+  type ProjectConfig,
+  SELF_NODE,
   type SettingsFile,
 } from "@herdr-board/core";
 import { ApiError, badRequest } from "../api/errors.ts";
-import { StoreConflictError, StoreValidationError } from "../store/store.ts";
+import { StoreConflictError, StoreValidationError, type WriteProblem } from "../store/store.ts";
 
 /**
  * JSON merge patch (RFC 7396): objects merge field by field, `null` removes
@@ -130,7 +132,6 @@ export function applySettingsPatch(
   return next;
 }
 
-/** Throws a 400 `invalid_settings` with the problems of `value` against `schema`. */
 /** What {@link validSettings} needs of a schema: zod's `safeParse`. */
 interface SettingsSchema<T> {
   safeParse(
@@ -140,6 +141,7 @@ interface SettingsSchema<T> {
     | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } };
 }
 
+/** Throws a 400 `invalid_settings` with the problems of `value` against `schema`. */
 export function validSettings<T>(schema: SettingsSchema<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
   if (parsed.success) return parsed.data;
@@ -263,4 +265,44 @@ function splitLines(text: string): string[] {
   const lines = text.split("\n");
   if (lines[lines.length - 1] === "") lines.pop();
   return lines;
+}
+
+/**
+ * Warnings, not errors, for the nodes a project patch names in
+ * `default_node` or `[nodes.<name>]` that `config.toml` doesn't declare:
+ * the write stands (load accepts it too), but no run can be placed there
+ * until the node is declared.
+ */
+export function undeclaredNodeWarnings(
+  global: GlobalConfig | undefined,
+  patch: Record<string, unknown>,
+  next: ProjectConfig,
+): WriteProblem[] {
+  const declared = new Set([SELF_NODE, ...Object.keys(global?.nodes ?? {})]);
+  const warn = (field: string, node: string): WriteProblem => ({
+    field,
+    message: `node ${node} isn't declared in config.toml; no run is placed on it until [nodes.${node}] is added there`,
+  });
+  const warnings: WriteProblem[] = [];
+  if (typeof patch.default_node === "string" && !declared.has(patch.default_node)) {
+    warnings.push(warn("default_node", patch.default_node));
+  }
+  if (isTable(patch.nodes)) {
+    for (const node of Object.keys(patch.nodes)) {
+      if (next.nodes && Object.hasOwn(next.nodes, node) && !declared.has(node)) {
+        warnings.push(warn(`nodes.${node}`, node));
+      }
+    }
+  }
+  return warnings;
+}
+
+/** The problems in `after` that aren't in `before`: what a change introduces. */
+export function newProblems(
+  before: readonly WriteProblem[],
+  after: readonly WriteProblem[],
+): WriteProblem[] {
+  const key = (p: WriteProblem) => `${p.field ?? ""}\u0000${p.message}`;
+  const seen = new Set(before.map(key));
+  return after.filter((p) => !seen.has(key(p)));
 }

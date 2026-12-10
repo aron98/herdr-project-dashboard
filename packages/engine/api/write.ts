@@ -52,6 +52,7 @@ import {
   mergePatch,
   readSettingsRequest,
   settingsVersion,
+  undeclaredNodeWarnings,
   unifiedDiff,
   validSettings,
 } from "../settings/patch.ts";
@@ -148,6 +149,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       ...view,
       changes,
       checking: [],
+      warnings: undeclaredNodeWarnings(store.global, patch, config),
       ...(write.dryRun ? { diff: unifiedDiff(result.before, result.text, "project.toml") } : {}),
     });
   });

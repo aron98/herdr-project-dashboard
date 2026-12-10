@@ -4,7 +4,7 @@
  * engine after a crash, see either the old file or the new one, never a part.
  */
 import { randomBytes } from "node:crypto";
-import { open, readdir, rename, rm } from "node:fs/promises";
+import { lstat, open, readdir, readlink, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 /** Suffix of temporary files; a crash can leave them behind, so start-up removes them. */
@@ -75,4 +75,57 @@ export async function removeTempFiles(root: string): Promise<string[]> {
   };
   await walk(resolve(root));
   return removed;
+}
+
+/**
+ * Removes the temporary files an interrupted {@link writeFileAtomic} of
+ * `path` can leave next to it (`.<name>.*.board-tmp`). Returns the paths removed.
+ */
+export async function removeTempFilesOf(path: string): Promise<string[]> {
+  const dir = dirname(path);
+  const prefix = `.${basename(path)}.`;
+  const removed: string[] = [];
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return removed;
+    throw error;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !isTempFile(name)) continue;
+    await rm(join(dir, name), { force: true });
+    removed.push(join(dir, name));
+  }
+  return removed;
+}
+
+/**
+ * The file a write to `path` should replace: `path` itself, or the file its
+ * symbolic links lead to (even one not there yet), so a write keeps the link.
+ */
+export async function linkTarget(path: string): Promise<string> {
+  let current = resolve(path);
+  for (let hops = 0; hops < 40; hops++) {
+    let info: Awaited<ReturnType<typeof lstat>>;
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return current;
+      throw error;
+    }
+    if (!info.isSymbolicLink()) return current;
+    current = resolve(dirname(current), await readlink(current));
+  }
+  throw new Error(`${path}: too many levels of symbolic links`);
+}
+
+/** The permission bits of the file at `path`, or `undefined` when there is none. */
+export async function fileMode(path: string): Promise<number | undefined> {
+  try {
+    return (await stat(path)).mode & 0o7777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
 }

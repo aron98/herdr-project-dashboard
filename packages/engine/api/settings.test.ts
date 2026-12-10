@@ -4,7 +4,19 @@
  * history, conflicts, confirmation and hand edits.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -169,6 +181,26 @@ async function waitFor(check: () => boolean | Promise<boolean>, what: string): P
 
 function feed(): Change[] {
   return store?.changes.since(`${store.changes.epoch}.0`).changes ?? [];
+}
+
+/** Adds the profile `builder` and makes `gateway`'s workflow dispatch it; answers the new version. */
+async function gatewayNeedsBuilder(): Promise<string | null> {
+  let { version } = await get<GlobalSettingsWrite>("/v1/settings");
+  ({ version } = await patch<GlobalSettingsWrite>("/v1/settings", {
+    patch: { agents: { builder: { argv: ["build"], sandbox: "omac", task: "send" } } },
+    version,
+  }));
+  const workflow = structuredClone(store?.project("gateway")?.workflow);
+  if (!workflow) throw new Error("no workflow");
+  workflow.states[1] = {
+    ...workflow.states[1],
+    id: "doing",
+    name: "Doing",
+    category: "active",
+    on_enter: [{ effect: "dispatch", profile: "builder" }],
+  };
+  await call("PUT", "/v1/projects/gateway/workflow", { workflow });
+  return version;
 }
 
 describe("GET /v1/settings", () => {
@@ -348,21 +380,7 @@ describe("PATCH /v1/settings", () => {
 
   test("removing a profile a project's workflow needs is refused", async () => {
     await start();
-    let { version } = await get<GlobalSettingsWrite>("/v1/settings");
-    ({ version } = await patch<GlobalSettingsWrite>("/v1/settings", {
-      patch: { agents: { builder: { argv: ["build"], sandbox: "omac", task: "send" } } },
-      version,
-    }));
-    const workflow = structuredClone(store?.project("gateway")?.workflow);
-    if (!workflow) throw new Error("no workflow");
-    workflow.states[1] = {
-      ...workflow.states[1],
-      id: "doing",
-      name: "Doing",
-      category: "active",
-      on_enter: [{ effect: "dispatch", profile: "builder" }],
-    };
-    await call("PUT", "/v1/projects/gateway/workflow", { workflow });
+    const version = await gatewayNeedsBuilder();
     const error = await patch<ErrorBody>(
       "/v1/settings",
       { patch: { agents: { builder: null } }, version },
@@ -504,9 +522,96 @@ describe("hand edits of config.toml", () => {
     );
     expect(error.error.code).toBe("invalid_file");
   });
+
+  test("one that takes away a profile a workflow needs is invalid, naming project and profile", async () => {
+    await start(CONFIG, true);
+    await gatewayNeedsBuilder();
+    const path = join(configDir, "config.toml");
+    const withBuilder = await configText();
+    expect(withBuilder).toContain("[agents.builder]");
+    await writeFile(path, withBuilder.replace(/\[agents\.builder\]\n(?:(?!\[)[^\n]*\n)*/, ""));
+    await waitFor(() => (settings?.problems().length ?? 0) > 0, "the problem");
+    expect(settings?.problems()).toEqual([
+      { path, message: "project gateway: unknown agent profile builder" },
+    ]);
+    const health = await get<{ problems: { invalid_files: { path: string; message: string }[] } }>(
+      "/v1/health",
+    );
+    expect(health.problems.invalid_files).toContainEqual(
+      expect.objectContaining({ path, message: "project gateway: unknown agent profile builder" }),
+    );
+    // The settings in use stay, and the views are told the file is invalid, not the edit.
+    expect(Object.keys(store?.global?.agents ?? {})).toContain("builder");
+    const { version } = await get<GlobalSettingsWrite>("/v1/settings");
+    const error = await patch<ErrorBody>(
+      "/v1/settings",
+      { patch: { max_agents: 2 }, version },
+      409,
+    );
+    expect(error.error.code).toBe("invalid_file");
+    // Put back, the file is valid again.
+    await writeFile(path, withBuilder.replace("max_agents = 3", "max_agents = 4"));
+    await waitFor(() => store?.global?.max_agents === 4, "the fixed file");
+    expect(settings?.problems()).toEqual([]);
+  });
+});
+
+describe("writing config.toml", () => {
+  test("a symbolic link stays a link: the file it names is written, keeping its mode", async () => {
+    const dotfiles = await mkdtemp(join(tmpdir(), "board-dotfiles-"));
+    try {
+      const target = join(dotfiles, "herdr-board.toml");
+      await writeFile(target, CONFIG);
+      await chmod(target, 0o600);
+      await symlink(target, join(configDir, "config.toml"));
+      await start(null);
+      const { version } = await get<GlobalSettingsWrite>("/v1/settings");
+      await patch<GlobalSettingsWrite>("/v1/settings", { patch: { max_agents: 5 }, version });
+      expect((await lstat(join(configDir, "config.toml"))).isSymbolicLink()).toBe(true);
+      expect(await readFile(target, "utf8")).toContain("max_agents = 5 # three at once");
+      expect((await stat(target)).mode & 0o777).toBe(0o600);
+      expect((await readdir(dotfiles)).sort()).toEqual(["herdr-board.toml"]);
+    } finally {
+      await rm(dotfiles, { recursive: true, force: true });
+    }
+  });
+
+  test("a regular file keeps its mode", async () => {
+    await writeFile(join(configDir, "config.toml"), CONFIG);
+    await chmod(join(configDir, "config.toml"), 0o640);
+    await start(null);
+    const { version } = await get<GlobalSettingsWrite>("/v1/settings");
+    await patch<GlobalSettingsWrite>("/v1/settings", { patch: { max_agents: 5 }, version });
+    expect((await stat(join(configDir, "config.toml"))).mode & 0o777).toBe(0o640);
+  });
+
+  test("start-up removes the temporary files a write cut short left", async () => {
+    await mkdir(configDir, { recursive: true });
+    await writeFile(join(configDir, ".config.toml.0a1b2c3d4e5f.board-tmp"), "max_agents =");
+    await writeFile(join(configDir, "notes.txt"), "mine");
+    await start();
+    expect((await readdir(configDir)).sort()).toEqual(["config.toml", "notes.txt"]);
+  });
 });
 
 describe("project settings", () => {
+  test("a node the patch names that config.toml doesn't declare is a warning, not an error", async () => {
+    await start();
+    const { version } = await get<ProjectSettingsView>("/v1/projects/dash");
+    const result = await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { default_node: "server", nodes: { "gpu-box": { clone: "/srv/dash" } } },
+      version,
+    });
+    expect(result.project.default_node).toBe("server");
+    expect(result.warnings.map((w) => w.field)).toEqual(["default_node", "nodes.gpu-box"]);
+    expect(result.warnings[0]?.message).toContain("node server isn't declared in config.toml");
+    const declared = await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { default_node: "self" },
+      version: result.version,
+    });
+    expect(declared.warnings).toEqual([]);
+  });
+
   test("GET /v1/projects/:slug answers the file's version and the effective settings", async () => {
     await start();
     const view = await get<ProjectSettingsView>("/v1/projects/dash");

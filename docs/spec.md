@@ -3815,7 +3815,12 @@ the views are another way to write them (D102).
   write through the API, including the settings that stay in files, which
   wait for the next start (below); an invalid one is reported in its status
   (`invalid_files`, with the file's full path) and the engine keeps the
-  settings it had. `project.toml` is reloaded as before (§5.6).
+  settings it had. A hand edit the API would refuse with `invalid_workflow`
+  (it takes away a profile a project's workflow needs) is invalid too, its
+  problem naming the project and the profile. A write follows a symbolic
+  link to the file it names and keeps the file's mode; a temporary file a
+  write cut short left beside it is removed at start-up. `project.toml` is
+  reloaded as before (§5.6).
 - **Conflicts:** every read of a file's settings carries its `version`, a
   hash of the file's bytes, and every write sends the version it was based
   on. When the file changed in between (a hand edit, another view), the
@@ -4078,7 +4083,10 @@ with the author `human`:
   Settings that would make the workflow invalid (an effect's profile
   removed) are a 400 `invalid_workflow`. The engine changes only the
   settings the patch names and keeps the rest of `project.toml` as it is
-  written, comments included (§12.5).
+  written, comments included (§12.5). A `default_node` or `[nodes.<name>]`
+  in the patch naming a node `config.toml` doesn't declare isn't refused:
+  the answer's `warnings` list it, `{ field, message }`, and no run is
+  placed there until the node is declared.
 - `GET /v1/settings` answers `{ file, version, settings, effective, sources,
   restart_pending }`: the path of `config.toml`, its version (§12.5), the
   settings the file sets, the effective settings (with the built-in
@@ -4103,7 +4111,9 @@ with the author `human`:
     `details.problems` list `{ field, message }`, `field` the setting's
     dotted path (`nodes.gpu-box.max_agents`); a setting that stays in files
     (§12.5) is a 400 `not_editable` naming it; a profile an effect of a
-    project's workflow needs, removed, a 400 `invalid_workflow`.
+    project's workflow needs, removed, a 400 `invalid_workflow`. Only the
+    problems the patch itself makes count: a workflow already invalid
+    doesn't refuse an unrelated change.
   - A change to an elevated setting (§12.5) whose dotted path isn't in
     `confirm` is a 409 `confirmation_required` whose details list the
     `settings` to confirm; nothing changes.

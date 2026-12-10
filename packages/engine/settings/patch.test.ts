@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { applySettingsPatch, readSettingsRequest, settingsVersion, unifiedDiff } from "./patch.ts";
+import {
+  applySettingsPatch,
+  newProblems,
+  readSettingsRequest,
+  settingsVersion,
+  unifiedDiff,
+} from "./patch.ts";
 
 describe("applySettingsPatch", () => {
   test("merges settings, and replaces a profile or a global node as a whole", () => {
@@ -83,5 +89,18 @@ describe("unifiedDiff", () => {
     );
     expect(unifiedDiff("a\n", "a\n", "x")).toBe("");
     expect(unifiedDiff("", "a = 1\n", "x")).toBe("--- a/x\n+++ b/x\n@@ -0,0 +1,1 @@\n+a = 1\n");
+  });
+});
+
+describe("newProblems", () => {
+  test("answers only the problems a change introduces", () => {
+    const old = { message: "project a: unknown agent profile x" };
+    const fresh = { message: "project b: unknown agent profile y" };
+    expect(newProblems([old], [old])).toEqual([]);
+    expect(newProblems([old], [old, fresh])).toEqual([fresh]);
+    expect(newProblems([], [{ field: "f", message: "m" }])).toEqual([{ field: "f", message: "m" }]);
+    expect(newProblems([{ message: "m" }], [{ field: "f", message: "m" }])).toEqual([
+      { field: "f", message: "m" },
+    ]);
   });
 });
