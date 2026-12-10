@@ -16,15 +16,18 @@ import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 import { PATH_LINE, tunnelPort } from "./setup/files.ts";
 
+/** `hc machine <op>` fails when `~/.hc-fail-<op>` exists. */
 const HC = `#!/bin/sh
 names="$HOME/.hc-names"
 case "$1" in
   --version) echo "hc 0.1.23" ;;
   machine)
+    if [ -f "$HOME/.hc-fail-$2" ]; then echo "hc: $2 failed" >&2; exit 1; fi
     case "$2" in
       ls) printf '{"machines":['; sep=""; [ -f "$names" ] && while read -r n t; do printf '%s{"name":"%s","target":"%s"}' "$sep" "$n" "$t"; sep=","; done < "$names"; echo ']}' ;;
       add) echo "$*" >> "$HOME/.hc-log"; echo "$4 $5" >> "$names" ;;
       rm) echo "$*" >> "$HOME/.hc-log"; grep -v "^$3 " "$names" > "$names.new"; mv "$names.new" "$names" ;;
+      rename) echo "$*" >> "$HOME/.hc-log"; sed "s/^$3 /$4 /" "$names" > "$names.new"; mv "$names.new" "$names" ;;
     esac ;;
 esac
 `;
@@ -49,13 +52,19 @@ const USER = userInfo().username;
 
 const LOG = (name: string) => `#!/bin/sh\necho "$*" >> "$HOME/.${name}-log"\n`;
 
-/** ssh: logs, and a login with -p and accept-new adds `[127.0.0.1]:<port>` to known_hosts. */
+/**
+ * ssh: logs, and a login with -p and accept-new adds `[127.0.0.1]:<port>` to
+ * known_hosts, or fails when `~/.ssh-fails` exists.
+ */
 const SSH = (hostKey: string) => `#!/bin/sh
 echo "$*" >> "$HOME/.ssh-log"
 case " $* " in
   *StrictHostKeyChecking=accept-new*)
     port=""; prev=""
     for a in "$@"; do [ "$prev" = "-p" ] && port="$a"; prev="$a"; done
+    if [ -n "$port" ] && [ -f "$HOME/.ssh-fails" ]; then
+      echo "ssh: connect to host 127.0.0.1 port $port: Connection refused" >&2; exit 255
+    fi
     if [ -n "$port" ]; then
       mkdir -p "$HOME/.ssh"
       echo "[127.0.0.1]:$port ${hostKey}" >> "$HOME/.ssh/known_hosts"
@@ -518,22 +527,114 @@ describe("board nodes add --tunnel", () => {
       `herdr-core on the control node knows gpu-box as gpu-box, but this run reaches it as ${tunnelTarget}.`,
     );
     expect(text).toContain(
-      `    hc machine rm 'gpu-box'\n    hc machine add --name 'gpu-box' '${tunnelTarget}'`,
+      `    hc machine add --name 'gpu-box-board-new' '${tunnelTarget}'\n    hc machine rm 'gpu-box'\n    hc machine rename 'gpu-box-board-new' 'gpu-box'`,
     );
     expect(await read(join(control, ".hc-names"))).toBe("gpu-box gpu-box\n");
     expect(text).toMatch(/\d+ step\(s\) left to do by hand/);
 
+    // The new target first, under a temporary name; then the old one goes.
     const replaced = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
     expect(replaced.code).toBe(0);
     expect(await read(join(control, ".hc-names"))).toBe(`gpu-box ${tunnelTarget}\n`);
-    expect((await read(join(control, ".hc-log"))).trim().split("\n").slice(-2)).toEqual([
+    expect((await read(join(control, ".hc-log"))).trim().split("\n").slice(-3)).toEqual([
+      `machine add --name gpu-box-board-new ${tunnelTarget}`,
       "machine rm gpu-box",
-      `machine add --name gpu-box ${tunnelTarget}`,
+      "machine rename gpu-box-board-new gpu-box",
     ]);
 
     // Again: the same target, nothing is asked.
     const again = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
     expect(again.asked).toEqual([]);
+  });
+
+  describe("a replacement that fails says what state the machine is in", () => {
+    const target = () => `${USER}@127.0.0.1:${tunnelPort("gpu-box")}`;
+    const replace = async (failing: string) => {
+      await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+      await writeFile(join(control, `.hc-fail-${failing}`), "");
+      const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
+      expect(t.code).toBe(1);
+      return t.out.join("\n");
+    };
+
+    test("the new target can't be added: the old machine is kept", async () => {
+      const text = await replace("add");
+      expect(text).toContain(
+        "replacing gpu-box on homelab failed (hc: add failed); nothing changed: herdr-core there still reaches gpu-box as gpu-box",
+      );
+      expect(await read(join(control, ".hc-names"))).toBe("gpu-box gpu-box\n");
+    });
+
+    test("the old machine can't be forgotten: both are named, with how to finish", async () => {
+      const text = await replace("rm");
+      expect(text).toContain(
+        `herdr-core there knows the worker twice, as gpu-box (gpu-box) and gpu-box-board-new (${target()}); to finish: hc machine rm 'gpu-box' && hc machine rename 'gpu-box-board-new' 'gpu-box'`,
+      );
+      expect(await read(join(control, ".hc-names"))).toBe(
+        `gpu-box gpu-box\ngpu-box-board-new ${target()}\n`,
+      );
+    });
+
+    test("the rename fails: the worker is known under the temporary name, with how to finish", async () => {
+      const text = await replace("rename");
+      expect(text).toContain(
+        `herdr-core there has forgotten gpu-box (gpu-box) and knows the worker only as gpu-box-board-new (${target()}); to finish: hc machine rename 'gpu-box-board-new' 'gpu-box'`,
+      );
+      expect(await read(join(control, ".hc-names"))).toBe(`gpu-box-board-new ${target()}\n`);
+
+      // A rerun clears the temporary machine first, and finishes.
+      await rm(join(control, ".hc-fail-rename"));
+      await writeFile(
+        join(control, ".hc-names"),
+        `gpu-box gpu-box\ngpu-box-board-new ${target()}\n`,
+      );
+      const again = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
+      expect(again.code).toBe(0);
+      expect(await read(join(control, ".hc-names"))).toBe(`gpu-box ${target()}\n`);
+    });
+  });
+
+  test("a machine known under another target is kept when the login through the tunnel failed", async () => {
+    await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    const log = await read(join(control, ".hc-log"));
+    await writeFile(join(control, ".ssh-fails"), "");
+    // The control node retries its login; no need to wait here.
+    await writeFile(join(fakeBin, "sleep"), "#!/bin/sh\n");
+    await chmod(join(fakeBin, "sleep"), 0o755);
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(t.code).toBe(0);
+    expect(t.asked).not.toContain("Replace gpu-box in the control node's herdr-core?");
+    expect(await read(join(control, ".hc-names"))).toBe("gpu-box gpu-box\n");
+    expect(await read(join(control, ".hc-log"))).toBe(log);
+    const text = t.out.join("\n");
+    expect(text).toContain(
+      "Warning: the control node can't log in to gpu-box through the tunnel yet",
+    );
+    expect(text).toContain(
+      "herdr-core on the control node knows gpu-box as gpu-box; it is kept, since the control node couldn't log in to gpu-box through the tunnel.",
+    );
+    expect(text).toMatch(/\d+ step\(s\) left to do by hand/);
+  });
+
+  test("without a tunnel, an engine_url set by hand is kept; a tunnel's is offered for removal", async () => {
+    const configPath = join(control, ".config", "herdr-board", "config.toml");
+    const section = (url: string) =>
+      `data_dir = "~/.local/share/herdr-board"\nbind = "100.64.0.5:7317"\n\n[nodes.self]\nroles = ["control", "worker"]\n\n[nodes.gpu-box]\nroles = ["worker"]\nruntime = "gpu-box"\nengine_url = "${url}"\n`;
+    await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    await writeFile(configPath, section("http://100.64.0.5:7317"));
+    const kept = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    expect(kept.code).toBe(0);
+    expect(kept.asked).toEqual([]);
+    expect(await read(configPath)).toBe(section("http://100.64.0.5:7317"));
+
+    await writeFile(configPath, section("http://127.0.0.1:7317"));
+    const stale = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--bin", boardBin],
+      (q) => !q.startsWith("Replace [nodes.gpu-box]"),
+    );
+    expect(stale.asked).toContain(
+      "Replace [nodes.gpu-box] in ~/.config/herdr-board/config.toml on homelab?",
+    );
   });
 
   test("refuses a bad name, a missing way to reach the worker, and a worker that is the control node", async () => {

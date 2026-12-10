@@ -18,6 +18,7 @@ import {
   nodeAddition,
   nodeSection,
   PATH_LINE,
+  replacementMachine,
   restrictedKey,
   sameSshTarget,
   startTunnelScript,
@@ -315,6 +316,11 @@ describe("tunnel ports in use", () => {
     expect(
       tunnelPorts("new-one", "", [{ name: "new-one", target: "me@127.0.0.1:24000" }]).own,
     ).toBe(24000);
+    // A replacement left half-way (board nodes add) is the worker's own too.
+    const halfway = tunnelPorts("gpu-box", "", [
+      { name: replacementMachine("gpu-box"), target: "me@127.0.0.1:25000" },
+    ]);
+    expect(halfway).toEqual({ used: new Set(), own: 25000 });
   });
 
   test("a derived port another worker uses is skipped, wrapping at 29999", () => {

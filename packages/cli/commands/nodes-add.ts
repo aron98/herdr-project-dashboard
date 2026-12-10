@@ -42,6 +42,7 @@ import {
   type NodeSection,
   nodeAddition,
   PATH_LINE,
+  replacementMachine,
   restrictedKey,
   sameSshTarget,
   startTunnelScript,
@@ -207,8 +208,12 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
   let engineUrl: string | undefined;
   let port: number | undefined;
   let complete = true;
+  // Whether herdr-core can reach the worker at its new target, as far as
+  // this run knows: through a tunnel, only after a login through it worked.
+  let reachable = true;
   if (tunnel) {
-    ({ port, complete } = await setUpTunnel({
+    let loggedIn: boolean;
+    ({ port, complete, loggedIn } = await setUpTunnel({
       name,
       worker,
       w,
@@ -220,14 +225,28 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
       engineAt,
       asker,
     }));
+    reachable = loggedIn;
     machineTarget = `${w.user}@127.0.0.1:${port}`;
     engineUrl = `http://127.0.0.1:${apiPort}`;
+  } else {
+    // An engine_url set by hand (a Tailscale address, say) is kept; one on
+    // loopback is a tunnel's, which this worker no longer has.
+    const was = c.global.nodes?.[name]?.engine_url;
+    if (was !== undefined && !isLoopbackUrl(was)) engineUrl = was;
   }
 
   // 4. The control node's side: only through a tunnel that is all there,
   // or herdr-core and the engine would get a worker they can't reach.
   if (complete) {
-    const changed = await addToControl(name, machineTarget, engineUrl, control, c, asker);
+    const changed = await addToControl(
+      name,
+      machineTarget,
+      engineUrl,
+      reachable,
+      control,
+      c,
+      asker,
+    );
     if (changed) await restartEngine(control, asker);
   } else {
     const rest = `once the tunnel is complete, run board nodes add again: it adds ${name} to the control node's herdr-core (hc machine add --name ${name} ${machineTarget}), adds [nodes.${name}] to ~/${CONFIG} there and restarts the engine`;
@@ -580,11 +599,11 @@ async function setUpTunnel(options: {
   /** The engine's address on the control node (`ip:port`). */
   engineAt: string;
   asker: Asker;
-}): Promise<{ port: number; complete: boolean }> {
+}): Promise<TunnelResult> {
   const { name, worker, w, control, c, tunnelHost, givenPort, apiPort, engineAt, asker } = options;
   const { say } = asker;
-  // Every step that is declined leaves something to do by hand.
-  const todoBefore = asker.todo.length;
+  // Every step that is declined leaves the tunnel incomplete.
+  let complete = true;
   if (!w.ssh) throw new CliError(`ssh isn't installed on ${worker.name}`);
   if (w.os !== "Linux" && w.os !== "Darwin") {
     throw new CliError(`tunnels are set up on Linux and macOS; ${worker.name} is ${w.os}`);
@@ -626,7 +645,7 @@ async function setUpTunnel(options: {
       ))
     ) {
       say(`The rest of the tunnel needs its key; run board nodes add again once it is made.`);
-      return { port, complete: false };
+      return { port, complete: false, loggedIn: false };
     }
     publicKey = (
       await worker.sh(
@@ -664,6 +683,8 @@ cat "$k.pub"
     ) {
       await control.sh(replaceKeyScript(line, blob), "changing authorized_keys");
       say(`Added it.`);
+    } else {
+      complete = false;
     }
   }
 
@@ -683,6 +704,8 @@ cat "$k.pub"
           "making an SSH key",
         )
       ).trim();
+    } else {
+      complete = false;
     }
   }
   if (controlKey) {
@@ -709,6 +732,8 @@ cat "$k.pub"
           "changing authorized_keys",
         );
         say(`Added it.`);
+      } else {
+        complete = false;
       }
     }
   }
@@ -755,18 +780,34 @@ cat "$k.pub"
           `Note: ${worker.name} runs user services only while ${w.user} is logged in; to keep the tunnel up without a login: sudo loginctl enable-linger ${w.user}`,
         );
       }
+    } else {
+      complete = false;
     }
   }
 
   // The control node accepts the worker's host key through the tunnel.
-  await acceptWorkerHostKey(name, worker, w, control, port, asker);
-  return { port, complete: asker.todo.length === todoBefore };
+  const login = await acceptWorkerHostKey(name, worker, w, control, port, asker);
+  return {
+    port,
+    complete: complete && login !== "declined",
+    loggedIn: login === "known" || login === "ok",
+  };
+}
+
+/** What the tunnel's setup left. */
+interface TunnelResult {
+  port: number;
+  /** No step of it was declined. */
+  complete: boolean;
+  /** The control node logs in to the worker through it (or did before). */
+  loggedIn: boolean;
 }
 
 /**
  * The worker's host key in the control node's `known_hosts`, as
  * `[127.0.0.1]:<port>`, so herdr-core's logins through the tunnel never ask:
- * one login through the tunnel, asked for first.
+ * one login through the tunnel, asked for first. Says whether it was known
+ * already, the login worked, was declined or failed.
  */
 async function acceptWorkerHostKey(
   name: string,
@@ -775,13 +816,13 @@ async function acceptWorkerHostKey(
   control: Host,
   port: number,
   asker: Asker,
-): Promise<void> {
+): Promise<"known" | "ok" | "declined" | "failed"> {
   const known = await control.run(
     `ssh-keygen -F ${shQuote(`[127.0.0.1]:${port}`)} -f "$HOME/.ssh/known_hosts" >/dev/null 2>&1\n`,
   );
   if (known.code === 0) {
     asker.say(`The control node knows ${worker.name}'s host key (as [127.0.0.1]:${port}) already.`);
-    return;
+    return "known";
   }
   const login = `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -p ${port} ${shQuote(`${w.user}@127.0.0.1`)} true`;
   asker.say(
@@ -794,7 +835,7 @@ async function acceptWorkerHostKey(
       `on the control node, once the tunnel is up: ${login}`,
     ))
   ) {
-    return;
+    return "declined";
   }
   const through = await control.run(
     `i=0
@@ -809,11 +850,12 @@ ${login}
   );
   if (through.code === 0) {
     asker.say(`The control node logs in to ${worker.name} through the tunnel.`);
-  } else {
-    asker.say(
-      `Warning: the control node can't log in to ${worker.name} through the tunnel yet (${why(through)}); is the worker's SSH server listening on 127.0.0.1:22, and is the tunnel up? board doctor checks again`,
-    );
+    return "ok";
   }
+  asker.say(
+    `Warning: the control node can't log in to ${worker.name} through the tunnel yet (${why(through)}); is the worker's SSH server listening on 127.0.0.1:22, and is the tunnel up? board doctor checks again`,
+  );
+  return "failed";
 }
 
 /** `hc machine add` and `[nodes.<name>]` on the control node; whether the config changed. */
@@ -821,6 +863,7 @@ async function addToControl(
   name: string,
   target: string,
   engineUrl: string | undefined,
+  reachable: boolean,
   control: Host,
   c: ControlFacts,
   asker: Asker,
@@ -833,8 +876,16 @@ async function addToControl(
         ? `herdr-core on the control node knows ${name} already, reached through a command (--via); it is kept.`
         : `herdr-core on the control node knows ${name} already.`,
     );
+  } else if (known && !reachable) {
+    // Replacing it now could leave herdr-core with a target it can't reach.
+    asker.todo.push(
+      `once the control node logs in to ${name} through the tunnel, run board nodes add again: it replaces ${name} (now ${known.target}) in the control node's herdr-core with ${target}`,
+    );
+    asker.say(
+      `herdr-core on the control node knows ${name} as ${known.target}; it is kept, since the control node couldn't log in to ${name} through the tunnel. Once it can, run board nodes add again to replace it with ${target}.`,
+    );
   } else if (known) {
-    await replaceMachine(name, known.target, target, control, asker);
+    await replaceMachine(name, known.target, target, control, c, asker);
   } else if (
     await asker.confirm(
       `Add ${name} to the control node's herdr-core?`,
@@ -883,34 +934,61 @@ async function addToControl(
 /**
  * herdr-core on the control node knows the worker under another target (an
  * `--ssh` one, say, now that it is reached through a tunnel): both are
- * shown, and it is replaced (`hc machine rm`, then `add`) only with a yes.
+ * shown, and it is replaced only with a yes. The new target is added under
+ * a temporary name first, so a target that can't be added never costs the
+ * old one; then the old machine is forgotten and the new one renamed.
  */
 async function replaceMachine(
   name: string,
   was: string,
   target: string,
   control: Host,
+  c: ControlFacts,
   asker: Asker,
 ): Promise<void> {
-  const commands = `hc machine rm ${shQuote(name)}\nhc machine add --name ${shQuote(name)} ${shQuote(target)}`;
+  const temp = replacementMachine(name);
+  const steps = [
+    `hc machine add --name ${shQuote(temp)} ${shQuote(target)}`,
+    `hc machine rm ${shQuote(name)}`,
+    `hc machine rename ${shQuote(temp)} ${shQuote(name)}`,
+  ];
   asker.say(
-    `herdr-core on the control node knows ${name} as ${was}, but this run reaches it as ${target}. Replacing it forgets the machine and adds it again; its terminals keep running there:`,
+    `herdr-core on the control node knows ${name} as ${was}, but this run reaches it as ${target}. Replacing it adds the new target as ${temp}, forgets the old machine and renames the new one; its terminals keep running there:`,
   );
   if (
     !(await asker.confirm(
       `Replace ${name} in the control node's herdr-core?`,
-      commands,
-      `on the control node: ${commands.replace("\n", " && ")}`,
+      steps.join("\n"),
+      `on the control node: ${steps.join(" && ")}`,
     ))
   ) {
     return;
   }
-  await control.sh(
-    `PATH="$HOME/.local/bin:$PATH"\nhc machine rm ${shQuote(name)} </dev/null\nhc machine add --name ${shQuote(name)} ${shQuote(target)} </dev/null\n`,
-    "replacing the machine",
+  // A temporary machine left by an earlier run that stopped half-way.
+  const stale = c.machines.some((m) => m.name === temp)
+    ? `hc machine rm ${shQuote(temp)} </dev/null >/dev/null 2>&1\n`
+    : "";
+  const result = await control.run(
+    `PATH="$HOME/.local/bin:$PATH"
+${stale}${steps[0]} </dev/null || exit 10
+${steps[1]} </dev/null || exit 11
+${steps[2]} </dev/null || exit 12
+`,
     { timeoutMs: 180_000 },
   );
-  asker.say(`herdr-core on the control node reaches ${name} as ${target}.`);
+  if (result.code === 0) {
+    asker.say(`herdr-core on the control node reaches ${name} as ${target}.`);
+    return;
+  }
+  const state =
+    result.code === 10
+      ? `nothing changed: herdr-core there still reaches ${name} as ${was}`
+      : result.code === 11
+        ? `herdr-core there knows the worker twice, as ${name} (${was}) and ${temp} (${target}); to finish: ${steps[1]} && ${steps[2]}`
+        : result.code === 12
+          ? `herdr-core there has forgotten ${name} (${was}) and knows the worker only as ${temp} (${target}); to finish: ${steps[2]}`
+          : `herdr-core there may know the worker as ${name} (${was}), ${temp} (${target}) or both; see hc machine ls there`;
+  throw new CliError(`replacing ${name} on ${control.name} failed (${why(result)}); ${state}`);
 }
 
 /**
@@ -972,6 +1050,17 @@ async function restartEngine(control: Host, asker: Asker): Promise<void> {
     });
     asker.say(out.trim() || "Restarted the engine.");
   }
+}
+
+/** Whether an `engine_url` names this machine (a tunnel's end). */
+function isLoopbackUrl(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return false;
+  }
+  return host === "localhost" || host === "::1" || /^127\./.test(host);
 }
 
 function bindPort(bind: string): number {

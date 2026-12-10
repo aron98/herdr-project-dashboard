@@ -401,6 +401,14 @@ export function freeTunnelPort(name: string, used: ReadonlySet<number>): number 
  * `authorized_keys` and the ports of machine targets on 127.0.0.1. `own` is
  * the port `name`'s tunnel key or machine has already, if any.
  */
+/**
+ * The name a worker's new machine has in herdr-core while it replaces the
+ * old one (`board nodes add`): added under it, then renamed.
+ */
+export function replacementMachine(name: string): string {
+  return `${name}-board-new`;
+}
+
 export function tunnelPorts(
   name: string,
   authorizedKeys: string,
@@ -421,7 +429,7 @@ export function tunnelPorts(
     const at = /@?(?:127\.0\.0\.1|localhost):(\d+)$/.exec(machine.target);
     if (!at) continue;
     const port = Number(at[1]);
-    if (machine.name === name) own ??= port;
+    if (machine.name === name || machine.name === replacementMachine(name)) own ??= port;
     else used.add(port);
   }
   return { used, own };
