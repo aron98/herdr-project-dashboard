@@ -98,6 +98,8 @@ flowchart LR
     M6 --> M10["M10<br/>Remote<br/>control node"]
     M10 --> M11["M11<br/>Web board"]
     M5 --> M12["M12<br/>omac sandbox"]
+    M5 --> M17["M17<br/>Account pool<br/>+ model routing"]
+    M12 --> M17
     M10 --> M13["M13<br/>Self-update"]
     M4 --> M14["M14<br/>Everything<br/>from the views"]
     M11 --> M14
@@ -106,7 +108,7 @@ flowchart LR
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
     classDef ops fill:#fdf0e1,stroke:#c05621,color:#652b19
     class M3,M4,M9,M11,M14 glance
-    class M5,M6,M8,M12 auto
+    class M5,M6,M8,M12,M17 auto
     class M10,M13 ops
 ```
 
@@ -529,6 +531,42 @@ the engine, node and project settings and the agent profiles can be read and
 edited from both, with the engine's validation, the files' precedence, a
 conflict when a file changed underneath, confirmation of elevated settings,
 and each change committed to the data folder's history.
+
+---
+
+### M17: Account pool and model routing
+
+**Goal:** the engine owns a pool of accounts and models, picks one for each
+run by the ticket's tier and the run's kind, and hands a run off to the next
+account when a usage limit is reached (spec §7.11).
+
+- Spec: accounts, tiers, routing, usage limits, hand-off and the review
+  family policy (spec §7.11, §8.1, §12.1), the milestone and its decision.
+- Core: the account, pool and tier config and their validation; the ticket's
+  tier; a pure router (kind, tier, profile, marks and review family in; an
+  account, model and effort out, or the earliest reset).
+- Engine: runs started with the chosen account's credential reference (`env`
+  or `omac_profile`) and model; the run's `account`, `model`, `effort` and
+  `tier`.
+- Engine: limit detection from the run's terminal, marks in
+  `runtime/accounts.json`, the hand-off in the same worktree with the
+  `{{handoff}}` note, waiting when every account is out, the
+  `accounts_exhausted` inbox item, `GET /v1/accounts`,
+  `POST /v1/accounts/:name/clear` and `board accounts`.
+- Views: each run's account, model and tier and a waiting hand-off in the
+    Runs tab, with Cancel run on a review run whose hand-off waits; the
+  pulse's Accounts row with marked accounts and their reset
+  times; the `accounts_exhausted` item's list; the Accounts page of the
+  settings view and the web board's Settings page (marks with Clear, and
+  the accounts, `[pool]` and `[tiers.*]` edited as other settings); the
+  parity test's row for `board accounts`.
+
+**Done when:** (a) runs use the first available account in the configured
+order, with the tier's model for its provider; (b) a run that hits a usage
+limit is restarted in the same worktree on the next account with a hand-off
+note, and the account is avoided until its reset; (c) with
+`model_family = "different"`, reviews run on another model family; (d) the
+views show which account each run used and when marked accounts reset.
 
 ---
 
