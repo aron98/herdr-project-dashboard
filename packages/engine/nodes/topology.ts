@@ -46,43 +46,86 @@ const DEFAULT_NODES: NonNullable<GlobalConfig["nodes"]> = {
   [SELF_NODE]: { roles: ["control", "worker"] },
 };
 
+function nodeSpecs(config: GlobalConfig): NodeSpec[] {
+  const declared = config.nodes ?? DEFAULT_NODES;
+  return Object.entries(declared).map(([name, node]): NodeSpec => {
+    const control = node.roles.includes("control");
+    return {
+      name,
+      roles: [...node.roles],
+      machine: control ? undefined : (node.runtime ?? name),
+      maxAgents: node.max_agents,
+      ...(node.capabilities && node.capabilities.length > 0
+        ? { capabilities: [...node.capabilities] }
+        : {}),
+      ...(node.engine_url ? { engineUrl: node.engine_url } : {}),
+      ...(node.git_author ? { gitAuthor: parseGitAuthor(node.git_author) } : {}),
+    };
+  });
+}
+
 export class Topology {
-  readonly nodes: readonly NodeSpec[];
-  readonly control: NodeSpec;
-  private readonly byName = new Map<string, NodeSpec>();
-  private readonly byMachine = new Map<string, NodeSpec>();
+  private specs: readonly NodeSpec[] = [];
+  private controlSpec!: NodeSpec;
+  private byName = new Map<string, NodeSpec>();
+  private byMachine = new Map<string, NodeSpec>();
 
   constructor(nodes: readonly NodeSpec[]) {
+    this.set(nodes);
+  }
+
+  /** The nodes, in the config's order. */
+  get nodes(): readonly NodeSpec[] {
+    return this.specs;
+  }
+
+  /** The node with the control role. */
+  get control(): NodeSpec {
+    return this.controlSpec;
+  }
+
+  private set(nodes: readonly NodeSpec[]): void {
     const control = nodes.filter((n) => n.roles.includes("control"));
     if (control.length !== 1) {
       throw new Error(`exactly one node has the control role, found ${control.length}`);
     }
-    this.nodes = nodes;
-    this.control = control[0] as NodeSpec;
+    const byName = new Map<string, NodeSpec>();
+    const byMachine = new Map<string, NodeSpec>();
     for (const node of nodes) {
-      this.byName.set(node.name, node);
-      if (node.machine !== undefined) this.byMachine.set(node.machine, node);
+      byName.set(node.name, node);
+      if (node.machine !== undefined) byMachine.set(node.machine, node);
     }
+    this.specs = nodes;
+    this.controlSpec = control[0] as NodeSpec;
+    this.byName = byName;
+    this.byMachine = byMachine;
   }
 
   /** The topology a (validated) global config declares. */
   static fromConfig(config: GlobalConfig = {}): Topology {
-    const declared = config.nodes ?? DEFAULT_NODES;
-    const nodes = Object.entries(declared).map(([name, node]): NodeSpec => {
-      const control = node.roles.includes("control");
-      return {
-        name,
-        roles: [...node.roles],
-        machine: control ? undefined : (node.runtime ?? name),
-        maxAgents: node.max_agents,
-        ...(node.capabilities && node.capabilities.length > 0
-          ? { capabilities: [...node.capabilities] }
-          : {}),
-        ...(node.engine_url ? { engineUrl: node.engine_url } : {}),
-        ...(node.git_author ? { gitAuthor: parseGitAuthor(node.git_author) } : {}),
-      };
-    });
-    return new Topology(nodes);
+    return new Topology(nodeSpecs(config));
+  }
+
+  /**
+   * Takes the nodes a changed global config declares (§12.5), in place, so
+   * everything holding this topology sees them. Returns the names of the
+   * nodes that were added or whose roles or runtime changed: they are
+   * checked before runs start on them.
+   */
+  replace(config: GlobalConfig = {}): string[] {
+    const next = nodeSpecs(config);
+    const changed = next
+      .filter((node) => {
+        const before = this.byName.get(node.name);
+        return (
+          before === undefined ||
+          before.machine !== node.machine ||
+          before.roles.join(",") !== node.roles.join(",")
+        );
+      })
+      .map((node) => node.name);
+    this.set(next);
+    return changed;
   }
 
   /** A node by name; `self` always names the control node. Throws `unknown_node`. */

@@ -74,3 +74,27 @@ describe("locate", () => {
     expect(topology.locate(address)).toEqual({ machine, node });
   });
 });
+
+describe("replace", () => {
+  test("takes a changed config in place and names the nodes to check", () => {
+    const topology = Topology.fromConfig({
+      nodes: {
+        self: { roles: ["control", "worker"] },
+        server: { roles: ["worker"] },
+        spare: { roles: ["worker"], max_agents: 1 },
+      },
+    });
+    const changed = topology.replace({
+      nodes: {
+        self: { roles: ["control", "worker"] },
+        server: { roles: ["worker"], runtime: "server-2" },
+        spare: { roles: ["worker"], max_agents: 3 },
+        "gpu-box": { roles: ["worker"] },
+      },
+    });
+    expect(changed).toEqual(["server", "gpu-box"]);
+    expect(topology.node("spare").maxAgents).toBe(3);
+    expect(topology.node("server").machine).toBe("server-2");
+    expect(topology.nodes.map((n) => n.name)).toEqual(["self", "server", "spare", "gpu-box"]);
+  });
+});

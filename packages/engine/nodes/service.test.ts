@@ -50,6 +50,7 @@ describe("check", () => {
       problems: [],
       warnings: [],
       board_version: ENGINE_VERSION,
+      check_pending: false,
     });
     expect(byName.server).toEqual({
       node: "server",
@@ -65,6 +66,7 @@ describe("check", () => {
       problems: [],
       warnings: [],
       board_version: ENGINE_VERSION,
+      check_pending: false,
     });
     expect(byName["gpu-box"]).toMatchObject({
       reachable: false,
