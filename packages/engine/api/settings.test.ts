@@ -12,6 +12,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -99,7 +100,11 @@ function runtime(): NodeRuntime {
   } as unknown as NodeRuntime;
 }
 
-async function start(text: string | null = CONFIG, watch = false): Promise<void> {
+async function start(
+  text: string | null = CONFIG,
+  watch = false,
+  linkPoll?: number,
+): Promise<void> {
   if (text !== null) await writeFile(join(configDir, "config.toml"), text);
   const parsed = parseGlobalConfig(text ?? "");
   if (!parsed.ok) throw new Error("invalid test config");
@@ -119,6 +124,7 @@ async function start(text: string | null = CONFIG, watch = false): Promise<void>
     running: global,
     watch,
     watchDebounce: 20,
+    ...(linkPoll !== undefined ? { linkPoll } : {}),
   });
   // The copy of config.toml, committed on its own.
   await store.commit();
@@ -404,6 +410,14 @@ describe("PATCH /v1/settings", () => {
     expect(result.diff).toStartWith("--- a/config.toml\n+++ b/config.toml\n@@ -1,");
     expect(await configText()).toBe(CONFIG);
     expect(store?.global?.stop_grace).toBe("2m");
+    // Its version is the file's, so the real write can send it.
+    expect(result.version).toBe(version);
+    const written = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: { stop_grace: "5m" },
+      version: result.version,
+    });
+    expect(written.settings.stop_grace).toBe("5m");
+    expect(written.warnings).toEqual([]);
   });
 
   test("a node added is checked at once, and takes no run until that check answers", async () => {
@@ -461,6 +475,28 @@ describe("PATCH /v1/settings", () => {
       code: "node_in_use",
       details: { node: "gpu-box", runs: [], projects: ["dash"] },
     });
+  });
+
+  test("a node a project's default_node names can't be removed", async () => {
+    await start(`${CONFIG}\n[nodes.gpu-box]\nroles = ["worker"]\n`);
+    await patch("/v1/projects/gateway", { default_node: "gpu-box" });
+    const { version } = await get<GlobalSettingsWrite>("/v1/settings");
+    const error = await patch<ErrorBody>(
+      "/v1/settings",
+      { patch: { nodes: { "gpu-box": null } }, version },
+      409,
+    );
+    expect(error.error).toMatchObject({
+      code: "node_in_use",
+      details: { node: "gpu-box", runs: [], projects: ["gateway"] },
+    });
+    // Once the project's setting is changed, the node goes.
+    await patch("/v1/projects/gateway", { default_node: null });
+    const removed = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: { nodes: { "gpu-box": null } },
+      version,
+    });
+    expect(Object.keys(removed.settings.nodes ?? {})).toEqual(["self"]);
   });
 
   test("a run token can neither read nor write the global settings", async () => {
@@ -553,6 +589,65 @@ describe("hand edits of config.toml", () => {
     await writeFile(path, withBuilder.replace("max_agents = 3", "max_agents = 4"));
     await waitFor(() => store?.global?.max_agents === 4, "the fixed file");
     expect(settings?.problems()).toEqual([]);
+  });
+});
+
+describe("hand edits of a linked config.toml", () => {
+  test("an edit of the file the link names is applied and committed as manual", async () => {
+    const dotfiles = await mkdtemp(join(tmpdir(), "board-dotfiles-"));
+    try {
+      const target = join(dotfiles, "herdr-board.toml");
+      await writeFile(target, CONFIG);
+      await symlink(target, join(configDir, "config.toml"));
+      await start(null, true, 20);
+      // Written in place, then by temporary file and rename, as editors do.
+      await writeFile(target, CONFIG.replace("max_agents = 3", "max_agents = 6"));
+      await waitFor(() => store?.global?.max_agents === 6, "the edit in place");
+      expect(await lastCommit()).toContain("config/config.toml: manual");
+      await writeFile(
+        join(dotfiles, "new.toml"),
+        CONFIG.replace("max_agents = 3", "max_agents = 8"),
+      );
+      await rename(join(dotfiles, "new.toml"), target);
+      await waitFor(() => store?.global?.max_agents === 8, "the edit by rename");
+      // An invalid one is reported, as for a regular file.
+      await writeFile(target, `${CONFIG}max_agents = 0\n`);
+      await waitFor(() => (settings?.problems().length ?? 0) > 0, "the problem");
+      expect(store?.global?.max_agents).toBe(8);
+      // Nothing was written beside the person's file.
+      expect((await readdir(dotfiles)).sort()).toEqual(["herdr-board.toml"]);
+    } finally {
+      await rm(dotfiles, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a node removed by hand while a project clones to it", () => {
+  test("its entry is unused, and /v1/health names it until it is removed", async () => {
+    const withNode = `${CONFIG}\n[nodes.gpu-box]\nroles = ["worker"]\n`;
+    await start(withNode, true);
+    await patch("/v1/projects/dash", { nodes: { "gpu-box": { clone: "~/src/dash" } } });
+    type Health = {
+      status: string;
+      problems: { invalid_files: { path: string; field?: string; message: string }[] };
+    };
+    expect((await get<Health>("/v1/health")).problems.invalid_files).toEqual([]);
+    await writeFile(join(configDir, "config.toml"), CONFIG);
+    await waitFor(() => store?.global?.nodes?.["gpu-box"] === undefined, "the hand edit");
+    const health = await get<Health>("/v1/health");
+    expect(health.status).toBe("degraded");
+    expect(health.problems.invalid_files).toEqual([
+      {
+        path: "projects/dash/project.toml",
+        field: "nodes.gpu-box",
+        message:
+          "node gpu-box isn't in config.toml, so this entry is unused; remove it from the project's settings, or add [nodes.gpu-box] to config.toml again",
+      },
+    ]);
+    // The rest of the project's settings stay in use.
+    expect(store?.project("dash")?.nodes?.["gpu-box"]).toEqual({ clone: "~/src/dash" });
+    await patch("/v1/projects/dash", { nodes: { "gpu-box": null } });
+    expect((await get<Health>("/v1/health")).problems.invalid_files).toEqual([]);
   });
 });
 
@@ -663,6 +758,31 @@ describe("project settings", () => {
     expect(dry.diff).toContain('-name = "Dashboard"\n+name = "Dash board"\n');
     expect(dry.project.name).toBe("Dash board");
     expect(await readFile(path, "utf8")).toBe(text);
+    // Nothing was written, so the version is still the file's.
+    expect(dry.version).toBe(result.version);
+    await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { name: "Dash board" },
+      version: dry.version,
+    });
+  });
+
+  test("the bare merge patch can't confirm: an elevated change needs { patch, confirm }", async () => {
+    await start();
+    const bare = await patch<ErrorBody>(
+      "/v1/projects/dash",
+      { agents: { reviewer: { argv: ["claude"] } } },
+      409,
+    );
+    expect(bare.error).toMatchObject({
+      code: "confirmation_required",
+      details: { settings: ["agents.reviewer.sandbox"] },
+    });
+    // The form a client sends instead, as the views do; the version may be left out.
+    const confirmed = await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { agents: { reviewer: { argv: ["claude"] } } },
+      confirm: bare.error.details?.settings,
+    });
+    expect(confirmed.project.agents?.reviewer).toEqual({ argv: ["claude"] });
   });
 
   test("a hand-edited key_prefix makes project.toml invalid; the project keeps its settings", async () => {

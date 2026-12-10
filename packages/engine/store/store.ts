@@ -15,7 +15,7 @@ import {
   type Draft,
   durationMs,
   type EnteredFile,
-  editToml,
+  editTomlReport,
   type FileIssue,
   type GlobalConfig,
   ID_PATTERN,
@@ -175,6 +175,8 @@ export interface ProjectSettingsWrite {
   /** `project.toml` before the write, and after it. */
   before: string;
   text: string;
+  /** Whether the change couldn't be placed in the file's text, so it was written afresh. */
+  rewritten: boolean;
   /** The settings before the write. */
   previous: ProjectConfig;
 }
@@ -1064,13 +1066,13 @@ export class Store {
         ]);
       }
       const valid = this.checkSettings(slug, next, this.texts(slug).workflow);
-      const text = editToml(before, valid as Record<string, unknown>);
+      const { text, rewritten } = editTomlReport(before, valid as Record<string, unknown>);
       if (options.dryRun || text === before) {
-        return { project: this.get(slug).project, before, text, previous: current };
+        return { project: this.get(slug).project, before, text, rewritten, previous: current };
       }
       await this.putFile(path, text, author);
       await this.reloadProject(slug);
-      return { project: this.get(slug).project, before, text, previous: current };
+      return { project: this.get(slug).project, before, text, rewritten, previous: current };
     });
   }
 

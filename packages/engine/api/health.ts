@@ -4,8 +4,11 @@
  * (§4.3), so answering calls no `hc`.
  */
 
+import { relative } from "node:path";
 import type { Health } from "@herdr-board/core";
 import packageJson from "../package.json" with { type: "json" };
+import { unusedNodeProblems } from "../settings/patch.ts";
+import { slashPath } from "../store/watch.ts";
 import { json } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
@@ -24,6 +27,10 @@ export function health(context: ApiContext): Health {
     ...context.store.problems(),
     ...(context.scheduler?.problems() ?? []),
     ...(context.settings?.problems() ?? []),
+    // A project's clone for a node config.toml no longer declares (§12.5).
+    ...unusedNodeProblems(context.store.global, context.store.projects(), (slug) =>
+      slashPath(relative(context.store.dataDir, context.store.folder.projectFile(slug))),
+    ),
   ];
   const unreachableNodes = context.nodes?.unreachable() ?? [];
   const checkedAt = context.nodes?.latest()?.checked_at ?? null;

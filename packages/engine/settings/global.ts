@@ -13,11 +13,13 @@
  *   committed as a copy at `config/config.toml` in the data folder.
  * - A hand edit that makes the file invalid, or that takes away a profile a
  *   project's workflow needs, is reported, and the settings in use stay.
+ * - When `config.toml` is a symbolic link, the file it names is looked at
+ *   every second too: an edit there raises no event in the config folder.
  */
-import { readFile } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
-  editToml,
+  editTomlReport,
   effectiveGlobal,
   type GlobalConfig,
   GlobalConfigSchema,
@@ -40,6 +42,7 @@ import {
   type Store,
   StoreConflictError,
   StoreValidationError,
+  type WriteProblem,
 } from "../store/store.ts";
 import { FolderWatcher } from "../store/watch.ts";
 import {
@@ -47,6 +50,7 @@ import {
   checkConfirmed,
   checkEditable,
   newProblems,
+  rewrittenWarning,
   type SettingsWriteRequest,
   settingsVersion,
   unifiedDiff,
@@ -80,6 +84,8 @@ export interface GlobalSettingsWrite extends GlobalSettingsView {
   changes: SettingChange[];
   /** The nodes now being checked (§12.5). */
   checking: string[];
+  /** What the write did that the view should say: the file written afresh. */
+  warnings: WriteProblem[];
   /** `dry_run` only: the change to the file's text, unified. */
   diff?: string;
 }
@@ -96,6 +102,11 @@ export interface GlobalSettingsOptions {
   watch?: boolean;
   /** Milliseconds without events before a hand edit is read. */
   watchDebounce?: number;
+  /**
+   * Milliseconds between looks at the file a symbolic link `config.toml`
+   * names (default 1000): editing it raises no event in the config folder.
+   */
+  linkPoll?: number;
   onError?: (error: unknown) => void;
 }
 
@@ -109,6 +120,11 @@ export class GlobalSettings {
   private invalid: StoreProblem[] = [];
   private queue: Promise<unknown> = Promise.resolve();
   private watcher: FolderWatcher | undefined;
+  /** Looks at a linked `config.toml`'s target while the engine runs. */
+  private poller: ReturnType<typeof setInterval> | undefined;
+  /** How the linked file was last seen (inode, size, times); `undefined` when it isn't a link. */
+  private linkSeen: string | undefined;
+  private closed = false;
   private readonly onError: (error: unknown) => void;
 
   private constructor(private readonly options: GlobalSettingsOptions) {
@@ -140,11 +156,21 @@ export class GlobalSettings {
         onError: settings.onError,
       });
       await settings.watcher.ready();
+      // A link's target can be anywhere, and an edit of it raises no event
+      // here, so it is looked at instead (stat calls only).
+      settings.linkSeen = await linkState(settings.file);
+      settings.poller = setInterval(() => {
+        settings.pollLink().catch(settings.onError);
+      }, options.linkPoll ?? 1000);
+      settings.poller.unref?.();
     }
     return settings;
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    if (this.poller) clearInterval(this.poller);
+    this.poller = undefined;
     await this.watcher?.close();
     this.watcher = undefined;
     await this.queue.catch(() => {});
@@ -175,6 +201,15 @@ export class GlobalSettings {
   /** Reads a hand edit of `config.toml` (the watcher calls this). */
   async reload(): Promise<void> {
     await this.serial(() => this.sync());
+  }
+
+  /** Reads `config.toml` again when it is a link whose target changed. */
+  private async pollLink(): Promise<void> {
+    if (this.closed) return;
+    const seen = await linkState(this.file);
+    if (seen === this.linkSeen) return;
+    this.linkSeen = seen;
+    if (seen !== undefined && !this.closed) await this.reload();
   }
 
   /** `PATCH /v1/settings` (§13.3). */
@@ -210,13 +245,16 @@ export class GlobalSettings {
       this.checkNodesInUse(next);
       checkConfirmed("global", this.config, next, request.confirm);
       const before = this.text ?? "";
-      const text = editToml(before, next as Record<string, unknown>);
+      const { text, rewritten } = editTomlReport(before, next as Record<string, unknown>);
       const changes = settingChanges("global", current, next as Record<string, unknown>);
+      const warnings = rewritten ? [rewrittenWarning(CONFIG_FILE)] : [];
       if (request.dryRun) {
+        // The version stays the file's: nothing was written.
         return {
-          ...this.view(next, text),
+          ...this.view(next, this.text),
           changes,
           checking: [],
+          warnings,
           diff: unifiedDiff(before, text, CONFIG_FILE),
         };
       }
@@ -228,7 +266,7 @@ export class GlobalSettings {
       }
       this.config = next;
       const checking = await this.apply(next, "human");
-      return { ...this.view(next, this.text), changes, checking };
+      return { ...this.view(next, this.text), changes, checking, warnings };
     });
   }
 
@@ -344,6 +382,26 @@ export class GlobalSettings {
     const run = this.queue.then(fn);
     this.queue = run.catch(() => {});
     return run;
+  }
+}
+
+/**
+ * How the file a symbolic link at `path` names looks now (inode, size and
+ * times, or `missing`); `undefined` when `path` isn't a link.
+ */
+async function linkState(path: string): Promise<string | undefined> {
+  try {
+    if (!(await lstat(path)).isSymbolicLink()) return undefined;
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
+  }
+  try {
+    const info = await stat(path);
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  } catch (error) {
+    if (isNotFound(error)) return "missing";
+    throw error;
   }
 }
 

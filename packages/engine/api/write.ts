@@ -51,6 +51,7 @@ import {
   checkEditable,
   mergePatch,
   readSettingsRequest,
+  rewrittenWarning,
   settingsVersion,
   undeclaredNodeWarnings,
   unifiedDiff,
@@ -139,7 +140,13 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       { dryRun: write.dryRun },
     );
     const config = write.dryRun ? (next as ProjectConfig) : withoutSlug(result.project);
-    const view = projectSettingsView(context, slug, config, result.text);
+    // A dry run's version stays the file's: nothing was written.
+    const view = projectSettingsView(
+      context,
+      slug,
+      config,
+      write.dryRun ? result.before : result.text,
+    );
     const changes = settingChanges(
       "project",
       result.previous as Record<string, unknown>,
@@ -149,7 +156,10 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       ...view,
       changes,
       checking: [],
-      warnings: undeclaredNodeWarnings(store.global, patch, config),
+      warnings: [
+        ...undeclaredNodeWarnings(store.global, patch, config),
+        ...(result.rewritten ? [rewrittenWarning("project.toml")] : []),
+      ],
       ...(write.dryRun ? { diff: unifiedDiff(result.before, result.text, "project.toml") } : {}),
     });
   });

@@ -14,6 +14,7 @@ import {
   type SettingsFile,
 } from "@herdr-board/core";
 import { ApiError, badRequest } from "../api/errors.ts";
+import type { StoreProblem } from "../store/load.ts";
 import { StoreConflictError, StoreValidationError, type WriteProblem } from "../store/store.ts";
 
 /**
@@ -295,6 +296,39 @@ export function undeclaredNodeWarnings(
     }
   }
   return warnings;
+}
+
+/** The warning a write answers with when it wrote `file` afresh (§12.5). */
+export function rewrittenWarning(file: string): WriteProblem {
+  return {
+    message: `${file} was written afresh: the change couldn't be placed in the file as it was written, so its comments and layout are gone (the earlier text is in the data folder's history)`,
+  };
+}
+
+/**
+ * The entries of the projects' `[nodes.<name>]` for a node `config.toml`
+ * doesn't declare (§12.5): removed from it by hand, or never added. They
+ * are unused, and `/v1/health` lists them among the project's problems
+ * until they are removed or the node is declared again.
+ */
+export function unusedNodeProblems(
+  global: GlobalConfig | undefined,
+  projects: readonly { slug: string; nodes?: Record<string, unknown> | undefined }[],
+  path: (slug: string) => string,
+): StoreProblem[] {
+  const declared = new Set([SELF_NODE, ...Object.keys(global?.nodes ?? {})]);
+  const problems: StoreProblem[] = [];
+  for (const project of projects) {
+    for (const node of Object.keys(project.nodes ?? {})) {
+      if (declared.has(node)) continue;
+      problems.push({
+        path: path(project.slug),
+        field: `nodes.${node}`,
+        message: `node ${node} isn't in config.toml, so this entry is unused; remove it from the project's settings, or add [nodes.${node}] to config.toml again`,
+      });
+    }
+  }
+  return problems;
 }
 
 /** The problems in `after` that aren't in `before`: what a change introduces. */
