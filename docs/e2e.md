@@ -680,6 +680,46 @@ it to ask the person a question before starting (status `blocked`,
       request never reaches the engine. Approved, the engine refuses it as
       unauthenticated, because the sandbox has no token (M12-c). `[M12-d]`
 
+## M17: Account pool and model routing
+
+> **Done when:** (a) runs use the first available account in the configured
+> order, with the tier's model for its provider; (b) a run that hits a usage
+> limit is restarted in the same worktree on the next account with a hand-off
+> note, and the account is avoided until its reset; (c) with
+> `model_family = "different"`, reviews run on another model family; (d) the
+> views show which account each run used and when marked accounts reset.
+
+**Setup:** O, with the person's real accounts: `[accounts.company]` and
+`[accounts.personal]` (Claude Code subscriptions, each with its own
+`CLAUDE_CONFIG_DIR` and omac profile), an API account of another provider
+through OpenCode, `[pool] order` in that order, and `[tiers.*]` for both
+providers (spec §7.11, §12.1).
+
+- [ ] `board accounts` lists the three accounts in order, none marked, and
+      shows no `env` values. `[M17-a]`
+- [ ] A refined ticket with `risk: low` runs on `company` with the `light`
+      model; one with `risk: high` with the `strong` model; one labelled
+      `tier:standard` with the `standard` model. Each run's command line and
+      agent show that model. `[M17-a]`
+- [ ] After a rejected review, the rework run uses the next tier up. `[M17-a]`
+- [ ] With `company` marked (`board accounts` shows it; simulated if its
+      limit isn't at hand, for example with a scripted harness that prints
+      Claude Code's limit message), new runs use `personal`. `[M17-a]`
+- [ ] A run that hits the limit (real or simulated) is stopped at once; a new
+      run starts in the same worktree on the next account, its task carries
+      the hand-off note, it continues the earlier commits and submits.
+      `company` is marked until the reset the message gave, and used again
+      after it (or after `board accounts clear company`). `[M17-b]`
+- [ ] With both subscriptions marked and the API account removed from the
+      pool, the ticket waits, and the inbox shows `accounts_exhausted` with
+      the earliest reset; clearing a mark starts the hand-off. `[M17-b]`
+- [ ] With `[review] model_family = "different"`, the review of a ticket
+      implemented on `company` runs on the API account's provider; with
+      `"any"`, on `company`. `[M17-c]`
+- [ ] The pulse shows a marked account and its reset time; the Runs tab and
+      the web board's ticket page show each run's account, model and tier,
+      and the hand-off between two runs. Screenshots attached. `[M17-d]`
+
 ---
 
 ## Coverage
@@ -724,3 +764,7 @@ Every **Done when** clause and the items that check it.
 | M12-b | Model chosen per profile | M12 |
 | M12-c | Run token never in the sandbox | M12 |
 | M12-d | Only the five allowed operations | M12 |
+| M17-a | Runs use the first available account, with the tier's model | M17 |
+| M17-b | Limit hit: hand-off in the same worktree, account avoided until reset | M17 |
+| M17-c | `model_family = "different"`: review on another family | M17 |
+| M17-d | Views show each run's account and marked accounts' resets | M17 |

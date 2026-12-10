@@ -74,6 +74,8 @@ touched by an agent.
 | **Effect** | Something the engine does when a ticket enters a state, such as `dispatch` or `review`. |
 | **Run** | One agent execution for one ticket: an implementation run, a review run or a planning run. |
 | **Agent profile** | Named configuration of how to start an agent: command, model, sandbox, prompt template. |
+| **Account** | A subscription or API account with a model provider, which runs use; the engine keeps a pool of them in a set order (§7.11). |
+| **Tier** | How strong a model a ticket needs (`light`, `standard`, `strong`); mapped to a model for each provider (§7.11). |
 | **Node** | A computer in the dashboard's topology, with one or more roles (§4.3). Named; `self` is the control node itself. |
 | **Role** | What a node does: `control` (runs the engine), `worker` (runs agents), `client` (where the person looks). |
 | **Node runtime** | The interface the engine uses to run commands and terminals on nodes. herdr-core (`hc`) is its implementation (§4.4). |
@@ -907,12 +909,13 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── entered.json              when the engine moved tickets into their states (§11)
     ├── schedules.json            the latest cron time handled per schedule (§10)
     ├── attach.jsonl              attach sessions: who, which run, when, how long (§7.10)
+    ├── accounts.json             accounts marked unavailable after a usage limit, and until when (§7.11)
     └── engine.lock
 ```
 
-`runtime/inbox.json`, `runtime/entered.json` and `runtime/schedules.json`
-are the engine's own; one that is invalid is reported and never written over
-(§5.6).
+`runtime/inbox.json`, `runtime/entered.json`, `runtime/schedules.json` and
+`runtime/accounts.json` are the engine's own; one that is invalid is
+reported and never written over (§5.6).
 
 Global configuration lives separately, in `~/.config/herdr-board/`:
 `config.toml` (§12.1) and an optional `workflow.toml` that replaces the
@@ -1067,7 +1070,10 @@ commit (`head`) and when it came (`submitted_at`). A run that failed before its 
 (`error`), which its `agent_stopped` item shows (D56). A run whose worktree
 and terminal the `cleanup` effect removed records when (`cleaned_at`, §6.3),
 and one whose terminal alone went as its ticket closed records when that was
-(`terminal_cleaned_at`).
+(`terminal_cleaned_at`). With an account pool (§7.11), a run records its
+`account`, `model`, `effort` and `tier`; one that hit a usage limit records
+the `limit` (account, reason, reset time), and a hand-off links the two runs
+with `handed_off_to` and `handed_off_from`.
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs,
@@ -1586,6 +1592,8 @@ Profiles can point to their own template (§12.3).
 | `idle` / `done` without a submission, for longer than `stop_grace` (default 2 min, §12) | `stopped` | `agent_stopped` |
 | terminal exited without a submission | `failed` | `agent_stopped` |
 
+- A run whose agent stopped at its account's usage limit is handed off to
+  another account at once, without the stop grace (§7.11).
 - The stop grace starts on a `turn` event to `idle` or `done`, and is
   cancelled when the agent reports `working` or `blocked` again. An agent
   that goes from `blocked` to `idle` (its question was dismissed) counts as
@@ -1851,6 +1859,175 @@ shows (`terminal.peek`).
   carry escape sequences. At 1 MiB, `attach.jsonl` is moved to
   `attach.jsonl.1`, replacing the one before.
 
+### 7.11 Accounts and model routing
+
+The engine can own a **pool of accounts** and choose, for every run, the
+account and model it uses, by the ticket's **tier** (below) and the run's
+kind. When an account reaches a usage limit, the engine hands the run off to
+the next account, without the person stepping in. The pool, the routing and
+the tracking are the engine's; omac-herdr only starts the harness safely with
+what the engine chose (§7.9).
+
+Without `[accounts.*]` in the global config, nothing in this section applies:
+every run uses its profile's `argv`, `model` and `effort` (§12.1), with
+whatever credentials the harness finds on its node.
+
+**Accounts.** Each `[accounts.<name>]` in the global config (§12.1) has:
+
+| Key | Meaning |
+|---|---|
+| `provider` | Who serves it: a name the tiers use, such as `anthropic` or `openai` |
+| `kind` | `subscription` or `api` |
+| `harness` | The harness that uses it: `claude` (Claude Code) or `opencode` |
+| `family` | Its models' family, for the review policy (§8.1); default: its `provider` |
+| `models` | Optional: the models it may run; without it, any model the tiers name for its provider |
+| `limits` | Its usage windows, such as `["5h", "7d"]`, used when a limit message gives no reset time (below); default `["5h"]` |
+| `use_extra_usage` | Subscriptions only, default `false`: a limit stops the account even when the harness offers to go on with paid extra usage (below) |
+| `env` | For `sandbox = "none"`: environment variables that point the harness at the account's credentials on the run's node, such as `CLAUDE_CONFIG_DIR = "~/.claude-company"` (a leading `~` is that node's home, as for `clone`, §12.2) |
+| `omac_profile` | For `sandbox = "omac"`: the omac profile that gives the sandbox this account's credentials, passed as `omac-herdr start --profile` (§7.9) |
+
+`[pool] order` lists every account once, in the order the router tries them.
+The person's order, for example: the company subscription first (its limit
+runs out quickly), then the personal subscription, then API accounts of other
+providers:
+
+```toml
+[pool]
+order = ["company", "personal", "openai-api"]
+```
+
+- **Credentials** never pass through the engine or the data folder: an
+  account holds only a **reference** to them, held outside the sandbox. The
+  engine passes `env` to the run (and on to the harness) and `omac_profile`
+  to omac-herdr; it never reads, copies or stores what they point to. An
+  `env` variable whose name looks like a secret (ending in `_KEY`, `_TOKEN`,
+  `_SECRET` or `_PASSWORD`) is rejected: an API key belongs in the harness's
+  own configuration on the node (in the folder `env` points to) or in the
+  omac profile's secrets.
+- In an omac sandbox, omac decides what enters the sandbox (its profile's
+  mounts and secrets), so there the omac profile is the account's reference
+  and `env` isn't used. A run on an account without `omac_profile` never
+  runs in omac, and one without `env` runs outside omac with the harness's
+  default credentials on the node.
+
+**Tiers.** A tier says how strong a model a ticket needs: `light`, `standard`
+or `strong`. `[tiers.<tier>]` maps it to a model, and optionally a reasoning
+effort, for each provider:
+
+```toml
+[tiers.standard]
+anthropic = { model = "claude-sonnet-5-5", effort = "high" }
+openai = { model = "openai/<model>", effort = "medium" }
+```
+
+Each entry is checked by the rules of §12.1 for the harness of every account
+of that provider (an `opencode` account needs `provider/model`). Moving a run
+to an account of another provider keeps its tier and takes that provider's
+entry. A ticket's tier is:
+1. the first `tier:<name>` label on the ticket, if any; otherwise
+2. from its `risk`: `low` gives `light`, `med` (or none) `standard`, `high`
+   `strong`;
+3. then a `size:small` label lowers it one tier, a `size:large` label raises
+   it one;
+4. then every rejected agent review and every "Request changes" (§8.3, §8.4)
+   of the ticket raises it one tier,
+
+never below `light` or above `strong`. Implementation and rework runs use the
+ticket's tier; review runs use it without step 4, so every round of a ticket
+is reviewed alike; planning runs use `strong`.
+
+A profile that sets `model` (§12.1) is pinned to it and isn't routed by tier:
+the router tries only the accounts whose harness is the profile's (the base
+name of `argv[0]`) and, with `models`, that list the model; the profile's own
+`effort` goes with it.
+
+**Routing.** A pure router (`packages/core`) takes the run's kind and tier,
+the profile, the pool and the accounts' marks (below) at the current time,
+and for a review run the family of the ticket's latest implementation run.
+It returns the first account in `[pool] order` that:
+- is **available**: no mark, or its mark's time has passed;
+- has an entry for the tier for its provider (or, for a pinned profile, takes
+  its model), allowed by its `models`;
+- **fits the profile's sandbox**: for `omac`, it has an `omac_profile`; for
+  `none`, its harness is `claude`, since OpenCode takes no model outside omac
+  (§12.1);
+- for a review run with `[review] model_family = "different"` (§8.1), has a
+  `family` other than the implementation run's.
+
+With the account comes the run's model and effort. The run's command is the
+profile's `argv` when its harness is the account's, and otherwise the
+account's harness alone (`["claude"]` or `["opencode"]`), so flags written for
+one harness never reach another; the model and effort are passed as §7.9 and
+§12.1 say. `task`, `sandbox` and `prompt` stay the profile's. The run records
+its `account`, `model`, `effort` and `tier` (§5.3).
+
+When no account fits, nothing starts: the ticket stays ready (or the review
+or rework run waits), and the inbox shows `accounts_exhausted` (§11) with the
+earliest time one of the accounts that would fit is available again. A run
+that no account could ever take (for example `model_family = "different"`
+with accounts of one family, or a tier with no entry for any provider) is a
+configuration error: config validation and `board doctor` report it, and
+the item says "no account fits" with the reason.
+
+**Usage limits.** Tracking is reactive: the engine doesn't count tokens; it
+notices when an agent says its account is out.
+- When a run's agent rests (a `turn` to `idle` or `done`), becomes `blocked`,
+  or its terminal ends, without a submission, the engine reads the last 50
+  lines of its terminal (the node runtime's `read`) and looks for the
+  harness's own limit messages: built-in patterns per harness for a session
+  or weekly limit (Claude Code: "5-hour limit reached ∙ resets 3pm") and for
+  a rate limit (an API error with status 429). Patterns match only the
+  harness's own message lines, so an agent's test output that mentions 429
+  doesn't count.
+- **Reset time:** the time the message gives ("resets 3pm", "resets Dec 12,
+  9am"), in the time zone it names, else the run's node's, as the next such
+  time after the message was seen. A limit message without a reset marks the
+  account for the shortest of its `limits`; a 429 without one, for 15
+  minutes.
+- The account is **marked** unavailable until then, in
+  `runtime/accounts.json` (§5.1): the account, until when, why, and the run
+  that saw it. Marks survive a restart of the engine; one whose time has
+  passed is dropped. The person can clear a mark early
+  (`POST /v1/accounts/:name/clear`, `board accounts clear <name>`).
+- **Extra usage:** with `use_extra_usage = false` (the default), a harness's
+  offer to go on with paid extra usage at a limit counts as the limit, and
+  the engine never accepts it, so the subscription's credit buffer isn't
+  spent. With `true`, that offer isn't a limit: the run goes on as the
+  harness lets it (a run that waits on the harness's question shows as
+  `blocked`, for the person to answer); a limit the harness can't go past
+  still counts.
+
+**Hand-off.** A run that hit a limit before it submitted is handed off at
+once, without the stop grace:
+1. Its agent is killed and the run ends as `stopped`, recording the `limit`
+   (account, reason, reset time). It raises no `agent_stopped` item.
+2. A new run of the same kind starts for the ticket, on the same node, with
+   the same profile, routed again (the marked account is now skipped): an
+   implementation run in the same worktree and branch, a review run in the
+   same review worktree at the same commit, a planning run with the same
+   request. The tier stays, mapped to the new account's provider. The new run
+   records `handed_off_from`, the old one `handed_off_to`.
+3. The new run's task and `.board/ticket.md` carry a short **hand-off note**
+   (`{{handoff}}`, §12.3): a run on another account stopped at a usage limit,
+   which account and model it used, and that its work is in the worktree
+   (commits on `board/<KEY>` beyond the base, and uncommitted changes, as
+   `git status` shows), to continue rather than start over. A review run's
+   note says to review afresh. The note holds nothing of the old agent's
+   transcript.
+4. The limits (§7.4) apply as to a restart (§7.8): the replaced run doesn't
+   count. A hand-off doesn't move the ticket and isn't a review round.
+5. When no account fits, the hand-off waits: the ticket stays in its state,
+   and the dispatcher starts the hand-off, before new tickets, once an account
+   that fits is available again (its mark ran out or was cleared).
+   Meanwhile the person can restart, take over or cancel the stopped run as
+   any other (§7.8); a restart is routed too.
+
+**Views:** the pulse shows marked accounts and when they reset; the Runs tab
+of the ticket dialog and the web board's ticket page show each run's account,
+model and tier, and its hand-offs; the web board's Settings page lists the
+accounts in order with their marks. `GET /v1/accounts` and `board accounts`
+give the same (§13.3, §13.4), without the accounts' `env` values.
+
 ---
 
 ## 8. Review
@@ -1860,6 +2037,13 @@ shows (`terminal.peek`).
 - **Agent review is always adversarial.** The reviewer is a different agent
   run, with its own profile, ideally a different model. It is told to look for
   reasons to reject.
+- **Model family:** with an account pool (§7.11), `[review] model_family`
+  (§12.1, §12.2) says whether a review run must use a model of another family
+  than the ticket's latest implementation run: `"different"` (the router
+  skips accounts of the implementer's family) or `"any"` (the default; the
+  reviewer takes the first account that fits). Both are valid choices: a
+  different family catches other mistakes, the same family keeps reviews
+  running when only one provider has room.
 - The reviewer **does not see** the implementer's transcript or summary. It
   sees the ticket (with acceptance criteria), the diff between the base and the
   ticket branch, and read access to the worktree to run tests.
@@ -2176,6 +2360,7 @@ cause is resolved:
 | `agent_stopped` | A `stopped` or `failed` run | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
+| `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a ticket, giving the earliest reset and how many wait | Something waits for an account |
 
 The other kinds come from events the files can't show afterwards: a
 workflow change moved a ticket (`state_removed`), a merge failed
@@ -2207,7 +2392,7 @@ Toasts (§3.2) go only to new items of the kinds listed there (D32).
 
 Items are sorted by:
 1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
-   `agent_stopped` 70, `state_removed` 70, `integration_failed` 70, `due` 60, `draft` 50, `triage` 40,
+   `agent_stopped` 70, `state_removed` 70, `integration_failed` 70, `accounts_exhausted` 65, `due` 60, `draft` 50, `triage` 40,
    `schedule_skipped` 10, `auto_done` 5;
 2. the ticket's unblock count (§7.2), highest first;
 3. age, oldest first: `human_review`, `review_exhausted` and `triage` are as
@@ -2249,6 +2434,7 @@ max_discovered_per_run = 5      # tickets one run may discover (§9.2)
 
 [review]
 human = "risk"                  # risk | always | never
+model_family = "any"            # any | different: a reviewer of another model family (§8.1, §7.11)
 max_rounds = 3
 
 [agents.implementer]
@@ -2281,6 +2467,44 @@ git_author = "Board Agent <agent@example.com>"  # optional: runs' git identity h
 
 [inbox.weights]
 agent_blocked = 100
+
+[accounts.company]              # optional: the account pool (§7.11)
+provider = "anthropic"
+kind = "subscription"           # subscription | api
+harness = "claude"              # claude | opencode
+limits = ["5h", "7d"]
+use_extra_usage = false
+env = { CLAUDE_CONFIG_DIR = "~/.claude-company" }
+omac_profile = "claude-company"
+
+[accounts.personal]
+provider = "anthropic"
+kind = "subscription"
+harness = "claude"
+limits = ["5h", "7d"]
+env = { CLAUDE_CONFIG_DIR = "~/.claude-personal" }
+omac_profile = "claude-personal"
+
+[accounts.openai-api]
+provider = "openai"
+kind = "api"
+harness = "opencode"
+omac_profile = "opencode-openai"
+
+[pool]
+order = ["company", "personal", "openai-api"]
+
+[tiers.light]
+anthropic = { model = "claude-haiku-5-5" }
+openai = { model = "openai/<small model>" }
+
+[tiers.standard]
+anthropic = { model = "claude-sonnet-5-5", effort = "high" }
+openai = { model = "openai/<model>", effort = "medium" }
+
+[tiers.strong]
+anthropic = { model = "claude-opus-5-5", effort = "high" }
+openai = { model = "openai/<large model>", effort = "high" }
 ```
 
 The agent and model values above are examples. Every profile is configurable,
@@ -2297,6 +2521,10 @@ home folder; in `worktree_root` and a project's `clone` paths (§12.2) it is
 the home folder of the node the path is on, asked of that node. Prompt
 paths can't use `~` (§12.3), and `client.toml`'s `token_file` (§12.4) is
 expanded on the client's machine.
+
+**Accounts, pool and tiers** (`[accounts.<name>]`, `[pool]`, `[tiers.<tier>]`)
+are global only, and optional; §7.11 describes them. A project can set
+`[review] model_family`, as the other `[review]` keys.
 
 ### 12.2 Per project: `projects/<slug>/project.toml`
 
@@ -2342,14 +2570,16 @@ out of it). The built-in templates are `implement`, `review` and `plan`
 (`prompts/` in the repository, embedded in the engine).
 Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 `{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
-`{{board.submit}}` (the exact submit command).
+`{{handoff}}`, `{{board.submit}}` (the exact submit command).
 
 - `{{ticket.file}}` is `.board/ticket.md`; a planning run has no ticket, so
   its file is `.board/request.md`, holding the person's prompt, and
   `{{ticket.key}}` and `{{ticket.title}}` are empty.
 - `{{review.findings}}` (the latest review's findings and unmet criteria) and
-  `{{human.comment}}` (the comment from "Request changes", quoted) come with
-  their own heading, and are empty when there is nothing to say. A template
+  `{{human.comment}}` (the comment from "Request changes", quoted) and
+  `{{handoff}}` (the hand-off note of a run that took over from one that hit
+  a usage limit, §7.11) come with their own heading, and are empty when
+  there is nothing to say. A template
   line that holds only placeholders whose values are empty is dropped, with
   the one blank line it would leave (one of the blank lines around it, or
   next to the start or end of the template). Nothing else is tidied: a
@@ -2533,6 +2763,8 @@ and wait a second before reconnecting.
 | `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
+| `GET /v1/accounts` | The account pool in order: each account's provider, kind, harness, family, mark (until when, why, which run) and running runs, without its `env` values (§7.11) |
+| `POST /v1/accounts/:name/clear` | Human token only: clear an account's usage-limit mark (§7.11) |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `POST /v1/drafts` | Run token of a planning run: submit its draft (`board draft submit`) |
@@ -2823,7 +3055,8 @@ back (a `board` of another version); `board_version` is what
 edit | enable | disable | delete`, `board inbox`,
 `board workflow show | validate`, `board engine start | status | install | move`,
 `board nodes connect | setup`, `board attach`, `board run restart | cancel |
-take-over`, `board token rotate`, `board doctor`,
+take-over`, `board accounts`, `board accounts clear <name>`,
+`board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
 body) as JSON, and `--help` (or `-h`), which prints the command's or
