@@ -75,7 +75,9 @@ touched by an agent.
 | **Guard** | A condition that must hold for a transition, such as `deps_done`. |
 | **Effect** | Something the engine does when a ticket enters a state, such as `dispatch` or `review`. |
 | **Run** | One agent execution for one ticket: an implementation run, a review run or a planning run. |
-| **Agent profile** | Named configuration of how to start an agent: command, model, sandbox, prompt template. |
+| **Agent profile** | Named configuration of how to start an agent: command, model, sandbox, prompt template. Who runs, not what the run may do. |
+| **Permission set** | Named configuration of what a run may do: folders, network hosts, tools, secrets, push (§7.12). Every run gets `default` (implementation) or `readonly` (review, planning). |
+| **Elevation** | A set a ticket asks for that its project doesn't pre-approve; it needs the person's sign-off for each run (§7.12). |
 | **Account** | A subscription or API account with a model provider, which runs use; the engine keeps a pool of them in a set order (§7.11). |
 | **Tier** | How strong a model a ticket needs (`light`, `standard`, `strong`); mapped to a model for each provider (§7.11). |
 | **Node** | A computer in the dashboard's topology, with one or more roles (§4.3). Named; `self` is the control node itself. |
@@ -182,6 +184,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `schedule_skipped` | `⏲` | A recurring run was skipped because the previous ticket is open |
 | `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
 | `accounts_exhausted` | `⏸` | Runs, hand-offs or ready tickets wait because no account of the pool fits until the earliest reset (§7.11) |
+| `elevation` | `⚿` | A ticket's next run asks for permission sets its project doesn't pre-approve, and waits for the person's sign-off (§7.12) |
 | `update_available` | `⇡` | A newer release this engine doesn't install by itself (§4.6; informational) |
 | `update_failed` | `↯` | A release was refused, checks kept failing, or an update was rolled back (§4.6) |
 | `update_done` | `↥` | The engine runs a new version after an update (§4.6; informational) |
@@ -199,6 +202,14 @@ Actions per item:
   board's Open goes to the Settings page's Accounts section.
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
+- **Approve** and **Refuse**, for `elevation` (§7.12): the item lists each
+  set that needs sign-off with its description and what it adds (hosts,
+  folders, skills, secrets, push), who asked and their reason. Approve
+  grants them to the ticket's next run only; Refuse removes them from the
+  ticket, which then runs without them. Both ask first. Without a
+  sandboxed profile the item says the set can't be granted and offers only
+  Refuse. In the inbox mod they show under the selected item, with the keys
+  `a` and `x`.
 - **Restart**, **Take over** and **Cancel run** act on the item's run
   (§7.8): all three for an implementation run's `agent_stopped`, Take over
   and Cancel run for its `agent_blocked`, and only Cancel run for the item
@@ -493,7 +504,8 @@ problems show under the fields. The new project's board opens.
   an open inbox view posts them too, and each goes out once.
 - Notifications are sent for new inbox items of kinds `human_review`,
   `agent_blocked`, `agent_stopped`, `review_exhausted`, `due`, `pr_closed`,
-  `pr_blocked`, `update_failed` (§4.6) and `accounts_exhausted` (§7.11).
+  `pr_blocked`, `update_failed` (§4.6), `accounts_exhausted` (§7.11) and
+  `elevation` (§7.12).
   `accounts_exhausted` is one item for the pool, so it toasts when it
   appears, not again for each further run or ticket that waits while it is
   open. The other kinds are only counted.
@@ -1590,11 +1602,13 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── prs.json                  each ticket's pull request as last seen (§8.5)
     ├── attach.jsonl              attach sessions: who, which run, when, how long (§7.10)
     ├── accounts.json             accounts marked unavailable after a usage limit, and until when (§7.11)
+    ├── grants.json               elevations the person approved, until the run they are for starts (§7.12)
     └── engine.lock
 ```
 
 `runtime/inbox.json`, `runtime/entered.json`, `runtime/schedules.json` and
-`runtime/prs.json` and `runtime/accounts.json` are the engine's own; one
+`runtime/prs.json`, `runtime/accounts.json` and `runtime/grants.json` are
+the engine's own; one
 that is invalid is reported and never written over (§5.6).
 
 Global configuration lives separately, in `~/.config/herdr-board/`:
@@ -1623,6 +1637,9 @@ not_before: 2026-12-05 # optional
 due: 2026-12-20        # optional
 schedule: weekly-deps  # set when a schedule created it
 discovered_from: DASH-39  # set when an agent discovered it
+permissions:           # optional: permission sets its runs ask for (§7.12)
+  - { set: registries, by: human }
+  - { set: mail, by: "agent:R-118", reason: "Mail the release notes" }
 external: null         # reserved: { adapter: github, id: 123, url: … } (§14)
 created: 2026-11-29T16:40:00Z
 updated: 2026-11-29T17:02:11Z
@@ -1651,6 +1668,13 @@ Rules:
   epic; story → epic. Epics have no parent.
 - `depends_on` must not create a cycle. The engine rejects a change that would.
 - Labels are free text. The prefix `node:` is reserved (§7.3).
+- `permissions` lists the sets the ticket's runs ask for, each once, with
+  who asked (`human`, `schedule:<id>` or `agent:<run>`) and an optional
+  `reason`. A bare name (`permissions: [registries]`, as a hand edit may
+  write it) is asked by `human`. A name the config doesn't define makes the
+  ticket's runs wait with the reason "unknown permission set", and the
+  engine's status names the ticket. A run token can't change the field
+  (§7.12).
 - The section `## Acceptance criteria` is what the reviewer checks against
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
@@ -1755,6 +1779,12 @@ and one whose terminal alone went as its ticket closed records when that was
 `account`, `model`, `effort` and `tier`; one that hit a usage limit records
 the `limit` (account, reason, reset time), and a hand-off links the two runs
 with `handed_off_to` and `handed_off_from`.
+Every run records its `permissions` (§7.12): the granted `sets` (`default`
+or `readonly` first), which were `pre_approved`, the `elevation` the
+person approved (its sets, `approved_at`, how: the `elevation` item or a
+restart, and who had asked), and `enforced` (`false` without a sandbox).
+A run that ended to ask for more records `elevation_requested` (the sets
+and the reason).
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs,
@@ -2123,6 +2153,8 @@ A ticket is **ready** for an implementation run when all of these hold:
    actor, and that transition's guards hold, except `capacity`.
 3. `agent` isn't `never`.
 4. It has no unfinished run.
+5. Every permission set it asks for is pre-approved by its project, or
+   the person approved it for the ticket's next run (§7.12).
 
 The dispatcher runs whenever something relevant changes (a ticket, a run, a
 schedule) and at least every 30 seconds.
@@ -2150,7 +2182,9 @@ A run **requires** capabilities (§4.3), and the requirements add up:
 - the project's `[placement] requires` (§12.2), which holds for every run
   of the project, reviews and planning included;
 - the ticket's labels `needs:<capability>`, for every run of the ticket;
-- the `requires` of the run's agent profile (§12.1).
+- the `requires` of the run's agent profile (§12.1);
+- the `requires` of each permission set the ticket asks for (§7.12), for
+  its implementation runs, approved or not.
 
 A ticket's implementation, review and rework runs share its worktree, and
 so its node: that node must have what all of them require. A ticket's
@@ -2485,7 +2519,9 @@ Spike S4 found what omac compatibility needs:
 `omac-herdr start <harness> --workdir <worktree> [--model <model>] [--effort <effort>]`
 in the run's terminal, with the same labels and `--no-parent` as any run
 (§7.6). It passes no `--profile`, so omac-herdr's own `default_profile`
-applies; the permission sets of M16 will choose one. The task is then typed
+applies, and with `--sandbox-profile board-<run id>`, the omac sandbox
+profile the engine wrote from the run's granted permission sets (§7.12).
+The task is then typed
 in (`task = "send"`, required for omac profiles). Right before, after the
 ticket moved and before the checkout, the engine checks the run's node for
 what omac runs need (validation, below); a node that lacks it fails the run
@@ -2509,7 +2545,8 @@ with what is missing, so no terminal starts.
 following omac's skill contract (`SKILL.md` plus `omac.yaml`):
 - Inside the sandbox it provides the `board` commands an agent needs:
   `board submit`, `board review submit`, `board ticket new`,
-  `board draft submit` and `board ticket show`. They call the skill's sidecar
+  `board draft submit`, `board ticket show` and `board permissions request`
+  (§7.12). They call the skill's sidecar
   through omac's facade, the only network route out of the sandbox that needs
   no approval prompt.
 - The **sidecar** runs outside the sandbox. It knows the engine's URL and holds
@@ -2522,12 +2559,13 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   the agent could read it from its own environment. If the exchange fails,
   the sidecar still starts and answers every operation with a 503
   `bridge_unavailable` that says why.
-- The sidecar forwards only those five operations, adds the run token, and
+- The sidecar forwards only those six operations, adds the run token, and
   refuses everything else with a 403 `bridge_refused`. Its routes are the
   engine's own paths (§13.3): `POST /v1/tickets/:key/submit`,
   `POST /v1/tickets/:key/reviews`, `POST /v1/projects/:slug/tickets` (only
-  with `discovered_from`), `POST /v1/drafts` and
-  `GET /v1/tickets/:key`, plus `GET /status` for omac's health check. It
+  with `discovered_from`), `POST /v1/drafts`,
+  `GET /v1/tickets/:key` and `POST /v1/tickets/:key/permissions/request`,
+  plus `GET /status` for omac's health check. It
   forwards only the body, and passes back only the status and the body.
   omac's approvals let exactly these routes through without a prompt.
 - The code can be spent for 5 minutes from the moment the run's terminal
@@ -2954,6 +2992,176 @@ and edits the accounts, `[pool]` and `[tiers.*]` as other global settings
 (§3.1, §3.4, §12.5). `GET /v1/accounts` and `board accounts` give the same
 (§13.3, §13.4), without the accounts' `env` values.
 
+### 7.12 Permission sets
+
+An agent profile (§12.1) says **who runs**: the harness, its model or tier
+(§7.11), the prompt and whether a sandbox holds it. A **permission set**
+says **what a run may do**: which folders it may read and write, which
+hosts it may reach, which tools (omac skills) and secrets it gets, and
+whether it may push. The two are separate settings: no profile carries
+permissions, and no set names a harness or a model. Capabilities (§4.3) are
+a third, separate concept: a capability says what a node *can* do, a
+permission set what a run *may* do there. Requiring `mail`, for example,
+usually goes with an elevated set that grants the mail tool.
+
+**The sets.** Sets are named and live in the global config
+(`[permissions.<name>]`, §12.1). Every set adds to the default; none takes
+anything away. A set has:
+
+| Key | Meaning |
+|---|---|
+| `description` | One line the views and the sign-off item show ("Send mail as the team") |
+| `read` | Folders and files on the node the run may read, beyond the worktree and the harness's own (a leading `~` is the node's home) |
+| `write` | Folders on the node the run may write, beyond the worktree, such as a package cache |
+| `network` | Hosts the run may reach, as `host` or `host:port` (`registry.npmjs.org`, `*.example.com:443`), beyond the default's |
+| `skills` | omac skills mounted into the sandbox, beyond `board-bridge` (a mail or chat skill, say) |
+| `secrets` | Names of omac secrets passed into the sandbox |
+| `git_push` | `true`: the run may push to the project's remote itself: its host is reachable and the node's git credentials (its SSH agent) are passed in. Default `false`; the engine still does its own pushes (§8.5) |
+| `requires` | Capabilities a run granted this set needs on its node (§7.3), such as `["mail"]` |
+
+Names are lower case letters, digits and `-`. Two names are built in:
+
+- **`default`**, which every implementation run gets: read and write in
+  its worktree only, and in the clone's git folder its commits go to (a
+  worktree's objects and refs live there, §7.5); read the harness's own files (as omac gives them);
+  network only to the harness's model provider (as omac allows the harness)
+  and the board bridge (§7.9); `board-bridge` as its only skill; no secrets
+  and no push. The person may change it with `[permissions.default]` (an
+  elevated setting, §12.5), but `git_push` can't be set on it.
+- **`readonly`**, which every review run (§8.2) and planning run (§9.1)
+  gets, whatever the ticket asks for: the built-in `default` (not the
+  person's changes to it) with the worktree and the clone's git folder
+  read-only. The run writes its `review.json` or `draft.json` in a
+  scratch folder of the sandbox outside the worktree (`$TMPDIR`), which the
+  built-in templates name. `readonly` can't be configured, and a run
+  never gets more than it: review runs are always read-only.
+
+Example:
+
+```toml
+[permissions.registries]
+description = "Install dependencies"
+network = ["registry.npmjs.org", "crates.io", "static.crates.io"]
+write = ["~/.bun/install/cache", "~/.cargo/registry"]
+
+[permissions.mail]
+description = "Send mail as the team"
+skills = ["mail"]
+secrets = ["team-mail"]
+requires = ["mail"]
+```
+
+**Asking for a set.** A ticket asks for sets in its `permissions` field
+(§5.2), each with who asked:
+
+| Who asked | How | `by` |
+|---|---|---|
+| The person | The ticket dialog or Ticket page, `board ticket edit --permission <set>`, or the file | `human` |
+| A schedule | Its template's `permissions` (§5.5) | `schedule:<id>` |
+| A planning run | A draft ticket's `permissions` (§9.1) | `agent:<run>` |
+| An implementation run, for a ticket it discovers | `board ticket new --discovered-from <KEY> --permission <set>` (§9.2) | `agent:<run>` |
+| An implementation run, for its own ticket | `board permissions request <set>… --reason "<why>"` (below) | `agent:<run>` |
+
+A set the config doesn't define is refused (400 `unknown_permission_set`);
+an agent can only ask for sets the person defined, never make one. Asking
+grants nothing. Accepting a draft or a triaged ticket (moving it out of
+triage) grants nothing either: its requests stay requests.
+
+**Pre-approved sets.** A project lists the sets it pre-approves in
+`[permissions] approved` (§12.2; an elevated setting, §12.5). A run is
+**granted** `default`, plus each set its ticket asks for that the project
+pre-approves; a ticket that asks only for pre-approved sets dispatches as
+any other, whoever asked. Any other set the ticket asks for is an
+**elevation**.
+
+**Sign-off.** An elevation needs the person's sign-off, for one run:
+- A ticket that asks for an elevation isn't ready (§7.1) until the person
+  approved it for its next run. When it would otherwise be ready (or, for
+  a rework run, §8.3–§8.5, when that run would otherwise start), the inbox
+  shows an `elevation` item (§11): the ticket, each set that needs sign-off
+  with its `description` and what it adds, who asked and their reason.
+  A ticket in the backlog doesn't ask the person yet.
+- **Approve** grants those sets to the ticket's next implementation run
+  only. The engine keeps the grant in `runtime/grants.json` (§5.1) until
+  that run starts, and the run records it (§5.3): the sets, that the
+  person approved them, when, and who had asked. A grant lapses when the
+  ticket's requests change before the run starts, or when the ticket
+  leaves its state for a `done` or `cancelled` one.
+- **Refuse** removes the refused sets from the ticket's `permissions` (in
+  its history, by `human`). The ticket then runs with what remains, the
+  default and its pre-approved sets, on the next dispatcher pass; to keep
+  agents off it instead, the person sets `agent: never`.
+- Every run asks again: a rework run, a fix run (§8.5) and a later run after
+  a take over each need their own sign-off. Two runs continue one run's
+  work and keep its grant: a hand-off after a usage limit (§7.11), which
+  starts without the person, and the person's own **restart** (§7.8),
+  which counts as the sign-off (the views' confirmation names the sets it
+  grants again; `board run restart` prints them).
+- A run's sets never change while it runs.
+
+**An agent that finds it needs more.** An implementation run can ask for
+sets for its own ticket with `board permissions request <set>…
+--reason "<why>"` (through `board-bridge` in a sandbox, §7.9). The built-in
+template tells the agent to commit its work first and that the request
+ends its run. The engine records the request on the ticket
+(`by: agent:<run>`, with the reason), then ends the run as for a hand-off
+(§7.11): its agent is killed and the run ends as `stopped`, recording
+`elevation_requested`, without an `agent_stopped` item: the `elevation`
+item stands for it. Approve starts a new run in the same worktree and
+branch, on the same node, with the granted sets and a short note
+(`{{elevation}}`, §12.3: which sets were granted, and that the earlier
+run's work is in the worktree, to continue). Refuse leaves the stopped run
+to the person as any stopped run: its `agent_stopped` item appears, to
+restart (without the sets), take over or cancel (§7.8). A request for sets
+the run already has, or only pre-approved ones, is answered at once and
+doesn't end the run when all are granted to it; one for a pre-approved set
+it lacks ends the run the same way and a new run starts with it without
+sign-off. A planning or review run can't ask (403 `run_token_refused`).
+
+**Placement.** A set's `requires` adds to the run's requirements (§7.3) as
+soon as the ticket asks for the set, approved or not, so the ticket waits
+for a node that can take it before the person is asked.
+
+**Enforcement.** The engine enforces a run's granted sets through omac:
+- `sandbox = "omac"` (§7.9): when the run starts, the engine writes an omac
+  sandbox profile for it on the run's node (`board-<run id>`, in omac's
+  sandbox profiles folder) from the union of its granted sets: the worktree
+  and the clone's git folder read and write (`readonly`: read only), `read` and `write` as omac's
+  filesystem rules, `network` as omac's filtered network with those hosts
+  allowed and its network prompt off, so anything else is denied without
+  asking (a prompt nobody watches would only stall the run, and sign-off
+  happens before the run, here), `skills` and `secrets` as omac's, and for
+  `git_push` the remote's host and the node's SSH agent. It starts
+  `omac-herdr start … --sandbox-profile board-<run id>`, an option of
+  omac-herdr that selects omac's sandbox profile for that start (contributed
+  to omac-herdr in M16.4, as `--model` and `--effort` were in M12.1; Q8),
+  and removes the profile file when the run ends. The account's
+  `omac_profile` (§7.11) is still passed as `--profile`. The node check and
+  validation (§4.3, §7.9) require an omac-herdr with that option, and that
+  each `skills` entry is registered with omac on the node.
+- `sandbox = "none"`: nothing enforces a set: the agent runs with the node
+  user's full access (§12.5, §15). The engine says so plainly instead of
+  pretending: the run records `enforced: false`, and the views show
+  "unenforced" next to its sets. The `default`, `readonly` and pre-approved
+  sets still run that way, as runs did before sets existed. An **elevation
+  is refused**: the person can't approve a set for a run that nothing would
+  hold to it. The `elevation` item says "needs a sandboxed profile: the
+  implementer runs without one", and offers only Refuse;
+  `POST …/permissions/approve` answers 409 `needs_sandbox`. A set with
+  `git_push`, `skills` or `secrets` can't be pre-approved for a project
+  whose implementation profiles (§7.3) run with `sandbox = "none"` either
+  (config validation names the project, the profile and the set), since
+  without a sandbox those keys mean nothing.
+
+**Views:** the ticket dialog's Details and the web board's Ticket page show
+and edit the ticket's requested sets, each marked pre-approved or needing
+sign-off; the `elevation` item offers Approve and Refuse (§3.1); the Runs
+tab shows each run's granted sets, who approved an elevation, and
+"unenforced" for a run without a sandbox; the settings view's and the web
+board's Settings page's Permissions section lists and edits the sets, and a
+project's settings its pre-approved sets (§12.5). `GET /v1/permissions`
+and `board permissions` list the sets (§13.3, §13.4).
+
 ---
 
 ## 8. Review
@@ -2975,7 +3183,8 @@ and edits the accounts, `[pool]` and `[tiers.*]` as other global settings
   running when only one provider has room.
 - The reviewer **does not see** the implementer's transcript or summary. It
   sees the ticket (with acceptance criteria), the diff between the base and the
-  ticket branch, and read access to the worktree to run tests.
+  ticket branch, and read access to the worktree to run tests (a review
+  run is always read-only: the `readonly` permission set, §7.12).
 - An agent can never approve its own ticket: run tokens can't take human
   transitions, and a reviewer token can only submit a review.
 
@@ -3467,7 +3676,8 @@ requests come from the App, not from the person's account.
 
 1. The person writes a prompt ("New from prompt" or
    `board plan <project> "…"`).
-2. The engine starts a planning run (profile `planner`) with read access to the
+2. The engine starts a planning run (profile `planner`, permission set
+   `readonly`, §7.12) with read access to the
    project clone. Its output is a **draft**: a tree of proposed tickets with
    types, titles, bodies, acceptance criteria and dependencies, submitted with
    `board draft submit`.
@@ -3499,8 +3709,9 @@ Details:
   `{ tickets }` with the run token. Each ticket has `ref` (unique in the
   draft, an id), `type`, `title`, `body` (the description and its
   `## Acceptance criteria`), and optionally `depends_on` (refs, or keys of
-  the project's tickets), `labels`, `priority`, `checked` (default `true`)
-  and `children` (the parent-type rule of §5.2 applies). A key the project
+  the project's tickets), `labels`, `priority`, `checked` (default `true`),
+  `permissions` (set names with a `reason` each, asked by the planning run,
+  §7.12; accepting the draft doesn't grant them) and `children` (the parent-type rule of §5.2 applies). A key the project
   doesn't have, or a cycle among the dependencies, is refused (400
   `invalid_draft` with the problems), so the planner can fix it and submit
   again. A run submits one draft; it is stored as
@@ -3535,7 +3746,9 @@ Details:
   `discovered_from`. In a custom workflow, "triage" is the first `todo` state
   whose `on_enter` has `notify`, else the first `todo` state. The ticket is
   committed as the run (`agent:<run>`), and its state raises a `triage` inbox
-  item (§11). Only a run token sets `discovered_from`.
+  item (§11). Only a run token sets `discovered_from`. It may ask for
+  permission sets (`--permission <set>`, with `--reason`), recorded as
+  asked by the run; moving it out of triage doesn't grant them (§7.12).
 - Before creating one, the engine compares the title with open tickets of the
   project (those not in a `done` or `cancelled` state, tickets the run
   discovered earlier included). A probable duplicate (same normalised title:
@@ -3615,6 +3828,7 @@ cause is resolved:
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a ticket, giving the earliest reset and how many wait | Something waits for an account |
+| `elevation` | A ticket that would be ready, or whose rework run would start, but for permission sets that need sign-off; or a run that ended asking for more (§7.12) | The ticket still asks for a set that needs sign-off and isn't approved for its next run, and it isn't `agent: never` |
 
 The other kinds come from events the files can't show afterwards: a
 workflow change moved a ticket (`state_removed`), a merge failed
@@ -3657,7 +3871,7 @@ succeeding, or 24 h), and is shown in the unfiltered inbox only.
 Toasts (§3.2) go only to new items of the kinds listed there (D32).
 
 Items are sorted by:
-1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
+1. kind weight: `agent_blocked` 100, `elevation` 85, `human_review` 80, `review_exhausted` 80,
    `pr_closed` 80, `pr_blocked` 75, `agent_stopped` 70, `state_removed` 70,
    `integration_failed` 70, `pr_failed` 70, `pr_merged` 70,
    `accounts_exhausted` 65, `due` 60, `draft` 50, `triage` 40,
@@ -3792,6 +4006,17 @@ openai = { model = "openai/gpt-standard", effort = "medium" }
 [tiers.strong]
 anthropic = { model = "claude-opus-5-5", effort = "high" }
 openai = { model = "openai/gpt-large", effort = "high" }
+
+[permissions.registries]        # optional: permission sets (§7.12)
+description = "Install dependencies"
+network = ["registry.npmjs.org"]
+write = ["~/.bun/install/cache"]
+
+[permissions.mail]
+description = "Send mail as the team"
+skills = ["mail"]
+secrets = ["team-mail"]
+requires = ["mail"]
 ```
 
 The agent and model values above are examples. Every profile is configurable,
@@ -3847,7 +4072,14 @@ paths can't use `~` (§12.3), and `client.toml`'s `token_file` (§12.4) is
 expanded on the client's machine.
 
 **Accounts, pool and tiers** (`[accounts.<name>]`, `[pool]`, `[tiers.<tier>]`)
-are global only, and optional; §7.11 describes them. A project can set
+are global only, and optional; §7.11 describes them.
+
+**Permission sets** (`[permissions.<name>]`) are global only, and optional;
+§7.12 describes them. The built-in `default` can be changed with
+`[permissions.default]` (except `git_push`); `readonly` can't be. A set
+with `git_push`, `skills` or `secrets` that a project pre-approves while
+one of its implementation profiles runs with `sandbox = "none"` is
+rejected (§7.12). A project can set
 `[review] model_family`, as the other `[review]` keys.
 
 ### 12.2 Per project: `projects/<slug>/project.toml`
@@ -3883,6 +4115,9 @@ terminals = "at_close"          # the default: a closed ticket's finished termin
 [placement]
 requires = ["company-vpn", "bitbucket:company"]  # capabilities every run of the project needs on its node (§7.3)
 
+[permissions]
+approved = ["registries"]       # permission sets its tickets get without sign-off (§7.12); default: none
+
 [agents.reviewer]               # overrides the global profile for this project
 argv = ["opencode"]
 model = "<provider>/<model>"    # omac-herdr sets it through its OpenCode plugin (§7.9)
@@ -3907,7 +4142,8 @@ out of it). The built-in templates are `implement`, `review` and `plan`
 (`prompts/` in the repository, embedded in the engine).
 Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 `{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
-`{{pr.fix}}`, `{{handoff}}`, `{{board.submit}}` (the exact submit command).
+`{{pr.fix}}`, `{{handoff}}`, `{{elevation}}`, `{{permissions}}`,
+`{{board.submit}}` (the exact submit command).
 
 - `{{ticket.file}}` is `.board/ticket.md`; a planning run has no ticket, so
   its file is `.board/request.md`, holding the person's prompt, and
@@ -3926,6 +4162,15 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
   value's text (its blank lines, trailing spaces and code blocks) and the
   rest of the template, including its own extra blank lines, its leading
   and trailing blank lines and its final newline, stay exactly as they are.
+- `{{permissions}}` lists the run's granted sets with their descriptions
+  and says what the run can't do (for example: no network beyond the model
+  provider and the board; to ask for more, commit and run
+  `board permissions request <set> --reason "<why>"`, which ends the run,
+  §7.12), so an agent doesn't spend its run fighting the sandbox; for a
+  review or planning run, that the worktree is read-only and where to
+  write its JSON. `{{elevation}}` is the note of a run that continues one
+  which ended to ask for more sets (§7.12), with its own heading, and empty
+  otherwise. The built-in templates include both.
 - `{{board.submit}}` is `board submit <KEY> --summary "<one line>"`,
   `board review submit <KEY> --file review.json` or
   `board draft submit --file draft.json`.
@@ -4024,7 +4269,7 @@ the views are another way to write them (D102).
 | Settings | Takes effect |
 |---|---|
 | `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
-| Agent profiles, the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
+| Agent profiles, the permission sets and a project's pre-approved sets (§7.12; an approved grant waiting for its run is kept), the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
 | `allow_public_bind` | At the next start of the engine. |
 | `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
@@ -4083,16 +4328,19 @@ its own project (§13.3).
 
 **Elevated settings** ask for confirmation in the view before they are
 sent, and the engine refuses them without it (`confirm`, §13.3):
-`allow_public_bind`, and any change to the effective `sandbox` of a profile
-(setting it, or removing a project's profile so the global one applies).
+`allow_public_bind`; any change to the effective `sandbox` of a profile
+(setting it, or removing a project's profile so the global one applies);
+any change to a permission set (`[permissions.<name>]`, `default`
+included); and any change to a project's `[permissions] approved` (§7.12).
 Adding a profile counts as a change when its effective `sandbox` is
 `"none"` (set so, or left out); adding one with `sandbox = "omac"` needs no
-confirmation.
-The permission sets planned for milestone M16 (issue #200; not yet in
-the implementation plan) join this list when they exist. The view's
+confirmation. The view's
 confirmation says what the setting allows: a public bind exposes the
 engine beyond the private network (§13.1, §15); a profile without a sandbox
-runs its agents with the node user's full access (§7.9).
+runs its agents with the node user's full access (§7.9); a set lists what
+it adds (hosts, folders, skills, secrets, push) and the projects that
+pre-approve it, and a pre-approval says that the project's tickets get the
+set without sign-off, whoever asks for it, agents included.
 
 ---
 
@@ -4253,6 +4501,9 @@ runs its agents with the node user's full access (§7.9).
 | `GET /v1/settings/schema` | Human token only: every setting: where it lives, its type, default, how it takes effect, whether it can be edited and whether it is elevated (§12.5) |
 | `GET /v1/accounts` | The account pool in order: each account's provider, kind, harness, family, mark (until when, why, which run) and running runs, without its `env` values (§7.11) |
 | `POST /v1/accounts/:name/clear` | Human token only: clear an account's usage-limit mark (§7.11) |
+| `GET /v1/permissions` | Human token only: the permission sets, `default` and `readonly` included, each with what it adds and the projects that pre-approve it (§7.12) |
+| `POST /v1/tickets/:key/permissions/approve` / `refuse` | Human token only: sign off the ticket's elevation for its next run, or refuse it, `{ "sets": [...] }` (default: every set that needs sign-off); a set the ticket doesn't ask for is refused with 400 `not_requested`, an approval without a sandboxed profile with 409 `needs_sandbox` (§7.12) |
+| `POST /v1/tickets/:key/permissions/request` | Run token of the ticket's implementation run: `{ "sets": [...], "reason": "…" }`; records the request and, unless every set is already granted to the run, ends it (§7.12) |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `POST /v1/drafts` | Run token of a planning run: submit its draft (`board draft submit`) |
@@ -4687,7 +4938,10 @@ edit | enable | disable | delete`, `board inbox [dismiss]`,
 `board engine start | status | install | move | update`,
 `board nodes add | check | connect | setup`, `board setup`, `board attach`,
 `board run restart | cancel | take-over`, `board accounts`,
-`board accounts clear <name>`, `board token rotate`, `board doctor`,
+`board accounts clear <name>`, `board permissions`,
+`board permissions approve | refuse <KEY> [<set>…]`,
+`board permissions request <set>… --reason "<why>"`,
+`board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
 body) as JSON, and `--help` (or `-h`), which prints the command's or
@@ -4704,6 +4958,13 @@ is at hand; a ticket's key stands for its latest implementation run. A
 refusal is printed with its reason and code, and exits with 1.
 `board accounts` lists the account pool as `GET /v1/accounts` gives it
 (§7.11), and `board accounts clear <name>` clears an account's mark.
+`board permissions` lists the permission sets (§7.12); `board permissions
+approve <KEY>` and `refuse <KEY>` sign off or refuse a ticket's elevation,
+all its sets or those named; `board permissions request` is for an
+implementation run asking for more for its own ticket (§7.12). `board
+ticket new` and `edit` take `--permission <set>` (repeatable) and, with
+`--discovered-from`, `--reason`; `edit` takes `--no-permission <set>` to
+drop one.
 No `board` command writes settings: they are edited in the views or in the
 files (§12.5). A client that writes a project's settings with the bare
 merge patch (§13.3) can't confirm an elevated setting; it sends `{ patch,
@@ -4754,6 +5015,8 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board run restart` / `cancel` / `take-over` | Home (also a waiting planning run's Cancel run in the `accounts_exhausted` item) and Ticket's Runs tab | Inbox (the same) and the ticket dialog's Runs tab |
 | `board attach` | Agent page | Go to agent |
 | `board accounts` / `board accounts clear` | Settings: Accounts, with Clear; Home: the Accounts row | Settings view: Accounts, with Clear; the pulse drawer's Accounts row |
+| `board permissions` | Settings: Permissions | Settings view: Permissions |
+| `board permissions approve` / `refuse` | Home: the `elevation` item's Approve and Refuse | Inbox: the same |
 | `board workflow show` | Workflow page | Workflow editor |
 | `board workflow validate <project>` | Workflow page: the engine's problems with the workflow, from `/v1/health` | Workflow editor: its validation and the engine's problems |
 | `board engine status` | Settings: Engine | Settings view: Engine; the pulse drawer's connection dot |
@@ -4769,7 +5032,7 @@ them as exceptions:
 | `board token rotate` | A web session can't rotate the token (§13.2), and a mod would have to write the client's token file. |
 | `board mods install`, `board mods uninstall` | They change the Herdr app's own files on the client's machine. |
 | `board workflow validate --file` | It checks a local file that the engine hasn't seen. |
-| `board submit`, `board review submit`, `board draft submit`, `board ticket new --discovered-from` | For agent runs, with a run token (§13.2); never for the person. |
+| `board submit`, `board review submit`, `board draft submit`, `board ticket new --discovered-from`, `board permissions request` | For agent runs, with a run token (§13.2); never for the person. |
 
 Every command of the list at the top of this section has a row in exactly
 one of these tables. Two commands have one form in each, told apart by an
@@ -4823,6 +5086,8 @@ script. The mapping:
 | Someone merges a ticket's work without review | Merging under `pr` follows the forge's own rules (required checks, approvals); the board turns auto-merge on only after the person's approval, or a passing review its policy lets close the ticket (§8.4, §8.5) |
 | A stolen human token or web session rewrites the settings: an agent profile's `argv` runs any command on every worker; a node's `runtime` or `engine_url`, or `public_url`, sends runs (and their run tokens) elsewhere | Not elevated: the human token or a session already gives shell access to every worker (it starts agents and types into their terminals, §7.10), so these settings add no reach, and `confirm` (§12.5) guards against mistakes, not theft: a thief sends it too. The token and session are protected instead (the rows above, §13.2). Every settings change is committed to the data folder's history as `human` with its diff (§12.5), so it can be seen and undone; run tokens sent elsewhere are short-lived and scoped to their run |
 | A forged or tampered release is installed by the self-update | Only releases signed by a key compiled into the binary are installed, checked before the binary is run; any mismatch refuses the release and raises an item, never retrying with a weaker check; only newer versions are installed by themselves; a new version that isn't healthy is rolled back (§4.6) |
+| An agent widens its own permissions: asks for network, secrets or push, directly or through a ticket it discovers or drafts | Runs get only `default` (or `readonly`) and the sets their project pre-approves; anything else waits for the person's sign-off, which names who asked, and holds for one run; accepting a triaged ticket or a draft grants nothing; agents can only ask for sets the person defined, never write the config, a ticket's `permissions` or a pre-approval; review runs are always read-only (§7.12) |
+| An elevated set runs without a sandbox to hold it | With `sandbox = "none"` an elevation can't be approved, and the default and pre-approved sets are shown as unenforced; only omac enforces a set (§7.12) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
 ---
@@ -4855,3 +5120,4 @@ script. The mapping:
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
 | Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |
 | Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | **Open: the person decides before M6.11 (#188).** The person asked for a GitHub App whose reviews approve and request changes (#170), which GitHub doesn't allow for the pull request's author, so the spec can't do what was asked as asked. Proposed, and not settled until the person says so: the agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). The alternative: pull requests opened with the person's token, so the App can approve and request changes |
+| Q8 | How does omac-herdr choose omac's sandbox profile for one start? | **Open, settled in M16.4 (#204):** omac-herdr has no such option yet (its `--profile` picks its own profile: helper limits and `auto_approve`). Proposed: `omac-herdr start --sandbox-profile <name>`, passed on to omac's own choice of sandbox profile, contributed to omac-herdr as `--model` was (§7.9, §7.12). If omac itself can't choose a sandbox profile per start, M16.4 waits for that upstream |

@@ -100,6 +100,7 @@ flowchart LR
     M5 --> M12["M12<br/>omac sandbox"]
     M5 --> M17["M17<br/>Account pool<br/>+ model routing"]
     M12 --> M17
+    M12 --> M16["M16<br/>Permission sets<br/>+ elevation"]
     M10 --> M13["M13<br/>Self-update"]
     M4 --> M14["M14<br/>Everything<br/>from the views"]
     M11 --> M14
@@ -108,7 +109,7 @@ flowchart LR
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
     classDef ops fill:#fdf0e1,stroke:#c05621,color:#652b19
     class M3,M4,M9,M11,M14 glance
-    class M5,M6,M8,M12,M17 auto
+    class M5,M6,M8,M12,M16,M17 auto
     class M10,M13 ops
 ```
 
@@ -534,6 +535,49 @@ the engine, node and project settings and the agent profiles can be read and
 edited from both, with the engine's validation, the files' precedence, a
 conflict when a file changed underneath, confirmation of elevated settings,
 and each change committed to the data folder's history.
+
+---
+
+### M16: Permission sets and elevation
+
+**Goal:** agents run with as little as they need. Profiles say who runs,
+named permission sets say what a run may do, and anything beyond what a
+project pre-approves needs the person's sign-off, for one run (spec §7.12).
+
+- Spec: permission sets, the `default` and `readonly` sets, requests,
+  pre-approval, sign-off, enforcement through omac and `sandbox = "none"`
+  (spec §7.12, with §5.2, §5.3, §7.1, §7.3, §7.9, §9, §11, §12, §13, §15),
+  the milestone and its decisions; an M16 section in `docs/e2e.md` (M16.1).
+- Core and engine: `[permissions.*]` in the global config and a project's
+  `[permissions] approved`, validated (unknown names, `git_push` on
+  `default`, sets a project with an unsandboxed implementation profile
+  can't pre-approve); the ticket's `permissions` field; a set's `requires`
+  in placement; eligibility; the granted sets recorded on each run, with
+  `enforced`; `GET /v1/permissions` and `board permissions`; the elevated
+  settings of §12.5 (M16.2).
+- Engine and views: the `elevation` inbox item, approve and refuse
+  (`POST /v1/tickets/:key/permissions/approve` and `refuse`, `board
+  permissions approve | refuse`), grants kept in `runtime/grants.json` until
+  their run starts; requests from discovered tickets, drafts and
+  `board permissions request` through `board-bridge` (its sixth operation),
+  which ends the run and continues it after approval with `{{elevation}}`;
+  the inbox, ticket dialog, Runs tab and settings in the mods and the web
+  board; the parity test's rows (M16.3).
+- Enforcement: the run's omac sandbox profile written from its granted sets
+  and passed with `omac-herdr start --sandbox-profile` (contributed to
+  omac-herdr, spec Q8); review and planning runs read-only, writing their
+  JSON outside the worktree; the omac-herdr version and each set's skills
+  in validation and the node check; elevations refused with
+  `sandbox = "none"` (M16.4).
+- End-to-end on real sandboxed agents (M16.5).
+
+**Done when:** (a) a ticket dispatches with its project's default (mostly
+read-only) set, and one asking only for pre-approved sets dispatches the
+same way; (b) a ticket that asks for more, including one an agent created
+or asked for during its run, waits for the person's sign-off in the inbox
+before it runs, and the approval is recorded on that run only; (c) the
+granted set is enforced through the omac sandbox, and an elevation for an
+unsandboxed profile is refused; (d) review runs are always read-only.
 
 ---
 
