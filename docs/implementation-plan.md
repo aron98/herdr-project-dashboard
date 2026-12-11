@@ -103,12 +103,14 @@ flowchart LR
     M10 --> M13["M13<br/>Self-update"]
     M4 --> M14["M14<br/>Everything<br/>from the views"]
     M11 --> M14
+    M6 --> M15["M15<br/>GitHub<br/>issue sync"]
+    M14 --> M15
 
     classDef glance fill:#d8ecff,stroke:#2b6cb0,color:#1a365d
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
     classDef ops fill:#fdf0e1,stroke:#c05621,color:#652b19
     class M3,M4,M9,M11,M14 glance
-    class M5,M6,M8,M12,M17 auto
+    class M5,M6,M8,M12,M15,M17 auto
     class M10,M13 ops
 ```
 
@@ -537,6 +539,51 @@ and each change committed to the data folder's history.
 
 ---
 
+### M15: GitHub issue sync
+
+**Goal:** a project on GitHub can be linked to its repository's issues, so
+its tickets are mirrored there and, two-way, changes on GitHub come back,
+while the tickets stay local and the engine their owner (spec §14, D116).
+
+- Spec: linking, direction, the mapping, comments, changes and conflicts,
+  mechanics, security and the room for other trackers (spec §14), the
+  milestone, the e2e section and the decision that reverses D6 (M15.1).
+- Engine: the issue adapter for GitHub through the board's App (Issues
+  permission); `[sync]` and its validation; linking with a dry run, the
+  first import (`--import`, `--into`) and the first export; the hidden
+  marker; `external` on tickets; the base in `runtime/sync/<slug>.json`;
+  `board sync link`, `unlink` and `status`, and the `sync` endpoints
+  (M15.2).
+- Engine: the poll (issues and comments since the cursor, conditional
+  requests, the GraphQL details of changed issues); writing the board's
+  changes within 10 s; the field-by-field merge with the body merged by
+  lines and labels as sets; `people`; states through the workflow;
+  conflicts, refused changes, new issues into triage, discovered tickets
+  held in triage, deleted tickets and lost issues; the rate budget shared
+  with the pull requests and the secondary limits; `Closes #<n>` in the
+  pull request; the inbox kinds `sync_conflict`, `sync_refused`,
+  `sync_failed` and `sync_unlinked`; `board sync now` and `resolve`
+  (M15.3).
+- Views: the Issue sync section of the project's settings in the web board
+  and the settings view (link with a dry run, status, Sync now, Unlink),
+  the issue badge on cards, the ticket's Issue line with Keep board's and
+  Take GitHub's, the `sync_conflict` item's actions, and the parity test's
+  rows for `board sync` (M15.4).
+- End to end on a real scratch repository (M15.5).
+
+**Done when:** (a) a project linked to a GitHub repository with existing
+issues imports them into triage and exports its tickets as issues, with
+types, labels, priority, risk, state, sub-issues and dependencies as spec
+§14.3 maps them; (b) changes on either side, comments included, arrive on
+the other within a poll, and an agent's moves of its ticket show on the
+issue; (c) a field changed on both sides waits as a conflict the person
+settles from the views, and a change by an account not in `people` is put
+back; (d) a ticket an agent discovers isn't an issue until the person
+accepts it; (e) unlinking leaves every ticket and issue in place, and
+linking again finds them.
+
+---
+
 ### M17: Account pool and model routing
 
 **Goal:** the engine owns a pool of accounts and models, picks one for each
@@ -596,6 +643,7 @@ views show which account each run used and when marked accounts reset.
 | Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
 | Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item; under `pr`, a conflict starts a fix run that rebases, limited by `max_fix_runs`, then asks the person |
+| The issue sync loses or overwrites an edit | A person's text is lost on one side | Changes merged field by field against a recorded base, the body by lines; a real conflict waits for the person instead of picking a side; tests against a fake GitHub for each rule (spec §14.5) |
 | GitHub's API limits or outages | Pull requests not followed, tickets wait in `merging` | One poll per repository, the rate budget spread and its reset honoured; forge steps retried, never holding a ticket's move; waiting forges shown in `/v1/health` |
 | A broken release reaches every engine on the `stable` channel | Engines stop working on their own | The health check and automatic rollback (spec §4.6); the failed version isn't retried; releases that aren't ready are drafts or pre-releases |
 | A release raises `min_contract` past the workers' `board` or `board-bridge` | Running agents can't submit; workers not ready | The switch waits until every ready or busy worker's `board` and `board-bridge`, and every running `omac` run's bridge, is in range (spec §4.6, D109) |
