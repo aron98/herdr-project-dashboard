@@ -1,8 +1,15 @@
 # Mods
 
 Herdr app mods (gpui-kit JavaScript): `board-pulse`, `board-inbox`,
-`board-view`, `board-ticket` and `board-workflow`. See the implementation
-plan, §2.
+`board-view`, `board-ticket`, `board-workflow` and `board-settings`. See the
+implementation plan, §2.
+
+`board-settings` (spec §3.1, Settings view; §12.5) edits the engine's, the
+nodes', the agent profiles' and each project's settings through
+`/v1/settings` and `/v1/projects/:slug`. Its forms come from the engine's
+schema (`GET /v1/settings/schema`); `settings.js` holds its rules (the
+draft and its merge patch, where a value comes from, the engine's answers,
+conflicts) and runs under `bun test`.
 
 ## Shared code
 
