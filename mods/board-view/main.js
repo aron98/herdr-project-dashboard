@@ -23,8 +23,9 @@
  *   dimmed; a rejected move springs back and a toast says why. The board
  *   changes only when it is read again after the engine made the move.
  * - Toolbar: project switcher, filter (`text label:<name> type:<type>`, and
- *   type chips), and "Workflow", which opens the project's workflow editor
- *   (`board-workflow`) as a tab.
+ *   type chips), "Workflow", which opens the project's workflow editor
+ *   (`board-workflow`) as a tab, and "Settings", which opens the settings
+ *   view (`board-settings`) on the project's page.
  *
  * The rows are a virtual list (`board.js`), so a project of hundreds of
  * tickets costs what is on screen. Rows of a virtual list can't carry
@@ -108,6 +109,8 @@ import { TICKET_MOD } from "./lib/board-toasts.js";
 
 /** The workflow editor's mod (`mods/board-workflow`). */
 const WORKFLOW_MOD = "board-workflow";
+/** The settings view's mod (`mods/board-settings`). */
+const SETTINGS_MOD = "board-settings";
 
 /** @typedef {import("./board.js").Board} Board */
 /** @typedef {import("./board.js").Card} Card */
@@ -336,6 +339,19 @@ export default class BoardView extends View {
     run("tab.new", {
       name: `Workflow · ${this.slug}`,
       mod: WORKFLOW_MOD,
+      props: {
+        project: this.slug,
+        ...(this.configPath !== null && { client_toml: this.configPath }),
+      },
+    });
+  }
+
+  /** Opens the settings view (§3.1) on the project's page, as a tab. */
+  openSettings() {
+    if (this.slug === null || checking()) return;
+    run("tab.new", {
+      name: `Settings · ${this.slug}`,
+      mod: SETTINGS_MOD,
       props: {
         project: this.slug,
         ...(this.configPath !== null && { client_toml: this.configPath }),
@@ -583,6 +599,24 @@ export default class BoardView extends View {
             .tooltip("Open the project's workflow editor")
             .on_click(() => this.openWorkflow())
             .child("Workflow"),
+        ),
+      )
+      .when(this.slug !== null, (el) =>
+        el.child(
+          div()
+            .id("open-settings")
+            .px(8)
+            .py(2)
+            .rounded(4)
+            .border(1)
+            .border_color(t.border)
+            .text_size(SMALL)
+            .text_color(t.muted)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .tooltip("Open the project's settings")
+            .on_click(() => this.openSettings())
+            .child("Settings"),
         ),
       )
       .when(model !== null, (el) =>
