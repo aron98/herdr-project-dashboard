@@ -765,7 +765,8 @@ it to ask the person a question before starting (status `blocked`,
 > **Done when:** (a) a ticket is implemented and reviewed by agents running
 > in omac sandboxes, (b) with the model chosen per profile; (c) the sandbox
 > never contains the run token; (d) a sandboxed agent can't call any engine
-> operation other than the five allowed ones.
+> operation other than the five allowed ones (M16 adds a sixth,
+> `board permissions request`, checked in M16-b).
 
 **Setup:** O. The implementer and reviewer profiles use `sandbox = "omac"`,
 `task = "send"` and different models. `project.toml` as in §3.
@@ -836,6 +837,16 @@ and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
       through `board-bridge` ends its run (no `agent_stopped` item); the
       `elevation` item shows the reason; after Approve a new run continues
       in the same worktree with the note and reaches `example.org`. `[M16-b]`
+- [ ] From inside the sandbox, `board permissions request` goes through
+      `board-bridge` to `POST /v1/tickets/:key/permissions/request`, and a
+      call to any other operation (a transition, `POST
+      …/permissions/approve`, `PATCH` of the ticket) is still refused by the
+      sidecar. `[M16-b]`
+- [ ] On a ticket asking for `net-extra` and `registries`, Approve
+      `net-extra`, then remove `registries` (`board ticket edit <KEY>
+      --no-permission registries`): no `elevation` item comes back, and the
+      run starts with `net-extra`. On another, adding a set after Approve
+      brings the item back. `[M16-b]`
 - [ ] The review run's sandbox mounts the worktree read-only: writing a
       file there fails, and it submits its `review.json` from its scratch
       folder. A ticket asking for `net-extra` doesn't give its review run
@@ -846,7 +857,10 @@ and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
       for `net-extra` gets an `elevation` item that offers only Refuse, and
       `board permissions approve` answers `needs_sandbox`; a ticket without
       elevations runs, and its Runs tab shows its sets as "unenforced".
-      Screenshots attached. `[M16-c]`
+      A run granted `net-extra` that was stopped while the implementer
+      still used omac: after the switch, `board run restart` answers
+      `needs_sandbox` and nothing starts. Screenshots
+      attached. `[M16-c]`
 
 ## M17: Account pool and model routing
 

@@ -1673,8 +1673,11 @@ Rules:
   `reason`. A bare name (`permissions: [registries]`, as a hand edit may
   write it) is asked by `human`. A name the config doesn't define makes the
   ticket's runs wait with the reason "unknown permission set", and the
-  engine's status names the ticket. A run token can't change an existing
-  ticket's field; it may set it on a ticket it discovers (§7.12, §9.2).
+  engine's status names the ticket. A run token never grants a set and
+  never removes a request. It may set the field on a ticket it discovers
+  (§9.2), and add requests to its own ticket only through
+  `POST /v1/tickets/:key/permissions/request` (§7.12); it can't otherwise
+  change an existing ticket's field.
 - The section `## Acceptance criteria` is what the reviewer checks against
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
@@ -3088,26 +3091,43 @@ any other, whoever asked. Any other set the ticket asks for is an
 - **Approve** grants those sets to the ticket's next implementation run
   only. The engine keeps the grant in `runtime/grants.json` (§5.1) until
   that run starts, and the run records it (§5.3): the sets, that the
-  person approved them, when, and who had asked. A grant lapses when the
-  ticket's requests change before the run starts, or when the ticket
+  person approved them, when, and who had asked. Only an added request
+  cancels a grant: a set added to the ticket's `permissions` before the run
+  starts makes the whole grant lapse, and the `elevation` item comes back
+  for every set that needs sign-off. Removing a set (Refuse of some sets,
+  `board ticket edit --no-permission`, the views or the file) keeps the
+  grant for the sets that remain. A grant also lapses when the ticket
   leaves its state for a `done` or `cancelled` one.
 - **Refuse** removes the refused sets from the ticket's `permissions` (in
-  its history, by `human`). The ticket then runs with what remains, the
-  default and its pre-approved sets, on the next dispatcher pass; to keep
+  its history, by `human`). The ticket then runs with what remains (the
+  default, its pre-approved sets and any set already approved for its next
+  run, whose grant stays) on the next dispatcher pass; to keep
   agents off it instead, the person sets `agent: never`.
 - Every run asks again: a rework run, a fix run (§8.5) and a later run after
   a take over each need their own sign-off. Two runs continue one run's
   work and keep its grant: a hand-off after a usage limit (§7.11), which
   starts without the person, and the person's own **restart** (§7.8),
   which counts as the sign-off (the views' confirmation names the sets it
-  grants again; `board run restart` prints them).
+  grants again; `board run restart` prints them). Both keep only the
+  elevated sets the ticket still asks for.
+- A grant never outlives the sandbox. If the profile's effective `sandbox`
+  is `"none"` (§7.9, §7.11; changed since the grant, an elevated setting,
+  §12.5) when a run with an elevated set would start, the engine refuses
+  to start it and never drops the sets silently: a restart answers 409
+  `needs_sandbox` and ends nothing; a hand-off doesn't start, its stopped
+  run gets its `agent_stopped` item (§7.8), the grant lapses, and the
+  `elevation` item comes back offering only Refuse (below); the run after
+  an Approve doesn't start either, its grant lapsing the same way. Refuse
+  then lets the ticket run without the sets.
 - A run's sets never change while it runs.
 
 **An agent that finds it needs more.** An implementation run can ask for
 sets for its own ticket with `board permissions request <set>…
 --reason "<why>"` (through `board-bridge` in a sandbox, §7.9). The built-in
 template tells the agent to commit its work first and that the request
-ends its run. The engine records the request on the ticket
+ends its run. This is the only way a run token changes its own ticket's
+`permissions` (§5.2): it adds requests, never grants or removes one. The
+engine records the request on the ticket
 (`by: agent:<run>`, with the reason), then ends the run as for a hand-off
 (§7.11): its agent is killed and the run ends as `stopped`, recording
 `elevation_requested`, without an `agent_stopped` item: the `elevation`
@@ -4500,7 +4520,7 @@ set without sign-off, whoever asks for it, agents included.
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
-| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8) |
+| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose profile now runs with `sandbox = "none"` is a 409 `needs_sandbox` (§7.12) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
@@ -4510,7 +4530,7 @@ set without sign-off, whoever asks for it, agents included.
 | `POST /v1/accounts/:name/clear` | Human token only: clear an account's usage-limit mark (§7.11) |
 | `GET /v1/permissions` | Human token only: the permission sets, `default` and `readonly` included, each with what it adds and the projects that pre-approve it (§7.12) |
 | `POST /v1/tickets/:key/permissions/approve` / `refuse` | Human token only: sign off the ticket's elevation for its next run, or refuse it, `{ "sets": [...] }` (default: every set that needs sign-off); a set the ticket doesn't ask for is refused with 400 `not_requested`, an approval without a sandboxed profile with 409 `needs_sandbox` (§7.12) |
-| `POST /v1/tickets/:key/permissions/request` | Run token of the ticket's implementation run: `{ "sets": [...], "reason": "…" }`; records the request and, unless every set is already granted to the run, ends it (§7.12) |
+| `POST /v1/tickets/:key/permissions/request` | Run token of the ticket's implementation run: `{ "sets": [...], "reason": "…" }`; adds the sets to the ticket's requests (never grants or removes one; the only way a run token changes its own ticket's `permissions`, §5.2) and, unless every set is already granted to the run, ends it (§7.12) |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `POST /v1/drafts` | Run token of a planning run: submit its draft (`board draft submit`) |
@@ -5093,7 +5113,7 @@ script. The mapping:
 | Someone merges a ticket's work without review | Merging under `pr` follows the forge's own rules (required checks, approvals); the board turns auto-merge on only after the person's approval, or a passing review its policy lets close the ticket (§8.4, §8.5) |
 | A stolen human token or web session rewrites the settings: an agent profile's `argv` runs any command on every worker; a node's `runtime` or `engine_url`, or `public_url`, sends runs (and their run tokens) elsewhere | Not elevated: the human token or a session already gives shell access to every worker (it starts agents and types into their terminals, §7.10), so these settings add no reach, and `confirm` (§12.5) guards against mistakes, not theft: a thief sends it too. The token and session are protected instead (the rows above, §13.2). Every settings change is committed to the data folder's history as `human` with its diff (§12.5), so it can be seen and undone; run tokens sent elsewhere are short-lived and scoped to their run |
 | A forged or tampered release is installed by the self-update | Only releases signed by a key compiled into the binary are installed, checked before the binary is run; any mismatch refuses the release and raises an item, never retrying with a weaker check; only newer versions are installed by themselves; a new version that isn't healthy is rolled back (§4.6) |
-| An agent widens its own permissions: asks for network, secrets or push, directly or through a ticket it discovers or drafts | Runs get only `default` (or `readonly`) and the sets their project pre-approves; anything else waits for the person's sign-off, which names who asked, and holds for one run; accepting a triaged ticket or a draft grants nothing; agents can only ask for sets the person defined, never write the config, a ticket's `permissions` or a pre-approval; review runs are always read-only (§7.12) |
+| An agent widens its own permissions: asks for network, secrets or push, directly or through a ticket it discovers or drafts | Runs get only `default` (or `readonly`) and the sets their project pre-approves; anything else waits for the person's sign-off, which names who asked, and holds for one run; accepting a triaged ticket or a draft grants nothing; agents can only ask for sets the person defined, never write the config, a grant or a pre-approval; a run token adds requests (never grants, never removals) to its own ticket only through `POST /v1/tickets/:key/permissions/request`, and sets them only on a ticket it discovers (§5.2); review runs are always read-only (§7.12) |
 | An elevated set runs without a sandbox to hold it | With `sandbox = "none"` an elevation can't be approved, and the default and pre-approved sets are shown as unenforced; only omac enforces a set (§7.12) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 

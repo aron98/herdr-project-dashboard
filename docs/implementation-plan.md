@@ -563,7 +563,8 @@ confirmation of spec §12.5 and the parity table), so it starts after both.
 - Engine and views: the `elevation` inbox item, approve and refuse
   (`POST /v1/tickets/:key/permissions/approve` and `refuse`, `board
   permissions approve | refuse`), grants kept in `runtime/grants.json` until
-  their run starts; requests from discovered tickets, drafts and
+  their run starts, cancelled only by an added request (removing a set keeps
+  the grant for the rest); requests from discovered tickets, drafts and
   `board permissions request` through `board-bridge` (its sixth operation),
   which ends the run and continues it after approval with `{{elevation}}`,
   added with `{{permissions}}` to the template placeholders and the
@@ -577,7 +578,8 @@ confirmation of spec §12.5 and the parity table), so it starts after both.
   `{{board.submit}}` and the built-in `review` and `plan` templates changed
   to match; the omac-herdr version and each set's skills
   in validation and the node check; elevations refused with
-  `sandbox = "none"` (M16.4).
+  `sandbox = "none"`, also a restart, hand-off or approved run whose
+  profile's sandbox became `"none"` after the grant (M16.4).
 - End-to-end on real sandboxed agents (M16.5).
 
 **Done when:** (a) a ticket dispatches with its project's default (mostly
