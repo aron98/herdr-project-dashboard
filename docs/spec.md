@@ -4014,7 +4014,7 @@ the views are another way to write them (D102).
   edits of those settings). When none of the settings being edited changed
   (the change elsewhere touched others), there is nothing to choose: the
   view sends the same edits again on the new version without asking, since
-  the change it showed is the same (D?). Settings nobody is editing follow
+  the change it showed is the same (D117). Settings nobody is editing follow
   changes made elsewhere while the view is open (the `settings` and
   `project` changes of the feed, §13.1).
 - Before saving, a view shows the change: every setting that changes, old
