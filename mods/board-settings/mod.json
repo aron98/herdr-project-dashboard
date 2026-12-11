@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "Board settings",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Board: settings",
+      "command": "tab.new",
+      "args": { "name": "Board settings", "mod": "board-settings" },
+      "group": "Board",
+      "words": "settings config nodes profiles agents engine project"
+    }
+  ]
+}
