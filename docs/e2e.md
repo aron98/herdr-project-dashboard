@@ -765,7 +765,8 @@ it to ask the person a question before starting (status `blocked`,
 > **Done when:** (a) a ticket is implemented and reviewed by agents running
 > in omac sandboxes, (b) with the model chosen per profile; (c) the sandbox
 > never contains the run token; (d) a sandboxed agent can't call any engine
-> operation other than the five allowed ones.
+> operation other than the five allowed ones (M16 adds a sixth,
+> `board permissions request`, checked in M16-b).
 
 **Setup:** O. The implementer and reviewer profiles use `sandbox = "omac"`,
 `task = "send"` and different models. `project.toml` as in §3.
@@ -793,6 +794,73 @@ it to ask the person a question before starting (status `blocked`,
       `board-bridge`) raises omac's approval prompt (spec §7.9). Denied, the
       request never reaches the engine. Approved, the engine refuses it as
       unauthenticated, because the sandbox has no token (M12-c). `[M12-d]`
+
+## M16: Permission sets and elevation
+
+> **Done when:** (a) a ticket dispatches with its project's default (mostly
+> read-only) set, and one asking only for pre-approved sets dispatches the
+> same way; (b) a ticket that asks for more, including one an agent created
+> or asked for during its run, waits for the person's sign-off in the inbox
+> before it runs, and the approval is recorded on that run only; (c) the
+> granted set is enforced through the omac sandbox, and an elevation for an
+> unsandboxed profile is refused; (d) review runs are always read-only.
+
+**Setup:** O, with an omac-herdr that has `--sandbox-profile` (spec Q8).
+The global config defines `[permissions.registries]` (the package
+registry's host and its cache folder) and a set `[permissions.net-extra]`
+that allows one more host, `example.org`. The scratch project pre-approves
+`registries` (`[permissions] approved = ["registries"]`). The implementer
+and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
+
+- [ ] `board permissions` lists `default`, `readonly`, `registries` and
+      `net-extra`, and that the scratch project pre-approves `registries`.
+      Changing a set in the settings view asks for confirmation first
+      (spec §12.5). `[M16-a]`
+- [ ] A refined ticket without `permissions` starts at once. Inside its
+      sandbox the agent can write in the worktree but not in the home
+      folder; `curl https://example.org` fails at once, with no omac prompt;
+      the run records `sets: [default]` and `enforced: true`. `[M16-a]`
+- [ ] A ticket asking for `registries` starts without an inbox item; its
+      agent can install a dependency from the registry. `[M16-a]`
+- [ ] A ticket the person gives `net-extra` doesn't start: the inbox shows
+      `elevation` with the ticket, `net-extra` and its host, and "asked by
+      you". After Approve, it starts; its agent reaches `example.org`; the
+      run records the approval. After a rejected review, its rework run
+      waits for sign-off again. `[M16-b]`
+- [ ] Refuse on another such ticket removes `net-extra` from it, and it
+      runs with the default set. `[M16-b]`
+- [ ] An agent told by its ticket to discover a ticket asking for
+      `net-extra` (`board ticket new --discovered-from … --permission
+      net-extra`): the ticket lands in triage; moved to refined, it waits
+      for sign-off, and the item says it was asked by that run. `[M16-b]`
+- [ ] An agent that runs `board permissions request net-extra --reason …`
+      through `board-bridge` ends its run (no `agent_stopped` item); the
+      `elevation` item shows the reason; after Approve a new run continues
+      in the same worktree with the note and reaches `example.org`. `[M16-b]`
+- [ ] From inside the sandbox, `board permissions request` goes through
+      `board-bridge` to `POST /v1/tickets/:key/permissions/request`, and a
+      call to any other operation (a transition, `POST
+      …/permissions/approve`, `PATCH` of the ticket) is still refused by the
+      sidecar. `[M16-b]`
+- [ ] On a ticket asking for `net-extra` and `registries`, Approve
+      `net-extra`, then remove `registries` (`board ticket edit <KEY>
+      --no-permission registries`): no `elevation` item comes back, and the
+      run starts with `net-extra`. On another, adding a set after Approve
+      brings the item back. `[M16-b]`
+- [ ] The review run's sandbox mounts the worktree read-only: writing a
+      file there fails, and it submits its `review.json` from its scratch
+      folder. A ticket asking for `net-extra` doesn't give its review run
+      that host. `[M16-d]`
+- [ ] The omac sandbox profile written for a run on the worker matches its
+      granted sets, and is gone after the run ends. `[M16-c]`
+- [ ] With the implementer switched to `sandbox = "none"`, a ticket asking
+      for `net-extra` gets an `elevation` item that offers only Refuse, and
+      `board permissions approve` answers `needs_sandbox`; a ticket without
+      elevations runs, and its Runs tab shows its sets as "unenforced".
+      A run granted `net-extra` that was stopped while the implementer
+      still used omac: after the switch, `board run restart` answers
+      `needs_sandbox` and nothing starts. Screenshots
+      attached. `[M16-c]`
 
 ## M17: Account pool and model routing
 
@@ -883,6 +951,10 @@ Every **Done when** clause and the items that check it.
 | M12-b | Model chosen per profile | M12 |
 | M12-c | Run token never in the sandbox | M12 |
 | M12-d | Only the five allowed operations | M12 |
+| M16-a | Default set, and pre-approved sets without sign-off | M16 |
+| M16-b | Elevation waits for sign-off, per run, also when an agent asked | M16 |
+| M16-c | Enforced through omac; refused without a sandbox | M16 |
+| M16-d | Review runs read-only | M16 |
 | M17-a | Runs use the first available account, with the tier's model | M17 |
 | M17-b | Limit hit: hand-off in the same worktree, account avoided until reset | M17 |
 | M17-c | `model_family = "different"`: review on another family | M17 |
