@@ -35,7 +35,7 @@ import {
   toggled,
 } from "./board.ts";
 import type { Notice } from "./inbox.ts";
-import { agentPath, homePath, ticketPath, workflowPath } from "./routes.ts";
+import { agentPath, homePath, projectSettingsPath, ticketPath, workflowPath } from "./routes.ts";
 
 /** How far, in px, a press moves before it is a drag (a click otherwise). */
 const DRAG_THRESHOLD = 4;
@@ -293,6 +293,9 @@ function Toolbar({
       )}
       <a class="board-workflow" href={workflowPath(project)}>
         Workflow
+      </a>
+      <a class="board-settings" href={projectSettingsPath(project)}>
+        Settings
       </a>
     </div>
   );

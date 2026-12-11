@@ -11,6 +11,7 @@ import {
   boardPath,
   draftPath,
   homePath,
+  projectSettingsPath,
   type Route,
   SETTINGS_PATH,
   ticketPath,
@@ -112,6 +113,13 @@ export function crumbsFor(route: Route, facts: CrumbFacts = {}): Crumb[] {
         { label: "Agent", href: agentPath(route.run) },
       ];
       break;
+    case "project-settings":
+      trail = [
+        home,
+        project(route.project),
+        { label: "Settings", href: projectSettingsPath(route.project) },
+      ];
+      break;
     case "settings":
       trail = [home, { label: "Settings", href: SETTINGS_PATH }];
       break;
@@ -131,12 +139,13 @@ export function crumbTitle(crumbs: readonly Crumb[]): string {
 
 /**
  * Where the project switcher goes for `project`: the same page of the other
- * project where there is one (its board, workflow or filtered inbox), its
+ * project where there is one (its board, workflow, settings or filtered inbox), its
  * board otherwise.
  */
 export function switchTo(route: Route, project: string): string {
   if (route.page === "home") return homePath(project);
   if (route.page === "workflow") return workflowPath(project);
+  if (route.page === "project-settings") return projectSettingsPath(project);
   return boardPath(project);
 }
 
