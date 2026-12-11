@@ -52,7 +52,7 @@ touched by an agent.
 - Syncing with trackers other than GitHub's issues (Jira, GitLab,
   Bitbucket, Forgejo). Tickets are local; a project on GitHub may be linked
   to its repository's issues (§14), and its tickets are then mirrored there
-  (D?). A ticket's pull request is another matter: the board opens and
+  (D116). A ticket's pull request is another matter: the board opens and
   follows it (§8.5), linked or not.
 - Several people sharing one engine, permissions per person, or team
   features. **One engine serves one person.** Anyone who wants the dashboard
@@ -4888,7 +4888,7 @@ terminal.
 
 ## 14. GitHub issue sync
 
-A project may be **linked** to a GitHub repository's issues (D?). Its
+A project may be **linked** to a GitHub repository's issues (D116). Its
 tickets are then mirrored as issues there and, in the default direction,
 issues and their changes come back as tickets. The tickets stay in the data
 folder (§5.1) and the engine stays their owner: the workflow, the

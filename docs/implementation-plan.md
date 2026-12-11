@@ -543,7 +543,7 @@ and each change committed to the data folder's history.
 
 **Goal:** a project on GitHub can be linked to its repository's issues, so
 its tickets are mirrored there and, two-way, changes on GitHub come back,
-while the tickets stay local and the engine their owner (spec §14, D?).
+while the tickets stay local and the engine their owner (spec §14, D116).
 
 - Spec: linking, direction, the mapping, comments, changes and conflicts,
   mechanics, security and the room for other trackers (spec §14), the
