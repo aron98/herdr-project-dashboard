@@ -1673,8 +1673,8 @@ Rules:
   `reason`. A bare name (`permissions: [registries]`, as a hand edit may
   write it) is asked by `human`. A name the config doesn't define makes the
   ticket's runs wait with the reason "unknown permission set", and the
-  engine's status names the ticket. A run token can't change the field
-  (§7.12).
+  engine's status names the ticket. A run token can't change an existing
+  ticket's field; it may set it on a ticket it discovers (§7.12, §9.2).
 - The section `## Acceptance criteria` is what the reviewer checks against
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
@@ -2516,12 +2516,12 @@ Spike S4 found what omac compatibility needs:
 | Labels on the run's terminal | ✓ omac-herdr runs inside the terminal herdr-core started, so `board.*` labels stay | None |
 
 **Starting an omac run:** the engine starts
-`omac-herdr start <harness> --workdir <worktree> [--model <model>] [--effort <effort>]`
+`omac-herdr start <harness> --workdir <worktree> [--model <model>] [--effort <effort>] [--profile <omac_profile>] [--sandbox-profile board-<run id>]`
 in the run's terminal, with the same labels and `--no-parent` as any run
-(§7.6). It passes no `--profile`, so omac-herdr's own `default_profile`
-applies, and with `--sandbox-profile board-<run id>`, the omac sandbox
-profile the engine wrote from the run's granted permission sets (§7.12).
-The task is then typed
+(§7.6). `--profile` is the run's account's `omac_profile` (§7.11); without
+one, omac-herdr's own `default_profile` applies. `--sandbox-profile` names
+the omac sandbox profile the engine wrote from the run's granted permission
+sets (§7.12; from M16 on). The task is then typed
 in (`task = "send"`, required for omac profiles). Right before, after the
 ticket moved and before the checkout, the engine checks the run's node for
 what omac runs need (validation, below); a node that lacks it fails the run
@@ -3032,9 +3032,13 @@ Names are lower case letters, digits and `-`. Two names are built in:
   gets, whatever the ticket asks for: the built-in `default` (not the
   person's changes to it) with the worktree and the clone's git folder
   read-only. The run writes its `review.json` or `draft.json` in a
-  scratch folder of the sandbox outside the worktree (`$TMPDIR`), which the
-  built-in templates name. `readonly` can't be configured, and a run
-  never gets more than it: review runs are always read-only.
+  scratch folder outside the worktree: the engine creates one on the node
+  for every review and planning run, whatever its sandbox, sets `$TMPDIR`
+  to it in the run's environment (for an omac run the sandbox profile
+  makes it writable), and removes it when the run ends. `{{board.submit}}`
+  and the built-in templates name the file there
+  (`--file "$TMPDIR/review.json"`, §12.3). `readonly` can't be configured,
+  and a run never gets more than it: review runs are always read-only.
 
 Example:
 
@@ -3212,7 +3216,8 @@ and `board permissions` list the sets (§13.3, §13.4).
    submitted when its ticket leaves the state (the person moved it) is ended
    as `cancelled`, freeing its slot (D73).
 2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
-   `board review submit <KEY> --file review.json`.
+   `board review submit <KEY> --file "$TMPDIR/review.json"`, in the
+   scratch folder outside its read-only worktree (§7.12).
 3. The engine validates it:
    - `verdict` is `pass` or `reject`;
    - `pass` is invalid if any finding is `blocker` or `major`, or any
@@ -3705,7 +3710,8 @@ Details:
   slot. A failure after the run is
   recorded fails it, as for an implementation run (§7.6); so does a
   worker that couldn't reach the engine's loopback address.
-- **The draft:** `board draft submit --file draft.json` posts the file's
+- **The draft:** `board draft submit --file "$TMPDIR/draft.json"` (the
+  run's scratch folder outside its read-only worktree, §7.12) posts the file's
   `{ tickets }` with the run token. Each ticket has `ref` (unique in the
   draft, an id), `type`, `title`, `body` (the description and its
   `## Acceptance criteria`), and optionally `depends_on` (refs, or keys of
@@ -4172,12 +4178,13 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
   which ended to ask for more sets (§7.12), with its own heading, and empty
   otherwise. The built-in templates include both.
 - `{{board.submit}}` is `board submit <KEY> --summary "<one line>"`,
-  `board review submit <KEY> --file review.json` or
-  `board draft submit --file draft.json`.
+  `board review submit <KEY> --file "$TMPDIR/review.json"` or
+  `board draft submit --file "$TMPDIR/draft.json"`.
 - The built-in `review` and `plan` templates show the exact JSON that
   `board review submit` and `board draft submit` take (§8.2, §9.1), with an
-  example, and have the agent write it to an untracked file in its folder
-  (`review.json`, `draft.json`).
+  example, and have the agent write it to `$TMPDIR/review.json` or
+  `$TMPDIR/draft.json`: the run's scratch folder outside its worktree,
+  which is read-only for review and planning runs (§7.12).
 - Spaces inside the braces are allowed. An unknown placeholder makes the
   template invalid; it is found when a run with that template starts, and
   that run fails. Values are put in once: a ticket title containing
@@ -5000,10 +5007,10 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | Command | Web board | Mods |
 |---|---|---|
 | `board project add` | Home: **New project**, under the pulse rows, opens the New project page | Settings view: New project; the board's project list |
-| `board ticket new` | Board: New ticket | Board: New ticket; palette "Board: new ticket" |
+| `board ticket new` | Board: New ticket (its requested permission sets for `--permission`) | Board: New ticket; palette "Board: new ticket" (the same) |
 | `board ticket show` | Ticket page | Ticket dialog |
 | `board ticket list` | Board: filter | Board: filter |
-| `board ticket edit` | Ticket: Details, Dependencies | Ticket dialog: Details, Dependencies |
+| `board ticket edit` | Ticket: Details (its requested permission sets for `--permission` / `--no-permission`, §7.12), Dependencies | Ticket dialog: Details (the same), Dependencies |
 | `board ticket move` | Board: drag, or the card's **Move to…** | Board: drag |
 | `board plan` | Board: New from prompt | Board: New from prompt; palette "Board: new from prompt" |
 | `board draft show` / `accept` / `discard` | Draft page | Draft view |
@@ -5120,4 +5127,4 @@ script. The mapping:
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
 | Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |
 | Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | **Open: the person decides before M6.11 (#188).** The person asked for a GitHub App whose reviews approve and request changes (#170), which GitHub doesn't allow for the pull request's author, so the spec can't do what was asked as asked. Proposed, and not settled until the person says so: the agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). The alternative: pull requests opened with the person's token, so the App can approve and request changes |
-| Q8 | How does omac-herdr choose omac's sandbox profile for one start? | **Open, settled in M16.4 (#204):** omac-herdr has no such option yet (its `--profile` picks its own profile: helper limits and `auto_approve`). Proposed: `omac-herdr start --sandbox-profile <name>`, passed on to omac's own choice of sandbox profile, contributed to omac-herdr as `--model` was (§7.9, §7.12). If omac itself can't choose a sandbox profile per start, M16.4 waits for that upstream |
+| Q8 | How does omac-herdr choose omac's sandbox profile for one start? | **Open, settled in M16.4 (#204):** omac-herdr has no such option yet (its `--profile` picks its own profile: helper limits and `auto_approve`). Proposed: `omac-herdr start --sandbox-profile <name>`, passed on to omac's own choice of sandbox profile, contributed to omac-herdr as `--model` was (§7.9, §7.12). If omac itself can't choose a sandbox profile per start, M16.4 waits for that upstream. Also unverified: omac's filtered network with its network prompt off (spike S4 only saw network access go through omac's approval prompts) and sandbox profiles chosen per start; M16.4 checks both on omac first (plan §5) |
