@@ -829,6 +829,9 @@ GitHub account, not the person's, can comment on and edit issues there.
 - [ ] A title edited on GitHub by the person, and a label added on the
       board, reach the other side within a poll, committed as
       `github:<login>` on the board. `[M15-b]`
+- [ ] A body edited on GitHub by the person (twice between two polls)
+      reaches the ticket within a poll, committed as `github:<login>`,
+      with no `sync_refused` item. `[M15-b]`
 - [ ] A comment on the issue appears in the ticket's `## Comments`; an
       entry the person adds there is posted on the issue; a comment a run
       writes stays local. `[M15-b]`
@@ -846,8 +849,16 @@ GitHub account, not the person's, can comment on and edit issues there.
       dialog. Edits to different lines of the body merge without a
       conflict. `[M15-c]`
 - [ ] The second account's edit of an accepted issue's body, and its
-      `risk:low` label, are put back at once, with a `sync_refused` item;
-      its comment is imported. `[M15-c]`
+      `risk:low` label, are put back at once, with a `sync_refused` item.
+      Its comment is imported as from outside: the views show it set
+      apart, and the next run's `.board/ticket.md` doesn't contain it.
+      `[M15-c]`
+- [ ] Adding `priority:2` on GitHub to an issue that has `priority:1` is
+      refused and the issue keeps one `priority:` label; changing a
+      ticket's priority to 3 on the board removes the issue's `priority:`
+      label. `[M15-c]`
+- [ ] Deleting a quiet linked issue on GitHub raises `sync_unlinked` for
+      its ticket within the hour's sweep. `[M15-e]`
 - [ ] A ticket an agent discovers stays in `triage` with no issue, and its
       Issue line says it waits; moving it to `refined` exports it.
       `[M15-d]`
