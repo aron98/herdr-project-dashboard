@@ -1475,6 +1475,24 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "agents.<name>.model",
+    "file": "both",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "agents.<name>.effort",
+    "file": "both",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "nodes.<name>",
     "file": "global",
     "type": "node",
@@ -1756,6 +1774,13 @@ export const STATE_CATEGORIES = deepFreeze([
   "done",
   "cancelled"
 ]);
+export const TAKES_EFFECT_TEXT = deepFreeze({
+  "now": "Takes effect at once.",
+  "new_runs": "For runs that start after the change; runs under way keep what they started with.",
+  "node_check": "The node is checked at once; no run starts on it until the check has answered.",
+  "restart": "At the next start of the engine.",
+  "never": "Can't change."
+});
 export const TASK_DELIVERIES = deepFreeze([
   "argv",
   "send"
