@@ -49,11 +49,11 @@ touched by an agent.
 
 ### 1.2 Non-goals
 
-- Syncing with external trackers (GitHub, Jira, GitLab, Bitbucket). Tickets are
-  local. Their format is **compatible with GitHub's issue model** (§14), so
-  they can be exported without loss, but no sync is built. A ticket's
-  pull request is another matter: the board opens and follows it (§8.5),
-  but the ticket stays local.
+- Syncing with trackers other than GitHub's issues (Jira, GitLab,
+  Bitbucket, Forgejo). Tickets are local; a project on GitHub may be linked
+  to its repository's issues (§14), and its tickets are then mirrored there
+  (D?). A ticket's pull request is another matter: the board opens and
+  follows it (§8.5), linked or not.
 - Several people sharing one engine, permissions per person, or team
   features. **One engine serves one person.** Anyone who wants the dashboard
   runs their own engine on their own nodes.
@@ -86,6 +86,7 @@ touched by an agent.
 | **Forge** | Where a project's repository is hosted and its pull requests live, such as GitHub (§8.6). |
 | **Pull request** | Under `[integrate] mode = "pr"`, the one the engine keeps for a ticket's branch, which the ticket's life follows (§8.5). |
 | **Fix request** | A failing required check or a conflict on a ticket's pull request, which sends it back for a rework run (§8.5). |
+| **Linked project** | A project whose tickets are mirrored as issues of a GitHub repository (§14). |
 | **Pulse** | The always-visible, at-a-glance status (edge drawer and Dock badge). |
 
 ---
@@ -182,6 +183,10 @@ line: glyph, ticket key, title, why it is here, and age.
 | `schedule_skipped` | `⏲` | A recurring run was skipped because the previous ticket is open |
 | `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
 | `accounts_exhausted` | `⏸` | Runs, hand-offs or ready tickets wait because no account of the pool fits until the earliest reset (§7.11) |
+| `sync_conflict` | `⇋` | A field of the ticket was changed both on the board and on GitHub; it waits for the person's choice (§14.5) |
+| `sync_refused` | `⊘` | A change from GitHub wasn't taken: made by someone not in `people`, or refused by the workflow or the ticket's rules; the issue got the board's value back (§14.5) |
+| `sync_failed` | `⇣` | A project's issue sync fails (an unreachable or refusing GitHub, an invalid sync record) and is being tried again (§14.6) |
+| `sync_unlinked` | `⊖` | The ticket's issue was deleted or transferred; the ticket stays, unlinked (§14.5; informational) |
 | `update_available` | `⇡` | A newer release this engine doesn't install by itself (§4.6; informational) |
 | `update_failed` | `↯` | A release was refused, checks kept failing, or an update was rolled back (§4.6) |
 | `update_done` | `↥` | The engine runs a new version after an update (§4.6; informational) |
@@ -192,7 +197,11 @@ Actions per item:
   it shows its details under the item instead (the versions, the reason,
   the command to run and, after a rollback across a migration, the branch),
   and the web board opens the Settings page, which shows the engine's
-  update state. An `accounts_exhausted` item has no ticket either: it shows
+  update state. A `sync_failed` item has a project but no ticket: it opens
+  the project's settings on its issue sync (§3.1 Settings view, §3.4). A
+  `sync_conflict` item shows each waiting field with both values (the body
+  as a diff) and **Keep board's** and **Take GitHub's** per field (§14.5).
+  An `accounts_exhausted` item has no ticket either: it shows
   under the item the earliest reset and what waits, each ticket's key and
   title and whether it waits to start or for a hand-off (§7.11), each
   opening its ticket, and a waiting planning run with Cancel run; the web
@@ -250,7 +259,9 @@ No parent     │ ...
   acceptance criteria (§5.2), and, under `pr` (§8.5), a pull request badge:
   its number, `draft`, `ready` or `merged`, and its checks (`✓` passing,
   `✕` failing, `…` pending), with `conflict` or `blocked` when it can't
-  merge. Clicking the badge opens the pull request in the browser. Blocked
+  merge. Clicking the badge opens the pull request in the browser. In a
+  project linked to GitHub's issues (§14), an issue badge, `#<number>`,
+  marked while a field waits on a conflict, opens the issue. Blocked
   cards are dimmed.
 
 | Glyph | Card state |
@@ -308,7 +319,11 @@ Tabs:
    ready, auto-merge, each required check with its state and link, and its
    merge state (mergeable, behind, conflict, blocked and why, merged or
    closed), with when the engine last polled it and a step that is failing
-   (`pr_failed`).
+   (`pr_failed`). In a linked project (§14), an **Issue** line shows the
+   issue's link, when it was last synced, waiting conflicts with Keep
+   board's and Take GitHub's, the relationships with issues outside the
+   repository, and, for a discovered ticket in triage, that it becomes an
+   issue once accepted; a label the sync keeps local is marked.
 2. **Dependencies**: a small graph of what this ticket depends on and what
    depends on it, with their states, and its children; `depends_on` is
    edited here. Clicking a ticket in the graph shows it in the dialog.
@@ -467,7 +482,10 @@ Its pages, in a side list:
   pool it says so and offers **Add account**.
 - **Projects:** each project's settings (§12.2), its profiles (effective,
   with where each comes from, **Override for this project** and **Remove
-  override**), and **New project**.
+  override**), its **Issue sync** (§14: the linked repository, direction
+  and other `[sync]` settings, the status, progress, last poll and last
+  error, the waiting conflicts, **Link** with a dry run first, **Sync
+  now** and **Unlink**), and **New project**.
 
 Every page follows §12.5: fields validated by the engine as they are
 edited (`dry_run`), the settings that stay in files shown read-only with
@@ -493,7 +511,8 @@ problems show under the fields. The new project's board opens.
   an open inbox view posts them too, and each goes out once.
 - Notifications are sent for new inbox items of kinds `human_review`,
   `agent_blocked`, `agent_stopped`, `review_exhausted`, `due`, `pr_closed`,
-  `pr_blocked`, `update_failed` (§4.6) and `accounts_exhausted` (§7.11).
+  `pr_blocked`, `sync_conflict` (§14.5), `update_failed` (§4.6) and
+  `accounts_exhausted` (§7.11).
   `accounts_exhausted` is one item for the pool, so it toasts when it
   appears, not again for each further run or ticket that waits while it is
   open. The other kinds are only counted.
@@ -556,7 +575,7 @@ the same private network as the API (§13.1).
 | **New ticket** | An empty ticket's Details and Dependencies, with Create | Ticket dialog on a new ticket |
 | **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs (with Restart, Take over, Cancel run), History | Ticket mod |
 | **Schedules** | The project's schedules, with enable and disable, New schedule, and the schedule editor (Save, Delete) | Schedules view |
-| **Project settings** | The project's settings and profiles (§12.5) | Settings view, Projects |
+| **Project settings** | The project's settings and profiles (§12.5), and its issue sync (§14) with Link, Sync now and Unlink | Settings view, Projects |
 | **New project** | The settings `board project add` takes and the clones, with Create | Settings view, New project |
 | **Draft** | A breakdown proposal as a checkbox tree, with Accept and Discard (§9.1) | Draft view |
 | **Agent** | The agent's terminal through the attach WebSocket (§7.10), full screen, with a key bar on phones (Esc, Tab, Ctrl, arrows, Enter) | "Go to agent" |
@@ -658,7 +677,9 @@ large screen; the web shows the same graph to look at.
 - **Pull request:** under `pr` (§8.5), the Ticket page shows the pull
   request as the dialog's Details do (§3.1): its link, draft or ready,
   auto-merge, the required checks and the merge state, live from the
-  change feed; the board's cards carry its badge.
+  change feed; the board's cards carry its badge. In a linked project the
+  Ticket page shows the issue as the dialog's Issue line does (§3.1), and
+  the cards carry the issue badge.
 - **Markdown:** ticket bodies, review comments and finding details are
   drawn as markdown without raw HTML. Only the first 100 000 characters of
   a text are read as markdown, and quotes, lists and inline spans nest at
@@ -1590,12 +1611,14 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── prs.json                  each ticket's pull request as last seen (§8.5)
     ├── attach.jsonl              attach sessions: who, which run, when, how long (§7.10)
     ├── accounts.json             accounts marked unavailable after a usage limit, and until when (§7.11)
+    ├── sync/
+    │   └── dash.json             a linked project's issue sync: each ticket's base and the poll cursor (§14.5)
     └── engine.lock
 ```
 
 `runtime/inbox.json`, `runtime/entered.json`, `runtime/schedules.json` and
-`runtime/prs.json` and `runtime/accounts.json` are the engine's own; one
-that is invalid is reported and never written over (§5.6).
+`runtime/prs.json`, `runtime/accounts.json` and `runtime/sync/` are the
+engine's own; one that is invalid is reported and never written over (§5.6).
 
 Global configuration lives separately, in `~/.config/herdr-board/`:
 `config.toml` (§12.1) and an optional `workflow.toml` that replaces the
@@ -1623,7 +1646,7 @@ not_before: 2026-12-05 # optional
 due: 2026-12-20        # optional
 schedule: weekly-deps  # set when a schedule created it
 discovered_from: DASH-39  # set when an agent discovered it
-external: null         # reserved: { adapter: github, id: 123, url: … } (§14)
+external: { adapter: github, repo: aron98/herdr-project-dashboard, number: 123, url: "https://github.com/aron98/herdr-project-dashboard/issues/123" }  # set by the issue sync (§14)
 created: 2026-11-29T16:40:00Z
 updated: 2026-11-29T17:02:11Z
 ---
@@ -1650,7 +1673,12 @@ Rules:
 - `parent` must refer to a ticket of a higher type: task or bug → story or
   epic; story → epic. Epics have no parent.
 - `depends_on` must not create a cycle. The engine rejects a change that would.
-- Labels are free text. The prefix `node:` is reserved (§7.3).
+- Labels are free text. The prefix `node:` is reserved (§7.3), and in a
+  project linked to GitHub's issues so are `type:`, `priority:`, `risk:`
+  and `status:` (§14.3).
+- `external` is set and removed by the issue sync (§14); the API doesn't
+  change it. A hand edit is taken (it links the ticket to another issue of
+  the linked repository) when it names an issue no other ticket names.
 - The section `## Acceptance criteria` is what the reviewer checks against
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
@@ -1879,7 +1907,8 @@ Update all direct dependencies to their latest minor versions…
   project it keeps from loading says so.
 - Changes are committed automatically, batched: at most one commit per 30 s
   (configurable). The commit message lists the tickets that changed and who
-  changed them (`human`, `agent:<run>`, `system`), for example
+  changed them (`human`, `agent:<run>`, `system`, or `github:<login>` for a
+  change the issue sync brought from GitHub, §14.5), for example
   `Update DASH-7, DASH-42` followed by lines such as `DASH-42: agent:r-12,
   manual`; a change to another file (settings, workflow) is listed by its
   path. A review or key-counter change counts as its ticket's. The engine
@@ -3167,7 +3196,8 @@ into `base_branch`, and the engine moves it along with the ticket:
   someone joins the two on the forge or resets the branch there.
 - **Title and body:** the title is `<KEY>: <title>`. The body holds the
   ticket's body, its acceptance criteria as a checklist, the summary of the
-  latest submission, and a last line `herdr-board: <KEY>`. The engine
+  latest submission, in a linked project (§14) a line `Closes #<n>` naming
+  the ticket's issue, and a last line `herdr-board: <KEY>`. The engine
   writes both at each submission; an edit made on the forge in between is
   replaced.
 - **Finding it again:** the engine keeps the ticket's pull request in
@@ -3422,8 +3452,9 @@ requests come from the App, not from the person's account.
   and write) and Metadata (read); optionally Actions (read), for job logs
   in fix requests, and Workflows (read and write), for pushing changes to
   `.github/workflows` (a push that changes them is refused without it, and
-  reported as `pr_failed`). It is installed on every repository of a
-  project in `pr` mode. The repository should allow auto-merge (otherwise
+  reported as `pr_failed`); and Issues (read and write) for a project
+  linked to GitHub's issues (§14.1). It is installed on every repository of a
+  project in `pr` mode, and on every linked one. The repository should allow auto-merge (otherwise
   the engine merges, above) and the `merge_method` the project uses.
 - **Its private key** lives on the control node only: a file named by
   `[github] private_key_file` (§12.1), mode `0600`, never in the data
@@ -3615,6 +3646,7 @@ cause is resolved:
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a ticket, giving the earliest reset and how many wait | Something waits for an account |
+| `sync_conflict` | A field of a linked ticket changed on both sides, waiting (§14.5) | A field of the ticket still waits |
 
 The other kinds come from events the files can't show afterwards: a
 workflow change moved a ticket (`state_removed`), a merge failed
@@ -3623,7 +3655,9 @@ ticket was closed without human review (`auto_done`), no node could take a
 ticket's run (`agent_stopped`, §7.3), and the ticket's pull request was
 closed (`pr_closed`), can't merge (`pr_blocked`), has a step that fails
 (`pr_failed`) or was merged although the ticket is cancelled (`pr_merged`,
-§8.5). For these the engine records a **notice** in
+§8.5), or the issue sync refused a change from GitHub (`sync_refused`),
+fails (`sync_failed`) or lost a ticket's issue (`sync_unlinked`, §14). For
+these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was
 raised (D40). Its item is open while the ticket has stayed in that state
 since then, judged by when the ticket entered its current state, so leaving
@@ -3641,7 +3675,11 @@ history), the ticket's `updated` time stands in. A `schedule_skipped` item is op
 open ticket isn't done or cancelled. A `pr_failed` item is open while the step it
 names still fails, and a `pr_blocked` item while the ticket stays in its
 state and its pull request still can't merge for that reason (§8.5); a
-ticket's newer `pr_failed` or `pr_blocked` notice replaces its earlier one. Each notice is its own item, so
+ticket's newer `pr_failed` or `pr_blocked` notice replaces its earlier one.
+A `sync_failed` notice has a project but no ticket: it is open while the
+project's sync still fails, and a newer one replaces it. `sync_refused` and
+`sync_unlinked` notices are informational: open until dismissed, and a
+ticket's newer `sync_refused` notice replaces its earlier one. Each notice is its own item, so
 dismissing one doesn't hide a later one of the same kind. The engine drops a
 notice once it is resolved, and the notice of a deleted ticket (its file is
 gone): keys are never reused (§5.2), so it can never hold again. A notice
@@ -3660,8 +3698,9 @@ Items are sorted by:
 1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
    `pr_closed` 80, `pr_blocked` 75, `agent_stopped` 70, `state_removed` 70,
    `integration_failed` 70, `pr_failed` 70, `pr_merged` 70,
-   `accounts_exhausted` 65, `due` 60, `draft` 50, `triage` 40,
-   `update_failed` 30, `update_available` 10, `schedule_skipped` 10,
+   `sync_conflict` 75, `sync_failed` 70, `accounts_exhausted` 65, `due` 60,
+   `draft` 50, `triage` 40, `sync_refused` 30, `update_failed` 30,
+   `sync_unlinked` 10, `update_available` 10, `schedule_skipped` 10,
    `auto_done` 5, `update_done` 1;
 2. the ticket's unblock count (§7.2), highest first;
 3. age, oldest first: `human_review`, `review_exhausted` and `triage` are as
@@ -3678,7 +3717,7 @@ names it in `run`, its kind (`implement`, `review` or `plan`) in
 
 The weights are configurable (`[inbox.weights]`). An item's `rank` is its
 kind's weight; items without a ticket (drafts, planning runs, updates,
-`accounts_exhausted`) have an unblock count of 0.
+`accounts_exhausted`, `sync_failed`) have an unblock count of 0.
 
 ---
 
@@ -3745,7 +3784,7 @@ git_author = "Board Agent <agent@example.com>"  # optional: runs' git identity h
 app_id = 123456
 private_key_file = "~/.config/herdr-board/github-app.pem"  # mode 0600, on the control node only
 # person_token_file = "~/.config/herdr-board/github-person-token"  # optional: the person's decisions posted as the person (§8.5, Q7)
-poll_interval = "60s"           # how often open pull requests are read (§8.5)
+poll_interval = "60s"           # how often open pull requests (§8.5) and linked repositories' issues (§14.6) are read
 
 [inbox.weights]
 agent_blocked = 100
@@ -3877,6 +3916,16 @@ merge_method = "squash"         # pr: squash (the default) | merge | rebase
 max_fix_runs = 2                # pr: fix runs from failing checks or conflicts before the person is asked (§8.5)
 push_base = false               # merge: also push the squash commit to the remote's base_branch
 
+[sync]                          # optional: the project linked to GitHub's issues (§14); written by board sync link
+forge = "github"                # the issue adapter (§14.8); github is the only one, and the default
+repo = "aron98/herdr-project-dashboard"  # owner/name on github.com; default: repo, when on github.com
+direction = "two_way"           # two_way | export (§14.2)
+status = "label"                # label | project | none: how the ticket's state shows on the issue (§14.3)
+# project = "https://github.com/orgs/example/projects/3"  # status = "project": an organization's project
+people = ["octocat"]            # the person's GitHub logins: only their changes on GitHub are taken (§14.5)
+comments = true                 # mirror comments (§14.4)
+export_closed = false           # also export closed tickets that were never on GitHub (§14.5)
+
 [cleanup]
 terminals = "at_close"          # the default: a closed ticket's finished terminals go at once; "with_worktrees" keeps them for keep_worktrees (§6.3)
 
@@ -3962,8 +4011,8 @@ and wait a second before reconnecting.
 The global settings (§12.1: the engine's own, `[review]`, `[inbox.weights]`,
 the nodes, the agent profiles, and the accounts, `[pool]` and `[tiers.*]`
 of §7.11) and each project's settings (§12.2,
-`[integrate]`, `[review]`, `[cleanup]`, the clones and the project's
-profiles included) can be read and edited in the web board (§3.4) and the
+`[integrate]`, `[review]`, `[cleanup]`, `[sync]` (§14), the clones and
+the project's profiles included) can be read and edited in the web board (§3.4) and the
 mods (§3.1), through the API (§13.3). The files stay the source of truth:
 the views are another way to write them (D102).
 
@@ -4026,6 +4075,7 @@ the views are another way to write them (D102).
 | `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
 | Agent profiles, the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
+| A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1); a changed `repo` is refused (`sync_relink`), and a hand edit of it is invalid until it is set back or `[sync]` removed. |
 | `allow_public_bind` | At the next start of the engine. |
 | `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
 | A project's `slug` and `key_prefix` | Never: they can't change (below). |
@@ -4087,12 +4137,17 @@ sent, and the engine refuses them without it (`confirm`, §13.3):
 (setting it, or removing a project's profile so the global one applies).
 Adding a profile counts as a change when its effective `sandbox` is
 `"none"` (set so, or left out); adding one with `sandbox = "omac"` needs no
-confirmation.
+confirmation. So are linking a project to a public repository's issues and
+adding a login to a project's `[sync] people` (§14.1, §14.5): the first
+publishes the tickets, the second lets that account change tickets from
+GitHub.
 The permission sets planned for milestone M16 (issue #200; not yet in
 the implementation plan) join this list when they exist. The view's
 confirmation says what the setting allows: a public bind exposes the
 engine beyond the private network (§13.1, §15); a profile without a sandbox
-runs its agents with the node user's full access (§7.9).
+runs its agents with the node user's full access (§7.9); a public link
+puts the tickets' titles, bodies and comments on the internet, and a login
+in `people` may change tickets' text, risk and state (§14).
 
 ---
 
@@ -4254,6 +4309,9 @@ runs its agents with the node user's full access (§7.9).
 | `GET /v1/accounts` | The account pool in order: each account's provider, kind, harness, family, mark (until when, why, which run) and running runs, without its `env` values (§7.11) |
 | `POST /v1/accounts/:name/clear` | Human token only: clear an account's usage-limit mark (§7.11) |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
+| `GET /v1/projects/:slug/sync` | Human token only: the project's issue sync status (§14) |
+| `POST /v1/projects/:slug/sync/link` / `unlink` / `now` | Human token only: link the project to a GitHub repository's issues, unlink it, sync it now (§14.1) |
+| `POST /v1/tickets/:key/sync/resolve` | Human token only: settle a waiting conflict, `{ "field": "title", "take": "board" \| "github" }` (§14.5) |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
 | `POST /v1/drafts` | Run token of a planning run: submit its draft (`board draft submit`) |
 | `GET /v1/drafts/:id` / `POST /v1/drafts/:id/accept` / `DELETE` | Drafts |
@@ -4472,6 +4530,36 @@ with the author `human`:
   `not_cancellable`; taking over in a workflow without a state to go back to
   a 409 `no_target`; a terminal that can't be killed a 503
   `node_unavailable`.
+- Issue sync (§14): `GET /v1/projects/:slug/sync` answers `{ sync }`:
+  `linked`, the `[sync]` settings, `state` (`off`, `linking`, `idle`,
+  `syncing`, `waiting` for the rate budget with until when, or `failing`
+  with the error), the link's `progress` (`{ imported, exported, total }`),
+  `last_poll`, `next_poll`, and the counts of linked tickets, waiting
+  conflicts and tickets waiting on an invalid file. `POST
+  /v1/projects/:slug/sync/link` takes the `[sync]` settings (all optional,
+  §12.2) with `import` (`open`, `all` or `none`), `into` (a `todo` state),
+  `dry_run` and `confirm`, writes `[sync]` and answers `202 { sync }` with
+  the link under way, or, with `dry_run`, `{ would }` with the counts to
+  import, export and match. A project already linked is a 409
+  `already_linked`; a repository another project links a 409
+  `sync_repo_taken`; a missing App, installation or permission, or an
+  organization's project the App can't read, a 409 `sync_unavailable` with
+  what is missing; no `people` for a repository an organization owns a
+  400 `invalid_settings`; a public repository without `confirm` a 409
+  `confirmation_required` (§12.5); an `into` that isn't a `todo` state a
+  400 `invalid_settings`. `POST /v1/projects/:slug/sync/unlink` removes
+  `[sync]` and answers `{ sync }`. `POST /v1/projects/:slug/sync/now`
+  takes an optional `{ export: [keys] }`, to export again tickets whose
+  issue is gone (§14.5), and answers `202 { sync }`; on a project that
+  isn't linked it is a 409 `not_linked`. `POST /v1/tickets/:key/sync/resolve`
+  answers `{ ticket }` once the chosen value is written; a field that
+  doesn't wait is a 409 `no_conflict`, and taking GitHub's state when the
+  workflow refuses that transition a 409 `transition_refused` with its
+  reasons. `GET /v1/tickets/:key` gives a linked ticket's `sync`: `{ issue:
+  { number, url }, last_synced, conflicts: [{ field, board, github }],
+  outside: [urls], held }`, `held` saying that a discovered ticket waits
+  in triage before it is exported. A `PATCH` of `external` is a 400
+  `invalid_ticket`.
 - Planning runs and drafts (§9.1): `POST /v1/projects/:slug/plan` takes
   `{ prompt }` (not blank) and answers `201 { run }`, a run that failed to
   start included (its `state` and `error` say so); a full project or node
@@ -4687,7 +4775,9 @@ edit | enable | disable | delete`, `board inbox [dismiss]`,
 `board engine start | status | install | move | update`,
 `board nodes add | check | connect | setup`, `board setup`, `board attach`,
 `board run restart | cancel | take-over`, `board accounts`,
-`board accounts clear <name>`, `board token rotate`, `board doctor`,
+`board accounts clear <name>`,
+`board sync status | link | unlink | now | resolve`,
+`board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
 All commands support `--json`, which prints the API's answer (or its error
 body) as JSON, and `--help` (or `-h`), which prints the command's or
@@ -4704,8 +4794,18 @@ is at hand; a ticket's key stands for its latest implementation run. A
 refusal is printed with its reason and code, and exits with 1.
 `board accounts` lists the account pool as `GET /v1/accounts` gives it
 (§7.11), and `board accounts clear <name>` clears an account's mark.
-No `board` command writes settings: they are edited in the views or in the
-files (§12.5). A client that writes a project's settings with the bare
+`board sync status [<project>]` prints each linked project's sync status
+(§14); `board sync link <project> [--repo <owner>/<name>] [--direction
+two_way|export] [--status label|project|none] [--project <url>] [--people
+<login,…>] [--no-comments] [--import open|all|none] [--into <state>]
+[--dry-run] [--yes]` links it (`--yes` confirms a public repository;
+without it, the CLI asks on a terminal and refuses otherwise); `board sync
+unlink <project>` and `board sync now <project> [--export <KEY>…]` unlink
+and sync now; `board sync resolve <KEY> <field> --take board|github`
+settles a conflict. These are the only `board` commands that write
+settings (`[sync]`).
+No other `board` command writes settings: they are edited in the views or
+in the files (§12.5). A client that writes a project's settings with the bare
 merge patch (§13.3) can't confirm an elevated setting; it sends `{ patch,
 confirm }` for that, as the views do, and a 409 `confirmation_required`
 names what to put in `confirm`.
@@ -4758,6 +4858,9 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board workflow validate <project>` | Workflow page: the engine's problems with the workflow, from `/v1/health` | Workflow editor: its validation and the engine's problems |
 | `board engine status` | Settings: Engine | Settings view: Engine; the pulse drawer's connection dot |
 | `board doctor` | Settings: Nodes, each node's problems and warnings, the omac checks included (§7.9), with Check now | Settings view: Nodes, the same |
+| `board sync status` | Project settings: Issue sync; Ticket: the Issue line | Settings view: Projects, Issue sync; ticket dialog: the Issue line |
+| `board sync link` / `unlink` / `now` | Project settings: Issue sync's Link (with its dry run), Unlink and Sync now | Settings view: Projects, Issue sync, the same |
+| `board sync resolve` | Home: the `sync_conflict` item's Keep board's and Take GitHub's; Ticket: the Issue line's | Inbox and the ticket dialog's Issue line: the same |
 
 These have no counterpart in the views, and the parity test (M14) lists
 them as exceptions:
@@ -4783,23 +4886,268 @@ terminal.
 
 ---
 
-## 14. GitHub compatibility
+## 14. GitHub issue sync
 
-No sync of tickets with GitHub's issues is built (§1.2); a ticket's pull
-request is opened and followed by the board (§8.5). The local format still maps onto GitHub
-without loss, so tickets can be exported or moved there by hand or with a
-script. The mapping:
+A project may be **linked** to a GitHub repository's issues (D?). Its
+tickets are then mirrored as issues there and, in the default direction,
+issues and their changes come back as tickets. The tickets stay in the data
+folder (§5.1) and the engine stays their owner: the workflow, the
+dispatcher and the reviews work on the local tickets as before, and the
+sync carries their fields to GitHub and back. A project that isn't linked
+keeps its tickets local only, as every project on another forge does. A
+ticket's pull request (§8.5) doesn't depend on the link: it works with or
+without one.
 
-| Local | GitHub |
+### 14.1 Linking
+
+A project is linked with `board sync link` (§13.4), the Project settings
+page or the settings view (§3.1, §3.4), which write the project's `[sync]`
+table (§12.2):
+
+- **Repository:** `[sync] repo`, `<owner>/<name>` on `github.com`; by
+  default the project's `repo` when that is on `github.com`. The issues may
+  live in another repository than the code. One repository is linked to at
+  most one project: linking one that another project uses is a 409
+  `sync_repo_taken`.
+- **What it needs:** the board's GitHub App (§8.6), installed on the
+  repository with **Issues (read and write)** (and, for `status =
+  "project"`, below, the organization's **Projects (read and write)**).
+  Without it the link is refused with `sync_unavailable`, saying what is
+  missing; `board doctor` checks it for every linked project.
+- **A public repository** makes the tickets' titles, bodies and comments
+  public. Linking one is an elevated setting (§12.5): the view asks, and
+  the engine refuses without `confirm`.
+- **Steps:** linking checks the access, then makes the **first import**
+  and the **first export** (§14.6), and from then on the project is
+  synced. Its progress is the project's sync status (§13.3). A dry run
+  (`--dry-run`, `dry_run`) answers how many issues would be imported,
+  tickets exported and tickets matched to issues, and changes nothing.
+- **Unlinking** (`board sync unlink`) removes `[sync]` and the sync's
+  records (`runtime/sync/<slug>.json`, §5.1). Tickets and issues stay as
+  they are, and the tickets keep `external` (§5.2), so linking the same
+  repository again finds their issues; fields that differ then are handled
+  as after a lost record (§14.5).
+- `[sync] repo` can't be changed while linked (a 409 `sync_relink`):
+  unlink, then link the other repository.
+
+### 14.2 Direction
+
+`[sync] direction`, per project:
+
+| Direction | Behaviour |
 |---|---|
-| `type` | Issue type (Epic, Story, Task, Bug) |
-| `parent` | Sub-issue relationship |
-| `depends_on` | "Blocked by" relationship |
-| `labels` | Labels |
-| `status` | A Projects (v2) single-select field, or a `status:<id>` label |
-| `body` | Issue body |
-| `key` | Kept locally; `external.id` / `external.url` point to the issue |
-| Reviews | Reviews on the ticket's pull request, posted by the board under `pr` (§8.5) |
+| `two_way` (default) | Changes on either side reach the other (§14.5). New issues on GitHub become tickets in triage; comments go both ways (§14.4). |
+| `export` | The board is the source and GitHub a mirror: tickets become issues and the board's changes are written to them; a change made on GitHub to a synced field is replaced by the board's value at the next poll; new issues and GitHub's comments aren't imported. |
+
+There is no one-way import: the workflow moves tickets by itself (agents,
+reviews, merges), so the board always has changes of its own to write, at
+least to the state. The first import of a repository's existing issues
+(§14.6) is a step of linking in either direction.
+
+### 14.3 Mapping
+
+| Ticket | Issue | Notes |
+|---|---|---|
+| `key` | The issue's number in the ticket's `external` (§5.2), and a hidden last line `<!-- herdr-board: DASH-42 -->` in the issue body | Keys and issue numbers are independent: a ticket keeps its key, an imported issue gets the project's next key. The hidden line finds the issue again when `external` is lost; it is never part of the ticket's body |
+| `title` | Title | As it is, without the key |
+| `body` | Body | The ticket's body without its `## Comments` section (§9.2), and the issue body without the hidden line |
+| `type` | The issue type `Epic`, `Story`, `Task` or `Bug` (by name, any case), where the repository's owner is an organization that has it; otherwise a label `type:<type>` | An issue with neither is a `task` |
+| `labels` | Labels | Except `node:` labels, which stay local: they name the person's machines (§7.3). A GitHub label `node:…` isn't imported |
+| `priority` | Label `priority:<n>` (`1` … `4`) | None: the default, 3 |
+| `risk` | Label `risk:<level>` (`low`, `med`, `high`) | None: no risk set |
+| `status` | Open or closed: a ticket in a `done` state is a closed issue (reason *completed*), one in a `cancelled` state closed (*not planned*), any other open. The state itself by `[sync] status`: a label `status:<id>` (`"label"`, the default), a single-select field of a GitHub project whose options are the states' names (`"project"`, with `[sync] project`, the project's address), or nothing (`"none"`) | See below |
+| `parent` | Sub-issue relationship | Within the linked repository |
+| `depends_on` | "Blocked by" relationship (issue dependencies) | Within the linked repository |
+| `## Comments` entries | Issue comments | §14.4 |
+
+- The label prefixes `type:`, `priority:`, `risk:` and `status:` are the
+  board's in a linked project: a local label with one of them stays local,
+  and the views say so on it.
+- **States from GitHub:** an issue closed as *completed* takes the ticket
+  to the workflow's first `done` state, one closed as *not planned* to the
+  first `cancelled` state; a reopened issue goes to the state its
+  `status:` label or project field names, else to the first `todo` state.
+  A changed `status:` label or project field takes the ticket to that
+  state. Each is a transition taken as the actor `human` (§6.2), with its
+  guards, so the workflow decides what GitHub may do; a refused one is a
+  refused change (§14.5).
+- **An issue closed by its pull request** (GitHub closes the issue when a
+  pull request whose body says `Closes` it is merged) isn't a state change
+  from GitHub: the ticket follows its pull request (§8.5). Under `pr` the
+  pull request's body names the issue (`Closes #<n>`, or
+  `Closes <owner>/<name>#<n>` from another repository), so GitHub shows
+  them together.
+- `status = "project"` needs a project owned by an organization: GitHub
+  Apps can't reach a person's own projects. Linking checks that the field
+  has an option for each state and says which are missing; the engine
+  doesn't change the project's fields.
+- **Relationships outside the linked repository** (a sub-issue or blocker
+  in another repository) aren't mirrored; the ticket's sync status lists
+  them. A relationship to an issue that isn't imported yet (a closed issue
+  under `--import open`) imports that issue too, in its closed state.
+- A relationship the board can't hold (a parent of the wrong type, a
+  dependency that makes a cycle, §5.2) is refused (§14.5).
+
+### 14.4 Comments
+
+`[sync] comments` (default `true`):
+
+- **From GitHub** (`two_way`): each issue comment becomes an entry at the
+  end of the ticket's `## Comments` section, as §9.2's entries are: a `###`
+  line with the time, the author's `@login` and a hidden
+  `<!-- github-comment: <id> -->`, then the text quoted with `> `, so
+  nothing in it changes the ticket's own sections or acceptance criteria.
+  A comment edited on GitHub replaces its entry's text.
+- **From the board:** an entry the person adds under `## Comments` (one
+  without the hidden id) is posted as a comment by the board's App, whose
+  first line names the person as its writer, and the entry gets the hidden
+  id. An edit of the entry updates the comment.
+- **Comments written by runs** (a discovered duplicate, §9.2, or a run's
+  comment on its ticket, §13.2) **stay local**: agent text doesn't reach
+  GitHub without the person.
+- A comment or entry deleted on one side isn't deleted on the other.
+- With `comments = false`, nothing is mirrored either way.
+
+### 14.5 Changes and conflicts
+
+The engine keeps, for each linked ticket, the **base**: the value of each
+synced field as both sides last agreed, with the issue's `updated_at` and
+the project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
+
+- **A sync of a ticket** compares, field by field, the ticket, the issue
+  and the base. A field changed on one side only is written to the other;
+  a field changed on both sides to the same value just moves the base.
+- **Labels** are a set: labels added or removed on either side are added
+  or removed on the other, so they never conflict.
+- **The body** is merged line by line against the base (as `git
+  merge-file` does): edits to different lines on the two sides are both
+  kept and written to both sides.
+- **A conflict** is a field changed on both sides to different values (for
+  the body, the same lines). Neither value is written: the ticket keeps the
+  board's value, which the engine and its agents go on using, the issue
+  keeps GitHub's, and the field waits. A `sync_conflict` notice (§11) names
+  the ticket and its waiting fields with both values (the body as a diff).
+  The person chooses per field: **Keep board's**, written to GitHub, or
+  **Take GitHub's**, written to the ticket (a state through the workflow,
+  §14.3). Editing either side to match the other also resolves it. The
+  ticket's other fields go on syncing.
+- **Under `export`** GitHub's side never counts as changed: the board's
+  values are written over it, and nothing conflicts.
+- **Who changed it:** changes from GitHub are taken only from the
+  accounts in `[sync] people`, the person's own GitHub logins (filled in by
+  `board sync link` with the repository owner's login when that is a
+  person, else asked for). From anyone else, the sync takes new issues
+  (into triage, below) and comments, and nothing else: an edit of a synced
+  field by another account (an issue's author editing it after the person
+  accepted it, say) is refused. The issue's timeline says who made each
+  change; a change whose author it doesn't give counts as someone else's,
+  except a project field under `status = "project"`, whose project's own
+  access decides who may change it. The board's App is the board.
+- **A refused change** (by someone not in `people`; a transition the
+  workflow refuses; a parent or dependency the board can't hold; a value
+  that isn't valid, such as `priority:9`) isn't applied: the issue gets the
+  board's value back at once, and a `sync_refused` notice says what was
+  refused and why. A ticket whose file is invalid (§5.6) isn't refused but
+  waits: its sync goes on once the file is fixed.
+- **Who wrote it:** a change from GitHub is written to the ticket as the
+  author `github:<login>` (§5.6).
+- **New issues on GitHub** (`two_way`) become new tickets in the triage
+  state (the first `todo` state whose `on_enter` has `notify`, else the
+  first `todo` state, §9.2), whoever opened them and whatever their labels
+  say, with a `triage` item (§11). The person accepts one by moving it on;
+  until then no agent runs it.
+- **New tickets on the board** become new issues, and the ticket gets its
+  `external`, except while a ticket discovered by a run (§9.2) is in its
+  triage state: **an agent's ticket doesn't become a public issue until the
+  person accepts it**, by moving it out of triage. A ticket from an
+  accepted draft (§9.1) is the person's. A closed ticket that has never
+  been on GitHub isn't exported unless `[sync] export_closed = true`.
+- **A deleted ticket** (its file removed, §5.6): its issue is closed as
+  *not planned*, with a comment that the ticket was deleted on the board.
+- **An issue that is gone** (deleted, transferred to another repository,
+  or no longer readable): the ticket stays, its `external` is removed, and
+  a `sync_unlinked` notice says so. The ticket is exported again only if
+  the person asks (`board sync now --export <KEY>`).
+- **A lost base** (no file, an invalid one, a link made again): equal
+  fields take their value as the base; a field that differs is a conflict,
+  shown as above. While `runtime/sync/<slug>.json` is invalid, the engine
+  never writes over it and the project's sync waits, with a `sync_failed`
+  notice, until the person fixes or removes it.
+
+### 14.6 Mechanics
+
+- **Where:** in the engine on the control node, through GitHub's API with
+  the App's installation tokens (§8.6). Nothing of the sync runs on a
+  worker or reaches an agent, and no `gh` login is needed: the App is
+  already the board's identity, and `gh` would act as the person.
+- **Polling:** the engine has no public address for webhooks, so it polls,
+  with the pull requests' poll (§8.5), every `[github] poll_interval`. Per
+  linked repository it reads the issues and the issue comments updated
+  since its cursor (GitHub's REST lists with `since`, pull requests left
+  out), as conditional requests, which cost nothing from the rate budget
+  when nothing changed; then, in one GraphQL request per 50 changed
+  issues, their type, sub-issues, blockers, project field and the timeline
+  events that say who changed what. The cursor is a minute behind the last
+  answer's time, so a change made during a poll isn't missed; reading one
+  twice does nothing, since it matches the base.
+- **The board's changes** go to GitHub within 10 s of being made, a
+  ticket's burst of changes (an agent's moves) as one update of its issue.
+  Each write updates the base, so the poll that reads it back finds
+  nothing to do.
+- **Rate limits:** the forge's budget is shared with the pull requests and
+  handled as §8.5 says. Pull request steps go first, then the sync's
+  writes, then its reads. Writes that create content (an issue, a comment)
+  are at least a second apart and stay under GitHub's secondary limits, so
+  a large first export takes a while (500 issues an hour); the sync status
+  shows its progress.
+- **Failures:** a step that fails is tried again as §8.5's are (a minute,
+  then doubling up to six hours). The first failure raises a `sync_failed`
+  notice for the project with the reason; a later one replaces it, and it
+  goes once the sync works. A forge that has failed for 10 minutes is
+  listed in `/v1/health`.
+- **The first import,** when linking: the repository's issues (not pull
+  requests), in number order. `--import open` (the default) takes open
+  issues, `all` closed ones too (*completed* into the first `done` state,
+  *not planned* into the first `cancelled` state), `none` none. Open issues
+  go into the `todo` state `--into` names (default: triage, as new issues
+  do); never into another category, so no agent starts on an imported
+  ticket before the person moves it. An issue is matched to a ticket only
+  by the ticket's `external` or the issue's hidden line, never by title.
+  Relationships are applied once every issue is in; one that would make a
+  cycle is left out and refused (§14.5).
+- **The first export** then makes an issue for each ticket that has none,
+  in key order, by §14.5's rules, and sets each one's relationships once
+  they all exist.
+
+### 14.7 Security
+
+- **No new secret:** the sync uses the App (§8.6). Its tokens stay on the
+  control node; issue writes never need a worker.
+- **Run tokens** (§13.2) can't use the sync's endpoints and can't change
+  `external` or `[sync]`. A run's moves of its ticket are synced like any
+  change of state; its comments and its discovered tickets in triage stay
+  local (§14.4, §14.5).
+- **Text from GitHub is untrusted:** anyone can open an issue or comment
+  on a public repository. Imported issues start in triage; bodies and
+  comments reach agents only as data in `.board/ticket.md`, as any ticket
+  text does (§15); and edits by accounts not in `people` aren't taken
+  (§14.5), so no one else can change what an accepted ticket asks for, its
+  risk (which steers human review, §8.4) or its state.
+- **What stays local:** `node:` labels, reviews and run summaries (they
+  are on the pull request, §8.5), runs, drafts, schedules, `agent`,
+  `not_before`, `due`, `schedule` and `discovered_from`.
+
+### 14.8 Other trackers
+
+The sync reaches GitHub through an **issue adapter**, separate from the
+pull request adapter (§8.6): list issues and comments changed since a
+cursor; read, create and update an issue, its state, labels, type and
+relationships; post and update a comment. `external.adapter` names the
+adapter, and `[sync] forge` chooses it; `github` is the only value. A
+tracker without a feature would keep the same rules with a fallback, as
+§8.6's forges do (no types: a `type:` label; no sub-issues or
+dependencies: relationships stay local; no close reason: `cancelled` as a
+label). No other tracker is supported (§1.2).
 
 ---
 
@@ -4820,6 +5168,8 @@ script. The mapping:
 | A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
 | The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, reach a worker only for the engine's own `git push`, are never put in an agent's environment or terminal, and are revoked when the push ends. Only an `omac` sandbox keeps them out of an agent's reach: an unsandboxed agent under the same OS user can read the `git push` process's environment while it runs, and so push to branches and tags no rule protects; `board doctor` warns about a base branch without such a rule (§8.6) |
+| Someone on GitHub steers a linked project: an issue opened on a public repository asks an agent to do harm, or its author edits an accepted ticket, lowers its risk or moves it | Imported issues start in triage, so no agent runs one before the person moves it; changes to synced fields are taken only from the person's own logins (`[sync] people`), others are refused and put back; bodies and comments reach agents as data only (§14.5, §14.7) |
+| A linked project publishes what should stay private | Linking a public repository is confirmed; `node:` labels, reviews, runs and run summaries stay local; tickets an agent discovers and comments runs write aren't exported until the person accepts them (§14.4, §14.5, §14.7) |
 | Someone merges a ticket's work without review | Merging under `pr` follows the forge's own rules (required checks, approvals); the board turns auto-merge on only after the person's approval, or a passing review its policy lets close the ticket (§8.4, §8.5) |
 | A stolen human token or web session rewrites the settings: an agent profile's `argv` runs any command on every worker; a node's `runtime` or `engine_url`, or `public_url`, sends runs (and their run tokens) elsewhere | Not elevated: the human token or a session already gives shell access to every worker (it starts agents and types into their terminals, §7.10), so these settings add no reach, and `confirm` (§12.5) guards against mistakes, not theft: a thief sends it too. The token and session are protected instead (the rows above, §13.2). Every settings change is committed to the data folder's history as `human` with its diff (§12.5), so it can be seen and undone; run tokens sent elsewhere are short-lived and scoped to their run |
 | A forged or tampered release is installed by the self-update | Only releases signed by a key compiled into the binary are installed, checked before the binary is run; any mismatch refuses the release and raises an item, never retrying with a weaker check; only newer versions are installed by themselves; a new version that isn't healthy is rolled back (§4.6) |
