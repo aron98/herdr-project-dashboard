@@ -1,13 +1,27 @@
 /**
- * Settings (§3.4): the engine's status (`/v1/health`), the nodes and their
- * reachability (`/v1/nodes`), and signing out. The status follows the change
- * feed; the nodes are checked when the page opens and with **Check again**,
- * since each `GET /v1/nodes` asks herdr-core afresh for reachability (§13.3).
+ * Settings (§3.4): the engine's status (`/v1/health`), the global settings
+ * of `config.toml` (§12.5: the engine's own, `[review]`, `[inbox.weights]`,
+ * the nodes and the agent profiles), the nodes' reachability
+ * (`/v1/nodes`), and signing out. The status and the settings follow the
+ * change feed; the nodes are checked when the page opens, with **Check
+ * again** and after a save, since each `GET /v1/nodes` asks herdr-core
+ * afresh for reachability (§13.3). The form is built from
+ * `GET /v1/settings/schema`.
  */
-import type { Health } from "@herdr-board/core";
-import { useCallback, useEffect, useState } from "preact/hooks";
+import type { Health, SettingInfo } from "@herdr-board/core";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { useResource } from "./resource.ts";
 import { healthView, type NodesAnswer, nodeRows, when } from "./settings.ts";
+import {
+  Field,
+  RestartNotices,
+  SaveBar,
+  Section,
+  type SettingsEditor,
+  useSettingsEditor,
+} from "./settings-editor.tsx";
+import { fieldGroups, nodeFields, profileFields } from "./settings-form.ts";
+import { NamedTables } from "./settings-sections.tsx";
 
 export interface SettingsPageProps {
   revision: number;
@@ -21,13 +35,96 @@ export function SettingsPage({ revision, now, onSessionEnded, signOut }: Setting
   // the feed: the status loads again after each one.
   const [checks, setChecks] = useState(0);
   const onChecked = useCallback(() => setChecks((n) => n + 1), []);
+  // A saved change of the nodes checks them: the list loads again.
+  const [nodeEdits, setNodeEdits] = useState(0);
+  const editor = useSettingsEditor({
+    file: "global",
+    path: "/v1/settings",
+    revision,
+    onSessionEnded,
+    onSaved: (answer) => {
+      if (answer.changes.some((c) => c.setting.startsWith("nodes."))) setNodeEdits((n) => n + 1);
+    },
+  });
+  // The schema doesn't change while the engine runs: loaded once.
+  const schema = useResource<{ settings: SettingInfo[] }>(
+    "/v1/settings/schema",
+    revision > 0 ? 1 : 0,
+    onSessionEnded,
+  );
+  const fields = schema.data?.settings ?? null;
   return (
     <div class="settings">
       <h1>Settings</h1>
       <Engine revision={revision + checks} now={now} onSessionEnded={onSessionEnded} />
-      <Nodes now={now} onSessionEnded={onSessionEnded} onChecked={onChecked} />
+      {editor.data && <RestartNotices pending={editor.data.restart_pending} />}
+      <GlobalSettings editor={editor} fields={fields} />
+      <Nodes
+        revision={revision}
+        now={now}
+        onSessionEnded={onSessionEnded}
+        onChecked={onChecked}
+        refresh={nodeEdits}
+      />
+      {editor.data && fields && (
+        <Section id="node-settings" title="Node settings">
+          <NamedTables
+            editor={editor}
+            section="nodes"
+            noun="node"
+            fields={nodeFields(fields, "global")}
+            fresh={{ roles: ["worker"] }}
+          />
+        </Section>
+      )}
+      {editor.data && fields && (
+        <Section id="profiles" title="Agent profiles">
+          <NamedTables
+            editor={editor}
+            section="agents"
+            noun="profile"
+            fields={profileFields(fields, "global")}
+            fresh={{}}
+          />
+        </Section>
+      )}
       <SignOut signOut={signOut} />
+      <SaveBar editor={editor} />
     </div>
+  );
+}
+
+/** The plain global settings, by section, or why they can't be edited here. */
+function GlobalSettings({
+  editor,
+  fields,
+}: {
+  editor: SettingsEditor;
+  fields: SettingInfo[] | null;
+}) {
+  if (editor.error && editor.data === null) {
+    return (
+      <p role="alert" class="problem" data-testid="settings-error">
+        {editor.error.message}
+      </p>
+    );
+  }
+  if (editor.data === null || fields === null) return <p class="muted">Loading the settings…</p>;
+  return (
+    <>
+      <p class="muted">
+        Saved to <code>{editor.data.file}</code>; edits by hand work too.
+      </p>
+      {fieldGroups(fields, "global").map((group) => (
+        <Section key={group.id} id={group.id} title={group.title}>
+          <div class="fields">
+            {group.fields.map((info) => (
+              <Field key={info.setting} editor={editor} info={info} path={info.setting} />
+            ))}
+          </div>
+        </Section>
+      ))}
+    </>
   );
 }
 
@@ -85,22 +182,36 @@ function Engine({
 }
 
 function Nodes({
+  revision,
   now,
   onSessionEnded,
   onChecked,
+  refresh,
 }: {
+  revision: number;
   now: Date;
   onSessionEnded: () => void;
   onChecked: () => void;
+  /** Goes up when a saved change checks nodes. */
+  refresh: number;
 }) {
   // A new check only on request: every `GET /v1/nodes` asks herdr-core. It
   // starts at 1, so the section loads on open without waiting for the feed
   // (a resource at 0 waits for the feed's hello).
   const [check, setCheck] = useState(1);
-  const { data, error } = useResource<NodesAnswer>("/v1/nodes", check, onSessionEnded);
+  const { data, error } = useResource<NodesAnswer>("/v1/nodes", check + refresh, onSessionEnded);
   useEffect(() => {
     if (data !== null) onChecked();
   }, [data, onChecked]);
+  // While a node is being checked, the feed's `nodes` change when the check
+  // ends loads the list again (§13.3).
+  const pending = data?.nodes.some((node) => node.check_pending) ?? false;
+  const seen = useRef(revision);
+  useEffect(() => {
+    if (revision === seen.current) return;
+    seen.current = revision;
+    if (pending) setCheck((n) => n + 1);
+  }, [revision, pending]);
   const rows = data === null ? null : nodeRows(data);
   return (
     <section aria-labelledby="nodes-heading" data-testid="nodes">
@@ -136,6 +247,14 @@ function Nodes({
                   {row.machine && <> · machine {row.machine}</>}
                 </div>
                 {row.message && <div class="node-message">{row.message}</div>}
+                {row.problems.length > 0 && (
+                  <ul class="node-problems">
+                    {row.problems.map((problem) => (
+                      <li key={problem}>{problem}</li>
+                    ))}
+                  </ul>
+                )}
+                {row.hint && <div class="node-message muted">{row.hint}</div>}
               </li>
             ))}
           </ul>

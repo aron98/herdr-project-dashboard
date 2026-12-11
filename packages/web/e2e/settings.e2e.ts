@@ -32,8 +32,9 @@ test("shows the engine's status, with the unreachable node as a problem", async 
   const engine = page.getByTestId("engine");
   await expect(engine).toContainText(`Version${health.version}`);
   await expect(engine).toContainText(/Running since\d\d:\d\d today/);
-  // The e2e engine checked the nodes before it started; the status counts gpu-box.
-  await expect(page.getByTestId("engine-status")).toHaveText("Running with 1 problem");
+  // The e2e engine checked the nodes before it started; the status counts
+  // gpu-box (and nodes other tests add for a moment, settings-editor.e2e.ts).
+  await expect(page.getByTestId("engine-status")).toHaveText(/^Running with \d+ problems?$/);
   await expect(page.getByTestId("engine-problems")).toContainText(
     "Node gpu-box: machine gpu-box is unreachable",
   );

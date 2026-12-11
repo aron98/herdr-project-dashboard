@@ -20,13 +20,15 @@
  *
  *   bun packages/web/e2e/serve.ts <port>
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseGlobalConfig } from "@herdr-board/core";
 import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runtime.ts";
 // By path: the engine depends on this package, so this package can't depend
 // on the engine without a cycle in the workspace's node_modules.
 import { NodesService, Store, startServer, Topology } from "../../engine/index.ts";
+import { GlobalSettings } from "../../engine/settings/global.ts";
 import { buildWebBundle } from "../bundle.ts";
 import { type FixtureRun, type FixtureTerminal, fixturePort } from "./fixture.ts";
 import { seedHandler } from "./seed.ts";
@@ -34,25 +36,47 @@ import { E2E_TOKEN, seedPort } from "./token.ts";
 
 const port = Number(process.argv[2] ?? "7399");
 const dataDir = await mkdtemp(join(tmpdir(), "herdr-board-e2e-"));
-const store = await Store.open({ dataDir });
-const topology = Topology.fromConfig({
-  nodes: {
-    self: { roles: ["control", "worker"] },
-    "gpu-box": { roles: ["worker"], max_agents: 4 },
-  },
-});
+const configDir = await mkdtemp(join(tmpdir(), "herdr-board-e2e-config-"));
+const CONFIG = `# The e2e engine's settings (serve.ts).
+
+[nodes.self]
+roles = ["control", "worker"]
+
+[nodes.gpu-box]
+roles = ["worker"]
+max_agents = 4
+`;
+await writeFile(join(configDir, "config.toml"), CONFIG);
+const parsed = parseGlobalConfig(CONFIG);
+if (!parsed.ok) throw new Error("the e2e config.toml is invalid");
+const global = parsed.value;
+const store = await Store.open({ dataDir, global });
+const topology = Topology.fromConfig(global);
 const runtime = new FakeRuntime({ topology }).machine(
   "gpu-box",
   "unreachable",
   "it is switched off",
 );
-const nodes = new NodesService(topology, runtime, { onError: () => {} });
+const nodes = new NodesService(topology, runtime, {
+  onError: () => {},
+  // A check after a node's change is named on the feed (§13.1), as in `main.ts`.
+  onChecking: () => store.changes.record({ kind: "nodes" }),
+});
 // As the engine does (`main.ts`), nodes are checked periodically; the first
 // check lands before the server answers, so `/v1/health` counts gpu-box from
 // the start (`GET /v1/nodes` only reads the last check's readiness, D89).
 nodes.start();
 await nodes.check();
+const settings = await GlobalSettings.open({
+  configDir,
+  store,
+  topology,
+  nodes,
+  running: global,
+  onError: () => {},
+});
 const server = startServer({
+  settings,
   store,
   nodes,
   humanToken: E2E_TOKEN,
@@ -134,11 +158,13 @@ const fixture = Bun.serve({
 
 async function shutdown(): Promise<void> {
   nodes.stop();
+  await settings.close();
   fixture.stop(true);
   await seeder.stop();
   await server.stop();
   await store.close();
   await rm(dataDir, { recursive: true, force: true });
+  await rm(configDir, { recursive: true, force: true });
   process.exit(0);
 }
 process.on("SIGINT", shutdown);
