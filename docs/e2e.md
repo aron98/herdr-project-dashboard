@@ -732,7 +732,7 @@ profiles configured on `homelab`. `project.toml` as in §3
         worker's machine, and that fails), and a rerun of `board setup`
         broke the laptop's worker line; replacing a machine first added
         without a tunnel wasn't run (no route to the workers without one
-        here). These and the other findings are #252 and #253 (and #251).
+        here). These and the other findings are #252, #255 and #253 (and #251); #256 is the second hand run.
 - [ ] `board doctor` names each problem of the first real install in one
       line: stop a tunnel unit (`✗ tunnel … isn't running`), put
       `localhost` in `client.toml`, remove `board` from a worker's
