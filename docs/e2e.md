@@ -698,6 +698,41 @@ profiles configured on `homelab`. `project.toml` as in §3
       shows every node ready;
       record the steps, and anything done by hand, below this item.
       `[M10-b]`
+
+      **Run on 2026-12-14** (#242): `server` and `gpu-box` were fresh
+      Ubuntu 26.04 arm64 cloud VMs with no inbound port, reached only over
+      SSH through AWS SSM; the laptop was a fresh Ubuntu VM (systemd) on a
+      Mac. Done by hand first: Bun, the AWS CLI and its Session Manager
+      plugin, an SSO login and a checkout on the laptop; herdr-core on
+      `server` and `gpu-box` (`hc machine add --install` from the laptop);
+      `~/.ssh/config` entries for both with the SSM `ProxyCommand`.
+
+      - `board setup --engine server --reach tunnel` showed and asked
+        before each change (the tunnel key, the restricted line, the first
+        login, the unit, the engine install) and made each after yes; the
+        engine answered through the tunnel.
+      - `board nodes add laptop --tunnel` did the same for every step
+        (`~/.bashrc`, both machines' keys, both first logins, the unit, `hc
+        machine add`, the config, the restart).
+      - `board nodes add gpu-box --ssh gpu-box --tunnel`: answering no to
+        the tunnel key listed it, and `hc machine add`, the config and the
+        restart as left to do. A rerun made the rest; the two workers'
+        tunnels used different ports (28077, 27569).
+      - Done by hand on the way: a compiled `board` on the laptop (it had a
+        `bun` wrapper); `--bin` for `gpu-box`; the git identities;
+        `server` made control-only (`default_node`, `roles`); `gpu-box`
+        given its own way to `server` (the AWS tools, a login and a `Host`
+        entry), since its tunnel unit named `server` as only the laptop
+        knows it; a stale session holding `gpu-box`'s port on `server`
+        killed, and `ClientAliveInterval` set there.
+      - Result: `board doctor` showed `server` reachable and both workers
+        ready for runs, with only the warnings that claude isn't installed
+        (no agents ran in this check).
+      - Not met: reruns don't ask nothing (they offer to replace each
+        worker's machine, and that fails), and a rerun of `board setup`
+        broke the laptop's worker line; replacing a machine first added
+        without a tunnel wasn't run (no route to the workers without one
+        here). These and the other findings are #252 and #253 (and #251).
 - [ ] `board doctor` names each problem of the first real install in one
       line: stop a tunnel unit (`✗ tunnel … isn't running`), put
       `localhost` in `client.toml`, remove `board` from a worker's
