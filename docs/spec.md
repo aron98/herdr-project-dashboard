@@ -3216,18 +3216,26 @@ profile. The `elevation` item still offers Approve: the run's own sandbox
 holds what the run itself can do, while the mark says what the other
 agents can undo around it. To keep the guarantees, every project on the
 node uses sandboxed profiles, or the projects that don't use another
-node.
+node. The mark reflects where the other project's runs are placed now: a
+`node:<name>` label or a capability fallback (§7.3) can place one on a
+node before it has a worktree there, so the mark can come after the
+risk. Removing the mark (the other project sandboxed, or its worktrees
+cleaned up) doesn't undo what its agent already wrote: a hook, the node
+user's `~/.gitconfig` or a program on the `PATH` stays until someone
+removes it.
 
 **Objects the run can replace.** `objects/` is writable as a folder, but
 the rest of the git folder isn't, so the git commands a run makes can't
 write `gc.pid`, `gc.log` or `packed-refs` there: the engine sets
 `gc.auto=0` in the run's environment (`GIT_CONFIG_COUNT=1`,
 `GIT_CONFIG_KEY_0=gc.auto`, `GIT_CONFIG_VALUE_0=0`), so a commit doesn't
-start an automatic `gc` that would fail halfway after repacking, and
-`{{permissions}}` says the engine collects garbage itself. Unless omac can allow creating files there but not deleting or replacing
-them (M16.4 checks, Q8), a run can replace an existing loose object or
-pack with other content under the same name: git doesn't recompute an
-object's hash when it reads it. Pushes are safe (the remote hashes what it
+start an automatic `gc` that would fail halfway after repacking. The
+engine's own git commands on the clone keep git's default `gc.auto`, so
+git still collects garbage there; only the run's environment sets it to
+0. Unless omac can allow creating files there but not deleting or
+replacing them (M16.4 checks, Q8), a run can replace an existing loose
+object or pack with other content under the same name: git doesn't
+recompute an object's hash when it reads it. Pushes are safe (the remote hashes what it
 receives), local trees aren't. If omac can't allow create-only, the engine
 hashes every object of the base commit's tree before it prepares a
 worktree from it or merges into it (§7.5, §8.5), and fails the step with
