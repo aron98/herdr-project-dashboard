@@ -7,6 +7,7 @@
     ".": "./index.ts",
     "./contract": "./contract/index.ts",
     "./run-actions": "./run-actions/index.ts",
+    "./settings-editor": "./settings/edit.ts",
     "./ticket-dialog": "./ticket-dialog/index.ts",
     "./workflow-editor": "./workflow/for-mods.ts",
     "./workflow-graph": "./workflow/for-web.ts"

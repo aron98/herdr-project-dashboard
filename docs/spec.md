@@ -4061,9 +4061,12 @@ the views are another way to write them (D102).
   file's current settings. The view then shows which of the settings being
   edited changed underneath, with both values, and offers **Keep mine**
   (send the edits again on the new version) or **Take theirs** (drop the
-  edits of those settings). Settings nobody is editing follow changes made
-  elsewhere while the view is open (the `settings` and `project` changes of
-  the feed, §13.1).
+  edits of those settings). When none of the settings being edited changed
+  (the change elsewhere touched others), there is nothing to choose: the
+  view sends the same edits again on the new version without asking, since
+  the change it showed is the same (D117). Settings nobody is editing follow
+  changes made elsewhere while the view is open (the `settings` and
+  `project` changes of the feed, §13.1).
 - Before saving, a view shows the change: every setting that changes, old
   and new value, and what the change needs (below). The engine computes this
   without writing (`dry_run`, §13.3), so the view shows the engine's own
@@ -5248,4 +5251,4 @@ label). No other tracker is supported (§1.2).
 | Q4 | Can mods stream? | **No** streaming `fetch`; long poll ≤ 20 s and WebSocket instead (spike S1, §13.1) |
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
 | Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |
-| Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | **Open: the person decides before M6.11 (#188).** The person asked for a GitHub App whose reviews approve and request changes (#170), which GitHub doesn't allow for the pull request's author, so the spec can't do what was asked as asked. Proposed, and not settled until the person says so: the agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). The alternative: pull requests opened with the person's token, so the App can approve and request changes |
+| Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | **Answered** (2026-12-11): the proposal. The App opens the pull requests; the agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). Opening pull requests with the person's token instead was turned down, so they keep coming from the App (D118) |

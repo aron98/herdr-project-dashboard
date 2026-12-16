@@ -29,6 +29,7 @@ import { Home } from "./home.tsx";
 import { type InboxEntry, NewItems, type Notice, noticeFor, titleWithCount } from "./inbox.ts";
 import { leaveTo } from "./leave.tsx";
 import { showBrowserNotification } from "./notify.ts";
+import { ProjectSettingsPage } from "./project-settings.tsx";
 import { parseRoute, type Route, SETTINGS_PATH } from "./routes.ts";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
 import { SettingsPage } from "./settings-page.tsx";
@@ -481,6 +482,13 @@ function Board({
               />
             ) : route.page === "workflow" ? (
               <WorkflowPage
+                project={route.project}
+                revision={revision}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "project-settings" ? (
+              <ProjectSettingsPage
+                key={route.project}
                 project={route.project}
                 revision={revision}
                 onSessionEnded={onSessionEnded}

@@ -17,6 +17,7 @@ export type Route =
   | { page: "agent"; run: string }
   | { page: "workflow"; project: string }
   | { page: "settings" }
+  | { page: "project-settings"; project: string }
   | { page: "unknown"; path: string };
 
 /** Home, its inbox filtered to a project when one is given. */
@@ -47,6 +48,10 @@ export function agentPath(run: string): string {
 
 export const SETTINGS_PATH = "/settings";
 
+export function projectSettingsPath(project: string): string {
+  return `/projects/${encodeURIComponent(project)}/settings`;
+}
+
 /** The page an address shows. */
 export function parseRoute(pathname: string, search: string): Route {
   const query = new URLSearchParams(search);
@@ -59,6 +64,9 @@ export function parseRoute(pathname: string, search: string): Route {
   if (first === "projects" && second !== undefined) {
     if (parts.length === 2) return { page: "board", project: second };
     if (parts.length === 3 && third === "workflow") return { page: "workflow", project: second };
+    if (parts.length === 3 && third === "settings") {
+      return { page: "project-settings", project: second };
+    }
   }
   if (first === "tickets" && second !== undefined && parts.length === 2) {
     const tab = query.get("tab");

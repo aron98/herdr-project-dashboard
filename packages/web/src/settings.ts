@@ -17,6 +17,12 @@ export interface NodeAnswer {
   message: string | null;
   running_agents: number | null;
   ssh: { host: string; target: string; via: boolean } | null;
+  /** Whether a reachable worker can take runs; `null` when not checked (§4.3). */
+  ready?: boolean | null;
+  problems?: string[];
+  warnings?: string[];
+  /** A check after a change of its settings hasn't answered yet (§12.5). */
+  check_pending?: boolean;
 }
 
 export interface NodesAnswer {
@@ -90,17 +96,36 @@ export interface NodeRow {
   message: string | null;
   /** The herdr-core machine, for a worker known under another name. */
   machine: string | null;
+  /** What a worker lacks to take runs, and its warnings. */
+  problems: string[];
+  /** What to do for a node herdr-core doesn't know. */
+  hint: string | null;
 }
 
 export function nodeRows(answer: NodesAnswer): NodeRow[] {
   return answer.nodes.map((node) => ({
     node: node.node,
-    tone: node.reachable ? "ok" : node.state === "connecting" ? "warn" : "bad",
-    state: NODE_STATES[node.state] ?? node.state,
+    tone: node.check_pending
+      ? "warn"
+      : node.reachable
+        ? node.ready === false
+          ? "warn"
+          : "ok"
+        : node.state === "connecting"
+          ? "warn"
+          : "bad",
+    state: node.check_pending
+      ? "checking…"
+      : `${NODE_STATES[node.state] ?? node.state}${node.ready === false ? ", not ready" : ""}`,
     roles: node.roles.join(", "),
     agents: agentsText(node),
     message: node.message,
     machine: node.runtime !== null && node.runtime !== node.node ? node.runtime : null,
+    problems: [...(node.problems ?? []), ...(node.warnings ?? [])],
+    hint:
+      node.state === "unknown" && !node.check_pending
+        ? `Run hc machine add ${node.runtime ?? node.node} on the control node to add it to herdr-core.`
+        : null,
   }));
 }
 

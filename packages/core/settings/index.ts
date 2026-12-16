@@ -4,6 +4,8 @@
  * the effective values and where each comes from; what a change changes;
  * and which changes need confirmation.
  */
+export * from "./edit.ts";
+
 import { BUILTIN_AGENT_PROFILES } from "../agents/profiles.ts";
 import { isTable } from "../files/toml-edit.ts";
 import {
@@ -101,6 +103,8 @@ export const SETTINGS: readonly SettingInfo[] = [
   }),
   entry("agents.<name>.prompt", "both", "prompt", null, "new_runs"),
   entry("agents.<name>.requires", "both", "string[]", [], "new_runs"),
+  entry("agents.<name>.model", "both", "string", null, "new_runs"),
+  entry("agents.<name>.effort", "both", "string", null, "new_runs"),
   entry("nodes.<name>", "global", "node", null, "node_check"),
   entry("nodes.<name>.roles", "global", "enum[]", null, "node_check", { values: NODE_ROLES }),
   entry("nodes.<name>.runtime", "global", "string", null, "node_check"),
