@@ -651,9 +651,13 @@ of tickets the person accepts or edits, as planning does (spec §9.3).
   meanwhile; `board chat reply`; the engine's notes; one open chat per
   project, capacity, the idle timeout, End, Reopen, Delete and `keep`;
   drafts from a chat with their limit; hand-off on a usage limit; the chat
-  endpoints and the `chat` change; the `builtin:chat` template;
-  `board chat`, `list`, `end` and `reply`; the bridge's chat routes
-  (M18.2).
+  endpoints and the `chat` change; the chat run's states (a resting chat
+  stays `working`, no stop grace, a draft doesn't submit it) and the
+  chat's `agent`; the `builtin:chat` template; `board chat`, `list`,
+  `end` and `reply`; the read commands the template names that the CLI
+  lacks (`board ticket show --runs --history`, and `board inbox
+  --project` printing a `draft` item's draft id); the bridge's chat
+  routes (M18.2).
 - Views: the board mod's Chat tab and the web board's Chat page, with the
   list of chats, the messages, Send, New chat, Reopen, Rename, End chat,
   Delete, Open draft and Go to agent; a waiting chat in the

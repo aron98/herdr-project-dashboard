@@ -2300,7 +2300,8 @@ nodes too; a planning run that can't be placed is refused with the reason
 | Runs per node (all projects) | none | `[nodes.<name>] max_agents` |
 
 A planning run (§9.1) and a chat run (§9.3) count against `max_agents`. Runs count while they
-are unfinished (`starting`, `working`, `blocked`), except those of a
+are unfinished (`starting`, `working`, `blocked`; a resting chat run is
+`working`, §7.8), except those of a
 removed project (§7.8), which no longer count anywhere. When the project's limit
 is reached, nothing of the project starts. When only the chosen node is
 full, that ticket waits and the next ready ticket, on another node, may
@@ -2375,7 +2376,9 @@ sequenceDiagram
   `board.ticket=<KEY>` and `board.project=<slug>`. It also carries
   `herdr.space=board-<project>` and `herdr.tab=<KEY>`, so that a Herdr app
   connected to that worker (§7.10) shows it in a space per project and a tab
-  per ticket (confirmed in spike S2). The app names such spaces after the
+  per ticket (confirmed in spike S2). Planning and chat runs have no
+  ticket: they carry no `board.ticket`, their tab is `plan` or `chat`, and
+  a chat run also carries `board.chat=<id>` (§9.1, §9.3). The app names such spaces after the
   folder and tabs by number; the board mods rename the ones nobody named
   (`space.rename`, `tab.rename`) to the project name and ticket key, because
   the engine can't control the app (it may run on another node). The pulse
@@ -2391,7 +2394,9 @@ sequenceDiagram
   `idle` within 5 minutes, or its terminal ends first, the task isn't
   delivered and the run fails.
 - **Environment:** the run gets `BOARD_URL`, `BOARD_TOKEN` (run-scoped),
-  `BOARD_TICKET` and `BOARD_RUN`. `BOARD_URL` is the
+  `BOARD_TICKET` and `BOARD_RUN`; `BOARD_TICKET` is empty for a planning
+  or chat run, and a chat run also gets `BOARD_CHAT`, its chat's id
+  (§9.3). `BOARD_URL` is the
   engine's URL as the run's node reaches it: the node's `engine_url`, else
   the global `public_url` (§12.1), else the address the engine listens on.
   When neither is set and the engine listens on a loopback address, a run
@@ -2478,6 +2483,30 @@ Profiles can point to their own template (§12.3).
 
 - A run whose agent stopped at its account's usage limit is handed off to
   another account at once, without the stop grace (§7.11).
+- **Chat runs (§9.3)** map differently, since a chat agent rests between
+  messages and that is its normal state:
+
+  | hc agent status | Chat run state | Inbox |
+  |---|---|---|
+  | `working` | `working` | |
+  | `blocked` | `blocked` | `agent_blocked` |
+  | `idle` / `done` | `working` (the chat's `agent` is `resting`) | |
+  | terminal exited, or killed by the engine when the chat ends | `failed`, or `stopped` with `ended` | |
+
+  A resting chat run stays `working`, so it stays unfinished (§7.4): it
+  counts against the limits, keeps its token and keeps its chat open. The
+  chat itself records what the agent is doing, `agent: working | resting |
+  blocked`, from the same events, for the views and for delivering
+  messages. A draft a chat submits (`board draft submit`) is no
+  submission in this table's sense: the run never becomes `submitted`,
+  records no `summary` or `submitted_at`, and may submit again (§9.3). **No
+  stop grace** means that a chat run's `turn` events start no stop-grace
+  timer, and resting never makes it `stopped`: it ends only as §9.3's
+  Ending says (the person, the idle timeout, a delete), by a hand-off at a
+  usage limit (the old run then ends as any handed-off run does, §7.11),
+  or when its terminal exits. Its token is valid until then, however many
+  drafts it submitted. Reconciliation treats a chat run as one without a
+  submission: one whose node lists no terminal for it is `failed`.
 - The stop grace starts on a `turn` event to `idle` or `done`, and is
   cancelled when the agent reports `working` or `blocked` again. An agent
   that goes from `blocked` to `idle` (its question was dismissed) counts as
@@ -3603,7 +3632,8 @@ Details:
   and `children` (the parent-type rule of §5.2 applies). A key the project
   doesn't have, or a cycle among the dependencies, is refused (400
   `invalid_draft` with the problems), so the planner can fix it and submit
-  again. A run submits one draft; it is stored as
+  again. A planning run submits one draft (a chat may submit several,
+§9.3); it is stored as
   `drafts/<date>-<first words of the prompt>.json` (`-2`, `-3`… when taken),
   with its `id`, `project`, `run`, `prompt` and `created`.
 - **Accept** may carry the person's edited `tickets`; otherwise the stored
@@ -3728,7 +3758,8 @@ sequenceDiagram
 - The views follow the change feed (`kind: "chat"`, §13.1) and read the
   messages they don't have yet (`GET /v1/chats/:id?after=<seq>`). Answers
   arrive a reply at a time, not as they are typed; while the agent works,
-  the chat says so, from the run's state.
+  the chat says so, from the chat's `agent` (`working`, `resting` or
+  `blocked`, §7.8).
 - The terminal stays the agent's own: the person can go to it (§7.10), to
   watch or to answer a question the agent asks there (it is then `blocked`,
   and the chat says so, with Go to agent). What is typed into the terminal
@@ -3790,14 +3821,17 @@ planning run does. An idle chat gives its place back when it ends.
 The engine then kills the agent; the run becomes `stopped` and records why
 (`ended`: `person`, `idle` or `deleted`). Its token is revoked, as for any
 ended run. A chat run raises no `agent_stopped` item, since resting is its
-normal state: no stop grace applies (§7.8). A chat run whose terminal exits
+normal state: a resting chat run stays `working`, no stop grace applies
+and a draft doesn't make it `submitted` (§7.8). A chat run whose terminal exits
 by itself, or that can't start, is `failed` with its `error`, shown in the
 chat, and raises no item either; a `blocked` chat run raises `agent_blocked`
 as any run does (§11). The restart, take over and cancel of §7.8 don't apply
 to chat runs: the person ends a chat, and reopens it.
 
 **History.** A chat has an `id`, a `title`, the `project`, when it was
-`created` and last `updated`, its runs, and its **messages**, each with a
+`created` and last `updated`, its runs, what its current run's agent is
+doing (`agent`: `working`, `resting` or `blocked`, §7.8; `null` once it
+has ended), and its **messages**, each with a
 `seq` (counted within the chat), the time, `from` (`person`, `agent` or
 `engine`), the `text`, the run it was sent to or by, `queued` until a
 person's message is delivered, and for the engine's notes what they are
@@ -3836,7 +3870,8 @@ to a chat that isn't open is refused (409 `chat_ended`): reopen it first.
 
 **Drafts from a chat.** A chat submits drafts with `board draft submit`, as a
 planning run does (§9.1), with the same format and checks, and may submit
-more than one: each proposal is a draft of its own. The draft records its
+more than one: each proposal is a draft of its own, and none makes its run
+`submitted` or ends it (§7.8). The draft records its
 `run` and `chat`, and its `prompt` is the chat's title; it is stored as
 `drafts/<date>-<first words of the chat's title>.json`. It raises the
 `draft` inbox item (§11), and the chat shows it as an engine note with
@@ -4264,8 +4299,9 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 - The built-in `chat` template tells the agent: it is the project's chat;
   to read the project with the `board` read commands, with `--json`
   (`board ticket list`, `board ticket show` with `--runs` and `--history`,
-  `board draft show`, `board workflow show`, `board schedule list | show`,
-  `board inbox --project`), when a question comes, not from memory; to
+  `board inbox --project`, `board draft show` with the ids of its `draft`
+  items, `board workflow show`, `board schedule list | show`; §13.4), when
+  a question comes, not from memory; to
   answer every message with `board chat reply`, since nothing it prints in
   the terminal reaches the person; to propose tickets only as a draft
   (`board draft submit`, with the JSON shown as in `plan`) and never to
@@ -4528,7 +4564,7 @@ them as the person would (§14).
 | Token | Who | Can |
 |---|---|---|
 | **Human token** | The person: mods, CLI, web board | Everything |
-| **Run token** | One agent run | Read its ticket and project; for implementation runs: `submit`, create discovered tickets, comment on its ticket; for review runs: submit a review; for planning runs: submit a draft; for chat runs: read anything of its project (below) and submit drafts for it, and reply in its own chat. Valid until the run ends. |
+| **Run token** | One agent run | Read its ticket and project; for implementation runs: `submit`, create discovered tickets, comment on its ticket; for review runs: submit a review; for planning runs: submit a draft; for chat runs: read anything of its project (below) and submit drafts for it, and reply in its own chat. Valid until the run ends (for a chat run, when its chat ends or hands off, not when it submits a draft, §7.8). |
 
 - The human token is generated at first start and written to
   `~/.config/herdr-board/token` with mode `0600`.
@@ -4568,8 +4604,10 @@ them as the person would (§14).
   run (§9.3) has no ticket: its token reads, with `GET`, its project
   (`/v1/projects/:slug`, `…/board`, `…/tickets`, `…/workflow`,
   `…/schedules`), any of its project's tickets (`/v1/tickets/:key` and its
-  `runs`, `history` and `transitions`), its project's drafts and its inbox
-  items (`/v1/inbox?project=`); it writes only `POST /v1/drafts` and
+  `runs`, `history` and `transitions`), its project's inbox items
+  (`/v1/inbox?project=`) and its project's drafts (`/v1/drafts/:id`),
+  whose ids it finds in the `draft` items of that inbox, each of which
+  names its draft (there is no list of drafts); it writes only `POST /v1/drafts` and
   `POST /v1/chats/:id/replies` for its own chat. It reads no settings,
   nodes, accounts or other chats, attaches to nothing and acts on no run. A token that
   is neither the human token nor an unfinished run's is a 401.
@@ -5119,6 +5157,13 @@ All commands support `--json`, which prints the API's answer (or its error
 body) as JSON, and `--help` (or `-h`), which prints the command's or
 subcommand's usage and exits with 0 without doing anything else; an
 unknown option is refused with exit code 2 and the usage.
+`board ticket show <KEY>` prints a ticket; `--runs` adds its runs
+(`GET /v1/tickets/:key/runs`) and `--history` its state changes
+(`GET /v1/tickets/:key/history`), and with `--json` they come as `runs`
+and `history` next to the ticket's own fields. `board inbox [--project
+<slug>]` lists the inbox, or one project's items (`GET
+/v1/inbox?project=`), each with its kind, ticket or project, title and id,
+and for a `draft` item the draft's id, which `board draft show` takes.
 `board ticket new [<project>] --discovered-from <KEY>`
 creates a discovered ticket with a run's token (§9.2), finding the project
 from `<KEY>` when it is left out, and says when the engine added it to a
