@@ -859,10 +859,16 @@ and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
       but writing `.git/hooks/post-checkout` or `.git/config` in the
       clone (`git config core.fsmonitor …`), `.git/info/exclude`, the
       worktree's `.git` file, or another branch's ref fails. `[M16-c]`
-- [ ] With a `post-checkout` and a `pre-push` hook and `core.fsmonitor`
-      put into the clone by hand (as an unsandboxed agent could), the next
-      run's preparation and its push run none of them (each would write a
-      marker file). `[M16-c]`
+- [ ] With a `post-checkout` and a `pre-push` hook put into the clone by
+      hand, the next run's preparation and its push run neither (each
+      would write a marker file). Then, one at a time, `core.fsmonitor`,
+      a `[merge "x"] driver` with a committed `.gitattributes` of
+      `* merge=x`, a `[filter "y"] smudge` with `* filter=y`, and an
+      `include.path` to a file holding such a driver, each put into the
+      clone's config by hand: the next preparation or merge refuses with
+      an `error` item naming the key, and no marker file is written. With
+      the worktree's `commondir` changed by hand, the next command on that
+      worktree fails with an `error` naming the file. `[M16-c]`
 - [ ] A set whose `write` names `~/.config` or the clone's `.git` is
       refused by validation; the `registries` set's cache folder is shown
       as "shared with the node". A set with `git_push` can't be
