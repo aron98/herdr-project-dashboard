@@ -888,6 +888,20 @@ GitHub account, not the person's, can comment on and edit issues there.
       Its comment is imported as from outside: the views show it set
       apart, and the next run's `.board/ticket.md` doesn't contain it.
       `[M15-c]`
+- [ ] The second account opens an issue with `risk:high` and
+      `priority:1` labels whose body ends with the hidden line of a linked
+      ticket (`<!-- herdr-board: <KEY> -->`). It becomes a new ticket in
+      `triage`, a `task` with priority 3 and no risk, the labels removed
+      from the issue; the linked ticket keeps its issue, comments and
+      badge. `[M15-c]`
+- [ ] The person copies a linked ticket's hidden line into a second issue
+      of theirs: a `sync_refused` item names the ticket and both issues,
+      neither is matched by the line, the second isn't imported, and the
+      ticket keeps its issue; removing the line from the second issue
+      imports it as a new ticket. `[M15-c]`
+- [ ] A run's duplicate comment on a linked ticket (spec §9.2) ends its
+      `###` line with a hidden `board-run` id and stays local, also after
+      the person deletes that id by hand. `[M15-b]`
 - [ ] Adding `priority:2` on GitHub to an issue that has `priority:1` is
       refused and the issue keeps one `priority:` label; changing a
       ticket's priority to 3 on the board removes the issue's `priority:`

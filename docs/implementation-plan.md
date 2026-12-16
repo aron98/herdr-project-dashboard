@@ -551,13 +551,18 @@ while the tickets stay local and the engine their owner (spec §14, D116).
 - Engine: the issue adapter for GitHub through the board's App (Issues
   permission); `[sync]` and its validation; linking with a dry run, the
   first import (`--import`, `--into`) and the first export; the hidden
-  marker; `external` on tickets; the base in `runtime/sync/<slug>.json`;
+  marker, trusted only in a body the App or `people` wrote, and duplicates
+  refused; `external` on tickets; the base in `runtime/sync/<slug>.json`;
   `board sync link`, `unlink` and `status`, and the `sync` endpoints
   (M15.2).
 - Engine: the poll (issues and comments since the cursor, conditional
   requests, the GraphQL details of changed issues); writing the board's
   changes within 10 s; the field-by-field merge with the body merged by
-  lines and labels as sets; `people`; states through the workflow;
+  lines and labels as sets; `people`, for project-field changes too (their
+  actors read from the timeline or the field value); states through the
+  workflow; new issues' labels and type only as `people` set them; run
+  entries marked `board-run` and the base's record of who wrote each
+  `## Comments` entry;
   conflicts, refused changes, new issues into triage, discovered tickets
   held in triage, deleted tickets and lost issues; the rate budget shared
   with the pull requests and the secondary limits; `Closes #<n>` in the

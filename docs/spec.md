@@ -184,7 +184,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
 | `accounts_exhausted` | `⏸` | Runs, hand-offs or ready tickets wait because no account of the pool fits until the earliest reset (§7.11) |
 | `sync_conflict` | `⇋` | A field of the ticket was changed both on the board and on GitHub; it waits for the person's choice (§14.5) |
-| `sync_refused` | `⊘` | A change from GitHub wasn't taken: made by someone not in `people`, or refused by the workflow or the ticket's rules; the issue got the board's value back (§14.5) |
+| `sync_refused` | `⊘` | A change from GitHub wasn't taken: made by someone not in `people`, or refused by the workflow or the ticket's rules; the issue got the board's value back (§14.5). Also: issues carrying one ticket's hidden line, which match nothing until the person fixes them (§14.3) |
 | `sync_failed` | `⇣` | A project's issue sync fails (an unreachable or refusing GitHub, an invalid sync record) and is being tried again (§14.6) |
 | `sync_unlinked` | `⊖` | The ticket's issue was deleted or transferred; the ticket stays, unlinked (§14.5; informational) |
 | `update_available` | `⇡` | A newer release this engine doesn't install by itself (§4.6; informational) |
@@ -3580,7 +3580,9 @@ Details:
   the end of that ticket's `## Comments` section (a heading inside a fenced
   code block doesn't count), which is added at the end of the body if the
   body has none: a `###` line with the
-  time, the run's ticket and the run, then the discovered title (bold) and
+  time, the run's ticket and the run, ending with a hidden
+  `<!-- board-run: <run> -->` (so a linked project's sync never posts it,
+  §14.4), then the discovered title (bold) and
   body, quoted with `> ` so nothing in them changes the ticket's own
   sections or its acceptance criteria. The ticket's state doesn't change.
 - A run may create at most `max_discovered_per_run` (default 5, §12) tickets;
@@ -4144,14 +4146,18 @@ Adding a profile counts as a change when its effective `sandbox` is
 confirmation. So are linking a project to a public repository's issues and
 adding a login to a project's `[sync] people` (§14.1, §14.5): the first
 publishes the tickets, the second lets that account change tickets from
-GitHub.
+GitHub, their state included through the workflow's `human` transitions
+(accepting a ticket out of triage, approving one past human review).
+Only `people` has this power: write access to the repository or to an
+organization's project (`status = "project"`) gives none (§14.3).
 The permission sets planned for milestone M16 (issue #200; not yet in
 the implementation plan) join this list when they exist. The view's
 confirmation says what the setting allows: a public bind exposes the
 engine beyond the private network (§13.1, §15); a profile without a sandbox
 runs its agents with the node user's full access (§7.9); a public link
 puts the tickets' titles, bodies and comments on the internet, and a login
-in `people` may change tickets' text, risk and state (§14).
+in `people` may change tickets' text, risk and state, and accept or approve
+them as the person would (§14).
 
 ---
 
@@ -4802,8 +4808,9 @@ refusal is printed with its reason and code, and exits with 1.
 (§14); `board sync link <project> [--repo <owner>/<name>] [--direction
 two_way|export] [--status label|project|none] [--project <url>] [--people
 <login,…>] [--no-comments] [--import open|all|none] [--into <state>]
-[--dry-run] [--yes]` links it (`--yes` confirms a public repository;
-without it, the CLI asks on a terminal and refuses otherwise); `board sync
+[--dry-run] [--yes]` links it (`--yes` confirms the elevated settings
+linking writes, a public repository and the logins in `people`; without
+it, the CLI asks on a terminal and refuses otherwise); `board sync
 unlink <project>` and `board sync now <project> [--export <KEY>…]` unlink
 and sync now; `board sync resolve <KEY> <field> --take board|github`
 settles a conflict. These are the only `board` commands that write
@@ -4952,7 +4959,7 @@ least to the state. The first import of a repository's existing issues
 
 | Ticket | Issue | Notes |
 |---|---|---|
-| `key` | The issue's number in the ticket's `external` (§5.2), and a hidden last line `<!-- herdr-board: DASH-42 -->` in the issue body | Keys and issue numbers are independent: a ticket keeps its key, an imported issue gets the project's next key. The hidden line finds the issue again when `external` is lost; it is never part of the ticket's body |
+| `key` | The issue's number in the ticket's `external` (§5.2), and a hidden last line `<!-- herdr-board: DASH-42 -->` in the issue body | Keys and issue numbers are independent: a ticket keeps its key, an imported issue gets the project's next key. The hidden line finds the issue again when `external` is lost, but only when it is trusted (below); it is never part of the ticket's body |
 | `title` | Title | As it is, without the key |
 | `body` | Body | The ticket's body without its `## Comments` section (§9.2), and the issue body without the hidden line |
 | `type` | The issue type `Epic`, `Story`, `Task` or `Bug` (by name, any case), where the repository's owner is an organization that has it; otherwise a label `type:<type>` | An issue with neither is a `task` |
@@ -4976,9 +4983,30 @@ least to the state. The first import of a repository's existing issues
   first `cancelled` state; a reopened issue goes to the state its
   `status:` label or project field names, else to the first `todo` state.
   A changed `status:` label or project field takes the ticket to that
-  state. Each is a transition taken as the actor `human` (§6.2), with its
-  guards, so the workflow decides what GitHub may do; a refused one is a
-  refused change (§14.5).
+  state. Each is taken only when its author is in `[sync] people` (§14.5:
+  the `closed`, `reopened` and label events' actors, or the project
+  field's), and is then a transition taken as the actor `human` (§6.2),
+  with its guards, so the workflow decides what GitHub may do; a refused
+  one is a refused change (§14.5). A change of state by anyone else, under
+  `status = "label"` or `"project"` alike, is refused and put back, so it
+  never takes a transition only `human` may take (accepting a ticket out
+  of triage, approving one past human review, §6).
+- **The hidden line is trusted** only when the board's App or the person
+  wrote the body as it stands: the issue was opened by the App, or by a
+  login in `people`, and its body has no edit since; or the body's last
+  edit (`userContentEdits`, §14.5) is by the App or a login in `people`.
+  Anyone can open an issue on a public repository and write such a line in
+  it, so an untrusted line matches nothing: the issue is a new issue
+  (§14.5), and when the board writes the body back with the new ticket's
+  own line it replaces the untrusted one.
+- **Duplicates:** two issues carrying trusted lines with one ticket's key,
+  or an issue carrying the trusted line of a ticket whose `external` names
+  another issue, match nothing. The sync refuses them with a
+  `sync_refused` notice naming the ticket and the issues: no issue is
+  matched to the ticket by that line, none of them is imported as a new
+  ticket, and a ticket with `external` keeps the issue it names. They wait
+  until the person takes the line out of the wrong issue on GitHub (their
+  edit makes the rest trusted again) or unlinks the ticket's issue.
 - **An issue closed by its pull request** (GitHub closes the issue when a
   pull request whose body says `Closes` it is merged) isn't a state change
   from GitHub: the ticket follows its pull request (§8.5). Under `pr` the
@@ -4988,7 +5016,9 @@ least to the state. The first import of a repository's existing issues
 - `status = "project"` needs a project owned by an organization: GitHub
   Apps can't reach a person's own projects. Linking checks that the field
   has an option for each state and says which are missing; the engine
-  doesn't change the project's fields.
+  doesn't change the project's fields. Write access to the organization's
+  project isn't enough to move a ticket: a change of the field is taken
+  only from a login in `people`, as any other field (§14.5).
 - **Relationships outside the linked repository** (a sub-issue or blocker
   in another repository) aren't mirrored; the ticket's sync status lists
   them. A relationship to an issue that isn't imported yet (a closed issue
@@ -5016,21 +5046,37 @@ least to the state. The first import of a repository's existing issues
   brings what matters into the ticket themselves, in the body or in an
   entry of their own. A comment by someone in `people` reaches agents as
   data, as any ticket text does (§15).
-- **From the board:** an entry the person adds under `## Comments` (one
-  without the hidden id) is posted as a comment by the board's App, whose
-  first line names the person as its writer, and the entry gets the hidden
-  id. An edit of the entry updates the comment.
-- **Comments written by runs** (a discovered duplicate, §9.2, or a run's
-  comment on its ticket, §13.2) **stay local**: agent text doesn't reach
-  GitHub without the person.
+- **Which entries are the person's:** every entry the engine writes for a
+  run (a discovered duplicate, §9.2, or a run's comment on its ticket,
+  §13.2) ends its `###` line with a hidden `<!-- board-run: <run> -->`.
+  The base (§14.5) lists every entry of the ticket's `## Comments` the
+  sync has seen, by the time on its `###` line and a hash of its quoted
+  text, with who wrote it: the person, a run, or GitHub. An entry is the
+  person's, and posted, only when all three hold: it isn't in the base
+  yet; its `###` line has no hidden `github-comment` or `board-run` id;
+  and the write that added it was the person's, through the API with the
+  human token (the author `human`) or by a hand edit of the file
+  (`manual`, §5.6), never a run's (`agent:<run>`), the engine's
+  (`system`) or the sync's (`github:<login>`). An entry that
+  fails one of them stays local, and the ticket's sync status counts it.
+  Since the base keeps who wrote each entry, taking the `board-run` id
+  out of a run's entry later doesn't post it; an entry whose text the
+  person rewrites is theirs.
+- **From the board:** an entry of the person's is posted as a comment by
+  the board's App, whose first line names the person as its writer, and
+  the entry gets the hidden id. An edit of the entry updates the comment.
+- **Comments written by runs stay local**, by the rule above: agent text
+  doesn't reach GitHub without the person. To publish what a run wrote,
+  the person writes it in an entry of their own.
 - A comment or entry deleted on one side isn't deleted on the other.
 - With `comments = false`, nothing is mirrored either way.
 
 ### 14.5 Changes and conflicts
 
 The engine keeps, for each linked ticket, the **base**: the value of each
-synced field as both sides last agreed, with the issue's `updated_at` and
-the project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
+synced field as both sides last agreed, with the issue's `updated_at`,
+the `## Comments` entries it has seen and who wrote each (§14.4), and the
+project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
 
 - **A sync of a ticket** compares, field by field, the ticket, the issue
   and the base. A field changed on one side only is written to the other;
@@ -5059,7 +5105,9 @@ the project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   person, else asked for). From anyone else, the sync takes new issues
   (into triage, below) and comments, and nothing else: an edit of a synced
   field by another account (an issue's author editing it after the person
-  accepted it, say) is refused. Where the author comes from:
+  accepted it, say) is refused, and so is a change of state by anyone
+  else (§14.3): it is put back and takes no transition. Where the author
+  comes from:
   - **Title, labels, state, type, sub-issues and blockers:** the issue's
     timeline events (`renamed`, `labeled` and `unlabeled`, `closed` and
     `reopened`, the issue-type events, the sub-issue events and the
@@ -5073,8 +5121,16 @@ the project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
     else, or has no editor (a deleted account), the whole change is
     refused, the person's own edits in it included, and the `sync_refused`
     notice shows its diff so the person can make their part again.
-  - **A project field** under `status = "project"`: the project's own
-    access decides who may change it, so any change is taken.
+  - **A project field** under `status = "project"`: write access to an
+    organization's project is not the person's say, so the field is
+    treated as every other field. Its author is the actor of the issue's
+    timeline events `project_v2_item_status_changed` (which GitHub
+    records for the project's `Status` field) and, for a field with
+    another name, the item's field value's last writer (its `creator` and
+    `updatedAt`). A change of the field is taken only if every change
+    since the base is by a login in `people`, as for the body; otherwise
+    it is refused, the field gets the board's state back, and no
+    transition is taken.
 
   A change whose author none of these gives counts as someone else's. The
   board's App is the board.
@@ -5088,9 +5144,17 @@ the project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   author `github:<login>` (§5.6).
 - **New issues on GitHub** (`two_way`) become new tickets in the triage
   state (the first `todo` state whose `on_enter` has `notify`, else the
-  first `todo` state, §9.2), whoever opened them and whatever their labels
-  say, with a `triage` item (§11). The person accepts one by moving it on;
-  until then no agent runs it.
+  first `todo` state, §9.2), whoever opened them and whatever their
+  `status:` label or project field says, with a `triage` item (§11). The
+  person accepts one by moving it on; until then no agent runs it. An
+  issue's other values are taken only as far as `people` set them: its
+  issue type and its labels, the `type:`, `priority:` and `risk:` labels
+  included, come from the issue only when their timeline event's actor is
+  a login in `people` (or the App). From anyone else (an outsider, or an
+  issue template applying labels for them) they aren't taken: the ticket
+  is a `task` with priority 3 and no risk, and the board writes its values
+  back to the issue (those labels removed), which the `triage` item says.
+  A matching hidden line is taken only when trusted (§14.3).
 - **New tickets on the board** become new issues, and the ticket gets its
   `external`, except while a ticket discovered by a run (§9.2) is in its
   triage state: **an agent's ticket doesn't become a public issue until the
@@ -5153,8 +5217,11 @@ the project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   *not planned* into the first `cancelled` state), `none` none. Open issues
   go into the `todo` state `--into` names (default: triage, as new issues
   do); never into another category, so no agent starts on an imported
-  ticket before the person moves it. An issue is matched to a ticket only
-  by the ticket's `external` or the issue's hidden line, never by title.
+  ticket before the person moves it. Each issue's values are taken as a
+  new issue's are (§14.5), so labels an outsider set aren't. An issue is
+  matched to a ticket only by the ticket's `external` or the issue's
+  hidden line when that is trusted, never by title; duplicates match
+  nothing and are refused (§14.3).
   Relationships are applied once every issue is in; one that would make a
   cycle is left out and refused (§14.5).
 - **The first export** then makes an issue for each ticket that has none,
@@ -5173,11 +5240,23 @@ the project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   on a public repository. Imported issues start in triage, so an issue's
   body reaches an agent only after the person has read and accepted it.
   Edits of synced fields by accounts not in `people`, the body's included
-  (by its `userContentEdits`), aren't taken (§14.5), and comments from
-  accounts not in `people` are kept on the ticket but left out of
-  `.board/ticket.md` and every prompt (§14.4). So no one else can change
-  what an accepted ticket asks for, its risk (which steers human review,
-  §8.4) or its state, or add instructions to it. What does reach agents
+  (by its `userContentEdits`) and the project field's under `status =
+  "project"` (write access to the organization's project isn't enough),
+  aren't taken (§14.5); a new issue keeps only the labels and type a
+  login in `people` set, so an outsider can't give it a risk or priority;
+  and comments from accounts not in `people` are kept on the ticket but
+  left out of `.board/ticket.md` and every prompt (§14.4). So no one else
+  can change what an accepted ticket asks for, its risk (which steers
+  human review, §8.4) or its state, take it through a transition only
+  `human` may take (accepting it, approving it), or add instructions to
+  it.
+- **The hidden line** ties an issue to a ticket only when the App or a
+  login in `people` wrote the body as it stands, and duplicates match
+  nothing (§14.3), so an issue someone else opens with a ticket's line
+  can't take that ticket's link, comments or badge.
+- **Run-written comments** carry a hidden `board-run` id, and the base
+  keeps who wrote each entry, so only the person's own entries are posted
+  (§14.4). What does reach agents
   (the accepted body, the person's comments) does so as data in
   `.board/ticket.md`, as any ticket text does (§15).
 - **What stays local:** `node:` labels, reviews and run summaries (they
@@ -5215,7 +5294,7 @@ label). No other tracker is supported (§1.2).
 | A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
 | The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, reach a worker only for the engine's own `git push`, are never put in an agent's environment or terminal, and are revoked when the push ends. Only an `omac` sandbox keeps them out of an agent's reach: an unsandboxed agent under the same OS user can read the `git push` process's environment while it runs, and so push to branches and tags no rule protects; `board doctor` warns about a base branch without such a rule (§8.6) |
-| Someone on GitHub steers a linked project: an issue opened on a public repository asks an agent to do harm, or its author (or anyone) edits an accepted ticket's body, comments new instructions on it, lowers its risk or moves it | Imported issues start in triage, so no agent runs one before the person moves it; changes to synced fields, body edits included, are taken only from the person's own logins (`[sync] people`), others are refused and put back; comments from other accounts are kept on the ticket but never reach an agent (left out of `.board/ticket.md` and prompts); what reaches agents does so as data only (§14.4, §14.5, §14.7) |
+| Someone on GitHub steers a linked project: an issue opened on a public repository asks an agent to do harm, or its author (or anyone) edits an accepted ticket's body, comments new instructions on it, lowers its risk or moves it (by label, or in an organization's project it can write to), or opens an issue carrying another ticket's hidden line or a `risk:` label | Imported issues start in triage, so no agent runs one before the person moves it; changes to synced fields, body edits and project fields included, are taken only from the person's own logins (`[sync] people`), others are refused and put back and take no transition; a new issue keeps only the labels and type those logins set; a hidden line counts only in a body the App or those logins wrote, and duplicates match nothing; comments from other accounts are kept on the ticket but never reach an agent (left out of `.board/ticket.md` and prompts); what reaches agents does so as data only (§14.4, §14.5, §14.7) |
 | A linked project publishes what should stay private | Linking a public repository is confirmed; `node:` labels, reviews, runs and run summaries stay local; tickets an agent discovers and comments runs write aren't exported until the person accepts them (§14.4, §14.5, §14.7) |
 | Someone merges a ticket's work without review | Merging under `pr` follows the forge's own rules (required checks, approvals); the board turns auto-merge on only after the person's approval, or a passing review its policy lets close the ticket (§8.4, §8.5) |
 | A stolen human token or web session rewrites the settings: an agent profile's `argv` runs any command on every worker; a node's `runtime` or `engine_url`, or `public_url`, sends runs (and their run tokens) elsewhere | Not elevated: the human token or a session already gives shell access to every worker (it starts agents and types into their terminals, §7.10), so these settings add no reach, and `confirm` (§12.5) guards against mistakes, not theft: a thief sends it too. The token and session are protected instead (the rows above, §13.2). Every settings change is committed to the data folder's history as `human` with its diff (§12.5), so it can be seen and undone; run tokens sent elsewhere are short-lived and scoped to their run |
