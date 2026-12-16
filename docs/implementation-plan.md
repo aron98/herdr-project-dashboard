@@ -597,7 +597,12 @@ confirmation of spec §12.5 and the parity table), so it starts after both.
   check; elevations refused when any profile that runs the project's code
   (review and planning included) has `sandbox = "none"`, also a restart,
   hand-off or approved run whose project became unsandboxed after the
-  grant, and the project marked "runs unsandboxed" in the views (M16.4).
+  grant, and the project marked "runs unsandboxed" in the views; a
+  project that shares a node with another project that runs unsandboxed
+  warned about in validation and marked in its settings, the ticket's
+  Details and the `elevation` item, naming the node, the project and the
+  profile, without refusing anything; `gc.auto=0` in a run's environment
+  (M16.4).
 - End-to-end on real sandboxed agents (M16.5).
 
 **Done when:** (a) a ticket dispatches with its project's default (mostly

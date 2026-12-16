@@ -3112,7 +3112,15 @@ config file: it runs git with hooks off (`-c core.hooksPath=/dev/null`),
 its own `GIT_SSH_COMMAND` (which git prefers to `core.sshCommand`),
 `-c credential.helper=` before its own one-shot helper (§8.6; the empty
 value drops every helper the config files named, per-URL ones too),
-`-c protocol.ext.allow=never` and `GIT_CONFIG_NOSYSTEM=1`. So a
+`-c protocol.ext.allow=never` and `GIT_CONFIG_NOSYSTEM=1`. "The clone's
+whole config" means the clone's own files: the node user's global git
+config (`~/.gitconfig`, `~/.config/git/config`) is read by every git
+command as usual and isn't checked, because it is trusted. It is the node
+user's own, set up by the person like the rest of their home folder, and
+outside every sandbox: validation refuses the home folder and `~/.config`
+as `write` entries (below), so no sandboxed run can write it. Only a
+program running as the node user can, which is the case of an unsandboxed
+agent (below). So a
 `core.hooksPath = .husky` that husky or a similar tool writes into a
 repository's `.git/config` on install, in the person's checkout used as
 `clone` (§7.5) or in the engine's own clone, is left alone and the
@@ -3155,7 +3163,8 @@ program on the `PATH` the engine's git uses, so an unsandboxed agent can
 make the engine's git commands run code of its choosing, while the
 engine holds a push token (§8.6). The check above catches a careless
 change, not a deliberate one. Only the sandbox protects the clone, the
-engine's commands on it and the person's own checkout.
+engine's commands on it and the person's own checkout, and only while
+nothing else on the node runs unsandboxed (below).
 
 **Every run of the ticket's code needs a sandbox.** The implementer isn't
 the only run that executes what it wrote: a review run that runs the tests
@@ -3180,8 +3189,42 @@ project's code without a sandbox". Unsandboxed runs still work, as before
 sets existed; the warning is so the person doesn't trust the
 implementer's sandbox to hold more than it does.
 
-**Objects the run can replace.** `objects/` is writable as a folder, so
-unless omac can allow creating files there but not deleting or replacing
+**Every agent on the node, too.** Nodes are shared by projects (§7.3,
+§12.1), and every built-in profile defaults to `sandbox = "none"`
+(§12.1), so a project whose own profiles are all sandboxed often shares
+its node with another project that keeps the defaults. That project's
+unsandboxed agent runs as the node user. It can write the first project's
+clone (`config`, `hooks/`, objects and refs), its worktrees, the person's
+checkout used as its `clone` (§7.5), the node user's global git config
+and the `PATH`, and read the environment of the engine's `git push` on
+that node (§8.6, §15). An agent the person starts on the node outside the
+board can do the same. **An unsandboxed agent of any project voids the
+guarantees of this section (the clone, the worktrees, the person's
+checkout, the node user's git config, the `PATH` and a push's
+environment) for every project on its node.** The engine doesn't refuse
+anything for it: a project is judged as running unsandboxed (above) by
+its own profiles only, so its elevations can still be approved and its
+sets pre-approved. It says so instead. A project **shares a node with
+unsandboxed agents** when one of its nodes (its `default_node`, else the
+global one, §7.3; each node with a `[nodes.<name>] clone` for it, §12.2;
+each node where it has a worktree) is also a node of another project that
+runs unsandboxed. Config validation warns about it, and the project's
+settings, the ticket dialog's Details, the web board's Ticket page and
+the `elevation` item say "shares <node> with <project>: <profile> (<role>)
+runs there without a sandbox", once for each such node, project and
+profile. The `elevation` item still offers Approve: the run's own sandbox
+holds what the run itself can do, while the mark says what the other
+agents can undo around it. To keep the guarantees, every project on the
+node uses sandboxed profiles, or the projects that don't use another
+node.
+
+**Objects the run can replace.** `objects/` is writable as a folder, but
+the rest of the git folder isn't, so the git commands a run makes can't
+write `gc.pid`, `gc.log` or `packed-refs` there: the engine sets
+`gc.auto=0` in the run's environment (`GIT_CONFIG_COUNT=1`,
+`GIT_CONFIG_KEY_0=gc.auto`, `GIT_CONFIG_VALUE_0=0`), so a commit doesn't
+start an automatic `gc` that would fail halfway after repacking, and
+`{{permissions}}` says the engine collects garbage itself. Unless omac can allow creating files there but not deleting or replacing
 them (M16.4 checks, Q8), a run can replace an existing loose object or
 pack with other content under the same name: git doesn't recompute an
 object's hash when it reads it. Pushes are safe (the remote hashes what it
@@ -3203,9 +3246,9 @@ run only what they set up. What a run does write is commits on
 `board/<KEY>`; checking that branch out and building it runs its files,
 as checking out any pull request does, so the person reads it first. With
 `sandbox = "none"` nothing protects the checkout from the agent, which runs
-as the node user (§12.5, §15): a project that runs unsandboxed (above)
-should use the engine's own clone (no `clone`, §7.5), not the person's
-checkout.
+as the node user (§12.5, §15): a project that runs unsandboxed, or that
+shares a node with unsandboxed agents (above), should use the engine's
+own clone (no `clone`, §7.5), not the person's checkout.
 
 **What a set's folders open.** A set's `read` and `write` can't undo the
 above: validation refuses an entry that is, or holds, a project's clone,
@@ -3376,9 +3419,10 @@ for a node that can take it before the person is asked.
 and edit the ticket's requested sets, each marked pre-approved or needing
 sign-off; the `elevation` item offers Approve and Refuse (§3.1); the Runs
 tab shows each run's granted sets, who approved an elevation, and
-"unenforced" for a run without a sandbox; a project that runs unsandboxed
-is marked so in its settings, the ticket's Details and the `elevation`
-item (above); the settings view's and the web
+"unenforced" for a run without a sandbox; a project that runs unsandboxed,
+or that shares a node with unsandboxed agents, is marked so in its
+settings, the ticket's Details and the `elevation` item, naming the
+profile and, for a shared node, the node and the other project (above); the settings view's and the web
 board's Settings page's Permissions section lists and edits the sets, and a
 project's settings its pre-approved sets (§12.5). `GET /v1/permissions`
 and `board permissions` list the sets (§13.3, §13.4).
@@ -4312,6 +4356,11 @@ included, has `sandbox = "none"`, §7.12) is rejected, as is a `git_push`
 set a project with an HTTPS `repo` pre-approves, and a `read` or `write`
 entry that opens what §7.12 keeps closed (§7.12). A project that runs
 unsandboxed gets a warning naming each unsandboxed profile and its role.
+An unsandboxed agent of any project voids the sandbox's guarantees for
+every project on its node (§7.12), since nodes (`[nodes.*]`) are shared:
+a project that shares a node with another project that runs unsandboxed
+gets a warning naming the node, the other project and its profile, and
+nothing is rejected for it.
 A project can set
 `[review] model_family`, as the other `[review]` keys.
 
@@ -5329,12 +5378,13 @@ script. The mapping:
 | A stolen human token or web session rewrites the settings: an agent profile's `argv` runs any command on every worker; a node's `runtime` or `engine_url`, or `public_url`, sends runs (and their run tokens) elsewhere | Not elevated: the human token or a session already gives shell access to every worker (it starts agents and types into their terminals, §7.10), so these settings add no reach, and `confirm` (§12.5) guards against mistakes, not theft: a thief sends it too. The token and session are protected instead (the rows above, §13.2). Every settings change is committed to the data folder's history as `human` with its diff (§12.5), so it can be seen and undone; run tokens sent elsewhere are short-lived and scoped to their run |
 | A forged or tampered release is installed by the self-update | Only releases signed by a key compiled into the binary are installed, checked before the binary is run; any mismatch refuses the release and raises an item, never retrying with a weaker check; only newer versions are installed by themselves; a new version that isn't healthy is rolled back (§4.6) |
 | An agent widens its own permissions: asks for network, secrets or push, directly or through a ticket it discovers or drafts | Runs get only `default` (or `readonly`) and the sets their project pre-approves; anything else waits for the person's sign-off, which names who asked, and holds for one run; accepting a triaged ticket or a draft grants nothing; agents can only ask for sets the person defined, never write the config, a grant or a pre-approval; a run token adds requests (never grants, never removals) to its own ticket only through `POST /v1/tickets/:key/permissions/request`, and sets them only on a ticket it discovers (§5.2); review runs are always read-only, as far as their sandbox holds them (§7.12) |
-| A sandboxed agent makes git run its code outside the sandbox: it writes the clone's hooks or config (`hooks/post-checkout`, `core.fsmonitor`, a `merge` or `filter` driver its commit's `.gitattributes` picks, an `include.path`), or repoints its worktree's `commondir` at a config it wrote, which the engine's or the person's next git command on the clone runs | The sandbox lets a run write only `objects/`, its own branch's ref and reflog and its own `worktrees/<id>/` in the clone's git folder; `config`, `hooks/`, `info/`, the worktree's `.git` file, `commondir`, `gitdir` and `config.worktree` stay read-only. Before every git command on a clone the engine reads its whole config and refuses with an `error` item on any include, driver, filter, textconv, `core.*` program key or other key that runs a program; it runs git with hooks off and `GIT_CONFIG_NOSYSTEM`, and checks that the `.git` file, `commondir`, `gitdir` and `objects/info/` hold what it wrote, which is the boundary where omac can't deny a path inside an allowed folder (Q8); keys it overrides on its command line (`core.hooksPath`, pager, editor, askpass, `GIT_SSH_COMMAND`, credential helpers) aren't refused, so a husky `core.hooksPath` keeps working. Holds only while every run of the project's code is sandboxed (the next rows). Accepted risk: without deny-inside-allow, another live run on the clone can add `objects/info/alternates` between the engine's check and its command; a file that stays is found by the next check (§7.12) |
+| A sandboxed agent makes git run its code outside the sandbox: it writes the clone's hooks or config (`hooks/post-checkout`, `core.fsmonitor`, a `merge` or `filter` driver its commit's `.gitattributes` picks, an `include.path`), or repoints its worktree's `commondir` at a config it wrote, which the engine's or the person's next git command on the clone runs | The sandbox lets a run write only `objects/`, its own branch's ref and reflog and its own `worktrees/<id>/` in the clone's git folder; `config`, `hooks/`, `info/`, the worktree's `.git` file, `commondir`, `gitdir` and `config.worktree` stay read-only. Before every git command on a clone the engine reads its whole config and refuses with an `error` item on any include, driver, filter, textconv, `core.*` program key or other key that runs a program; it runs git with hooks off and `GIT_CONFIG_NOSYSTEM`, and checks that the `.git` file, `commondir`, `gitdir` and `objects/info/` hold what it wrote, which is the boundary where omac can't deny a path inside an allowed folder (Q8); keys it overrides on its command line (`core.hooksPath`, pager, editor, askpass, `GIT_SSH_COMMAND`, credential helpers) aren't refused, so a husky `core.hooksPath` keeps working; the node user's global git config is trusted and not checked, since no sandboxed run can write it. Holds only while every agent on the node is sandboxed, every run of the project's code and every other project's agent there alike (the next rows). Accepted risk: without deny-inside-allow, another live run on the clone can add `objects/info/alternates` between the engine's check and its command; a file that stays is found by the next check (§7.12) |
 | A sandboxed agent replaces an existing object in the clone's `objects/` (a blob of the base branch, such as a build script), which a later checkout of the base runs when built | If omac can allow only creating files in `objects/`, the run can't; otherwise the engine hashes the base commit's tree before preparing a worktree from it or merging into it. Accepted risks when omac can't allow create-only: another live run on the clone can replace an object between that hash and the command (the engine doesn't wait for other runs, which can last hours), and when `clone` is the person's own checkout, the person's own checkouts there aren't checked, nor objects reached through an `alternates` file a run added (§7.12, Q8) |
 | An unsandboxed agent (`sandbox = "none"`) makes the engine's git commands, or the person's in their checkout, run its code | Not protected: the agent runs as the node user and can change the clone between the engine's check and its command, or write the node user's git config or `PATH`. The spec says so (§7.12); such a project should use the engine's own clone, and an elevation is refused for it |
+| An unsandboxed agent of another project on the same node (or one the person starts there outside the board) writes a sandboxed project's clone, worktrees, the person's checkout used as its `clone`, the node user's global git config or the `PATH`, or reads the environment of the engine's `git push` there | Not protected: a project's sandbox holds only its own runs, and nodes are shared, so an unsandboxed agent of any project voids the sandbox's guarantees for every project on its node. The engine refuses nothing for it (a project is judged by its own profiles); config validation warns, and the project's settings, the ticket's Details and the `elevation` item name the node, the other project and its unsandboxed profile. To keep the guarantees, every project on the node uses sandboxed profiles, or the others use another node (§7.12) |
 | A sandboxed implementer's code runs outside the sandbox through a later unsandboxed run: a review run (or a planning run) with `sandbox = "none"` runs its tests, scripts or a `postinstall`, which write the clone's hooks, the person's checkout or `~/.local/bin`, or push with the node's SSH agent | Not protected by the implementer's sandbox. A project counts as running unsandboxed when any profile that runs its code (implementer, each `dispatch` and `review` effect's, `planner`) has `sandbox = "none"`: every elevation on it is refused, it can't pre-approve `git_push`, `skills` or `secrets` sets, and validation and the views (project settings, ticket Details, `elevation` item) say which profile runs unsandboxed (§7.12) |
 | A sandboxed agent plants code in a folder a set lets it write (a package cache, a folder on the `PATH`) that runs later outside the sandbox | Validation refuses `write` entries for the home folder, `~/.ssh`, `~/.config`, `~/.local/bin`, shell startup files, clones and the board's own folders; every other `write` folder is shown as "shared with the node" where the person sets, pre-approves or signs off the set (§7.12) |
-| An elevated set runs without a sandbox to hold it, or a later unsandboxed run of the same code undoes it | On a project any of whose code-running profiles has `sandbox = "none"` an elevation can't be approved; runs without a sandbox show their default and pre-approved sets as unenforced; only omac enforces a set (§7.12) |
+| An elevated set runs without a sandbox to hold it, or a later unsandboxed run of the same code undoes it | On a project any of whose code-running profiles has `sandbox = "none"` an elevation can't be approved; runs without a sandbox show their default and pre-approved sets as unenforced; only omac enforces a set. A project whose node another project's unsandboxed agents share can still approve one: the run's sandbox holds the run, and the `elevation` item names the node, the project and the profile that can undo its work around it (§7.12) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
 ---

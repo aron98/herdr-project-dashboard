@@ -929,6 +929,18 @@ and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
       `needs_sandbox`. A test the implementer commits that writes a marker
       into the clone's `.git/hooks/` does write it when that reviewer runs
       the tests, as the spec says. Screenshots attached. `[M16-c]`
+- [ ] With every profile of the scratch project on omac, and a second
+      project on the same worker that keeps the built-in profiles
+      (`sandbox = "none"`): config validation warns that the scratch
+      project shares the worker with the second project, naming the
+      worker, the project and its unsandboxed profile; the scratch
+      project's settings, a ticket's Details and the `elevation` item of a
+      ticket asking for `net-extra` say "shares <worker> with <project>"
+      with that profile, and the item still offers Approve, which works.
+      An agent of the second project that writes a marker into the scratch
+      project's clone's `.git/hooks/` does write it, as the spec says.
+      Moving the second project to another node once its worktrees on the
+      worker are gone (or putting its profiles on omac) removes the mark. Screenshots attached. `[M16-c]`
 - [ ] With `core.hooksPath = .husky` in the clone's own config (as husky
       writes it), a hook in `.husky/`, and a `core.pager` there too, the
       next preparation, merge and push run and the hook's marker isn't
