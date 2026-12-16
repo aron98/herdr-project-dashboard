@@ -63,6 +63,42 @@ export function editTomlInPlace(text: string, wanted: TomlTable): string | undef
   return undefined;
 }
 
+/**
+ * Where each setting and table is written in a TOML file's text: its line,
+ * counted from 1, by its dotted path (`review.max_rounds`, `agents.helper`),
+ * for "the file and line to change" (§12.5). A dotted key or inline table
+ * counts as the line it starts on. Empty for text this scanner can't read.
+ */
+export function tomlLines(text: string): Record<string, number> {
+  let scanner: Scanner;
+  try {
+    scanner = new Scanner(text).scan();
+  } catch {
+    return {};
+  }
+  const lines: Record<string, number> = {};
+  const lineOf = (offset: number) => {
+    let line = 1;
+    for (let i = text.indexOf("\n"); i !== -1 && i < offset; i = text.indexOf("\n", i + 1)) line++;
+    return line;
+  };
+  const note = (path: readonly string[], offset: number) => {
+    const key = path.join(".");
+    // The first place wins: an array of tables' later entries share its path.
+    if (!Object.hasOwn(lines, key)) {
+      Object.defineProperty(lines, key, {
+        value: lineOf(offset),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  };
+  for (const header of scanner.headers) note(header.path, header.start);
+  for (const entry of scanner.entries) note(entry.path, entry.start);
+  return lines;
+}
+
 /** A TOML file holding `values`, written afresh. */
 export function freshToml(values: TomlTable): string {
   const text = stringifyToml(withoutUndefined(values)).trim();

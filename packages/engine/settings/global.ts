@@ -30,6 +30,7 @@ import {
   type SettingChange,
   type SettingSource,
   settingChanges,
+  tomlLines,
 } from "@herdr-board/core";
 import type { NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
@@ -76,6 +77,8 @@ export interface GlobalSettingsView {
   settings: GlobalConfig;
   effective: Record<string, unknown>;
   sources: Record<string, SettingSource>;
+  /** The line each setting and table is written on in the file, by its dotted path (§12.5). */
+  lines: Record<string, number>;
   restart_pending: RestartPending[];
 }
 
@@ -278,6 +281,7 @@ export class GlobalSettings {
       settings: config,
       effective,
       sources,
+      lines: tomlLines(text ?? ""),
       restart_pending: this.restartPending(config),
     };
   }
