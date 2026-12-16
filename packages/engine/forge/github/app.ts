@@ -1,0 +1,356 @@
+/**
+ * The board's GitHub App (§8.6): its identity on GitHub. With the App's
+ * private key the engine signs a JWT, looks up the App's installation for
+ * each repository, and gets installation tokens:
+ *
+ * - for its own API calls, one per installation, which lasts an hour; a new
+ *   one is minted five minutes before it ends;
+ * - for a push, one limited to that repository with Contents (and
+ *   Workflows) write, which is revoked as soon as the push ends
+ *   (`push.ts`).
+ *
+ * The key never leaves the engine's process: nothing here writes it, or a
+ * token, anywhere.
+ */
+import { createPrivateKey, type KeyObject, sign } from "node:crypto";
+import { type GitHubRepo, repoName } from "./remote.ts";
+
+/** GitHub's REST API. */
+export const GITHUB_API = "https://api.github.com";
+
+/** A token is renewed this long before it ends (§8.6). */
+export const TOKEN_RENEW_MS = 5 * 60_000;
+
+/** How long an API call may take. */
+const REQUEST_TIMEOUT_MS = 30_000;
+
+export type PermissionLevel = "read" | "write";
+
+/** An installation's repository permissions, as GitHub names them (`contents: "write"`). */
+export type Permissions = Record<string, string>;
+
+/** What the App needs on a repository (§8.6), with the names GitHub's settings page uses. */
+export const REQUIRED_PERMISSIONS: readonly Permission[] = [
+  { name: "contents", label: "Contents", level: "write", why: "pushes and branch updates" },
+  { name: "pull_requests", label: "Pull requests", level: "write", why: "the pull requests" },
+  { name: "checks", label: "Checks", level: "write", why: "the required checks" },
+  { name: "metadata", label: "Metadata", level: "read", why: "reading the repository" },
+];
+
+/** What the App may have besides (§8.6): without them, less works. */
+export const OPTIONAL_PERMISSIONS: readonly Permission[] = [
+  {
+    name: "actions",
+    label: "Actions",
+    level: "read",
+    why: "job logs in fix requests; without it, a failing check's output and link only",
+  },
+  {
+    name: "workflows",
+    label: "Workflows",
+    level: "write",
+    why: "pushing changes to .github/workflows; without it, such a push is refused",
+  },
+];
+
+export interface Permission {
+  /** GitHub's name, as in an installation's `permissions`. */
+  name: string;
+  /** The name on the App's settings page. */
+  label: string;
+  level: PermissionLevel;
+  why: string;
+}
+
+/** Whether `granted` covers `permission` (`write` covers `read`). */
+export function grants(granted: Permissions, permission: Pick<Permission, "name" | "level">) {
+  const has = granted[permission.name];
+  return has === "write" || has === "admin" || (permission.level === "read" && has === "read");
+}
+
+/** `Contents (read and write)`, `Metadata (read)`: as the App's settings page offers them. */
+export function describePermission(permission: Pick<Permission, "label" | "level">): string {
+  return `${permission.label} (${permission.level === "write" ? "read and write" : "read"})`;
+}
+
+/** An answer of GitHub's that isn't a success, or no answer. */
+export class GitHubError extends Error {
+  constructor(
+    message: string,
+    /** The HTTP status; 0 without an answer. */
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "GitHubError";
+  }
+}
+
+/** The App's installation on a repository's owner. */
+export interface Installation {
+  id: number;
+  /** The account it is installed on. */
+  account: string;
+  permissions: Permissions;
+}
+
+/** An installation token. */
+export interface InstallationToken {
+  token: string;
+  expiresAt: Date;
+  permissions: Permissions;
+}
+
+export interface GitHubAppOptions {
+  appId: number;
+  /** The App's private key, PEM (PKCS#1 as GitHub gives it, or PKCS#8). */
+  privateKey: string | KeyObject;
+  /** GitHub's REST API; `https://api.github.com` by default. Tests point it at a fake. */
+  apiUrl?: string;
+  fetch?: typeof fetch;
+  now?: () => Date;
+}
+
+/** Reads a PEM private key; throws with a plain message when it isn't one. */
+export function readPrivateKey(pem: string): KeyObject {
+  try {
+    const key = createPrivateKey(pem);
+    if (key.asymmetricKeyType !== "rsa") throw new Error(`a ${key.asymmetricKeyType} key`);
+    return key;
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    throw new Error(`isn't the App's RSA private key in PEM form (${why})`);
+  }
+}
+
+export class GitHubApp {
+  readonly appId: number;
+  private readonly key: KeyObject;
+  private readonly apiUrl: string;
+  private readonly fetcher: typeof fetch;
+  private readonly now: () => Date;
+  /** Installations by `owner/name`, lower case. */
+  private readonly installations = new Map<string, Promise<Installation>>();
+  /** The engine's own tokens, by installation. */
+  private readonly tokens = new Map<number, Promise<InstallationToken>>();
+
+  constructor(options: GitHubAppOptions) {
+    this.appId = options.appId;
+    this.key =
+      typeof options.privateKey === "string"
+        ? readPrivateKey(options.privateKey)
+        : options.privateKey;
+    this.apiUrl = (options.apiUrl ?? GITHUB_API).replace(/\/+$/, "");
+    this.fetcher = options.fetch ?? fetch;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  /**
+   * The App's JWT (RS256): issued a minute in the past against clock drift,
+   * valid nine minutes (GitHub takes at most ten).
+   */
+  jwt(): string {
+    const at = Math.floor(this.now().getTime() / 1000);
+    const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const payload = base64url(JSON.stringify({ iat: at - 60, exp: at + 9 * 60, iss: this.appId }));
+    const signature = sign("sha256", Buffer.from(`${header}.${payload}`), this.key);
+    return `${header}.${payload}.${base64url(signature)}`;
+  }
+
+  /** The App itself (`GET /app`): whether GitHub takes its ID and key. */
+  async describe(): Promise<{ name: string; slug: string }> {
+    const body = await this.answer(await this.call("GET", "/app", this.jwt()), "reading the App");
+    return { name: String(body.name ?? ""), slug: String(body.slug ?? "") };
+  }
+
+  /** The App's installation that covers `repo`; looked up once per repository. */
+  installation(repo: GitHubRepo): Promise<Installation> {
+    const key = repoName(repo).toLowerCase();
+    let found = this.installations.get(key);
+    if (found === undefined) {
+      found = this.lookUpInstallation(repo);
+      this.installations.set(key, found);
+      // A failure is asked again next time: the person may install the App meanwhile.
+      found.catch(() => {
+        if (this.installations.get(key) === found) this.installations.delete(key);
+      });
+    }
+    return found;
+  }
+
+  private async lookUpInstallation(repo: GitHubRepo): Promise<Installation> {
+    const response = await this.call("GET", `/repos/${repoName(repo)}/installation`, this.jwt());
+    if (response.status === 404) {
+      throw new GitHubError(
+        `the board's GitHub App isn't installed on ${repoName(repo)}: install it there (Install App in the App's settings, then choose the repository)`,
+        404,
+      );
+    }
+    const body = await this.answer(
+      response,
+      `looking up the App's installation on ${repoName(repo)}`,
+    );
+    return {
+      id: Number(body.id),
+      account: String((body.account as { login?: unknown } | undefined)?.login ?? repo.owner),
+      permissions: (body.permissions ?? {}) as Permissions,
+    };
+  }
+
+  /**
+   * The engine's own token for `repo`'s installation, for its API calls:
+   * the one it has, until five minutes before it ends.
+   */
+  async token(repo: GitHubRepo): Promise<string> {
+    const installation = await this.installation(repo);
+    const held = this.tokens.get(installation.id);
+    if (held !== undefined) {
+      const token = await held.catch(() => undefined);
+      if (token && token.expiresAt.getTime() - TOKEN_RENEW_MS > this.now().getTime()) {
+        return token.token;
+      }
+    }
+    const minted = this.mint(installation, repo);
+    this.tokens.set(installation.id, minted);
+    minted.catch(() => {
+      if (this.tokens.get(installation.id) === minted) this.tokens.delete(installation.id);
+    });
+    return (await minted).token;
+  }
+
+  /**
+   * A token for one push to `repo` (§8.6): that repository only, Contents
+   * write, and Workflows write when the installation has it. It isn't kept:
+   * the caller revokes it when the push ends ({@link revoke}).
+   */
+  async pushToken(repo: GitHubRepo): Promise<InstallationToken> {
+    const installation = await this.installation(repo);
+    const permissions: Permissions = { contents: "write" };
+    if (grants(installation.permissions, { name: "workflows", level: "write" })) {
+      permissions.workflows = "write";
+    }
+    return this.mint(installation, repo, { repositories: [repo.name], permissions });
+  }
+
+  /** Revokes a token (`DELETE /installation/token`); it would lapse within the hour anyway. */
+  async revoke(token: string): Promise<void> {
+    const response = await this.call("DELETE", "/installation/token", token, undefined, "token");
+    if (response.status !== 204 && !response.ok) {
+      await this.answer(response, "revoking a push token");
+    }
+  }
+
+  private async mint(
+    installation: Installation,
+    repo: GitHubRepo,
+    body?: { repositories: string[]; permissions: Permissions },
+  ): Promise<InstallationToken> {
+    const response = await this.call(
+      "POST",
+      `/app/installations/${installation.id}/access_tokens`,
+      this.jwt(),
+      body,
+    );
+    if (response.status === 422 && body) {
+      const missing = Object.entries(body.permissions)
+        .filter(
+          ([name, level]) =>
+            !grants(installation.permissions, { name, level: level as PermissionLevel }),
+        )
+        .map(([name, level]) =>
+          describePermission({ label: labelOf(name), level: level as PermissionLevel }),
+        );
+      const what = missing.length > 0 ? missing.join(", ") : "the permissions a push needs";
+      throw new GitHubError(
+        `the board's GitHub App lacks ${what} on ${repoName(repo)}: give it in the App's settings (Permissions and events), then accept the new permissions on the installation`,
+        422,
+      );
+    }
+    const answer = await this.answer(response, `getting a token for ${repoName(repo)}`);
+    return {
+      token: String(answer.token),
+      expiresAt: new Date(String(answer.expires_at)),
+      permissions: (answer.permissions ?? {}) as Permissions,
+    };
+  }
+
+  /**
+   * An API call on `repo` with the engine's own token (§8.6). Answers the
+   * JSON body; a status other than 2xx throws a {@link GitHubError} with
+   * GitHub's message.
+   */
+  async request<T = unknown>(
+    repo: GitHubRepo,
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    const token = await this.token(repo);
+    const response = await this.call(method, path, token, body, "token");
+    return (await this.answer(response, `${method} ${path}`)) as T;
+  }
+
+  private async call(
+    method: string,
+    path: string,
+    credential: string,
+    body?: unknown,
+    scheme: "Bearer" | "token" = "Bearer",
+  ): Promise<Response> {
+    try {
+      return await this.fetcher(`${this.apiUrl}${path}`, {
+        method,
+        headers: {
+          accept: "application/vnd.github+json",
+          authorization: `${scheme} ${credential}`,
+          "x-github-api-version": "2022-11-28",
+          "user-agent": "herdr-board",
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      throw new GitHubError(`GitHub doesn't answer (${why})`, 0);
+    }
+  }
+
+  /** The body of a successful answer; a plain error for any other. */
+  private async answer(response: Response, doing: string): Promise<Record<string, unknown>> {
+    const text = await response.text();
+    let body: Record<string, unknown> = {};
+    try {
+      body = text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
+    } catch {
+      // Not JSON: the status says enough.
+    }
+    if (response.ok) return body;
+    const said = typeof body.message === "string" ? body.message : text.slice(0, 200);
+    if (response.status === 401) {
+      throw new GitHubError(
+        `GitHub refused the board's App while ${doing} (${said}): check [github] app_id and that private_key_file is that App's current key, and that this computer's clock is right`,
+        401,
+      );
+    }
+    if (
+      (response.status === 403 || response.status === 429) &&
+      (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after"))
+    ) {
+      throw new GitHubError(`GitHub's rate limit while ${doing}: ${said}`, response.status);
+    }
+    throw new GitHubError(
+      `GitHub answered ${response.status} while ${doing}: ${said}`,
+      response.status,
+    );
+  }
+}
+
+function labelOf(name: string): string {
+  return (
+    [...REQUIRED_PERMISSIONS, ...OPTIONAL_PERMISSIONS].find((p) => p.name === name)?.label ?? name
+  );
+}
+
+function base64url(data: string | Buffer): string {
+  return Buffer.from(data).toString("base64url");
+}

@@ -1,0 +1,456 @@
+/**
+ * The board's GitHub App (§8.6) against a fake GitHub
+ * (`test/fake-github`): the JWT, installation tokens for the engine's own
+ * calls, a token for one push only (handed to the node's `git push` through
+ * a one-shot credential helper and revoked afterwards), the `[github]` key
+ * file, and the checks `board doctor` prints.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { GitHubConfig, Project } from "@herdr-board/core";
+import { appKeyPair, FakeGitHub } from "../../../../test/fake-github/github.ts";
+import { FakeRuntime } from "../../../../test/fake-runtime/runtime.ts";
+import { Topology } from "../../nodes/topology.ts";
+import { removeDir, tempDir } from "../../store/test-support.test-helpers.ts";
+import { GitHubApp, TOKEN_RENEW_MS } from "./app.ts";
+import { checkGitHubApp } from "./check.ts";
+import { GitHubAppService } from "./credentials.ts";
+import { CREDENTIAL_HELPER, PUSH_TOKEN_ENV, pushArgv, pushWithAppToken } from "./push.ts";
+import { parseGitHubRepo } from "./remote.ts";
+
+const APP_ID = 123456;
+const keys = appKeyPair();
+const other = appKeyPair();
+const REPO = { owner: "example", name: "dash" };
+const ALL = { contents: "write", pull_requests: "write", checks: "write", metadata: "read" };
+
+let clock: Date;
+let github: FakeGitHub;
+
+function app(privateKey = keys.privateKey): GitHubApp {
+  return new GitHubApp({
+    appId: APP_ID,
+    privateKey,
+    apiUrl: github.url,
+    fetch: github.fetch,
+    now: () => clock,
+  });
+}
+
+beforeEach(() => {
+  clock = new Date("2026-12-16T10:00:00Z");
+  github = new FakeGitHub({ appId: APP_ID, publicKey: keys.publicKey, now: () => clock });
+  github.repo("example/dash");
+});
+
+describe("tokens (§8.6)", () => {
+  test("the engine mints an installation token, reuses it, and renews it five minutes before it ends", async () => {
+    github.install({ id: 7, account: "example", permissions: ALL });
+    const board = app();
+    const first = await board.token(REPO);
+    expect(await board.token(REPO)).toBe(first);
+    // The installation is looked up once per repository.
+    expect(github.requests.filter((r) => r.path.endsWith("/installation"))).toHaveLength(1);
+    expect(github.requests.filter((r) => r.path.endsWith("/access_tokens"))).toHaveLength(1);
+    // Every App call carried a valid JWT.
+    expect(github.requests.every((r) => r.auth === "jwt")).toBe(true);
+
+    // Its API calls use it.
+    const repo = await board.request<{ default_branch: string }>(
+      REPO,
+      "GET",
+      "/repos/example/dash",
+    );
+    expect(repo.default_branch).toBe("main");
+    expect(github.requests.at(-1)?.auth).toBe(`token:${first}`);
+
+    clock = new Date(clock.getTime() + 3_600_000 - TOKEN_RENEW_MS - 1000);
+    expect(await board.token(REPO)).toBe(first);
+    clock = new Date(clock.getTime() + 2000);
+    const renewed = await board.token(REPO);
+    expect(renewed).not.toBe(first);
+    expect(github.tokens.find((t) => t.token === renewed)?.repositories).toBeUndefined();
+  });
+
+  test("a key GitHub doesn't take is said plainly", async () => {
+    github.install({ id: 7, account: "example", permissions: ALL });
+    const wrong = app(other.privateKey);
+    await expect(wrong.token(REPO)).rejects.toThrow(
+      /GitHub refused the board's App .*check \[github\] app_id and that private_key_file is that App's current key/,
+    );
+    await expect(wrong.describe()).rejects.toThrow(/GitHub refused the board's App/);
+    expect(await app().describe()).toEqual({ name: "Board App", slug: "board-app" });
+  });
+
+  test("an App that isn't installed on the repository is said plainly, and looked up again later", async () => {
+    const board = app();
+    await expect(board.token(REPO)).rejects.toThrow(
+      "the board's GitHub App isn't installed on example/dash: install it there",
+    );
+    github.install({ id: 7, account: "example", permissions: ALL });
+    expect(await board.token(REPO)).toStartWith("ghs_");
+  });
+});
+
+describe("a push gets a token for that push only (§8.5, §8.6)", () => {
+  const topology = Topology.fromConfig({
+    nodes: { self: { roles: ["control"] }, "gpu-box": { roles: ["worker"], runtime: "gpu-box" } },
+    default_node: "gpu-box",
+  });
+  const request = {
+    repo: REPO,
+    clone: "/home/dev/.herdr-board/repos/dash",
+    refspec: "refs/heads/board/DASH-1:refs/heads/board/DASH-1",
+  };
+
+  function node(answer: { code?: number; stdout?: string; stderr?: string } = {}) {
+    const runtime = new FakeRuntime({ topology }).onExec(() => answer);
+    const exec = (argv: string[], options: object) => runtime.exec("gpu-box", argv, options);
+    return { runtime, exec };
+  }
+
+  test("the token is in that git push's environment only, limited to the repository and Contents, and revoked after", async () => {
+    github.install({ id: 7, account: "example", permissions: ALL });
+    const board = app();
+    // The engine's own token, held for its API calls, isn't the push's.
+    const own = await board.token(REPO);
+    const { runtime, exec } = node({ stdout: "Done\n" });
+
+    const outcome = await pushWithAppToken(board, exec, request);
+    expect(outcome.ok).toBe(true);
+
+    const pushToken = github.tokens.at(-1);
+    expect(pushToken?.token).not.toBe(own);
+    expect(pushToken?.repositories).toEqual(["dash"]);
+    expect(pushToken?.permissions).toEqual({ contents: "write" });
+    expect(pushToken?.revoked).toBe(true);
+    expect(github.tokens.find((t) => t.token === own)?.revoked).toBe(false);
+
+    const calls = runtime.calls;
+    expect(calls.map((c) => c.op)).toEqual(["exec"]);
+    const push = runtime.callsOf("exec")[0];
+    expect(push?.argv).toEqual([
+      "git",
+      "-c",
+      "credential.helper=",
+      "-c",
+      `credential.helper=${CREDENTIAL_HELPER}`,
+      "-C",
+      "/home/dev/.herdr-board/repos/dash",
+      "push",
+      "--porcelain",
+      "https://github.com/example/dash.git",
+      "refs/heads/board/DASH-1:refs/heads/board/DASH-1",
+    ]);
+    expect(push?.options.env).toEqual({
+      [PUSH_TOKEN_ENV]: pushToken?.token as string,
+      GIT_TERMINAL_PROMPT: "0",
+    });
+    // Never in an argument.
+    expect(JSON.stringify(push?.argv)).not.toContain(pushToken?.token as string);
+  });
+
+  test("with Workflows write on the installation, the push's token has it too", async () => {
+    github.install({ id: 7, account: "example", permissions: { ...ALL, workflows: "write" } });
+    await pushWithAppToken(app(), node().exec, request);
+    expect(github.tokens.at(-1)?.permissions).toEqual({ contents: "write", workflows: "write" });
+  });
+
+  test("a push that fails is revoked all the same, and its reason doesn't show the token", async () => {
+    github.install({ id: 7, account: "example", permissions: ALL });
+    const board = app();
+    const { exec } = node({
+      code: 1,
+      stdout:
+        "To https://github.com/example/dash.git\n!\trefs/heads/board/DASH-1:refs/heads/board/DASH-1\t[rejected] (stale info)\n",
+      stderr: "error: failed to push some refs (ghs_fake1)\n",
+    });
+    const outcome = await pushWithAppToken(board, exec, {
+      ...request,
+      lease: { ref: "refs/heads/board/DASH-1", expected: "" },
+    });
+    expect(outcome).toEqual({
+      ok: false,
+      reason: "error: failed to push some refs (***)",
+      refused: true,
+    });
+    expect(github.liveTokens()).toEqual([]);
+  });
+
+  test("a missing Contents permission is reported plainly, and nothing runs on the node", async () => {
+    github.install({
+      id: 7,
+      account: "example",
+      permissions: { metadata: "read", pull_requests: "write" },
+    });
+    const { runtime, exec } = node();
+    expect(await pushWithAppToken(app(), exec, request)).toEqual({
+      ok: false,
+      reason:
+        "the board's GitHub App lacks Contents (read and write) on example/dash: give it in the App's settings (Permissions and events), then accept the new permissions on the installation",
+      refused: false,
+    });
+    expect(runtime.calls).toEqual([]);
+  });
+
+  test("the lease goes on the command line", () => {
+    expect(
+      pushArgv({ ...request, lease: { ref: "refs/heads/board/DASH-1", expected: "abc123" } }),
+    ).toContain("--force-with-lease=refs/heads/board/DASH-1:abc123");
+  });
+
+  test("git reads the token through the one-shot helper, and the helper stores nothing", async () => {
+    const env = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      HOME: "/nonexistent",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_TERMINAL_PROMPT: "0",
+      [PUSH_TOKEN_ENV]: "ghs_secret",
+    };
+    const git = (action: string, input: string) => {
+      const proc = Bun.spawnSync(
+        [
+          "git",
+          "-c",
+          "credential.helper=",
+          "-c",
+          `credential.helper=${CREDENTIAL_HELPER}`,
+          "credential",
+          action,
+        ],
+        { env, stdin: new TextEncoder().encode(input) },
+      );
+      return { code: proc.exitCode, stdout: proc.stdout.toString() };
+    };
+    const filled = git("fill", "protocol=https\nhost=github.com\npath=example/dash.git\n\n");
+    expect(filled.code).toBe(0);
+    expect(filled.stdout).toContain("username=x-access-token\n");
+    expect(filled.stdout).toContain("password=ghs_secret\n");
+    const stored = git(
+      "approve",
+      "protocol=https\nhost=github.com\nusername=x-access-token\npassword=ghs_secret\n\n",
+    );
+    expect(stored).toEqual({ code: 0, stdout: "" });
+  });
+});
+
+describe("[github] key file (§8.6, §12.1)", () => {
+  let home: string;
+  let config: GitHubConfig | undefined;
+  const service = () =>
+    new GitHubAppService({
+      config: () => config,
+      home,
+      apiUrl: github.url,
+      fetch: github.fetch,
+      now: () => clock,
+      checkMode: true,
+    });
+
+  beforeEach(async () => {
+    home = await tempDir();
+    await mkdir(join(home, ".config/herdr-board"), { recursive: true });
+    config = { app_id: APP_ID, private_key_file: "~/.config/herdr-board/github-app.pem" };
+  });
+  afterEach(() => removeDir(home));
+
+  test("without [github], nothing is configured and nothing is a problem", async () => {
+    config = undefined;
+    const apps = service();
+    expect(await apps.state()).toEqual({ configured: false });
+    expect(apps.problems()).toEqual([]);
+  });
+
+  test("a missing file, one others can read, and one that isn't a key are problems", async () => {
+    const path = join(home, ".config/herdr-board/github-app.pem");
+    const apps = service();
+    expect(await apps.state()).toMatchObject({ configured: true, ok: false });
+    expect(apps.problems()).toEqual([
+      {
+        forge: "github",
+        message: `[github] private_key_file ${path} doesn't exist: put the App's private key there (mode 0600)`,
+      },
+    ]);
+
+    await writeFile(path, keys.privateKey);
+    await chmod(path, 0o644);
+    expect(await apps.state()).toEqual({
+      configured: true,
+      ok: false,
+      problem: `[github] private_key_file ${path} can be read by others than its owner (mode 0644): chmod 600 ${path}`,
+    });
+
+    await writeFile(path, "not a key\n");
+    await chmod(path, 0o600);
+    const state = await apps.state();
+    expect(state.configured && !state.ok && state.problem).toStartWith(
+      `[github] private_key_file ${path} isn't the App's RSA private key in PEM form`,
+    );
+
+    await writeFile(path, keys.privateKey);
+    await chmod(path, 0o600);
+    const fixed = await apps.state();
+    expect(fixed.configured && fixed.ok).toBe(true);
+    expect(apps.problems()).toEqual([]);
+    // The same App, with its tokens, while nothing changes.
+    expect(await apps.state()).toBe(fixed);
+  });
+});
+
+describe("board doctor's check of the App (§8.6)", () => {
+  let home: string;
+  let configured = true;
+
+  function project(slug: string, repo: string, extra: Partial<Project> = {}): Project {
+    return {
+      slug,
+      name: slug,
+      key_prefix: slug.toUpperCase(),
+      repo,
+      integrate: { mode: "push" },
+      workflow: { states: [], transitions: [] },
+      ...extra,
+    } as unknown as Project;
+  }
+
+  async function check(projects: Project[]) {
+    const apps = new GitHubAppService({
+      config: () =>
+        configured ? { app_id: APP_ID, private_key_file: join(home, "github-app.pem") } : undefined,
+      home,
+      apiUrl: github.url,
+      fetch: github.fetch,
+      now: () => clock,
+    });
+    return checkGitHubApp(apps, projects);
+  }
+
+  beforeEach(async () => {
+    configured = true;
+    home = await tempDir();
+    await writeFile(join(home, "github-app.pem"), keys.privateKey, { mode: 0o600 });
+  });
+  afterEach(() => removeDir(home));
+
+  test("an App installed with every permission, on a guarded base branch, passes", async () => {
+    github.install({
+      id: 7,
+      account: "example",
+      permissions: { ...ALL, actions: "read", workflows: "write" },
+    });
+    github.repo("example/dash", { rules: { main: [{ type: "pull_request" }] } });
+    const checks = await check([
+      project("dash", "git@github.com:example/dash.git"),
+      project("lab", "/srv/git/lab"),
+    ]);
+    expect(checks).toEqual([
+      {
+        level: "ok",
+        message:
+          "the board's GitHub App board-app (ID 123456): its private key reads and GitHub takes it",
+      },
+      {
+        level: "ok",
+        message:
+          "example/dash (dash): the board's GitHub App is installed with the permissions it needs",
+        projects: ["dash"],
+      },
+    ]);
+  });
+
+  test("a missing permission is a problem naming it; optional ones are warnings saying what is lost", async () => {
+    github.install({
+      id: 7,
+      account: "example",
+      permissions: { contents: "write", checks: "write", metadata: "read" },
+    });
+    const checks = await check([project("dash", "https://github.com/example/dash.git")]);
+    expect(checks.filter((c) => c.level !== "ok").map((c) => [c.level, c.message])).toEqual([
+      [
+        "problem",
+        "example/dash (dash): the board's GitHub App lacks Pull requests (read and write): give it in the App's settings (Permissions and events), then accept the new permissions on the installation (example)",
+      ],
+      [
+        "warning",
+        "example/dash (dash): the App has no Actions (read): job logs in fix requests; without it, a failing check's output and link only",
+      ],
+      [
+        "warning",
+        "example/dash (dash): the App has no Workflows (read and write): pushing changes to .github/workflows; without it, such a push is refused",
+      ],
+    ]);
+  });
+
+  test("an App not installed on a repository is a problem for a project that pushes, a warning otherwise", async () => {
+    const pushing = await check([project("dash", "git@github.com:example/dash.git")]);
+    expect(pushing.at(-1)).toMatchObject({
+      level: "problem",
+      message: expect.stringContaining(
+        "example/dash (dash): the board's GitHub App isn't installed on example/dash",
+      ),
+    });
+    const merging = await check([
+      project("dash", "git@github.com:example/dash.git", { integrate: { mode: "merge" } }),
+    ]);
+    expect(merging.at(-1)?.level).toBe("warning");
+  });
+
+  test("a base branch without a rule against direct pushes, and no auto-merge, are warnings", async () => {
+    github.install({
+      id: 7,
+      account: "example",
+      permissions: { ...ALL, actions: "read", workflows: "write" },
+    });
+    github.repo("example/dash", { allow_auto_merge: false });
+    const checks = await check([project("dash", "git@github.com:example/dash.git")]);
+    expect(checks.filter((c) => c.level === "warning").map((c) => c.message)).toEqual([
+      "example/dash (dash): the repository doesn't allow auto-merge, so the engine merges once checks pass: allow it in the repository's settings (General, Pull Requests)",
+      "example/dash (dash): its base branch main has no rule against direct pushes: an agent without a sandbox could push there with a push's token (§8.6); add a ruleset or branch protection that requires a pull request",
+    ]);
+    // Classic branch protection counts.
+    github.repo("example/dash", { protectedBranches: ["main"] });
+    expect(
+      (await check([project("dash", "git@github.com:example/dash.git")])).map((c) => c.level),
+    ).toEqual(["ok", "ok"]);
+  });
+
+  test("a key file it can't use is a problem; without [github], projects that push are told to set it up", async () => {
+    await chmod(join(home, "github-app.pem"), 0o640);
+    const checks = await check([project("dash", "git@github.com:example/dash.git")]);
+    expect(checks).toEqual([
+      {
+        level: "problem",
+        message: expect.stringContaining("can be read by others than its owner (mode 0640)"),
+        projects: ["dash"],
+      },
+    ]);
+    configured = false;
+    expect(await check([project("dash", "git@github.com:example/dash.git")])).toEqual([
+      {
+        level: "warning",
+        message:
+          "[github] isn't set, so dash push with each node's own git credentials: set up the board's GitHub App (docs/github-app.md)",
+        projects: ["dash"],
+      },
+    ]);
+    expect(
+      await check([
+        project("dash", "git@github.com:example/dash.git", { integrate: { mode: "merge" } }),
+      ]),
+    ).toEqual([]);
+  });
+});
+
+test("GitHub repositories from remote URLs", () => {
+  expect(parseGitHubRepo("git@github.com:example/dash.git")).toEqual(REPO);
+  expect(parseGitHubRepo("https://github.com/example/dash.git\n")).toEqual(REPO);
+  expect(parseGitHubRepo("ssh://git@github.com/example/dash")).toEqual(REPO);
+  expect(parseGitHubRepo("https://github.com/example/my.repo")).toEqual({
+    owner: "example",
+    name: "my.repo",
+  });
+  expect(parseGitHubRepo("git@gitlab.com:example/dash.git")).toBeUndefined();
+  expect(parseGitHubRepo("https://github.com/example")).toBeUndefined();
+  expect(parseGitHubRepo("/srv/git/dash")).toBeUndefined();
+});

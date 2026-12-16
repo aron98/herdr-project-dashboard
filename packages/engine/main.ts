@@ -26,6 +26,7 @@ import { loadOrCreateHumanToken } from "./api/token.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { agentEngineUrl } from "./dispatch/engine-url.ts";
 import { RunTracker, type RunTrackerOptions } from "./dispatch/tracker.ts";
+import { GitHubAppService, type GitHubAppServiceOptions } from "./forge/github/credentials.ts";
 import { NodesService } from "./nodes/service.ts";
 import { type NodeSpec, Topology } from "./nodes/topology.ts";
 import { HcRuntime } from "./runtime/hc-runtime.ts";
@@ -107,6 +108,8 @@ export interface EngineOptions {
   tracker?: Pick<RunTrackerOptions, "stopGraceMs" | "reconnectMs">;
   /** Milliseconds between dispatcher passes besides those after changes (§7.1); 30 s by default. */
   dispatchInterval?: number;
+  /** GitHub's API for the board's App (§8.6); tests point it at a fake GitHub. */
+  github?: Pick<GitHubAppServiceOptions, "apiUrl" | "fetch">;
 }
 
 export interface Engine {
@@ -186,8 +189,17 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         ? { watchDebounce: options.store.watchDebounce }
         : {}),
     });
+    // The board's GitHub App (§8.6): `[github]` as config.toml has it now.
+    const github = new GitHubAppService({
+      config: () => store.global?.github,
+      home,
+      now,
+      ...options.github,
+    });
+    await github.state();
     let url: URL | undefined;
     const dispatcher = new Dispatcher({
+      github,
       store,
       runtime,
       nodes,
@@ -218,6 +230,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       now,
       dispatcher,
       tracker,
+      github,
       web: WEB_BUNDLE,
       ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),

@@ -10,6 +10,7 @@ import { WS_MAX_MESSAGE } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { StartRunResult } from "../dispatch/start.ts";
+import type { GitHubAppService } from "../forge/github/credentials.ts";
 import type { NodesService } from "../nodes/service.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Scheduler } from "../schedule/scheduler.ts";
@@ -57,6 +58,7 @@ import {
   newFeedSocket,
   WS_CLOSE_POLICY,
 } from "./events.ts";
+import { forgeRoutes } from "./forges.ts";
 import { healthRoutes } from "./health.ts";
 import { nodesRoutes } from "./nodes.ts";
 import { readRoutes } from "./read.ts";
@@ -119,6 +121,8 @@ export interface ServerOptions {
   /** See {@link ApiContext}. */
   dispatcher?: RunStarter;
   tracker?: SubmissionListener;
+  /** The board's GitHub App (§8.6); see {@link ApiContext}. */
+  github?: GitHubAppService;
   /**
    * Where attach sessions are logged (§7.10); by default
    * `runtime/attach.jsonl` in the data folder, and standard error.
@@ -197,6 +201,8 @@ export interface ApiContext {
   /** Restarts runs; without it, restarts are refused (503). */
   dispatcher?: RunStarter | undefined;
   tracker?: SubmissionListener | undefined;
+  /** The board's GitHub App (§8.6): pushes, `/v1/health` and `POST /v1/forges/check`. */
+  github?: GitHubAppService | undefined;
 }
 
 /** The API's routes. */
@@ -208,6 +214,7 @@ export function apiRouter(context: ApiContext): Router {
   writeRoutes(router, context);
   scheduleRoutes(router, context);
   nodesRoutes(router, context);
+  forgeRoutes(router, context);
   settingsRoutes(router, context);
   runRoutes(router, context);
   attachRoutes(router);
@@ -445,6 +452,7 @@ export function startServer(options: ServerOptions): EngineServer {
     runtime: options.runtime,
     dispatcher: options.dispatcher,
     tracker: options.tracker,
+    github: options.github,
   });
   const handle = createHandler(
     router,

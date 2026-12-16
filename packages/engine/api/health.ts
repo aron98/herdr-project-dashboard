@@ -33,18 +33,27 @@ export function health(context: ApiContext): Health {
     ),
   ];
   const unreachableNodes = context.nodes?.unreachable() ?? [];
+  const forges = context.github?.problems() ?? [];
   const checkedAt = context.nodes?.latest()?.checked_at ?? null;
   return {
-    status: invalidFiles.length + unreachableNodes.length === 0 ? "ok" : "degraded",
+    status: invalidFiles.length + unreachableNodes.length + forges.length === 0 ? "ok" : "degraded",
     version: ENGINE_VERSION,
     started_at: context.startedAt.toISOString(),
     node_reachability: checkedAt === null ? "unknown" : "checked",
     nodes_checked_at: checkedAt,
-    problems: { invalid_files: invalidFiles, unreachable_nodes: unreachableNodes },
+    problems: {
+      invalid_files: invalidFiles,
+      unreachable_nodes: unreachableNodes,
+      ...(context.github ? { forges } : {}),
+    },
     restart_pending: context.settings?.restartPending() ?? [],
   };
 }
 
 export function healthRoutes(router: Router, context: ApiContext): void {
-  router.get("/v1/health", () => json(health(context)));
+  router.get("/v1/health", async () => {
+    // `[github]` as it is now: a key file fixed or broken since shows at once.
+    await context.github?.state();
+    return json(health(context));
+  });
 }

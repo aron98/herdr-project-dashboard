@@ -106,7 +106,7 @@ export function runRoutes(router: Router, context: ApiContext): void {
       try {
         const result = await submitReview(
           store,
-          integrateOptions(store, context.runtime, context.nodes?.topology),
+          integrateOptions(store, context.runtime, context.nodes?.topology, context.github),
           run,
           params.key as string,
           body,

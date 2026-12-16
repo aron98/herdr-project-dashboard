@@ -73,6 +73,8 @@ interface Engine {
   /** Seconds the engine's clock is ahead of this machine's. */
   skew?: number;
   nodes?: NodeView[];
+  /** The engine's check of the board's GitHub App; no such route when left out. */
+  forges?: { level: string; message: string }[];
 }
 
 async function doctor(engine: Engine, tunnels = "", args: string[] = []) {
@@ -95,6 +97,10 @@ async function doctor(engine: Engine, tunnels = "", args: string[] = []) {
         running_agents_error: null,
         nodes: engine.nodes ?? [],
       });
+    }
+    if (url.endsWith("/v1/forges/check") && engine.forges) {
+      expect(init?.method).toBe("POST");
+      return Response.json({ checks: engine.forges });
     }
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
@@ -222,6 +228,28 @@ describe("board doctor", () => {
       running_agents_error: null,
       nodes: [gpu],
     });
+    expect(t.code).toBe(1);
+  });
+
+  test("the board's GitHub App, as the engine checks it: a missing permission is a problem", async () => {
+    const t = await doctor({
+      nodes: [node("gpu-box")],
+      forges: [
+        { level: "ok", message: "the board's GitHub App board-app (ID 1): its private key reads" },
+        {
+          level: "problem",
+          message:
+            "example/dash (dash): the board's GitHub App lacks Pull requests (read and write)",
+        },
+        { level: "warning", message: "example/dash (dash): the App has no Actions (read)" },
+      ],
+    });
+    expect(t.out.slice(1, -1)).toEqual([
+      "✓ gpu-box (worker): ready for runs",
+      "✓ the board's GitHub App board-app (ID 1): its private key reads",
+      "✗ example/dash (dash): the board's GitHub App lacks Pull requests (read and write)",
+      "! example/dash (dash): the App has no Actions (read)",
+    ]);
     expect(t.code).toBe(1);
   });
 

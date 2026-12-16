@@ -6,15 +6,22 @@
  * /v1/nodes/check`): its reachability and readiness (§4.3), what the
  * workers' agents lack (`board nodes check`, run there by the engine), their
  * clocks, and what omac runs need on each worker a `sandbox = "omac"`
- * profile can run on (omac-herdr 0.5.0 or newer, `board-bridge`). It changes
- * nothing. Exits with 1 when something stands in the way of runs: among
+ * profile can run on (omac-herdr 0.5.0 or newer, `board-bridge`), and the
+ * board's GitHub App, which the engine checks now too (`POST
+ * /v1/forges/check`, §8.6): its key, and its installation and permissions
+ * on each project's GitHub repository. It changes nothing. Exits with 1 when something stands in the way of runs: among
  * them a node that is unreachable or not ready.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Health } from "@herdr-board/core";
 
-import { canTakeRuns, ENGINE_VERSION, type NodesResponse } from "@herdr-board/engine";
+import {
+  canTakeRuns,
+  ENGINE_VERSION,
+  type ForgesCheckResponse,
+  type NodesResponse,
+} from "@herdr-board/engine";
 import { parseArgs, positionals } from "../args.ts";
 import { EngineClient, engineToken, engineUrl } from "../client.ts";
 import type { CliContext } from "../context.ts";
@@ -30,8 +37,10 @@ SSH tunnels), the engine's version and clock, and every node: whether the
 control node reaches it, and whether it is ready for runs (board, git's
 identity, the agents, their login and trust of worktree_root, the clock,
 and on each worker a sandbox = "omac" profile can run on, omac-herdr 0.5.0
-or newer and the board-bridge omac skill). The engine checks every node
-now for it. It changes nothing; it exits with 1 when something holds runs
+or newer and the board-bridge omac skill), and the board's GitHub App: its
+private key, and that it is installed with the permissions it needs on each
+project's GitHub repository. The engine checks every node and the App now
+for it. It changes nothing; it exits with 1 when something holds runs
 back, among them a node that is unreachable or not ready.`;
 
 /** How far this machine's clock may be off the engine's, in s. */
@@ -181,6 +190,24 @@ async function doctor(
         `${node.node} (${roles}): ${node.roles.includes("worker") ? "ready for runs" : "reachable"}`,
       );
     }
+  }
+
+  // 4. The board's GitHub App (§8.6), which the engine checks now: the key
+  // and tokens never leave it.
+  try {
+    const response = await fetcher(`${url}/v1/forges/check`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(60_000),
+    });
+    // An engine from before the App (M6.10) has no such route.
+    if (response.status !== 404) {
+      if (!response.ok) throw new Error(`the engine answered ${response.status}`);
+      const forges = (await response.json()) as ForgesCheckResponse;
+      for (const check of forges.checks) add(check.level, check.message);
+    }
+  } catch (error) {
+    add("warning", `can't check the board's GitHub App: ${(error as Error).message}`);
   }
   return nodes;
 }

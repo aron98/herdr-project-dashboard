@@ -11,8 +11,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GlobalConfig, Project, Review, Run, Ticket } from "@herdr-board/core";
+import { appKeyPair, FakeGitHub } from "../../../test/fake-github/github.ts";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { type EngineServer, startServer } from "../api/server.ts";
+import { GitHubAppService } from "../forge/github/credentials.ts";
+import { PUSH_TOKEN_ENV } from "../forge/github/push.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { ExecResult } from "../runtime/types.ts";
@@ -420,6 +423,83 @@ describe("push with GitHub (§8.5)", () => {
       result: "pushed",
     });
     expect(plain.callsOf("exec").some((c) => c.argv[0] === "gh")).toBe(false);
+  });
+
+  test("with the board's GitHub App, the push carries a token for that push only (§8.6)", async () => {
+    await openStore({ "DASH-1": "human_review" }, '[integrate]\nmode = "push"\n');
+    await store.writeRun({
+      id: "r_impl",
+      kind: "implement",
+      project: "dash",
+      ticket: "DASH-1",
+      profile: "implementer",
+      node: "gpu-box",
+      terminal: "gpu-box/t1",
+      worktree: "/home/dev/worktrees/dash/DASH-1",
+      branch: "board/DASH-1",
+      state: "submitted",
+      started_at: "2026-12-01T10:00:00Z",
+      ended_at: "2026-12-01T10:01:00Z",
+    });
+    const keys = appKeyPair();
+    const fake = new FakeGitHub({ appId: 42, publicKey: keys.publicKey });
+    fake.install({
+      id: 9,
+      account: "example",
+      permissions: { contents: "write", pull_requests: "write", checks: "write", metadata: "read" },
+    });
+    const keyFile = join(root, "github-app.pem");
+    await writeFile(keyFile, keys.privateKey, { mode: 0o600 });
+    let configured = true;
+    const app = new GitHubAppService({
+      config: () => (configured ? { app_id: 42, private_key_file: keyFile } : undefined),
+      home,
+      apiUrl: fake.url,
+      fetch: fake.fetch,
+    });
+    const runtime = github("missing");
+    expect(
+      await integrateTicket({ ...options(runtime), github: app }, store, project(), ticket()),
+    ).toEqual({ ok: true, result: "pushed" });
+    const push = runtime.callsOf("exec").find((c) => c.argv.includes("push"));
+    expect(push?.argv.slice(-2)).toEqual([
+      "https://github.com/example/dash.git",
+      "refs/heads/board/DASH-1:refs/heads/board/DASH-1",
+    ]);
+    const token = fake.tokens.at(-1);
+    expect(token).toMatchObject({ repositories: ["dash"], revoked: true });
+    expect(push?.options.env?.[PUSH_TOKEN_ENV]).toBe(token?.token as string);
+    // No other command on the node saw it.
+    const others = runtime.calls.filter((c) => c !== push);
+    expect(JSON.stringify(others)).not.toContain(token?.token as string);
+
+    // An App that is set up but can't be used fails the push; it doesn't fall back.
+    await writeFile(keyFile, "broken\n");
+    const broken = github("missing");
+    const failed = await integrateTicket(
+      { ...options(broken), github: app },
+      store,
+      project(),
+      ticket(),
+    );
+    expect(!failed.ok && failed.reason).toStartWith(
+      `pushing board/DASH-1 failed: [github] private_key_file ${keyFile} isn't the App's RSA private key`,
+    );
+    expect(broken.callsOf("exec").some((c) => c.argv.includes("push"))).toBe(false);
+    // Without [github], the node's own credentials push to origin, as before.
+    configured = false;
+    const plain = github("missing");
+    expect(
+      await integrateTicket({ ...options(plain), github: app }, store, project(), ticket()),
+    ).toMatchObject({ ok: true });
+    expect(plain.callsOf("exec").find((c) => c.argv.includes("push"))?.argv).toEqual([
+      "git",
+      "-C",
+      "/home/dev/.herdr-board/repos/dash",
+      "push",
+      "origin",
+      "board/DASH-1:board/DASH-1",
+    ]);
   });
 
   test("GitHub remotes", () => {

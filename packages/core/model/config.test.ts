@@ -214,6 +214,23 @@ describe("global config", () => {
     expect(messages(GlobalConfigSchema, { allow_public_bind: "yes" })).not.toEqual([]);
   });
 
+  test("[github] names the App and its key file (§8.6, §12.1)", () => {
+    const github = {
+      app_id: 123456,
+      private_key_file: "~/.config/herdr-board/github-app.pem",
+      person_token_file: "~/.config/herdr-board/github-person-token",
+      poll_interval: "60s",
+    };
+    expect(messages(GlobalConfigSchema, { github })).toEqual([]);
+    expect(GlobalConfigSchema.safeParse({ github: { app_id: 1 } }).success).toBe(false);
+    expect(GlobalConfigSchema.safeParse({ github: { ...github, app_id: "1" } }).success).toBe(
+      false,
+    );
+    expect(GlobalConfigSchema.safeParse({ github: { ...github, private_key: "…" } }).success).toBe(
+      false,
+    );
+  });
+
   test("TLS certificate and key come together", () => {
     expect(messages(GlobalConfigSchema, { tls_cert: "/c.pem" })).toEqual([
       "tls_cert and tls_key are set together",
