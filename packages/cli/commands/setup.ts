@@ -48,6 +48,7 @@ import {
   SshHost,
   writeFileScript,
 } from "../setup/hosts.ts";
+import { replaceHandMade } from "../setup/services.ts";
 import { engineCommand, initCommand } from "./engine.ts";
 import { checkNodeName, clientNode, engineInstall, shQuote, why } from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
@@ -405,8 +406,20 @@ cat "$k.pub"
   // Unchanged, or a tunnel board nodes add made here (this machine is a
   // worker too), which forwards the engine already: kept.
   const current = await readOptional(join(home, path));
+  // A tunnel service made by hand (autossh, say) that forwards the same port
+  // would keep the board's from listening: replaced with a yes.
+  const clearWay = (restart?: string) =>
+    replaceHandMade({
+      host: local,
+      os,
+      ours: tunnel,
+      command: "board setup",
+      ...(restart ? { restart } : {}),
+      asker,
+    });
   if (current === file) {
     say(`Kept ~/${path}: it is this tunnel already.`);
+    await clearWay(startTunnelScript(id, os));
     return asker.todo.length === todoBefore;
   }
   const running = current === undefined ? undefined : parseTunnelService(current);
@@ -415,6 +428,7 @@ cat "$k.pub"
     running.remote.length > 0
   ) {
     say(`Kept ~/${path}: its tunnel reaches the engine at 127.0.0.1:${port} already.`);
+    await clearWay(startTunnelScript(id, os));
     return asker.todo.length === todoBefore;
   }
   // The first login accepts the machine's host key, so the service never has to ask.
@@ -430,6 +444,12 @@ cat "$k.pub"
     )
   ) {
     await local.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
+    if (!(await clearWay())) {
+      say(
+        "The board's tunnel service couldn't listen while that one runs, so it isn't written; run board setup again once it is replaced.",
+      );
+      return false;
+    }
     await local.sh(
       `${writeFileScript(path, file, "644")}${startTunnelScript(id, os)}`,
       "starting the tunnel",
