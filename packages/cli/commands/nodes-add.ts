@@ -807,7 +807,19 @@ cat "$k.pub"
       COMMAND,
     );
   if (current.code === 0 && current.stdout === unitFor(route)) {
-    say(`~/${path} on ${worker.name} is this tunnel already.`);
+    // A rerun asks nothing, but the route is checked again: a unit written
+    // before routes were checked may name a host the worker can't reach.
+    const tried = await worker.run(`${routeLogin(w, keyPath, route)}\n`, { timeoutMs: 60_000 });
+    if (tried.code === 255) {
+      const rest = `on ${worker.name}: make ssh reach the control node as ${route.host}, or run board nodes add again with --tunnel-host and --tunnel-proxy`;
+      say(
+        `~/${path} on ${worker.name} is this tunnel already, but ${worker.name} can't log in to the control node as ${route.host} (${why(tried)}). To fix it:\n    ${rest}`,
+      );
+      asker.todo.push(rest);
+      complete = false;
+    } else {
+      say(`~/${path} on ${worker.name} is this tunnel already.`);
+    }
   } else if (!lineThere) {
     say(
       `The tunnel's service on ${worker.name} needs its key's line on the control node first; run board nodes add again once it is there.`,
@@ -832,6 +844,17 @@ interface Route {
 }
 
 /**
+ * A login from the worker to the control node with the tunnel's key, the
+ * way its service connects: it checks the route and accepts the control
+ * node's host key. The key's line runs /bin/false: a login that works ends
+ * with 1; ssh's own failures with 255.
+ */
+function routeLogin(w: WorkerFacts, keyPath: string, route: Route): string {
+  const proxy = route.proxy ? `-o ${shQuote(`ProxyCommand=${route.proxy}`)} ` : "";
+  return `"${w.ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 ${proxy}-- ${shQuote(route.host)} true`;
+}
+
+/**
  * Asks how the worker reaches the control node over SSH; `fallback` for an
  * empty answer (none: an empty answer stops). `undefined` when nothing usable
  * was given.
@@ -841,6 +864,14 @@ async function askRoute(
   fallback: string | undefined,
   asker: Asker,
 ): Promise<Route | undefined> {
+  if (asker.yes) {
+    // --yes asks nothing: the route comes from --tunnel-host and --tunnel-proxy.
+    if (fallback) return { host: fallback };
+    asker.say(
+      `--yes doesn't ask how ${worker.name} reaches the control node; pass --tunnel-host (and --tunnel-proxy if it needs a ProxyCommand).`,
+    );
+    return undefined;
+  }
   for (let tries = 0; tries < 3; tries++) {
     const host = await asker.text(
       `How does ${worker.name} reach the control node over SSH? A host or user@host it resolves, or a Host from its ~/.ssh/config${fallback ? ` [${fallback}]` : " (empty to stop)"}:`,
@@ -882,8 +913,7 @@ async function startTunnel(
   let route: Route | undefined = first;
   for (let tries = 0; route !== undefined && tries < 3; tries++) {
     const file = unitFor(route);
-    const proxy = route.proxy ? `-o ${shQuote(`ProxyCommand=${route.proxy}`)} ` : "";
-    const firstLogin = `"${w.ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 ${proxy}-- ${shQuote(route.host)} true`;
+    const firstLogin = routeLogin(w, keyPath, route);
     say(
       `The tunnel's ${w.os === "Darwin" ? "launchd agent" : "systemd user unit"} on ${worker.name}, ~/${path}, after a login to ${route.host} with the tunnel's key that checks ${worker.name} reaches the control node that way and adds its host key to ~/.ssh/known_hosts on ${worker.name}:`,
     );
@@ -896,7 +926,6 @@ async function startTunnel(
     ) {
       return false;
     }
-    // The key's line runs /bin/false: a login that worked ends with 1; ssh's own failures with 255.
     const tried = await worker.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
     if (tried.code === 255) {
       say(

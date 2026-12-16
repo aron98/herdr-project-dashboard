@@ -767,6 +767,47 @@ describe("board nodes add --tunnel", () => {
     expect(again.asked).toEqual([]);
     expect(again.prompted).toEqual([]);
     expect(await snapshot()).toEqual(before);
+
+    // Again, the unit's route broken since: the login is checked, and the
+    // rerun says so and how to fix it, still asking nothing and changing nothing.
+    await writeFile(join(remote, ".ssh-unresolvable"), "ubuntu@i-0123456789abcdef0\n");
+    const unchanged = await snapshot();
+    const broken = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin],
+      () => true,
+      [],
+      route,
+    );
+    expect(broken.asked).toEqual([]);
+    expect(broken.prompted).toEqual([]);
+    const said = broken.out.join("\n");
+    expect(said).toContain(
+      "is this tunnel already, but gpu-box can't log in to the control node as ubuntu@i-0123456789abcdef0",
+    );
+    expect(said).toContain(
+      "on gpu-box: make ssh reach the control node as ubuntu@i-0123456789abcdef0, or run board nodes add again with --tunnel-host and --tunnel-proxy",
+    );
+    expect(await snapshot()).toEqual(unchanged);
+  });
+
+  test("--yes asks for no route: one that doesn't work points at --tunnel-host and --tunnel-proxy", async () => {
+    await ownRemote();
+    await writeFile(join(remote, ".ssh-unresolvable"), "homelab\n");
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin, "--yes"]);
+    expect(t.prompted.filter((q) => q.startsWith("How does") || q.startsWith("A Proxy"))).toEqual(
+      [],
+    );
+    const text = t.out.join("\n");
+    expect(text).toContain("gpu-box can't log in to the control node as homelab");
+    expect(text).toContain(
+      "--yes doesn't ask how gpu-box reaches the control node; pass --tunnel-host (and --tunnel-proxy if it needs a ProxyCommand).",
+    );
+    expect(
+      await Bun.file(
+        join(remote, ".config", "systemd", "user", "board-tunnel-engine.service"),
+      ).exists(),
+    ).toBe(false);
+    expect(await read(join(control, ".hc-log"))).toBe("");
   });
 
   test("a route that doesn't work and no other: no unit, nothing added to the control node, left to do", async () => {

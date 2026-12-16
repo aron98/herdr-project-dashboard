@@ -1472,7 +1472,11 @@ computer when the engine runs here.
    one by default) and a `ProxyCommand`. The first login from the worker
    checks the route: only when it works is the service written; when it
    doesn't, the command says why and asks for another, and with none the
-   tunnel is left to do. The service is offered only once the key's line
+   tunnel is left to do; `--yes` asks for no route and points at
+   `--tunnel-host` and `--tunnel-proxy` instead. A rerun logs in once more
+   along the route of the service it wrote, without asking: when that
+   fails it says so, points at those options and is left to do, and the
+   service is kept. The service is offered only once the key's line
    is on the control node. An engine with TLS is refused (its certificate
    doesn't name `127.0.0.1`), as is an IPv6 `bind`. `<port>` is `--port`,
    else the one the worker's tunnel key or machine has already, else one
@@ -1536,9 +1540,12 @@ only on `127.0.0.1:1`, which sshd can't bind for a user. A key already in the
 file with other options (another port, say) has its line replaced. On a
 computer that is both a client and a worker, `board setup` and `board nodes
 add` share the key: `nodes add` writes the worker's line, which reaches the
-engine too, and `setup` keeps a line that reaches the engine already (and,
-replacing one that doesn't, keeps its `permitlisten`), so neither undoes the
-other.
+engine too, and `setup` keeps the key's line only when it is exactly the
+restricted line for the engine with that line's `permitlisten`s and
+comment; any other line (one that doesn't reach the engine, a looser or
+hand-edited one) is replaced by that, keeping its `permitlisten`s and its
+comment (without characters a comment there may not have), so neither
+undoes the other.
 
 **`board nodes check`** looks, on the machine it runs on, at what agent runs
 need besides `board` and git: each agent command on the `PATH` (the global
