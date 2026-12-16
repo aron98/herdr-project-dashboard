@@ -2287,7 +2287,9 @@ through the node runtime (`hc exec --on <node>`):
    committed: the engine adds it to the worktree's `info/exclude` (which git
    shares between the clone's worktrees).
 
-Agents never set up their own checkout.
+Agents never set up their own checkout. Every git command here, as every
+one the engine runs on a clone, runs with the clone's hooks and the config
+keys that run programs turned off (§7.12).
 
 ### 7.6 Starting a run
 
@@ -3015,18 +3017,19 @@ anything away. A set has:
 |---|---|
 | `description` | One line the views and the sign-off item show ("Send mail as the team") |
 | `read` | Folders and files on the node the run may read, beyond the worktree and the harness's own (a leading `~` is the node's home) |
-| `write` | Folders on the node the run may write, beyond the worktree, such as a package cache |
+| `write` | Folders on the node the run may write, beyond the worktree, such as a package cache. Anything else on the node that reads such a folder trusts what the run wrote there (below) |
 | `network` | Hosts the run may reach, as `host` or `host:port` (`registry.npmjs.org`, `*.example.com:443`), beyond the default's |
 | `skills` | omac skills mounted into the sandbox, beyond `board-bridge` (a mail or chat skill, say) |
 | `secrets` | Names of omac secrets passed into the sandbox |
-| `git_push` | `true`: the run may push to the project's remote itself: its host is reachable and the node's git credentials (its SSH agent) are passed in. Default `false`; the engine still does its own pushes (§8.5) |
+| `git_push` | `true`: the run may push to the project's remote itself, over SSH: the remote's host is reachable on its SSH port and the node's SSH agent is passed in. Only for a project whose `repo` is an SSH address (`git@host:…` or `ssh://…`): no HTTPS credentials (a credential helper, a token) are passed in, so validation refuses pre-approving such a set for a project with an HTTPS `repo`, and its elevation can't be approved there (409 `needs_ssh_remote`). Default `false`; the engine still does its own pushes (§8.5) |
 | `requires` | Capabilities a run granted this set needs on its node (§7.3), such as `["mail"]` |
 
 Names are lower case letters, digits and `-`. Two names are built in:
 
 - **`default`**, which every implementation run gets: read and write in
-  its worktree only, and in the clone's git folder its commits go to (a
-  worktree's objects and refs live there, §7.5); read the harness's own files (as omac gives them);
+  its worktree only (its `.git` file read-only), and in the clone's git
+  folder only what a commit on its branch needs (below); read the rest of
+  that git folder and the harness's own files (as omac gives them);
   network only to the harness's model provider (as omac allows the harness)
   and the board bridge (§7.9); `board-bridge` as its only skill; no secrets
   and no push. The person may change it with `[permissions.default]` (an
@@ -3040,8 +3043,83 @@ Names are lower case letters, digits and `-`. Two names are built in:
   to it in the run's environment (for an omac run the sandbox profile
   makes it writable), and removes it when the run ends. `{{board.submit}}`
   and the built-in templates name the file there
-  (`--file "$TMPDIR/review.json"`, §12.3). `readonly` can't be configured,
-  and a run never gets more than it: review runs are always read-only.
+  (`--file "$TMPDIR/review.json"`, §12.3). A project's tests usually
+  write (build output, dependency folders, caches, coverage), so a review
+  run that runs them copies the worktree into `$TMPDIR` and runs them
+  there, or runs them with everything they write pointed outside the
+  worktree; its `{{permissions}}` says so (§8.1, §12.3). `readonly` can't
+  be configured, and a run never gets more than it: review runs are always
+  read-only.
+
+**The clone's git folder.** A worktree's commits go to its clone's git
+folder (§7.5). Every worktree of the clone shares that folder, the
+engine's own git commands use it (§7.5, §8.5), and when `clone` names the
+person's own checkout, so do theirs. Its `config`, `hooks/` and `info/`
+decide what git runs, so a run that could write them would get past its
+sandbox through the next git command anyone runs on the clone. `default`
+lets a run write only:
+
+- `objects/` (but not `objects/info/`), for its commits' objects;
+- its ticket branch's ref, `refs/heads/board/<KEY>`, with its lock file
+  (`refs/heads/board/<KEY>.lock`) and its reflog
+  (`logs/refs/heads/board/<KEY>`);
+- its own worktree's folder, `worktrees/<id>/` (its `HEAD`, `index`,
+  `logs/` and their lock files), but not its `commondir`, `gitdir` or
+  `config.worktree`.
+
+Everything else in it is read-only: `config`, `hooks/`, `info/`,
+`packed-refs` (a commit writes a loose ref, never `packed-refs`) and every
+other ref. A git command in the sandbox that needs more (`git config`,
+`git gc`, a new branch, a tag) fails, and `{{permissions}}` says so. If
+omac can allow creating files only per folder, not per name (M16.4 checks,
+Q8), the folders `refs/heads/board/` and `logs/refs/heads/board/` are
+writable instead, which lets a run move another ticket's local branch:
+the engine then checks, when it prepares a run (§7.5), that the ticket's
+local branch is at the head it last recorded for it (the head taken in or
+its last run's submitted commit) and fails the preparation with an
+`error` naming the branch if it isn't. `config`, `hooks/` and `info/`
+stay read-only either way.
+
+**Git commands the engine runs.** The engine runs every git command on a
+project's clone and its worktrees (the preparation of §7.5, the fetches,
+pushes and branch updates of §8.5) with nothing from the clone that runs a
+program: its hooks off (`-c core.hooksPath=/dev/null`), and the config
+keys that name a program reset, for example `-c core.fsmonitor=false
+-c core.askPass= -c credential.helper=` (before the engine's own one-shot
+helper, §8.6) `-c protocol.ext.allow=never`, with `GIT_SSH_COMMAND` set
+by the engine so no `core.sshCommand` from the clone applies; it gives
+the git folder and work tree itself (`--git-dir`, `--work-tree`), never
+reading them from a worktree's `.git` file, and runs with no pager or
+editor. This holds whatever the sandbox, and with `sandbox = "none"` it is
+the only layer: an unsandboxed agent can write the clone's config and
+hooks as the node user, and the engine's own commands still don't run
+what it put there. As for the data folder (§5.1), the person's own hooks
+in the clone, such as a `pre-push` hook, don't run for the engine's
+commands either.
+
+**The person's own checkout.** A `clone` that is the person's own checkout
+(§7.5) is protected by the sandbox: a run can't write its `config`,
+`hooks/` or `info/`, so the git commands the person runs there afterwards
+run only what they set up. What a run does write is commits on
+`board/<KEY>`; checking that branch out and building it runs its files,
+as checking out any pull request does, so the person reads it first. With
+`sandbox = "none"` nothing protects the checkout from the agent, which runs
+as the node user (§12.5, §15): a project whose implementation profiles run
+unsandboxed should use the engine's own clone (no `clone`, §7.5), not the
+person's checkout.
+
+**What a set's folders open.** A set's `read` and `write` can't undo the
+above: validation refuses an entry that is, or holds, a project's clone,
+its git folder or a worktree root (§7.5), the board's own config and data
+folders (§12), `~/.ssh` or the home folder itself. A `write` folder is
+shared with everything else on the node that reads it: what a run writes
+in a package cache, a folder on the `PATH` or under `~/.config` may run
+later outside the sandbox, in the node user's own builds and shells. So
+`write` is for folders only tools read from (a package cache whose
+packages are checked against their lock file, say), the views,
+`board permissions` and the `elevation` item list each `write` folder as
+"shared with the node", and validation also refuses `~/.config`,
+`~/.local/bin` and the shell's startup files.
 
 Example:
 
@@ -3101,8 +3179,11 @@ any other, whoever asked. Any other set the ticket asks for is an
 - **Refuse** removes the refused sets from the ticket's `permissions` (in
   its history, by `human`). The ticket then runs with what remains (the
   default, its pre-approved sets and any set already approved for its next
-  run, whose grant stays) on the next dispatcher pass; to keep
-  agents off it instead, the person sets `agent: never`.
+  run, whose grant stays) on the next dispatcher pass, once it has no
+  unfinished run (§7.1): a stopped run (one that asked for the sets
+  itself, below, or a refused hand-off) is still the person's to restart
+  or cancel from its `agent_stopped` item (§7.8). To keep agents off the
+  ticket instead, the person sets `agent: never`.
 - Every run asks again: a rework run, a fix run (§8.5) and a later run after
   a take over each need their own sign-off. Two runs continue one run's
   work and keep its grant: a hand-off after a usage limit (§7.11), which
@@ -3118,7 +3199,9 @@ any other, whoever asked. Any other set the ticket asks for is an
   run gets its `agent_stopped` item (§7.8), the grant lapses, and the
   `elevation` item comes back offering only Refuse (below); the run after
   an Approve doesn't start either, its grant lapsing the same way. Refuse
-  then lets the ticket run without the sets.
+  then removes the sets; after a refused hand-off the stopped run is still
+  the ticket's unfinished run (§7.1), so the person also restarts it (now
+  without the sets) or cancels it before the ticket runs again.
 - A run's sets never change while it runs.
 
 **An agent that finds it needs more.** An implementation run can ask for
@@ -3150,12 +3233,13 @@ for a node that can take it before the person is asked.
 - `sandbox = "omac"` (§7.9): when the run starts, the engine writes an omac
   sandbox profile for it on the run's node (`board-<run id>`, in omac's
   sandbox profiles folder) from the union of its granted sets: the worktree
-  and the clone's git folder read and write (`readonly`: read only), `read` and `write` as omac's
+  read and write and, in the clone's git folder, only the paths listed
+  above (`readonly`: both read only), `read` and `write` as omac's
   filesystem rules, `network` as omac's filtered network with those hosts
   allowed and its network prompt off, so anything else is denied without
   asking (a prompt nobody watches would only stall the run, and sign-off
   happens before the run, here), `skills` and `secrets` as omac's, and for
-  `git_push` the remote's host and the node's SSH agent. It starts
+  `git_push` the remote's host on its SSH port and the node's SSH agent. It starts
   `omac-herdr start … --sandbox-profile board-<run id>`, an option of
   omac-herdr that selects omac's sandbox profile for that start (contributed
   to omac-herdr in M16.4, as `--model` and `--effort` were in M12.1; Q8),
@@ -3176,6 +3260,12 @@ for a node that can take it before the person is asked.
   whose implementation profiles (§7.3) run with `sandbox = "none"` either
   (config validation names the project, the profile and the set), since
   without a sandbox those keys mean nothing.
+- `git_push` reaches only an SSH remote (above). For a project whose
+  `repo` is an HTTPS address, a `git_push` set can't be pre-approved
+  (config validation names the project and the set), and its elevation is
+  refused as above: the item says "needs an SSH remote: the project's
+  `repo` is HTTPS", offers only Refuse, and
+  `POST …/permissions/approve` answers 409 `needs_ssh_remote`.
 
 **Views:** the ticket dialog's Details and the web board's Ticket page show
 and edit the ticket's requested sets, each marked pre-approved or needing
@@ -3207,8 +3297,12 @@ and `board permissions` list the sets (§13.3, §13.4).
   running when only one provider has room.
 - The reviewer **does not see** the implementer's transcript or summary. It
   sees the ticket (with acceptance criteria), the diff between the base and the
-  ticket branch, and read access to the worktree to run tests (a review
-  run is always read-only: the `readonly` permission set, §7.12).
+  ticket branch, and read access to the worktree (a review run is always
+  read-only: the `readonly` permission set, §7.12). To run the project's
+  tests, which usually write into the tree, it copies the worktree into
+  its scratch folder (`$TMPDIR`) and runs them there, or points
+  everything they write outside the worktree; its `{{permissions}}` and
+  the built-in `review` template tell it so.
 - An agent can never approve its own ticket: run tokens can't take human
   transitions, and a reviewer token can only submit a review.
 
@@ -4105,7 +4199,9 @@ are global only, and optional; §7.11 describes them.
 `[permissions.default]` (except `git_push`); `readonly` can't be. A set
 with `git_push`, `skills` or `secrets` that a project pre-approves while
 one of its implementation profiles runs with `sandbox = "none"` is
-rejected (§7.12). A project can set
+rejected, as is a `git_push` set a project with an HTTPS `repo`
+pre-approves, and a `read` or `write` entry that opens what §7.12 keeps
+closed (§7.12). A project can set
 `[review] model_family`, as the other `[review]` keys.
 
 ### 12.2 Per project: `projects/<slug>/project.toml`
@@ -4193,8 +4289,12 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
   provider and the board; to ask for more, commit and run
   `board permissions request <set> --reason "<why>"`, which ends the run,
   §7.12), so an agent doesn't spend its run fighting the sandbox; for a
-  review or planning run, that the worktree is read-only and where to
-  write its JSON. `{{elevation}}` is the note of a run that continues one
+  review or planning run, that the worktree is read-only, where to
+  write its JSON, and to run tests in a copy of the worktree in
+  `$TMPDIR` (or with their output pointed outside it). It also says what
+  of the clone's git folder the run can't write (its config, hooks and
+  other branches, so no `git config`, `git gc`, new branch or tag),
+  and, with `git_push`, that pushing works over SSH only. `{{elevation}}` is the note of a run that continues one
   which ended to ask for more sets (§7.12), with its own heading, and empty
   otherwise. The built-in templates include both.
 - `{{board.submit}}` is `board submit <KEY> --summary "<one line>"`,
@@ -4532,7 +4632,7 @@ set without sign-off, whoever asks for it, agents included.
 | `GET /v1/accounts` | The account pool in order: each account's provider, kind, harness, family, mark (until when, why, which run) and running runs, without its `env` values (§7.11) |
 | `POST /v1/accounts/:name/clear` | Human token only: clear an account's usage-limit mark (§7.11) |
 | `GET /v1/permissions` | Human token only: the permission sets, `default` and `readonly` included, each with what it adds and the projects that pre-approve it (§7.12) |
-| `POST /v1/tickets/:key/permissions/approve` / `refuse` | Human token only: sign off the ticket's elevation for its next run, or refuse it, `{ "sets": [...] }` (default: every set that needs sign-off); a set the ticket doesn't ask for is refused with 400 `not_requested`, an approval without a sandboxed profile with 409 `needs_sandbox` (§7.12) |
+| `POST /v1/tickets/:key/permissions/approve` / `refuse` | Human token only: sign off the ticket's elevation for its next run, or refuse it, `{ "sets": [...] }` (default: every set that needs sign-off); a set the ticket doesn't ask for is refused with 400 `not_requested`, an approval without a sandboxed profile with 409 `needs_sandbox`, and one of a `git_push` set for a project with an HTTPS `repo` with 409 `needs_ssh_remote` (§7.12) |
 | `POST /v1/tickets/:key/permissions/request` | Run token of the ticket's implementation run: `{ "sets": [...], "reason": "…" }`; adds the sets to the ticket's requests (never grants or removes one; the only way a run token changes its own ticket's `permissions`, §5.2) and, unless every set is already granted to the run, ends it (§7.12) |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
@@ -5117,6 +5217,8 @@ script. The mapping:
 | A stolen human token or web session rewrites the settings: an agent profile's `argv` runs any command on every worker; a node's `runtime` or `engine_url`, or `public_url`, sends runs (and their run tokens) elsewhere | Not elevated: the human token or a session already gives shell access to every worker (it starts agents and types into their terminals, §7.10), so these settings add no reach, and `confirm` (§12.5) guards against mistakes, not theft: a thief sends it too. The token and session are protected instead (the rows above, §13.2). Every settings change is committed to the data folder's history as `human` with its diff (§12.5), so it can be seen and undone; run tokens sent elsewhere are short-lived and scoped to their run |
 | A forged or tampered release is installed by the self-update | Only releases signed by a key compiled into the binary are installed, checked before the binary is run; any mismatch refuses the release and raises an item, never retrying with a weaker check; only newer versions are installed by themselves; a new version that isn't healthy is rolled back (§4.6) |
 | An agent widens its own permissions: asks for network, secrets or push, directly or through a ticket it discovers or drafts | Runs get only `default` (or `readonly`) and the sets their project pre-approves; anything else waits for the person's sign-off, which names who asked, and holds for one run; accepting a triaged ticket or a draft grants nothing; agents can only ask for sets the person defined, never write the config, a grant or a pre-approval; a run token adds requests (never grants, never removals) to its own ticket only through `POST /v1/tickets/:key/permissions/request`, and sets them only on a ticket it discovers (§5.2); review runs are always read-only (§7.12) |
+| A sandboxed agent writes the clone's git hooks or config (`hooks/post-checkout`, `core.fsmonitor`, `core.sshCommand`, a credential helper), which the engine's or the person's next git command on the clone runs outside the sandbox | The sandbox lets a run write only `objects/`, its own branch's ref and reflog and its own `worktrees/<id>/` in the clone's git folder; `config`, `hooks/`, `info/` and the worktree's `.git` file stay read-only. The engine runs every git command on a clone with hooks off, program-running config keys reset and the git folder given explicitly, so even an unsandboxed agent's changes there don't run in the engine's commands; a person's own checkout used as the clone is protected only by the sandbox (§7.12) |
+| A sandboxed agent plants code in a folder a set lets it write (a package cache, a folder on the `PATH`) that runs later outside the sandbox | Validation refuses `write` entries for the home folder, `~/.ssh`, `~/.config`, `~/.local/bin`, shell startup files, clones and the board's own folders; every other `write` folder is shown as "shared with the node" where the person sets, pre-approves or signs off the set (§7.12) |
 | An elevated set runs without a sandbox to hold it | With `sandbox = "none"` an elevation can't be approved, and the default and pre-approved sets are shown as unenforced; only omac enforces a set (§7.12) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
@@ -5150,4 +5252,4 @@ script. The mapping:
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
 | Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |
 | Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | **Answered** (2026-12-11): the proposal. The App opens the pull requests; the agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). Opening pull requests with the person's token instead was turned down, so they keep coming from the App (D118) |
-| Q8 | How does omac-herdr choose omac's sandbox profile for one start? | **Open, settled in M16.4 (#204):** omac-herdr has no such option yet (its `--profile` picks its own profile: helper limits and `auto_approve`). Proposed: `omac-herdr start --sandbox-profile <name>`, passed on to omac's own choice of sandbox profile, contributed to omac-herdr as `--model` was (§7.9, §7.12). If omac itself can't choose a sandbox profile per start, M16.4 waits for that upstream. Also unverified: omac's filtered network with its network prompt off (spike S4 only saw network access go through omac's approval prompts) and sandbox profiles chosen per start; M16.4 checks both on omac first (plan §5) |
+| Q8 | How does omac-herdr choose omac's sandbox profile for one start? | **Open, settled in M16.4 (#204):** omac-herdr has no such option yet (its `--profile` picks its own profile: helper limits and `auto_approve`). Proposed: `omac-herdr start --sandbox-profile <name>`, passed on to omac's own choice of sandbox profile, contributed to omac-herdr as `--model` was (§7.9, §7.12). If omac itself can't choose a sandbox profile per start, M16.4 waits for that upstream. Also unverified: omac's filtered network with its network prompt off (spike S4 only saw network access go through omac's approval prompts), sandbox profiles chosen per start, and whether its filesystem rules can allow creating one named file (a branch's lock file) rather than any file in a folder (§7.12, the clone's git folder); M16.4 checks all three on omac first (plan §5) |

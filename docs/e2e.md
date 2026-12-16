@@ -855,6 +855,20 @@ and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
       sandbox the agent can write in the worktree but not in the home
       folder; `curl https://example.org` fails at once, with no omac prompt;
       the run records `sets: [default]` and `enforced: true`. `[M16-a]`
+- [ ] Inside that sandbox, the agent's commit on `board/<KEY>` succeeds,
+      but writing `.git/hooks/post-checkout` or `.git/config` in the
+      clone (`git config core.fsmonitor …`), `.git/info/exclude`, the
+      worktree's `.git` file, or another branch's ref fails. `[M16-c]`
+- [ ] With a `post-checkout` and a `pre-push` hook and `core.fsmonitor`
+      put into the clone by hand (as an unsandboxed agent could), the next
+      run's preparation and its push run none of them (each would write a
+      marker file). `[M16-c]`
+- [ ] A set whose `write` names `~/.config` or the clone's `.git` is
+      refused by validation; the `registries` set's cache folder is shown
+      as "shared with the node". A set with `git_push` can't be
+      pre-approved for a project whose `repo` is HTTPS, and on such a
+      project `board permissions approve` of it answers
+      `needs_ssh_remote`. `[M16-a]`
 - [ ] A ticket asking for `registries` starts without an inbox item; its
       agent can install a dependency from the registry. `[M16-a]`
 - [ ] A ticket the person gives `net-extra` doesn't start: the inbox shows
@@ -886,6 +900,9 @@ and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
       file there fails, and it submits its `review.json` from its scratch
       folder. A ticket asking for `net-extra` doesn't give its review run
       that host. `[M16-d]`
+- [ ] On a project whose tests write build output into the tree, the
+      review run copies the worktree into `$TMPDIR`, runs the tests there
+      and they pass; its prompt's permissions section told it to. `[M16-d]`
 - [ ] The omac sandbox profile written for a run on the worker matches its
       granted sets, and is gone after the run ends. `[M16-c]`
 - [ ] With the implementer switched to `sandbox = "none"`, a ticket asking

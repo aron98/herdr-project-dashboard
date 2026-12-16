@@ -556,7 +556,10 @@ confirmation of spec §12.5 and the parity table), so it starts after both.
 - Core and engine: `[permissions.*]` in the global config and a project's
   `[permissions] approved`, validated (unknown names, `git_push` on
   `default`, sets a project with an unsandboxed implementation profile
-  can't pre-approve); the ticket's `permissions` field; a set's `requires`
+  can't pre-approve, `git_push` sets for a project with an HTTPS `repo`,
+  `read` and `write` entries that open a clone, its git folder, the board's
+  folders, the home folder, `~/.ssh`, `~/.config`, `~/.local/bin` or shell
+  startup files); the ticket's `permissions` field; a set's `requires`
   in placement; eligibility; the granted sets recorded on each run, with
   `enforced`; `GET /v1/permissions` and `board permissions`; the elevated
   settings of §12.5 (M16.2).
@@ -573,10 +576,15 @@ confirmation of spec §12.5 and the parity table), so it starts after both.
   board; the parity test's rows (M16.3).
 - Enforcement: the run's omac sandbox profile written from its granted sets
   and passed with `omac-herdr start --sandbox-profile` (contributed to
-  omac-herdr, spec Q8); review and planning runs read-only, writing their
+  omac-herdr, spec Q8), opening only `objects/`, the ticket branch's ref,
+  lock file and reflog and the run's own `worktrees/<id>/` of the clone's
+  git folder; every git command the engine runs on a clone with hooks off,
+  program-running config keys reset and the git folder given explicitly;
+  `git_push` over SSH only, approvals of it for an HTTPS `repo` refused
+  (`needs_ssh_remote`); review and planning runs read-only, writing their
   JSON to the run's scratch folder outside the worktree (`$TMPDIR`), with
   `{{board.submit}}` and the built-in `review` and `plan` templates changed
-  to match; the omac-herdr version and each set's skills
+  to match (a review runs tests in a copy of the worktree in `$TMPDIR`); the omac-herdr version and each set's skills
   in validation and the node check; elevations refused with
   `sandbox = "none"`, also a restart, hand-off or approved run whose
   profile's sandbox became `"none"` after the grant (M16.4).
