@@ -461,6 +461,41 @@ describe("[github] key file (§8.6, §12.1)", () => {
     // The same App, with its tokens, while nothing changes.
     expect(await apps.state()).toBe(fixed);
   });
+
+  test("person_token_file is checked as the key is, and a problem with it doesn't stop the App", async () => {
+    const key = join(home, ".config/herdr-board/github-app.pem");
+    await writeFile(key, keys.privateKey);
+    await chmod(key, 0o600);
+    const path = join(home, ".config/herdr-board/github-person-token");
+    config = {
+      ...(config as GitHubConfig),
+      person_token_file: "~/.config/herdr-board/github-person-token",
+    };
+    const apps = service();
+
+    const missing = await apps.state();
+    expect(missing.configured && missing.ok).toBe(true);
+    expect(apps.problems()).toEqual([
+      {
+        forge: "github",
+        message: `[github] person_token_file ${path} doesn't exist: put your token there (mode 0600)`,
+      },
+    ]);
+
+    await writeFile(path, "github_pat_example\n");
+    await chmod(path, 0o644);
+    expect((await apps.state()).configured).toBe(true);
+    expect(apps.problems()).toEqual([
+      {
+        forge: "github",
+        message: `[github] person_token_file ${path} can be read by others than its owner (mode 0644): chmod 600 ${path}`,
+      },
+    ]);
+
+    await chmod(path, 0o600);
+    await apps.state();
+    expect(apps.problems()).toEqual([]);
+  });
 });
 
 describe("board doctor's check of the App (§8.6)", () => {
@@ -479,10 +514,12 @@ describe("board doctor's check of the App (§8.6)", () => {
     } as unknown as Project;
   }
 
-  async function check(projects: Project[]) {
+  async function check(projects: Project[], extra: Partial<GitHubConfig> = {}) {
     const apps = new GitHubAppService({
       config: () =>
-        configured ? { app_id: APP_ID, private_key_file: join(home, "github-app.pem") } : undefined,
+        configured
+          ? { app_id: APP_ID, private_key_file: join(home, "github-app.pem"), ...extra }
+          : undefined,
       home,
       apiUrl: github.url,
       fetch: github.fetch,
@@ -677,6 +714,24 @@ describe("board doctor's check of the App (§8.6)", () => {
         project("dash", "git@github.com:example/dash.git", { integrate: { mode: "merge" } }),
       ]),
     ).toEqual([]);
+  });
+
+  test("a person_token_file it can't use is a problem, after the App's own checks", async () => {
+    github.install({
+      id: 7,
+      account: "example",
+      permissions: { ...ALL, actions: "read", workflows: "write" },
+    });
+    github.repo("example/dash", { rules: { main: [{ type: "pull_request" }] } });
+    const path = join(home, "github-person-token");
+    const checks = await check([project("dash", "git@github.com:example/dash.git")], {
+      person_token_file: path,
+    });
+    expect(checks.map((c) => c.level)).toEqual(["ok", "ok", "problem"]);
+    expect(checks.at(-1)).toEqual({
+      level: "problem",
+      message: `[github] person_token_file ${path} doesn't exist: put your token there (mode 0600)`,
+    });
   });
 });
 

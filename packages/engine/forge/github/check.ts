@@ -4,7 +4,8 @@
  * GitHub repository with the permissions it needs. For a project that
  * pushes through it, also that the repository allows auto-merge and that
  * its base branch has a rule against direct pushes, as far as the App can
- * read the rules (§8.6, §15). It changes nothing.
+ * read the rules (§8.6, §15), and that `[github] person_token_file`, when
+ * set, can be used. It changes nothing.
  */
 import type { Project } from "@herdr-board/core";
 import { integrateMode } from "../../dispatch/integrate.ts";
@@ -71,10 +72,15 @@ export async function checkGitHubApp(
       },
     ];
   }
+  // Your own token's file: used from M6.11 (#188) on, a problem either way.
+  const person = service.personTokenProblem();
+  const personCheck: ForgeCheck[] =
+    person === undefined ? [] : [{ level: "problem", message: person }];
   if (!state.ok) {
     const slugs = [...repos.values()].flatMap((r) => r.projects.map((p) => p.slug));
     return [
       { level: "problem", message: state.problem, ...(slugs.length ? { projects: slugs } : {}) },
+      ...personCheck,
     ];
   }
 
@@ -88,12 +94,12 @@ export async function checkGitHubApp(
     });
   } catch (error) {
     checks.push({ level: "problem", message: (error as Error).message });
-    return checks;
+    return [...checks, ...personCheck];
   }
   for (const { repo, projects: using } of repos.values()) {
     checks.push(...(await checkRepo(app, repo, using)));
   }
-  return checks;
+  return [...checks, ...personCheck];
 }
 
 async function checkRepo(

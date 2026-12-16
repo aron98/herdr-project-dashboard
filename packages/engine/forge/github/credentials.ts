@@ -2,9 +2,12 @@
  * The `[github]` settings in use (§8.6, §12.1): the App's ID and its private
  * key, read from `private_key_file` on the control node. A key file that
  * can't be read, or that others than its owner can read, is a problem
- * `/v1/health` and `board doctor` report, and the App isn't used.
+ * `/v1/health` and `board doctor` report, and the App isn't used. The
+ * optional `person_token_file` is checked the same way; it is used from
+ * M6.11 (#188) on, and a problem with it doesn't stop the App.
  */
-import { readFile, stat } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { access, readFile, stat } from "node:fs/promises";
 import type { ForgeProblem, GitHubConfig } from "@herdr-board/core";
 import { expandHome } from "../../dispatch/checkout.ts";
 import { GitHubApp, readPrivateKey } from "./app.ts";
@@ -35,36 +38,40 @@ export interface GitHubAppServiceOptions {
 export class GitHubAppService {
   private kept: { stamp: string; state: GitHubAppState } | undefined;
   private problem: string | undefined;
+  private personProblem: string | undefined;
 
   constructor(private readonly options: GitHubAppServiceOptions) {}
 
   /** The App, or why it can't be used; `configured: false` without `[github]`. */
-  async state(): Promise<GitHubAppState> {
+  state(): Promise<GitHubAppState> {
+    return this.load();
+  }
+
+  /** What's wrong with `[github] person_token_file`, as the latest {@link state} found it. */
+  personTokenProblem(): string | undefined {
+    return this.personProblem;
+  }
+
+  private async load(): Promise<GitHubAppState> {
     const config = this.options.config();
     if (config === undefined) {
       this.problem = undefined;
+      this.personProblem = undefined;
       return { configured: false };
     }
-    const path = expandHome(config.private_key_file, this.options.home);
-    let stamp: string;
-    try {
-      const info = await stat(path);
-      if (!info.isFile()) return this.fail(`[github] private_key_file ${path} isn't a file`);
-      const checkMode = this.options.checkMode ?? process.platform !== "win32";
-      if (checkMode && (info.mode & 0o077) !== 0) {
-        return this.fail(
-          `[github] private_key_file ${path} can be read by others than its owner (mode ${(info.mode & 0o777).toString(8).padStart(4, "0")}): chmod 600 ${path}`,
-        );
-      }
-      stamp = `${config.app_id}\0${path}\0${info.mtimeMs}\0${info.size}\0${info.ino}`;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      return this.fail(
-        code === "ENOENT"
-          ? `[github] private_key_file ${path} doesn't exist: put the App's private key there (mode 0600)`
-          : `[github] private_key_file ${path} can't be read (${(error as Error).message})`,
-      );
-    }
+    this.personProblem =
+      config.person_token_file === undefined
+        ? undefined
+        : (await this.secretFile("person_token_file", config.person_token_file, "your token"))
+            .problem;
+    const key = await this.secretFile(
+      "private_key_file",
+      config.private_key_file,
+      "the App's private key",
+    );
+    if (key.problem !== undefined) return this.fail(key.problem);
+    const { path, info } = key;
+    const stamp = `${config.app_id}\0${path}\0${info.mtimeMs}\0${info.size}\0${info.ino}`;
     if (this.kept?.stamp === stamp) {
       this.problem =
         this.kept.state.configured && !this.kept.state.ok ? this.kept.state.problem : undefined;
@@ -96,9 +103,43 @@ export class GitHubAppService {
     return state;
   }
 
-  /** The problem the latest {@link state} found, for `/v1/health` (§13.3). */
+  /** The problems the latest {@link state} found, for `/v1/health` (§13.3). */
   problems(): ForgeProblem[] {
-    return this.problem === undefined ? [] : [{ forge: "github", message: this.problem }];
+    return [this.problem, this.personProblem]
+      .filter((message) => message !== undefined)
+      .map((message) => ({ forge: "github", message }));
+  }
+
+  /**
+   * A `[github]` file that holds a secret: there, a file, and readable by its
+   * owner only (where the platform has file modes).
+   */
+  private async secretFile(
+    setting: string,
+    file: string,
+    what: string,
+  ): Promise<{ problem?: undefined; path: string; info: Stats } | { problem: string }> {
+    const path = expandHome(file, this.options.home);
+    try {
+      const info = await stat(path);
+      if (!info.isFile()) return { problem: `[github] ${setting} ${path} isn't a file` };
+      const checkMode = this.options.checkMode ?? process.platform !== "win32";
+      if (checkMode && (info.mode & 0o077) !== 0) {
+        return {
+          problem: `[github] ${setting} ${path} can be read by others than its owner (mode ${(info.mode & 0o777).toString(8).padStart(4, "0")}): chmod 600 ${path}`,
+        };
+      }
+      await access(path, constants.R_OK);
+      return { path, info };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return {
+        problem:
+          code === "ENOENT"
+            ? `[github] ${setting} ${path} doesn't exist: put ${what} there (mode 0600)`
+            : `[github] ${setting} ${path} can't be read (${(error as Error).message})`,
+      };
+    }
   }
 
   private fail(problem: string): GitHubAppState {
