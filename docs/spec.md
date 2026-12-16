@@ -3684,7 +3684,7 @@ question comes, so its answers follow the engine's current data.
 - **Answer** in the chat, with `board chat reply`.
 
 Moving, editing or commenting on tickets is **left out**, also as a proposal
-the person would confirm (D?). The chat says what it would move or change and
+the person would confirm (D121). The chat says what it would move or change and
 why, naming the tickets, and the person does it in one drag or edit on the
 board, where the workflow checks it (§6). Proposals to confirm would need a
 second kind of draft, its own inbox items and views, for what the person does
@@ -3736,7 +3736,7 @@ sequenceDiagram
 
 Running the agent non-interactively once per message, with a structured
 stream (`claude -p --output-format stream-json`, resumed by session), was
-weighed and turned down (D?): it would stream answers as they are written,
+weighed and turned down (D121): it would stream answers as they are written,
 but its process would run without a terminal, which the node runtime's
 `exec` neither streams nor keeps when the engine restarts; the stream's
 format is Claude Code's alone; omac-herdr starts only interactive harnesses
