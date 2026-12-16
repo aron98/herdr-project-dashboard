@@ -137,6 +137,10 @@ describe("a push gets a token for that push only (§8.5, §8.6)", () => {
       "-c",
       `credential.helper=${CREDENTIAL_HELPER}`,
       "-c",
+      "http.extraHeader=",
+      "-c",
+      "http.https://github.com/example/dash.git.extraHeader=",
+      "-c",
       "url.https://github.com/example/dash.git.insteadOf=https://github.com/example/dash.git",
       "-c",
       "url.https://github.com/example/dash.git.pushInsteadOf=https://github.com/example/dash.git",
@@ -280,6 +284,101 @@ describe("a push gets a token for that push only (§8.5, §8.6)", () => {
     // Another host (an HTTPS rewrite) isn't given the token.
     const elsewhere = git("fill", "protocol=https\nhost=mirror.example\npath=dash.git\n\n");
     expect(elsewhere.stdout).not.toContain("ghs_secret");
+  });
+
+  describe("an http.extraHeader on the node is never sent with the push", () => {
+    // GitHub's HTTPS can't be watched from here, so the push's own options
+    // go to a local HTTP server standing in for the repository's address.
+    let dir: string;
+    let server: ReturnType<typeof Bun.serve>;
+    let seen: Record<string, string>[];
+
+    beforeEach(async () => {
+      dir = await tempDir();
+      seen = [];
+      server = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch(request) {
+          seen.push(Object.fromEntries(request.headers));
+          return new Response("not here", { status: 404 });
+        },
+      });
+      const clone = join(dir, "clone");
+      Bun.spawnSync(["git", "init", "-q", "-b", "board/DASH-1", clone]);
+      Bun.spawnSync([
+        "git",
+        "-C",
+        clone,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+      ]);
+    });
+    afterEach(async () => {
+      server.stop(true);
+      await removeDir(dir);
+    });
+
+    /** The push's argv with GitHub's address swapped for the local one, and HTTP allowed for it. */
+    async function pushTo(rules: string, argvFor: (argv: string[]) => string[] = (argv) => argv) {
+      const local = `http://127.0.0.1:${server.port}/`;
+      await writeFile(join(dir, ".gitconfig"), rules.replaceAll("https://github.com/", local));
+      const argv = argvFor(pushArgv({ ...request, clone: join(dir, "clone") })).map((arg) =>
+        arg
+          .replaceAll("https://github.com/", local)
+          .replace("protocol.https.allow=always", "protocol.http.allow=always"),
+      );
+      const proc = Bun.spawn(argv, {
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: dir,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_TERMINAL_PROMPT: "0",
+          [PUSH_TOKEN_ENV]: "ghs_secret",
+        },
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      await proc.exited;
+      expect(seen.length).toBeGreaterThan(0);
+      return seen.flatMap((headers) =>
+        Object.entries(headers)
+          .filter(([name]) => name === "authorization" || name.startsWith("x-node"))
+          .map(([name, value]) => `${name}: ${value}`),
+      );
+    }
+
+    const RULES = [
+      "[http]",
+      "\textraHeader = X-Node-Plain: 1",
+      '[http "https://github.com/"]',
+      "\textraHeader = AUTHORIZATION: basic bm9kZTpzZWNyZXQ=",
+      '[http "https://github.com/example/dash.git"]',
+      "\textraHeader = X-Node-Exact: 1",
+      "",
+    ].join("\n");
+
+    test("neither an unscoped one nor one scoped to github.com or to the whole address", async () => {
+      expect(await pushTo(RULES)).toEqual([]);
+    });
+
+    test("without the reset for the whole address, git would have sent them", async () => {
+      // The control: an unscoped reset alone clears nothing scoped to a URL.
+      const sent = await pushTo(RULES, (argv) => {
+        const at = argv.indexOf("http.https://github.com/example/dash.git.extraHeader=");
+        expect(at).toBeGreaterThan(0);
+        return [...argv.slice(0, at - 1), ...argv.slice(at + 1)];
+      });
+      expect(sent).toContain("authorization: basic bm9kZTpzZWNyZXQ=");
+      expect(sent).toContain("x-node-exact: 1");
+    });
   });
 
   describe("a url.<base>.insteadOf or pushInsteadOf on the node never sends the push elsewhere with the node's credentials", () => {

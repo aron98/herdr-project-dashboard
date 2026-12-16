@@ -12,6 +12,10 @@
  *   drops every helper the node's git config names, so none of them is
  *   asked for a password or told to store the token; the helper answers
  *   for `github.com` only;
+ * - no header the node's git config adds is sent: an `http.extraHeader`
+ *   (an `AUTHORIZATION` one, say, that a CI checkout leaves behind) would
+ *   go out beside the token, so an empty one for the whole address, which
+ *   no other rule outdoes, and an empty unscoped one clear the list;
  * - the push can't go anywhere else with the node's own credentials: a
  *   `url.<base>.insteadOf` or `pushInsteadOf` in the node's git config is
  *   outdone by rules for the whole address that map it to itself (git
@@ -78,6 +82,10 @@ export function pushArgv(request: PushRequest): string[] {
     "credential.helper=",
     "-c",
     `credential.helper=${CREDENTIAL_HELPER}`,
+    "-c",
+    "http.extraHeader=",
+    "-c",
+    `http.${url}.extraHeader=`,
     "-c",
     `url.${url}.insteadOf=${url}`,
     "-c",
