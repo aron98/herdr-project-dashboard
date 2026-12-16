@@ -136,6 +136,14 @@ describe("a push gets a token for that push only (§8.5, §8.6)", () => {
       "credential.helper=",
       "-c",
       `credential.helper=${CREDENTIAL_HELPER}`,
+      "-c",
+      "url.https://github.com/example/dash.git.insteadOf=https://github.com/example/dash.git",
+      "-c",
+      "url.https://github.com/example/dash.git.pushInsteadOf=https://github.com/example/dash.git",
+      "-c",
+      "protocol.allow=never",
+      "-c",
+      "protocol.https.allow=always",
       "-C",
       "/home/dev/.herdr-board/repos/dash",
       "push",
@@ -269,6 +277,126 @@ describe("a push gets a token for that push only (§8.5, §8.6)", () => {
       "protocol=https\nhost=github.com\nusername=x-access-token\npassword=ghs_secret\n\n",
     );
     expect(stored).toEqual({ code: 0, stdout: "" });
+    // Another host (an HTTPS rewrite) isn't given the token.
+    const elsewhere = git("fill", "protocol=https\nhost=mirror.example\npath=dash.git\n\n");
+    expect(elsewhere.stdout).not.toContain("ghs_secret");
+  });
+
+  describe("a url.<base>.insteadOf or pushInsteadOf on the node never sends the push elsewhere with the node's credentials", () => {
+    let dir: string;
+    let bare: string;
+    let clone: string;
+
+    beforeEach(async () => {
+      dir = await tempDir();
+      bare = join(dir, "bare.git");
+      clone = join(dir, "clone");
+      const git = (...argv: string[]) => {
+        const proc = Bun.spawnSync(["git", ...argv], { env: gitEnv({}) });
+        if (proc.exitCode !== 0) throw new Error(proc.stderr.toString());
+      };
+      git("init", "-q", "--bare", bare);
+      git("init", "-q", "-b", "board/DASH-1", clone);
+      git(
+        "-C",
+        clone,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+      );
+    });
+    afterEach(async () => {
+      await removeDir(dir);
+    });
+
+    /** The node's git, with `rules` as its user's git config; no network (a proxy that refuses). */
+    function gitEnv(env: Record<string, string>): Record<string, string> {
+      return {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: dir,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_TERMINAL_PROMPT: "0",
+        ...env,
+      };
+    }
+    async function pushUnder(rules: string) {
+      await writeFile(join(dir, ".gitconfig"), `[http]\n\tproxy = http://127.0.0.1:9\n${rules}`);
+      github.install({ id: 7, account: "example", permissions: ALL });
+      const ran: string[][] = [];
+      const exec = async (argv: string[], options: { env?: Record<string, string> }) => {
+        ran.push(argv);
+        const proc = Bun.spawnSync(argv, { env: gitEnv(options.env ?? {}) });
+        return {
+          code: proc.exitCode,
+          signal: null,
+          stdout: proc.stdout.toString(),
+          stderr: proc.stderr.toString(),
+          timedOut: false,
+          truncated: false,
+          ms: 0,
+        };
+      };
+      const outcome = await pushWithAppToken(app(), exec, { ...request, clone });
+      const received = Bun.spawnSync(["git", "-C", bare, "for-each-ref"], { env: gitEnv({}) });
+      return { outcome, received: received.stdout.toString(), ran };
+    }
+
+    test("a rewrite of a shorter prefix is outdone: the push stays on HTTPS to github.com", async () => {
+      const { outcome, received } = await pushUnder(
+        `[url "file://${bare}/"]\n\tinsteadOf = https://github.com/\n[url "git@github.com:"]\n\tpushInsteadOf = https://github.com/\n`,
+      );
+      expect(received).toBe("");
+      // It tried github.com over HTTPS, through the test's refusing proxy.
+      expect(outcome).toMatchObject({ ok: false, refused: false });
+      expect(outcome.ok ? "" : outcome.reason).toContain(
+        "unable to access 'https://github.com/example/dash.git/'",
+      );
+      expect(github.liveTokens()).toEqual([]);
+    });
+
+    test("a pushInsteadOf of the whole address, which git prefers to the engine's, fails the push, saying why", async () => {
+      const { outcome, received } = await pushUnder(
+        `[url "file://${bare}"]\n\tpushInsteadOf = https://github.com/example/dash.git\n`,
+      );
+      expect(received).toBe("");
+      expect(outcome).toEqual({
+        ok: false,
+        refused: false,
+        reason:
+          "the node's git config rewrites https://github.com/example/dash.git to an address over file (url.<base>.insteadOf or pushInsteadOf), and the App's push goes over HTTPS to GitHub only, never with the node's own credentials: remove or narrow that rule on the node (fatal: transport 'file' not allowed)",
+      });
+      expect(github.liveTokens()).toEqual([]);
+    });
+
+    test("an insteadOf of the whole address to SSH is outdone too", async () => {
+      const { outcome } = await pushUnder(
+        `[url "git@github.com:example/dash.git"]\n\tinsteadOf = https://github.com/example/dash.git\n`,
+      );
+      expect(outcome.ok ? "" : outcome.reason).toContain(
+        "unable to access 'https://github.com/example/dash.git/'",
+      );
+    });
+
+    test("without the guard, git would have pushed to the rewritten address", async () => {
+      // The control: the same rule, a plain push, lands in the bare repository.
+      await writeFile(
+        join(dir, ".gitconfig"),
+        `[url "file://${bare}"]\n\tpushInsteadOf = https://github.com/example/dash.git\n`,
+      );
+      const proc = Bun.spawnSync(
+        ["git", "-C", clone, "push", "-q", "https://github.com/example/dash.git", request.refspec],
+        { env: gitEnv({}) },
+      );
+      expect(proc.exitCode).toBe(0);
+      const received = Bun.spawnSync(["git", "-C", bare, "for-each-ref"], { env: gitEnv({}) });
+      expect(received.stdout.toString()).toContain("refs/heads/board/DASH-1");
+    });
   });
 });
 

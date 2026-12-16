@@ -10,7 +10,17 @@
  * - git reads it through a one-shot credential helper given on the command
  *   line (`-c credential.helper=…`), after an empty `credential.helper` that
  *   drops every helper the node's git config names, so none of them is
- *   asked for a password or told to store the token;
+ *   asked for a password or told to store the token; the helper answers
+ *   for `github.com` only;
+ * - the push can't go anywhere else with the node's own credentials: a
+ *   `url.<base>.insteadOf` or `pushInsteadOf` in the node's git config is
+ *   outdone by rules for the whole address that map it to itself (git
+ *   takes the longest match), and only HTTPS is allowed
+ *   (`protocol.allow=never`, `protocol.https.allow=always`): a rewrite git
+ *   still prefers (a `pushInsteadOf` of the whole address) fails the push
+ *   with a reason that says so when it leads to SSH or a file, and gets no
+ *   token when it leads to another HTTPS host, rather than pushing as the
+ *   node's user;
  * - the token is revoked as soon as the push ends, whatever its outcome.
  *
  * Agents never get it: it is never put in a terminal's environment.
@@ -23,10 +33,11 @@ import { type GitHubRepo, httpsUrl } from "./remote.ts";
 export const PUSH_TOKEN_ENV = "BOARD_GITHUB_TOKEN";
 
 /**
- * The credential helper: for `get`, the App's token as the password of the
- * user `x-access-token`; nothing for `store` and `erase`.
+ * The credential helper: for `get` on `github.com`, the App's token as the
+ * password of the user `x-access-token`; nothing for another host (a push
+ * an HTTPS rewrite sends elsewhere), nor for `store` and `erase`.
  */
-export const CREDENTIAL_HELPER = `!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$${PUSH_TOKEN_ENV}"; }; f`;
+export const CREDENTIAL_HELPER = `!f() { test "$1" = get || exit 0; h=; while IFS= read -r l && test -n "$l"; do case "$l" in host=*) h="\${l#host=}";; esac; done; test "$h" = github.com || exit 0; echo username=x-access-token; echo "password=$${PUSH_TOKEN_ENV}"; }; f`;
 
 /** How long a push may take, in s (as other network steps, §7.5). */
 export const PUSH_TIMEOUT = 600;
@@ -60,12 +71,21 @@ export type PushOutcome =
 
 /** The `git push` command line: the token is only named, never in it. */
 export function pushArgv(request: PushRequest): string[] {
+  const url = httpsUrl(request.repo);
   const argv = [
     "git",
     "-c",
     "credential.helper=",
     "-c",
     `credential.helper=${CREDENTIAL_HELPER}`,
+    "-c",
+    `url.${url}.insteadOf=${url}`,
+    "-c",
+    `url.${url}.pushInsteadOf=${url}`,
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.https.allow=always",
     "-C",
     request.clone,
     "push",
@@ -74,7 +94,7 @@ export function pushArgv(request: PushRequest): string[] {
   if (request.lease) {
     argv.push(`--force-with-lease=${request.lease.ref}:${request.lease.expected}`);
   }
-  argv.push(httpsUrl(request.repo), request.refspec);
+  argv.push(url, request.refspec);
   return argv;
 }
 
@@ -105,6 +125,14 @@ export async function pushWithAppToken(
     }
     const said = scrub((result.stderr.trim() || result.stdout.trim()).slice(0, 2000), token);
     if (result.timedOut) return { ok: false, reason: "the push timed out", refused: false };
+    const transport = /transport '([^']+)' not allowed/.exec(said)?.[1];
+    if (transport !== undefined) {
+      return {
+        ok: false,
+        reason: `the node's git config rewrites ${httpsUrl(request.repo)} to an address over ${transport} (url.<base>.insteadOf or pushInsteadOf), and the App's push goes over HTTPS to GitHub only, never with the node's own credentials: remove or narrow that rule on the node (${said})`,
+        refused: false,
+      };
+    }
     return {
       ok: false,
       reason: said === "" ? `git push exited with ${result.code}` : said,
