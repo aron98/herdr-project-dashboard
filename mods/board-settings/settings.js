@@ -755,6 +755,20 @@ export function toggled(list, value) {
   return items.includes(value) ? items.filter((v) => v !== value) : [...items, value];
 }
 
+/**
+ * Whether a chip of a `boolean`, `enum` or `enum[]` field is lit: every kind
+ * lights the value that applies, the file's own or the one below it (the
+ * source chip beside it says which).
+ *
+ * @param {string} type The schema's `type`.
+ * @param {unknown} value The field's value ({@link fieldValue}).
+ * @param {unknown} chip The chip's value.
+ */
+export function chipOn(type, value, chip) {
+  if (type === "enum[]") return Array.isArray(value) && value.includes(chip);
+  return value === chip;
+}
+
 // ── The engine's answers ──────────────────────────────────────────────────────
 
 /**
@@ -980,6 +994,81 @@ export function followFile(editor, file, view) {
   return rebase(editor, view);
 }
 
+/**
+ * How many times a write (or a dry run) is sent again on a newer version
+ * when the file changed elsewhere in settings it doesn't edit (D117).
+ */
+export const RESENDS = 5;
+
+export const KEEP_CHANGING_TEXT = "The settings keep changing elsewhere. Try again in a moment.";
+
+/**
+ * Bases the edits on the file a `settings_conflict` names. When none of the
+ * edited settings changed there (no `conflicts`), the same change can go on
+ * the new version without asking (§12.5, D117).
+ *
+ * @param {SettingsEditor} editor
+ * @param {{ version: string | null; settings: Record<string, unknown> }} conflict The refusal's details.
+ * @returns {SettingsEditor}
+ */
+export function rebaseOnConflict(editor, conflict) {
+  return rebase(editor, { ...editor.base, version: conflict.version, settings: conflict.settings });
+}
+
+/**
+ * @typedef {{ action: "resend"; sent: SettingsEditor; current: SettingsEditor | undefined }
+ *   | { action: "keep-changing"; current: SettingsEditor | undefined }
+ *   | { action: "conflict" }} ConflictStep
+ */
+
+/**
+ * What a write (or a dry run) does when the engine refuses it with a
+ * `settings_conflict` (D117):
+ *
+ * - `conflict`: a setting being sent changed elsewhere too; the person
+ *   settles it in the conflict view.
+ * - `resend`: none did, and resends are left: `sent` goes again on the new
+ *   version, and the editor (`current`, which may hold edits typed since)
+ *   follows the new version too.
+ * - `keep-changing`: none did, but the resends are used up: the editor
+ *   follows the new version and the person is told the settings keep
+ *   changing.
+ *
+ * @param {{
+ *   attempt: number;
+ *   sent: SettingsEditor;
+ *   current: SettingsEditor | undefined;
+ *   conflict: { version: string | null; settings: Record<string, unknown> };
+ * }} s `attempt` counts from 0; `current` is the editor now (`sent` for a dry run).
+ * @returns {ConflictStep}
+ */
+export function onConflict({ attempt, sent, current, conflict }) {
+  const resent = rebaseOnConflict(sent, conflict);
+  if (resent.conflicts.length > 0) return { action: "conflict" };
+  let followed = current;
+  if (current === sent) followed = resent;
+  else if (current !== undefined) followed = rebaseOnConflict(current, conflict);
+  if (attempt < RESENDS - 1) return { action: "resend", sent: resent, current: followed };
+  return { action: "keep-changing", current: followed };
+}
+
+/**
+ * The editor after a save: the file as the engine wrote it, with what was
+ * typed while the write was on its way kept on top of it.
+ *
+ * @param {SettingsEditor} sent The editor whose patch was written.
+ * @param {SettingsEditor} current The editor now (edited since, or `sent`).
+ * @param {SettingsView} answer The write's answer.
+ * @returns {SettingsEditor}
+ */
+export function afterSave(sent, current, answer) {
+  if (current === sent || sameValue(current.draft, sent.draft)) {
+    return createEditor(sent.file, answer);
+  }
+  // The edits made since are those from the draft that was sent.
+  return rebase({ ...current, base: { ...sent.base, settings: sent.draft } }, answer);
+}
+
 // ── Notices ───────────────────────────────────────────────────────────────────
 
 /** How to restart the engine on its node (§4.5). */
@@ -1024,6 +1113,138 @@ export function settingLine(text, path) {
     if (assignment && current === table && assignment[2] === key) return i + 1;
   }
   return null;
+}
+
+/**
+ * Whether an engine URL is on this machine (a loopback host), so that the
+ * file paths it names are files here.
+ *
+ * @param {string | null | undefined} url
+ */
+export function isLoopbackUrl(url) {
+  if (typeof url !== "string") return false;
+  const host = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#]*)/i
+    .exec(url.trim())?.[1]
+    ?.toLowerCase();
+  if (host === undefined) return false;
+  return (
+    host === "localhost" ||
+    host === "[::1]" ||
+    /^127(?:\.\d{1,3}){3}$/.test(host) ||
+    host.endsWith(".localhost")
+  );
+}
+
+/**
+ * The text of the engine's file as read on this machine, when it is the
+ * engine's file: the engine is on loopback and the text hashes to the
+ * file's `version` (§12.5). Null otherwise, so no line is shown.
+ *
+ * @param {string | null | undefined} text What was read here.
+ * @param {string | null | undefined} version The file's version, as the engine answered.
+ * @param {string | null | undefined} engineUrl
+ * @returns {string | null}
+ */
+export function localFileText(text, version, engineUrl) {
+  if (typeof text !== "string" || typeof version !== "string") return null;
+  if (!isLoopbackUrl(engineUrl)) return null;
+  return sha256Hex(text) === version ? text : null;
+}
+
+/** SHA-256's round constants. */
+const K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/**
+ * The SHA-256 of a text's UTF-8 bytes, in hex: the engine's file version
+ * (§12.5). The app's runtime has no crypto, so it is computed here.
+ *
+ * @param {string} text
+ */
+export function sha256Hex(text) {
+  /** @type {number[]} */
+  const bytes = [];
+  for (const ch of text) {
+    let c = /** @type {number} */ (ch.codePointAt(0));
+    if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd; // A lone surrogate, as UTF-8 encoders write it.
+    if (c < 0x80) bytes.push(c);
+    else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else
+      bytes.push(
+        0xf0 | (c >> 18),
+        0x80 | ((c >> 12) & 63),
+        0x80 | ((c >> 6) & 63),
+        0x80 | (c & 63),
+      );
+  }
+  const bits = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  const high = Math.floor(bits / 0x100000000);
+  for (const word of [high, bits >>> 0]) {
+    bytes.push((word >>> 24) & 255, (word >>> 16) & 255, (word >>> 8) & 255, word & 255);
+  }
+  const hash = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ];
+  /** @type {number[]} */
+  const w = new Array(64).fill(0);
+  const at = (/** @type {number[]} */ list, /** @type {number} */ i) => list[i] ?? 0;
+  const rotr = (/** @type {number} */ x, /** @type {number} */ n) => (x >>> n) | (x << (32 - n));
+  for (let block = 0; block < bytes.length; block += 64) {
+    for (let i = 0; i < 16; i++) {
+      const j = block + i * 4;
+      w[i] =
+        ((at(bytes, j) << 24) |
+          (at(bytes, j + 1) << 16) |
+          (at(bytes, j + 2) << 8) |
+          at(bytes, j + 3)) >>>
+        0;
+    }
+    for (let i = 16; i < 64; i++) {
+      const x = at(w, i - 15);
+      const y = at(w, i - 2);
+      const s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >>> 3);
+      const s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >>> 10);
+      w[i] = (at(w, i - 16) + s0 + at(w, i - 7) + s1) >>> 0;
+    }
+    let a = at(hash, 0);
+    let b = at(hash, 1);
+    let c = at(hash, 2);
+    let d = at(hash, 3);
+    let e = at(hash, 4);
+    let f = at(hash, 5);
+    let g = at(hash, 6);
+    let h = at(hash, 7);
+    for (let i = 0; i < 64; i++) {
+      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + s1 + ch + at(K, i) + at(w, i)) >>> 0;
+      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (s0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    const next = [a, b, c, d, e, f, g, h];
+    for (let i = 0; i < 8; i++) hash[i] = (at(hash, i) + at(next, i)) >>> 0;
+  }
+  return hash.map((x) => x.toString(16).padStart(8, "0")).join("");
 }
 
 /**
