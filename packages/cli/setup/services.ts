@@ -1,0 +1,295 @@
+/**
+ * Tunnel services on a machine as its service manager sees them (§4.7): the
+ * ones guided setup wrote, and ones it didn't (an `autossh` or `ssh`
+ * launchd agent or systemd user unit made by hand), each with its state.
+ * `board setup` and `board nodes add` offer to replace a hand-made one that
+ * forwards the ports their tunnel needs; `board doctor` reports each one
+ * that isn't up, or keeps failing, with the command that restarts it.
+ */
+import { shQuote } from "../commands/engine-install.ts";
+import type { Asker } from "./ask.ts";
+import type { Forward, Tunnel } from "./files.ts";
+import { serviceArgv } from "./files.ts";
+import type { Host } from "./hosts.ts";
+
+/** A launchd agent or systemd user unit the scan found. */
+export interface ServiceFile {
+  /** Its path, from the home folder. */
+  path: string;
+  /** Its launchd label, or its systemd unit's name (without `.service`). */
+  name: string;
+  text: string;
+  /** What the service manager said about it: `key=value`s. */
+  status: Map<string, string>;
+}
+
+/** Where a hand-made tunnel service's file goes when it is replaced, from the home folder. */
+export const REPLACED_DIR = ".config/herdr-board/replaced";
+
+const OURS = /^(dev\.herdr\.board-tunnel\.|board-tunnel-)/;
+
+/**
+ * The script that lists the tunnel services in the home folder: guided
+ * setup's (by name), and every other launchd agent or systemd user unit
+ * whose file names `ssh` or `autossh`; each as `==> <path>\t<name>`, its text,
+ * and `--> <status>` (`key = value;` from `launchctl print`, `Key=Value;`
+ * from `systemctl --user show`; nothing when it isn't loaded).
+ */
+export function scanServicesScript(os: string): string {
+  if (os === "Darwin") {
+    return `t=$(printf '\\t')
+for f in "$HOME"/Library/LaunchAgents/*.plist; do
+  [ -f "$f" ] || continue
+  case "$(basename "$f")" in
+    dev.herdr.board-tunnel.*) ;;
+    *) grep -qE '(auto)?ssh' "$f" || continue ;;
+  esac
+  l=$(tr -d '\\n' < "$f" | sed -n 's/.*<key>Label<\\/key>[[:space:]]*<string>\\([^<]*\\)<\\/string>.*/\\1/p')
+  [ -n "$l" ] || l=$(basename "$f" .plist)
+  printf '==> %s\t%s\n' "\${f#"$HOME"/}" "$l"
+  cat "$f"; echo
+  echo "--> $(launchctl print "gui/$(id -u)/$l" 2>/dev/null | grep -E "^\${t}(state|runs|last exit code) = " | sed "s/^\${t}//" | tr '\\n' ';')"
+done
+`;
+  }
+  return `for f in "$HOME"/.config/systemd/user/*.service; do
+  [ -f "$f" ] || continue
+  u=$(basename "$f" .service)
+  case "$u" in
+    board-tunnel-*) ;;
+    *) grep -qE '^[[:space:]]*ExecStart=.*(auto)?ssh' "$f" || continue ;;
+  esac
+  printf '==> %s\t%s\n' "\${f#"$HOME"/}" "$u"
+  cat "$f"; echo
+  echo "--> $(systemctl --user show "$u" -p LoadState -p ActiveState -p SubState -p NRestarts -p ExecMainStatus 2>/dev/null | tr '\\n' ';')"
+done
+`;
+}
+
+/** The services in the output of {@link scanServicesScript}. */
+export function parseServiceScan(stdout: string): ServiceFile[] {
+  const files: ServiceFile[] = [];
+  let current: { path: string; name: string; lines: string[] } | undefined;
+  for (const line of stdout.split("\n")) {
+    if (line.startsWith("==> ")) {
+      const [path = "", name = ""] = line.slice(4).split("\t");
+      current = { path, name, lines: [] };
+    } else if (line.startsWith("--> ") || line === "-->") {
+      if (!current) continue;
+      const status = new Map<string, string>();
+      for (const pair of line.slice(4).split(";")) {
+        const at = pair.indexOf("=");
+        if (at > 0) status.set(pair.slice(0, at).trim(), pair.slice(at + 1).trim());
+      }
+      files.push({
+        path: current.path,
+        name: current.name,
+        text: current.lines.join("\n"),
+        status,
+      });
+      current = undefined;
+    } else {
+      current?.lines.push(line);
+    }
+  }
+  return files;
+}
+
+/** Whether guided setup wrote the service (by its name). */
+export function isOurs(file: ServiceFile): boolean {
+  return OURS.test(file.name);
+}
+
+/** The ssh tunnel a service runs: `ssh` or `autossh`, and the ports its forwards listen on. */
+export interface SshTunnel {
+  program: "ssh" | "autossh";
+  /** `-L` ports, which listen on the machine itself. */
+  local: number[];
+  /** `-R` ports, which listen on the machine ssh logs in to. */
+  remote: number[];
+}
+
+/** The tunnel a service file runs, when it runs `ssh` or `autossh` with forwards. */
+export function sshTunnelOf(text: string): SshTunnel | undefined {
+  // A command run through `sh -c "…"` is one word: its words count too.
+  const words = (serviceArgv(text) ?? []).flatMap((w) => w.split(/\s+/)).filter(Boolean);
+  const at = words.findIndex((w) => /(^|\/)(auto)?ssh$/.test(w));
+  if (at === -1) return undefined;
+  const program = (words[at] as string).endsWith("autossh") ? "autossh" : "ssh";
+  const tunnel: SshTunnel = { program, local: [], remote: [] };
+  for (let i = at + 1; i < words.length; i++) {
+    const word = words[i] as string;
+    // `-L <spec>` or `-L<spec>`; `-o`'s and `-i`'s values never start with `-`.
+    const flag = /^-([LR])(.*)$/.exec(word);
+    if (!flag) continue;
+    const spec = flag[2] || words[++i] || "";
+    const port = listenPort(spec);
+    if (port !== undefined) (flag[1] === "L" ? tunnel.local : tunnel.remote).push(port);
+  }
+  return tunnel.local.length + tunnel.remote.length > 0 ? tunnel : undefined;
+}
+
+/** The port a forward (`[bind:]port:host:hostport`) listens on. */
+function listenPort(spec: string): number | undefined {
+  const m = /^(?:(?:\[[^\]]*\]|[^:]*):)?(\d+):(?:\[[^\]]*\]|[^:]+):\d+$/.exec(spec);
+  return m ? Number(m[1]) : undefined;
+}
+
+/** A tunnel service guided setup didn't write, and the ports of ours it forwards too. */
+export interface HandMade {
+  file: ServiceFile;
+  tunnel: SshTunnel;
+  /** The ports both forward, as `-L <port>` or `-R <port>`. */
+  clashes: string[];
+}
+
+/** The hand-made tunnel services, with the ports `ours` (a tunnel's forwards) needs that they forward. */
+export function handMadeTunnels(
+  files: ServiceFile[],
+  ours?: Pick<Tunnel, "local" | "remote">,
+): HandMade[] {
+  const ports = (fs: Forward[]) => fs.map((f) => Number(f.listen.split(":").at(-1)));
+  const found: HandMade[] = [];
+  for (const file of files) {
+    if (isOurs(file)) continue;
+    const tunnel = sshTunnelOf(file.text);
+    if (!tunnel) continue;
+    const clashes = ours
+      ? [
+          ...tunnel.local.filter((p) => ports(ours.local).includes(p)).map((p) => `-L ${p}`),
+          ...tunnel.remote.filter((p) => ports(ours.remote).includes(p)).map((p) => `-R ${p}`),
+        ]
+      : [];
+    found.push({ file, tunnel, clashes });
+  }
+  return found;
+}
+
+/** How a service is doing, from its status. */
+export type Health =
+  /** Running. */
+  | "up"
+  /** Ended with an error and waits to be started again, or gave up. */
+  | "failing"
+  /** Loaded, not running, and not ended with an error. */
+  | "stopped"
+  /** The service manager doesn't know it. */
+  | "not loaded";
+
+export function healthOf(file: ServiceFile, os: string): Health {
+  const s = file.status;
+  if (os === "Darwin") {
+    if (!s.has("state")) return "not loaded";
+    if (s.get("state") === "running") return "up";
+    const exit = s.get("last exit code") ?? "";
+    return /^-?\d+/.test(exit) && !exit.startsWith("0") ? "failing" : "stopped";
+  }
+  if (s.get("LoadState") !== undefined && s.get("LoadState") !== "loaded") return "not loaded";
+  if (s.size === 0) return "not loaded";
+  const active = s.get("ActiveState");
+  if (active === "active") return "up";
+  if (s.get("SubState") === "auto-restart" || active === "failed") return "failing";
+  if (active === "activating") return "up";
+  return "stopped";
+}
+
+/** A line about a service's state: what it is, its restarts and last exit. */
+export function describeState(file: ServiceFile, os: string): string {
+  const s = file.status;
+  const parts: string[] = [];
+  if (os === "Darwin") {
+    parts.push(s.get("state") ?? "not loaded");
+    if (s.get("runs")) parts.push(`started ${s.get("runs")} time(s)`);
+    const exit = s.get("last exit code");
+    if (exit && /^-?\d/.test(exit)) parts.push(`last exit code ${exit}`);
+  } else {
+    parts.push([s.get("ActiveState"), s.get("SubState")].filter(Boolean).join("/") || "not loaded");
+    const restarts = Number(s.get("NRestarts") ?? 0);
+    if (restarts > 0) parts.push(`restarted ${restarts} time(s)`);
+    const exit = s.get("ExecMainStatus");
+    if (exit && exit !== "0") parts.push(`last exit status ${exit}`);
+  }
+  return parts.join(", ");
+}
+
+/** The command that restarts a service now (and starts one that isn't loaded). */
+export function restartCommand(file: ServiceFile, os: string): string {
+  if (os === "Darwin") {
+    return file.status.has("state")
+      ? `launchctl kickstart -k gui/$(id -u)/${file.name}`
+      : `launchctl bootstrap gui/$(id -u) ~/${file.path}`;
+  }
+  return file.status.get("LoadState") === "loaded"
+    ? `systemctl --user restart ${file.name}`
+    : `systemctl --user daemon-reload && systemctl --user restart ${file.name}`;
+}
+
+/** The command that shows why a service ended. */
+export function logCommand(file: ServiceFile, os: string): string {
+  return os === "Darwin"
+    ? `launchctl print gui/$(id -u)/${file.name}`
+    : `journalctl --user -u ${file.name} -n 20`;
+}
+
+/**
+ * Shell lines that stop a hand-made tunnel service for good and move its
+ * file into {@link REPLACED_DIR}, from where it can be put back.
+ */
+export function replaceServiceScript(file: ServiceFile, os: string): string {
+  const from = `"$HOME"/${shQuote(file.path)}`;
+  const dir = `"$HOME"/${REPLACED_DIR}`;
+  const move = `mkdir -p ${dir}\nmv -f ${from} ${dir}/\n`;
+  return os === "Darwin"
+    ? `launchctl bootout "gui/$(id -u)/${file.name}" >/dev/null 2>&1 || true\n${move}`
+    : `systemctl --user disable --now ${shQuote(`${file.name}.service`)} >/dev/null 2>&1 || true\n${move}systemctl --user daemon-reload\n`;
+}
+
+/**
+ * Finds the hand-made tunnel services on `host` that forward the ports
+ * `ours` needs, and offers to replace each (stop it, move its file away),
+ * shown and asked like every other change. `restart` (lines that restart
+ * our tunnel's service, when it is written already) runs after them: it
+ * couldn't listen while they did. Whether none is left in the way.
+ */
+export async function replaceHandMade(options: {
+  host: Host;
+  os: string;
+  ours: Pick<Tunnel, "local" | "remote">;
+  /** What runs board again: `board setup`, `board nodes add <name>`. */
+  command: string;
+  restart?: string;
+  asker: Asker;
+}): Promise<boolean> {
+  const { host, os, ours, command, restart, asker } = options;
+  const scan = await host.run(scanServicesScript(os));
+  if (scan.code !== 0) return true;
+  const inTheWay = handMadeTunnels(parseServiceScan(scan.stdout), ours).filter(
+    (h) => h.clashes.length > 0,
+  );
+  let clear = true;
+  const on = host.local ? "" : ` on ${host.name}`;
+  for (const h of inTheWay) {
+    const kind = os === "Darwin" ? "launchd agent" : "systemd user unit";
+    const why =
+      h.tunnel.program === "autossh"
+        ? "autossh waits longer and longer between tries after a failure, so after sleep or a network outage it can stay down for long"
+        : "it isn't the board's, which comes back by itself 10 s after it ends";
+    asker.say(
+      `~/${h.file.path}${on} is a tunnel ${kind} the board didn't write (${h.file.name}, ${h.tunnel.program}, ${describeState(h.file, os)}); it forwards the ports this tunnel needs (${h.clashes.join(", ")}), and ${why}. Replacing it stops it and moves its file to ~/${REPLACED_DIR}/:`,
+    );
+    const script = replaceServiceScript(h.file, os) + (restart ?? "");
+    if (
+      await asker.confirm(
+        `Replace ${h.file.name}${on} with the board's tunnel?`,
+        script,
+        `${on ? `${on.trim()}: ` : ""}${script.trim().replaceAll("\n", "; ")}; then run ${command} again`,
+      )
+    ) {
+      await host.sh(script, `replacing ${h.file.name}`);
+      asker.say(`Replaced it; its file is in ~/${REPLACED_DIR}/${on}.`);
+    } else {
+      clear = false;
+    }
+  }
+  return clear;
+}

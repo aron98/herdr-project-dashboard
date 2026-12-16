@@ -1553,16 +1553,34 @@ computer when the engine runs here.
    an engine here is restarted by hand.
 
 **Tunnel services** run `ssh -N` with the tunnel's key only, `BatchMode`,
-`ExitOnForwardFailure` and keep-alives (a dead connection ends within about
-90 s), every forward with an explicit `127.0.0.1`. On Linux they are systemd
-user units (`~/.config/systemd/user/board-tunnel-<id>.service`, restarted 10 s
-after they end, without limit; a worker needs lingering to keep one up while
-nobody is logged in); on macOS launchd agents (`dev.herdr.board-tunnel.<id>`,
-kept alive, at login). The service manager restarts the tunnel, so no
-`autossh` is needed. A `ProxyCommand` in `~/.ssh/config` (such as AWS SSM's)
-works: the service's `PATH` has `~/.local/bin`, `/usr/local/bin` and, on
-macOS, `/opt/homebrew/bin`. A computer that is both a client and a worker has
-one tunnel: the worker's, which forwards the engine too.
+`ExitOnForwardFailure`, a 20 s `ConnectTimeout` and keep-alives every 15 s
+(a dead connection ends within about 45 s), every forward with an explicit
+`127.0.0.1`. On Linux they are systemd user units
+(`~/.config/systemd/user/board-tunnel-<id>.service`, restarted 10 s after
+they end, without limit; a worker needs lingering to keep one up while nobody
+is logged in); on macOS launchd agents (`dev.herdr.board-tunnel.<id>`, kept
+alive, at login, started again 10 s after they end, `ThrottleInterval`). The
+service manager restarts the tunnel at that fixed interval, never backing off,
+so no `autossh` is needed, and a tunnel comes back by itself within about a
+minute after sleep, a network change or a proxy that failed for a while. A
+`ProxyCommand` in `~/.ssh/config` (such as AWS SSM's) works: the service's
+`PATH` has `~/.local/bin`, `/usr/local/bin` and, on macOS,
+`/opt/homebrew/bin`. A computer that is both a client and a worker has one
+tunnel: the worker's, which forwards the engine too.
+
+A tunnel service the board didn't write (a launchd agent or systemd user unit
+in the home folder that runs `ssh` or `autossh` with forwards, such as one
+made by hand before guided setup) that forwards one of the ports the board's
+tunnel needs would keep it from listening; `autossh` also waits longer and
+longer between tries, so one can stay down long after the network is back.
+`board setup` and `board nodes add` show such a service, its state and the
+ports, and with the person's yes replace it: they stop it (`launchctl bootout`,
+or `systemctl --user disable --now`), move its file to
+`~/.config/herdr-board/replaced/` (from where it can be put back), and then
+write or restart theirs; only once the board's route is known to work, so the
+worker is never left without either. Declined, the board's service isn't
+written and the tunnel isn't complete (left to do, as above). Other
+services, and ones on other ports, are left alone.
 
 **Restricted keys:** a tunnel key's line in `authorized_keys` is
 `restrict,port-forwarding,permitopen="<engine address>",permitlisten="127.0.0.1:<port>",command="/bin/false"`:
@@ -1595,7 +1613,13 @@ holds no run back. The same check reads the worker's clock; one more than
 **`board doctor`** checks from this computer and prints one line per finding
 (`✓`, `!` a warning, `✗` a problem), exiting with 1 when there is a problem:
 `client.toml` naming `localhost` (a tunnel key permits `127.0.0.1`), each
-tunnel service here (running or not, and where to look), the token, whether
+tunnel service here (up; not running; or failing: ended with an error and
+waiting to be restarted, or given up on; with its restarts and last exit,
+the command that shows why, and the one that restarts it), each tunnel
+service made by hand (a warning while it runs, with the command that restarts
+it and that `board setup` or `board nodes add` replace it, since an
+`autossh` one can stay down after sleep; a problem when it doesn't run), the
+token, whether
 the engine answers (if not: where it runs, and that the tunnel or the
 engine is the thing to look at), its version against this `board`'s, this
 computer's clock against the engine's (its `Date` header), and every node,

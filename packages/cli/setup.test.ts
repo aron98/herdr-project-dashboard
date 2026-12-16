@@ -270,6 +270,60 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(service.out).toContain("The tunnel isn't complete");
   });
 
+  test("a hand-made autossh tunnel for the same port is replaced only after a yes", async () => {
+    const units = join(home, ".config", "systemd", "user");
+    await mkdir(units, { recursive: true });
+    const handMade = join(units, "homelab-tunnel.service");
+    const text =
+      "[Service]\nExecStart=/usr/bin/autossh -M 0 -N -L 7317:127.0.0.1:7317 homelab\nRestart=always\n";
+    await writeFile(handMade, text);
+    const replace = "Replace homelab-tunnel with the board's tunnel?";
+
+    // A no: it is kept and the board's service isn't written (it couldn't listen).
+    const no = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => q !== replace,
+    });
+    expect(no.code).toBe(0);
+    expect(no.asked).toContain(replace);
+    expect(no.asked).not.toContain("Install the engine on homelab?");
+    expect(no.out).toContain(
+      "~/.config/systemd/user/homelab-tunnel.service is a tunnel systemd user unit the board didn't write (homelab-tunnel, autossh",
+    );
+    expect(no.out).toContain("autossh waits longer and longer between tries");
+    expect(no.out).toContain("The tunnel isn't complete");
+    expect(await read(handMade)).toBe(text);
+    expect(await Bun.file(join(units, "board-tunnel-engine.service")).exists()).toBe(false);
+    expect(await read(join(home, ".systemctl-log"))).not.toContain("disable");
+
+    // A yes: stopped, its file moved aside, and the board's service started.
+    const yes = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(yes.asked).toContain(replace);
+    expect(await Bun.file(handMade).exists()).toBe(false);
+    expect(
+      await read(join(home, ".config", "herdr-board", "replaced", "homelab-tunnel.service")),
+    ).toBe(text);
+    const log = await read(join(home, ".systemctl-log"));
+    expect(log).toContain("--user disable --now homelab-tunnel.service");
+    expect(log.indexOf("homelab-tunnel.service")).toBeLessThan(
+      log.indexOf("restart board-tunnel-engine.service"),
+    );
+    expect(await read(join(units, "board-tunnel-engine.service"))).toContain(
+      "-L 127.0.0.1:7317:127.0.0.1:7317 -- homelab",
+    );
+
+    // Another hand-made tunnel, on other ports, is left alone.
+    await writeFile(
+      join(units, "other.service"),
+      "[Service]\nExecStart=/usr/bin/autossh -M 0 -N -L 9000:127.0.0.1:9000 elsewhere\n",
+    );
+    const again = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(again.asked).toEqual(["Install the engine on homelab?"]);
+  });
+
   test("a line for the key with another port is replaced", async () => {
     await setup(["--engine", "homelab", "--reach", "tunnel"], {
       ask: (q) => !q.startsWith("Install"),

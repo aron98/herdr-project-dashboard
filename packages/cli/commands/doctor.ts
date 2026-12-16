@@ -27,6 +27,16 @@ import { parseArgs, positionals } from "../args.ts";
 import { EngineClient, engineToken, engineUrl } from "../client.ts";
 import type { CliContext } from "../context.ts";
 import { LocalHost } from "../setup/hosts.ts";
+import {
+  describeState,
+  handMadeTunnels,
+  healthOf,
+  isOurs,
+  logCommand,
+  parseServiceScan,
+  restartCommand,
+  scanServicesScript,
+} from "../setup/services.ts";
 import { clientNode } from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
 
@@ -228,41 +238,57 @@ async function doctor(
   return forges === undefined ? { nodes } : { nodes, forges };
 }
 
-/** The tunnel services guided setup wrote on this machine, each running or not. */
+/**
+ * This machine's tunnel services: the ones guided setup wrote, each up, not
+ * running or failing (ended with an error and restarted every 10 s, or given
+ * up on), and ones made by hand (`autossh`, say), which may stay down after
+ * sleep or an outage; with the command that restarts each.
+ */
 async function checkTunnels(
   context: CliContext,
   add: (level: Level, message: string) => void,
 ): Promise<void> {
   const os = (context.platform ?? process.platform) === "darwin" ? "Darwin" : "Linux";
-  const script =
-    os === "Darwin"
-      ? `for f in "$HOME"/Library/LaunchAgents/dev.herdr.board-tunnel.*.plist; do
-  [ -f "$f" ] || continue
-  l=$(basename "$f" .plist)
-  if launchctl list "$l" 2>/dev/null | grep -q '"PID"'; then echo "$l=active"; else echo "$l=inactive"; fi
-done
-`
-      : `for f in "$HOME"/.config/systemd/user/board-tunnel-*.service; do
-  [ -f "$f" ] || continue
-  u=$(basename "$f" .service)
-  echo "$u=$(systemctl --user is-active "$u" 2>/dev/null || true)"
-done
-`;
-  const result = await new LocalHost(context.exec ?? spawnExec).run(script);
+  const result = await new LocalHost(context.exec ?? spawnExec).run(scanServicesScript(os));
   if (result.code !== 0) return;
-  for (const line of result.stdout.split("\n")) {
-    const at = line.indexOf("=");
-    if (at <= 0) continue;
-    const service = line.slice(0, at);
-    const state = line.slice(at + 1).trim() || "unknown";
-    if (state === "active") {
-      add("ok", `tunnel ${service} is up`);
+  const files = parseServiceScan(result.stdout);
+  for (const file of files.filter(isOurs)) {
+    const health = healthOf(file, os);
+    const state = describeState(file, os);
+    const restart = restartCommand(file, os);
+    if (health === "up") {
+      add("ok", `tunnel ${file.name} is up`);
+    } else if (health === "failing") {
+      add(
+        "problem",
+        `tunnel ${file.name} keeps failing (${state}); see why: ${logCommand(file, os)}; restart it: ${restart}`,
+      );
     } else {
-      const look =
-        os === "Darwin"
-          ? `launchctl print gui/$(id -u)/${service}`
-          : `journalctl --user -u ${service} -n 20`;
-      add("problem", `tunnel ${service} isn't running (${state}); see why: ${look}`);
+      add(
+        "problem",
+        `tunnel ${file.name} isn't running (${state}); see why: ${logCommand(file, os)}; start it: ${restart}`,
+      );
+    }
+  }
+  for (const { file, tunnel } of handMadeTunnels(files)) {
+    const health = healthOf(file, os);
+    const state = describeState(file, os);
+    const replace =
+      "board setup (or board nodes add for a worker) replaces it with a tunnel service that comes back by itself 10 s after it ends";
+    if (health === "up") {
+      add(
+        "warning",
+        `~/${file.path} is a tunnel service the board didn't write (${file.name}, ${tunnel.program}, ${state})${
+          tunnel.program === "autossh"
+            ? "; autossh waits longer and longer between tries after a failure, so after sleep or a network outage it can stay down for long"
+            : ""
+        }; if it is stuck, restart it: ${restartCommand(file, os)}; ${replace}`,
+      );
+    } else {
+      add(
+        "problem",
+        `~/${file.path}, a tunnel service the board didn't write (${file.name}, ${tunnel.program}), ${health === "failing" ? "keeps failing" : "isn't running"} (${state}); see why: ${logCommand(file, os)}; restart it: ${restartCommand(file, os)}; ${replace}`,
+      );
     }
   }
 }

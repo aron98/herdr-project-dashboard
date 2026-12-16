@@ -51,7 +51,10 @@ export function tunnelKeyPath(id: string): string {
 /**
  * The ssh command line of a tunnel. It never asks anything (`BatchMode`),
  * uses only its own key, fails when a forward can't be set up (so the service
- * manager tries again), and notices a dead connection within about 90 s.
+ * manager tries again), gives up on a connection that doesn't answer
+ * within 20 s, and notices a dead connection within about 45 s, so after
+ * sleep or an outage it is back within about a minute (the service manager
+ * starts it again 10 s after it ends).
  * Every listening address is explicit: sshd's `permitlisten` treats a
  * forward without one (`localhost`) differently from `127.0.0.1`.
  */
@@ -69,7 +72,9 @@ export function tunnelArgv(tunnel: Tunnel, ssh: string): string[] {
     "-o",
     "ExitOnForwardFailure=yes",
     "-o",
-    "ServerAliveInterval=30",
+    "ConnectTimeout=20",
+    "-o",
+    "ServerAliveInterval=15",
     "-o",
     "ServerAliveCountMax=3",
   ];
@@ -88,7 +93,7 @@ export function tunnelArgv(tunnel: Tunnel, ssh: string): string[] {
 export function parseTunnelService(
   text: string,
 ): Pick<Tunnel, "host" | "proxy" | "local" | "remote"> | undefined {
-  const argv = text.includes("<plist") ? plistArguments(text) : systemdExecStart(text);
+  const argv = serviceArgv(text);
   if (!argv) return undefined;
   const end = argv.indexOf("--");
   const host = end === -1 ? undefined : argv[end + 1];
@@ -115,11 +120,20 @@ export function parseTunnelService(
   return tunnel;
 }
 
+/** The command line a launchd agent (`ProgramArguments`) or systemd unit (`ExecStart=`) runs. */
+export function serviceArgv(text: string): string[] | undefined {
+  return text.includes("<plist") ? plistArguments(text) : systemdExecStart(text);
+}
+
 /** The words of a systemd unit's `ExecStart=`, unquoted as {@link systemdQuote} quotes them. */
 function systemdExecStart(text: string): string[] | undefined {
-  const line = text.split("\n").find((l) => l.startsWith("ExecStart="));
+  const line = text.split("\n").find((l) => l.trim().startsWith("ExecStart="));
   if (line === undefined) return undefined;
-  const rest = line.slice("ExecStart=".length);
+  // A prefix such as `-` (failure ignored) or `@` isn't part of the command.
+  const rest = line
+    .trim()
+    .slice("ExecStart=".length)
+    .replace(/^[-@:+!]+/, "");
   const words: string[] = [];
   let i = 0;
   while (i < rest.length) {

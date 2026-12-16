@@ -65,6 +65,7 @@ import {
   replaceKeyScript,
   writeFileScript,
 } from "../setup/hosts.ts";
+import { replaceHandMade } from "../setup/services.ts";
 import { CONFIG, checkNodeName, clientNode, START_SCRIPT, shQuote, why } from "./engine-install.ts";
 import { BOARD_BIN, nodesSetup, runningCompiled } from "./nodes-setup.ts";
 
@@ -806,6 +807,21 @@ cat "$k.pub"
       w.home,
       COMMAND,
     );
+  // A tunnel service made by hand (autossh, say) that forwards the same
+  // ports would keep the board's from listening: replaced with a yes, once
+  // the board's route is known to work.
+  const clearWay = (restart?: string) =>
+    replaceHandMade({
+      host: worker,
+      os: w.os,
+      ours: {
+        local: [{ listen: `127.0.0.1:${apiPort}`, to: engineAt }],
+        remote: [{ listen: `127.0.0.1:${port}`, to: "127.0.0.1:22" }],
+      },
+      command: `board nodes add ${name}`,
+      ...(restart ? { restart } : {}),
+      asker,
+    });
   if (current.code === 0 && current.stdout === unitFor(route)) {
     // A rerun asks nothing, but the route is checked again: a unit written
     // before routes were checked may name a host the worker can't reach.
@@ -819,6 +835,7 @@ cat "$k.pub"
       complete = false;
     } else {
       say(`~/${path} on ${worker.name} is this tunnel already.`);
+      if (!(await clearWay(startTunnelScript(TUNNEL_ID, w.os)))) complete = false;
     }
   } else if (!lineThere) {
     say(
@@ -826,7 +843,8 @@ cat "$k.pub"
     );
     complete = false;
   } else {
-    complete = (await startTunnel(worker, w, keyPath, path, route, unitFor, asker)) && complete;
+    complete =
+      (await startTunnel(worker, w, keyPath, path, route, unitFor, clearWay, asker)) && complete;
   }
   // The control node accepts the worker's host key through the tunnel.
   const login = await acceptWorkerHostKey(name, worker, w, control, port, asker);
@@ -907,6 +925,7 @@ async function startTunnel(
   path: string,
   first: Route,
   unitFor: (route: Route) => string,
+  clearWay: () => Promise<boolean>,
   asker: Asker,
 ): Promise<boolean> {
   const { say } = asker;
@@ -933,6 +952,12 @@ async function startTunnel(
       );
       route = tries < 2 ? await askRoute(worker, undefined, asker) : undefined;
       continue;
+    }
+    if (!(await clearWay())) {
+      say(
+        `The board's tunnel service on ${worker.name} couldn't listen while that one runs, so it isn't written; run board nodes add again once it is replaced.`,
+      );
+      return false;
     }
     await worker.sh(
       `${writeFileScript(path, file, "644")}${startTunnelScript(TUNNEL_ID, w.os)}`,
