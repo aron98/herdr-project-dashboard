@@ -105,12 +105,14 @@ flowchart LR
     M11 --> M14
     M6 --> M15["M15<br/>GitHub<br/>issue sync"]
     M14 --> M15
+    M8 --> M18["M18<br/>Project chat"]
+    M11 --> M18
 
     classDef glance fill:#d8ecff,stroke:#2b6cb0,color:#1a365d
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
     classDef ops fill:#fdf0e1,stroke:#c05621,color:#652b19
     class M3,M4,M9,M11,M14 glance
-    class M5,M6,M8,M12,M15,M17 auto
+    class M5,M6,M8,M12,M15,M17,M18 auto
     class M10,M13 ops
 ```
 
@@ -626,6 +628,47 @@ limit is restarted in the same worktree on the next account with a hand-off
 note, and the account is avoided until its reset; (c) with
 `model_family = "different"`, reviews run on another model family; (d) the
 views show which account each run used and when marked accounts reset.
+
+---
+
+### M18: Project chat
+
+**Goal:** the person opens a chat in a project, from the web board, the
+mods or a terminal, asks about its tickets, states, runs and reviews, and
+gets answers from the engine's current data; asking for work gives a draft
+of tickets the person accepts or edits, as planning does (spec §9.3).
+
+- Spec: what a chat is and knows, what it may do (read, propose drafts,
+  reply; no moves or edits, not even as proposals), the transport, history,
+  limits, security and its fit with M16 and M17 (spec §9.3, §3.1, §3.4,
+  §12.1, §13), the milestone and its decisions (M18.1).
+- Core: the chat and message model and their schemas; the run kind `chat`;
+  the chat token's scope; the `chat` profile and `[chat]` settings and their
+  validation.
+- Engine: chat runs placed and started as planning runs, with a
+  `chat-<run id>` worktree and `.board/chat.md`; messages kept in
+  `runtime/chats/`, delivered with `send` when the agent rests, `queued`
+  meanwhile; `board chat reply`; the engine's notes; one open chat per
+  project, capacity, the idle timeout, End, Reopen, Delete and `keep`;
+  drafts from a chat with their limit; hand-off on a usage limit; the chat
+  endpoints and the `chat` change; the `builtin:chat` template;
+  `board chat`, `list`, `end` and `reply`; the bridge's chat routes
+  (M18.2).
+- Views: the board mod's Chat tab and the web board's Chat page, with the
+  list of chats, the messages, Send, New chat, Reopen, Rename, End chat,
+  Delete, Open draft and Go to agent; a waiting chat in the
+  `accounts_exhausted` item (M18.3, M18.4). Answers arrive live, a reply
+  at a time, through the change feed (spec §9.3: not as they are typed).
+- End to end on real agents: a chat on a worker answers from the project
+  and proposes a draft that is accepted (M18.5).
+
+**Done when:** from the web board, the mods and `board chat`, the person
+opens a chat for a project and asks about its tickets, statuses, runs and
+reviews, getting answers grounded in the engine's current data; asking for
+work produces a draft the person accepts or edits; the chat runs on a
+worker with a token that reads its project, replies in its chat and submits
+drafts, and nothing more; it ends when idle, keeps its history outside the
+data folder's git, and can be named and reopened.
 
 ---
 
