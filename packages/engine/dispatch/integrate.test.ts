@@ -94,11 +94,12 @@ async function openStore(
   statuses: Record<string, string>,
   settings = "",
   global: GlobalConfig = GLOBAL,
+  repo = origin,
 ): Promise<void> {
   await mkdir(join(dataDir, "projects/dash/tickets"), { recursive: true });
   await writeFile(
     join(dataDir, "projects/dash/project.toml"),
-    `name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "${origin}"\nbase_branch = "main"\n${settings}`,
+    `name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "${repo}"\nbase_branch = "main"\n${settings}`,
   );
   for (const [key, status] of Object.entries(statuses)) {
     await writeFile(
@@ -348,12 +349,15 @@ describe("integrate modes (§8.5) on a temporary clone", () => {
 });
 
 describe("push with GitHub (§8.5)", () => {
-  /** A node whose clone's remote is on GitHub; `gh` answers as given. */
-  function github(gh: Partial<ExecResult> | "missing"): FakeRuntime {
+  /** A node whose clone's remote is `remote` (on GitHub); `gh` answers as given. */
+  function github(
+    gh: Partial<ExecResult> | "missing",
+    remote = "git@github.com:example/dash.git",
+  ): FakeRuntime {
     return new FakeRuntime({ topology }).onExec((_node, argv) => {
       const line = argv.join(" ");
       if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
-      if (line.includes("remote get-url")) return { stdout: "git@github.com:example/dash.git\n" };
+      if (line.includes("remote get-url")) return { stdout: `${remote}\n` };
       if (line === "sh -c command -v gh") return gh === "missing" ? { code: 1 } : {};
       if (argv[0] === "gh") return gh === "missing" ? { code: 127 } : gh;
       return {};
@@ -426,7 +430,12 @@ describe("push with GitHub (§8.5)", () => {
   });
 
   test("with the board's GitHub App, the push carries a token for that push only (§8.6)", async () => {
-    await openStore({ "DASH-1": "human_review" }, '[integrate]\nmode = "push"\n');
+    await openStore(
+      { "DASH-1": "human_review" },
+      '[integrate]\nmode = "push"\n',
+      GLOBAL,
+      "git@github.com:example/dash.git",
+    );
     await store.writeRun({
       id: "r_impl",
       kind: "implement",
@@ -510,6 +519,74 @@ describe("push with GitHub (§8.5)", () => {
       "origin",
       "board/DASH-1:board/DASH-1",
     ]);
+  });
+
+  test("the project's repo, not the clone's origin, decides whether the App pushes, as board doctor checks it", async () => {
+    const run = {
+      id: "r_impl",
+      kind: "implement" as const,
+      project: "dash",
+      ticket: "DASH-1",
+      profile: "implementer",
+      node: "gpu-box",
+      terminal: "gpu-box/t1",
+      worktree: "/home/dev/worktrees/dash/DASH-1",
+      branch: "board/DASH-1",
+      state: "submitted" as const,
+      started_at: "2026-12-01T10:00:00Z",
+      ended_at: "2026-12-01T10:01:00Z",
+    };
+    const keys = appKeyPair();
+    const fake = new FakeGitHub({ appId: 42, publicKey: keys.publicKey });
+    fake.install({ id: 9, account: "example", permissions: { contents: "write" } });
+    const keyFile = join(root, "github-app.pem");
+    await writeFile(keyFile, keys.privateKey, { mode: 0o600 });
+    const app = new GitHubAppService({
+      config: () => ({ app_id: 42, private_key_file: keyFile }),
+      home,
+      apiUrl: fake.url,
+      fetch: fake.fetch,
+    });
+
+    // `repo` on GitHub, `origin` a fork: the push goes to `repo` with the
+    // App's token, and the fork's origin/board/DASH-1 stays where it was.
+    await openStore(
+      { "DASH-1": "human_review" },
+      '[integrate]\nmode = "push"\n',
+      GLOBAL,
+      "https://github.com/example/dash",
+    );
+    await store.writeRun(run);
+    const fork = github("missing", "git@github.com:someone/dash.git");
+    expect(
+      await integrateTicket({ ...options(fork), github: app }, store, project(), ticket()),
+    ).toEqual({ ok: true, result: "pushed" });
+    const execs = fork.callsOf("exec").map((c) => c.argv);
+    expect(execs.find((argv) => argv.includes("push"))?.slice(-2)).toEqual([
+      "https://github.com/example/dash.git",
+      "refs/heads/board/DASH-1:refs/heads/board/DASH-1",
+    ]);
+    expect(execs.some((argv) => argv.includes("update-ref"))).toBe(false);
+    expect(fake.tokens.at(-1)).toMatchObject({ repositories: ["dash"], revoked: true });
+
+    // `repo` not on GitHub (doctor checks no App for it), `origin` on
+    // GitHub: the node's own credentials push to origin, with no token.
+    await store.close();
+    await openStore({ "DASH-1": "human_review" }, '[integrate]\nmode = "push"\n');
+    const minted = fake.tokens.length;
+    const plain = github("missing");
+    expect(
+      await integrateTicket({ ...options(plain), github: app }, store, project(), ticket()),
+    ).toMatchObject({ ok: true });
+    expect(plain.callsOf("exec").find((c) => c.argv.includes("push"))?.argv).toEqual([
+      "git",
+      "-C",
+      "/home/dev/.herdr-board/repos/dash",
+      "push",
+      "origin",
+      "board/DASH-1:board/DASH-1",
+    ]);
+    expect(fake.tokens.length).toBe(minted);
   });
 
   test("GitHub remotes", () => {

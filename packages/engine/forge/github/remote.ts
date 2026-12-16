@@ -22,6 +22,20 @@ export function parseGitHubRepo(url: string): GitHubRepo | undefined {
   return { owner: match[1] as string, name };
 }
 
+/**
+ * The GitHub repository a project's `repo` names, if any: the one source
+ * for whether the project uses the board's App, for its pushes (§8.5) as
+ * for `board doctor`'s check (§8.6), whatever the clone's `origin` says.
+ */
+export function projectGitHubRepo(project: { repo: string }): GitHubRepo | undefined {
+  return parseGitHubRepo(project.repo);
+}
+
+/** Whether two names are the same repository (GitHub ignores case). */
+export function sameRepo(a: GitHubRepo, b: GitHubRepo): boolean {
+  return repoName(a).toLowerCase() === repoName(b).toLowerCase();
+}
+
 /** `owner/name`. */
 export function repoName(repo: GitHubRepo): string {
   return `${repo.owner}/${repo.name}`;

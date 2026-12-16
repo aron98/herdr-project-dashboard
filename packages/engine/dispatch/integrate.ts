@@ -27,7 +27,7 @@ import {
 } from "@herdr-board/core";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import { pushWithAppToken } from "../forge/github/push.ts";
-import { parseGitHubRepo } from "../forge/github/remote.ts";
+import { parseGitHubRepo, projectGitHubRepo, sameRepo } from "../forge/github/remote.ts";
 import { gitAuthorEnv, Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
@@ -405,10 +405,12 @@ export function isGitHubRemote(url: string): boolean {
  * `push` (§8.5): pushes `board/<KEY>` to the clone's `origin`, then, when
  * that remote is GitHub and `gh` is on the node, opens a pull request into
  * the base branch, titled "<KEY>: <title>". A pull request that is already
- * open for the branch is kept. When the remote is GitHub and the board's
- * App is set up (§8.6), the push goes to the repository's HTTPS address
- * with a token for that push only; an App that is set up but can't be used
- * fails the push rather than falling back to the node's credentials.
+ * open for the branch is kept. When the project's `repo` is on GitHub and
+ * the board's App is set up (§8.6), the push goes to that repository's
+ * HTTPS address with a token for that push only, as `board doctor` checks
+ * it (the project's `repo`, not the clone's `origin`, decides both); an App
+ * that is set up but can't be used fails the push rather than falling back
+ * to the node's credentials.
  */
 async function pushBranch(
   options: IntegrateOptions,
@@ -418,7 +420,7 @@ async function pushBranch(
 ): Promise<IntegrationOutcome> {
   const { exec, clone, branch, base } = target;
   const url = (await exec("push", ["git", "-C", clone, "remote", "get-url", "origin"])).stdout;
-  const repo = parseGitHubRepo(url);
+  const repo = projectGitHubRepo(project);
   const app =
     repo && options.github ? await options.github.state() : { configured: false as const };
   if (repo && app.configured) {
@@ -430,17 +432,19 @@ async function pushBranch(
     );
     if (!pushed.ok) return { ok: false, reason: `pushing ${branch} failed: ${pushed.reason}` };
     // The push went to the HTTPS address, not to `origin`, so git didn't
-    // move the clone's `origin/<branch>`: move it, so that whatever reads it
-    // later as what was pushed (a lease, for one) sees this push. A failure
-    // here doesn't undo the push.
-    await exec("push", [
-      "git",
-      "-C",
-      clone,
-      "update-ref",
-      `refs/remotes/origin/${branch}`,
-      `refs/heads/${branch}`,
-    ]).catch(() => undefined);
+    // move the clone's `origin/<branch>`: move it, when `origin` is that
+    // repository, so that whatever reads it later as what was pushed (a
+    // lease, for one) sees this push. A failure here doesn't undo the push.
+    const origin = parseGitHubRepo(url);
+    if (origin !== undefined && sameRepo(origin, repo))
+      await exec("push", [
+        "git",
+        "-C",
+        clone,
+        "update-ref",
+        `refs/remotes/origin/${branch}`,
+        `refs/heads/${branch}`,
+      ]).catch(() => undefined);
   } else {
     const pushed = await exec(
       "push",

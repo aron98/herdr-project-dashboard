@@ -17,7 +17,7 @@ import {
   REQUIRED_PERMISSIONS,
 } from "./app.ts";
 import type { GitHubAppService } from "./credentials.ts";
-import { type GitHubRepo, parseGitHubRepo, repoName } from "./remote.ts";
+import { type GitHubRepo, projectGitHubRepo, repoName } from "./remote.ts";
 
 export type ForgeCheckLevel = "ok" | "warning" | "problem";
 
@@ -38,11 +38,12 @@ export interface ForgesCheckResponse {
 export const GITHUB_APP_GUIDE = "docs/github-app.md";
 
 /**
- * Whether a project pushes through the board's App: its repository is on
- * GitHub and its `[integrate] mode` pushes (§8.5).
+ * Whether a project pushes through the board's App: its `repo` is on
+ * GitHub ({@link projectGitHubRepo}, which the push decides by too) and its
+ * `[integrate] mode` pushes (§8.5).
  */
 export function pushesThroughApp(project: Pick<Project, "repo" | "integrate">): boolean {
-  return parseGitHubRepo(project.repo) !== undefined && integrateMode(project) === "push";
+  return projectGitHubRepo(project) !== undefined && integrateMode(project) === "push";
 }
 
 /** The board's App and each project's GitHub repository, checked now. */
@@ -52,7 +53,7 @@ export async function checkGitHubApp(
 ): Promise<ForgeCheck[]> {
   const repos = new Map<string, { repo: GitHubRepo; projects: Project[] }>();
   for (const project of projects) {
-    const repo = parseGitHubRepo(project.repo);
+    const repo = projectGitHubRepo(project);
     if (repo === undefined) continue;
     const key = repoName(repo).toLowerCase();
     const entry = repos.get(key) ?? { repo, projects: [] };
