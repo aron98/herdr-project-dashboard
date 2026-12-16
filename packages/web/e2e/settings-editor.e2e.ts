@@ -31,7 +31,9 @@ interface SettingsAnswer {
     agents?: Record<string, Record<string, unknown>>;
     nodes?: Record<string, Record<string, unknown>>;
     review?: Record<string, unknown>;
+    inbox?: { weights?: Record<string, number> };
   };
+  lines: Record<string, number>;
 }
 
 function field(page: Page, path: string): Locator {
@@ -41,6 +43,18 @@ function field(page: Page, path: string): Locator {
 /** The text field, list or choice of a setting. */
 function input(page: Page, path: string): Locator {
   return field(page, path).locator("input[type=text], textarea, select").first();
+}
+
+/**
+ * Opens a profile's or node's fold, unless it is open: it opens on its own
+ * with an edit, and stays open after one is saved or taken back.
+ */
+async function unfold(item: Locator): Promise<void> {
+  const details = item.locator("details").first();
+  if (!(await details.evaluate((d) => (d as HTMLDetailsElement).open))) {
+    await item.locator("summary").first().click();
+  }
+  await expect(details).toHaveAttribute("open", "");
 }
 
 /** Opens the review of the edits. */
@@ -95,6 +109,60 @@ async function patchProject(
 /** A name for a profile or node no other test uses. */
 function uniqueName(prefix: string): string {
   return `${prefix}${uniqueProject().slug.slice(1)}`;
+}
+
+/**
+ * Patches `config.toml` as another view would: on the file's version, again
+ * when another test's write moved it in between.
+ */
+async function patchGlobal(request: APIRequestContext, patch: Record<string, unknown>) {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const { version } = await read<SettingsAnswer>(request, "/v1/settings");
+    const response = await request.patch("/v1/settings", {
+      headers: AUTH,
+      data: { patch, version },
+    });
+    if (response.status() === 409) continue;
+    expect(response.status(), await response.text()).toBe(200);
+    return;
+  }
+  throw new Error("config.toml kept changing");
+}
+
+/** The statuses of the page's settings writes (not its dry runs) to `path`, as they answer. */
+function writeStatuses(page: Page, path: string): number[] {
+  const statuses: number[] = [];
+  page.on("response", (response) => {
+    const request = response.request();
+    if (request.method() !== "PATCH" || new URL(request.url()).pathname !== path) return;
+    const body = request.postDataJSON() as { dry_run?: boolean };
+    if (body.dry_run !== true) statuses.push(response.status());
+  });
+  return statuses;
+}
+
+/**
+ * An inbox kind whose weight only this browser project edits, since every
+ * project's tests share one `config.toml`.
+ */
+function ownInboxKind(): string {
+  const kinds = [
+    "agent_blocked",
+    "human_review",
+    "review_exhausted",
+    "agent_stopped",
+    "state_removed",
+    "integration_failed",
+    "due",
+    "draft",
+    "triage",
+    "schedule_skipped",
+    "auto_done",
+  ];
+  const projects = test.info().config.projects.map((p) => p.name);
+  const index = projects.indexOf(test.info().project.name);
+  if (index < 0 || index >= kinds.length) throw new Error("no inbox kind left for this project");
+  return kinds[index] as string;
 }
 
 test.describe("project settings", () => {
@@ -237,6 +305,106 @@ test.describe("project settings", () => {
     expect(answer.settings).toMatchObject({ review: { max_rounds: 7 }, base_branch: "trunk" });
   });
 
+  test("a change elsewhere between review and Save: the same change goes again on the new version", async ({
+    page,
+    request,
+  }) => {
+    const slug = await createProject(request);
+    const statuses = writeStatuses(page, `/v1/projects/${slug}`);
+    await openProjectSettings(page, slug);
+    await input(page, "review.max_rounds").fill("5");
+    const sheet = await review(page);
+    await expect(sheet).toContainText("review.max_rounds: not set → 5");
+    // Another setting changes after the review: the engine refuses the stale version (409).
+    await patchProject(request, slug, { name: "Renamed elsewhere" });
+    await save(page);
+    expect(statuses).toEqual([409, 200]);
+    const answer = await read<SettingsAnswer>(request, `/v1/projects/${slug}`);
+    expect(answer.settings).toMatchObject({
+      name: "Renamed elsewhere",
+      review: { max_rounds: 5 },
+    });
+  });
+
+  test("the setting being saved changed between review and Save: the conflict shows", async ({
+    page,
+    request,
+  }) => {
+    const slug = await createProject(request);
+    const statuses = writeStatuses(page, `/v1/projects/${slug}`);
+    await openProjectSettings(page, slug);
+    await input(page, "review.max_rounds").fill("5");
+    await review(page);
+    await patchProject(request, slug, { review: { max_rounds: 7 } });
+    const sheet = page.getByRole("dialog");
+    await sheet.getByRole("button", { name: "Save", exact: true }).click();
+    const conflict = page.getByTestId("conflict");
+    await expect(conflict).toContainText("review.max_rounds: now 7; yours 5");
+    await expect(sheet).toHaveCount(0);
+    expect(statuses).toEqual([409]);
+    // Nothing of the edit was written.
+    let answer = await read<SettingsAnswer>(request, `/v1/projects/${slug}`);
+    expect(answer.settings.review).toEqual({ max_rounds: 7 });
+
+    await conflict.getByRole("button", { name: "Keep mine" }).click();
+    await review(page);
+    await expect(page.getByRole("dialog")).toContainText("review.max_rounds: 7 → 5");
+    await save(page);
+    answer = await read<SettingsAnswer>(request, `/v1/projects/${slug}`);
+    expect(answer.settings.review).toEqual({ max_rounds: 5 });
+  });
+
+  test("an inherited profile edited back to its value isn't saved as a copy", async ({
+    page,
+    request,
+  }) => {
+    const slug = await createProject(request);
+    const { effective } = await read<{ effective: { agents: Record<string, { argv: string[] }> } }>(
+      request,
+      `/v1/projects/${slug}`,
+    );
+    const inheritedArgv = effective.agents.reviewer?.argv ?? [];
+    expect(inheritedArgv.length).toBeGreaterThan(0);
+    await openProjectSettings(page, slug);
+    const item = page.getByTestId("agents-reviewer");
+    await expect(item).toContainText("from built-in");
+    await unfold(item);
+    const argv = input(page, "agents.reviewer.argv");
+    const bar = page.getByTestId("save-bar");
+    // Typed, then cleared: the empty field shows, and takes, the inherited value.
+    await argv.fill("--extra");
+    await expect(bar).toContainText("1 setting changed");
+    await argv.fill("");
+    await expect(bar).toHaveCount(0);
+    // The profile stays open while it is being edited.
+    await expect(item.locator("details")).toHaveAttribute("open", "");
+    await expect(field(page, "agents.reviewer.argv")).toContainText("Not set here");
+    // Edited, then given its inherited value again: no change either.
+    await input(page, "agents.reviewer.task").selectOption("send");
+    await expect(bar).toContainText("1 setting changed");
+    await argv.fill(inheritedArgv.join("\n"));
+    await input(page, "agents.reviewer.task").selectOption("");
+    await expect(bar).toHaveCount(0);
+    // Nothing to save, and no copy of the profile in project.toml.
+    const answer = await read<SettingsAnswer>(request, `/v1/projects/${slug}`);
+    expect(answer.settings.agents).toBeUndefined();
+  });
+
+  test("a setting that stays in files names its file and line; the slug its folder", async ({
+    page,
+    request,
+  }) => {
+    const slug = await createProject(request);
+    const { lines } = await read<SettingsAnswer>(request, `/v1/projects/${slug}`);
+    expect(lines.key_prefix).toBeGreaterThan(0);
+    await openProjectSettings(page, slug);
+    await expect(field(page, "key_prefix")).toContainText(
+      new RegExp(`change it in \\S*project\\.toml, line ${lines.key_prefix}\\.`),
+    );
+    await expect(field(page, "slug")).toContainText("the project's folder name");
+    await expect(field(page, "slug")).not.toContainText("project.toml");
+  });
+
   test("leaving with edits asks first; the page never scrolls sideways", async ({
     page,
     request,
@@ -284,7 +452,7 @@ test.describe("global settings", () => {
 
     // Edited: a part of it sends the whole profile.
     const item = page.getByTestId(`agents-${name}`);
-    await item.locator("summary").click();
+    await unfold(item);
     await input(page, `agents.${name}.requires`).fill("gpu");
     await review(page);
     await save(page);
@@ -292,7 +460,7 @@ test.describe("global settings", () => {
     expect(answer.settings.agents?.[name]).toEqual({ argv: ["fake-agent"], requires: ["gpu"] });
 
     // Removed.
-    await item.locator("summary").click();
+    await unfold(item);
     await item.getByRole("button", { name: `Remove profile ${name}` }).click();
     await expect(item).toContainText("removed on save");
     await review(page);
@@ -318,7 +486,7 @@ test.describe("global settings", () => {
     await expect(page.getByTestId(`node-${name}`)).toContainText(`Run hc machine add ${name}`);
 
     const item = page.getByTestId(`nodes-${name}`);
-    await item.locator("summary").click();
+    await unfold(item);
     await item.getByRole("button", { name: `Remove node ${name}` }).click();
     await review(page);
     await save(page);
@@ -326,12 +494,89 @@ test.describe("global settings", () => {
     expect(answer.settings.nodes?.[name]).toBeUndefined();
   });
 
+  test("a plain setting is saved, a change elsewhere conflicts, and it is restored", async ({
+    page,
+    request,
+  }) => {
+    const kind = ownInboxKind();
+    const at = `inbox.weights.${kind}`;
+    const statuses = writeStatuses(page, "/v1/settings");
+    await openSettings(page);
+    await input(page, at).fill("33");
+    let sheet = await review(page);
+    await expect(sheet).toContainText(`${at}: not set → 33`);
+    await expect(sheet).toContainText("Takes effect at once.");
+    await save(page);
+    let answer = await read<SettingsAnswer>(request, "/v1/settings");
+    expect(answer.settings.inbox?.weights?.[kind]).toBe(33);
+    await expect(field(page, at)).toContainText("Set in config.toml");
+
+    // The same setting changes elsewhere between review and Save.
+    await input(page, at).fill("34");
+    sheet = await review(page);
+    await expect(sheet).toContainText(`${at}: 33 → 34`);
+    await patchGlobal(request, { inbox: { weights: { [kind]: 35 } } });
+    await sheet.getByRole("button", { name: "Save", exact: true }).click();
+    const conflict = page.getByTestId("conflict");
+    await expect(conflict).toContainText(`${at}: now 35; yours 34`);
+    expect(statuses).toContain(409);
+    await conflict.getByRole("button", { name: "Take theirs" }).click();
+    await expect(input(page, at)).toHaveValue("35");
+    await expect(page.getByTestId("save-bar")).toHaveCount(0);
+
+    // Restored: the file no longer sets it.
+    await field(page, at).getByRole("button", { name: "Clear" }).click();
+    sheet = await review(page);
+    await expect(sheet).toContainText(`${at}: 35 → not set`);
+    await save(page);
+    answer = await read<SettingsAnswer>(request, "/v1/settings");
+    expect(answer.settings.inbox?.weights?.[kind]).toBeUndefined();
+  });
+
+  test("allow_public_bind asks first, and waits for a restart", async ({ page, request }) => {
+    // One setting every browser project would share: one project tests it.
+    test.skip(test.info().project.name !== "chromium-desktop", "one config.toml for all");
+    await openSettings(page);
+    await expect(page.getByTestId("restart-notice")).toHaveCount(0);
+    await input(page, "allow_public_bind").selectOption("true");
+    const sheet = await review(page);
+    await expect(sheet.getByRole("heading", { name: "Confirm" })).toBeVisible();
+    await expect(sheet).toContainText("a public bind exposes the engine");
+    await expect(sheet.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await sheet.getByRole("button", { name: "Confirm" }).click();
+    // The sheet turns into the change, and its first button takes the focus.
+    await expect(sheet.getByRole("heading", { name: "Save these changes?" })).toBeVisible();
+    await expect(sheet).toContainText("allow_public_bind: not set → true");
+    await expect(sheet).toContainText("At the next start of the engine.");
+    await expect(sheet.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await save(page);
+    let answer = await read<SettingsAnswer>(request, "/v1/settings");
+    expect(answer.settings.allow_public_bind).toBe(true);
+
+    // The engine runs with what it started with: a real restart_pending.
+    const notice = page.getByTestId("restart-notice");
+    await expect(notice).toContainText("Restart the engine to use the new allow_public_bind.");
+    await expect(notice).toContainText("It runs with false; the file says true");
+    await expect(notice).toContainText("board engine start");
+
+    // Restored, which asks first too; the notice goes.
+    await field(page, "allow_public_bind").getByRole("button", { name: "Clear" }).click();
+    await review(page);
+    await sheet.getByRole("button", { name: "Confirm" }).click();
+    await expect(sheet).toContainText("allow_public_bind: true → not set");
+    await save(page);
+    answer = await read<SettingsAnswer>(request, "/v1/settings");
+    expect(answer.settings.allow_public_bind).toBeUndefined();
+    await expect(notice).toHaveCount(0);
+  });
+
   test("a refused engine setting shows the engine's reason; one in files says why", async ({
     page,
   }) => {
     await openSettings(page);
     await expect(field(page, "bind")).toContainText("Stays in files");
-    await expect(field(page, "bind")).toContainText("config.toml");
+    // config.toml doesn't set it: the note says where to set it.
+    await expect(field(page, "bind")).toContainText(/set it in \S*config\.toml\./);
     await input(page, "max_agents").fill("none");
     await page.getByRole("button", { name: "Review and save" }).click();
     await expect(field(page, "max_agents").getByRole("alert")).toBeVisible();
@@ -341,22 +586,21 @@ test.describe("global settings", () => {
     await expectNoSidewaysScroll(page);
   });
 
-  test("a setting written but not yet in use asks for a restart", async ({ page }) => {
+  test("a bind edited by hand asks for a restart", async ({ page }) => {
+    // Only a hand edit of config.toml changes bind (it stays in files), so the answer is faked.
     await page.route("**/v1/settings", async (route) => {
       if (route.request().method() !== "GET") return route.continue();
       const response = await route.fetch();
       const json = (await response.json()) as Record<string, unknown>;
-      json.restart_pending = [
-        { setting: "bind", running: "127.0.0.1:7317", file: "100.64.0.5:7317" },
-      ];
+      json.restart_pending = [{ setting: "bind", running: "127.0.0.1:7317", file: "homelab:7317" }];
       await route.fulfill({ response, json });
     });
     await openSettings(page);
     const notice = page.getByTestId("restart-notice");
     await expect(notice).toContainText("Restart the engine to use the new bind.");
-    await expect(notice).toContainText(
-      "It runs with 127.0.0.1:7317; the file says 100.64.0.5:7317",
-    );
+    await expect(notice).toContainText("It runs with 127.0.0.1:7317; the file says homelab:7317");
     await expect(notice).toContainText("board engine start");
+    // The feed keeps reloading the page while other tests write config.toml.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 });
