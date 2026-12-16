@@ -29,6 +29,13 @@ export interface FakeRepo {
   rules: Record<string, { type: string }[]>;
   /** Branches with classic branch protection. */
   protectedBranches: string[];
+  /**
+   * The protection of some of those branches, as `GET …/branches/:branch/protection`
+   * answers it (`required_pull_request_reviews`, `restrictions`, …). A
+   * protected branch not in it answers 403, as to an App without
+   * Administration (read).
+   */
+  protection: Record<string, Record<string, unknown>>;
 }
 
 export interface IssuedToken {
@@ -104,6 +111,7 @@ export class FakeGitHub {
       allow_auto_merge: true,
       rules: {},
       protectedBranches: [],
+      protection: {},
       ...settings,
     };
     this.repos.set(fullName.toLowerCase(), repo);
@@ -259,6 +267,16 @@ export class FakeGitHub {
           default_branch: repo.default_branch,
           allow_auto_merge: repo.allow_auto_merge,
         });
+      }
+      const protection = /^\/branches\/(.+)\/protection$/.exec(rest);
+      if (method === "GET" && protection) {
+        const name = protection[1] as string;
+        const found = repo.protection[name];
+        if (found) return reply(200, found);
+        if (repo.protectedBranches.includes(name)) {
+          return reply(403, { message: "Resource not accessible by integration" });
+        }
+        return reply(404, { message: "Branch not protected" });
       }
       const branch = /^\/(rules\/branches|branches)\/(.+)$/.exec(rest);
       if (method === "GET" && branch) {

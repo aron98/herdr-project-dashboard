@@ -170,8 +170,11 @@ async function checkRepo(
 
 /**
  * Whether a rule keeps direct pushes off `branch`: a ruleset that requires a
- * pull request or restricts updates, or branch protection; `undefined` when
- * the App can't tell.
+ * pull request or restricts updates, or branch protection that requires
+ * reviews, restricts who can push or locks the branch. Protection that only
+ * blocks force pushes or deletion, or only requires checks, doesn't count.
+ * `undefined` when the App can't tell: reading a branch's protection needs
+ * Administration (read), which the App doesn't ask for.
  */
 async function baseIsGuarded(
   app: GitHubApp,
@@ -192,8 +195,29 @@ async function baseIsGuarded(
       "GET",
       `${path}/branches/${ref}`,
     );
-    return found.protected === true;
+    if (found.protected !== true) return false;
   } catch {
     return undefined;
   }
+  try {
+    const protection = await app.request<BranchProtection>(
+      repo,
+      "GET",
+      `${path}/branches/${ref}/protection`,
+    );
+    return (
+      protection.required_pull_request_reviews != null ||
+      protection.restrictions != null ||
+      protection.lock_branch?.enabled === true
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/** The parts of `GET …/branches/:branch/protection` that keep direct pushes off. */
+interface BranchProtection {
+  required_pull_request_reviews?: object | null;
+  restrictions?: object | null;
+  lock_branch?: { enabled?: boolean };
 }

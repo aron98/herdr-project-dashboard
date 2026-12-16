@@ -18,8 +18,10 @@ It checks what GitHub checks:
   clock) or is revoked, only on its installation's repositories, and only
   with the permission a call needs;
 - **repositories:** `repo("owner/name", { default_branch, allow_auto_merge,
-  rules, protectedBranches })` for `GET /repos/:owner/:repo`, its branch
-  rules and branches.
+  rules, protectedBranches, protection })` for `GET /repos/:owner/:repo`,
+  its branch rules, branches and branch protection (403 for a protected
+  branch whose protection isn't given, as to an App without
+  Administration).
 
 It records every request (`requests`, with `jwt`, `token:<token>` or
 `none`) and every token it issued (`tokens`, `liveTokens()`).

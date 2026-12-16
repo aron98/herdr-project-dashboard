@@ -608,11 +608,49 @@ describe("board doctor's check of the App (§8.6)", () => {
       "example/dash (dash): the repository doesn't allow auto-merge, so the engine merges once checks pass: allow it in the repository's settings (General, Pull Requests)",
       "example/dash (dash): its base branch main has no rule against direct pushes: an agent without a sandbox could push there with a push's token (§8.6); add a ruleset or branch protection that requires a pull request",
     ]);
-    // Classic branch protection counts.
-    github.repo("example/dash", { protectedBranches: ["main"] });
+    // A ruleset that requires a pull request counts.
+    github.repo("example/dash", { rules: { main: [{ type: "pull_request" }] } });
     expect(
       (await check([project("dash", "git@github.com:example/dash.git")])).map((c) => c.level),
     ).toEqual(["ok", "ok"]);
+  });
+
+  test("branch protection counts only when it keeps direct pushes off, and isn't guessed when unreadable", async () => {
+    github.install({
+      id: 7,
+      account: "example",
+      permissions: { ...ALL, actions: "read", workflows: "write" },
+    });
+    const levels = async () =>
+      (await check([project("dash", "git@github.com:example/dash.git")])).map((c) => c.level);
+    const guard = (protection: Record<string, unknown>) =>
+      github.repo("example/dash", {
+        protectedBranches: ["main"],
+        protection: { main: protection },
+      });
+
+    // Required reviews, push restrictions or a lock keep direct pushes off.
+    guard({ required_pull_request_reviews: { required_approving_review_count: 1 } });
+    expect(await levels()).toEqual(["ok", "ok"]);
+    guard({ restrictions: { users: [], teams: [], apps: [] } });
+    expect(await levels()).toEqual(["ok", "ok"]);
+    guard({ lock_branch: { enabled: true } });
+    expect(await levels()).toEqual(["ok", "ok"]);
+
+    // Protection that only blocks force pushes and deletion, or only
+    // requires checks, doesn't.
+    guard({
+      allow_force_pushes: { enabled: false },
+      allow_deletions: { enabled: false },
+      required_status_checks: { strict: true, contexts: ["ci"] },
+      lock_branch: { enabled: false },
+    });
+    expect(await levels()).toEqual(["ok", "ok", "warning"]);
+
+    // Protection the App can't read (no Administration): no warning, and
+    // not counted as a rule either.
+    github.repo("example/dash", { protectedBranches: ["main"] });
+    expect(await levels()).toEqual(["ok", "ok"]);
   });
 
   test("a key file it can't use is a problem; without [github], projects that push are told to set it up", async () => {
