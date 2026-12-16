@@ -844,19 +844,38 @@ it to ask the person a question before starting (status `blocked`,
 
 **Setup:** A, with the board's GitHub App (spec §8.6) given Issues (read
 and write) and installed on a **private** throwaway repository on GitHub.
-The repository has three open issues and one closed one, one of the open
-ones a sub-issue of another. It is also the scratch project's remote, in
+The repository has four open issues and one closed one, none with an
+issue type: #1, untyped, has #2, untyped, as a sub-issue; #3 has a
+`type:task` label the person set, and #4 as a sub-issue; the second account
+(below) has added a `risk:low` label to #2. Note every issue's labels,
+type, sub-issues and `updated_at` before linking. It is also the scratch project's remote, in
 `[integrate] mode = "pr"` as in M6's
 [Pull request lifecycle](#pull-request-lifecycle). The scratch project has
 five tickets, one of
 them `done`, one with a `node:` label, and is not yet linked. A second
 GitHub account, not the person's, can comment on and edit issues there.
 
-- [ ] `board sync link scratch --dry-run` counts 3 issues to import, 4
-      tickets to export and none matched, and changes nothing. `[M15-a]`
+- [ ] `board sync link scratch --dry-run` counts 4 issues to import, 4
+      tickets to export and none matched, lists #2's `risk:low` as left on
+      GitHub and #4 under #3 as a relationship left alone, and changes
+      nothing. `[M15-a]`
 - [ ] `board sync link scratch` fills `people` with the person's login;
-      the three open issues become tickets in `triage`, the sub-issue's
-      ticket with its parent; the closed one isn't imported. `[M15-a]`
+      the four open issues become tickets in `triage`: #1's a `story`, the
+      parent of #2's `task` (which has no risk); #3's a `task` with no
+      children, and #4's a `task` with no parent, its Issue line listing
+      the relationship as on GitHub only. The closed one isn't imported.
+      On GitHub every issue's labels, type and sub-issues are as noted
+      before linking, only their bodies having gained the hidden line:
+      no `type:`, `status:` or `priority:` label was added, and #2 still
+      has `risk:low`, #4 is still #3's sub-issue. `[M15-a]`
+- [ ] Moving #1's ticket out of `triage` on the board writes its
+      `status:` label and no `type:` label; #2's `risk:low` stays on the
+      issue. As the person, making a new untyped issue a sub-issue of #2
+      on GitHub makes #2's ticket a `story` and #1's an `epic` within a
+      poll, with no `type:` label written; making another new untyped
+      issue a sub-issue of #3 (`type:task`) leaves that relationship on
+      GitHub with a `sync_refused` item, listed on the ticket's Issue
+      line, and its ticket has no parent. `[M15-a]`
 - [ ] The four open tickets become issues with their title, body, labels
       (no `node:` label), `type:`, `priority:`, `risk:` and `status:`
       labels, sub-issues and blocked-by relationships; the `done` ticket
@@ -906,6 +925,14 @@ GitHub account, not the person's, can comment on and edit issues there.
       refused and the issue keeps one `priority:` label; changing a
       ticket's priority to 3 on the board removes the issue's `priority:`
       label. `[M15-c]`
+- [ ] On a second throwaway repository owned by an organization, with
+      the App given Projects (read and write) and a project whose
+      single-select field has an option per state, a project linked with
+      `status = "project"` leaves the existing items' field values as they
+      were at the first import. The person moving an item in the project
+      (nothing else touching the issue) moves its ticket within a poll;
+      the second account moving one is put back with a `sync_refused`
+      item. `[M15-b]`
 - [ ] Deleting a quiet linked issue on GitHub raises `sync_unlinked` for
       its ticket within the hour's sweep. `[M15-e]`
 - [ ] A ticket an agent discovers stays in `triage` with no issue, and its

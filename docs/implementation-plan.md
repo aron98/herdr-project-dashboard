@@ -550,13 +550,17 @@ while the tickets stay local and the engine their owner (spec §14, D116).
   milestone, the e2e section and the decision that reverses D6 (M15.1).
 - Engine: the issue adapter for GitHub through the board's App (Issues
   permission); `[sync]` and its validation; linking with a dry run, the
-  first import (`--import`, `--into`) and the first export; the hidden
+  first import (`--import`, `--into`), which changes nothing on GitHub but
+  the hidden line (values it doesn't take left on GitHub, untyped parents
+  typed from their sub-issues, relationships the board can't hold left
+  alone and listed), and the first export; the hidden
   marker, trusted only in a body the App or `people` wrote, and duplicates
   refused; `external` on tickets; the base in `runtime/sync/<slug>.json`;
   `board sync link`, `unlink` and `status`, and the `sync` endpoints
   (M15.2).
 - Engine: the poll (issues and comments since the cursor, conditional
-  requests, the GraphQL details of changed issues); writing the board's
+  requests, the GraphQL details of changed issues, and the project's items
+  under `status = "project"`); writing the board's
   changes within 10 s; the field-by-field merge with the body merged by
   lines and labels as sets; `people`, for project-field changes too (their
   actors read from the timeline or the field value); states through the
@@ -649,6 +653,7 @@ views show which account each run used and when marked accounts reset.
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |
 | Merge conflicts on integration | Tickets stuck | `merge` falls back to human review with a clear inbox item; under `pr`, a conflict starts a fix run that rebases, limited by `max_fix_runs`, then asks the person |
 | The issue sync loses or overwrites an edit | A person's text is lost on one side | Changes merged field by field against a recorded base, the body by lines; a real conflict waits for the person instead of picking a side; tests against a fake GitHub for each rule (spec §14.5) |
+| Linking rewrites the repository's issues | The person's labels, types, sub-issues, blockers or project board are changed or lost on GitHub | The first import writes only the hidden line; values it doesn't take are left on GitHub, untyped parents get their type from their sub-issues, and a relationship the board can't hold is left alone and listed, never removed (spec §14.3, §14.6); tests against a fake GitHub, and an e2e item on a repository with a sub-issue hierarchy |
 | GitHub's API limits or outages | Pull requests not followed, tickets wait in `merging` | One poll per repository, the rate budget spread and its reset honoured; forge steps retried, never holding a ticket's move; waiting forges shown in `/v1/health` |
 | A broken release reaches every engine on the `stable` channel | Engines stop working on their own | The health check and automatic rollback (spec §4.6); the failed version isn't retried; releases that aren't ready are drafts or pre-releases |
 | A release raises `min_contract` past the workers' `board` or `board-bridge` | Running agents can't submit; workers not ready | The switch waits until every ready or busy worker's `board` and `board-bridge`, and every running `omac` run's bridge, is in range (spec §4.6, D109) |

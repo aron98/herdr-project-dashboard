@@ -322,7 +322,8 @@ Tabs:
    (`pr_failed`). In a linked project (§14), an **Issue** line shows the
    issue's link, when it was last synced, waiting conflicts with Keep
    board's and Take GitHub's, the relationships with issues outside the
-   repository, and, for a discovered ticket in triage, that it becomes an
+   repository, the relationships and values left on GitHub (§14.3,
+   §14.5), and, for a discovered ticket in triage, that it becomes an
    issue once accepted; a label the sync keeps local is marked.
 2. **Dependencies**: a small graph of what this ticket depends on and what
    depends on it, with their states, and its children; `depends_on` is
@@ -4550,7 +4551,8 @@ with the author `human`:
   §12.2) with `import` (`open`, `all` or `none`), `into` (a `todo` state),
   `dry_run` and `confirm`, writes `[sync]` and answers `202 { sync }` with
   the link under way, or, with `dry_run`, `{ would }` with the counts to
-  import, export and match. A project already linked is a 409
+  import, export and match, and the values and relationships it would
+  leave on GitHub (§14.6). A project already linked is a 409
   `already_linked`; a repository another project links a 409
   `sync_repo_taken`; a missing App, installation or permission, or an
   organization's project the App can't read, a 409 `sync_unavailable` with
@@ -4567,8 +4569,11 @@ with the author `human`:
   workflow refuses that transition a 409 `transition_refused` with its
   reasons. `GET /v1/tickets/:key` gives a linked ticket's `sync`: `{ issue:
   { number, url }, last_synced, conflicts: [{ field, board, github }],
-  outside: [urls], held }`, `held` saying that a discovered ticket waits
-  in triage before it is exported. A `PATCH` of `external` is a 400
+  outside: [urls], github_only: [{ relation, issue }], left: [{ field,
+  github }], held }`: `outside` the relationships to other repositories,
+  `github_only` those left alone on GitHub (§14.3), `left` the values left
+  on GitHub (§14.5), and `held` saying that a discovered ticket waits in
+  triage before it is exported. A `PATCH` of `external` is a 400
   `invalid_ticket`.
 - Planning runs and drafts (§9.1): `POST /v1/projects/:slug/plan` takes
   `{ prompt }` (not blank) and answers `201 { run }`, a run that failed to
@@ -4932,7 +4937,9 @@ table (§12.2):
   and the **first export** (§14.6), and from then on the project is
   synced. Its progress is the project's sync status (§13.3). A dry run
   (`--dry-run`, `dry_run`) answers how many issues would be imported,
-  tickets exported and tickets matched to issues, and changes nothing.
+  tickets exported and tickets matched to issues, and which values and
+  relationships it would leave on GitHub (§14.3, §14.5), and
+  changes nothing.
 - **Unlinking** (`board sync unlink`) removes `[sync]` and the sync's
   records (`runtime/sync/<slug>.json`, §5.1). Tickets and issues stay as
   they are, and the tickets keep `external` (§5.2), so linking the same
@@ -4962,7 +4969,7 @@ least to the state. The first import of a repository's existing issues
 | `key` | The issue's number in the ticket's `external` (§5.2), and a hidden last line `<!-- herdr-board: DASH-42 -->` in the issue body | Keys and issue numbers are independent: a ticket keeps its key, an imported issue gets the project's next key. The hidden line finds the issue again when `external` is lost, but only when it is trusted (below); it is never part of the ticket's body |
 | `title` | Title | As it is, without the key |
 | `body` | Body | The ticket's body without its `## Comments` section (§9.2), and the issue body without the hidden line |
-| `type` | The issue type `Epic`, `Story`, `Task` or `Bug` (by name, any case), where the repository's owner is an organization that has it; otherwise a label `type:<type>` | An issue with neither is a `task` |
+| `type` | The issue type `Epic`, `Story`, `Task` or `Bug` (by name, any case), where the repository's owner is an organization that has it; otherwise a label `type:<type>` | An issue with neither is **untyped**: a `task`, or the type its sub-issues need (below) |
 | `labels` | Labels | Except `node:` labels, which stay local: they name the person's machines (§7.3). A GitHub label `node:…` isn't imported |
 | `priority` | Label `priority:<n>` (`1` … `4`) | Priority 3, the default, is exported as no label; an issue with no `priority:` label, or with `priority:3`, has priority 3, so removing `priority:3` on GitHub changes nothing |
 | `risk` | Label `risk:<level>` (`low`, `med`, `high`) | None: no risk set |
@@ -5023,8 +5030,37 @@ least to the state. The first import of a repository's existing issues
   in another repository) aren't mirrored; the ticket's sync status lists
   them. A relationship to an issue that isn't imported yet (a closed issue
   under `--import open`) imports that issue too, in its closed state.
-- A relationship the board can't hold (a parent of the wrong type, a
-  dependency that makes a cycle, §5.2) is refused (§14.5).
+- **Sub-issues and types:** an untyped issue (no issue type and no
+  `type:` label, or only ones the sync doesn't take, §14.5) that has
+  sub-issues in the linked repository takes the lowest type that can be
+  their parent (§5.2): a `story` when they are all tasks or bugs, an
+  `epic` when one of them is a story. It is worked out from the bottom, so
+  an untyped sub-issue with sub-issues of its own is a story by the same
+  rule. This type is the board's: it isn't written to the issue (§14.5,
+  values left on GitHub). Later, when a login in `people` makes an issue a
+  sub-issue of an untyped one, the parent's ticket takes its type the
+  same way, as that login's change, and so do its own untyped parents in
+  turn (a story's untyped parent becomes an epic). A worked-out type stays
+  when the sub-issues go.
+- **A relationship the board can't hold is left alone on GitHub:** a
+  sub-issue whose parent's type, set on GitHub, can't hold it (§5.2: a
+  `Task` with sub-issues, a `Story` under a `Story`, an `Epic` under
+  anything), a chain of untyped issues more than three deep (the links
+  above the third level), or blockers that make a cycle (§5.2). The
+  ticket doesn't take it (its `parent` or `depends_on` stays as it was,
+  empty on import), the relationship stays on GitHub as it is, and the
+  ticket's sync status lists it as **on GitHub only**, as for
+  relationships outside the repository (above). The sync never removes or
+  changes such a relationship, except by the person's own change on the
+  board: setting a ticket's `parent` there replaces the issue's parent on
+  GitHub, which has one. This holds for every relationship already there
+  at the first import, whoever made it, and for one a login in `people`
+  makes later, which also raises a `sync_refused` notice saying that the
+  board doesn't hold it and why. One made later by an account not in
+  `people` is refused as any of its changes is (§14.5): put back. Under
+  `export`, where GitHub is a mirror, any relationship made on GitHub
+  after the first import is replaced by the board's, as every change
+  there is (§14.2).
 
 ### 14.4 Comments
 
@@ -5059,9 +5095,10 @@ least to the state. The first import of a repository's existing issues
   (`manual`, §5.6), never a run's (`agent:<run>`), the engine's
   (`system`) or the sync's (`github:<login>`). An entry that
   fails one of them stays local, and the ticket's sync status counts it.
-  Since the base keeps who wrote each entry, taking the `board-run` id
-  out of a run's entry later doesn't post it; an entry whose text the
-  person rewrites is theirs.
+  So a run's entry becomes the person's only when they both rewrite its
+  text and take out its `board-run` id: taking out the id alone doesn't
+  post it (the base still holds the entry, by its time and text, as a
+  run's), nor does rewriting it alone (the id holds it back).
 - **From the board:** an entry of the person's is posted as a comment by
   the board's App, whose first line names the person as its writer, and
   the entry gets the hidden id. An edit of the entry updates the comment.
@@ -5074,9 +5111,11 @@ least to the state. The first import of a repository's existing issues
 ### 14.5 Changes and conflicts
 
 The engine keeps, for each linked ticket, the **base**: the value of each
-synced field as both sides last agreed, with the issue's `updated_at`,
-the `## Comments` entries it has seen and who wrote each (§14.4), and the
-project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
+synced field as both sides last agreed (or each side's own, for a value
+left on GitHub, below), with the issue's `updated_at`, the relationships
+left alone on GitHub (§14.3), the `## Comments` entries it has seen and
+who wrote each (§14.4), and the project's poll cursor, in
+`runtime/sync/<slug>.json` (§5.1).
 
 - **A sync of a ticket** compares, field by field, the ticket, the issue
   and the base. A field changed on one side only is written to the other;
@@ -5098,7 +5137,25 @@ project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   §14.3). Editing either side to match the other also resolves it. The
   ticket's other fields go on syncing.
 - **Under `export`** GitHub's side never counts as changed: the board's
-  values are written over it, and nothing conflicts.
+  values are written over it, and nothing conflicts. Values and
+  relationships left on GitHub (below, §14.3) are written over only when
+  the board changes them, as in `two_way`, so linking in `export` changes
+  the existing issues no more than in `two_way`.
+- **Values left on GitHub:** the base keeps a value per side, normally the
+  same. Two kinds of value the sync doesn't take from an issue are **left on
+  GitHub** instead of being put back: on an issue already there at the first
+  import (§14.6), a label or issue type set by an account not in `people`,
+  the `status:` label or project field of an issue put into triage, and two
+  labels of one prefix or a value that isn't valid; and, on any issue, the
+  absence of a type, which the board reads as `task` or works out from its
+  sub-issues (§14.3). For such a field the base keeps the issue's value for
+  the issue's side and the ticket's for the board's, and each side's change
+  is measured against its own. So the board doesn't write the field until it
+  changes on the board (the person accepting the ticket out of triage writes
+  its state, say), and then writes only that field's new value; a change of
+  it on GitHub by a login in `people` is taken as any change, and one by
+  anyone else is refused and put back to the issue's value. The ticket's
+  sync status lists the values left on GitHub.
 - **Who changed it:** changes from GitHub are taken only from the
   accounts in `[sync] people`, the person's own GitHub logins (filled in by
   `board sync link` with the repository owner's login when that is a
@@ -5135,11 +5192,13 @@ project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   A change whose author none of these gives counts as someone else's. The
   board's App is the board.
 - **A refused change** (by someone not in `people`; a transition the
-  workflow refuses; a parent or dependency the board can't hold; a value
-  that isn't valid, such as `priority:9`) isn't applied: the issue gets the
-  board's value back at once, and a `sync_refused` notice says what was
-  refused and why. A ticket whose file is invalid (§5.6) isn't refused but
-  waits: its sync goes on once the file is fixed.
+  workflow refuses; a value that isn't valid, such as `priority:9`) isn't
+  applied: the issue gets its value in the base back at once (the board's,
+  or the one left on GitHub), and a `sync_refused` notice says what was
+  refused and why. A sub-issue or blocker the board can't hold, made by a
+  login in `people`, isn't put back but left alone on GitHub (§14.3). A
+  ticket whose file is invalid (§5.6) isn't refused but waits: its sync goes
+  on once the file is fixed.
 - **Who wrote it:** a change from GitHub is written to the ticket as the
   author `github:<login>` (§5.6).
 - **New issues on GitHub** (`two_way`) become new tickets in the triage
@@ -5152,8 +5211,10 @@ project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   included, come from the issue only when their timeline event's actor is
   a login in `people` (or the App). From anyone else (an outsider, or an
   issue template applying labels for them) they aren't taken: the ticket
-  is a `task` with priority 3 and no risk, and the board writes its values
-  back to the issue (those labels removed), which the `triage` item says.
+  is untyped (a `task`, §14.3) with priority 3 and no risk, and the board
+  removes those labels and that issue type from the new issue, which the
+  `triage` item says. This applies to issues opened after the link; the
+  issues already there when linking keep theirs (§14.6).
   A matching hidden line is taken only when trusted (§14.3).
 - **New tickets on the board** become new issues, and the ticket gets its
   `external`, except while a ticket discovered by a run (§9.2) is in its
@@ -5172,11 +5233,13 @@ project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   request). Then the ticket stays, its `external` is removed, and
   a `sync_unlinked` notice says so. The ticket is exported again only if
   the person asks (`board sync now --export <KEY>`).
-- **A lost base** (no file, an invalid one, a link made again): equal
-  fields take their value as the base; a field that differs is a conflict,
-  shown as above. While `runtime/sync/<slug>.json` is invalid, the engine
-  never writes over it and the project's sync waits, with a `sync_failed`
-  notice, until the person fixes or removes it.
+- **A lost base** (no file, an invalid one, a link made again): equal fields
+  take their value as the base; a field that differs is left on GitHub when
+  the issue's value is one the first import wouldn't take (by its author, or
+  an untyped issue's type), and otherwise a conflict, shown as above. While
+  `runtime/sync/<slug>.json` is invalid, the engine never writes over it and
+  the project's sync waits, with a `sync_failed` notice, until the person
+  fixes or removes it.
 
 ### 14.6 Mechanics
 
@@ -5186,16 +5249,21 @@ project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   already the board's identity, and `gh` would act as the person.
 - **Polling:** the engine has no public address for webhooks, so it polls,
   with the pull requests' poll (§8.5), every `[github] poll_interval`. Per
-  linked repository it reads the issues and the issue comments updated
-  since its cursor (GitHub's REST lists with `since`, pull requests left
-  out), as conditional requests, which cost nothing from the rate budget
-  when nothing changed; then, in one GraphQL request per 50 changed
-  issues, their type, sub-issues, blockers, project field and the timeline
-  events and body edits that say who changed what (§14.5). The cursor is
-  the newest `updated_at` the lists returned, less a minute: it moves only
-  when something changed, so an unchanged repository's requests stay the
-  same and get `304 Not Modified`, and a change made during a poll isn't
-  missed; reading one twice does nothing, since it matches the base.
+  linked repository it reads the issues and the issue comments updated since
+  its cursor (GitHub's REST lists with `since`, pull requests left out), as
+  conditional requests, which cost nothing from the rate budget when nothing
+  changed; then, in one GraphQL request per 50 changed issues, their type,
+  sub-issues, blockers, project field and the timeline events and body edits
+  that say who changed what (§14.5). Under `status = "project"` it also
+  reads the project's items with their field values (100 to a GraphQL
+  request), each value's `updatedAt` saying which changed since the cursor,
+  since a change of a project field isn't assumed to change the issue's
+  `updated_at`; an issue whose field changed is then read as a changed
+  issue. The cursor is the newest `updated_at` the lists returned, less a
+  minute: it moves only when something changed, so an unchanged repository's
+  requests stay the same and get `304 Not Modified`, and a change made
+  during a poll isn't missed; reading one twice does nothing, since it
+  matches the base.
 - **The board's changes** go to GitHub within 10 s of being made, a
   ticket's burst of changes (an agent's moves) as one update of its issue.
   Each write updates the base, so the poll that reads it back finds
@@ -5222,8 +5290,15 @@ project's poll cursor, in `runtime/sync/<slug>.json` (§5.1).
   matched to a ticket only by the ticket's `external` or the issue's
   hidden line when that is trusted, never by title; duplicates match
   nothing and are refused (§14.3).
-  Relationships are applied once every issue is in; one that would make a
-  cycle is left out and refused (§14.5).
+  Relationships are applied once every issue is in, and the types of untyped
+  parents are worked out from them (§14.3); one the board can't hold is left
+  alone on GitHub and listed (§14.3). **The first import changes nothing on
+  GitHub but each imported issue's hidden line** (added to its body by the
+  App): it doesn't remove a label, issue type, sub-issue or blocker, write a
+  type, priority, risk or state, or move a project item. The values it
+  doesn't take are left on GitHub (§14.5) until the board changes that
+  field, so linking leaves the repository's issues, their hierarchy and its
+  project as they were. A dry run lists what it would leave on GitHub.
 - **The first export** then makes an issue for each ticket that has none,
   in key order, by §14.5's rules, and sets each one's relationships once
   they all exist.
