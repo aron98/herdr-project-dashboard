@@ -469,6 +469,16 @@ describe("push with GitHub (§8.5)", () => {
     const token = fake.tokens.at(-1);
     expect(token).toMatchObject({ repositories: ["dash"], revoked: true });
     expect(push?.options.env?.[PUSH_TOKEN_ENV]).toBe(token?.token as string);
+    // Then the clone's origin/board/DASH-1 is moved to what was pushed.
+    const execs = runtime.callsOf("exec");
+    expect(execs[execs.indexOf(push as (typeof execs)[number]) + 1]?.argv).toEqual([
+      "git",
+      "-C",
+      "/home/dev/.herdr-board/repos/dash",
+      "update-ref",
+      "refs/remotes/origin/board/DASH-1",
+      "refs/heads/board/DASH-1",
+    ]);
     // No other command on the node saw it.
     const others = runtime.calls.filter((c) => c !== push);
     expect(JSON.stringify(others)).not.toContain(token?.token as string);

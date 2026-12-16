@@ -429,6 +429,18 @@ async function pushBranch(
       { repo, clone, refspec: `refs/heads/${branch}:refs/heads/${branch}` },
     );
     if (!pushed.ok) return { ok: false, reason: `pushing ${branch} failed: ${pushed.reason}` };
+    // The push went to the HTTPS address, not to `origin`, so git didn't
+    // move the clone's `origin/<branch>`: move it, so that whatever reads it
+    // later as what was pushed (a lease, for one) sees this push. A failure
+    // here doesn't undo the push.
+    await exec("push", [
+      "git",
+      "-C",
+      clone,
+      "update-ref",
+      `refs/remotes/origin/${branch}`,
+      `refs/heads/${branch}`,
+    ]).catch(() => undefined);
   } else {
     const pushed = await exec(
       "push",
