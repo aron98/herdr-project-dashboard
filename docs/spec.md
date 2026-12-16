@@ -5040,13 +5040,20 @@ least to the state. The first import of a repository's existing issues
   values left on GitHub). Later, when a login in `people` makes an issue a
   sub-issue of an untyped one, the parent's ticket takes its type the
   same way, as that login's change, and so do its own untyped parents in
-  turn (a story's untyped parent becomes an epic). A worked-out type stays
-  when the sub-issues go.
+  turn (a story's untyped parent becomes an epic). This goes up only as
+  long as every ticket the board holds stays valid (§5.2): a later link
+  whose worked-out types would make one invalid (an untyped chain worked
+  out as epic > story > task that gets a sub-issue under the task, which
+  would make the epic need a parent; a worked-out story under a `Story`
+  typed on GitHub) doesn't drive the inference. No type changes, no held
+  `parent` is dropped, and the link is left alone on GitHub and listed
+  (below). A worked-out type stays when the sub-issues go.
 - **A relationship the board can't hold is left alone on GitHub:** a
   sub-issue whose parent's type, set on GitHub, can't hold it (§5.2: a
-  `Task` with sub-issues, a `Story` under a `Story`, an `Epic` under
-  anything), a chain of untyped issues more than three deep (the links
-  above the third level), or blockers that make a cycle (§5.2). The
+  `Task` or `Bug` with sub-issues, a `Story` under a `Story`, an `Epic`
+  under anything), a chain of untyped issues more than three deep (the
+  links above the third level), a later link whose worked-out types would
+  make a ticket the board holds invalid (above), or blockers that make a cycle (§5.2). The
   ticket doesn't take it (its `parent` or `depends_on` stays as it was,
   empty on import), the relationship stays on GitHub as it is, and the
   ticket's sync status lists it as **on GitHub only**, as for
@@ -5145,14 +5152,18 @@ who wrote each (§14.4), and the project's poll cursor, in
   same. Two kinds of value the sync doesn't take from an issue are **left on
   GitHub** instead of being put back: on an issue already there at the first
   import (§14.6), a label or issue type set by an account not in `people`,
-  the `status:` label or project field of an issue put into triage, and two
+  the `status:` label or project field of an issue put into its `--into`
+  state (triage or another `todo` state), including the lack of a
+  `status:` label or, under `status = "project"`, of a project item, and two
   labels of one prefix or a value that isn't valid; and, on any issue, the
   absence of a type, which the board reads as `task` or works out from its
   sub-issues (§14.3). For such a field the base keeps the issue's value for
   the issue's side and the ticket's for the board's, and each side's change
   is measured against its own. So the board doesn't write the field until it
   changes on the board (the person accepting the ticket out of triage writes
-  its state, say), and then writes only that field's new value; a change of
+  its state, say), and then writes only the board's own change of it: for
+  `labels`, a set, only the labels the board adds or removes, never the
+  whole set, so the labels left on GitHub stay; a change of
   it on GitHub by a login in `people` is taken as any change, and one by
   anyone else is refused and put back to the issue's value. The ticket's
   sync status lists the values left on GitHub.
@@ -5259,11 +5270,19 @@ who wrote each (§14.4), and the project's poll cursor, in
   request), each value's `updatedAt` saying which changed since the cursor,
   since a change of a project field isn't assumed to change the issue's
   `updated_at`; an issue whose field changed is then read as a changed
-  issue. The cursor is the newest `updated_at` the lists returned, less a
-  minute: it moves only when something changed, so an unchanged repository's
-  requests stay the same and get `304 Not Modified`, and a change made
-  during a poll isn't missed; reading one twice does nothing, since it
-  matches the base.
+  issue. GitHub has no "changed since" filter for a project's items, so
+  this read takes every item on every poll, one GraphQL request (a point
+  of the 5,000-an-hour budget) per 100 items, even when nothing changed: a
+  1,000-item project costs 10 points a poll, 600 an hour at the default
+  60 s. It is a read, so it goes last under rate pressure (below), and the
+  sync status shows its cost. The cursor is the newest `updated_at` the
+  lists returned, less a minute: it moves only when something changed, so
+  an unchanged repository's REST requests stay the same and get `304 Not
+  Modified`, and a change made during a poll isn't missed; reading one
+  twice does nothing, since it matches the base. The project's items have
+  a cursor of their own, the newest field value `updatedAt` read, less a
+  minute, so an item read once isn't taken as changed (and its issue read
+  again) on every later poll.
 - **The board's changes** go to GitHub within 10 s of being made, a
   ticket's burst of changes (an agent's moves) as one update of its issue.
   Each write updates the base, so the poll that reads it back finds
