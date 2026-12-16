@@ -54,6 +54,7 @@ herdr-project-dashboard/
 │   │   ├── dispatch/         eligibility, capacity, machines, checkouts, runs
 │   │   ├── review/           review runs and policy
 │   │   ├── schedule/         recurring, deferred, due
+│   │   ├── forge/            forges (§8.6): the board's GitHub App, its tokens and pushes
 │   │   └── sandbox/          none, omac
 │   ├── cli/                  the `board` command
 │   └── web/                  the web board (Preact), built into the engine binary
@@ -71,7 +72,8 @@ herdr-project-dashboard/
 ├── prompts/                  built-in prompt templates
 ├── test/
 │   ├── fixtures/             sample data folders
-│   └── fake-runtime/         a fake node runtime (and `hc` binary) for integration tests
+│   ├── fake-runtime/         a fake node runtime (and `hc` binary) for integration tests
+│   └── fake-github/          a fake of GitHub's API for the board's GitHub App
 └── .github/
     ├── workflows/ci.yml
     └── rulesets/             branch and tag rules as JSON
