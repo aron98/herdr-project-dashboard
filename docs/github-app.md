@@ -146,7 +146,7 @@ Among its lines, the App's:
 | `… doesn't allow auto-merge` | Allow it (step 6), or let the engine merge |
 
 `GET /v1/health` lists a `[github]` setting the engine can't use under
-`problems.forges` as well.
+`problems.forges` as well; it looks at the key files at most every 10 s.
 
 ## How the engine uses the key
 

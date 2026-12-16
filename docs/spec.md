@@ -4612,7 +4612,9 @@ reachable workers that aren't ready (§4.3), their `message` starting with
 "not ready:"; `board engine status` and the dev-feed mod show these as
 "not ready", the others as unreachable. `forges` lists a forge the engine
 waits for (a rate limit, with `until`), one that has failed for 10 minutes,
-and `[github]` settings it can't use (§8.5, §8.6).
+and `[github]` settings it can't use (§8.5, §8.6): a `[github]` edit at
+once, its key files as the engine found them at most 10 s before, so that
+the views' polling doesn't look at them each time.
 
 Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the

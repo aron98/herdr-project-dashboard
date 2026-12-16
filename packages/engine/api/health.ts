@@ -52,8 +52,9 @@ export function health(context: ApiContext): Health {
 
 export function healthRoutes(router: Router, context: ApiContext): void {
   router.get("/v1/health", async () => {
-    // `[github]` as it is now: a key file fixed or broken since shows at once.
-    await context.github?.state();
+    // `[github]` as it is now, its key files as they were at most a few
+    // seconds ago (`HEALTH_STATE_MS`): every view polls this.
+    await context.github?.recentState();
     return json(health(context));
   });
 }

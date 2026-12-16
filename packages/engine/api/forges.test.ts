@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { GitHubConfig } from "@herdr-board/core";
 import { appKeyPair, FakeGitHub } from "../../../test/fake-github/github.ts";
 import type { ForgesCheckResponse } from "../forge/github/check.ts";
-import { GitHubAppService } from "../forge/github/credentials.ts";
+import { GitHubAppService, HEALTH_STATE_MS } from "../forge/github/credentials.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { DEFAULT_FEED_OPTIONS } from "./events.ts";
@@ -24,6 +24,7 @@ let store: Store;
 let keyFile: string;
 let github: FakeGitHub;
 let config: GitHubConfig | undefined;
+let clock: Date;
 
 beforeEach(async () => {
   dir = await tempDir();
@@ -35,7 +36,8 @@ beforeEach(async () => {
   store = await Store.open({ dataDir: join(dir, "data"), watch: false });
   keyFile = join(dir, "github-app.pem");
   await writeFile(keyFile, keys.privateKey, { mode: 0o600 });
-  github = new FakeGitHub({ appId: 42, publicKey: keys.publicKey });
+  clock = new Date("2026-12-16T10:00:00Z");
+  github = new FakeGitHub({ appId: 42, publicKey: keys.publicKey, now: () => clock });
   github.repo("example/dash", { rules: { main: [{ type: "pull_request" }] } });
   config = { app_id: 42, private_key_file: keyFile };
 });
@@ -50,6 +52,7 @@ function handler(withGitHub = true, runToken?: string) {
     home: dir,
     apiUrl: github.url,
     fetch: github.fetch,
+    now: () => clock,
   });
   const run = { id: "r_1", kind: "implement", project: "dash", ticket: "DASH-1" };
   return createHandler(
@@ -90,7 +93,7 @@ test("POST /v1/forges/check answers no checks without the App, and isn't for run
   expect(refused.status).toBe(403);
 });
 
-test("/v1/health lists [github] settings the engine can't use, as they are now", async () => {
+test("/v1/health lists [github] settings the engine can't use, looking at the key files every few seconds at most", async () => {
   const handle = handler();
   const health = async () =>
     (await (
@@ -100,6 +103,10 @@ test("/v1/health lists [github] settings the engine can't use, as they are now",
   expect((await health()).status).toBe("ok");
 
   await chmod(keyFile, 0o644);
+  // Within the window, health takes the latest look at the key file.
+  clock = new Date(clock.getTime() + HEALTH_STATE_MS - 1);
+  expect((await health()).status).toBe("ok");
+  clock = new Date(clock.getTime() + 1);
   const broken = await health();
   expect(broken.status).toBe("degraded");
   expect(broken.problems.forges).toEqual([
@@ -109,6 +116,7 @@ test("/v1/health lists [github] settings the engine can't use, as they are now",
     },
   ]);
 
+  // A [github] edit is seen at once.
   config = undefined;
   expect((await health()).problems.forges).toEqual([]);
 });

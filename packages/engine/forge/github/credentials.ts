@@ -12,6 +12,13 @@ import type { ForgeProblem, GitHubConfig } from "@herdr-board/core";
 import { expandHome } from "../../dispatch/checkout.ts";
 import { GitHubApp, readPrivateKey } from "./app.ts";
 
+/**
+ * How long `/v1/health` takes the latest {@link GitHubAppService.state} as
+ * the key files' state, in ms, rather than looking at them again: every
+ * view polls health. A `[github]` edit is seen at once all the same.
+ */
+export const HEALTH_STATE_MS = 10_000;
+
 /** What the engine can do with `[github]`. */
 export type GitHubAppState =
   | { configured: false }
@@ -41,15 +48,48 @@ export class GitHubAppService {
   private personProblem: string | undefined;
   /** The {@link state} being worked out: calls at the same time share it, and its App. */
   private pending: Promise<GitHubAppState> | undefined;
+  /** The latest {@link state}: when it was worked out, and for which `[github]`. */
+  private latest: { at: number; config: string; state: GitHubAppState } | undefined;
 
   constructor(private readonly options: GitHubAppServiceOptions) {}
 
   /** The App, or why it can't be used; `configured: false` without `[github]`. */
   state(): Promise<GitHubAppState> {
-    this.pending ??= this.load().finally(() => {
-      this.pending = undefined;
-    });
+    if (this.pending === undefined) {
+      const config = JSON.stringify(this.options.config() ?? null);
+      const pending = this.load().finally(() => {
+        if (this.pending === pending) this.pending = undefined;
+      });
+      this.pending = pending;
+      pending.then(
+        (state) => {
+          this.latest = { at: this.now(), config, state };
+        },
+        () => {},
+      );
+    }
     return this.pending;
+  }
+
+  /**
+   * {@link state}, or the latest one when it is less than `maxAgeMs` old
+   * and `[github]` hasn't changed since: for `/v1/health`, which every view
+   * polls, so that it doesn't look at the key files each time.
+   */
+  recentState(maxAgeMs = HEALTH_STATE_MS): Promise<GitHubAppState> {
+    const latest = this.latest;
+    if (
+      latest !== undefined &&
+      this.now() - latest.at < maxAgeMs &&
+      latest.config === JSON.stringify(this.options.config() ?? null)
+    ) {
+      return Promise.resolve(latest.state);
+    }
+    return this.state();
+  }
+
+  private now(): number {
+    return (this.options.now?.() ?? new Date()).getTime();
   }
 
   /** What's wrong with `[github] person_token_file`, as the latest {@link state} found it. */
