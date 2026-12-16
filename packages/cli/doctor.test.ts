@@ -77,7 +77,19 @@ interface Engine {
   forges?: { level: string; message: string }[];
 }
 
-async function doctor(engine: Engine, tunnels = "", args: string[] = []) {
+/** A service in the output of the tunnel scan, as systemd (or launchd) describes it. */
+function service(
+  name: string,
+  status: string,
+  text = `[Service]\nExecStart=/usr/bin/ssh -N -L 127.0.0.1:7317:127.0.0.1:7317 -- homelab\n`,
+  path = `.config/systemd/user/${name}.service`,
+): string {
+  return `==> ${path}\t${name}\n${text}\n--> ${status}\n`;
+}
+
+const ACTIVE = "LoadState=loaded;ActiveState=active;SubState=running;NRestarts=0;ExecMainStatus=0;";
+
+async function doctor(engine: Engine, tunnels = "", args: string[] = [], platform = "linux") {
   const out: string[] = [];
   const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -109,7 +121,7 @@ async function doctor(engine: Engine, tunnels = "", args: string[] = []) {
     opts: { input?: string } = {},
   ): Promise<ExecResult> => {
     expect(argv).toEqual(["sh", "-s"]);
-    expect(opts.input).toContain("board-tunnel-");
+    expect(opts.input).toContain("board-tunnel");
     return { code: 0, stdout: tunnels, stderr: "" };
   };
   const code = await main(["doctor", ...args], {
@@ -120,7 +132,7 @@ async function doctor(engine: Engine, tunnels = "", args: string[] = []) {
     err: (t) => out.push(`err: ${t}`),
     fetch: fetcher,
     exec,
-    platform: "linux",
+    platform,
   });
   return { code, out };
 }
@@ -129,7 +141,7 @@ describe("board doctor", () => {
   test("everything ready: one ✓ line each, exit 0", async () => {
     const t = await doctor(
       { nodes: [node("self", { roles: ["control", "worker"], runtime: null }), node("gpu-box")] },
-      "board-tunnel-engine=active\n",
+      service("board-tunnel-engine", ACTIVE),
     );
     expect(t.out).toEqual([
       "✓ tunnel board-tunnel-engine is up",
@@ -167,10 +179,13 @@ describe("board doctor", () => {
           node("server", { ready: null }),
         ],
       },
-      "board-tunnel-engine=failed\n",
+      service(
+        "board-tunnel-engine",
+        "LoadState=loaded;ActiveState=inactive;SubState=dead;NRestarts=0;ExecMainStatus=0;",
+      ),
     );
     expect(t.out).toEqual([
-      "✗ tunnel board-tunnel-engine isn't running (failed); see why: journalctl --user -u board-tunnel-engine -n 20",
+      "✗ tunnel board-tunnel-engine isn't running (inactive/dead); see why: journalctl --user -u board-tunnel-engine -n 20; start it: systemctl --user restart board-tunnel-engine",
       "✓ the engine 0.0.1-old answers at http://127.0.0.1:7317",
       `! this board is version ${ENGINE_VERSION}, the engine 0.0.1-old; install the same version on both`,
       expect.stringMatching(
@@ -194,7 +209,7 @@ describe("board doctor", () => {
       join(configDir, "client.toml"),
       '# Written by board engine install --on homelab (spec §4.5, §12.4).\nurl = "http://127.0.0.1:7317"\n',
     );
-    const t = await doctor({ down: true }, "board-tunnel-engine=active\n");
+    const t = await doctor({ down: true }, service("board-tunnel-engine", ACTIVE));
     expect(t.out.at(-1)).toContain("✗ the engine doesn't answer at http://127.0.0.1:7317");
     expect(t.out.at(-1)).toContain("the engine runs on homelab: is this machine's tunnel to it up");
     expect(t.out.at(-1)).toContain("ssh homelab .local/bin/board-engine-start");
@@ -203,6 +218,71 @@ describe("board doctor", () => {
     await rm(join(configDir, "client.toml"));
     const local = await doctor({ down: true });
     expect(local.out.at(-1)).toContain("start it with: board engine start");
+  });
+
+  test("a tunnel service that keeps failing: what it does, where to look and the restart command", async () => {
+    const t = await doctor(
+      {},
+      service(
+        "board-tunnel-engine",
+        "LoadState=loaded;ActiveState=activating;SubState=auto-restart;NRestarts=42;ExecMainStatus=255;",
+      ),
+    );
+    expect(t.out[0]).toBe(
+      "✗ tunnel board-tunnel-engine keeps failing (activating/auto-restart, restarted 42 time(s), last exit status 255); see why: journalctl --user -u board-tunnel-engine -n 20; restart it: systemctl --user restart board-tunnel-engine",
+    );
+    expect(t.code).toBe(1);
+  });
+
+  test("on macOS: a launchd agent that keeps failing, one that isn't loaded, one that is up", async () => {
+    const plist = (name: string) =>
+      `<plist><dict><key>Label</key><string>${name}</string><key>ProgramArguments</key><array><string>/usr/bin/ssh</string><string>-N</string><string>-L</string><string>127.0.0.1:7317:127.0.0.1:7317</string><string>--</string><string>homelab</string></array></dict></plist>`;
+    const agent = (name: string, status: string) =>
+      service(name, status, plist(name), `Library/LaunchAgents/${name}.plist`);
+    const t = await doctor(
+      {},
+      agent(
+        "dev.herdr.board-tunnel.engine",
+        "state = spawn scheduled;runs = 31;last exit code = 255;",
+      ) +
+        agent("dev.herdr.board-tunnel.other", "") +
+        agent("dev.herdr.board-tunnel.up", "state = running;runs = 3;last exit code = 255;"),
+      [],
+      "darwin",
+    );
+    expect(t.out.slice(0, 3)).toEqual([
+      "✗ tunnel dev.herdr.board-tunnel.engine keeps failing (spawn scheduled, started 31 time(s), last exit code 255); see why: launchctl print gui/$(id -u)/dev.herdr.board-tunnel.engine; restart it: launchctl kickstart -k gui/$(id -u)/dev.herdr.board-tunnel.engine",
+      "✗ tunnel dev.herdr.board-tunnel.other isn't running (not loaded); see why: launchctl print gui/$(id -u)/dev.herdr.board-tunnel.other; start it: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.herdr.board-tunnel.other.plist",
+      "✓ tunnel dev.herdr.board-tunnel.up is up",
+    ]);
+    expect(t.code).toBe(1);
+  });
+
+  test("a hand-made autossh tunnel: a warning with its restart command while it runs, a problem when it doesn't", async () => {
+    const unit = `[Service]\nExecStart=/usr/bin/autossh -M 0 -N -o ServerAliveInterval=30 -L 7317:127.0.0.1:7317 homelab\nRestart=always\n`;
+    const up = await doctor({}, service("homelab-tunnel", ACTIVE, unit));
+    expect(up.out[0]).toBe(
+      "! ~/.config/systemd/user/homelab-tunnel.service is a tunnel service the board didn't write (homelab-tunnel, autossh, active/running); autossh waits longer and longer between tries after a failure, so after sleep or a network outage it can stay down for long; if it is stuck, restart it: systemctl --user restart homelab-tunnel; board setup (or board nodes add for a worker) replaces it with a tunnel service that comes back by itself 10 s after it ends",
+    );
+    expect(up.code).toBe(0);
+    const down = await doctor(
+      {},
+      service(
+        "homelab-tunnel",
+        "LoadState=loaded;ActiveState=failed;SubState=failed;NRestarts=5;ExecMainStatus=1;",
+        unit,
+      ),
+    );
+    expect(down.out[0]).toStartWith(
+      "✗ ~/.config/systemd/user/homelab-tunnel.service, a tunnel service the board didn't write (homelab-tunnel, autossh), keeps failing (failed/failed, restarted 5 time(s), last exit status 1); see why: journalctl --user -u homelab-tunnel -n 20; restart it: systemctl --user restart homelab-tunnel;",
+    );
+    expect(down.code).toBe(1);
+    // A unit that runs ssh without forwards isn't a tunnel.
+    const other = await doctor(
+      {},
+      service("sync", ACTIVE, "[Service]\nExecStart=/usr/bin/ssh homelab rsync\n"),
+    );
+    expect(other.out[0]).toStartWith("✓ the engine");
   });
 
   test("a URL with localhost, a refused token, a missing token", async () => {
