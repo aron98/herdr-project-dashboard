@@ -13,7 +13,7 @@ import { appKeyPair, FakeGitHub } from "../../../../test/fake-github/github.ts";
 import { FakeRuntime } from "../../../../test/fake-runtime/runtime.ts";
 import { Topology } from "../../nodes/topology.ts";
 import { removeDir, tempDir } from "../../store/test-support.test-helpers.ts";
-import { GitHubApp, TOKEN_RENEW_MS } from "./app.ts";
+import { GitHubApp, INSTALLATION_TTL_MS, TOKEN_RENEW_MS } from "./app.ts";
 import { checkGitHubApp } from "./check.ts";
 import { GitHubAppService } from "./credentials.ts";
 import { CREDENTIAL_HELPER, PUSH_TOKEN_ENV, pushArgv, pushWithAppToken } from "./push.ts";
@@ -192,6 +192,43 @@ describe("a push gets a token for that push only (§8.5, §8.6)", () => {
       refused: false,
     });
     expect(runtime.calls).toEqual([]);
+  });
+
+  test("an installation removed and added again (a new id) is looked up again, not kept", async () => {
+    github.install({ id: 7, account: "example", permissions: ALL });
+    const board = app();
+    expect((await pushWithAppToken(board, node().exec, request)).ok).toBe(true);
+
+    // Removed and installed again, now with Workflows write: the push after
+    // it, within the time an installation is kept, uses the new one.
+    github.uninstall(7);
+    github.install({ id: 8, account: "example", permissions: { ...ALL, workflows: "write" } });
+    expect((await pushWithAppToken(board, node().exec, request)).ok).toBe(true);
+    expect(github.tokens.at(-1)).toMatchObject({
+      installation: 8,
+      permissions: { contents: "write", workflows: "write" },
+    });
+    // The engine's own token follows it too.
+    expect(await board.token(REPO)).toStartWith("ghs_");
+    expect(github.tokens.at(-1)?.installation).toBe(8);
+
+    // Removed for good: said plainly, not as a 404 while getting a token.
+    github.uninstall(8);
+    expect(await pushWithAppToken(board, node().exec, request)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("the board's GitHub App isn't installed on example/dash"),
+    });
+  });
+
+  test("an installation is kept a short while only: a permission given later is used", async () => {
+    const installation = github.install({ id: 7, account: "example", permissions: ALL });
+    const board = app();
+    await pushWithAppToken(board, node().exec, request);
+    expect(github.tokens.at(-1)?.permissions).toEqual({ contents: "write" });
+    installation.permissions = { ...ALL, workflows: "write" };
+    clock = new Date(clock.getTime() + INSTALLATION_TTL_MS);
+    await pushWithAppToken(board, node().exec, request);
+    expect(github.tokens.at(-1)?.permissions).toEqual({ contents: "write", workflows: "write" });
   });
 
   test("the lease goes on the command line", () => {
@@ -394,6 +431,41 @@ describe("board doctor's check of the App (§8.6)", () => {
       project("dash", "git@github.com:example/dash.git", { integrate: { mode: "merge" } }),
     ]);
     expect(merging.at(-1)?.level).toBe("warning");
+  });
+
+  test("each check asks GitHub again: it sees a permission given, an uninstall and a new installation", async () => {
+    const installation = github.install({
+      id: 7,
+      account: "example",
+      permissions: { contents: "write", checks: "write", metadata: "read" },
+    });
+    github.repo("example/dash", { rules: { main: [{ type: "pull_request" }] } });
+    // One engine, as `POST /v1/forges/check` runs it again and again.
+    const apps = new GitHubAppService({
+      config: () => ({ app_id: APP_ID, private_key_file: join(home, "github-app.pem") }),
+      home,
+      apiUrl: github.url,
+      fetch: github.fetch,
+      now: () => clock,
+    });
+    const projects = [project("dash", "git@github.com:example/dash.git")];
+    const problems = async () =>
+      (await checkGitHubApp(apps, projects)).filter((c) => c.level === "problem");
+
+    expect((await problems()).map((c) => c.message)).toEqual([
+      expect.stringContaining("lacks Pull requests (read and write)"),
+    ]);
+    // The person gives the permission and accepts it: the next check says so.
+    installation.permissions = { ...ALL };
+    expect(await problems()).toEqual([]);
+    // They remove the App.
+    github.uninstall(7);
+    expect((await problems()).map((c) => c.message)).toEqual([
+      expect.stringContaining("the board's GitHub App isn't installed on example/dash"),
+    ]);
+    // And install it again: a new installation.
+    github.install({ id: 8, account: "example", permissions: ALL });
+    expect(await problems()).toEqual([]);
   });
 
   test("a base branch without a rule against direct pushes, and no auto-merge, are warnings", async () => {

@@ -88,6 +88,12 @@ export class FakeGitHub {
     return installation;
   }
 
+  /** Removes the App's installation `id`: its tokens stop working, as on GitHub. */
+  uninstall(id: number): void {
+    const at = this.installations.findIndex((i) => i.id === id);
+    if (at >= 0) this.installations.splice(at, 1);
+  }
+
   /** A repository the fake knows. */
   repo(fullName: string, settings: Partial<Omit<FakeRepo, "owner" | "name">> = {}): FakeRepo {
     const [owner, name] = fullName.split("/") as [string, string];

@@ -21,6 +21,14 @@ export const GITHUB_API = "https://api.github.com";
 /** A token is renewed this long before it ends (§8.6). */
 export const TOKEN_RENEW_MS = 5 * 60_000;
 
+/**
+ * How long the push path keeps an installation it looked up (its id and
+ * permissions): the person may change the App's permissions, or remove the
+ * App and install it again (a new id), at any time. The check looks it up
+ * afresh every time.
+ */
+export const INSTALLATION_TTL_MS = 60_000;
+
 /** How long an API call may take. */
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -128,8 +136,8 @@ export class GitHubApp {
   private readonly apiUrl: string;
   private readonly fetcher: typeof fetch;
   private readonly now: () => Date;
-  /** Installations by `owner/name`, lower case. */
-  private readonly installations = new Map<string, Promise<Installation>>();
+  /** Installations by `owner/name`, lower case, with when they were looked up. */
+  private readonly installations = new Map<string, { at: number; found: Promise<Installation> }>();
   /** The engine's own tokens, by installation. */
   private readonly tokens = new Map<number, Promise<InstallationToken>>();
 
@@ -162,19 +170,38 @@ export class GitHubApp {
     return { name: String(body.name ?? ""), slug: String(body.slug ?? "") };
   }
 
-  /** The App's installation that covers `repo`; looked up once per repository. */
-  installation(repo: GitHubRepo): Promise<Installation> {
+  /**
+   * The App's installation that covers `repo`. The one looked up within the
+   * last {@link INSTALLATION_TTL_MS} is reused, unless `fresh` asks GitHub
+   * now (the check does: it must see a permission the person just gave).
+   */
+  installation(repo: GitHubRepo, options: { fresh?: boolean } = {}): Promise<Installation> {
     const key = repoName(repo).toLowerCase();
-    let found = this.installations.get(key);
-    if (found === undefined) {
-      found = this.lookUpInstallation(repo);
-      this.installations.set(key, found);
-      // A failure is asked again next time: the person may install the App meanwhile.
-      found.catch(() => {
-        if (this.installations.get(key) === found) this.installations.delete(key);
-      });
+    const held = this.installations.get(key);
+    const now = this.now().getTime();
+    if (!options.fresh && held !== undefined && now - held.at < INSTALLATION_TTL_MS) {
+      return held.found;
     }
-    return found;
+    const entry = { at: now, found: this.lookUpInstallation(repo) };
+    this.installations.set(key, entry);
+    // A failure is asked again next time: the person may install the App meanwhile.
+    entry.found.catch(() => this.forget(repo, entry.found));
+    return entry.found;
+  }
+
+  /**
+   * Drops the installation held for `repo` (when it is still `found`, if
+   * given), and the engine's token for it: GitHub no longer took it.
+   */
+  private forget(repo: GitHubRepo, found?: Promise<Installation>): void {
+    const key = repoName(repo).toLowerCase();
+    const held = this.installations.get(key);
+    if (held === undefined || (found !== undefined && held.found !== found)) return;
+    this.installations.delete(key);
+    held.found.then(
+      (installation) => this.tokens.delete(installation.id),
+      () => {},
+    );
   }
 
   private async lookUpInstallation(repo: GitHubRepo): Promise<Installation> {
@@ -214,7 +241,12 @@ export class GitHubApp {
     minted.catch(() => {
       if (this.tokens.get(installation.id) === minted) this.tokens.delete(installation.id);
     });
-    return (await minted).token;
+    try {
+      return (await minted).token;
+    } catch (error) {
+      if (stale(error)) this.forget(repo);
+      throw error;
+    }
   }
 
   /**
@@ -223,7 +255,18 @@ export class GitHubApp {
    * the caller revokes it when the push ends ({@link revoke}).
    */
   async pushToken(repo: GitHubRepo): Promise<InstallationToken> {
-    const installation = await this.installation(repo);
+    try {
+      return await this.mintPushToken(repo, await this.installation(repo));
+    } catch (error) {
+      if (!stale(error)) throw error;
+      // The installation held may be out of date (removed and installed
+      // again, permissions changed): ask GitHub again, once.
+      this.forget(repo);
+      return this.mintPushToken(repo, await this.installation(repo, { fresh: true }));
+    }
+  }
+
+  private mintPushToken(repo: GitHubRepo, installation: Installation): Promise<InstallationToken> {
     const permissions: Permissions = { contents: "write" };
     if (grants(installation.permissions, { name: "workflows", level: "write" })) {
       permissions.workflows = "write";
@@ -343,6 +386,11 @@ export class GitHubApp {
       response.status,
     );
   }
+}
+
+/** A refusal that may come from an installation looked up earlier: gone (404) or changed (422). */
+function stale(error: unknown): boolean {
+  return error instanceof GitHubError && (error.status === 404 || error.status === 422);
 }
 
 function labelOf(name: string): string {

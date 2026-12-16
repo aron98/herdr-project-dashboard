@@ -112,7 +112,7 @@ async function checkRepo(
 
   let installation: Awaited<ReturnType<GitHubApp["installation"]>>;
   try {
-    installation = await app.installation(repo);
+    installation = await app.installation(repo, { fresh: true });
   } catch (error) {
     add(needed, (error as Error).message);
     return checks;
