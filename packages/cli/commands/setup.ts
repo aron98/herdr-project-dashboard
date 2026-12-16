@@ -429,7 +429,16 @@ cat "$k.pub"
       `${firstLogin}; write ~/${path} as shown, then: ${startTunnelScript(id, os).trim().replaceAll("\n", "; ")}`,
     )
   ) {
-    await local.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
+    // The key's line runs /bin/false: a login that works ends with 1; ssh's own failures with 255.
+    const tried = await local.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
+    if (tried.code === 255) {
+      const rest = `make this machine log in to ${node} with ~/${keyPath} (${firstLogin}), then run board setup again`;
+      asker.todo.push(rest);
+      say(
+        `This machine can't log in to ${node} with the tunnel's key (${why(tried)}), so the tunnel's service isn't written. To do it by hand:\n    ${rest}`,
+      );
+      return false;
+    }
     await local.sh(
       `${writeFileScript(path, file, "644")}${startTunnelScript(id, os)}`,
       "starting the tunnel",

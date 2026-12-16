@@ -249,6 +249,27 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(t.out).toContain('ssh-keygen -t ed25519 -N "" -C "board-tunnel client"');
   });
 
+  test("a first login that fails writes no unit, and leaves the tunnel and the install to do", async () => {
+    await writeFile(
+      join(fakeBin, "ssh"),
+      '#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: connect to host homelab port 22: Connection timed out" >&2\nexit 255\n',
+    );
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"]);
+    expect(t.code).toBe(0);
+    expect(t.asked).not.toContain("Install the engine on homelab?");
+    expect(
+      await Bun.file(
+        join(home, ".config", "systemd", "user", "board-tunnel-engine.service"),
+      ).exists(),
+    ).toBe(false);
+    expect(await read(join(home, ".systemctl-log"))).toBe("");
+    expect(t.out).toContain(
+      "This machine can't log in to homelab with the tunnel's key (ssh: connect to host homelab port 22: Connection timed out), so the tunnel's service isn't written.",
+    );
+    expect(t.out).toContain("The tunnel isn't complete, so the engine isn't installed yet");
+    expect(t.out).toContain("2 step(s) left to do by hand (above).");
+  });
+
   test("key declined: the engine install isn't offered, and is left to do", async () => {
     const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
       ask: (q) => !q.startsWith("Make it"),

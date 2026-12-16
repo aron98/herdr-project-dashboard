@@ -12,6 +12,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "n
 import { tmpdir, userInfo } from "node:os";
 import { join, relative } from "node:path";
 import { parseGlobalConfig } from "@herdr-board/core";
+import { clientAliveScript } from "./commands/nodes-add.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 import { PATH_LINE, tunnelPort } from "./setup/files.ts";
@@ -88,6 +89,15 @@ case " $* " in
 esac
 `;
 
+/**
+ * sshd -T: its ClientAliveInterval, 15, or 0 when `~/.sshd-alive-off` exists
+ * (Ubuntu's default).
+ */
+const SSHD = `#!/bin/sh
+[ "$1" = -T ] || exit 1
+if [ -f "$HOME/.sshd-alive-off" ]; then echo "clientaliveinterval 0"; else echo "clientaliveinterval 15"; fi
+`;
+
 const UNAME = `#!/bin/sh
 case "$1" in -s) echo Linux ;; *) PATH=/usr/bin:/bin exec uname "$@" ;; esac
 `;
@@ -123,6 +133,7 @@ beforeEach(async () => {
   };
   await script(join(fakeBin, "ssh"), SSH(await key()));
   await script(join(fakeBin, "uname"), UNAME);
+  await script(join(fakeBin, "sshd"), SSHD);
   await script(join(fakeBin, "systemctl"), LOG("systemctl"));
   await script(join(fakeBin, "loginctl"), "#!/bin/sh\necho yes\n");
   await script(join(worker, ".local", "bin", "hc"), HC);
@@ -204,7 +215,13 @@ async function board(
   argv: string[],
   answer: (question: string) => boolean | undefined = () => true,
   prompt: (question: string) => string | undefined = defaultPrompt,
-  extra: { platform?: string; fetch?: typeof fetch } = {},
+  extra: {
+    platform?: string;
+    fetch?: typeof fetch;
+    compiled?: boolean;
+    execPath?: string;
+    options?: string[];
+  } = {},
 ) {
   const out: string[] = [];
   const asked: string[] = [];
@@ -250,6 +267,8 @@ async function board(
       return prompt(q);
     },
     ...(extra.fetch ? { fetch: extra.fetch } : {}),
+    ...(extra.compiled !== undefined ? { compiled: extra.compiled } : {}),
+    ...(extra.execPath ? { execPath: extra.execPath, arch: process.arch } : {}),
   });
   return { code, out, asked, prompted };
 }
@@ -673,9 +692,10 @@ describe("board nodes add --tunnel", () => {
     });
   });
 
-  test("a machine known under another target is kept when the login through the tunnel failed", async () => {
+  test("a login through the tunnel that failed leaves it incomplete: the control node's side is left to do", async () => {
     await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
     const log = await read(join(control, ".hc-log"));
+    const config = await read(join(control, ".config", "herdr-board", "config.toml"));
     await writeFile(join(control, ".ssh-fails"), "");
     // The control node retries its login; no need to wait here.
     await writeFile(join(fakeBin, "sleep"), "#!/bin/sh\n");
@@ -683,16 +703,18 @@ describe("board nodes add --tunnel", () => {
     const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
     expect(t.code).toBe(0);
     expect(t.asked).not.toContain("Replace gpu-box in the control node's herdr-core?");
+    expect(t.asked).not.toContain("Add it to ~/.config/herdr-board/config.toml on homelab?");
     expect(await read(join(control, ".hc-names"))).toBe("gpu-box gpu-box\n");
     expect(await read(join(control, ".hc-log"))).toBe(log);
+    expect(await read(join(control, ".config", "herdr-board", "config.toml"))).toBe(config);
     const text = t.out.join("\n");
     expect(text).toContain(
       "Warning: the control node can't log in to gpu-box through the tunnel yet",
     );
     expect(text).toContain(
-      "herdr-core on the control node knows gpu-box as gpu-box; it is kept, since the control node couldn't log in to gpu-box through the tunnel.",
+      "The tunnel isn't complete, so gpu-box isn't added to the control node yet",
     );
-    expect(text).toMatch(/\d+ step\(s\) left to do by hand/);
+    expect(text).toContain("2 step(s) left to do by hand (above)");
   });
 
   test("without a tunnel, an engine_url set by hand is kept; a tunnel's is offered for removal", async () => {
@@ -995,5 +1017,193 @@ describe("board nodes add --tunnel", () => {
     const t = await add(["gpu-box", "--tunnel"]);
     expect(t.code).toBe(2);
     expect(t.out.join("\n")).toContain("--tunnel needs the control node's SSH host");
+  });
+});
+
+describe("board nodes add: what the guided setup's hand run found (#255)", () => {
+  const configPath = () => join(control, ".config", "herdr-board", "config.toml");
+  /** A board that runs only where bun is, which a non-interactive shell doesn't find. */
+  const WRAPPER = '#!/bin/sh\nexec bun-not-on-this-path "$HOME/src/board.ts" "$@"\n';
+
+  test("a step that fails is left to do, with the steps after it, and the run goes on", async () => {
+    await writeFile(join(control, ".hc-fail-add"), "");
+    const config = await read(configPath());
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    expect(t.code).toBe(1);
+    const text = t.out.join("\n");
+    expect(text).toContain("Failed: adding gpu-box to the control node's herdr-core:");
+    expect(text).toContain("hc: add failed");
+    expect(text).toContain(
+      "[nodes.gpu-box] isn't added to the engine's config yet; once herdr-core on the control node reaches gpu-box, run board nodes add again",
+    );
+    expect(t.asked).not.toContain("Add it to ~/.config/herdr-board/config.toml on homelab?");
+    expect(t.asked.some((q) => q.startsWith("Restart the engine"))).toBe(false);
+    expect(await read(configPath())).toBe(config);
+    expect(t.out.at(-1)).toBe(
+      "\n2 step(s) left to do by hand (1 of them failed) (above); then run board doctor.",
+    );
+  });
+
+  test("a board install that fails is left to do, and the control node's side still comes", async () => {
+    const broken = join(root, "board-other-platform");
+    await script(broken, "#!/bin/sh\necho 'cannot execute binary file' >&2\nexit 126\n");
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", broken]);
+    expect(t.code).toBe(1);
+    const text = t.out.join("\n");
+    expect(text).toContain("Failed: installing board on gpu-box:");
+    expect(text).toContain(`board nodes setup --on gpu-box --bin ${broken}`);
+    expect(await read(join(control, ".hc-log"))).toContain("machine add --name gpu-box gpu-box");
+    expect(parseGlobalConfig(await read(configPath())).ok).toBe(true);
+    expect(await read(configPath())).toContain("[nodes.gpu-box]");
+  });
+
+  test("a board that doesn't run as agents run it is replaced, after a yes", async () => {
+    await ownRemote();
+    await script(join(remote, ".local", "bin", "board"), WRAPPER);
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    expect(t.code).toBe(0);
+    const text = t.out.join("\n");
+    expect(text).toContain(
+      `board on gpu-box (${remote}/.local/bin/board) doesn't run in a non-interactive shell, as agents run it:`,
+    );
+    expect(text).toContain("bun-not-on-this-path");
+    expect(t.asked).toContain(
+      "Install board on gpu-box (~/.local/bin/board, as board nodes setup)?",
+    );
+    expect(await read(join(remote, ".local", "bin", "board"))).toBe(BOARD);
+    // Again: it runs now, so it is kept, and nothing is asked.
+    const again = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    expect(again.asked).toEqual([]);
+    expect(again.out.join("\n")).toContain("board 0.0.0 runs on gpu-box");
+  });
+
+  test("on this machine, a compiled board copies itself over one that doesn't run", async () => {
+    await script(join(worker, ".local", "bin", "board"), WRAPPER);
+    const t = await board(["nodes", "add", "gpu-box", "--tunnel"], () => true, defaultPrompt, {
+      compiled: true,
+      execPath: boardBin,
+    });
+    expect(t.code).toBe(0);
+    expect(t.out.join("\n")).toContain("doesn't run in a non-interactive shell");
+    expect(t.asked).toContain(`Copy ${boardBin} to ~/.local/bin/board on this machine (gpu-box)?`);
+    expect(await read(join(worker, ".local", "bin", "board"))).toBe(BOARD);
+  });
+
+  test("git's identity: an email alone asks for the name; something else says why and asks again", async () => {
+    const answers = ["agent@example.com", "Dev Agent"];
+    const t = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--bin", boardBin],
+      () => true,
+      [],
+      (q) => (q.startsWith("git on") || q.startsWith("The name") ? answers.shift() : undefined),
+    );
+    expect(t.code).toBe(0);
+    expect(t.prompted).toContain(
+      "The name to go with agent@example.com (git's user.name), or empty to skip:",
+    );
+    expect(await read(join(worker, ".gitconfig"))).toContain("name = Dev Agent");
+    expect(await read(join(worker, ".gitconfig"))).toContain("email = agent@example.com");
+
+    await rm(join(worker, ".gitconfig"));
+    const tries = ["Dev Agent", "Dev Agent <agent@example.com>"];
+    const second = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--bin", boardBin],
+      () => true,
+      [],
+      (q) => (q.startsWith("git on") ? tries.shift() : undefined),
+    );
+    expect(second.out.join("\n")).toContain(
+      '"Dev Agent" isn\'t Name <email> (for example: Dev Agent <agent@example.com>) or an email.',
+    );
+    expect(second.prompted.filter((q) => q.startsWith("git on"))).toHaveLength(2);
+    expect(await read(join(worker, ".gitconfig"))).toContain("email = agent@example.com");
+  });
+
+  test("what board nodes check finds is a warning, as board doctor says it", async () => {
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    const text = t.out.join("\n");
+    expect(text).toContain("Warning: trust");
+    expect(text).not.toContain("Not ready yet: trust");
+  });
+
+  test("the control node may run the engine only: runs go to the worker", async () => {
+    const t = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--bin", boardBin],
+      () => true,
+      [],
+      (q) => (q.startsWith("Does the control node") ? "control" : defaultPrompt(q)),
+    );
+    expect(t.code).toBe(0);
+    expect(t.prompted).toContain(
+      "Does the control node (homelab) take agent runs too? worker (it needs board and git's identity there, as every worker does), or control (the engine only; runs go to gpu-box) [worker]:",
+    );
+    const config = await read(configPath());
+    expect(config).toStartWith(
+      'data_dir = "~/.local/share/herdr-board"\nbind = "127.0.0.1:7317"\ndefault_node = "gpu-box"\n',
+    );
+    const parsed = parseGlobalConfig(config);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.default_node).toBe("gpu-box");
+      expect(parsed.value.nodes?.self).toEqual({ roles: ["control"] });
+    }
+    expect(await Bun.file(join(control, ".restarted")).exists()).toBe(true);
+    // Again: the control node is declared, so nothing is asked.
+    const again = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    expect(again.asked).toEqual([]);
+    expect(again.prompted.some((q) => q.startsWith("Does the control node"))).toBe(false);
+    expect(await read(configPath())).toBe(config);
+  });
+
+  test("by default (no answer) the control node stays a worker too", async () => {
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    expect(t.prompted.some((q) => q.startsWith("Does the control node"))).toBe(true);
+    const parsed = parseGlobalConfig(await read(configPath()));
+    expect(parsed.ok && parsed.value.nodes?.self).toEqual({ roles: ["control", "worker"] });
+    expect(parsed.ok && parsed.value.default_node).toBeUndefined();
+  });
+
+  test("sshd on the control node that keeps dead sessions is a warning, left to do", async () => {
+    await writeFile(join(control, ".sshd-alive-off"), "");
+    const t = await add(["gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(t.code).toBe(0);
+    const text = t.out.join("\n");
+    expect(text).toContain(
+      "Warning: sshd on the control node keeps a dead session forever (ClientAliveInterval 0)",
+    );
+    expect(text).toContain(
+      "printf 'ClientAliveInterval 15\\nClientAliveCountMax 4\\n' | sudo tee /etc/ssh/sshd_config.d/10-board-tunnels.conf && sudo systemctl reload ssh",
+    );
+    // The worker is added all the same: the tunnel works until its network goes.
+    expect(await read(join(control, ".hc-log"))).toContain("machine add --name gpu-box");
+    expect(t.out.at(-1)).toBe("\n1 step(s) left to do by hand (above); then run board doctor.");
+  });
+});
+
+describe("clientAliveScript", () => {
+  const run = async (files: Record<string, string>) => {
+    const dir = await mkdtemp(join(root, "etc-ssh-"));
+    await mkdir(join(dir, "sshd_config.d"));
+    for (const [path, text] of Object.entries(files)) await writeFile(join(dir, path), text);
+    // An sshd that may not answer -T (not root), as on the control node.
+    await script(join(fakeBin, "sshd"), "#!/bin/sh\nexit 1\n");
+    const proc = Bun.spawnSync(["sh", "-s"], {
+      stdin: new TextEncoder().encode(clientAliveScript(dir)),
+      env: { PATH: `${fakeBin}:/usr/bin:/bin` },
+    });
+    return proc.stdout.toString().trim();
+  };
+
+  test("the first value wins: drop-ins before sshd_config, a Match block ends a file", async () => {
+    expect(
+      await run({
+        "sshd_config.d/10-board.conf": "ClientAliveInterval 15\n",
+        sshd_config: "Include /etc/ssh/sshd_config.d/*.conf\nClientAliveInterval 0\n",
+      }),
+    ).toBe("interval=15");
+    expect(await run({ sshd_config: "Match User git\n  ClientAliveInterval 30\n" })).toBe(
+      "interval=0",
+    );
+    expect(await run({ sshd_config: "clientaliveinterval 60\n" })).toBe("interval=60");
   });
 });
