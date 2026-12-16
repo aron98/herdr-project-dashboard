@@ -362,11 +362,11 @@ describe("nodeSection", () => {
   });
 
   test("sameSshTarget fills in the user and port 22, and compares the rest", () => {
-    expect(sameSshTarget("patika", "dev@patika", "dev")).toBe(true);
-    expect(sameSshTarget("dev@patika:22", "patika", "dev")).toBe(true);
+    expect(sameSshTarget("gpu-box", "dev@gpu-box", "dev")).toBe(true);
+    expect(sameSshTarget("dev@gpu-box:22", "gpu-box", "dev")).toBe(true);
     expect(sameSshTarget("gpu-box", "dev@127.0.0.1:20001", "dev")).toBe(false);
     expect(sameSshTarget("dev@127.0.0.1:20001", "dev@127.0.0.1:20002", "dev")).toBe(false);
-    expect(sameSshTarget("patika", "other@patika", "dev")).toBe(false);
+    expect(sameSshTarget("gpu-box", "other@gpu-box", "dev")).toBe(false);
     // herdr-core's own spelling of a target with a port.
     expect(sameSshTarget("ssh://dev@127.0.0.1:20001", "dev@127.0.0.1:20001", "dev")).toBe(true);
     expect(sameSshTarget("ssh://dev@127.0.0.1:20001/", "dev@127.0.0.1:20001", "dev")).toBe(true);
