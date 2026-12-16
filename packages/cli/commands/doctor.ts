@@ -63,23 +63,35 @@ export async function doctorCommand(argv: readonly string[], context: CliContext
     checks.push({ level, message });
     if (!context.json) context.out(`${MARK[level]} ${message}`);
   };
-  const nodes = await doctor(context, add);
+  const found = await doctor(context, add);
+  const nodes = found?.nodes;
   if (context.json) {
     // The checks, and the engine's answer about the nodes when it gave one.
     context.out(JSON.stringify(nodes ? { checks, ...nodes } : { checks }));
   } else if (nodes) {
+    // The nodes with problems, the App's problems when the engine checked
+    // it, and the warnings of both.
+    const forges = found?.forges ?? [];
     const failing = nodes.nodes.filter((n) => !canTakeRuns(n)).length;
-    const warned = nodes.nodes.reduce((sum, n) => sum + n.warnings.length, 0);
-    context.out(`${failing} node(s) with problems, ${warned} warning(s).`);
+    const warned =
+      nodes.nodes.reduce((sum, n) => sum + n.warnings.length, 0) +
+      forges.filter((c) => c.level === "warning").length;
+    const app = found?.forges
+      ? `, ${forges.filter((c) => c.level === "problem").length} problem(s) with the GitHub App`
+      : "";
+    context.out(`${failing} node(s) with problems${app}, ${warned} warning(s).`);
   }
   return checks.some((c) => c.level === "problem") ? 1 : 0;
 }
 
-/** Runs the checks; the engine's fresh check of the nodes, when it got that far. */
+/**
+ * Runs the checks; the engine's fresh check of the nodes, when it got that
+ * far, and of the board's GitHub App, when the engine has that check.
+ */
 async function doctor(
   context: CliContext,
   add: (level: Level, message: string) => void,
-): Promise<NodesResponse | undefined> {
+): Promise<{ nodes: NodesResponse; forges?: ForgesCheckResponse["checks"] } | undefined> {
   // 1. This machine's way to the engine.
   const url = await engineUrl(context);
   const clientText = await readOptional(join(context.configDir, "client.toml"));
@@ -195,6 +207,7 @@ async function doctor(
 
   // 4. The board's GitHub App (§8.6), which the engine checks now: the key
   // and tokens never leave it.
+  let forges: ForgesCheckResponse["checks"] | undefined;
   try {
     const response = await fetcher(`${url}/v1/forges/check`, {
       method: "POST",
@@ -204,13 +217,15 @@ async function doctor(
     // An engine from before the App (M6.10) has no such route.
     if (response.status !== 404) {
       if (!response.ok) throw new Error(`the engine answered ${response.status}`);
-      const forges = (await response.json()) as ForgesCheckResponse;
-      for (const check of forges.checks) add(check.level, check.message);
+      forges = ((await response.json()) as ForgesCheckResponse).checks;
+      for (const check of forges) add(check.level, check.message);
     }
   } catch (error) {
-    add("warning", `can't check the board's GitHub App: ${(error as Error).message}`);
+    const message = `can't check the board's GitHub App: ${(error as Error).message}`;
+    forges = [{ level: "warning", message }];
+    add("warning", message);
   }
-  return nodes;
+  return forges === undefined ? { nodes } : { nodes, forges };
 }
 
 /** The tunnel services guided setup wrote on this machine, each running or not. */

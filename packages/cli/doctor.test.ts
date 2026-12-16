@@ -250,6 +250,10 @@ describe("board doctor", () => {
       "✗ example/dash (dash): the board's GitHub App lacks Pull requests (read and write)",
       "! example/dash (dash): the App has no Actions (read)",
     ]);
+    // The last line counts the App's problem and warning too.
+    expect(t.out.at(-1)).toBe(
+      "0 node(s) with problems, 1 problem(s) with the GitHub App, 1 warning(s).",
+    );
     expect(t.code).toBe(1);
   });
 

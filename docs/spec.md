@@ -1546,9 +1546,10 @@ and on each worker a `sandbox = "omac"` profile can run on, what omac runs
 need there, §7.9), or ready, and the board's GitHub App, which the engine
 checks now too (`POST /v1/forges/check`, §8.6): its key, and its
 installation and permissions on each project's GitHub repository. A last
-line counts the nodes with problems and the warnings; with `--json` it
-prints the findings and the engine's answer about the nodes. A node that
-is unreachable or not ready is a problem. It changes nothing.
+line counts the nodes with problems, the App's problems (when the engine
+checks it) and the warnings of both; with `--json` it prints the findings
+and the engine's answer about the nodes. A node that is unreachable or not
+ready is a problem. It changes nothing.
 
 ---
 
