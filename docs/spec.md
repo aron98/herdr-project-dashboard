@@ -1463,7 +1463,17 @@ computer when the engine runs here.
    `-L 127.0.0.1:<api port>:<engine address>` (the engine's API for its
    agents, at the address its `bind` names, `127.0.0.1` for `0.0.0.0`) and
    `-R 127.0.0.1:<port>:127.0.0.1:22` (its SSH server for the control
-   node's herdr-core). An engine with TLS is refused (its certificate
+   node's herdr-core). The service connects to the control node as the
+   *worker* reaches it, which may not be the name it has on this computer
+   (an alias from this computer's `~/.ssh/config`): `--tunnel-host` (with
+   `--tunnel-proxy`, a `ProxyCommand` such as AWS SSM's), else the host the
+   worker's tunnel service names already, else, on this computer, the
+   control node's host; for a worker over `--ssh` it asks for a host (that
+   one by default) and a `ProxyCommand`. The first login from the worker
+   checks the route: only when it works is the service written; when it
+   doesn't, the command says why and asks for another, and with none the
+   tunnel is left to do. The service is offered only once the key's line
+   is on the control node. An engine with TLS is refused (its certificate
    doesn't name `127.0.0.1`), as is an IPv6 `bind`. `<port>` is `--port`,
    else the one the worker's tunnel key or machine has already, else one
    from the worker's name (20000 to 29999), or the next one up when another
@@ -1478,12 +1488,17 @@ computer when the engine runs here.
 3. **The control node:** `hc machine add --name <name> <target>` (`<target>`
    is `--ssh`, or `<user>@127.0.0.1:<port>` through a tunnel); a machine of
    that name with another target (its `--ssh` one, before a tunnel; a
-   missing user is the control node's, a missing port 22) is shown with
+   missing user is the control node's, a missing port 22, and hc's own
+   spelling `ssh://<user>@<host>:<port>` is the same target) is shown with
    both and replaced with the person's yes (its terminals keep running):
    the new target is added as `<name>-board-new`, the old machine removed
    (`hc machine rm`) and the new one renamed (`hc machine rename`), so a
    target that can't be added leaves the old machine as it was; a step that
-   fails says what state herdr-core is left in and how to finish. Through a
+   fails says what state herdr-core is left in and how to finish. hc adds
+   a herdr-core once: when it refuses the new target as the one it knows
+   under `<name>` already (`already_added`), the old machine is removed
+   first and the new target added, and the old one added back if that
+   fails. Through a
    tunnel whose login from the control node failed, it isn't replaced, and
    is left to do. One reached through `--via` is kept; and the worker's
    section appended to its config: `[nodes.<name>]` with `roles =
@@ -1518,7 +1533,12 @@ it forwards only to the engine and listens only on its own port, with
 no shell, command, terminal, agent or X11 forwarding. sshd has no
 `permitlisten="none"`, so a client's key, which needn't listen, may listen
 only on `127.0.0.1:1`, which sshd can't bind for a user. A key already in the
-file with other options (another port, say) has its line replaced.
+file with other options (another port, say) has its line replaced. On a
+computer that is both a client and a worker, `board setup` and `board nodes
+add` share the key: `nodes add` writes the worker's line, which reaches the
+engine too, and `setup` keeps a line that reaches the engine already (and,
+replacing one that doesn't, keeps its `permitlisten`), so neither undoes the
+other.
 
 **`board nodes check`** looks, on the machine it runs on, at what agent runs
 need besides `board` and git: each agent command on the `PATH` (the global

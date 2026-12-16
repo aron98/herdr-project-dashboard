@@ -16,7 +16,9 @@
  *    worker's SSH server at `127.0.0.1:<port>` on the control node, the
  *    engine's API at `127.0.0.1:<api port>` on the worker), and each side's
  *    `known_hosts` entry for the other. The port is one no other worker's
- *    tunnel or machine uses.
+ *    tunnel or machine uses. The service connects to the control node as
+ *    the worker reaches it (asked for a worker over `--ssh`), and is written
+ *    only after a login from the worker that way worked.
  * 4. The control node's side: `hc machine add`, the worker's `[nodes.<name>]`
  *    section, and a restart of the engine through its start script.
  *
@@ -39,14 +41,15 @@ import {
   freeTunnelPort,
   hasKey,
   hasNodeSection,
+  isProxyCommand,
   type NodeSection,
   nodeAddition,
   PATH_LINE,
+  parseTunnelService,
   replacementMachine,
   restrictedKey,
   sameSshTarget,
   startTunnelScript,
-  type Tunnel,
   tunnelKeyPath,
   tunnelLoginKey,
   tunnelPorts,
@@ -66,7 +69,8 @@ import { CONFIG, checkNodeName, clientNode, START_SCRIPT, shQuote, why } from ".
 import { BOARD_BIN, nodesSetup, runningCompiled } from "./nodes-setup.ts";
 
 export const ADD_USAGE = `Usage: board nodes add <name> (--ssh <target> | --tunnel) [--control <host>]
-                       [--tunnel-host <host>] [--port <port>] [--bin <path>] [--yes]
+                       [--tunnel-host <host>] [--tunnel-proxy <command>]
+                       [--port <port>] [--bin <path>] [--yes]
 
 Adds a worker (spec §4.7). On the worker it checks, and with your yes fixes,
 what agent runs need: ~/.local/bin on the PATH of non-interactive shells,
@@ -87,8 +91,13 @@ and made only if you agree.
 --control      How SSH reaches the control node from here; default: the node
                client.toml names (board setup or board engine install wrote
                it); without one, the engine runs on this machine.
---tunnel-host  How SSH reaches the control node from the worker (default:
-               --control).
+--tunnel-host  How SSH reaches the control node from the worker (a host or
+               user@host it resolves, or a Host from its ~/.ssh/config).
+               Default: on this machine, --control; on another worker, the
+               one its tunnel uses already, else it asks. The worker logs in
+               that way before its tunnel's service is written.
+--tunnel-proxy A ProxyCommand ssh on the worker needs for --tunnel-host (AWS
+               SSM's, say).
 --port         The control node's loopback port for the worker's SSH server
                (default: from the name, 20000 to 29999, or the next one no
                other worker uses).
@@ -134,6 +143,7 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
     tunnel: "boolean",
     control: "string",
     "tunnel-host": "string",
+    "tunnel-proxy": "string",
     port: "string",
     bin: "path",
     yes: "boolean",
@@ -159,6 +169,14 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
     );
   }
   if (tunnelHost !== undefined) checkNodeName(tunnelHost, "--tunnel-host");
+  const tunnelProxy = args.strings.get("tunnel-proxy");
+  if (tunnelProxy !== undefined && !isProxyCommand(tunnelProxy)) {
+    throw new UsageError("--tunnel-proxy is one line: the ProxyCommand ssh on the worker needs");
+  }
+  const givenRoute: { host: string; proxy?: string } | undefined =
+    tunnelHost !== undefined && (args.strings.has("tunnel-host") || tunnelProxy !== undefined)
+      ? { host: tunnelHost, ...(tunnelProxy ? { proxy: tunnelProxy } : {}) }
+      : undefined;
   const givenPort = args.strings.has("port") ? Number(args.strings.get("port")) : undefined;
   if (
     givenPort !== undefined &&
@@ -220,6 +238,7 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
       control,
       c,
       tunnelHost: tunnelHost as string,
+      givenRoute,
       givenPort,
       apiPort,
       engineAt,
@@ -594,13 +613,27 @@ async function setUpTunnel(options: {
   control: Host;
   c: ControlFacts;
   tunnelHost: string;
+  /** `--tunnel-host` (and `--tunnel-proxy`): how the worker reaches the control node. */
+  givenRoute: Route | undefined;
   givenPort: number | undefined;
   apiPort: number;
   /** The engine's address on the control node (`ip:port`). */
   engineAt: string;
   asker: Asker;
 }): Promise<TunnelResult> {
-  const { name, worker, w, control, c, tunnelHost, givenPort, apiPort, engineAt, asker } = options;
+  const {
+    name,
+    worker,
+    w,
+    control,
+    c,
+    tunnelHost,
+    givenRoute,
+    givenPort,
+    apiPort,
+    engineAt,
+    asker,
+  } = options;
   const { say } = asker;
   // Every step that is declined leaves the tunnel incomplete.
   let complete = true;
@@ -667,6 +700,9 @@ cat "$k.pub"
     comment: `board-tunnel ${name}`,
   });
   const blob = publicKey.split(/\s+/)[1] as string;
+  // The line board setup wrote for this key (this machine is the person's
+  // client too) allows only the engine; this one allows that and more.
+  let lineThere = true;
   if (authorized.split("\n").some((l) => l.trim() === line)) {
     say(`The control node's ~/.ssh/authorized_keys has the tunnel's key already.`);
   } else {
@@ -685,6 +721,7 @@ cat "$k.pub"
       say(`Added it.`);
     } else {
       complete = false;
+      lineThere = false;
     }
   }
 
@@ -738,53 +775,47 @@ cat "$k.pub"
     }
   }
 
-  // The tunnel's service on the worker; first a login that accepts the
-  // control node's host key, so the service never has to ask.
-  const spec: Tunnel = {
-    id: TUNNEL_ID,
-    host: tunnelHost,
-    key: `${w.home}/${keyPath}`,
-    local: [{ listen: `127.0.0.1:${apiPort}`, to: engineAt }],
-    remote: [{ listen: `127.0.0.1:${port}`, to: "127.0.0.1:22" }],
-  };
-  const file = tunnelServiceFile(spec, w.os, w.ssh, w.home, COMMAND);
+  // The tunnel's service on the worker, which connects to the control node
+  // as the worker reaches it: a name this machine's ~/.ssh/config gives the
+  // control node may mean nothing there. First a login from the worker,
+  // which checks that route and accepts the control node's host key, so
+  // the service never has to ask; the service is written only once it works.
   const path = tunnelServicePath(TUNNEL_ID, w.os);
-  const firstLogin = `"${w.ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -- ${shQuote(tunnelHost)} true`;
   const current = await worker.run(`cat "$HOME/${path}" 2>/dev/null\n`);
-  if (current.code === 0 && current.stdout === file) {
-    say(`~/${path} on ${worker.name} is this tunnel already.`);
-  } else {
-    say(
-      `The tunnel's ${w.os === "Darwin" ? "launchd agent" : "systemd user unit"} on ${worker.name}, ~/${path}, after a login to ${tunnelHost} with the tunnel's key that adds its host key to ~/.ssh/known_hosts on ${worker.name}:`,
+  const written = current.code === 0 ? parseTunnelService(current.stdout) : undefined;
+  let route: Route | undefined =
+    givenRoute ??
+    (written
+      ? { host: written.host, ...(written.proxy ? { proxy: written.proxy } : {}) }
+      : undefined);
+  route ??= worker.local
+    ? { host: tunnelHost }
+    : ((await askRoute(worker, tunnelHost, asker)) ?? { host: tunnelHost });
+  const unitFor = (r: Route) =>
+    tunnelServiceFile(
+      {
+        id: TUNNEL_ID,
+        host: r.host,
+        ...(r.proxy ? { proxy: r.proxy } : {}),
+        key: `${w.home}/${keyPath}`,
+        local: [{ listen: `127.0.0.1:${apiPort}`, to: engineAt }],
+        remote: [{ listen: `127.0.0.1:${port}`, to: "127.0.0.1:22" }],
+      },
+      w.os,
+      w.ssh,
+      w.home,
+      COMMAND,
     );
-    if (
-      await asker.confirm(
-        `Log in once, write it and start the tunnel on ${worker.name}?`,
-        `${firstLogin}\n\n${file}`,
-        `on ${worker.name}: ${firstLogin}; write ~/${path} as shown, then: ${startTunnelScript(TUNNEL_ID, w.os).trim().replaceAll("\n", "; ")}`,
-      )
-    ) {
-      const tried = await worker.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
-      if (tried.code === 255) {
-        say(
-          `Warning: ${worker.name} can't log in to ${tunnelHost} with the tunnel's key yet (${why(tried)}); the tunnel starts once it can`,
-        );
-      }
-      await worker.sh(
-        `${writeFileScript(path, file, "644")}${startTunnelScript(TUNNEL_ID, w.os)}`,
-        "starting the tunnel",
-      );
-      say(`The tunnel runs: ${worker.name} → ${tunnelHost}.`);
-      if (w.os === "Linux" && w.linger !== "yes") {
-        say(
-          `Note: ${worker.name} runs user services only while ${w.user} is logged in; to keep the tunnel up without a login: sudo loginctl enable-linger ${w.user}`,
-        );
-      }
-    } else {
-      complete = false;
-    }
+  if (current.code === 0 && current.stdout === unitFor(route)) {
+    say(`~/${path} on ${worker.name} is this tunnel already.`);
+  } else if (!lineThere) {
+    say(
+      `The tunnel's service on ${worker.name} needs its key's line on the control node first; run board nodes add again once it is there.`,
+    );
+    complete = false;
+  } else {
+    complete = (await startTunnel(worker, w, keyPath, path, route, unitFor, asker)) && complete;
   }
-
   // The control node accepts the worker's host key through the tunnel.
   const login = await acceptWorkerHostKey(name, worker, w, control, port, asker);
   return {
@@ -792,6 +823,104 @@ cat "$k.pub"
     complete: complete && login !== "declined",
     loggedIn: login === "known" || login === "ok",
   };
+}
+
+/** How the worker's ssh reaches the control node: a host, and a `ProxyCommand` if it needs one. */
+interface Route {
+  host: string;
+  proxy?: string;
+}
+
+/**
+ * Asks how the worker reaches the control node over SSH; `fallback` for an
+ * empty answer (none: an empty answer stops). `undefined` when nothing usable
+ * was given.
+ */
+async function askRoute(
+  worker: Host,
+  fallback: string | undefined,
+  asker: Asker,
+): Promise<Route | undefined> {
+  for (let tries = 0; tries < 3; tries++) {
+    const host = await asker.text(
+      `How does ${worker.name} reach the control node over SSH? A host or user@host it resolves, or a Host from its ~/.ssh/config${fallback ? ` [${fallback}]` : " (empty to stop)"}:`,
+      fallback,
+    );
+    if (host === undefined) return undefined;
+    if (!/^[A-Za-z0-9._@:[\]-]+$/.test(host) || host.startsWith("-")) {
+      asker.say(`${JSON.stringify(host)} isn't an SSH host.`);
+      continue;
+    }
+    const proxy = await asker.text(
+      `A ProxyCommand ssh on ${worker.name} needs for ${host} (AWS SSM's, say), or empty for none:`,
+    );
+    if (proxy !== undefined && !isProxyCommand(proxy)) {
+      asker.say("A ProxyCommand is one line.");
+      continue;
+    }
+    return { host, ...(proxy ? { proxy } : {}) };
+  }
+  return undefined;
+}
+
+/**
+ * Logs in from the worker to the control node with the tunnel's key, which
+ * checks the route and accepts the control node's host key, then writes and
+ * starts the service; asked first. A route that doesn't work is reported,
+ * and another asked for; whether the tunnel runs.
+ */
+async function startTunnel(
+  worker: Host,
+  w: WorkerFacts,
+  keyPath: string,
+  path: string,
+  first: Route,
+  unitFor: (route: Route) => string,
+  asker: Asker,
+): Promise<boolean> {
+  const { say } = asker;
+  let route: Route | undefined = first;
+  for (let tries = 0; route !== undefined && tries < 3; tries++) {
+    const file = unitFor(route);
+    const proxy = route.proxy ? `-o ${shQuote(`ProxyCommand=${route.proxy}`)} ` : "";
+    const firstLogin = `"${w.ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 ${proxy}-- ${shQuote(route.host)} true`;
+    say(
+      `The tunnel's ${w.os === "Darwin" ? "launchd agent" : "systemd user unit"} on ${worker.name}, ~/${path}, after a login to ${route.host} with the tunnel's key that checks ${worker.name} reaches the control node that way and adds its host key to ~/.ssh/known_hosts on ${worker.name}:`,
+    );
+    if (
+      !(await asker.confirm(
+        `Log in once, write it and start the tunnel on ${worker.name}?`,
+        `${firstLogin}\n\n${file}`,
+        `on ${worker.name}: ${firstLogin}; write ~/${path} as shown, then: ${startTunnelScript(TUNNEL_ID, w.os).trim().replaceAll("\n", "; ")}`,
+      ))
+    ) {
+      return false;
+    }
+    // The key's line runs /bin/false: a login that worked ends with 1; ssh's own failures with 255.
+    const tried = await worker.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
+    if (tried.code === 255) {
+      say(
+        `${worker.name} can't log in to the control node as ${route.host} (${why(tried)}), so the tunnel's service isn't written.`,
+      );
+      route = tries < 2 ? await askRoute(worker, undefined, asker) : undefined;
+      continue;
+    }
+    await worker.sh(
+      `${writeFileScript(path, file, "644")}${startTunnelScript(TUNNEL_ID, w.os)}`,
+      "starting the tunnel",
+    );
+    say(`The tunnel runs: ${worker.name} → ${route.host}.`);
+    if (w.os === "Linux" && w.linger !== "yes") {
+      say(
+        `Note: ${worker.name} runs user services only while ${w.user} is logged in; to keep the tunnel up without a login: sudo loginctl enable-linger ${w.user}`,
+      );
+    }
+    return true;
+  }
+  const rest = `on ${worker.name}: make ssh reach the control node (a host it resolves, a Host in its ~/.ssh/config, or --tunnel-host and --tunnel-proxy), then run board nodes add again`;
+  asker.todo.push(rest);
+  say(`Not done. To do it by hand:\n    ${rest}`);
+  return false;
 }
 
 /** What the tunnel's setup left. */
@@ -953,7 +1082,7 @@ async function replaceMachine(
     `hc machine rename ${shQuote(temp)} ${shQuote(name)}`,
   ];
   asker.say(
-    `herdr-core on the control node knows ${name} as ${was}, but this run reaches it as ${target}. Replacing it adds the new target as ${temp}, forgets the old machine and renames the new one; its terminals keep running there:`,
+    `herdr-core on the control node knows ${name} as ${was}, but this run reaches it as ${target}. Replacing it adds the new target as ${temp}, forgets the old machine and renames the new one (when herdr-core there won't add the same worker twice, it forgets the old machine first, and adds it back if the new target fails); its terminals keep running there:`,
   );
   if (
     !(await asker.confirm(
@@ -979,6 +1108,38 @@ ${steps[2]} </dev/null || exit 12
   if (result.code === 0) {
     asker.say(`herdr-core on the control node reaches ${name} as ${target}.`);
     return;
+  }
+  // hc adds a core once: at the new target it found the one it knows as
+  // this worker, so the old machine can't stay while the new one is added.
+  // It is forgotten first, and added back as it was if the new one fails.
+  const added = /already added as\s+["'`]?([A-Za-z0-9_.-]+)/.exec(
+    `${result.stderr}\n${result.stdout}`,
+  );
+  if (result.code === 10 && added?.[1] === name) {
+    const add = `hc machine add --name ${shQuote(name)} ${shQuote(target)}`;
+    const back = `hc machine add --name ${shQuote(name)} ${shQuote(was)}`;
+    const swap = await control.run(
+      `PATH="$HOME/.local/bin:$PATH"
+${steps[1]} </dev/null || exit 13
+${add} </dev/null && exit 0
+${back} </dev/null || exit 15
+exit 14
+`,
+      { timeoutMs: 360_000 },
+    );
+    if (swap.code === 0) {
+      asker.say(`herdr-core on the control node reaches ${name} as ${target}.`);
+      return;
+    }
+    const left =
+      swap.code === 13
+        ? `nothing changed: herdr-core there still reaches ${name} as ${was}`
+        : swap.code === 14
+          ? `herdr-core there reaches ${name} as ${was} again`
+          : swap.code === 15
+            ? `herdr-core there has forgotten ${name}; to finish: ${add}`
+            : `see hc machine ls there`;
+    throw new CliError(`replacing ${name} on ${control.name} failed (${why(swap)}); ${left}`);
   }
   const state =
     result.code === 10

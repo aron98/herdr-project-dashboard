@@ -30,7 +30,8 @@ import { type Asker, askerFor } from "../setup/ask.ts";
 import {
   DEFAULT_PORT,
   engineForwardTarget,
-  hasKey,
+  keyLimitsOf,
+  parseTunnelService,
   restrictedKey,
   startTunnelScript,
   type Tunnel,
@@ -357,18 +358,25 @@ cat "$k.pub"
     ).trim();
     say(`Made ~/${keyPath}.`);
   }
+  // This machine may be a worker too (board nodes add --tunnel): its key is
+  // the same, and its line allows the engine and the worker's SSH server's
+  // forward. A line that allows the engine already is kept; one that
+  // doesn't is replaced by one that allows it, keeping what it may listen on.
+  const was = keyLimitsOf(authorized.stdout, publicKey);
+  const keepsListen = (was?.listen.length ?? 0) > 0;
   const line = restrictedKey(publicKey, {
     open: [engineAt],
-    listen: [],
-    comment: "board-tunnel client",
+    listen: keepsListen ? (was?.listen ?? []) : [],
+    comment: keepsListen ? (was?.comment ?? "board-tunnel client") : "board-tunnel client",
   });
   const blob = publicKey.split(/\s+/)[1] as string;
-  if (authorized.stdout.split("\n").some((l) => l.trim() === line)) {
-    say(`~/.ssh/authorized_keys on ${node} has this machine's tunnel key already.`);
-  } else {
-    const replace = hasKey(authorized.stdout, publicKey);
+  if (was?.open.includes(engineAt)) {
     say(
-      `~/.ssh/authorized_keys on ${node} needs this line, which lets this machine's tunnel key only reach the engine at ${engineAt} there${replace ? " (it replaces the key's line there)" : ""}:`,
+      `~/.ssh/authorized_keys on ${node} has this machine's tunnel key already${keepsListen ? ", which a worker's tunnel from here uses too" : ""}.`,
+    );
+  } else {
+    say(
+      `~/.ssh/authorized_keys on ${node} needs this line, which lets this machine's tunnel key only reach the engine at ${engineAt} there${keepsListen ? ` (and forward ${was?.listen.join(", ")}, as it does for a worker's tunnel from here)` : ""}${was ? " (it replaces the key's line there)" : ""}:`,
     );
     if (
       await asker.confirm(
@@ -398,7 +406,11 @@ cat "$k.pub"
     say(`Kept ~/${path}: it is this tunnel already.`);
     return asker.todo.length === todoBefore;
   }
-  if (current?.includes(`127.0.0.1:${port}:${engineAt}`) && current.includes(" -R ")) {
+  const running = current === undefined ? undefined : parseTunnelService(current);
+  if (
+    running?.local.some((f) => f.listen === `127.0.0.1:${port}` && f.to === engineAt) &&
+    running.remote.length > 0
+  ) {
     say(`Kept ~/${path}: its tunnel reaches the engine at 127.0.0.1:${port} already.`);
     return asker.todo.length === todoBefore;
   }

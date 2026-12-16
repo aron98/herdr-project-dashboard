@@ -14,10 +14,13 @@ import {
   freeTunnelPort,
   hasKey,
   hasNodeSection,
+  isProxyCommand,
+  keyLimitsOf,
   launchdTunnelAgent,
   nodeAddition,
   nodeSection,
   PATH_LINE,
+  parseTunnelService,
   replacementMachine,
   restrictedKey,
   sameSshTarget,
@@ -155,6 +158,76 @@ describe("service files by OS", () => {
   });
 });
 
+describe("a tunnel through a ProxyCommand", () => {
+  // AWS SSM's, with what a service file must keep as it is: quotes, % (ssh's
+  // tokens; systemd's specifiers), $ (systemd's variables) and & (XML).
+  const proxy =
+    'sh -c "aws ssm start-session --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p && echo $HOME"';
+  const viaProxy: Tunnel = { ...WORKER, host: "ubuntu@i-0123456789abcdef0", proxy };
+
+  test("is an -o ProxyCommand before the forwards; a line with a control character is refused", () => {
+    const argv = tunnelArgv(viaProxy, "/usr/bin/ssh");
+    expect(argv.slice(-8)).toEqual([
+      "-o",
+      `ProxyCommand=${proxy}`,
+      "-L",
+      "127.0.0.1:7317:127.0.0.1:7317",
+      "-R",
+      "127.0.0.1:22001:127.0.0.1:22",
+      "--",
+      "ubuntu@i-0123456789abcdef0",
+    ]);
+    expect(() => tunnelArgv({ ...WORKER, proxy: "nc %h %p\nrm -rf ~" }, "ssh")).toThrow(
+      "isn't a ProxyCommand",
+    );
+    expect(isProxyCommand("nc %h %p")).toBe(true);
+    expect(isProxyCommand(" ")).toBe(false);
+    expect(isProxyCommand("a\tb")).toBe(false);
+  });
+
+  test("each service file gives back its host, ProxyCommand and forwards", () => {
+    for (const os of ["Linux", "Darwin"]) {
+      for (const tunnel of [WORKER, viaProxy, { ...WORKER, key: "/home/a b/100%/k$y" }]) {
+        const file = tunnelServiceFile(tunnel, os, "/usr/bin/ssh", "/home/dev", "board nodes add");
+        const { id: _id, key: _key, ...rest } = tunnel;
+        expect(parseTunnelService(file)).toEqual(rest);
+      }
+    }
+    expect(systemdTunnelUnit(viaProxy, "/usr/bin/ssh", "x")).toContain(
+      '"ProxyCommand=sh -c \\"aws ssm start-session --target %%h --document-name AWS-StartSSHSession --parameters portNumber=%%p && echo $$HOME\\""',
+    );
+    expect(parseTunnelService("[Service]\nExecStart=/bin/true\n")).toBeUndefined();
+    expect(parseTunnelService("")).toBeUndefined();
+  });
+
+  const ssh = Bun.which("ssh");
+  test.skipIf(!ssh)("ssh reads the command line as written (ssh -G)", () => {
+    const parsed = parseTunnelService(systemdTunnelUnit(viaProxy, ssh as string, "x"));
+    const argv = tunnelArgv({ ...viaProxy, ...parsed }, ssh as string);
+    const proc = Bun.spawnSync([ssh as string, "-G", "-F", "/dev/null", ...argv.slice(2)]);
+    const out = proc.stdout.toString();
+    expect(out).toContain(`proxycommand ${proxy}\n`);
+    expect(out).toContain("hostname i-0123456789abcdef0\n");
+    expect(out).toContain("user ubuntu\n");
+  });
+
+  const plutil = Bun.which("plutil");
+  test.skipIf(!plutil)("plutil accepts the launchd agent", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "board-plist-"));
+    try {
+      const path = join(dir, "dev.herdr.board-tunnel.engine.plist");
+      await writeFile(path, launchdTunnelAgent(viaProxy, "/usr/bin/ssh", "/Users/dev", "x"));
+      const proc = Bun.spawnSync([plutil as string, "-lint", path]);
+      expect(proc.exitCode).toBe(0);
+      const json = Bun.spawnSync([plutil as string, "-convert", "json", "-o", "-", path]);
+      const agent = JSON.parse(json.stdout.toString()) as { ProgramArguments: string[] };
+      expect(agent.ProgramArguments).toEqual(tunnelArgv(viaProxy, "/usr/bin/ssh"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("restrictedKey", () => {
   test("only forwarding, only to and from the named loopback ports, no shell", () => {
     expect(
@@ -193,6 +266,34 @@ describe("restrictedKey", () => {
     expect(hasKey(`ssh-rsa AAAA x\nrestrict ${KEY} c\n`, KEY)).toBe(true);
     expect(hasKey(`${KEY}\n`, `${KEY} other-comment`)).toBe(true);
     expect(hasKey(`ssh-ed25519 ${blob}X c\n`, KEY)).toBe(false);
+  });
+});
+
+describe("keyLimitsOf", () => {
+  test("reads what a key's line allows, and its comment; none listening is none", () => {
+    const worker = restrictedKey(KEY, {
+      open: ["127.0.0.1:7317"],
+      listen: ["127.0.0.1:22001"],
+      comment: "board-tunnel laptop",
+    });
+    const client = restrictedKey(KEY, {
+      open: ["127.0.0.1:7317"],
+      listen: [],
+      comment: "board-tunnel client",
+    });
+    const text = (line: string) => `ssh-ed25519 AAAAother someone\n${line}\n`;
+    expect(keyLimitsOf(text(worker), KEY)).toEqual({
+      open: ["127.0.0.1:7317"],
+      listen: ["127.0.0.1:22001"],
+      comment: "board-tunnel laptop",
+    });
+    expect(keyLimitsOf(text(client), KEY)).toEqual({
+      open: ["127.0.0.1:7317"],
+      listen: [],
+      comment: "board-tunnel client",
+    });
+    expect(keyLimitsOf(`${KEY} plain\n`, KEY)).toEqual({ open: [], listen: [], comment: "plain" });
+    expect(keyLimitsOf("ssh-ed25519 AAAAother someone\n", KEY)).toBeUndefined();
   });
 });
 
@@ -265,6 +366,10 @@ describe("nodeSection", () => {
     expect(sameSshTarget("gpu-box", "dev@127.0.0.1:20001", "dev")).toBe(false);
     expect(sameSshTarget("dev@127.0.0.1:20001", "dev@127.0.0.1:20002", "dev")).toBe(false);
     expect(sameSshTarget("patika", "other@patika", "dev")).toBe(false);
+    // herdr-core's own spelling of a target with a port.
+    expect(sameSshTarget("ssh://dev@127.0.0.1:20001", "dev@127.0.0.1:20001", "dev")).toBe(true);
+    expect(sameSshTarget("ssh://dev@127.0.0.1:20001/", "dev@127.0.0.1:20001", "dev")).toBe(true);
+    expect(sameSshTarget("ssh://dev@127.0.0.1:20001", "dev@127.0.0.1:20002", "dev")).toBe(false);
   });
 
   test("hasNodeSection finds [nodes.<name>] and its quoted form only", () => {

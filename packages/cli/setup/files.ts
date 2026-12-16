@@ -21,6 +21,8 @@ export interface Tunnel {
   id: string;
   /** Where ssh connects: a host, `user@host` or a `Host` of `~/.ssh/config`. */
   host: string;
+  /** A `ProxyCommand` ssh needs to reach `host` (AWS SSM's, say), if any. */
+  proxy?: string;
   /** The private key, an absolute path. */
   key: string;
   /** `-L`: listens here, connects there. */
@@ -71,10 +73,84 @@ export function tunnelArgv(tunnel: Tunnel, ssh: string): string[] {
     "-o",
     "ServerAliveCountMax=3",
   ];
+  if (tunnel.proxy) argv.push("-o", `ProxyCommand=${checkProxy(tunnel.proxy)}`);
   for (const f of tunnel.local) argv.push("-L", `${checkAddress(f.listen)}:${checkAddress(f.to)}`);
   for (const f of tunnel.remote) argv.push("-R", `${checkAddress(f.listen)}:${checkAddress(f.to)}`);
   argv.push("--", checkHost(tunnel.host));
   return argv;
+}
+
+/**
+ * The tunnel a service file written by {@link tunnelServiceFile} keeps open:
+ * its host, `ProxyCommand` and forwards, read back from its command line.
+ * `undefined` for a file that isn't one.
+ */
+export function parseTunnelService(
+  text: string,
+): Pick<Tunnel, "host" | "proxy" | "local" | "remote"> | undefined {
+  const argv = text.includes("<plist") ? plistArguments(text) : systemdExecStart(text);
+  if (!argv) return undefined;
+  const end = argv.indexOf("--");
+  const host = end === -1 ? undefined : argv[end + 1];
+  if (!host) return undefined;
+  const tunnel: Pick<Tunnel, "host" | "proxy" | "local" | "remote"> = {
+    host,
+    local: [],
+    remote: [],
+  };
+  for (let i = 0; i < end; i++) {
+    const word = argv[i] as string;
+    const next = argv[i + 1] ?? "";
+    if (word === "-o" && next.startsWith("ProxyCommand=")) {
+      tunnel.proxy = next.slice("ProxyCommand=".length);
+    } else if (word === "-L" || word === "-R") {
+      const m = /^(\d{1,3}(?:\.\d{1,3}){3}:\d+|localhost:\d+):(.+)$/.exec(next);
+      if (m)
+        (word === "-L" ? tunnel.local : tunnel.remote).push({
+          listen: m[1] as string,
+          to: m[2] as string,
+        });
+    }
+  }
+  return tunnel;
+}
+
+/** The words of a systemd unit's `ExecStart=`, unquoted as {@link systemdQuote} quotes them. */
+function systemdExecStart(text: string): string[] | undefined {
+  const line = text.split("\n").find((l) => l.startsWith("ExecStart="));
+  if (line === undefined) return undefined;
+  const rest = line.slice("ExecStart=".length);
+  const words: string[] = [];
+  let i = 0;
+  while (i < rest.length) {
+    if (rest[i] === " ") {
+      i++;
+      continue;
+    }
+    let word = "";
+    if (rest[i] === '"') {
+      i++;
+      while (i < rest.length && rest[i] !== '"') {
+        if (rest[i] === "\\" && i + 1 < rest.length) i++;
+        word += rest[i];
+        i++;
+      }
+      i++;
+    } else {
+      while (i < rest.length && rest[i] !== " ") word += rest[i++];
+    }
+    words.push(word.replaceAll("%%", "%").replaceAll("$$", () => "$"));
+  }
+  return words;
+}
+
+/** The `<string>`s of a launchd agent's `ProgramArguments`. */
+function plistArguments(text: string): string[] | undefined {
+  const m = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text);
+  if (!m) return undefined;
+  return [...(m[1] as string).matchAll(/<string>([\s\S]*?)<\/string>/g)].map((s) =>
+    xmlUnescape(s[1] as string),
+  );
 }
 
 /** The `PATH` a tunnel service runs with: ssh may need a `ProxyCommand` (`aws`, `cloudflared` …). */
@@ -214,6 +290,29 @@ export function tunnelLoginKey(publicKey: string, comment: string): string {
   return `from="127.0.0.1,::1" ${checkPublicKey(publicKey)} ${checkComment(comment)}`;
 }
 
+/**
+ * What the line of `publicKey` in `authorized_keys` text lets it do (its
+ * `permitopen`s and `permitlisten`s, the latter without `127.0.0.1:1`, which
+ * means none) and its comment; `undefined` when no line holds the key.
+ */
+export function keyLimitsOf(authorizedKeys: string, publicKey: string): KeyLimits | undefined {
+  const [type, blob] = checkPublicKey(publicKey).split(" ");
+  for (const line of authorizedKeys.split("\n")) {
+    const words = line.trim().split(/\s+/);
+    const at = words.findIndex((word, i) => word === type && words[i + 1] === blob);
+    if (at === -1) continue;
+    const options = words.slice(0, at).join(" ");
+    const values = (name: string) =>
+      [...options.matchAll(new RegExp(`${name}="([^"]*)"`, "g"))].map((m) => m[1] as string);
+    return {
+      open: values("permitopen"),
+      listen: values("permitlisten").filter((a) => a !== "127.0.0.1:1"),
+      comment: words.slice(at + 2).join(" "),
+    };
+  }
+  return undefined;
+}
+
 /** Whether `authorized_keys` text holds `publicKey` (its type and key), with any options. */
 export function hasKey(authorizedKeys: string, publicKey: string): boolean {
   const [type, blob] = checkPublicKey(publicKey).split(" ");
@@ -343,13 +442,18 @@ function rolesOf(body: string[], at: number): string[] {
 }
 
 /**
- * Whether two SSH targets (`host`, `user@host`, `user@host:port`) name the
+ * Whether two SSH targets (`host`, `user@host`, `user@host:port`, or
+ * herdr-core's `ssh://user@host:port`) name the
  * same login: a missing user is `user` (as ssh fills it in), a missing port
  * 22. A `Host` of `~/.ssh/config` compares by its name.
  */
 export function sameSshTarget(a: string, b: string, user: string): boolean {
   const normal = (target: string) => {
-    let t = target.trim();
+    // herdr-core spells a target with a port as a URL: ssh://user@host:port.
+    let t = target
+      .trim()
+      .replace(/^ssh:\/\//, "")
+      .replace(/\/$/, "");
     if (!t.includes("@") && user) t = `${user}@${t}`;
     return t.replace(/:22$/, "");
   };
@@ -485,6 +589,25 @@ function checkPublicKey(publicKey: string): string {
   return `${type} ${blob}`;
 }
 
+/** Whether `text` can be a `ProxyCommand`: one line, without control characters. */
+export function isProxyCommand(text: string): boolean {
+  return (
+    text.trim() !== "" &&
+    [...text].every((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f;
+    })
+  );
+}
+
+/** A `ProxyCommand`: one line, which goes into a service file and a shell line quoted. */
+function checkProxy(proxy: string): string {
+  if (!isProxyCommand(proxy)) {
+    throw new Error(`${JSON.stringify(proxy)} isn't a ProxyCommand: one line of text`);
+  }
+  return proxy;
+}
+
 function checkComment(comment: string): string {
   if (!/^[A-Za-z0-9 ._@-]+$/.test(comment))
     throw new Error(`bad key comment ${JSON.stringify(comment)}`);
@@ -493,7 +616,8 @@ function checkComment(comment: string): string {
 
 /** Quotes one word for a systemd `ExecStart=` line. */
 function systemdQuote(word: string): string {
-  const escaped = word.replaceAll("%", "%%");
+  // `%` starts a specifier and `$` a variable in systemd's command lines.
+  const escaped = word.replaceAll("%", "%%").replaceAll("$", () => "$$");
   return /^[A-Za-z0-9_./:=@%+-]+$/.test(word)
     ? escaped
     : `"${escaped.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
@@ -505,6 +629,14 @@ function xmlEscape(text: string): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function xmlUnescape(text: string): string {
+  return text
+    .replaceAll("&quot;", '"')
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
 }
 
 function escapeRegExp(text: string): string {
