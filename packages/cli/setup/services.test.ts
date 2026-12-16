@@ -1,0 +1,309 @@
+/**
+ * Tunnel services as the service manager sees them (§4.7): the scan in the
+ * real `sh` with fake `launchctl` and `systemctl`, hand-made tunnels and
+ * their ports, health, and a board tunnel that comes back by itself after
+ * an outage, run with a fake `ssh` under the restart policy its own service
+ * file gives.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serviceArgv, type Tunnel, tunnelServiceFile } from "./files.ts";
+import {
+  handMadeTunnels,
+  healthOf,
+  parseServiceScan,
+  replaceServiceScript,
+  restartCommand,
+  scanServicesScript,
+  sshTunnelOf,
+} from "./services.ts";
+
+let root: string;
+let home: string;
+let bin: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "board-services-"));
+  home = join(root, "home");
+  bin = join(root, "bin");
+  await mkdir(home, { recursive: true });
+  await mkdir(bin, { recursive: true });
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+async function script(path: string, text: string) {
+  await writeFile(path, text);
+  await chmod(path, 0o755);
+}
+
+function sh(input: string): string {
+  const proc = Bun.spawnSync(["sh", "-s"], {
+    cwd: home,
+    stdin: new TextEncoder().encode(input),
+    env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+  });
+  expect(proc.exitCode).toBe(0);
+  return proc.stdout.toString();
+}
+
+const TUNNEL: Tunnel = {
+  id: "engine",
+  host: "homelab",
+  key: "/home/dev/.ssh/board-tunnel-engine",
+  local: [{ listen: "127.0.0.1:7317", to: "127.0.0.1:7317" }],
+  remote: [{ listen: "127.0.0.1:22001", to: "127.0.0.1:22" }],
+};
+
+/** A hand-made launchd agent, as the deployment had one. */
+const HAND_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.example.tunnel</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/autossh</string>
+    <string>-M</string><string>0</string>
+    <string>-N</string>
+    <string>-o</string><string>ServerAliveInterval=30</string>
+    <string>-L</string><string>127.0.0.1:7317:127.0.0.1:7317</string>
+    <string>-R</string><string>127.0.0.1:2222:127.0.0.1:22</string>
+    <string>homelab</string>
+  </array>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>
+`;
+
+describe("sshTunnelOf", () => {
+  test("reads ssh or autossh and the ports its forwards listen on, however they're spelled", () => {
+    expect(sshTunnelOf(HAND_PLIST)).toEqual({ program: "autossh", local: [7317], remote: [2222] });
+    expect(
+      sshTunnelOf(
+        "[Service]\nExecStart=-/usr/bin/ssh -N -L7317:localhost:7317 -R 2222:localhost:22 -i /k homelab\n",
+      ),
+    ).toEqual({ program: "ssh", local: [7317], remote: [2222] });
+    expect(
+      sshTunnelOf(
+        `[Service]\nExecStart=/bin/sh -c "exec autossh -M 0 -N -L [::1]:7317:127.0.0.1:7317 homelab"\n`,
+      ),
+    ).toEqual({ program: "autossh", local: [7317], remote: [] });
+    // Without forwards, or not ssh at all: not a tunnel.
+    expect(sshTunnelOf("[Service]\nExecStart=/usr/bin/ssh homelab rsync\n")).toBeUndefined();
+    expect(sshTunnelOf("[Service]\nExecStart=/usr/bin/rsync -L a b\n")).toBeUndefined();
+  });
+
+  test("a board tunnel's own file reads back too", () => {
+    for (const os of ["Linux", "Darwin"]) {
+      expect(sshTunnelOf(tunnelServiceFile(TUNNEL, os, "/usr/bin/ssh", "/home/dev", "t"))).toEqual({
+        program: "ssh",
+        local: [7317],
+        remote: [22001],
+      });
+    }
+  });
+});
+
+describe("the scan", () => {
+  test("Linux: board units by name, other units that run ssh, with systemd's state", async () => {
+    const units = join(home, ".config", "systemd", "user");
+    await mkdir(units, { recursive: true });
+    await writeFile(
+      join(units, "board-tunnel-engine.service"),
+      tunnelServiceFile(TUNNEL, "Linux", "/usr/bin/ssh", home, "t"),
+    );
+    await writeFile(
+      join(units, "homelab-tunnel.service"),
+      "[Service]\nExecStart=/usr/bin/autossh -M 0 -N -L 7317:127.0.0.1:7317 homelab\n",
+    );
+    await writeFile(join(units, "unrelated.service"), "[Service]\nExecStart=/usr/bin/true\n");
+    await script(
+      join(bin, "systemctl"),
+      `#!/bin/sh
+case "$3" in
+  board-tunnel-engine) printf 'LoadState=loaded\\nActiveState=activating\\nSubState=auto-restart\\nNRestarts=7\\nExecMainStatus=255\\n' ;;
+  *) printf 'LoadState=loaded\\nActiveState=active\\nSubState=running\\nNRestarts=0\\nExecMainStatus=0\\n' ;;
+esac
+`,
+    );
+    const files = parseServiceScan(sh(scanServicesScript("Linux")));
+    expect(files.map((f) => [f.path, f.name, healthOf(f, "Linux")])).toEqual([
+      [".config/systemd/user/board-tunnel-engine.service", "board-tunnel-engine", "failing"],
+      [".config/systemd/user/homelab-tunnel.service", "homelab-tunnel", "up"],
+    ]);
+    expect(files[1]?.text).toContain("ExecStart=/usr/bin/autossh");
+    const handMade = handMadeTunnels(files, TUNNEL);
+    expect(handMade.map((h) => [h.file.name, h.clashes])).toEqual([
+      ["homelab-tunnel", ["-L 7317"]],
+    ]);
+    expect(restartCommand(files[0] as never, "Linux")).toBe(
+      "systemctl --user restart board-tunnel-engine",
+    );
+  });
+
+  test("macOS: launchd agents by their label, with launchctl's state; one it doesn't know isn't loaded", async () => {
+    const agents = join(home, "Library", "LaunchAgents");
+    await mkdir(agents, { recursive: true });
+    await writeFile(join(agents, "tunnel.plist"), HAND_PLIST);
+    await writeFile(
+      join(agents, "dev.herdr.board-tunnel.engine.plist"),
+      tunnelServiceFile(TUNNEL, "Darwin", "/usr/bin/ssh", home, "t"),
+    );
+    await script(
+      join(bin, "launchctl"),
+      `#!/bin/sh
+case "$2" in
+  */dev.example.tunnel) printf 'gui/501/dev.example.tunnel = {\\n\\tstate = running\\n\\truns = 34\\n\\tlast exit code = 255\\n\\tendpoints = {\\n\\t\\tstate = active\\n\\t}\\n}\\n' ;;
+  *) exit 113 ;;
+esac
+`,
+    );
+    const files = parseServiceScan(sh(scanServicesScript("Darwin")));
+    expect(files.map((f) => [f.path, f.name, healthOf(f, "Darwin")])).toEqual([
+      [
+        "Library/LaunchAgents/dev.herdr.board-tunnel.engine.plist",
+        "dev.herdr.board-tunnel.engine",
+        "not loaded",
+      ],
+      ["Library/LaunchAgents/tunnel.plist", "dev.example.tunnel", "up"],
+    ]);
+    expect(files[1]?.status.get("runs")).toBe("34");
+    const [handMade] = handMadeTunnels(files, TUNNEL);
+    expect(handMade?.clashes).toEqual(["-L 7317"]);
+    expect(restartCommand(files[1] as never, "Darwin")).toBe(
+      "launchctl kickstart -k gui/$(id -u)/dev.example.tunnel",
+    );
+  });
+
+  test("replacing a hand-made service stops it and moves its file aside", async () => {
+    const units = join(home, ".config", "systemd", "user");
+    await mkdir(units, { recursive: true });
+    await writeFile(
+      join(units, "my tunnel.service"),
+      "[Service]\nExecStart=/usr/bin/ssh -N -L 7317:a:1 h\n",
+    );
+    await script(join(bin, "systemctl"), `#!/bin/sh\necho "$*" >> "$HOME/.systemctl-log"\n`);
+    const [file] = parseServiceScan(sh(scanServicesScript("Linux")));
+    sh(replaceServiceScript(file as never, "Linux"));
+    expect(await Bun.file(join(units, "my tunnel.service")).exists()).toBe(false);
+    expect(
+      await Bun.file(
+        join(home, ".config", "herdr-board", "replaced", "my tunnel.service"),
+      ).exists(),
+    ).toBe(true);
+    expect(await Bun.file(join(home, ".systemctl-log")).text()).toContain(
+      "--user disable --now my tunnel.service",
+    );
+  });
+});
+
+/**
+ * What the service manager does with a tunnel's file: start it again
+ * `delay` s after it ends, every time (no limit, no back-off).
+ */
+function restartPolicy(text: string): { delay: number; unlimited: boolean } {
+  if (text.includes("<plist")) {
+    // launchd: KeepAlive true restarts it whatever its exit, ThrottleInterval apart.
+    expect(text).toMatch(/<key>KeepAlive<\/key>\s*<true\/>/);
+    const delay = Number(/<key>ThrottleInterval<\/key>\s*<integer>(\d+)/.exec(text)?.[1]);
+    return { delay, unlimited: true };
+  }
+  expect(text).toContain("\nRestart=always\n");
+  return {
+    delay: Number(/\nRestartSec=(\d+)\n/.exec(text)?.[1]),
+    unlimited: text.includes("\nStartLimitIntervalSec=0\n"),
+  };
+}
+
+/** The option `name` of an ssh command line. */
+function option(argv: string[], name: string): number {
+  const at = argv.find((a) => a.startsWith(`${name}=`));
+  return Number(at?.slice(name.length + 1));
+}
+
+describe("a board tunnel comes back by itself", () => {
+  /**
+   * The fake ssh: until `$OUTAGE_END` (simulated seconds, `$NOW` now) the
+   * network or the proxy is down: it fails as AWS SSM's ProxyCommand does,
+   * or (`$HANGS`) hangs until ssh's ConnectTimeout. After it, it connects.
+   */
+  const FAKE_SSH = `#!/bin/sh
+echo "$*" >> "$LOG"
+if [ "$NOW" -lt "$OUTAGE_END" ]; then
+  if [ -n "$HANGS" ]; then echo "hang"; else echo "fail"; fi
+  echo "Cannot perform start session: EOF" >&2
+  exit 255
+fi
+echo up
+`;
+
+  /**
+   * Runs the tunnel's command line under its restart policy after its ssh
+   * ended at `ended` (simulated s), the network or proxy down until `end`;
+   * when it is up, and after how many tries.
+   */
+  async function superviseUntilUp(
+    os: string,
+    outage: { ended: number; end: number; hangs: boolean },
+  ): Promise<{ up: number; tries: number }> {
+    await script(join(bin, "ssh"), FAKE_SSH);
+    const file = tunnelServiceFile(
+      { ...TUNNEL, proxy: "sh -c 'aws ssm start-session --target %h'" },
+      os,
+      join(bin, "ssh"),
+      home,
+      "t",
+    );
+    const policy = restartPolicy(file);
+    expect(policy.unlimited).toBe(true);
+    const argv = serviceArgv(file) as string[];
+    const connectTimeout = option(argv, "ConnectTimeout");
+    let now = outage.ended + policy.delay;
+    for (let tries = 1; tries < 1000; tries++) {
+      const proc = Bun.spawnSync(argv, {
+        env: {
+          PATH: "/usr/bin:/bin",
+          NOW: String(now),
+          OUTAGE_END: String(outage.end),
+          LOG: join(root, "ssh-log"),
+          ...(outage.hangs ? { HANGS: "1" } : {}),
+        },
+      });
+      const said = proc.stdout.toString().trim();
+      if (said === "up") return { up: now, tries };
+      // A try that hangs ends at ssh's ConnectTimeout; then the manager waits.
+      now += (said === "hang" ? connectTimeout : 0) + policy.delay;
+    }
+    throw new Error("never came back");
+  }
+
+  for (const os of ["Linux", "Darwin"]) {
+    test(`${os}: a dead connection (sleep) ends within 45 s, and the service is up within a minute of the network`, async () => {
+      const file = tunnelServiceFile(TUNNEL, os, "/usr/bin/ssh", home, "t");
+      const argv = serviceArgv(file) as string[];
+      const detect = option(argv, "ServerAliveInterval") * option(argv, "ServerAliveCountMax");
+      expect(detect).toBeLessThanOrEqual(45);
+      expect(argv).toContain("ExitOnForwardFailure=yes");
+      expect(argv).toContain("BatchMode=yes");
+
+      // Woken after a night's sleep: the old ssh ends at most `detect` s
+      // later, the network is back at once.
+      const woke = await superviseUntilUp(os, { ended: detect, end: detect, hangs: false });
+      expect(woke.up).toBeLessThanOrEqual(60);
+    });
+
+    test(`${os}: a proxy that fails for 5 minutes, then works: up within a minute after, however long it was down`, async () => {
+      for (const hangs of [false, true]) {
+        const { up, tries } = await superviseUntilUp(os, { ended: 0, end: 300, hangs });
+        expect(tries).toBeGreaterThan(1);
+        // No back-off: the try after the outage comes a fixed interval later.
+        expect(up - 300).toBeLessThanOrEqual(60);
+        expect(up).toBeGreaterThanOrEqual(300);
+      }
+    });
+  }
+});
