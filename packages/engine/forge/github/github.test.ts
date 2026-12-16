@@ -462,6 +462,17 @@ describe("[github] key file (§8.6, §12.1)", () => {
     expect(await apps.state()).toBe(fixed);
   });
 
+  test("calls at the same time share one App", async () => {
+    const path = join(home, ".config/herdr-board/github-app.pem");
+    await writeFile(path, keys.privateKey);
+    await chmod(path, 0o600);
+    const apps = service();
+    const [one, two] = await Promise.all([apps.state(), apps.state()]);
+    expect(one.configured && one.ok).toBe(true);
+    expect(two).toBe(one);
+    expect(await apps.state()).toBe(one);
+  });
+
   test("person_token_file is checked as the key is, and a problem with it doesn't stop the App", async () => {
     const key = join(home, ".config/herdr-board/github-app.pem");
     await writeFile(key, keys.privateKey);

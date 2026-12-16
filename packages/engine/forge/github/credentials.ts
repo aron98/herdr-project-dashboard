@@ -39,12 +39,17 @@ export class GitHubAppService {
   private kept: { stamp: string; state: GitHubAppState } | undefined;
   private problem: string | undefined;
   private personProblem: string | undefined;
+  /** The {@link state} being worked out: calls at the same time share it, and its App. */
+  private pending: Promise<GitHubAppState> | undefined;
 
   constructor(private readonly options: GitHubAppServiceOptions) {}
 
   /** The App, or why it can't be used; `configured: false` without `[github]`. */
   state(): Promise<GitHubAppState> {
-    return this.load();
+    this.pending ??= this.load().finally(() => {
+      this.pending = undefined;
+    });
+    return this.pending;
   }
 
   /** What's wrong with `[github] person_token_file`, as the latest {@link state} found it. */
