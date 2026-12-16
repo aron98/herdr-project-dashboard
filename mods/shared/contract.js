@@ -230,6 +230,21 @@
  */
 
 /**
+ * @typedef {object} ForgeProblem
+ * @property {string} forge
+ * @property {string} message
+ * @property {DateTime} [until]
+ */
+
+/**
+ * @typedef {object} GitHubConfig
+ * @property {number} app_id
+ * @property {string} private_key_file
+ * @property {string} [person_token_file]
+ * @property {Duration} [poll_interval]
+ */
+
+/**
  * @typedef {object} GlobalConfig
  * @property {string} [data_dir]
  * @property {string} [bind]
@@ -248,6 +263,7 @@
  * @property {ReviewConfig} [review]
  * @property {Partial<Record<Id, AgentProfile>>} [agents]
  * @property {Partial<Record<Id, Node>>} [nodes]
+ * @property {GitHubConfig} [github]
  * @property {{ weights?: Partial<Record<InboxKind, number>> }} [inbox]
  */
 
@@ -262,7 +278,7 @@
  * @property {DateTime} started_at
  * @property {"unknown" | "checked"} node_reachability
  * @property {DateTime | null} nodes_checked_at
- * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode> }} problems
+ * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode>; forges?: Array<ForgeProblem> }} problems
  * @property {Array<RestartPending>} [restart_pending]
  */
 

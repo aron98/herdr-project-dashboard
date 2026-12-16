@@ -8,7 +8,9 @@
  *   clone on the node of the ticket's latest implementation run, with
  *   "<KEY>: <title>" as the commit message;
  * - `push`: push the branch to the clone's remote, and open a pull request
- *   when the remote is GitHub and `gh` is there.
+ *   when the remote is GitHub and `gh` is there. With the board's GitHub
+ *   App (`[github]`, §8.6), a push to GitHub carries a token for that push
+ *   only, through a one-shot credential helper (`forge/github/push.ts`).
  *
  * The engine integrates **before** the ticket moves, so a branch that
  * doesn't integrate leaves the ticket in human review with an inbox item
@@ -23,6 +25,9 @@ import {
   type Ticket,
   type Workflow,
 } from "@herdr-board/core";
+import type { GitHubAppService } from "../forge/github/credentials.ts";
+import { pushWithAppToken } from "../forge/github/push.ts";
+import { parseGitHubRepo, projectGitHubRepo, sameRepo } from "../forge/github/remote.ts";
 import { gitAuthorEnv, Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
@@ -118,6 +123,8 @@ export interface IntegrateOptions {
   topology: Topology;
   /** `worktree_root` (§12.1); the default when left out. */
   worktreeRoot?: string | undefined;
+  /** The board's GitHub App (§8.6); without it, pushes use the node's own git credentials. */
+  github?: GitHubAppService | undefined;
 }
 
 /**
@@ -128,12 +135,14 @@ export function integrateOptions(
   store: Store,
   runtime: NodeRuntime | undefined,
   topology: Topology | undefined,
+  github?: GitHubAppService | undefined,
 ): IntegrateOptions | undefined {
   if (!runtime) return undefined;
   return {
     runtime,
     topology: topology ?? Topology.fromConfig(store.global),
     worktreeRoot: store.global?.worktree_root,
+    github,
   };
 }
 
@@ -181,7 +190,7 @@ export async function integrateTicket(
       const target = await integrationTarget(options, project, ticket, plan.node);
       return plan.mode === "merge"
         ? await squashMerge(options, project, ticket, target)
-        : await pushBranch(project, ticket, target);
+        : await pushBranch(options, project, ticket, target);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return { ok: false, reason: message };
@@ -396,24 +405,59 @@ export function isGitHubRemote(url: string): boolean {
  * `push` (§8.5): pushes `board/<KEY>` to the clone's `origin`, then, when
  * that remote is GitHub and `gh` is on the node, opens a pull request into
  * the base branch, titled "<KEY>: <title>". A pull request that is already
- * open for the branch is kept.
+ * open for the branch is kept. When the project's `repo` is on GitHub and
+ * the board's App is set up (§8.6), the push goes to that repository's
+ * HTTPS address with a token for that push only, as `board doctor` checks
+ * it (the project's `repo`, not the clone's `origin`, decides both); an App
+ * that is set up but can't be used fails the push rather than falling back
+ * to the node's credentials.
  */
 async function pushBranch(
+  options: IntegrateOptions,
   project: Project,
   ticket: Pick<Ticket, "key" | "title">,
   target: Target,
 ): Promise<IntegrationOutcome> {
   const { exec, clone, branch, base } = target;
-  const pushed = await exec("push", ["git", "-C", clone, "push", "origin", `${branch}:${branch}`], {
-    timeoutSeconds: NETWORK_TIMEOUT,
-  });
-  if (pushed.code !== 0 || pushed.timedOut) {
-    const why = pushed.timedOut
-      ? "timed out"
-      : (pushed.stderr.trim() || pushed.stdout.trim()).slice(0, 2000);
-    return { ok: false, reason: `pushing ${branch} failed: ${why}` };
-  }
   const url = (await exec("push", ["git", "-C", clone, "remote", "get-url", "origin"])).stdout;
+  const repo = projectGitHubRepo(project);
+  const app =
+    repo && options.github ? await options.github.state() : { configured: false as const };
+  if (repo && app.configured) {
+    if (!app.ok) return { ok: false, reason: `pushing ${branch} failed: ${app.problem}` };
+    const pushed = await pushWithAppToken(
+      app.app,
+      (argv, execOptions) => exec("push", argv, execOptions),
+      { repo, clone, refspec: `refs/heads/${branch}:refs/heads/${branch}` },
+    );
+    if (!pushed.ok) return { ok: false, reason: `pushing ${branch} failed: ${pushed.reason}` };
+    // The push went to the HTTPS address, not to `origin`, so git didn't
+    // move the clone's `origin/<branch>`: move it, when `origin` is that
+    // repository, so that whatever reads it later as what was pushed (a
+    // lease, for one) sees this push. A failure here doesn't undo the push.
+    const origin = parseGitHubRepo(url);
+    if (origin !== undefined && sameRepo(origin, repo))
+      await exec("push", [
+        "git",
+        "-C",
+        clone,
+        "update-ref",
+        `refs/remotes/origin/${branch}`,
+        `refs/heads/${branch}`,
+      ]).catch(() => undefined);
+  } else {
+    const pushed = await exec(
+      "push",
+      ["git", "-C", clone, "push", "origin", `${branch}:${branch}`],
+      { timeoutSeconds: NETWORK_TIMEOUT },
+    );
+    if (pushed.code !== 0 || pushed.timedOut) {
+      const why = pushed.timedOut
+        ? "timed out"
+        : (pushed.stderr.trim() || pushed.stdout.trim()).slice(0, 2000);
+      return { ok: false, reason: `pushing ${branch} failed: ${why}` };
+    }
+  }
   if (!isGitHubRemote(url)) return { ok: true, result: "pushed" };
   if ((await exec("pull_request", ["sh", "-c", "command -v gh"])).code !== 0) {
     return { ok: true, result: "pushed" };

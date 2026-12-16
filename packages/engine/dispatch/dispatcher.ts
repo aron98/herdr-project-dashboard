@@ -8,7 +8,9 @@
  * can merge a branch, and cleans up the worktrees of tickets closed for
  * `keep_worktrees` (§6.3), waiting longer after each failure.
  */
+
 import type { Project, Run } from "@herdr-board/core";
+import type { GitHubAppService } from "../forge/github/credentials.ts";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
@@ -50,6 +52,8 @@ export interface DispatcherOptions {
   /** Errors of a pass. Logs to stderr by default. */
   onError?: (error: unknown) => void;
   delivery?: StartRunOptions["delivery"];
+  /** The board's GitHub App (§8.6), for pushes when a review closes a ticket. */
+  github?: GitHubAppService | undefined;
 }
 
 export class Dispatcher {
@@ -294,7 +298,7 @@ export class Dispatcher {
       store,
       project,
       this.now(),
-      integrateOptions(store, runtime, nodes.topology),
+      integrateOptions(store, runtime, nodes.topology, this.options.github),
     )
       .then(() => {})
       .catch(this.onError)

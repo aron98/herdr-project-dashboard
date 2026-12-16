@@ -192,6 +192,18 @@ export const RestartPendingSchema = z.strictObject({
 });
 export type RestartPending = z.infer<typeof RestartPendingSchema>;
 
+/**
+ * A forge the engine can't use as it is (§8.6, §13.3): `[github]` settings
+ * it can't use (a key file that can't be read), a rate limit it waits for
+ * (`until`), or one that has failed for a while.
+ */
+export const ForgeProblemSchema = z.strictObject({
+  forge: z.string().min(1),
+  message: z.string(),
+  until: DateTimeSchema.optional(),
+});
+export type ForgeProblem = z.infer<typeof ForgeProblemSchema>;
+
 export const HEALTH_STATUSES = ["ok", "degraded"] as const;
 export const NODE_REACHABILITIES = ["unknown", "checked"] as const;
 
@@ -211,6 +223,8 @@ export const HealthSchema = z.strictObject({
   problems: z.strictObject({
     invalid_files: z.array(InvalidFileSchema),
     unreachable_nodes: z.array(UnreachableNodeSchema),
+    /** Forges the engine can't use as it is (§8.6); older engines leave it out. */
+    forges: z.array(ForgeProblemSchema).optional(),
   }),
   /** Settings written but not yet in use (§12.5); not a problem. Older engines leave it out. */
   restart_pending: z.array(RestartPendingSchema).optional(),

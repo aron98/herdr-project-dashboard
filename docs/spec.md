@@ -1592,10 +1592,13 @@ which the engine checks now for it (`POST /v1/nodes/check`, readiness
 included, not the last periodic check's): unreachable (herdr-core's reason),
 not ready (each problem), each warning (the workers' agents, their clocks,
 and on each worker a `sandbox = "omac"` profile can run on, what omac runs
-need there, §7.9), or ready. A last line counts the nodes with problems and
-the warnings; with `--json` it prints the findings and the engine's answer
-about the nodes. A node that is unreachable or not ready is a problem. It
-changes nothing.
+need there, §7.9), or ready, and the board's GitHub App, which the engine
+checks now too (`POST /v1/forges/check`, §8.6): its key, and its
+installation and permissions on each project's GitHub repository. A last
+line counts the nodes with problems, the App's problems (when the engine
+checks it) and the warnings of both; with `--json` it prints the findings
+and the engine's answer about the nodes. A node that is unreachable or not
+ready is a problem. It changes nothing.
 
 ---
 
@@ -3488,8 +3491,13 @@ requests come from the App, not from the person's account.
 - **Its private key** lives on the control node only: a file named by
   `[github] private_key_file` (§12.1), mode `0600`, never in the data
   folder or its git history, never sent to a worker. `board doctor` checks
-  that it reads, and that the App is installed on each `pr` project's
-  repository with the permissions above.
+  that it reads and GitHub takes it, and that the App is installed on each
+  project's GitHub repository with the permissions above, through the
+  engine (`POST /v1/forges/check`, §13.3), so the key and its tokens never
+  leave it: a missing installation or required permission is a problem for
+  a `pr` project and a warning for any other; a missing optional
+  permission, and a `pr` project's repository that doesn't allow
+  auto-merge, are warnings.
 - **Tokens:** with the key, the engine signs a JWT and gets an
   installation token for each repository's installation (looked up per
   repository), which lasts an hour; it uses it for its own API calls and
@@ -3497,11 +3505,21 @@ requests come from the App, not from the person's account.
   a token limited to that repository with Contents (and Workflows) write,
   and hands it to the run's node for that `git push` only: in the
   environment of the node runtime's `exec`, read by a one-shot credential
-  helper given on the command line. It is never written to a file, a
+  helper given on the command line (after an empty `credential.helper`,
+  so none of the node's own helpers is asked or stores the token; it
+  answers for `github.com` only). The push goes to the HTTPS address of
+  the project's `repo`, which also decides whether a project uses the App
+  at all, for `board doctor` as for the push (not the clone's `origin`).
+  It never falls back to the node's own credentials: an empty
+  `http.extraHeader`, unscoped and for the whole address, keeps the
+  node's own headers off it; rules for the whole address that map it to
+  itself outdo the node's `url.<base>.insteadOf` and `pushInsteadOf`
+  rewrites, only HTTPS is allowed, and a rewrite git still prefers fails
+  the push with a reason that says so. The token is never written to a file, a
   worktree or the git config, and never put in an agent's environment or
-  terminal. The engine revokes it as soon as the push ends (it would lapse
-  within the hour anyway). Worker nodes need HTTPS access to `github.com`
-  for the push.
+  terminal. The engine revokes it as soon as
+  the push ends (it would lapse within the hour anyway). Worker nodes need
+  HTTPS access to `github.com` for the push.
 - **What that keeps from agents:** an agent in an `omac` sandbox (§7.9)
   can't reach the token at all. An agent without one (a profile with
   `sandbox = "none"`) runs as the same OS user as the `git push`, and can
@@ -3512,12 +3530,16 @@ requests come from the App, not from the person's account.
   The engine narrows this without closing it: the token lives only for the
   push and allows Contents (and Workflows) on one repository only, so it
   can't merge, approve or change settings; and `board doctor` warns about
-  a `pr` project whose base branch has no rule against direct pushes, as
-  far as the App can read the repository's rules. Only a sandbox keeps
+  a `pr` project whose base branch has no rule against direct pushes (a
+  ruleset that requires a pull request or restricts updates, or branch
+  protection that requires reviews, restricts who can push or locks the
+  branch), as far as the App can read the repository's rules; protection
+  it can't read is counted neither way. Only a sandbox keeps
   the token out of an agent's reach: profiles that must not be able to
   push use `sandbox = "omac"`.
 - Creating the App and installing it is the person's step; its setup
-  guide comes with M6.10.
+  guide is [`docs/github-app.md`](github-app.md): the permissions above,
+  where the key goes, the installation and the repository settings.
 
 ---
 
@@ -3973,7 +3995,8 @@ sandbox = "omac"
 message names `pr`. A `[github]` file that can't be read (missing, or
 readable by others than its owner) is a problem `board doctor` and
 `/v1/health` report; the projects that need it then work as `none` with
-that message (§8.5).
+that message (§8.5). For `person_token_file`, the App is still used and
+the person's decisions are posted as the App's comment reviews.
 
 **Precedence:** built-in defaults < global config < project config. Agent
 profiles are replaced as a whole, not merged field by field. The workflow
@@ -4342,6 +4365,7 @@ them as the person would (§14).
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
+| `POST /v1/forges/check` | Human token only: check the board's GitHub App now, for `board doctor` (§8.6) |
 | `GET /v1/settings` / `PATCH` | Human token only: the global settings of `config.toml` / change them (§12.5) |
 | `GET /v1/settings/schema` | Human token only: every setting: where it lives, its type, default, how it takes effect, whether it can be edited and whether it is elevated (§12.5) |
 | `GET /v1/accounts` | The account pool in order: each account's provider, kind, harness, family, mark (until when, why, which run) and running runs, without its `env` values (§7.11) |
@@ -4437,6 +4461,11 @@ with the author `human`:
   an earlier check), and answers as `GET /v1/nodes` when the check has
   ended. A fresh check already running is joined; a periodic check running
   is waited for, and the fresh one follows it (D111).
+- `POST /v1/forges/check` (human token only) takes no body and answers
+  `{ checks: [{ level, message, projects? }] }`, `level` being `ok`,
+  `warning` or `problem`, as `board doctor` prints them (§8.6): without
+  `[github]`, a warning when projects need it, else no checks. It changes
+  nothing, and its answer holds no key or token.
 - `PUT /v1/projects/:slug/workflow` takes `{ workflow, moves? }`: the
   sections of a `workflow.toml` (§6.4) and, optionally, where the tickets of
   deleted states go, as the workflow editor chose (§3.1): an object from a
@@ -4643,8 +4672,8 @@ with the author `human`:
   migration (§4.6), changing requests are a 503 `updating`.
 - The changing endpoints that take the human token refuse a run token
   with a 403 `run_token_refused` unless §13.2 lists them for it; `GET
-  /v1/settings`, `GET /v1/settings/schema` and `POST /v1/nodes/check` are
-  for the human token (or a session) only.
+  /v1/settings`, `GET /v1/settings/schema`, `POST /v1/nodes/check` and
+  `POST /v1/forges/check` are for the human token (or a session) only.
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`: every kind but
@@ -4714,7 +4743,9 @@ reachable workers that aren't ready (§4.3), their `message` starting with
 "not ready:"; `board engine status` and the dev-feed mod show these as
 "not ready", the others as unreachable. `forges` lists a forge the engine
 waits for (a rate limit, with `until`), one that has failed for 10 minutes,
-and `[github]` settings it can't use (§8.5, §8.6).
+and `[github]` settings it can't use (§8.5, §8.6): a `[github]` edit at
+once, its key files as the engine found them at most 10 s before, so that
+the views' polling doesn't look at them each time.
 
 Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the

@@ -31,6 +31,7 @@ request.
 | [`docs/spec.md`](docs/spec.md) | What the product does and how it behaves |
 | [`docs/implementation-plan.md`](docs/implementation-plan.md) | Technology (§1), repository layout (§2), milestones (§3), testing strategy (§4), risks (§5), process (§6) |
 | [`docs/decisions.md`](docs/decisions.md) | Decision log: what was decided, and why |
+| [`docs/github-app.md`](docs/github-app.md) | Setting up the board's GitHub App: permissions, key, installation |
 | [`docs/spikes/`](docs/spikes/README.md) | Results of the M0 spikes (mod HTTP, labels, `hc events`, omac, pulse drawer, relay) |
 | [`.github/rulesets/`](.github/rulesets/README.md) | Branch and tag protection, as applied on GitHub |
 | [`README.md`](README.md) | Overview and development setup |
@@ -61,6 +62,7 @@ The full layout is in the
 | `prompts/` | Built-in prompt templates |
 | `test/fixtures/` | Sample data folders |
 | `test/fake-runtime/` | A fake node runtime (and `hc` binary) for integration tests |
+| `test/fake-github/` | A fake of GitHub's API for the board's GitHub App |
 | `test/docs/` | Tests of the repository's documents (links, commands, paths) |
 | `docs/` | Spec, plan, decisions, spike notes |
 | `.github/` | CI workflow and rulesets |
@@ -154,7 +156,8 @@ The strategy is in the
 - `packages/core`: unit tests for every rule; property tests for file
   round-trips and dependency-order invariants.
 - `packages/engine`: integration tests with a temporary data folder and
-  `test/fake-runtime`. Tests never call the real `hc` or touch
+  `test/fake-runtime` (and `test/fake-github` for GitHub). Tests never
+  call the real `hc` or GitHub, or touch
   `~/.config/herdr-app`, `~/.config/herdr-board` or
   `~/.local/share/herdr-board`.
 - Web board: Playwright, desktop and phone viewports, in Chromium, Firefox
