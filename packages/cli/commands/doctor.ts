@@ -9,8 +9,9 @@
  * profile can run on (omac-herdr 0.5.0 or newer, `board-bridge`), and the
  * board's GitHub App, which the engine checks now too (`POST
  * /v1/forges/check`, §8.6): its key, and its installation and permissions
- * on each project's GitHub repository. It changes nothing. Exits with 1 when something stands in the way of runs: among
- * them a node that is unreachable or not ready.
+ * on each project's GitHub repository. It changes nothing. Exits with 1
+ * when something stands in the way of runs: among them a node that is
+ * unreachable or not ready.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";

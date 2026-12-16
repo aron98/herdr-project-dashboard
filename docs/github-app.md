@@ -7,6 +7,10 @@ You create the App once, give its private key to the engine on the control
 node, and install it on the repositories of your projects. This guide
 walks through it; nothing here is done for you.
 
+Until the `pr` integrate mode arrives (M6.11), the App pushes the branches
+of projects in `push` mode, but their pull requests are still opened by
+`gh` on the run's node, as that node's GitHub user.
+
 The values below (`123456`, `example/dash`, `homelab`) are examples: use
 your own.
 
@@ -95,7 +99,8 @@ When you add a permission to the App later, GitHub asks the account that
 installed it to accept it: open **Settings → Applications → Installed
 GitHub Apps → Configure** for the App and accept the request. Until then
 the installation keeps the old permissions, and `board doctor` says which
-one is missing.
+one is missing. `board doctor` asks GitHub afresh each time, so it shows
+the change as soon as you have accepted it; pushes use it within a minute.
 
 ## 6. Settings of each repository
 
@@ -153,7 +158,12 @@ Among its lines, the App's:
   store nothing. The token is never written to a file, a worktree or the
   git config, never put in an agent's environment or terminal, and is
   revoked as soon as the push ends. Workers need HTTPS access to
-  `github.com`.
+  `github.com`. Afterwards the clone's `origin/board/<KEY>` is moved to
+  what was pushed.
+- The engine keeps an installation it looked up (its id and permissions)
+  for a minute, and looks it up again at once when GitHub refuses a token
+  for it, so a permission you give or an App you install again is taken up
+  without a restart.
 - The key never leaves the engine: `board doctor` asks the engine to check
   the App (`POST /v1/forges/check`), and the answer holds no key or token.
 
