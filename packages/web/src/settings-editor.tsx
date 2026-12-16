@@ -669,7 +669,12 @@ function ConflictView({ editor }: { editor: SettingsEditor }) {
 function ReviewSheet({ editor }: { editor: SettingsEditor }) {
   const sheet = editor.sheet;
   const first = useRef<HTMLButtonElement>(null);
-  useEffect(() => first.current?.focus(), []);
+  // The first button takes the focus when the sheet opens, and again when it
+  // turns from the confirmation into the change.
+  const kind = sheet?.kind;
+  useEffect(() => {
+    if (kind !== undefined) first.current?.focus();
+  }, [kind]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") editor.closeSheet();
