@@ -113,6 +113,28 @@ describe("nodeRows", () => {
     expect(rows[0]?.roles).toBe("control, worker");
     expect(rows[1]?.message).toBe("machine gpu is unreachable: run hc machine add");
   });
+
+  test("a node being checked, one not ready, and one herdr-core doesn't know", () => {
+    const rows = nodeRows({
+      checked_at: NOW.toISOString(),
+      running_agents_error: null,
+      nodes: [
+        node({ node: "gpu-box", check_pending: true, reachable: false, state: "unknown" }),
+        node({ node: "server", ready: false, problems: ["not ready: no git"], warnings: ["old"] }),
+        node({ node: "homelab", reachable: false, state: "unknown", runtime: "homelab" }),
+      ],
+    });
+    expect(rows.map((r) => [r.node, r.tone, r.state])).toEqual([
+      ["gpu-box", "warn", "checking…"],
+      ["server", "warn", "Connected, not ready"],
+      ["homelab", "bad", "Unknown to herdr-core"],
+    ]);
+    expect(rows[0]?.hint).toBeNull();
+    expect(rows[1]?.problems).toEqual(["not ready: no git", "old"]);
+    expect(rows[2]?.hint).toBe(
+      "Run hc machine add homelab on the control node to add it to herdr-core.",
+    );
+  });
 });
 
 test("when: today, yesterday, a date, another year", () => {
