@@ -19,6 +19,8 @@ export interface Asker {
   text(question: string, fallback?: string): Promise<string | undefined>;
   /** What was left to do by hand, in order. */
   readonly todo: string[];
+  /** `--yes`: agree to every change, and ask for no text either. */
+  readonly yes: boolean;
 }
 
 export function askerFor(context: CliContext, yes: boolean): Asker {
@@ -34,6 +36,7 @@ export function askerFor(context: CliContext, yes: boolean): Asker {
   return {
     say,
     todo,
+    yes,
     async confirm(question, what, byHand) {
       if (what !== undefined) say(indent(what));
       if (yes || (await ask(question)) === true) return true;
