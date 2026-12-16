@@ -3447,11 +3447,15 @@ requests come from the App, not from the person's account.
   environment of the node runtime's `exec`, read by a one-shot credential
   helper given on the command line (after an empty `credential.helper`,
   so none of the node's own helpers is asked or stores the token; it
-  answers for `github.com` only). The push never falls back to the node's
-  own credentials: rules for the whole address that map it to itself
-  outdo the node's `url.<base>.insteadOf` and `pushInsteadOf` rewrites,
-  only HTTPS is allowed, and a rewrite git still prefers fails the push
-  with a reason that says so. The token is never written to a file, a
+  answers for `github.com` only). The push goes to the HTTPS address of
+  the project's `repo`, which also decides whether a project uses the App
+  at all, for `board doctor` as for the push (not the clone's `origin`).
+  It never falls back to the node's own credentials: an empty
+  `http.extraHeader`, unscoped and for the whole address, keeps the
+  node's own headers off it; rules for the whole address that map it to
+  itself outdo the node's `url.<base>.insteadOf` and `pushInsteadOf`
+  rewrites, only HTTPS is allowed, and a rewrite git still prefers fails
+  the push with a reason that says so. The token is never written to a file, a
   worktree or the git config, and never put in an agent's environment or
   terminal. The engine revokes it as soon as
   the push ends (it would lapse within the hour anyway). Worker nodes need

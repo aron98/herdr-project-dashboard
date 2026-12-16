@@ -156,18 +156,22 @@ Among its lines, the App's:
   ends.
 - For each push it gets a **token for that push only**: one repository,
   Contents write (and Workflows write when the App has it). The run's node
-  runs `git push` to the repository's HTTPS address with the token in that
-  one command's environment, which a credential helper given on the
-  command line reads; the node's own credential helpers aren't asked and
-  store nothing. The push never uses the node's own credentials: a
-  `url.<base>.insteadOf` or `pushInsteadOf` in the node's git config
-  (such as one that sends `https://github.com/` to SSH) is outdone for
-  that push, and one git still prefers (a `pushInsteadOf` of the whole
-  address) fails it, saying so: remove or narrow that rule on the node. The token is never written to a file, a worktree or the
-  git config, never put in an agent's environment or terminal, and is
-  revoked as soon as the push ends. Workers need HTTPS access to
-  `github.com`. Afterwards the clone's `origin/board/<KEY>` is moved to
-  what was pushed.
+  runs `git push` to the HTTPS address of the project's `repo` (the
+  repository `board doctor` checks, whatever the clone's `origin` is) with
+  the token in that one command's environment, which a credential helper
+  given on the command line reads; the node's own credential helpers
+  aren't asked and store nothing. The push never uses the node's own
+  credentials: an `http.extraHeader` in the node's git config (such as an
+  `AUTHORIZATION` header a CI checkout leaves) isn't sent, a
+  `url.<base>.insteadOf` or `pushInsteadOf` (such as one that sends
+  `https://github.com/` to SSH) is outdone for that push, and one git
+  still prefers (a `pushInsteadOf` of the whole address) fails it, saying
+  so: remove or narrow that rule on the node. The token is never written
+  to a file, a worktree or the git config, never put in an agent's
+  environment or terminal, and is revoked as soon as the push ends.
+  Workers need HTTPS access to `github.com`. Afterwards the clone's
+  `origin/board/<KEY>` is moved to what was pushed, when `origin` is that
+  repository.
 - The engine keeps an installation it looked up (its id and permissions)
   for a minute, and looks it up again at once when GitHub refuses a token
   for it, so a permission you give or an App you install again is taken up
