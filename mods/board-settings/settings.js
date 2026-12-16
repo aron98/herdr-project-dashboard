@@ -1016,6 +1016,43 @@ export function rebaseOnConflict(editor, conflict) {
 }
 
 /**
+ * @typedef {{ action: "resend"; sent: SettingsEditor; current: SettingsEditor | undefined }
+ *   | { action: "keep-changing"; current: SettingsEditor | undefined }
+ *   | { action: "conflict" }} ConflictStep
+ */
+
+/**
+ * What a write (or a dry run) does when the engine refuses it with a
+ * `settings_conflict` (D117):
+ *
+ * - `conflict`: a setting being sent changed elsewhere too; the person
+ *   settles it in the conflict view.
+ * - `resend`: none did, and resends are left: `sent` goes again on the new
+ *   version, and the editor (`current`, which may hold edits typed since)
+ *   follows the new version too.
+ * - `keep-changing`: none did, but the resends are used up: the editor
+ *   follows the new version and the person is told the settings keep
+ *   changing.
+ *
+ * @param {{
+ *   attempt: number;
+ *   sent: SettingsEditor;
+ *   current: SettingsEditor | undefined;
+ *   conflict: { version: string | null; settings: Record<string, unknown> };
+ * }} s `attempt` counts from 0; `current` is the editor now (`sent` for a dry run).
+ * @returns {ConflictStep}
+ */
+export function onConflict({ attempt, sent, current, conflict }) {
+  const resent = rebaseOnConflict(sent, conflict);
+  if (resent.conflicts.length > 0) return { action: "conflict" };
+  let followed = current;
+  if (current === sent) followed = resent;
+  else if (current !== undefined) followed = rebaseOnConflict(current, conflict);
+  if (attempt < RESENDS - 1) return { action: "resend", sent: resent, current: followed };
+  return { action: "keep-changing", current: followed };
+}
+
+/**
  * The editor after a save: the file as the engine wrote it, with what was
  * typed while the write was on its way kept on top of it.
  *

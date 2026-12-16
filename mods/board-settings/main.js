@@ -60,6 +60,7 @@ import {
   namedFields,
   nodeNames,
   nodeStatus,
+  onConflict,
   otherProblems,
   overrideProfile,
   ownTab,
@@ -332,7 +333,10 @@ export default class SettingsViewMod extends View {
    * version is its file: otherwise no line is shown.
    */
   async readFiles() {
-    const url = this.client.config?.url ?? this.client.state.url;
+    // Until the client has its config, which engine it reaches isn't known:
+    // nothing is read (and no missing text is kept for the version).
+    const url = this.client.config?.url;
+    if (url === undefined) return;
     for (const editor of Object.values(this.editors)) {
       const { file, version } = editor.base;
       if (file === undefined || this.texts[file]?.version === version) continue;
@@ -538,17 +542,41 @@ export default class SettingsViewMod extends View {
           if (refusal.kind === "conflict") {
             // Changed elsewhere, but none of the edited settings: check the
             // same change on the new version without asking (D117).
-            const rebased = rebaseOnConflict(current, refusal);
-            if (rebased.conflicts.length === 0 && attempt < RESENDS - 1) {
-              this.editors[key] = rebased;
+            const step = onConflict({ attempt, sent: current, current, conflict: refusal });
+            if (step.action === "resend") {
+              this.editors[key] = step.sent;
               continue;
+            }
+            if (step.action === "keep-changing") {
+              this.keepChanging(key, step.current, cx);
+              break;
             }
           }
           this.refused(key, refusal, cx);
           answered = true;
         }
       }
-      if (!answered) this.notice = { text: KEEP_CHANGING_TEXT, error: true };
+      cx.notify();
+    });
+  }
+
+  /**
+   * The file kept changing elsewhere through every resend (D117): the
+   * editor follows its newest version, and the review closes, so **Review**
+   * checks the change afresh instead of waiting on a check that isn't coming.
+   *
+   * @param {string} key
+   * @param {SettingsEditor | undefined} editor The editor on the newest version.
+   */
+  keepChanging(key, editor, cx) {
+    const state = this.fileState(key);
+    if (editor !== undefined) this.editors[key] = editor;
+    state.preview = null;
+    state.reviewing = false;
+    this.notice = { text: KEEP_CHANGING_TEXT, error: true };
+    cx.spawn(async (cx) => {
+      await (key === "global" ? this.settings.reload() : this.project.reload());
+      this.sync();
       cx.notify();
     });
   }
@@ -647,15 +675,21 @@ export default class SettingsViewMod extends View {
           if (refusal.kind === "conflict") {
             // Changed elsewhere, but none of the settings being saved: the
             // same change goes on the new version without asking (D117).
-            const resent = rebaseOnConflict(sent, refusal);
-            if (resent.conflicts.length === 0 && attempt < RESENDS - 1) {
-              const current = this.editors[key];
-              if (current !== undefined) this.editors[key] = rebaseOnConflict(current, refusal);
-              sent = resent;
+            const step = onConflict({
+              attempt,
+              sent,
+              current: this.editors[key],
+              conflict: refusal,
+            });
+            if (step.action === "resend") {
+              if (step.current !== undefined) this.editors[key] = step.current;
+              sent = step.sent;
               continue;
             }
-            if (resent.conflicts.length === 0) {
-              this.notice = { text: KEEP_CHANGING_TEXT, error: true };
+            if (step.action === "keep-changing") {
+              state.saving = false;
+              this.keepChanging(key, step.current, cx);
+              break;
             }
           }
           state.saving = false;

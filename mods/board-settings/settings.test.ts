@@ -37,6 +37,7 @@ import {
   namedFields,
   nodeNames,
   nodeStatus,
+  onConflict,
   otherProblems,
   overrideProfile,
   ownTab,
@@ -48,6 +49,7 @@ import {
   profileOf,
   projectBelow,
   projectPath,
+  RESENDS,
   readRefusal,
   rebase,
   rebaseOnConflict,
@@ -639,6 +641,71 @@ describe("saving", () => {
     expect(writeBody(quiet)).toEqual({ patch: { max_agents: 5 }, version: "v2" });
     const loud = rebaseOnConflict(editor, { version: "v3", settings: { max_agents: 4 } });
     expect(loud.conflicts).toEqual([{ setting: "max_agents", mine: 5, theirs: 4 }]);
+  });
+});
+
+describe("a conflict on writing (D117)", () => {
+  const base = view({ max_agents: 3, review: { max_rounds: 3 } });
+  const elsewhere = { version: "v2", settings: { max_agents: 3, review: { max_rounds: 3 }, x: 1 } };
+
+  test("a conflict in settings nobody edits goes again on the new version", () => {
+    const sent = setSetting(createEditor("global", base), "max_agents", 5);
+    const step = onConflict({ attempt: 0, sent, current: sent, conflict: elsewhere });
+    if (step.action !== "resend") throw new Error(`expected a resend, got ${step.action}`);
+    expect(writeBody(step.sent)).toEqual({ patch: { max_agents: 5 }, version: "v2" });
+    // A dry run: the editor is what was sent.
+    expect(step.current).toBe(step.sent);
+  });
+
+  test("while saving, the editor (with what was typed since) follows the new version", () => {
+    const sent = setSetting(createEditor("global", base), "max_agents", 5);
+    const current = setSetting(sent, "review.max_rounds", 4);
+    const step = onConflict({ attempt: 1, sent, current, conflict: elsewhere });
+    if (step.action !== "resend") throw new Error(`expected a resend, got ${step.action}`);
+    expect(writeBody(step.sent)).toEqual({ patch: { max_agents: 5 }, version: "v2" });
+    expect(step.current?.base.version).toBe("v2");
+    expect(step.current?.conflicts).toEqual([]);
+    expect(buildPatch(step.current as NonNullable<typeof step.current>)).toEqual({
+      max_agents: 5,
+      review: { max_rounds: 4 },
+    });
+    // No editor any more (the page closed): nothing follows.
+    const gone = onConflict({ attempt: 1, sent, current: undefined, conflict: elsewhere });
+    expect(gone).toMatchObject({ action: "resend", current: undefined });
+  });
+
+  test("after the last resend the settings keep changing: no resend, the editor follows", () => {
+    const sent = setSetting(createEditor("global", base), "max_agents", 5);
+    for (let attempt = 0; attempt < RESENDS - 1; attempt++) {
+      expect(onConflict({ attempt, sent, current: sent, conflict: elsewhere }).action).toBe(
+        "resend",
+      );
+    }
+    const step = onConflict({ attempt: RESENDS - 1, sent, current: sent, conflict: elsewhere });
+    if (step.action !== "keep-changing")
+      throw new Error(`expected keep-changing, got ${step.action}`);
+    expect(step.current?.base.version).toBe("v2");
+    expect(buildPatch(step.current as NonNullable<typeof step.current>)).toEqual({ max_agents: 5 });
+  });
+
+  test("a setting being sent changed elsewhere too: a conflict, at any attempt", () => {
+    const sent = setSetting(createEditor("global", base), "max_agents", 5);
+    const loud = { version: "v3", settings: { max_agents: 4 } };
+    for (const attempt of [0, RESENDS - 1]) {
+      expect(onConflict({ attempt, sent, current: sent, conflict: loud })).toEqual({
+        action: "conflict",
+      });
+    }
+    // Only an edit typed while saving conflicts: what was sent still goes again.
+    const current = setSetting(sent, "review.max_rounds", 4);
+    const step = onConflict({
+      attempt: 0,
+      sent,
+      current,
+      conflict: { version: "v4", settings: { max_agents: 3, review: { max_rounds: 6 } } },
+    });
+    expect(step.action).toBe("resend");
+    if (step.action === "resend") expect(step.current?.conflicts.length).toBe(1);
   });
 });
 
