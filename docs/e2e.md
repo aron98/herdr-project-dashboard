@@ -919,6 +919,21 @@ and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
       still used omac: after the switch, `board run restart` answers
       `needs_sandbox` and nothing starts. Screenshots
       attached. `[M16-c]`
+- [ ] With the implementer back on omac and only the reviewer switched to
+      `sandbox = "none"`: config validation warns that the scratch
+      project runs unsandboxed, naming the reviewer profile; pre-approving
+      a set with `skills` is rejected; the project's settings, the ticket's
+      Details and the `elevation` item of a ticket asking for `net-extra`
+      say "runs unsandboxed" with the reviewer profile, the item offers
+      only Refuse, and `board permissions approve` answers
+      `needs_sandbox`. A test the implementer commits that writes a marker
+      into the clone's `.git/hooks/` does write it when that reviewer runs
+      the tests, as the spec says. Screenshots attached. `[M16-c]`
+- [ ] With `core.hooksPath = .husky` in the clone's own config (as husky
+      writes it), a hook in `.husky/`, and a `core.pager` there too, the
+      next preparation, merge and push run and the hook's marker isn't
+      written; `core.gitProxy` in the clone's config is refused with an
+      `error` item naming it. `[M16-c]`
 
 ## M17: Account pool and model routing
 
