@@ -8,15 +8,20 @@
  * as the control node's login through the tunnel does.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { parseGlobalConfig } from "@herdr-board/core";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 import { PATH_LINE, tunnelPort } from "./setup/files.ts";
 
-/** `hc machine <op>` fails when `~/.hc-fail-<op>` exists. */
+/**
+ * `hc machine <op>` fails when `~/.hc-fail-<op>` exists. A target with a port
+ * is listed as `ssh://user@host:port`, as herdr-core spells it. With
+ * `~/.hc-same-core` naming a machine, adding any target is refused as that
+ * core (every target reaches the same herdr-core).
+ */
 const HC = `#!/bin/sh
 names="$HOME/.hc-names"
 case "$1" in
@@ -25,7 +30,12 @@ case "$1" in
     if [ -f "$HOME/.hc-fail-$2" ]; then echo "hc: $2 failed" >&2; exit 1; fi
     case "$2" in
       ls) printf '{"machines":['; sep=""; [ -f "$names" ] && while read -r n t; do printf '%s{"name":"%s","target":"%s"}' "$sep" "$n" "$t"; sep=","; done < "$names"; echo ']}' ;;
-      add) echo "$*" >> "$HOME/.hc-log"; echo "$4 $5" >> "$names" ;;
+      add)
+        if [ -f "$HOME/.hc-same-core" ] && grep -q "^$(cat "$HOME/.hc-same-core") " "$names" 2>/dev/null; then
+          echo "that core is already added as $(cat "$HOME/.hc-same-core")" >&2; exit 1
+        fi
+        echo "$*" >> "$HOME/.hc-log"
+        case "$5" in *:*) echo "$4 ssh://$5" >> "$names" ;; *) echo "$4 $5" >> "$names" ;; esac ;;
       rm) echo "$*" >> "$HOME/.hc-log"; grep -v "^$3 " "$names" > "$names.new"; mv "$names.new" "$names" ;;
       rename) echo "$*" >> "$HOME/.hc-log"; sed "s/^$3 /$4 /" "$names" > "$names.new"; mv "$names.new" "$names" ;;
     esac ;;
@@ -54,10 +64,16 @@ const LOG = (name: string) => `#!/bin/sh\necho "$*" >> "$HOME/.${name}-log"\n`;
 
 /**
  * ssh: logs, and a login with -p and accept-new adds `[127.0.0.1]:<port>` to
- * known_hosts, or fails when `~/.ssh-fails` exists.
+ * known_hosts, or fails when `~/.ssh-fails` exists. A host listed in
+ * `~/.ssh-unresolvable` can't be resolved.
  */
 const SSH = (hostKey: string) => `#!/bin/sh
 echo "$*" >> "$HOME/.ssh-log"
+host=""; prev=""
+for a in "$@"; do [ "$prev" = "--" ] && host="$a"; prev="$a"; done
+if [ -n "$host" ] && grep -qxF "$host" "$HOME/.ssh-unresolvable" 2>/dev/null; then
+  echo "ssh: Could not resolve hostname $host: Name or service not known" >&2; exit 255
+fi
 case " $* " in
   *StrictHostKeyChecking=accept-new*)
     port=""; prev=""
@@ -78,6 +94,8 @@ case "$1" in -s) echo Linux ;; *) PATH=/usr/bin:/bin exec uname "$@" ;; esac
 
 let root: string;
 let worker: string;
+/** The home `--ssh gpu-box` reaches: the worker's, unless a test gives it its own. */
+let remote: string;
 let control: string;
 let configDir: string;
 let fakeBin: string;
@@ -86,6 +104,7 @@ let boardBin: string;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "board-add-"));
   worker = join(root, "worker");
+  remote = worker;
   control = join(root, "control");
   configDir = join(worker, ".config", "herdr-board");
   fakeBin = join(root, "bin");
@@ -168,13 +187,28 @@ function runIn(home: string, input: string | undefined, ssh = false): ExecResult
   };
 }
 
+/** Answers git's identity; any other question gets no answer (its default). */
+const defaultPrompt = (q: string) =>
+  q.startsWith("git on") ? "Dev Agent <agent@example.com>" : undefined;
+
 async function add(
   args: string[],
   answer: (question: string) => boolean | undefined = () => true,
   options: string[] = [],
+  prompt: (question: string) => string | undefined = defaultPrompt,
+) {
+  return board([...options, "nodes", "add", ...args], answer, prompt);
+}
+
+async function board(
+  argv: string[],
+  answer: (question: string) => boolean | undefined = () => true,
+  prompt: (question: string) => string | undefined = defaultPrompt,
+  extra: { platform?: string; fetch?: typeof fetch } = {},
 ) {
   const out: string[] = [];
   const asked: string[] = [];
+  const prompted: string[] = [];
   const exec = async (
     argv: readonly string[],
     opts: { input?: string } = {},
@@ -183,10 +217,10 @@ async function add(
     if (argv[0] === "scp") {
       const [from, to] = argv.slice(-2) as [string, string];
       expect(to.startsWith("gpu-box:")).toBe(true);
-      await Bun.write(join(worker, to.slice("gpu-box:".length)), Bun.file(from));
+      await Bun.write(join(remote, to.slice("gpu-box:".length)), Bun.file(from));
       return { code: 0, stdout: "", stderr: "" };
     }
-    if (argv.at(-3) === "gpu-box") return runIn(worker, opts.input, true);
+    if (argv.at(-3) === "gpu-box") return runIn(remote, opts.input, true);
     expect(argv).toEqual([
       "ssh",
       "-o",
@@ -199,24 +233,69 @@ async function add(
     ]);
     return runIn(control, opts.input, true);
   };
-  const code = await main([...options, "nodes", "add", ...args], {
+  const code = await main(argv, {
     home: worker,
     configDir,
     env: {},
     out: (t) => out.push(t),
     err: (t) => out.push(`err: ${t}`),
     exec,
-    platform: "linux",
+    platform: extra.platform ?? "linux",
     ask: async (q) => {
       asked.push(q);
       return answer(q);
     },
-    prompt: async () => "Dev Agent <agent@example.com>",
+    prompt: async (q) => {
+      prompted.push(q);
+      return prompt(q);
+    },
+    ...(extra.fetch ? { fetch: extra.fetch } : {}),
   });
-  return { code, out, asked };
+  return { code, out, asked, prompted };
 }
 
 const read = (path: string) => readFile(path, "utf8").catch(() => "");
+
+async function script(path: string, text: string) {
+  await writeFile(path, text);
+  await chmod(path, 0o755);
+}
+
+/** gpu-box in a home of its own, with herdr-core and an Ubuntu-like .bashrc. */
+async function ownRemote() {
+  remote = join(root, "gpu-box");
+  await mkdir(join(remote, ".local", "bin"), { recursive: true });
+  await script(join(remote, ".local", "bin", "hc"), HC);
+  await writeFile(
+    join(remote, ".bashrc"),
+    "case $- in *i*) ;; *) return;; esac\nalias ll='ls -l'\n",
+  );
+}
+
+/** Every file under the homes, but the fakes' logs, with its text. */
+async function snapshot(): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  const walk = async (dir: string) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) await walk(path);
+      else if (!entry.name.endsWith("-log")) {
+        files[relative(root, path)] = `${(await stat(path)).mode} ${await read(path)}`;
+      }
+    }
+  };
+  for (const home of new Set([worker, remote, control])) await walk(home);
+  return files;
+}
+
+/** The engine on homelab answers this machine's token (board setup's check that it is installed). */
+async function engineInstalled(): Promise<typeof fetch> {
+  await writeFile(join(configDir, "token"), "secret\n");
+  return (async () => Response.json({})) as unknown as typeof fetch;
+}
+
+const PROXY =
+  'sh -c "aws ssm start-session --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p"';
 
 describe("board nodes add --tunnel", () => {
   test("readies the worker, sets up the tunnel and adds it to the control node, asking each time", async () => {
@@ -535,7 +614,7 @@ describe("board nodes add --tunnel", () => {
     // The new target first, under a temporary name; then the old one goes.
     const replaced = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
     expect(replaced.code).toBe(0);
-    expect(await read(join(control, ".hc-names"))).toBe(`gpu-box ${tunnelTarget}\n`);
+    expect(await read(join(control, ".hc-names"))).toBe(`gpu-box ssh://${tunnelTarget}\n`);
     expect((await read(join(control, ".hc-log"))).trim().split("\n").slice(-3)).toEqual([
       `machine add --name gpu-box-board-new ${tunnelTarget}`,
       "machine rm gpu-box",
@@ -571,7 +650,7 @@ describe("board nodes add --tunnel", () => {
         `herdr-core there knows the worker twice, as gpu-box (gpu-box) and gpu-box-board-new (${target()}); to finish: hc machine rm 'gpu-box' && hc machine rename 'gpu-box-board-new' 'gpu-box'`,
       );
       expect(await read(join(control, ".hc-names"))).toBe(
-        `gpu-box gpu-box\ngpu-box-board-new ${target()}\n`,
+        `gpu-box gpu-box\ngpu-box-board-new ssh://${target()}\n`,
       );
     });
 
@@ -580,7 +659,7 @@ describe("board nodes add --tunnel", () => {
       expect(text).toContain(
         `herdr-core there has forgotten gpu-box (gpu-box) and knows the worker only as gpu-box-board-new (${target()}); to finish: hc machine rename 'gpu-box-board-new' 'gpu-box'`,
       );
-      expect(await read(join(control, ".hc-names"))).toBe(`gpu-box-board-new ${target()}\n`);
+      expect(await read(join(control, ".hc-names"))).toBe(`gpu-box-board-new ssh://${target()}\n`);
 
       // A rerun clears the temporary machine first, and finishes.
       await rm(join(control, ".hc-fail-rename"));
@@ -590,7 +669,7 @@ describe("board nodes add --tunnel", () => {
       );
       const again = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
       expect(again.code).toBe(0);
-      expect(await read(join(control, ".hc-names"))).toBe(`gpu-box ${target()}\n`);
+      expect(await read(join(control, ".hc-names"))).toBe(`gpu-box ssh://${target()}\n`);
     });
   });
 
@@ -635,6 +714,277 @@ describe("board nodes add --tunnel", () => {
     expect(stale.asked).toContain(
       "Replace [nodes.gpu-box] in ~/.config/herdr-board/config.toml on homelab?",
     );
+  });
+
+  test("a worker that can't reach the control node by its name here is asked how it does, and checked before its unit is written", async () => {
+    await ownRemote();
+    await writeFile(join(remote, ".ssh-unresolvable"), "homelab\n");
+    const unitPath = join(remote, ".config", "systemd", "user", "board-tunnel-engine.service");
+    const route = (q: string) =>
+      q.startsWith("How does gpu-box reach the control node")
+        ? q.includes("[homelab]")
+          ? undefined // the default: the name the control node has here
+          : "ubuntu@i-0123456789abcdef0"
+        : q.startsWith("A ProxyCommand")
+          ? PROXY
+          : defaultPrompt(q);
+    const t = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin],
+      () => true,
+      [],
+      route,
+    );
+    expect(t.code).toBe(0);
+    const text = t.out.join("\n");
+    expect(text).toContain(
+      "gpu-box can't log in to the control node as homelab (ssh: Could not resolve hostname homelab: Name or service not known), so the tunnel's service isn't written.",
+    );
+    expect(t.prompted.filter((q) => q.startsWith("How does gpu-box"))).toEqual([
+      "How does gpu-box reach the control node over SSH? A host or user@host it resolves, or a Host from its ~/.ssh/config [homelab]:",
+      "How does gpu-box reach the control node over SSH? A host or user@host it resolves, or a Host from its ~/.ssh/config (empty to stop):",
+    ]);
+    expect(t.asked.filter((q) => q.startsWith("Log in once"))).toHaveLength(2);
+    const unit = await read(unitPath);
+    expect(unit).toContain(
+      `-o "ProxyCommand=sh -c \\"aws ssm start-session --target %%h --document-name AWS-StartSSHSession --parameters portNumber=%%p\\"" -L 127.0.0.1:7317:127.0.0.1:7317 -R 127.0.0.1:${tunnelPort("gpu-box")}:127.0.0.1:22 -- ubuntu@i-0123456789abcdef0\n`,
+    );
+    // The login that checked the route, with its ProxyCommand.
+    expect(await read(join(remote, ".ssh-log"))).toContain(
+      `ConnectTimeout=20 -o ProxyCommand=${PROXY} -- ubuntu@i-0123456789abcdef0 true`,
+    );
+    expect(await read(join(control, ".hc-log"))).toContain("machine add --name gpu-box");
+    expect(text).toContain("\nDone. Check it with: board doctor");
+
+    // Again: the route is the unit's; nothing is asked.
+    const before = await snapshot();
+    const again = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin],
+      () => true,
+      [],
+      route,
+    );
+    expect(again.code).toBe(0);
+    expect(again.asked).toEqual([]);
+    expect(again.prompted).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+
+    // Again, the unit's route broken since: the login is checked, and the
+    // rerun says so and how to fix it, still asking nothing and changing nothing.
+    await writeFile(join(remote, ".ssh-unresolvable"), "ubuntu@i-0123456789abcdef0\n");
+    const unchanged = await snapshot();
+    const broken = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin],
+      () => true,
+      [],
+      route,
+    );
+    expect(broken.asked).toEqual([]);
+    expect(broken.prompted).toEqual([]);
+    const said = broken.out.join("\n");
+    expect(said).toContain(
+      "is this tunnel already, but gpu-box can't log in to the control node as ubuntu@i-0123456789abcdef0",
+    );
+    expect(said).toContain(
+      "on gpu-box: make ssh reach the control node as ubuntu@i-0123456789abcdef0, or run board nodes add again with --tunnel-host and --tunnel-proxy",
+    );
+    expect(await snapshot()).toEqual(unchanged);
+  });
+
+  test("--yes asks for no route: one that doesn't work points at --tunnel-host and --tunnel-proxy", async () => {
+    await ownRemote();
+    await writeFile(join(remote, ".ssh-unresolvable"), "homelab\n");
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin, "--yes"]);
+    expect(t.prompted.filter((q) => q.startsWith("How does") || q.startsWith("A Proxy"))).toEqual(
+      [],
+    );
+    const text = t.out.join("\n");
+    expect(text).toContain("gpu-box can't log in to the control node as homelab");
+    expect(text).toContain(
+      "--yes doesn't ask how gpu-box reaches the control node; pass --tunnel-host (and --tunnel-proxy if it needs a ProxyCommand).",
+    );
+    expect(
+      await Bun.file(
+        join(remote, ".config", "systemd", "user", "board-tunnel-engine.service"),
+      ).exists(),
+    ).toBe(false);
+    expect(await read(join(control, ".hc-log"))).toBe("");
+  });
+
+  test("a route that doesn't work and no other: no unit, nothing added to the control node, left to do", async () => {
+    await ownRemote();
+    await writeFile(join(remote, ".ssh-unresolvable"), "homelab\n");
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(t.code).toBe(0);
+    expect(
+      await Bun.file(
+        join(remote, ".config", "systemd", "user", "board-tunnel-engine.service"),
+      ).exists(),
+    ).toBe(false);
+    expect(await read(join(remote, ".systemctl-log"))).toBe("");
+    expect(await read(join(control, ".hc-log"))).toBe("");
+    const text = t.out.join("\n");
+    expect(text).toContain(
+      "on gpu-box: make ssh reach the control node (a host it resolves, a Host in its ~/.ssh/config, or --tunnel-host and --tunnel-proxy), then run board nodes add again",
+    );
+    expect(text).toContain(
+      "The tunnel isn't complete, so gpu-box isn't added to the control node yet",
+    );
+
+    // --tunnel-host and --tunnel-proxy give the route without asking.
+    const given = await add([
+      "gpu-box",
+      "--ssh",
+      "gpu-box",
+      "--tunnel",
+      "--tunnel-host",
+      "ubuntu@i-0123456789abcdef0",
+      "--tunnel-proxy",
+      PROXY,
+      "--bin",
+      boardBin,
+    ]);
+    expect(given.code).toBe(0);
+    expect(given.prompted.some((q) => q.startsWith("How does"))).toBe(false);
+    expect(
+      await read(join(remote, ".config", "systemd", "user", "board-tunnel-engine.service")),
+    ).toContain("-- ubuntu@i-0123456789abcdef0\n");
+    expect(await read(join(control, ".hc-log"))).toContain("machine add --name gpu-box");
+    expect((await add(["gpu-box", "--tunnel", "--tunnel-proxy", "a\nb"])).code).toBe(2);
+  });
+
+  test("a machine whose herdr-core hc knows already: forgotten, then added at the new target", async () => {
+    await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    await writeFile(join(control, ".hc-same-core"), "gpu-box");
+    const target = `${USER}@127.0.0.1:${tunnelPort("gpu-box")}`;
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(t.code).toBe(0);
+    expect(t.asked).toContain("Replace gpu-box in the control node's herdr-core?");
+    expect(await read(join(control, ".hc-names"))).toBe(`gpu-box ssh://${target}\n`);
+    expect((await read(join(control, ".hc-log"))).trim().split("\n").slice(-2)).toEqual([
+      "machine rm gpu-box",
+      `machine add --name gpu-box ${target}`,
+    ]);
+    expect(t.out.join("\n")).toContain(
+      `herdr-core on the control node reaches gpu-box as ${target}.`,
+    );
+    // Again: hc's ssh:// spelling of the same target is no change.
+    const again = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(again.asked).toEqual([]);
+
+    // The new target can't be added after the old one is forgotten: the old one comes back.
+    await rm(join(control, ".hc-same-core"));
+    await add(["build-vm", "--ssh", "gpu-box", "--bin", boardBin]);
+    await writeFile(join(control, ".hc-same-core"), "build-vm");
+    await writeFile(join(fakeBin, "sleep"), "#!/bin/sh\n");
+    await chmod(join(fakeBin, "sleep"), 0o755);
+    const hc = join(control, ".local", "bin", "hc");
+    await script(
+      hc,
+      HC.replace(
+        'echo "$*" >> "$HOME/.hc-log"\n        case "$5"',
+        '[ "$5" = gpu-box ] || { echo "hc: unreachable" >&2; exit 1; }\n        echo "$*" >> "$HOME/.hc-log"\n        case "$5"',
+      ),
+    );
+    const failed = await add([
+      "build-vm",
+      "--ssh",
+      "gpu-box",
+      "--tunnel",
+      "--port",
+      "21000",
+      "--bin",
+      boardBin,
+    ]);
+    expect(failed.code).toBe(1);
+    expect(failed.out.join("\n")).toContain("herdr-core there reaches build-vm as gpu-box again");
+    expect(await read(join(control, ".hc-names"))).toContain("build-vm gpu-box\n");
+  });
+
+  test("a machine that is both client and worker, and a worker added from it: reruns ask nothing and change nothing", async () => {
+    await ownRemote();
+    await writeFile(join(remote, ".ssh-unresolvable"), "homelab\n");
+    const fetch = await engineInstalled();
+    const setup = () =>
+      board(["setup", "--engine", "homelab", "--reach", "tunnel"], () => true, defaultPrompt, {
+        fetch,
+      });
+    const route = (q: string) =>
+      q.startsWith("How does gpu-box")
+        ? "ubuntu@i-0123456789abcdef0"
+        : q.startsWith("A ProxyCommand")
+          ? PROXY
+          : defaultPrompt(q);
+    expect((await setup()).code).toBe(0);
+    expect((await add(["laptop", "--tunnel", "--bin", boardBin])).code).toBe(0);
+    expect(
+      (
+        await add(
+          ["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin],
+          () => true,
+          [],
+          route,
+        )
+      ).code,
+    ).toBe(0);
+
+    // One line for this machine's key, the worker's, which reaches the engine too.
+    const keys = (await read(join(control, ".ssh", "authorized_keys"))).trim().split("\n");
+    const laptop = tunnelPort("laptop");
+    const gpu = tunnelPort("gpu-box");
+    expect(laptop).not.toBe(gpu);
+    expect(keys.filter((l) => l.includes(`permitlisten="127.0.0.1:${laptop}"`))).toHaveLength(1);
+    expect(keys.filter((l) => l.includes(`permitlisten="127.0.0.1:${gpu}"`))).toHaveLength(1);
+    expect(keys.some((l) => l.includes('permitlisten="127.0.0.1:1"'))).toBe(false);
+
+    const before = await snapshot();
+    for (const rerun of [
+      setup,
+      () => add(["laptop", "--tunnel", "--bin", boardBin]),
+      () =>
+        add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin], () => true, [], route),
+      setup,
+    ]) {
+      const t = await rerun();
+      expect(t.code).toBe(0);
+      expect(t.asked).toEqual([]);
+      expect(t.prompted).toEqual([]);
+      expect(await snapshot()).toEqual(before);
+    }
+    expect(await read(join(control, ".hc-log"))).toBe(
+      `machine add --name laptop ${USER}@127.0.0.1:${laptop}\nmachine add --name gpu-box ${USER}@127.0.0.1:${gpu}\n`,
+    );
+  });
+
+  test("on macOS (launchd): board setup keeps the worker's agent and its key line", async () => {
+    await script(join(fakeBin, "uname"), UNAME.replace("echo Linux", "echo Darwin"));
+    await script(join(fakeBin, "launchctl"), LOG("launchctl"));
+    const fetch = await engineInstalled();
+    const setup = () =>
+      board(["setup", "--engine", "homelab", "--reach", "tunnel"], () => true, defaultPrompt, {
+        fetch,
+        platform: "darwin",
+      });
+    expect((await setup()).code).toBe(0);
+    const plist = join(worker, "Library", "LaunchAgents", "dev.herdr.board-tunnel.engine.plist");
+    expect(await read(plist)).not.toContain("<string>-R</string>");
+
+    const t = await add(["laptop", "--tunnel", "--bin", boardBin]);
+    expect(t.code).toBe(0);
+    expect(t.asked).toContain("Log in once, write it and start the tunnel on this machine?");
+    expect(await read(plist)).toContain(
+      `<string>-R</string>\n    <string>127.0.0.1:${tunnelPort("laptop")}:127.0.0.1:22</string>`,
+    );
+    expect(await read(join(worker, ".launchctl-log"))).toContain("bootstrap gui/");
+
+    const before = await snapshot();
+    const again = await setup();
+    expect(again.asked).toEqual([]);
+    expect(again.out.join("\n")).toContain(
+      "Kept ~/Library/LaunchAgents/dev.herdr.board-tunnel.engine.plist: its tunnel reaches the engine at 127.0.0.1:7317 already.",
+    );
+    expect(again.out.join("\n")).toContain("which a worker's tunnel from here uses too");
+    expect((await add(["laptop", "--tunnel", "--bin", boardBin])).asked).toEqual([]);
+    expect(await snapshot()).toEqual(before);
   });
 
   test("refuses a bad name, a missing way to reach the worker, and a worker that is the control node", async () => {
