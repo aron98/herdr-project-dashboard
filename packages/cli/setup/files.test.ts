@@ -23,6 +23,7 @@ import {
   parseTunnelService,
   replacementMachine,
   restrictedKey,
+  safeComment,
   sameSshTarget,
   startTunnelScript,
   systemdTunnelUnit,
@@ -561,5 +562,20 @@ describe.skipIf(!sshd || !keygen || !ssh)("restrictedKey with a real sshd", () =
     } finally {
       tunnel.kill();
     }
+  });
+});
+
+describe("safeComment", () => {
+  test("drops the characters a restricted key's comment may not have", () => {
+    expect(safeComment("board-tunnel gpu-box", "x")).toBe("board-tunnel gpu-box");
+    expect(safeComment('laptop (büro) "#1"', "x")).toBe("laptop b ro 1");
+    expect(safeComment("()", "board-tunnel client")).toBe("board-tunnel client");
+    expect(() =>
+      restrictedKey(`ssh-ed25519 ${"A".repeat(68)}`, {
+        open: [],
+        listen: [],
+        comment: safeComment("ä", "ok"),
+      }),
+    ).not.toThrow();
   });
 });

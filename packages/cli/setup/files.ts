@@ -608,6 +608,19 @@ function checkProxy(proxy: string): string {
   return proxy;
 }
 
+/**
+ * A key comment as `restrictedKey` takes it: `comment` without the
+ * characters it refuses (a hand-written one may have any), or `fallback`
+ * when nothing is left.
+ */
+export function safeComment(comment: string, fallback: string): string {
+  const kept = comment
+    .replace(/[^A-Za-z0-9 ._@-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return kept || fallback;
+}
+
 function checkComment(comment: string): string {
   if (!/^[A-Za-z0-9 ._@-]+$/.test(comment))
     throw new Error(`bad key comment ${JSON.stringify(comment)}`);

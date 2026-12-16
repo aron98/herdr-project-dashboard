@@ -33,6 +33,7 @@ import {
   keyLimitsOf,
   parseTunnelService,
   restrictedKey,
+  safeComment,
   startTunnelScript,
   type Tunnel,
   tunnelKeyPath,
@@ -360,17 +361,19 @@ cat "$k.pub"
   }
   // This machine may be a worker too (board nodes add --tunnel): its key is
   // the same, and its line allows the engine and the worker's SSH server's
-  // forward. A line that allows the engine already is kept; one that
-  // doesn't is replaced by one that allows it, keeping what it may listen on.
+  // forward. A line that is exactly the restricted one for the engine (with
+  // what it may listen on, and its comment) is kept; any other line of the
+  // key, looser or hand-edited, is replaced by it, keeping what it may
+  // listen on and its comment.
   const was = keyLimitsOf(authorized.stdout, publicKey);
   const keepsListen = (was?.listen.length ?? 0) > 0;
   const line = restrictedKey(publicKey, {
     open: [engineAt],
-    listen: keepsListen ? (was?.listen ?? []) : [],
-    comment: keepsListen ? (was?.comment ?? "board-tunnel client") : "board-tunnel client",
+    listen: was?.listen ?? [],
+    comment: safeComment(was?.comment ?? "", "board-tunnel client"),
   });
   const blob = publicKey.split(/\s+/)[1] as string;
-  if (was?.open.includes(engineAt)) {
+  if (authorized.stdout.split("\n").some((l) => l.trim() === line)) {
     say(
       `~/.ssh/authorized_keys on ${node} has this machine's tunnel key already${keepsListen ? ", which a worker's tunnel from here uses too" : ""}.`,
     );

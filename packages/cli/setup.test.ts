@@ -287,6 +287,47 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(await read(keys)).toBe(`ssh-ed25519 AAAAother someone\n${line}\n`);
   });
 
+  test("a worker's line without the engine is replaced, keeping its forwards and a cleaned comment", async () => {
+    await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    const keys = join(node, ".ssh", "authorized_keys");
+    const pub = (await read(join(home, ".ssh", "board-tunnel-engine.pub")))
+      .split(" ")
+      .slice(0, 2)
+      .join(" ");
+    await writeFile(
+      keys,
+      `restrict,port-forwarding,permitopen="127.0.0.1:7400",permitlisten="127.0.0.1:20001",command="/bin/false" ${pub} laptop (büro) #1\n`,
+    );
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(t.code).toBe(0);
+    expect(t.asked).toContain("Add it to ~/.ssh/authorized_keys on homelab?");
+    expect(t.out).toContain("(it replaces the key's line there)");
+    expect(await read(keys)).toBe(
+      `restrict,port-forwarding,permitopen="127.0.0.1:7317",permitlisten="127.0.0.1:20001",command="/bin/false" ${pub} laptop b ro 1\n`,
+    );
+  });
+
+  test("a looser line that reaches the engine is replaced by the restricted one", async () => {
+    await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    const keys = join(node, ".ssh", "authorized_keys");
+    const line = (await read(keys)).trim();
+    await writeFile(
+      keys,
+      `${line.replace("restrict,", "").replace(',command="/bin/false"', "")}\n`,
+    );
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(t.asked).toContain("Add it to ~/.ssh/authorized_keys on homelab?");
+    expect(await read(keys)).toBe(`${line}\n`);
+  });
+
   test("a worker tunnel made here already forwards the engine: it is kept", async () => {
     const path = join(home, ".config", "systemd", "user", "board-tunnel-engine.service");
     await mkdir(join(home, ".config", "systemd", "user"), { recursive: true });
