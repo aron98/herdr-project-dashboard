@@ -62,10 +62,13 @@ From the computer you downloaded it to (here the control node is
 `homelab`):
 
 ```sh
-scp ~/Downloads/yourname-herdr-board.*.private-key.pem homelab:.config/herdr-board/github-app.pem
-ssh homelab chmod 600 .config/herdr-board/github-app.pem
+ssh homelab 'umask 077; cat > .config/herdr-board/github-app.pem' < ~/Downloads/yourname-herdr-board.*.private-key.pem
 rm ~/Downloads/yourname-herdr-board.*.private-key.pem
 ```
+
+The `umask 077` creates the file readable by you only from the start;
+copying it with `scp` and `chmod`ing it afterwards would leave it readable
+by others for a moment.
 
 On the control node itself, `install -m 600 <downloaded file>
 ~/.config/herdr-board/github-app.pem` does the same.
@@ -138,7 +141,8 @@ Among its lines, the App's:
 | `GitHub refused the board's App …` | `app_id` isn't the App's, or the key was deleted on GitHub (generate a new one), or the control node's clock is off |
 | `… isn't installed on example/dash` | Install the App on that repository (step 5) |
 | `… lacks Pull requests (read and write)` | Give the permission in the App's settings, then accept it on the installation (step 5) |
-| `… has no rule against direct pushes` | Add a ruleset that requires a pull request (step 6) |
+| `… has no rule against direct pushes` | Add a ruleset that requires a pull request (step 6); branch protection that only blocks force pushes or requires checks doesn't count |
+| `person_token_file … doesn't exist` | Put your token there, or remove the setting ([Your own token](#your-own-token-optional)) |
 | `… doesn't allow auto-merge` | Allow it (step 6), or let the engine merge |
 
 `GET /v1/health` lists a `[github]` setting the engine can't use under
@@ -155,7 +159,11 @@ Among its lines, the App's:
   runs `git push` to the repository's HTTPS address with the token in that
   one command's environment, which a credential helper given on the
   command line reads; the node's own credential helpers aren't asked and
-  store nothing. The token is never written to a file, a worktree or the
+  store nothing. The push never uses the node's own credentials: a
+  `url.<base>.insteadOf` or `pushInsteadOf` in the node's git config
+  (such as one that sends `https://github.com/` to SSH) is outdone for
+  that push, and one git still prefers (a `pushInsteadOf` of the whole
+  address) fails it, saying so: remove or narrow that rule on the node. The token is never written to a file, a worktree or the
   git config, never put in an agent's environment or terminal, and is
   revoked as soon as the push ends. Workers need HTTPS access to
   `github.com`. Afterwards the clone's `origin/board/<KEY>` is moved to
@@ -175,6 +183,9 @@ App's page.
 
 ## Your own token (optional)
 
+The engine uses this token from M6.11 on (#188), when the board opens and
+reviews pull requests (`pr` mode); until then it only checks the file.
+
 GitHub lets no author approve its own pull request, and the App is the
 author. To have your Approve and Request changes in the board posted as
 you, which also meets a rule that asks for an approval, the engine can use
@@ -183,3 +194,9 @@ with Pull requests (read and write) on the projects' repositories, in a
 file of mode `0600` on the control node, named by `[github]
 person_token_file`. Without it, the App posts your decisions as comments,
 and an approval a rule asks for is given on GitHub.
+
+Create the file readable by you only from the start, for example with
+`(umask 077; cat > ~/.config/herdr-board/github-person-token)` and the
+token pasted in. `board doctor` and `/v1/health` report a file that is
+missing or that others can read, as for the App's key; the App is still
+used.

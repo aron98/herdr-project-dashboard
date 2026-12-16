@@ -3445,9 +3445,14 @@ requests come from the App, not from the person's account.
   and hands it to the run's node for that `git push` only: in the
   environment of the node runtime's `exec`, read by a one-shot credential
   helper given on the command line (after an empty `credential.helper`,
-  so none of the node's own helpers is asked or stores the token). It is
-  never written to a file, a worktree or the git config, and never put in
-  an agent's environment or terminal. The engine revokes it as soon as
+  so none of the node's own helpers is asked or stores the token; it
+  answers for `github.com` only). The push never falls back to the node's
+  own credentials: rules for the whole address that map it to itself
+  outdo the node's `url.<base>.insteadOf` and `pushInsteadOf` rewrites,
+  only HTTPS is allowed, and a rewrite git still prefers fails the push
+  with a reason that says so. The token is never written to a file, a
+  worktree or the git config, and never put in an agent's environment or
+  terminal. The engine revokes it as soon as
   the push ends (it would lapse within the hour anyway). Worker nodes need
   HTTPS access to `github.com` for the push.
 - **What that keeps from agents:** an agent in an `omac` sandbox (§7.9)
@@ -3460,8 +3465,11 @@ requests come from the App, not from the person's account.
   The engine narrows this without closing it: the token lives only for the
   push and allows Contents (and Workflows) on one repository only, so it
   can't merge, approve or change settings; and `board doctor` warns about
-  a `pr` project whose base branch has no rule against direct pushes, as
-  far as the App can read the repository's rules. Only a sandbox keeps
+  a `pr` project whose base branch has no rule against direct pushes (a
+  ruleset that requires a pull request or restricts updates, or branch
+  protection that requires reviews, restricts who can push or locks the
+  branch), as far as the App can read the repository's rules; protection
+  it can't read is counted neither way. Only a sandbox keeps
   the token out of an agent's reach: profiles that must not be able to
   push use `sandbox = "omac"`.
 - Creating the App and installing it is the person's step; its setup
@@ -3902,7 +3910,8 @@ sandbox = "omac"
 message names `pr`. A `[github]` file that can't be read (missing, or
 readable by others than its owner) is a problem `board doctor` and
 `/v1/health` report; the projects that need it then work as `none` with
-that message (§8.5).
+that message (§8.5). For `person_token_file`, the App is still used and
+the person's decisions are posted as the App's comment reviews.
 
 **Precedence:** built-in defaults < global config < project config. Agent
 profiles are replaced as a whole, not merged field by field. The workflow
