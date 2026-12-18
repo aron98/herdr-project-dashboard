@@ -9,6 +9,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import {
   BUILTIN_PROFILES,
   type ChosenMoves,
+  CONFIG_DEFAULTS,
   checkChosenMoves,
   type Decision,
   DecisionSchema,
@@ -69,6 +70,7 @@ import {
   type StoreProblem,
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
+import { PrRecords } from "./prs.ts";
 import {
   byTicketAndNumber,
   DECISION_FILE,
@@ -225,6 +227,11 @@ export class Store {
   private closed = false;
   /** Every change made through the store (§13.1), for the change feed. */
   readonly changes = new ChangeLog();
+  /**
+   * Each ticket's pull request as the engine last saw it (`runtime/prs.json`,
+   * §8.5). Replaced by the file's records as the store opens.
+   */
+  prs!: PrRecords;
   private watcher: FolderWatcher | undefined;
   /** Watches `runtime/` for a hand fix of an invalid `inbox.json`. */
   private runtimeWatcher: FolderWatcher | undefined;
@@ -354,6 +361,11 @@ export class Store {
       });
       const inbox = await loadInboxFile(folder, report);
       store = new Store(folder, lock, history, projects, records, runs, inbox, options, entered);
+      const opened = store;
+      // A change of a ticket's pull request is a change of its project's ticket (§8.5).
+      store.prs = await PrRecords.load(folder.prs, (project, key) =>
+        opened.changes.record({ kind: "ticket", project, key }),
+      );
       for (const p of problems) store.addProblem(p);
       for (const loaded of projects.values()) store.learn(loaded.texts);
       // Commit whatever changed while the engine wasn't running, as `manual`.
@@ -492,6 +504,8 @@ export class Store {
         message: `watching for hand edits failed: ${messageOf(this.watchError)}`,
       });
     }
+    const prs = this.prs?.problem();
+    if (prs !== undefined) all.push({ path: this.rel(this.folder.prs), message: prs });
     if (this.enteredError !== undefined) {
       all.push({
         path: this.rel(this.folder.entered),
@@ -1546,6 +1560,7 @@ export class Store {
       global: this.loadOptions.globalWorkflow ?? null,
       project: projectWorkflow,
       profiles: [...profiles],
+      prMode: (settings.integrate?.mode ?? CONFIG_DEFAULTS.integrate.mode) === "pr",
     });
     if (result.ok) return result.value;
     throw new StoreValidationError(

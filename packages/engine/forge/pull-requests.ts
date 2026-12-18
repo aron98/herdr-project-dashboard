@@ -1,0 +1,1243 @@
+/**
+ * The pull request lifecycle under `[integrate] mode = "pr"` (§8.5): the
+ * forge follows the ticket.
+ *
+ * - **What the ticket did reaches the pull request:** the follower looks at
+ *   each ticket and does what its pull request lacks (a reconciling pass, so
+ *   a restart or a failure loses nothing): pushes an accepted submission and
+ *   opens the draft (or updates it), posts each stored review and each of
+ *   the person's decisions, marks it ready in human review, turns auto-merge
+ *   off when the ticket leaves `merging`, and closes it when the ticket is
+ *   cancelled. A step that fails holds no move of the ticket: it is tried
+ *   again a minute later, then after a wait that doubles, up to six hours,
+ *   with one `pr_failed` item that has the latest reason.
+ * - **Merging:** entering a state with the `integrate` effect marks the pull
+ *   request ready, reopens it, posts the person's approval and turns
+ *   auto-merge on ({@link integratePullRequest}), before the ticket moves.
+ * - **What the forge did reaches the ticket:** every `poll_interval` the
+ *   engine reads the followed pull requests, one request per repository,
+ *   and takes the system transitions their state allows (`integrated`,
+ *   `pr_merged`, `pr_closed`), with the `pr_closed` and `pr_merged` items.
+ */
+import {
+  type Decision,
+  durationMs,
+  extractAcceptanceCriteria,
+  type Finding,
+  type InboxNotice,
+  isRunInProgress,
+  type Project,
+  type PrRecord,
+  type Review,
+  type Run,
+  systemTransition,
+  type Ticket,
+  type Transition,
+} from "@herdr-board/core";
+import { endRun } from "../dispatch/actions.ts";
+import { CleanupRetries } from "../dispatch/cleanup.ts";
+import type { NodeRuntime } from "../runtime/types.ts";
+import type { Store } from "../store/store.ts";
+import { transitionContext } from "../views/tickets.ts";
+import { type GitHubApp, GitHubError } from "./github/app.ts";
+import type { GitHubAppService } from "./github/credentials.ts";
+import { GitHubPulls, type PullRequest, type ReviewComment } from "./github/pulls.ts";
+import { pushWithAppToken } from "./github/push.ts";
+import { type GitHubRepo, parseGitHubRepo, repoName, sameRepo } from "./github/remote.ts";
+import { currentRecord, latestSubmission, mergeMethod, prRepo } from "./integration.ts";
+
+/** How often the follower looks at every ticket besides after changes. */
+export const FOLLOW_INTERVAL_MS = 30_000;
+/** `[github] poll_interval` by default (§8.5). */
+export const DEFAULT_POLL_INTERVAL_MS = 60_000;
+/** A pull request the engine just changed is read again this much later (§8.5). */
+export const REPOLL_AFTER_CHANGE_MS = 10_000;
+/** A forge whose polls fail this long is listed in `/v1/health` (§8.5). */
+export const POLL_FAILING_MS = 10 * 60_000;
+
+/** The ticket's branch. */
+function branchOf(key: string): string {
+  return `board/${key}`;
+}
+
+/** The commit of a `<branch>@<commit>` reference. */
+function commitOf(reference: string | undefined): string | undefined {
+  const at = reference?.lastIndexOf("@") ?? -1;
+  return at < 0 ? undefined : reference?.slice(at + 1);
+}
+
+// ── What the pull request says ───────────────────────────────────────────────
+
+/** The pull request's title (§8.5). */
+export function prTitle(ticket: Pick<Ticket, "key" | "title">): string {
+  return `${ticket.key}: ${ticket.title}`;
+}
+
+/**
+ * The pull request's body (§8.5): the ticket's body, its acceptance
+ * criteria as a checklist (when the body doesn't have them as one), the
+ * latest submission's summary, and a last line naming the ticket.
+ */
+export function prBody(ticket: Pick<Ticket, "key" | "body">, summary: string | undefined): string {
+  const parts: string[] = [];
+  const body = ticket.body.trim();
+  if (body !== "") parts.push(body);
+  const criteria = extractAcceptanceCriteria(ticket.body) ?? [];
+  if (criteria.length > 0 && !/^\s*[-*] \[[ xX]\]/m.test(body)) {
+    parts.push(
+      `## Acceptance criteria\n\n${criteria.map((c) => `- [${c.checked ? "x" : " "}] ${c.text}`).join("\n")}`,
+    );
+  }
+  if (summary !== undefined && summary.trim() !== "") parts.push(`## Summary\n\n${summary.trim()}`);
+  parts.push(`herdr-board: ${ticket.key}`);
+  return parts.join("\n\n");
+}
+
+/** A finding's line in a review's body. */
+function findingLine(finding: Finding, withPlace: boolean): string {
+  const place =
+    withPlace && finding.file !== undefined
+      ? ` (\`${finding.file}${finding.line !== undefined ? `:${finding.line}` : ""}\`)`
+      : "";
+  const detail = finding.detail?.trim()
+    ? `\n  ${finding.detail.trim().replace(/\n/g, "\n  ")}`
+    : "";
+  return `- **${finding.severity}**${place}: ${finding.title}${detail}`;
+}
+
+/**
+ * An agent review as it is posted (§8.5): the body has the verdict first,
+ * the risk, the criteria checklist with the evidence and the findings that
+ * name no place in the diff (with their place, if any); a finding whose
+ * `file:line` is in the diff becomes an inline comment there.
+ */
+export function reviewPost(
+  review: Review,
+  diff: ReadonlyMap<string, ReadonlySet<number>>,
+): { body: string; comments: ReviewComment[] } {
+  const comments: ReviewComment[] = [];
+  const unplaced: Finding[] = [];
+  for (const finding of review.findings) {
+    if (
+      finding.file !== undefined &&
+      finding.line !== undefined &&
+      diff.get(finding.file)?.has(finding.line)
+    ) {
+      const detail = finding.detail?.trim() ? `\n\n${finding.detail.trim()}` : "";
+      comments.push({
+        path: finding.file,
+        line: finding.line,
+        body: `**${finding.severity}**: ${finding.title}${detail}`,
+      });
+    } else {
+      unplaced.push(finding);
+    }
+  }
+  const verdict = review.verdict === "pass" ? "Agent review: pass" : "Agent review: reject";
+  const lines = [
+    `**${verdict}** (round ${review.round})`,
+    "",
+    `Risk: ${review.risk}`,
+    ...(review.verdict_note ? ["", review.verdict_note] : []),
+  ];
+  if (review.criteria.length > 0) {
+    lines.push("", "Acceptance criteria:", "");
+    for (const c of review.criteria) {
+      const evidence = c.evidence?.trim() ? `: ${c.evidence.trim()}` : "";
+      lines.push(`- [${c.met ? "x" : " "}] ${c.text}${evidence}`);
+    }
+  }
+  if (unplaced.length > 0) {
+    lines.push("", "Findings:", "", ...unplaced.map((f) => findingLine(f, true)));
+  }
+  if (comments.length > 0) {
+    lines.push("", `${comments.length} finding${comments.length === 1 ? "" : "s"} inline.`);
+  }
+  return { body: lines.join("\n"), comments };
+}
+
+/** How a decision reads when the App posts it for the person (Q7). */
+export function decisionText(decision: Pick<Decision, "decision" | "comment">): string {
+  const what =
+    decision.decision === "approve"
+      ? "Approved"
+      : decision.decision === "changes"
+        ? "Changes requested"
+        : "Cancelled";
+  const comment = decision.comment?.trim() ? `\n\n${decision.comment.trim()}` : "";
+  return `**${what}** by the person in the board.${comment}`;
+}
+
+// ── Notices ──────────────────────────────────────────────────────────────────
+
+/** Raises a notice, replacing the ticket's earlier one of the same kind (§11). */
+export async function raisePrNotice(
+  store: Store,
+  kind: "pr_failed" | "pr_closed" | "pr_merged",
+  project: string,
+  ticket: string,
+  status: string,
+  reason: string,
+  now: Date,
+): Promise<void> {
+  const notice: InboxNotice = { kind, project, ticket, status, reason, since: now.toISOString() };
+  try {
+    await store.updateInbox((inbox) => {
+      const others = (inbox.notices ?? []).filter(
+        (n) => !(n.kind === kind && n.project === project && n.ticket === ticket),
+      );
+      const same = (inbox.notices ?? []).find(
+        (n) =>
+          n.kind === kind &&
+          n.project === project &&
+          n.ticket === ticket &&
+          n.status === status &&
+          n.reason === reason,
+      );
+      if (same !== undefined) return undefined;
+      return { ...inbox, notices: [...others, notice] };
+    });
+  } catch {
+    // An invalid runtime/inbox.json: the store reports the file.
+  }
+}
+
+/** Drops the ticket's notices of `kind`: their cause is resolved. */
+export async function dropPrNotice(
+  store: Store,
+  kind: "pr_failed" | "pr_closed",
+  project: string,
+  ticket: string,
+): Promise<void> {
+  const has = (store.inbox().notices ?? []).some(
+    (n) => n.kind === kind && n.project === project && n.ticket === ticket,
+  );
+  if (!has) return;
+  try {
+    await store.updateInbox((inbox) => ({
+      ...inbox,
+      notices: (inbox.notices ?? []).filter(
+        (n) => !(n.kind === kind && n.project === project && n.ticket === ticket),
+      ),
+    }));
+  } catch {
+    // An invalid runtime/inbox.json: the store reports the file.
+  }
+}
+
+// ── The forge's state reaches the ticket ─────────────────────────────────────
+
+const INTEGRATION_GUARDS = new Set(["integrated", "pr_merged", "pr_closed"]);
+
+/** Whether a transition is one the ticket's integration decides. */
+function followsIntegration(transition: Transition): boolean {
+  return (transition.guards ?? []).some((g) => INTEGRATION_GUARDS.has(g));
+}
+
+/**
+ * Takes the system transitions the ticket's integration allows now (§6.4,
+ * §8.5): `merging → done` once integrated, `* → done` for a pull request
+ * merged by hand (ending the ticket's runs still under way as `cancelled`),
+ * `merging → human_review` for one closed without merging. Under `merge`
+ * and `none` a ticket passes through `merging` at once. Returns the ticket
+ * as it is afterwards.
+ */
+export async function followIntegration(
+  store: Store,
+  slug: string,
+  key: string,
+  now: Date,
+  runtime?: NodeRuntime | undefined,
+): Promise<Ticket | undefined> {
+  for (let step = 0; step < 5; step += 1) {
+    const project = store.project(slug);
+    const ticket = project && store.ticket(slug, key);
+    if (!project || !ticket) return ticket;
+    const next = (current: Ticket) =>
+      systemTransition(current, transitionContext(store, project, current, true, now));
+    const transition = next(ticket);
+    if (transition === undefined || !followsIntegration(transition)) return ticket;
+    let moved: Ticket;
+    try {
+      moved = await store.updateTicket(
+        slug,
+        key,
+        (current) => {
+          const again = next(current);
+          if (again?.to !== transition.to || current.status !== ticket.status) {
+            throw new Unmoved();
+          }
+          return { ...current, status: transition.to, updated: now.toISOString() };
+        },
+        "system",
+      );
+    } catch (error) {
+      if (error instanceof Unmoved) return store.ticket(slug, key);
+      throw error;
+    }
+    if ((transition.guards ?? []).includes("pr_merged") && runtime !== undefined) {
+      // Merged by hand: its runs still under way end, and a submission
+      // that arrives from one afterwards is refused (§8.5).
+      for (const run of store.runs()) {
+        if (run.project !== slug || run.ticket !== key || !isRunInProgress(run)) continue;
+        if (run.terminal === null) continue;
+        await endRun({ store, runtime, now: () => now }, run).catch(() => undefined);
+      }
+    }
+    if (
+      (transition.guards ?? []).includes("integrated") &&
+      project.workflow.states.find((s) => s.id === moved.status)?.category === "done"
+    ) {
+      await raiseAutoDone(store, slug, key, moved.status, now);
+    }
+    if (moved.status === ticket.status) return moved;
+  }
+  return store.ticket(slug, key);
+}
+
+class Unmoved extends Error {}
+
+/**
+ * Raises an `auto_done` notice for a ticket that reached its done state
+ * without the person (§8.2, §8.4): no decision of theirs since its latest
+ * review. Once per arrival.
+ */
+export async function raiseAutoDone(
+  store: Store,
+  slug: string,
+  key: string,
+  status: string,
+  now: Date,
+): Promise<void> {
+  const review = store
+    .reviews(slug)
+    .filter((r) => r.ticket === key)
+    .reduce<Review | undefined>(
+      (a, r) => (a === undefined || r.round > a.round ? r : a),
+      undefined,
+    );
+  if (review === undefined) return;
+  const since = Date.parse(review.submitted);
+  const decided = store
+    .decisions(slug)
+    .some((d) => d.ticket === key && !(Date.parse(d.at) < since));
+  if (decided) return;
+  const notice: InboxNotice = {
+    kind: "auto_done",
+    project: slug,
+    ticket: key,
+    status,
+    since: now.toISOString(),
+  };
+  try {
+    await store.updateInbox((inbox) => {
+      const raised = (inbox.notices ?? []).some(
+        (n) =>
+          n.kind === "auto_done" &&
+          n.project === slug &&
+          n.ticket === key &&
+          n.status === status &&
+          !(Date.parse(n.since) < since),
+      );
+      return raised ? undefined : { ...inbox, notices: [...(inbox.notices ?? []), notice] };
+    });
+  } catch {
+    // An invalid runtime/inbox.json: the ticket is closed all the same,
+    // and the store reports the file.
+  }
+}
+
+// ── Integrating: ready, approval, auto-merge ─────────────────────────────────
+
+export interface PullRequestIntegration {
+  ok: true;
+  /** `auto_merge`: auto-merge is on (or the engine merges once it can); `merged`: it merged now. */
+  result: "auto_merge" | "merged";
+  pullRequest: string;
+}
+
+/**
+ * The `integrate` effect under `pr` (§8.5 "Merging"), before the ticket
+ * enters the state: the pull request is reopened if it was closed, marked
+ * ready, the person's approval posted (`approval`), and auto-merge turned
+ * on with `merge_method`. One that can merge at once is merged; in a
+ * repository that doesn't allow auto-merge the engine merges once the poll
+ * sees it mergeable. A pull request that doesn't exist yet, or a forge that
+ * refuses a step, is a failure with the reason.
+ */
+export async function integratePullRequest(
+  github: GitHubAppService | undefined,
+  store: Store,
+  project: Project,
+  ticket: Pick<Ticket, "key">,
+  options: { approval: boolean; now: Date },
+): Promise<PullRequestIntegration | { ok: false; reason: string }> {
+  const repo = prRepo(project, store.global);
+  if (repo === undefined || github === undefined) {
+    return { ok: false, reason: "the board's GitHub App isn't set up ([github], §12.1)" };
+  }
+  const state = await github.state();
+  if (!state.configured) return { ok: false, reason: "[github] isn't set" };
+  if (!state.ok) return { ok: false, reason: state.problem };
+  const pulls = new GitHubPulls(state.app, repo);
+  const key = ticket.key;
+  try {
+    const record = currentRecord(store, project.slug, key);
+    let pull: PullRequest | undefined;
+    if (record?.number !== undefined) pull = await pulls.get(record.number);
+    else if (record === undefined || record.number === undefined) {
+      const found = await pulls.findByHead(branchOf(key));
+      if (found !== undefined && found.state !== "merged") pull = found;
+    }
+    if (pull === undefined) {
+      return {
+        ok: false,
+        reason: `${key} has no pull request yet: it opens when the run's submission is pushed${
+          (store.inbox().notices ?? []).some(
+            (n) => n.kind === "pr_failed" && n.project === project.slug && n.ticket === key,
+          )
+            ? " (see its pr_failed item)"
+            : ""
+        }`,
+      };
+    }
+    if (pull.state === "merged") {
+      await saveRecord(store, project.slug, key, repo, pull, options.now);
+      return { ok: true, result: "merged", pullRequest: pull.url };
+    }
+    if (pull.state === "closed") pull = await pulls.update(pull.number, { state: "open" });
+    if (pull.draft) {
+      await pulls.markReady(pull.id);
+      pull = { ...pull, draft: false };
+    }
+    if (options.approval) {
+      const token = await github.personToken();
+      const decision = { decision: "approve" as const };
+      if (token !== undefined) {
+        await pulls.review(pull.number, { commit: pull.head, body: "", event: "APPROVE" }, token);
+      } else {
+        await pulls.review(pull.number, {
+          commit: pull.head,
+          body: decisionText(decision),
+          event: "COMMENT",
+        });
+      }
+    }
+    const outcome = await pulls.enableAutoMerge(pull, mergeMethod(project));
+    const merged = outcome === "merged";
+    await store.prs.update(project.slug, key, (current) => ({
+      ...(current ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
+      ...recordFields(repo, pull as PullRequest),
+      ...(merged
+        ? { state: "merged" as const, merged_at: options.now.toISOString(), closed_at: null }
+        : {}),
+      auto_merge: outcome === "enabled",
+      ...(outcome === "not_allowed" ? { merge_when_ready: true } : { merge_when_ready: false }),
+      closed_by_board: false,
+      ...(options.approval ? { approval_posted: true } : {}),
+    }));
+    return { ok: true, result: merged ? "merged" : "auto_merge", pullRequest: pull.url };
+  } catch (error) {
+    return { ok: false, reason: errorText(error) };
+  }
+}
+
+/** The record's fields that come from the pull request itself. */
+function recordFields(repo: GitHubRepo, pull: PullRequest): Partial<PrRecord> {
+  return {
+    repo: repoName(repo),
+    number: pull.number,
+    url: pull.url,
+    id: pull.id,
+    state: pull.state,
+    draft: pull.draft,
+    merged_at: pull.merged_at,
+    closed_at: pull.closed_at,
+    ...(pull.head !== "" ? { head: pull.head } : {}),
+    auto_merge: pull.auto_merge,
+  };
+}
+
+async function saveRecord(
+  store: Store,
+  slug: string,
+  key: string,
+  repo: GitHubRepo,
+  pull: PullRequest,
+  now: Date,
+): Promise<void> {
+  void now;
+  await store.prs.update(slug, key, (current) => ({
+    ...(current ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
+    ...recordFields(repo, pull),
+  }));
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// ── The follower ─────────────────────────────────────────────────────────────
+
+export interface PullRequestFollowerOptions {
+  store: Store;
+  runtime: NodeRuntime;
+  github: GitHubAppService;
+  now?: () => Date;
+  /** Between passes besides those after changes; {@link FOLLOW_INTERVAL_MS} by default. */
+  intervalMs?: number;
+  onError?: (error: unknown) => void;
+}
+
+/** A step of the lifecycle that the follower does for a ticket. */
+type Step = "push" | "open" | "review" | "ready" | "auto_merge" | "decision" | "close" | "merge";
+
+/** What the step does, for the `pr_failed` reason. */
+const STEP_TEXT: Record<Step, string> = {
+  push: "pushing the submission",
+  open: "opening or updating the pull request",
+  review: "posting the review",
+  ready: "marking the pull request ready",
+  auto_merge: "turning auto-merge off",
+  decision: "posting the decision",
+  close: "closing the pull request",
+  merge: "merging the pull request",
+};
+
+/** A forge waiting or failing, for `/v1/health` (§8.5, §13.3). */
+export interface ForgeWait {
+  forge: string;
+  message: string;
+}
+
+export class PullRequestFollower {
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private pollTimer: ReturnType<typeof setTimeout> | undefined;
+  private repollTimer: ReturnType<typeof setTimeout> | undefined;
+  private unsubscribe: (() => void) | undefined;
+  private running: Promise<void> | undefined;
+  private again = false;
+  private stopped = true;
+  private polling: Promise<void> | undefined;
+  private readonly retries = new CleanupRetries();
+  /** Failing steps by ticket (`project/key`). */
+  private readonly failing = new Map<string, Set<Step>>();
+  /** Per repository: until when it waits (rate limit), and since when its polls fail. */
+  private readonly repos = new Map<
+    string,
+    {
+      waitUntil?: number | undefined;
+      failingSince?: number | undefined;
+      error?: string | undefined;
+      nextAt?: number | undefined;
+    }
+  >();
+  private readonly now: () => Date;
+  private readonly onError: (error: unknown) => void;
+
+  constructor(private readonly options: PullRequestFollowerOptions) {
+    this.now = options.now ?? (() => new Date());
+    this.onError = options.onError ?? ((error) => console.error("pull requests:", error));
+  }
+
+  /** Follows after every change, every interval, and polls every `poll_interval`, until {@link stop}. */
+  start(): void {
+    this.stopped = false;
+    this.unsubscribe?.();
+    this.unsubscribe = this.options.store.changes.subscribe((change) => {
+      if (change.kind === "ticket" || change.kind === "inbox") this.poke();
+    });
+    if (this.timer !== undefined) clearInterval(this.timer);
+    this.timer = setInterval(() => this.poke(), this.options.intervalMs ?? FOLLOW_INTERVAL_MS);
+    this.poke();
+    this.schedulePoll(this.pollIntervalMs());
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    if (this.timer !== undefined) clearInterval(this.timer);
+    if (this.pollTimer !== undefined) clearTimeout(this.pollTimer);
+    if (this.repollTimer !== undefined) clearTimeout(this.repollTimer);
+    this.timer = undefined;
+    this.pollTimer = undefined;
+    this.repollTimer = undefined;
+    await this.settled();
+  }
+
+  /** Resolves once the pass and poll under way are done; for tests. */
+  async settled(): Promise<void> {
+    while (this.running !== undefined || this.polling !== undefined) {
+      await this.running?.catch(() => {});
+      await this.polling?.catch(() => {});
+    }
+  }
+
+  /** `[github] poll_interval`, 60 s by default. */
+  private pollIntervalMs(): number {
+    const set = this.options.store.global?.github?.poll_interval;
+    return set === undefined ? DEFAULT_POLL_INTERVAL_MS : durationMs(set);
+  }
+
+  /** Asks for a pass; one under way is followed by one more. */
+  poke(): void {
+    if (this.stopped) return;
+    if (this.running) {
+      this.again = true;
+      return;
+    }
+    this.running = this.pass()
+      .catch(this.onError)
+      .finally(() => {
+        this.running = undefined;
+        if (this.again && !this.stopped) {
+          this.again = false;
+          this.poke();
+        }
+      });
+  }
+
+  /** One look at every ticket of every project whose tickets follow pull requests. */
+  async pass(): Promise<void> {
+    const { store } = this.options;
+    for (const project of store.projects()) {
+      const repo = prRepo(project, store.global);
+      if (repo === undefined) continue;
+      for (const ticket of store.tickets(project.slug)) {
+        try {
+          await this.follow(project, ticket, repo);
+        } catch (error) {
+          this.onError(error);
+        }
+      }
+    }
+  }
+
+  /** Whether `step` of the ticket may be tried now (it hasn't failed lately). */
+  private due(id: string, step: Step): boolean {
+    return this.retries.due(`${id}:${step}`, this.now());
+  }
+
+  /**
+   * Runs a step; a failure is recorded with a `pr_failed` item and tried
+   * again later, and stops the ticket's later steps for this pass.
+   */
+  private async step(
+    project: Project,
+    ticket: Ticket,
+    step: Step,
+    work: () => Promise<void>,
+  ): Promise<boolean> {
+    const id = `${project.slug}/${ticket.key}`;
+    if (!this.due(id, step)) return false;
+    try {
+      await work();
+    } catch (error) {
+      this.retries.fail(`${id}:${step}`, this.now());
+      const set = this.failing.get(id) ?? new Set<Step>();
+      set.add(step);
+      this.failing.set(id, set);
+      await raisePrNotice(
+        this.options.store,
+        "pr_failed",
+        project.slug,
+        ticket.key,
+        this.options.store.ticket(project.slug, ticket.key)?.status ?? ticket.status,
+        `${STEP_TEXT[step]} failed: ${errorText(error)}`,
+        this.now(),
+      );
+      return false;
+    }
+    this.retries.succeed(`${id}:${step}`);
+    const set = this.failing.get(id);
+    if (set?.delete(step) && set.size === 0) {
+      this.failing.delete(id);
+      await dropPrNotice(this.options.store, "pr_failed", project.slug, ticket.key);
+    }
+    return true;
+  }
+
+  private async app(): Promise<GitHubApp> {
+    const state = await this.options.github.state();
+    if (!state.configured) throw new Error("[github] isn't set");
+    if (!state.ok) throw new Error(state.problem);
+    return state.app;
+  }
+
+  /** Does what the ticket's pull request lacks (see the module's comment). */
+  private async follow(project: Project, ticket: Ticket, repo: GitHubRepo): Promise<void> {
+    const { store } = this.options;
+    const slug = project.slug;
+    const key = ticket.key;
+    const run = latestSubmission(store, slug, key);
+    if (run === undefined) return;
+    const state = project.workflow.states.find((s) => s.id === ticket.status);
+    const cancelled = state?.category === "cancelled";
+    const raw = store.prs.get(slug, key);
+    const record = currentRecord(store, slug, key);
+
+    // 1. The submission's push.
+    if (
+      !cancelled &&
+      run.id !== record?.pushed_run &&
+      run.id !== record?.refused_run &&
+      record?.state !== "merged"
+    ) {
+      if (
+        !(await this.step(project, ticket, "push", () =>
+          this.push(project, ticket, repo, run, raw, record),
+        ))
+      ) {
+        return;
+      }
+    }
+
+    // 2. The pull request opened, or updated for the submission.
+    const pushed = store.prs.get(slug, key);
+    if (
+      pushed !== undefined &&
+      pushed.pushed_run === run.id &&
+      pushed.opened_run !== run.id &&
+      !cancelled
+    ) {
+      if (
+        !(await this.step(project, ticket, "open", () => this.open(project, ticket, repo, run)))
+      ) {
+        return;
+      }
+    }
+
+    const current = store.prs.get(slug, key);
+    if (current?.number === undefined || current.id === undefined) return;
+    const pulls = new GitHubPulls(await this.app(), repo);
+    const number = current.number;
+    const open = current.state === "open";
+
+    // 3. Reviews stored since.
+    const reviews = store
+      .reviews(slug)
+      .filter((r) => r.ticket === key && r.round > current.reviews_posted)
+      .sort((a, b) => a.round - b.round);
+    if (open && reviews.length > 0) {
+      const ok = await this.step(project, ticket, "review", async () => {
+        const diff = await pulls.diffLines(number);
+        for (const review of reviews) {
+          const { body, comments } = reviewPost(review, diff);
+          const commit = commitOf(review.head) ?? current.head ?? current.pushed ?? "";
+          await pulls.review(number, { commit, body, event: "COMMENT", comments });
+          await store.prs.update(slug, key, (r) =>
+            r === undefined
+              ? r
+              : { ...r, reviews_posted: Math.max(r.reviews_posted, review.round) },
+          );
+        }
+        this.changed();
+      });
+      if (!ok) return;
+    }
+
+    // 4. Ready for review in human review, and in a state that integrates.
+    const latest = store.ticket(slug, key) ?? ticket;
+    const latestState = project.workflow.states.find((s) => s.id === latest.status);
+    const notifies = (latestState?.on_enter ?? []).some((e) => e.effect === "notify");
+    const integrates = (latestState?.on_enter ?? []).some((e) => e.effect === "integrate");
+    if (
+      open &&
+      current.draft === true &&
+      latestState?.category === "review" &&
+      (notifies || integrates)
+    ) {
+      const ok = await this.step(project, ticket, "ready", async () => {
+        await pulls.markReady(current.id as string);
+        await store.prs.update(slug, key, (r) => (r === undefined ? r : { ...r, draft: false }));
+        this.changed();
+      });
+      if (!ok) return;
+    }
+
+    // 5. Auto-merge off once the ticket has left the state that integrates.
+    if (open && (current.auto_merge || current.merge_when_ready) && !integrates) {
+      const ok = await this.step(project, ticket, "auto_merge", async () => {
+        if (current.auto_merge) await pulls.disableAutoMerge(current.id as string);
+        await store.prs.update(slug, key, (r) =>
+          r === undefined ? r : { ...r, auto_merge: false, merge_when_ready: false },
+        );
+        this.changed();
+      });
+      if (!ok) return;
+    }
+
+    // 6. The person's decisions since.
+    const decisions = store
+      .decisions(slug)
+      .filter((d) => d.ticket === key && d.number > current.decisions_posted)
+      .sort((a, b) => a.number - b.number);
+    if (decisions.length > 0) {
+      const ok = await this.step(project, ticket, "decision", async () => {
+        for (const decision of decisions) {
+          await this.postDecision(pulls, slug, key, decision);
+        }
+      });
+      if (!ok) return;
+    }
+
+    // 7. Closed with the ticket cancelled other than by Cancel.
+    const after = store.prs.get(slug, key);
+    if (cancelled && after?.state === "open" && after.number !== undefined) {
+      await this.step(project, ticket, "close", async () => {
+        await pulls.comment(
+          number,
+          `The ticket ${key} was moved to ${state?.name ?? ticket.status} in the board, so its pull request is closed.`,
+        );
+        await this.close(pulls, slug, key, number);
+      });
+    }
+  }
+
+  /** Posts a decision of the person's (§8.5) and records it posted. */
+  private async postDecision(
+    pulls: GitHubPulls,
+    slug: string,
+    key: string,
+    decision: Decision,
+  ): Promise<void> {
+    const { store, github } = this.options;
+    const record = store.prs.get(slug, key);
+    if (record?.number === undefined) return;
+    const number = record.number;
+    const markPosted = (extra: Partial<PrRecord> = {}) =>
+      store.prs.update(slug, key, (r) =>
+        r === undefined
+          ? r
+          : { ...r, ...extra, decisions_posted: Math.max(r.decisions_posted, decision.number) },
+      );
+    if (record.state !== "open") {
+      await markPosted();
+      return;
+    }
+    if (decision.decision === "approve" && record.approval_posted) {
+      // The integration posted it before the ticket moved.
+      await markPosted({ approval_posted: false });
+      return;
+    }
+    const token = await github.personToken();
+    const commit = record.head ?? record.pushed ?? "";
+    if (decision.decision === "cancel") {
+      await pulls.comment(number, decisionText(decision), token);
+      await this.close(pulls, slug, key, number);
+      await markPosted();
+      return;
+    }
+    if (token !== undefined) {
+      await pulls.review(
+        number,
+        {
+          commit,
+          body: decision.comment?.trim() ? decision.comment.trim() : "",
+          event: decision.decision === "approve" ? "APPROVE" : "REQUEST_CHANGES",
+        },
+        token,
+      );
+    } else {
+      await pulls.review(number, { commit, body: decisionText(decision), event: "COMMENT" });
+    }
+    await markPosted({ approval_posted: false });
+    this.changed();
+  }
+
+  private async close(pulls: GitHubPulls, slug: string, key: string, number: number) {
+    const closed = await pulls.update(number, { state: "closed" });
+    await this.options.store.prs.update(slug, key, (r) =>
+      r === undefined
+        ? r
+        : {
+            ...r,
+            state: closed.state,
+            closed_at: closed.closed_at ?? this.now().toISOString(),
+            merged_at: closed.merged_at,
+            auto_merge: false,
+            closed_by_board: true,
+          },
+    );
+    this.changed();
+  }
+
+  /**
+   * Pushes the submitted commit to `board/<KEY>` from the run's node
+   * (§8.5), with `--force-with-lease` against the run's expected head. A
+   * push the remote refuses (commits the board didn't push) isn't tried
+   * again before the next submission.
+   */
+  private async push(
+    project: Project,
+    ticket: Ticket,
+    repo: GitHubRepo,
+    run: Run,
+    raw: PrRecord | undefined,
+    record: PrRecord | undefined,
+  ): Promise<void> {
+    const { store, runtime } = this.options;
+    const slug = project.slug;
+    const key = ticket.key;
+    const branch = branchOf(key);
+    const refuse = async (why: string) => {
+      await store.prs.update(slug, key, (r) => ({
+        ...(r ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
+        refused_run: run.id,
+      }));
+      await raisePrNotice(
+        store,
+        "pr_failed",
+        slug,
+        key,
+        store.ticket(slug, key)?.status ?? ticket.status,
+        `the pull request has commits the board didn't push, so the submission of run ${run.id} isn't pushed: join them on the forge or reset ${branch} there, then submit again (${why})`,
+        this.now(),
+      );
+    };
+    if (run.diverged) {
+      await refuse(`origin/${branch} had diverged from the run's branch when it started`);
+      return;
+    }
+    const sha = commitOf(run.head);
+    if (sha === undefined) throw new Error(`run ${run.id} records no submitted commit`);
+    if (run.worktree === null) throw new Error(`run ${run.id} has no worktree to push from`);
+    const worktree = run.worktree;
+    const expected = run.expected_head ?? record?.pushed ?? "";
+    const pushed = await pushWithAppToken(
+      await this.app(),
+      (argv, execOptions) => runtime.exec(run.node, argv, execOptions),
+      {
+        repo,
+        clone: worktree,
+        refspec: `${sha}:refs/heads/${branch}`,
+        lease: { ref: `refs/heads/${branch}`, expected },
+      },
+    );
+    if (!pushed.ok && pushed.refused) {
+      await refuse(pushed.reason);
+      return;
+    }
+    if (!pushed.ok) throw new Error(pushed.reason);
+    // The push went to the HTTPS address: move the clone's origin/<branch>
+    // when `origin` is that repository, so it shows what was pushed.
+    const origin = await runtime
+      .exec(run.node, ["git", "-C", worktree, "remote", "get-url", "origin"])
+      .catch(() => undefined);
+    const originRepo = origin ? parseGitHubRepo(origin.stdout) : undefined;
+    if (originRepo !== undefined && sameRepo(originRepo, repo)) {
+      await runtime
+        .exec(run.node, ["git", "-C", worktree, "update-ref", `refs/remotes/origin/${branch}`, sha])
+        .catch(() => undefined);
+    }
+    const stale = raw !== undefined && record === undefined;
+    const maxRound = Math.max(
+      0,
+      ...store
+        .reviews(slug)
+        .filter((r) => r.ticket === key)
+        .map((r) => r.round),
+    );
+    const maxDecision = Math.max(
+      0,
+      ...store
+        .decisions(slug)
+        .filter((d) => d.ticket === key)
+        .map((d) => d.number),
+    );
+    await store.prs.update(slug, key, (r) =>
+      r === undefined || stale
+        ? {
+            // A new pull request: the rounds and decisions so far were the old one's.
+            repo: repoName(repo),
+            reviews_posted: stale ? maxRound : 0,
+            decisions_posted: stale ? maxDecision : 0,
+            pushed: sha,
+            pushed_run: run.id,
+          }
+        : { ...r, pushed: sha, pushed_run: run.id },
+    );
+  }
+
+  /**
+   * Opens the ticket's draft pull request at its first submission, or
+   * updates it (title and body), reopening it if it was closed; a new one is
+   * opened when the forge can't reopen it (§8.5).
+   */
+  private async open(project: Project, ticket: Ticket, repo: GitHubRepo, run: Run): Promise<void> {
+    const { store } = this.options;
+    const slug = project.slug;
+    const key = ticket.key;
+    const pulls = new GitHubPulls(await this.app(), repo);
+    const record = store.prs.get(slug, key);
+    const title = prTitle(ticket);
+    const body = prBody(ticket, run.summary);
+    const base = project.base_branch ?? (await this.defaultBranch(repo));
+    const opened = () => pulls.open({ head: branchOf(key), base, title, body, draft: true });
+    let pull: PullRequest | undefined;
+    let number = record?.number;
+    if (number === undefined) {
+      const found = await pulls.findByHead(branchOf(key));
+      if (found !== undefined && found.state !== "merged") number = found.number;
+    }
+    if (number === undefined) {
+      pull = await opened();
+    } else {
+      const known = await pulls.get(number);
+      if (known.state === "merged") {
+        pull = await opened();
+      } else {
+        try {
+          pull = await pulls.update(number, {
+            title,
+            body,
+            ...(known.state === "closed" ? { state: "open" as const } : {}),
+          });
+        } catch (error) {
+          if (!(error instanceof GitHubError) || error.status !== 422 || known.state !== "closed") {
+            throw error;
+          }
+          pull = await opened();
+        }
+      }
+    }
+    const fresh = pull.number !== record?.number;
+    await store.prs.update(slug, key, (r) => ({
+      ...(r ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
+      ...recordFields(repo, pull as PullRequest),
+      opened_run: run.id,
+      closed_by_board: false,
+      ...(fresh ? { auto_merge: false, merge_when_ready: false, approval_posted: false } : {}),
+    }));
+    this.changed();
+  }
+
+  private async defaultBranch(repo: GitHubRepo): Promise<string> {
+    const app = await this.app();
+    const answer = await app.request<{ default_branch?: string }>(
+      repo,
+      "GET",
+      `/repos/${repoName(repo)}`,
+    );
+    return answer.default_branch ?? "main";
+  }
+
+  // ── Polling ────────────────────────────────────────────────────────────────
+
+  /** A pull request the engine just changed is read again {@link REPOLL_AFTER_CHANGE_MS} later. */
+  private changed(): void {
+    if (this.stopped || this.repollTimer !== undefined) return;
+    this.repollTimer = setTimeout(() => {
+      this.repollTimer = undefined;
+      this.pollNow().catch(this.onError);
+    }, REPOLL_AFTER_CHANGE_MS);
+  }
+
+  private schedulePoll(ms: number): void {
+    if (this.stopped) return;
+    if (this.pollTimer !== undefined) clearTimeout(this.pollTimer);
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = undefined;
+      this.pollNow()
+        .catch(this.onError)
+        .finally(() => this.schedulePoll(this.pollIntervalMs()));
+    }, ms);
+  }
+
+  /** Polls now (one at a time); for tests, and after the engine changed a pull request. */
+  pollNow(): Promise<void> {
+    if (this.polling !== undefined) return this.polling;
+    const polling = this.poll().finally(() => {
+      if (this.polling === polling) this.polling = undefined;
+    });
+    this.polling = polling;
+    return polling;
+  }
+
+  /**
+   * The followed pull requests (§8.5): of tickets in a state other than
+   * `done` and `cancelled`, and of those whose pull request the last poll
+   * saw open.
+   */
+  followed(): { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo }[] {
+    const { store } = this.options;
+    const result: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo }[] = [];
+    for (const { project: slug, ticket: key, record } of store.prs.all()) {
+      if (record.id === undefined || record.number === undefined) continue;
+      const project = store.project(slug);
+      const ticket = project && store.ticket(slug, key);
+      if (!project || !ticket) continue;
+      const repo = prRepo(project, store.global);
+      if (repo === undefined || repoName(repo).toLowerCase() !== record.repo.toLowerCase())
+        continue;
+      const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+      const closedTicket = category === "done" || category === "cancelled";
+      if (closedTicket && record.state !== "open") continue;
+      if (record.state === "merged") continue;
+      result.push({ project, ticket, record, repo });
+    }
+    return result;
+  }
+
+  private async poll(): Promise<void> {
+    const byRepo = new Map<string, ReturnType<PullRequestFollower["followed"]>>();
+    for (const entry of this.followed()) {
+      const name = repoName(entry.repo).toLowerCase();
+      byRepo.set(name, [...(byRepo.get(name) ?? []), entry]);
+    }
+    for (const [name, entries] of byRepo) {
+      const status = this.repos.get(name) ?? {};
+      this.repos.set(name, status);
+      const now = this.now().getTime();
+      if (status.waitUntil !== undefined && now < status.waitUntil) continue;
+      if (status.nextAt !== undefined && now < status.nextAt) continue;
+      const repo = entries[0]?.repo as GitHubRepo;
+      let answer: Awaited<ReturnType<GitHubPulls["poll"]>>;
+      try {
+        const pulls = new GitHubPulls(await this.app(), repo);
+        answer = await pulls.poll(entries.map((e) => e.record.id as string));
+      } catch (error) {
+        status.failingSince ??= now;
+        status.error = errorText(error);
+        if (error instanceof GitHubError && error.waitUntil !== undefined) {
+          status.waitUntil = error.waitUntil.getTime();
+        }
+        continue;
+      }
+      status.failingSince = undefined;
+      status.error = undefined;
+      status.waitUntil = undefined;
+      status.nextAt = undefined;
+      const limit = answer.rateLimit;
+      if (limit !== undefined) {
+        const left = limit.resetAt.getTime() - now;
+        if (limit.remaining <= 0) status.waitUntil = limit.resetAt.getTime();
+        else if (limit.remaining < limit.limit / 10 && left > 0) {
+          // Under 10 % of the budget: spread the rest evenly until the reset.
+          status.nextAt = now + Math.max(this.pollIntervalMs(), left / limit.remaining);
+        }
+      }
+      for (const pull of answer.pulls) {
+        const entry = entries.find((e) => e.record.id === pull.id);
+        if (entry !== undefined) await this.seen(entry, pull);
+      }
+    }
+  }
+
+  /** What a poll saw of a pull request reaches its record and its ticket. */
+  private async seen(
+    entry: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo },
+    pull: PullRequest,
+  ): Promise<void> {
+    const { store, runtime } = this.options;
+    const { project, ticket, record, repo } = entry;
+    const slug = project.slug;
+    const key = ticket.key;
+    const now = this.now();
+    const merged = pull.state === "merged" && record.state !== "merged";
+    const closed = pull.state === "closed" && record.state !== "closed";
+    await store.prs.update(slug, key, (r) =>
+      r === undefined
+        ? r
+        : {
+            ...r,
+            ...recordFields(repo, pull),
+            ...(pull.mergeable !== undefined ? { mergeable: pull.mergeable } : {}),
+            ...(pull.merge_state !== undefined ? { merge_state: pull.merge_state } : {}),
+            checks: pull.checks ?? null,
+            // The time the engine saw it, when the forge gives none.
+            merged_at: pull.state === "merged" ? (pull.merged_at ?? now.toISOString()) : null,
+            closed_at: pull.state === "closed" ? (pull.closed_at ?? now.toISOString()) : null,
+            ...(pull.state !== "open" ? { merge_when_ready: false } : {}),
+            polled_at: now.toISOString(),
+          },
+    );
+    const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+    if (merged) {
+      if (category === "cancelled") {
+        // Its work is in the base; undoing it is the person's call (§8.5).
+        await dropPrNotice(store, "pr_failed", slug, key);
+        this.failing.delete(`${slug}/${key}`);
+        await raisePrNotice(
+          store,
+          "pr_merged",
+          slug,
+          key,
+          ticket.status,
+          `the pull request of the cancelled ticket was merged: ${pull.url}`,
+          now,
+        );
+        return;
+      }
+      await followIntegration(store, slug, key, now, runtime);
+      return;
+    }
+    if (closed && !record.closed_by_board) {
+      const after = await followIntegration(store, slug, key, now, runtime);
+      if (category !== "cancelled") {
+        await raisePrNotice(
+          store,
+          "pr_closed",
+          slug,
+          key,
+          after?.status ?? ticket.status,
+          `its pull request was closed without merging: ${pull.url}`,
+          now,
+        );
+      }
+      return;
+    }
+    // A repository that doesn't allow auto-merge: merge once it can (§8.5).
+    const state = project.workflow.states.find((s) => s.id === ticket.status);
+    const integrates = (state?.on_enter ?? []).some((e) => e.effect === "integrate");
+    const current = store.prs.get(slug, key);
+    if (
+      integrates &&
+      current?.merge_when_ready &&
+      pull.state === "open" &&
+      pull.mergeable === "MERGEABLE" &&
+      pull.merge_state === "CLEAN"
+    ) {
+      await this.step(project, ticket, "merge", async () => {
+        const pulls = new GitHubPulls(await this.app(), repo);
+        await pulls.merge(pull, mergeMethod(project));
+        await store.prs.update(slug, key, (r) =>
+          r === undefined
+            ? r
+            : {
+                ...r,
+                state: "merged",
+                merged_at: this.now().toISOString(),
+                closed_at: null,
+                merge_when_ready: false,
+              },
+        );
+        await followIntegration(store, slug, key, this.now(), runtime);
+      });
+    }
+  }
+
+  /** Forges that wait (rate limit) or whose polls have failed for 10 minutes, for `/v1/health`. */
+  problems(): ForgeWait[] {
+    const now = this.now().getTime();
+    const problems: ForgeWait[] = [];
+    for (const [name, status] of this.repos) {
+      if (status.waitUntil !== undefined && now < status.waitUntil) {
+        problems.push({
+          forge: "github",
+          message: `GitHub's rate limit: ${name} waits until ${new Date(status.waitUntil).toISOString()}`,
+        });
+      } else if (
+        status.failingSince !== undefined &&
+        now - status.failingSince >= POLL_FAILING_MS
+      ) {
+        problems.push({
+          forge: "github",
+          message: `reading ${name}'s pull requests has failed since ${new Date(status.failingSince).toISOString()}: ${status.error ?? "unknown error"}`,
+        });
+      }
+    }
+    return problems;
+  }
+}

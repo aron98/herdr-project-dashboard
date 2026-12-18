@@ -1,0 +1,689 @@
+/**
+ * The pull request lifecycle (§8.5) against a fake GitHub, with real git:
+ * the fake runtime runs each command on this machine, the project's
+ * `git@github.com:example/dash.git` is a bare repository here (a `url.…
+ * insteadOf` in the node's git config), and the App's push to
+ * `https://github.com/example/dash.git` goes to it too. A ticket goes from
+ * its submission to `done` through a draft, the review posted on it, ready,
+ * the approval, auto-merge and the merge; a pull request merged by hand,
+ * one closed without merging, Cancel and a failing step are followed as
+ * §8.5 says.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { GlobalConfig, Project, Run, Ticket } from "@herdr-board/core";
+import { appKeyPair, FakeGitHub, type FakePull } from "../../../test/fake-github/github.ts";
+import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { type EngineServer, startServer } from "../api/server.ts";
+import { prepareCheckout } from "../dispatch/checkout.ts";
+import { submitReview } from "../dispatch/review.ts";
+import { submitRun } from "../dispatch/submit.ts";
+import { NodesService } from "../nodes/service.ts";
+import { Topology } from "../nodes/topology.ts";
+import type { ExecResult } from "../runtime/types.ts";
+import { Store } from "../store/store.ts";
+import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { inboxItems } from "../views/inbox.ts";
+import { GitHubAppService } from "./github/credentials.ts";
+import { patchLines } from "./github/pulls.ts";
+import { PUSH_TOKEN_ENV } from "./github/push.ts";
+import { integrationOf } from "./integration.ts";
+import { PullRequestFollower, prBody, reviewPost } from "./pull-requests.ts";
+
+const TOKEN = "test-token-0123456789";
+const REPO = "example/dash";
+const REMOTE = "git@github.com:example/dash.git";
+const PERMISSIONS = {
+  contents: "write",
+  pull_requests: "write",
+  checks: "write",
+  metadata: "read",
+};
+
+let clock: Date;
+let root: string;
+let home: string;
+let bare: string;
+let dataDir: string;
+let keyFile: string;
+let store: Store;
+let github: FakeGitHub;
+let app: GitHubAppService;
+let runtime: FakeRuntime;
+let follower: PullRequestFollower;
+let server: EngineServer | undefined;
+/** The App's pushes as the node ran them. */
+let pushes: { argv: string[]; env: Record<string, string> | undefined }[];
+let personToken: string | undefined;
+
+const tick = (ms = 60_000) => {
+  clock = new Date(clock.getTime() + ms);
+};
+
+async function sh(argv: string[], cwd?: string): Promise<Partial<ExecResult>> {
+  const proc = Bun.spawn(argv, {
+    cwd: cwd ?? root,
+    env: {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      HOME: home,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { code, stdout, stderr };
+}
+
+async function must(argv: string[], cwd?: string): Promise<string> {
+  const result = await sh(argv, cwd);
+  if (result.code !== 0) throw new Error(`${argv.join(" ")}: ${result.stderr}`);
+  return result.stdout ?? "";
+}
+
+function git(...args: string[]): string {
+  const proc = Bun.spawnSync(["git", "--git-dir", bare, ...args], {
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+  });
+  return proc.exitCode === 0 ? proc.stdout.toString().trim() : "";
+}
+
+/** The files a pull request changes, with patches, from the bare repository. */
+function filesOf(pull: FakePull): { filename: string; patch: string }[] {
+  const diff = git("diff", "--no-color", `${pull.base}...${pull.head_sha}`);
+  return diff
+    .split(/^diff --git /m)
+    .filter((part) => part.trim() !== "")
+    .map((part) => {
+      const filename = /^a\/(\S+) b\//.exec(part)?.[1] ?? "";
+      const at = part.indexOf("\n@@");
+      return { filename, patch: at < 0 ? "" : part.slice(at + 1) };
+    });
+}
+
+const GLOBAL = (): GlobalConfig => ({
+  default_node: "gpu-box",
+  nodes: { self: { roles: ["control"] }, "gpu-box": { roles: ["worker"] } },
+  github: {
+    app_id: 42,
+    private_key_file: keyFile,
+    ...(personToken !== undefined ? { person_token_file: join(root, "person-token") } : {}),
+  },
+});
+
+async function openStore(
+  status: string,
+  settings = "",
+  global: GlobalConfig | undefined = GLOBAL(),
+): Promise<void> {
+  await mkdir(join(dataDir, "projects/dash/tickets"), { recursive: true });
+  await writeFile(
+    join(dataDir, "projects/dash/project.toml"),
+    `name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "${REMOTE}"\nbase_branch = "main"\n${settings}`,
+  );
+  await writeFile(
+    join(dataDir, "projects/dash/tickets/DASH-1.md"),
+    [
+      "---",
+      "key: DASH-1",
+      "type: task",
+      "title: Say hello",
+      `status: ${status}`,
+      "created: 2026-11-30T10:00:00Z",
+      "updated: 2026-11-30T10:00:00Z",
+      "---",
+      "Greet the reader.",
+      "",
+      "## Acceptance criteria",
+      "",
+      "- [ ] Says hello",
+      "",
+    ].join("\n"),
+  );
+  store = await Store.open({ dataDir, ...(global ? { global } : {}), watch: false });
+  const topology = Topology.fromConfig(global ?? GLOBAL());
+  runtime = new FakeRuntime({ topology }).onExec(async (_node, argv, options) => {
+    // The App's push goes to GitHub's HTTPS address: here, to the bare repository.
+    if (
+      argv[0] === "git" &&
+      argv.includes("push") &&
+      argv.includes(`https://github.com/${REPO}.git`)
+    ) {
+      pushes.push({ argv, env: options.env });
+      const dir = argv[argv.indexOf("-C") + 1] as string;
+      const lease = argv.filter((a) => a.startsWith("--force-with-lease"));
+      return sh(["git", "-C", dir, "push", "--porcelain", ...lease, bare, argv.at(-1) as string]);
+    }
+    return sh(argv, options.cwd);
+  });
+  app = new GitHubAppService({
+    config: () => store.global?.github,
+    home,
+    apiUrl: github.url,
+    fetch: github.fetch,
+    now: () => clock,
+  });
+  follower = new PullRequestFollower({ store, runtime, github: app, now: () => clock });
+}
+
+function project(): Project {
+  return store.project("dash") as Project;
+}
+
+function ticket(): Ticket {
+  return store.ticket("dash", "DASH-1") as Ticket;
+}
+
+async function moveTo(status: string): Promise<void> {
+  await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status }), "human");
+}
+
+let runs = 0;
+
+/** An implementation run: the checkout, a commit, the run, and its submission. */
+async function implement(file = "feature.txt", text = "hello\n"): Promise<Run> {
+  runs += 1;
+  const checkout = await prepareCheckout(runtime, {
+    node: "gpu-box",
+    project: project(),
+    ticket: "DASH-1",
+    brief: "# DASH-1\n",
+  });
+  await writeFile(join(checkout.worktree, file), text);
+  await must(["git", "-C", checkout.worktree, "add", file]);
+  await must(["git", "-C", checkout.worktree, "commit", "-q", "-m", `Work ${runs}`]);
+  const run = await store.writeRun({
+    id: `r_impl_${runs}`,
+    kind: "implement",
+    project: "dash",
+    ticket: "DASH-1",
+    profile: "implementer",
+    node: "gpu-box",
+    terminal: `gpu-box/t${runs}`,
+    worktree: checkout.worktree,
+    branch: "board/DASH-1",
+    state: "working",
+    ...(checkout.expectedHead !== undefined ? { expected_head: checkout.expectedHead } : {}),
+    ...(checkout.diverged ? { diverged: true as const } : {}),
+    started_at: clock.toISOString(),
+    ended_at: null,
+  });
+  if (ticket().status !== "in_progress") await moveTo("in_progress");
+  tick(1000);
+  const submitted = await submitRun(store, runtime, run, "DASH-1", `Said hello (${runs})`, clock);
+  return submitted.run;
+}
+
+/** A review run that submits `verdict`, with a finding in the diff and one outside it. */
+async function review(verdict: "pass" | "reject", risk: "low" | "med" = "med") {
+  const implemented = store
+    .runs()
+    .filter((r) => r.kind === "implement")
+    .at(-1) as Run;
+  const reviewer = await store.writeRun({
+    id: `r_rev_${runs}`,
+    kind: "review",
+    project: "dash",
+    ticket: "DASH-1",
+    profile: "reviewer",
+    node: "gpu-box",
+    terminal: "gpu-box/t99",
+    worktree: "/elsewhere/DASH-1-review",
+    branch: "board/DASH-1",
+    state: "working",
+    base: `main@${git("rev-parse", "main")}`,
+    head: implemented.head as string,
+    started_at: clock.toISOString(),
+    ended_at: null,
+  });
+  tick(1000);
+  return submitReview(
+    store,
+    { runtime, topology: Topology.fromConfig(store.global ?? GLOBAL()), github: app },
+    reviewer,
+    "DASH-1",
+    {
+      verdict,
+      risk,
+      criteria: [{ text: "Says hello", met: verdict === "pass", evidence: "feature.txt" }],
+      findings: [
+        { severity: "minor", file: "feature.txt", line: 1, title: "Say it louder" },
+        { severity: "nit", file: "README.md", line: 1, title: "Mention it in the README" },
+      ],
+    },
+    clock,
+  );
+}
+
+async function serve(): Promise<void> {
+  server = startServer({
+    store,
+    humanToken: TOKEN,
+    bind: "127.0.0.1:0",
+    now: () => clock,
+    runtime,
+    github: app,
+    nodes: new NodesService(Topology.fromConfig(store.global ?? GLOBAL()), runtime, {
+      now: () => clock,
+    }),
+  });
+}
+
+async function decide(decision: "approve" | "changes" | "cancel", comment?: string) {
+  if (!server) await serve();
+  const response = await fetch(new URL("/v1/tickets/DASH-1/decision", server?.url), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, ...(comment ? { comment } : {}) }),
+  });
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+const items = () =>
+  inboxItems(store, clock)
+    .filter((i) => i.ticket === "DASH-1")
+    .map((i) => i.kind);
+
+const pull = (number = 1) => github.pull(REPO, number);
+const record = () => store.prs.get("dash", "DASH-1");
+
+beforeEach(async () => {
+  clock = new Date("2026-12-01T12:00:00Z");
+  runs = 0;
+  pushes = [];
+  personToken = undefined;
+  root = await realpath(await tempDir());
+  home = join(root, "home");
+  bare = join(root, "github", "dash.git");
+  dataDir = join(root, "data");
+  await mkdir(home, { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+  // The remote, with one commit on main.
+  const seed = join(root, "seed");
+  await must(["git", "init", "-q", "-b", "main", seed]);
+  await writeFile(join(seed, "README.md"), "one\n");
+  await must(["git", "-C", seed, "add", "README.md"]);
+  await must(["git", "-C", seed, "commit", "-q", "-m", "Initial commit"]);
+  await must(["git", "clone", "-q", "--bare", seed, bare]);
+  await writeFile(join(home, ".gitconfig"), `[url "${bare}"]\n\tinsteadOf = ${REMOTE}\n`);
+
+  const keys = appKeyPair();
+  keyFile = join(root, "github-app.pem");
+  await writeFile(keyFile, keys.privateKey, { mode: 0o600 });
+  github = new FakeGitHub({
+    appId: 42,
+    publicKey: keys.publicKey,
+    now: () => clock,
+    headOf: (_repo, branch) =>
+      git("rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) || undefined,
+    filesOf: (_repo, p) => filesOf(p),
+  });
+  github.install({ id: 9, account: "example", permissions: PERMISSIONS });
+  github.repo(REPO);
+  github.defaultChecks = "PENDING";
+});
+
+afterEach(async () => {
+  await server?.stop();
+  server = undefined;
+  await follower?.stop();
+  await store?.close();
+  await removeDir(root);
+});
+
+describe("a ticket's life on its pull request (§8.5)", () => {
+  test("from submission to done: draft, review, ready, approval, auto-merge, merge", async () => {
+    personToken = "ghp_person_token";
+    await writeFile(join(root, "person-token"), `${personToken}\n`, { mode: 0o600 });
+    github.personToken(personToken, "octocat");
+    await openStore("refined");
+    expect(integrationOf(project(), store.global)).toEqual({
+      mode: "pr",
+      effective: "pr",
+      problem: null,
+    });
+
+    // The submission: pushed with a token for that push only, and a draft opens.
+    const run = await implement();
+    expect(ticket().status).toBe("agent_review");
+    await follower.pass();
+    const sha = (run.head as string).split("@")[1] as string;
+    expect(git("rev-parse", "refs/heads/board/DASH-1")).toBe(sha);
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0]?.argv).toContain("--force-with-lease=refs/heads/board/DASH-1:");
+    expect(pushes[0]?.env?.[PUSH_TOKEN_ENV]).toStartWith("ghs_fake");
+    expect(github.liveTokens().some((t) => t.token === pushes[0]?.env?.[PUSH_TOKEN_ENV])).toBe(
+      false,
+    );
+    expect(pull()).toMatchObject({
+      author: "app",
+      title: "DASH-1: Say hello",
+      head: "board/DASH-1",
+      base: "main",
+      draft: true,
+      state: "open",
+      head_sha: sha,
+    });
+    expect(pull().body).toContain("Greet the reader.");
+    expect(pull().body).toContain("- [ ] Says hello");
+    expect(pull().body).toContain("Said hello (1)");
+    expect(pull().body.endsWith("herdr-board: DASH-1")).toBe(true);
+    expect(record()).toMatchObject({ number: 1, state: "open", draft: true, pushed: sha });
+
+    // The review: posted at the reviewed commit, inline where it can be.
+    await review("pass", "med");
+    expect(ticket().status).toBe("human_review");
+    await follower.pass();
+    expect(pull().reviews).toHaveLength(1);
+    const posted = pull().reviews[0];
+    expect(posted).toMatchObject({ user: "app", event: "COMMENT", commit_id: sha });
+    expect(posted?.body.split("\n")[0]).toBe("**Agent review: pass** (round 1)");
+    expect(posted?.body).toContain("- [x] Says hello: feature.txt");
+    expect(posted?.body).toContain("**nit** (`README.md:1`): Mention it in the README");
+    expect(posted?.comments).toEqual([
+      { path: "feature.txt", line: 1, body: "**minor**: Say it louder" },
+    ]);
+    // Human review: ready for review.
+    expect(pull().draft).toBe(false);
+
+    // Approve: the person's approval, auto-merge with squash; the ticket waits in merging.
+    const approved = await decide("approve");
+    expect(approved.status).toBe(200);
+    expect((approved.body.ticket as Ticket).status).toBe("merging");
+    expect(pull().reviews.at(-1)).toMatchObject({ user: "octocat", event: "APPROVE" });
+    expect(pull().auto_merge).toEqual({ method: "squash" });
+    expect(items()).toEqual([]);
+    // The approval isn't posted twice.
+    await follower.pass();
+    expect(pull().reviews.filter((r) => r.event === "APPROVE")).toHaveLength(1);
+    expect(record()?.decisions_posted).toBe(1);
+
+    // The checks pass: GitHub merges it, and the poll moves the ticket to done.
+    await follower.pollNow();
+    expect(ticket().status).toBe("merging");
+    github.setChecks(REPO, 1, "SUCCESS");
+    expect(pull().merged_with).toBe("squash");
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("done");
+    expect(record()).toMatchObject({ state: "merged" });
+    // The person approved: no auto_done.
+    expect(items()).toEqual([]);
+  });
+
+  test("without the person's token, the App posts decisions as comment reviews (Q7)", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    const changes = await decide("changes", "Use a friendlier greeting.");
+    expect((changes.body.ticket as Ticket).status).toBe("in_progress");
+    await follower.pass();
+    expect(pull().reviews.at(-1)).toMatchObject({ user: "app", event: "COMMENT" });
+    expect(pull().reviews.at(-1)?.body).toBe(
+      "**Changes requested** by the person in the board.\n\nUse a friendlier greeting.",
+    );
+
+    // The rework's submission updates the same pull request.
+    await implement("feature.txt", "hello, friend\n");
+    await follower.pass();
+    expect(github.pulls.get(REPO)?.length).toBe(1);
+    expect(pull().body).toContain("Said hello (2)");
+    expect(pull().head_sha).toBe(git("rev-parse", "refs/heads/board/DASH-1"));
+    expect(pushes).toHaveLength(2);
+  });
+
+  test("a low-risk pass closes the ticket by itself once its pull request merged, with auto_done", async () => {
+    github.defaultChecks = null;
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    // Nothing waits: GitHub merges at once, and the ticket goes on to done.
+    await review("pass", "low");
+    expect(pull()).toMatchObject({ state: "closed", merged_with: "squash", draft: false });
+    expect(ticket().status).toBe("done");
+    expect(items()).toEqual(["auto_done"]);
+  });
+
+  test("a pull request merged by hand moves the ticket to done from any state", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    const reviewer = await store.writeRun({
+      id: "r_rev_open",
+      kind: "review",
+      project: "dash",
+      ticket: "DASH-1",
+      profile: "reviewer",
+      node: "gpu-box",
+      terminal: "gpu-box/t50",
+      worktree: "/elsewhere/DASH-1-review",
+      branch: "board/DASH-1",
+      state: "working",
+      started_at: clock.toISOString(),
+      ended_at: null,
+    });
+    tick();
+    github.mergeByHand(REPO, 1);
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("done");
+    // Its review run still under way is ended.
+    expect(store.runs().find((r) => r.id === reviewer.id)?.state).toBe("cancelled");
+    expect(items()).toEqual([]);
+  });
+
+  test("a pull request closed without merging sends the ticket back to human review; Approve reopens it", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    await decide("approve");
+    expect(ticket().status).toBe("merging");
+
+    tick();
+    github.closeByHand(REPO, 1);
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("human_review");
+    // pr_closed stands for the ticket's human_review item.
+    expect(items()).toEqual(["pr_closed"]);
+    expect(store.inbox().notices?.[0]?.reason).toContain("closed without merging");
+
+    tick();
+    const again = await decide("approve");
+    expect(again.status).toBe(200);
+    expect(pull()).toMatchObject({ state: "open", auto_merge: { method: "squash" } });
+    expect(ticket().status).toBe("merging");
+    expect(items()).toEqual([]);
+  });
+
+  test("Request changes in merging turns auto-merge off", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    await decide("approve");
+    expect(pull().auto_merge).not.toBeNull();
+    const changes = await decide("changes", "Not yet.");
+    expect((changes.body.ticket as Ticket).status).toBe("in_progress");
+    await follower.pass();
+    expect(pull().auto_merge).toBeNull();
+    expect(pull().state).toBe("open");
+  });
+
+  test("Cancel closes the pull request with the comment; a merge afterwards is a pr_merged item", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    const cancelled = await decide("cancel", "Not needed after all.");
+    expect((cancelled.body.ticket as Ticket).status).toBe("cancelled");
+    await follower.pass();
+    expect(pull().state).toBe("closed");
+    expect(pull().comments.at(-1)?.body).toBe(
+      "**Cancelled** by the person in the board.\n\nNot needed after all.",
+    );
+    expect(record()?.closed_by_board).toBe(true);
+    // Closed by the board: no pr_closed item.
+    tick();
+    await follower.pollNow();
+    expect(items()).toEqual([]);
+  });
+
+  test("a cancelled ticket whose pull request merged stays cancelled, with a pr_merged item", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await moveTo("cancelled");
+    // The engine can't close it (the App lost its installation)…
+    github.uninstall(9);
+    await follower.pass();
+    expect(items()).toEqual(["pr_failed"]);
+    // …and someone merges it meanwhile.
+    github.install({ id: 9, account: "example", permissions: PERMISSIONS });
+    github.mergeByHand(REPO, 1);
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("cancelled");
+    expect(items()).toEqual(["pr_merged"]);
+    expect(store.inbox().notices?.find((n) => n.kind === "pr_merged")?.reason).toBe(
+      `the pull request of the cancelled ticket was merged: https://github.com/${REPO}/pull/1`,
+    );
+  });
+
+  test("a step that fails holds no move: one pr_failed item, tried again after a wait", async () => {
+    await openStore("refined");
+    github.uninstall(9);
+    await implement();
+    await follower.pass();
+    expect(ticket().status).toBe("agent_review");
+    expect(items()).toEqual(["pr_failed"]);
+    expect(store.inbox().notices?.[0]?.reason).toStartWith("pushing the submission failed:");
+    // Not before the wait is over.
+    github.install({ id: 9, account: "example", permissions: PERMISSIONS });
+    await follower.pass();
+    expect(github.pulls.get(REPO)).toBeUndefined();
+    tick(61_000);
+    await follower.pass();
+    expect(pull().draft).toBe(true);
+    expect(items()).toEqual([]);
+  });
+
+  test("a push the remote refuses (commits the board didn't push) isn't tried again", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    // Someone replaces the branch on the forge after the next run's preparation.
+    await review("reject");
+    const seed = join(root, "other");
+    await must(["git", "clone", "-q", bare, seed]);
+    await must(["git", "-C", seed, "checkout", "-q", "-b", "board/DASH-1", "origin/main"]);
+    await writeFile(join(seed, "other.txt"), "someone's\n");
+    await must(["git", "-C", seed, "add", "other.txt"]);
+    await must(["git", "-C", seed, "commit", "-q", "-m", "Someone's"]);
+    const run = await implement("feature.txt", "hello again\n");
+    await must(["git", "-C", seed, "push", "-q", "--force", "origin", "board/DASH-1"]);
+    await follower.pass();
+    expect(items()).toEqual(["pr_failed"]);
+    expect(store.inbox().notices?.[0]?.reason).toContain("commits the board didn't push");
+    expect(record()?.refused_run).toBe(run.id);
+    tick(7 * 3_600_000);
+    await follower.pass();
+    expect(pushes).toHaveLength(2);
+  });
+
+  test("a project without a GitHub remote, or without the App, works as none", async () => {
+    await openStore("human_review", "", { ...GLOBAL(), github: undefined } as GlobalConfig);
+    expect(integrationOf(project(), store.global)).toEqual({
+      mode: "pr",
+      effective: "none",
+      problem:
+        "pull requests need the board's GitHub App ([github], §12.1): tickets close without a pull request",
+    });
+    expect(
+      integrationOf({ repo: "git@gitlab.example.com:team/dash.git" }, store.global).problem,
+    ).toBe("gitlab.example.com isn't a supported forge: tickets close without a pull request");
+    expect(integrationOf({ repo: REMOTE, integrate: { mode: "merge" } }, undefined)).toEqual({
+      mode: "merge",
+      effective: "merge",
+      problem: null,
+    });
+    // Approve closes the ticket at once, through merging.
+    const approved = await decide("approve");
+    expect((approved.body.ticket as Ticket).status).toBe("done");
+  });
+});
+
+describe("what the pull request says", () => {
+  test("the body has the ticket, its criteria, the summary and the key", () => {
+    expect(
+      prBody({ key: "DASH-1", body: "Do it.\n\n## Acceptance criteria\n\n- [ ] Works\n" }, "Did"),
+    ).toBe(
+      "Do it.\n\n## Acceptance criteria\n\n- [ ] Works\n\n## Summary\n\nDid\n\nherdr-board: DASH-1",
+    );
+    expect(prBody({ key: "DASH-2", body: "" }, undefined)).toBe("herdr-board: DASH-2");
+  });
+
+  test("a finding goes inline only on a line the diff shows", () => {
+    const post = reviewPost(
+      {
+        ticket: "DASH-1",
+        round: 2,
+        run: "r",
+        profile: "reviewer",
+        base: "main@1",
+        head: "board/DASH-1@2",
+        submitted: "2026-12-01T12:00:00Z",
+        verdict: "reject",
+        risk: "high",
+        criteria: [{ text: "Works", met: false }],
+        findings: [
+          { severity: "blocker", file: "a.ts", line: 3, title: "Breaks", detail: "Because." },
+          { severity: "major", file: "a.ts", line: 99, title: "Far away" },
+          { severity: "minor", title: "Nowhere" },
+        ],
+      },
+      new Map([["a.ts", new Set([1, 2, 3])]]),
+    );
+    expect(post.comments).toEqual([
+      { path: "a.ts", line: 3, body: "**blocker**: Breaks\n\nBecause." },
+    ]);
+    expect(post.body).toBe(
+      [
+        "**Agent review: reject** (round 2)",
+        "",
+        "Risk: high",
+        "",
+        "Acceptance criteria:",
+        "",
+        "- [ ] Works",
+        "",
+        "Findings:",
+        "",
+        "- **major** (`a.ts:99`): Far away",
+        "- **minor**: Nowhere",
+        "",
+        "1 finding inline.",
+      ].join("\n"),
+    );
+  });
+
+  test("the lines a patch shows", () => {
+    const patch = "@@ -1,2 +1,3 @@\n one\n-two\n+zwei\n+drei\n@@ -10 +11 @@\n+eleven\n";
+    expect([...patchLines(patch)]).toEqual([1, 2, 3, 11]);
+  });
+});

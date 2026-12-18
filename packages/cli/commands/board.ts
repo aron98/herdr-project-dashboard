@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   BUILTIN_PROFILES,
+  CONFIG_DEFAULTS,
   type Health,
   loadWorkflow,
   type Project,
@@ -412,19 +413,22 @@ async function workflowValidate(args: ParsedArgs, context: CliContext): Promise<
       () => null,
     );
     let projectAgents: string[] = [];
+    let prMode = CONFIG_DEFAULTS.integrate.mode === "pr";
     try {
       const client = await EngineClient.connect(context);
       const { project } = await client.get<{ project: Project }>(
         `/v1/projects/${encodeURIComponent(slug as string)}`,
       );
       projectAgents = Object.keys(project.agents ?? {});
+      prMode = (project.integrate?.mode ?? CONFIG_DEFAULTS.integrate.mode) === "pr";
     } catch {
-      // Without the engine, only the global profiles count.
+      // Without the engine, only the global profiles count, and the default mode.
     }
     const result = loadWorkflow({
       global: globalWorkflow,
       project: text,
       profiles: [...BUILTIN_PROFILES, ...Object.keys(global.agents ?? {}), ...projectAgents],
+      prMode,
     });
     if (!result.ok) {
       for (const p of result.problems) {

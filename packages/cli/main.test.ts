@@ -220,7 +220,8 @@ describe("a project's tickets through the default workflow, with the CLI only", 
       inbox = await ok("inbox", "--project", "scratch");
     }
     expect(inbox).toMatch(/human_review\s+SCR-90\s+Seeded review/);
-    expect(await ok("ticket", "move", "SCR-90", "done")).toBe("SCR-90: human_review → done");
+    // Approved: through merging, which a project without a pull request leaves at once (§8.5).
+    expect(await ok("ticket", "move", "SCR-90", "merging")).toBe("SCR-90: human_review → done");
     expect(await ok("ticket", "move", "SCR-90", "in_progress")).toBe("SCR-90: done → in_progress");
     expect(await ok("inbox")).toBe("Inbox is empty");
     expect((await okJson<{ items: unknown[] }>("inbox")).items).toEqual([]);

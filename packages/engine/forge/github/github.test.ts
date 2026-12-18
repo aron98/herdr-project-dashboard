@@ -618,7 +618,7 @@ describe("board doctor's check of the App (§8.6)", () => {
       name: slug,
       key_prefix: slug.toUpperCase(),
       repo,
-      integrate: { mode: "push" },
+      integrate: { mode: "pr" },
       workflow: { states: [], transitions: [] },
       ...extra,
     } as unknown as Project;
@@ -815,7 +815,7 @@ describe("board doctor's check of the App (§8.6)", () => {
       {
         level: "warning",
         message:
-          "[github] isn't set, so dash push with each node's own git credentials: set up the board's GitHub App (docs/github-app.md)",
+          "[github] isn't set, so dash close tickets without a pull request: set up the board's GitHub App (docs/github-app.md)",
         projects: ["dash"],
       },
     ]);

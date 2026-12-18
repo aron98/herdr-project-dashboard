@@ -11,11 +11,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GlobalConfig, Project, Review, Run, Ticket } from "@herdr-board/core";
-import { appKeyPair, FakeGitHub } from "../../../test/fake-github/github.ts";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { type EngineServer, startServer } from "../api/server.ts";
-import { GitHubAppService } from "../forge/github/credentials.ts";
-import { PUSH_TOKEN_ENV } from "../forge/github/push.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { ExecResult } from "../runtime/types.ts";
@@ -29,7 +26,6 @@ import {
   integrateTicket,
   integrationFallback,
   integrationPlan,
-  isGitHubRemote,
   moveTurn,
 } from "./integrate.ts";
 import { settleReviews, submitReview } from "./review.ts";
@@ -92,7 +88,7 @@ async function commit(dir: string, file: string, text: string, message = `Change
 
 async function openStore(
   statuses: Record<string, string>,
-  settings = "",
+  settings = '[integrate]\nmode = "merge"\n',
   global: GlobalConfig = GLOBAL,
   repo = origin,
 ): Promise<void> {
@@ -195,7 +191,7 @@ describe("integrate modes (§8.5) on a temporary clone", () => {
     expect(await log(checkout.clone)).toEqual(["Initial commit"]);
   });
 
-  test("merge (the default): one squash commit on main, with the key and title", async () => {
+  test("merge: one squash commit on main, with the key and title", async () => {
     await openStore({ "DASH-1": "human_review" });
     const checkout = await implemented();
     await commit(checkout.worktree, "more.txt", "more\n", "More work");
@@ -288,29 +284,6 @@ describe("integrate modes (§8.5) on a temporary clone", () => {
     );
   });
 
-  test("push: the branch goes to the remote; no pull request for a remote that isn't GitHub", async () => {
-    await openStore({ "DASH-1": "human_review" }, '[integrate]\nmode = "push"\n');
-    const checkout = await implemented();
-    const runtime = localRuntime();
-    expect(await integrateTicket(options(runtime), store, project(), ticket())).toEqual({
-      ok: true,
-      result: "pushed",
-    });
-    expect(await log(origin, "board/DASH-1")).toEqual(["Work on DASH-1", "Initial commit"]);
-    expect(await log(origin)).toEqual(["Initial commit"]);
-    expect(await log(checkout.clone)).toEqual(["Initial commit"]);
-    expect(runtime.callsOf("exec").some((c) => c.argv[0] === "gh")).toBe(false);
-  });
-
-  test("push to a remote that refuses fails", async () => {
-    await openStore({ "DASH-1": "human_review" }, '[integrate]\nmode = "push"\n');
-    await implemented();
-    await removeDir(origin);
-    const outcome = await integrateTicket(options(), store, project(), ticket());
-    expect(outcome.ok).toBe(false);
-    expect(!outcome.ok && outcome.reason).toStartWith("pushing board/DASH-1 failed:");
-  });
-
   test("a clone without the ticket's branch fails, naming it", async () => {
     await openStore({ "DASH-1": "human_review" });
     const checkout = await implemented();
@@ -348,257 +321,6 @@ describe("integrate modes (§8.5) on a temporary clone", () => {
   });
 });
 
-describe("push with GitHub (§8.5)", () => {
-  /** A node whose clone's remote is `remote` (on GitHub); `gh` answers as given. */
-  function github(
-    gh: Partial<ExecResult> | "missing",
-    remote = "git@github.com:example/dash.git",
-  ): FakeRuntime {
-    return new FakeRuntime({ topology }).onExec((_node, argv) => {
-      const line = argv.join(" ");
-      if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
-      if (line.includes("remote get-url")) return { stdout: `${remote}\n` };
-      if (line === "sh -c command -v gh") return gh === "missing" ? { code: 1 } : {};
-      if (argv[0] === "gh") return gh === "missing" ? { code: 127 } : gh;
-      return {};
-    });
-  }
-
-  test("opens a pull request into the base branch, in the clone", async () => {
-    await openStore({ "DASH-1": "human_review" }, '[integrate]\nmode = "push"\n');
-    await store.writeRun({
-      id: "r_impl",
-      kind: "implement",
-      project: "dash",
-      ticket: "DASH-1",
-      profile: "implementer",
-      node: "gpu-box",
-      terminal: "gpu-box/t1",
-      worktree: "/home/dev/worktrees/dash/DASH-1",
-      branch: "board/DASH-1",
-      state: "submitted",
-      started_at: "2026-12-01T10:00:00Z",
-      ended_at: "2026-12-01T10:01:00Z",
-    });
-    const runtime = github({ stdout: "https://github.com/example/dash/pull/7\n" });
-    expect(await integrateTicket(options(runtime), store, project(), ticket())).toEqual({
-      ok: true,
-      result: "pushed",
-      pullRequest: "https://github.com/example/dash/pull/7",
-    });
-    const execs = runtime.callsOf("exec");
-    const clone = "/home/dev/.herdr-board/repos/dash";
-    expect(execs.find((c) => c.argv[1] === "-C" && c.argv[3] === "push")?.argv).toEqual([
-      "git",
-      "-C",
-      clone,
-      "push",
-      "origin",
-      "board/DASH-1:board/DASH-1",
-    ]);
-    const pr = execs.find((c) => c.argv[0] === "gh");
-    expect(pr?.argv.slice(0, 9)).toEqual([
-      "gh",
-      "pr",
-      "create",
-      "--head",
-      "board/DASH-1",
-      "--base",
-      "main",
-      "--title",
-      "DASH-1: Ticket DASH-1",
-    ]);
-    expect(pr?.options.cwd).toBe(clone);
-
-    // One already open is fine; another failure isn't.
-    const again = github({ code: 1, stderr: "a pull request for branch already exists" });
-    expect(await integrateTicket(options(again), store, project(), ticket())).toMatchObject({
-      ok: true,
-    });
-    const denied = github({ code: 1, stderr: "HTTP 403" });
-    expect(await integrateTicket(options(denied), store, project(), ticket())).toEqual({
-      ok: false,
-      reason: "board/DASH-1 is pushed, but opening a pull request failed: HTTP 403",
-    });
-    // Without gh, the push is all.
-    const plain = github("missing");
-    expect(await integrateTicket(options(plain), store, project(), ticket())).toEqual({
-      ok: true,
-      result: "pushed",
-    });
-    expect(plain.callsOf("exec").some((c) => c.argv[0] === "gh")).toBe(false);
-  });
-
-  test("with the board's GitHub App, the push carries a token for that push only (§8.6)", async () => {
-    await openStore(
-      { "DASH-1": "human_review" },
-      '[integrate]\nmode = "push"\n',
-      GLOBAL,
-      "git@github.com:example/dash.git",
-    );
-    await store.writeRun({
-      id: "r_impl",
-      kind: "implement",
-      project: "dash",
-      ticket: "DASH-1",
-      profile: "implementer",
-      node: "gpu-box",
-      terminal: "gpu-box/t1",
-      worktree: "/home/dev/worktrees/dash/DASH-1",
-      branch: "board/DASH-1",
-      state: "submitted",
-      started_at: "2026-12-01T10:00:00Z",
-      ended_at: "2026-12-01T10:01:00Z",
-    });
-    const keys = appKeyPair();
-    const fake = new FakeGitHub({ appId: 42, publicKey: keys.publicKey });
-    fake.install({
-      id: 9,
-      account: "example",
-      permissions: { contents: "write", pull_requests: "write", checks: "write", metadata: "read" },
-    });
-    const keyFile = join(root, "github-app.pem");
-    await writeFile(keyFile, keys.privateKey, { mode: 0o600 });
-    let configured = true;
-    const app = new GitHubAppService({
-      config: () => (configured ? { app_id: 42, private_key_file: keyFile } : undefined),
-      home,
-      apiUrl: fake.url,
-      fetch: fake.fetch,
-    });
-    const runtime = github("missing");
-    expect(
-      await integrateTicket({ ...options(runtime), github: app }, store, project(), ticket()),
-    ).toEqual({ ok: true, result: "pushed" });
-    const push = runtime.callsOf("exec").find((c) => c.argv.includes("push"));
-    expect(push?.argv.slice(-2)).toEqual([
-      "https://github.com/example/dash.git",
-      "refs/heads/board/DASH-1:refs/heads/board/DASH-1",
-    ]);
-    const token = fake.tokens.at(-1);
-    expect(token).toMatchObject({ repositories: ["dash"], revoked: true });
-    expect(push?.options.env?.[PUSH_TOKEN_ENV]).toBe(token?.token as string);
-    // Then the clone's origin/board/DASH-1 is moved to what was pushed.
-    const execs = runtime.callsOf("exec");
-    expect(execs[execs.indexOf(push as (typeof execs)[number]) + 1]?.argv).toEqual([
-      "git",
-      "-C",
-      "/home/dev/.herdr-board/repos/dash",
-      "update-ref",
-      "refs/remotes/origin/board/DASH-1",
-      "refs/heads/board/DASH-1",
-    ]);
-    // No other command on the node saw it.
-    const others = runtime.calls.filter((c) => c !== push);
-    expect(JSON.stringify(others)).not.toContain(token?.token as string);
-
-    // An App that is set up but can't be used fails the push; it doesn't fall back.
-    await writeFile(keyFile, "broken\n");
-    const broken = github("missing");
-    const failed = await integrateTicket(
-      { ...options(broken), github: app },
-      store,
-      project(),
-      ticket(),
-    );
-    expect(!failed.ok && failed.reason).toStartWith(
-      `pushing board/DASH-1 failed: [github] private_key_file ${keyFile} isn't the App's RSA private key`,
-    );
-    expect(broken.callsOf("exec").some((c) => c.argv.includes("push"))).toBe(false);
-    // Without [github], the node's own credentials push to origin, as before.
-    configured = false;
-    const plain = github("missing");
-    expect(
-      await integrateTicket({ ...options(plain), github: app }, store, project(), ticket()),
-    ).toMatchObject({ ok: true });
-    expect(plain.callsOf("exec").find((c) => c.argv.includes("push"))?.argv).toEqual([
-      "git",
-      "-C",
-      "/home/dev/.herdr-board/repos/dash",
-      "push",
-      "origin",
-      "board/DASH-1:board/DASH-1",
-    ]);
-  });
-
-  test("the project's repo, not the clone's origin, decides whether the App pushes, as board doctor checks it", async () => {
-    const run = {
-      id: "r_impl",
-      kind: "implement" as const,
-      project: "dash",
-      ticket: "DASH-1",
-      profile: "implementer",
-      node: "gpu-box",
-      terminal: "gpu-box/t1",
-      worktree: "/home/dev/worktrees/dash/DASH-1",
-      branch: "board/DASH-1",
-      state: "submitted" as const,
-      started_at: "2026-12-01T10:00:00Z",
-      ended_at: "2026-12-01T10:01:00Z",
-    };
-    const keys = appKeyPair();
-    const fake = new FakeGitHub({ appId: 42, publicKey: keys.publicKey });
-    fake.install({ id: 9, account: "example", permissions: { contents: "write" } });
-    const keyFile = join(root, "github-app.pem");
-    await writeFile(keyFile, keys.privateKey, { mode: 0o600 });
-    const app = new GitHubAppService({
-      config: () => ({ app_id: 42, private_key_file: keyFile }),
-      home,
-      apiUrl: fake.url,
-      fetch: fake.fetch,
-    });
-
-    // `repo` on GitHub, `origin` a fork: the push goes to `repo` with the
-    // App's token, and the fork's origin/board/DASH-1 stays where it was.
-    await openStore(
-      { "DASH-1": "human_review" },
-      '[integrate]\nmode = "push"\n',
-      GLOBAL,
-      "https://github.com/example/dash",
-    );
-    await store.writeRun(run);
-    const fork = github("missing", "git@github.com:someone/dash.git");
-    expect(
-      await integrateTicket({ ...options(fork), github: app }, store, project(), ticket()),
-    ).toEqual({ ok: true, result: "pushed" });
-    const execs = fork.callsOf("exec").map((c) => c.argv);
-    expect(execs.find((argv) => argv.includes("push"))?.slice(-2)).toEqual([
-      "https://github.com/example/dash.git",
-      "refs/heads/board/DASH-1:refs/heads/board/DASH-1",
-    ]);
-    expect(execs.some((argv) => argv.includes("update-ref"))).toBe(false);
-    expect(fake.tokens.at(-1)).toMatchObject({ repositories: ["dash"], revoked: true });
-
-    // `repo` not on GitHub (doctor checks no App for it), `origin` on
-    // GitHub: the node's own credentials push to origin, with no token.
-    await store.close();
-    await openStore({ "DASH-1": "human_review" }, '[integrate]\nmode = "push"\n');
-    const minted = fake.tokens.length;
-    const plain = github("missing");
-    expect(
-      await integrateTicket({ ...options(plain), github: app }, store, project(), ticket()),
-    ).toMatchObject({ ok: true });
-    expect(plain.callsOf("exec").find((c) => c.argv.includes("push"))?.argv).toEqual([
-      "git",
-      "-C",
-      "/home/dev/.herdr-board/repos/dash",
-      "push",
-      "origin",
-      "board/DASH-1:board/DASH-1",
-    ]);
-    expect(fake.tokens.length).toBe(minted);
-  });
-
-  test("GitHub remotes", () => {
-    expect(isGitHubRemote("git@github.com:aron98/herdr-project-dashboard.git")).toBe(true);
-    expect(isGitHubRemote("https://github.com/example/dash.git\n")).toBe(true);
-    expect(isGitHubRemote("ssh://git@github.com/example/dash")).toBe(true);
-    expect(isGitHubRemote("git@gitlab.com:example/dash.git")).toBe(false);
-    expect(isGitHubRemote("https://example.com/github.com/dash.git")).toBe(false);
-    expect(isGitHubRemote("/srv/git/dash")).toBe(false);
-  });
-});
-
 describe("entering an integrate state", () => {
   async function serve(runtime: FakeRuntime): Promise<void> {
     server = startServer({
@@ -611,12 +333,12 @@ describe("entering an integrate state", () => {
     });
   }
 
-  async function approve(status: number) {
+  async function approve(status: number, to = "merging") {
     if (!server) throw new Error("serve first");
     const response = await fetch(new URL("/v1/tickets/DASH-1/transition", server.url), {
       method: "POST",
       headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ to: "done" }),
+      body: JSON.stringify({ to }),
     });
     expect(response.status).toBe(status);
     return (await response.json()) as Record<string, unknown>;
@@ -719,7 +441,7 @@ describe("entering an integrate state", () => {
         store.updateTicket("dash", "DASH-1", (t) => ({ ...t, not_before: "2027-01-01" }), "human"),
       ),
     );
-    const body = await approve(200);
+    const body = await approve(200, "done");
     expect((body.ticket as Ticket).status).toBe("done");
     expect(await log(checkout.clone)).toEqual(["DASH-1: Ticket DASH-1", "Initial commit"]);
   });
@@ -771,7 +493,11 @@ describe("entering an integrate state", () => {
     await serve(localRuntime());
     const body = await decideApprove(200);
     expect((body.ticket as Ticket).status).toBe("done");
-    expect(body.decision).toMatchObject({ decision: "approve", from: "human_review", to: "done" });
+    expect(body.decision).toMatchObject({
+      decision: "approve",
+      from: "human_review",
+      to: "merging",
+    });
     expect(await log(checkout.clone)).toEqual(["DASH-1: Ticket DASH-1", "Initial commit"]);
   });
 
