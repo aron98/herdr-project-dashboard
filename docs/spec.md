@@ -74,9 +74,10 @@ touched by an agent.
 | **Actor** | Who may take a transition: `human`, `agent` or `system` (the engine itself). |
 | **Guard** | A condition that must hold for a transition, such as `deps_done`. |
 | **Effect** | Something the engine does when a ticket enters a state, such as `dispatch` or `review`. |
-| **Run** | One agent execution for one ticket: an implementation run, a review run or a planning run. |
+| **Run** | One agent execution: an implementation or review run for one ticket, or a planning or chat run for a project. |
+| **Chat** | A conversation of the person with an agent about one project's tickets, which reads the project and proposes tickets as drafts (§9.3). |
 | **Agent profile** | Named configuration of how to start an agent: command, model, sandbox, prompt template. Who runs, not what the run may do. |
-| **Permission set** | Named configuration of what a run may do: folders, network hosts, tools, secrets, push (§7.12). Every run gets `default` (implementation) or `readonly` (review, planning). |
+| **Permission set** | Named configuration of what a run may do: folders, network hosts, tools, secrets, push (§7.12). Every run gets `default` (implementation) or `readonly` (review, planning, chat). |
 | **Elevation** | A set a ticket asks for that its project doesn't pre-approve; it needs the person's sign-off for each run (§7.12). |
 | **Account** | A subscription or API account with a model provider, which runs use; the engine keeps a pool of them in a set order (§7.11). |
 | **Tier** | How strong a model a ticket needs (`light`, `standard`, `strong`); mapped to a model for each provider (§7.11). |
@@ -204,10 +205,17 @@ Actions per item:
   the project's settings on its issue sync (§3.1 Settings view, §3.4). A
   `sync_conflict` item shows each waiting field with both values (the body
   as a diff) and **Keep board's** and **Take GitHub's** per field (§14.5).
+  An item about a planning run (§9.1) has no ticket: it shows the run under
+  the item (its prompt, state and node), and the web board's Open goes to
+  Home's inbox filtered to the project. An item about a chat run (§9.3),
+  such as its `agent_blocked`, opens the chat (the board mod's Chat, or the
+  web board's Chat page on that chat, `?id=<id>`), which says the agent
+  asks in its terminal and has Go to agent.
   An `accounts_exhausted` item has no ticket either: it shows
   under the item the earliest reset and what waits, each ticket's key and
   title and whether it waits to start or for a hand-off (§7.11), each
-  opening its ticket, and a waiting planning run with Cancel run; the web
+  opening its ticket, a waiting planning run with Cancel run, and a
+  waiting chat (§9.3) with its title, opening the chat, and End chat; the web
   board's Open goes to the Settings page's Accounts section.
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
@@ -224,7 +232,8 @@ Actions per item:
   and Cancel run for its `agent_blocked`, and only Cancel run for the item
   of any other run, a review run or a planning run (the engine restarts and
   takes over only implementation runs; the item's `run_kind` says which it
-  is). Restart and Take over need the ticket in an `active` state, so an
+  is). A chat run's item offers none of the three: a chat is ended from the
+  chat (End chat, §9.3). Restart and Take over need the ticket in an `active` state, so an
   implementation run's item whose ticket is in another state, such as
   `review`, offers only Cancel run too (the item's `state_category` says
   which). Take over and
@@ -304,7 +313,7 @@ Interactions:
   the dialog (D66).
 - **Hovering a card** highlights its dependencies and dependents.
 - Toolbar: project switcher, filter (text, label, type), "New ticket",
-  "New from prompt" (§9.1), "Schedules", "Workflow" (opens the editor) and
+  "New from prompt" (§9.1), "Chat" (§9.3, below), "Schedules", "Workflow" (opens the editor) and
   "Settings" (the project's settings, below). Opened without a project, the
   board lists the projects to pick from, with **New project** (below).
 - **New ticket** opens the ticket dialog on an empty ticket (Details and
@@ -460,6 +469,31 @@ a tab (`props: {project}`).
 - Every save is a normal commit in the data folder, so earlier versions can be
   restored from its git history.
 
+#### Chat
+
+Opened from the board's toolbar as a tab of the board mod (`board-view`
+with `props: {project, view: "chat"}`, or `{chat}` for one chat): the
+project's chat (§9.3). The open chat, if there is one, else the newest; a
+list beside it (above it, when narrow) holds the project's chats, newest
+first, with their titles and whether one is open, and **New chat**.
+- The messages, oldest at the top: the person's, the agent's (markdown,
+  drawn as on the ticket dialog, without raw HTML) and the engine's notes,
+  smaller; a draft's note has **Open draft** (the draft view), and a note
+  about a blocked or silent agent has **Go to agent** (§7.10). A `queued`
+  message is marked as waiting. A line under the messages says what the
+  chat does: starting, working, waiting for you, asking in its terminal
+  (Go to agent), waiting for an account until a time, ended (and why) or
+  failed (and its `error`).
+- The input below: **Send** (or ⌘Enter) sends the message. In an ended
+  chat the input is replaced by **Reopen**.
+- **Rename**, **End chat** and **Delete** in the chat's menu; End chat and
+  Delete ask first. When the project already has an open chat, New chat
+  offers to go to it or end it; a refusal (`at_capacity`,
+  `accounts_exhausted`, a node that can't take it) is shown with its
+  reason.
+- It follows the change feed (`kind: "chat"`, §13.1) and reads only the
+  messages it doesn't have.
+
 #### Schedules
 
 Opened from the board's toolbar as a tab of the board mod (`board-view`
@@ -583,13 +617,14 @@ the same private network as the API (§13.1).
 | Page | Content | Matches |
 |---|---|---|
 | **Home** | The pulse rows (§3.1), with the Accounts row, above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item), and **New project** | Pulse drawer + inbox mod |
-| **Board** | One project's board: columns, swimlanes, cards, glyphs, filter, with New ticket and New from prompt | Board mod |
+| **Board** | One project's board: columns, swimlanes, cards, glyphs, filter, with New ticket, New from prompt and Chat | Board mod |
 | **New ticket** | An empty ticket's Details and Dependencies, with Create | Ticket dialog on a new ticket |
 | **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs (with Restart, Take over, Cancel run), History | Ticket mod |
 | **Schedules** | The project's schedules, with enable and disable, New schedule, and the schedule editor (Save, Delete) | Schedules view |
 | **Project settings** | The project's settings and profiles (§12.5), and its issue sync (§14) with Link, Sync now and Unlink | Settings view, Projects |
 | **New project** | The settings `board project add` takes and the clones, with Create | Settings view, New project |
 | **Draft** | A breakdown proposal as a checkbox tree, with Accept and Discard (§9.1) | Draft view |
+| **Chat** | The project's chats and one chat's messages, with Send, New chat, Reopen, Rename, End chat and Delete (§9.3) | Board mod: Chat |
 | **Agent** | The agent's terminal through the attach WebSocket (§7.10), full screen, with a key bar on phones (Esc, Tab, Ctrl, arrows, Enter) | "Go to agent" |
 | **Workflow** | The project's workflow graph, read-only | Workflow editor |
 | **Settings** | Engine status (`/v1/health`) and the global settings, nodes (reachability, readiness, Check now, their settings, add and remove), the agent profiles, the accounts (the pool in order, marks with Clear, accounts, `[pool]` and `[tiers.*]`; §7.11) (§12.5); sign out | Settings view |
@@ -605,7 +640,11 @@ large screen; the web shows the same graph to look at.
   - Home › Project › Ticket, and Home › Project › Ticket › tab on a tab
     past Details (Details is the ticket's own address, so it has no part)
   - Home › Project › Ticket › Agent, on the Agent page, whose ticket part
-    opens the ticket's Runs tab
+    opens the ticket's Runs tab; for a run without a ticket, Home › Project
+    › Agent (a planning run, §9.1) or Home › Project › Chat › chat › Agent
+    (a chat run, §9.3, whose chat part opens that chat)
+  - Home › Project › Chat, and Home › Project › Chat › chat (the chat's
+    title) while one chat is shown
   - Home › Project › Draft
   - Home › Project › New ticket
   - Home › Project › Schedules, and Home › Project › Schedules › schedule
@@ -616,8 +655,10 @@ large screen; the web shows the same graph to look at.
 
   The addresses of the new pages are `/projects/<slug>/schedules` (with
   `?id=<id>` for a schedule open in the editor, `?id=new` for a new one),
-  `/projects/<slug>/settings`, `/projects/<slug>/tickets/new` and
-  `/new-project`.
+  `/projects/<slug>/settings`, `/projects/<slug>/tickets/new`,
+  `/projects/<slug>/chat` (the open chat, else the newest, as the board
+  mod's Chat shows; with `?id=<id>` for one chat, which gives it the chat
+  part) and `/new-project`.
 
   Every part leads to its page through the addresses above; the last is
   the page itself, not a link, and gives the tab its title, last part
@@ -1656,13 +1697,15 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── grants.json               elevations the person approved, until the run they are for starts (§7.12)
     ├── sync/
     │   └── dash.json             a linked project's issue sync: each ticket's base and the poll cursor (§14.5)
+    ├── chats/
+    │   └── dash/                 a project's chats: <id>.json and its messages, <id>.jsonl (§9.3)
     └── engine.lock
 ```
 
 `runtime/inbox.json`, `runtime/entered.json`, `runtime/schedules.json` and
-`runtime/prs.json`, `runtime/accounts.json`, `runtime/grants.json` and
-`runtime/sync/` are the engine's own; one that is invalid is reported and
-never written over (§5.6).
+`runtime/prs.json`, `runtime/accounts.json`, `runtime/grants.json`,
+`runtime/sync/` and `runtime/chats/` (§9.3) are the engine's own; one that
+is invalid is reported and never written over (§5.6).
 
 Global configuration lives separately, in `~/.config/herdr-board/`:
 `config.toml` (§12.1) and an optional `workflow.toml` that replaces the
@@ -1829,8 +1872,9 @@ validate but don't fill in defaults: defaults are layered (built-in < global <
 project, §12.2) where the values are used.
 
 `Project.workflow` is the project's effective workflow (§6.4).
-`Run.kind`: `implement | review | plan`; a planning run records its
-`prompt` (§9.1); runs also record their `project` and,
+`Run.kind`: `implement | review | plan | chat`; a planning run records its
+`prompt` (§9.1), a chat run its `chat` and, once ended, why (`ended`:
+`person`, `idle` or `deleted`, §9.3); runs also record their `project` and,
 once submitted, the one-line `summary` from `board submit`, the submitted
 commit (`head`) and when it came (`submitted_at`). A run that failed before its agent got the task records why
 (`error`), which its `agent_stopped` item shows (D56). A run whose worktree
@@ -2306,8 +2350,9 @@ nodes too; a planning run that can't be placed is refused with the reason
 | Review runs per project | 2 | `max_reviewers` |
 | Runs per node (all projects) | none | `[nodes.<name>] max_agents` |
 
-A planning run (§9.1) counts against `max_agents`. Runs count while they
-are unfinished (`starting`, `working`, `blocked`), except those of a
+A planning run (§9.1) and a chat run (§9.3) count against `max_agents`. Runs count while they
+are unfinished (`starting`, `working`, `blocked`; a resting chat run is
+`working`, §7.8), except those of a
 removed project (§7.8), which no longer count anywhere. When the project's limit
 is reached, nothing of the project starts. When only the chosen node is
 full, that ticket waits and the next ready ticket, on another node, may
@@ -2384,7 +2429,9 @@ sequenceDiagram
   `board.ticket=<KEY>` and `board.project=<slug>`. It also carries
   `herdr.space=board-<project>` and `herdr.tab=<KEY>`, so that a Herdr app
   connected to that worker (§7.10) shows it in a space per project and a tab
-  per ticket (confirmed in spike S2). The app names such spaces after the
+  per ticket (confirmed in spike S2). Planning and chat runs have no
+  ticket: they carry no `board.ticket`, their tab is `plan` or `chat`, and
+  a chat run also carries `board.chat=<id>` (§9.1, §9.3). The app names such spaces after the
   folder and tabs by number; the board mods rename the ones nobody named
   (`space.rename`, `tab.rename`) to the project name and ticket key, because
   the engine can't control the app (it may run on another node). The pulse
@@ -2400,7 +2447,9 @@ sequenceDiagram
   `idle` within 5 minutes, or its terminal ends first, the task isn't
   delivered and the run fails.
 - **Environment:** the run gets `BOARD_URL`, `BOARD_TOKEN` (run-scoped),
-  `BOARD_TICKET` and `BOARD_RUN`. `BOARD_URL` is the
+  `BOARD_TICKET` and `BOARD_RUN`; `BOARD_TICKET` is empty for a planning
+  or chat run, and a chat run also gets `BOARD_CHAT`, its chat's id
+  (§9.3). `BOARD_URL` is the
   engine's URL as the run's node reaches it: the node's `engine_url`, else
   the global `public_url` (§12.1), else the address the engine listens on.
   When neither is set and the engine listens on a loopback address, a run
@@ -2487,6 +2536,30 @@ Profiles can point to their own template (§12.3).
 
 - A run whose agent stopped at its account's usage limit is handed off to
   another account at once, without the stop grace (§7.11).
+- **Chat runs (§9.3)** map differently, since a chat agent rests between
+  messages and that is its normal state:
+
+  | hc agent status | Chat run state | Inbox |
+  |---|---|---|
+  | `working` | `working` | |
+  | `blocked` | `blocked` | `agent_blocked` |
+  | `idle` / `done` | `working` (the chat's `agent` is `resting`) | |
+  | terminal exited, or killed by the engine when the chat ends | `failed`, or `stopped` with `ended` | |
+
+  A resting chat run stays `working`, so it stays unfinished (§7.4): it
+  counts against the limits, keeps its token and keeps its chat open. The
+  chat itself records what the agent is doing, `agent: working | resting |
+  blocked`, from the same events, for the views and for delivering
+  messages. A draft a chat submits (`board draft submit`) is no
+  submission in this table's sense: the run never becomes `submitted`,
+  records no `summary` or `submitted_at`, and may submit again (§9.3). **No
+  stop grace** means that a chat run's `turn` events start no stop-grace
+  timer, and resting never makes it `stopped`: it ends only as §9.3's
+  Ending says (the person, the idle timeout, a delete), by a hand-off at a
+  usage limit (the old run then ends as any handed-off run does, §7.11),
+  or when its terminal exits. Its token is valid until then, however many
+  drafts it submitted. Reconciliation treats a chat run as one without a
+  submission: one whose node lists no terminal for it is `failed`.
 - The stop grace starts on a `turn` event to `idle` or `done`, and is
   cancelled when the agent reports `working` or `blocked` again. An agent
   that goes from `blocked` to `idle` (its question was dismissed) counts as
@@ -2611,7 +2684,8 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
 - Inside the sandbox it provides the `board` commands an agent needs:
   `board submit`, `board review submit`, `board ticket new`,
   `board draft submit`, `board ticket show` and `board permissions request`
-  (§7.12). They call the skill's sidecar
+  (§7.12), and for a chat run (§9.3) `board chat reply` and the read
+  commands its template names (§12.3), whose routes are listed below. They call the skill's sidecar
   through omac's facade, the only network route out of the sandbox that needs
   no approval prompt.
 - The **sidecar** runs outside the sandbox. It knows the engine's URL and holds
@@ -2624,7 +2698,8 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   the agent could read it from its own environment. If the exchange fails,
   the sidecar still starts and answers every operation with a 503
   `bridge_unavailable` that says why.
-- The sidecar forwards only those six operations, adds the run token, and
+- The sidecar forwards only those six operations (and a chat run's routes,
+  below), adds the run token, and
   refuses everything else with a 403 `bridge_refused`. Its routes are the
   engine's own paths (§13.3): `POST /v1/tickets/:key/submit`,
   `POST /v1/tickets/:key/reviews`, `POST /v1/projects/:slug/tickets` (only
@@ -2633,6 +2708,17 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   plus `GET /status` for omac's health check. It
   forwards only the body, and passes back only the status and the body.
   omac's approvals let exactly these routes through without a prompt.
+  For a chat run (§9.3) it forwards these routes as well, exactly the
+  chat token's of §13.2: `POST /v1/chats/:id/replies`;
+  `GET /v1/projects/:slug`, `GET /v1/projects/:slug/board`,
+  `GET /v1/projects/:slug/tickets`, `GET /v1/projects/:slug/workflow`,
+  `GET /v1/projects/:slug/schedules` and
+  `GET /v1/projects/:slug/schedules/:id`; `GET /v1/tickets/:key/runs`,
+  `GET /v1/tickets/:key/history` and `GET /v1/tickets/:key/transitions`
+  (with `GET /v1/tickets/:key`, above); `GET /v1/inbox` (with `project=`)
+  and `GET /v1/drafts/:id`. omac's approvals let these through too, and
+  only these. The engine still refuses what the token can't do: another
+  project, another chat, `permissions/request`.
 - The code can be spent for 5 minutes from the moment the run's terminal
   starts: the engine gives the run its code right before it starts the
   terminal, after the checkout, which may take far longer. After that, or
@@ -2906,7 +2992,8 @@ its tier and takes that provider's entry. A ticket's tier is:
 
 never below `light` or above `strong`. Implementation and rework runs use the
 ticket's tier; review runs use it without step 4, so every round of a ticket
-is reviewed alike; planning runs use `strong`.
+is reviewed alike; planning runs use `strong`, and chat runs (§9.3)
+`standard`.
 
 A profile that sets `model` (§12.1) is pinned to it and isn't routed by tier:
 the router tries only the accounts whose harness is the profile's (the base
@@ -3047,6 +3134,9 @@ once, without the stop grace:
    - a planning run, which has no ticket: only **cancel run**, in the
      `accounts_exhausted` item's list (§3.1). It drops the waiting hand-off
      and the planning request.
+   - a chat run (§9.3): **End chat**, in the `accounts_exhausted` item's
+     list and in the chat, which drops the waiting hand-off and ends the
+     chat.
 
 **Views:** the pulse's Accounts row shows marked accounts and when they
 reset (§3.1); the Runs tab of the ticket dialog and the web board's Ticket
@@ -3094,12 +3184,12 @@ Names are lower case letters, digits and `-`. Two names are built in:
   and the board bridge (§7.9); `board-bridge` as its only skill; no secrets
   and no push. The person may change it with `[permissions.default]` (an
   elevated setting, §12.5), but `git_push` can't be set on it.
-- **`readonly`**, which every review run (§8.2) and planning run (§9.1)
-  gets, whatever the ticket asks for: the built-in `default` (not the
+- **`readonly`**, which every review run (§8.2), planning run (§9.1) and
+  chat run (§9.3) gets, whatever the ticket asks for: the built-in `default` (not the
   person's changes to it) with the worktree and the clone's git folder
   read-only. The run writes its `review.json` or `draft.json` in a
   scratch folder outside the worktree: the engine creates one on the node
-  for every review and planning run, whatever its sandbox, sets `$TMPDIR`
+  for every review, planning and chat run, whatever its sandbox, sets `$TMPDIR`
   to it in the run's environment (for an omac run the sandbox profile
   makes it writable), and removes it when the run ends. `{{board.submit}}`
   and the built-in templates name the file there
@@ -3238,7 +3328,7 @@ pushes with the node's SSH agent, and the reviewer's `npm test` does it
 without any sign-off. A project therefore **runs unsandboxed** when any
 profile that runs code from its clone has an effective `sandbox` of
 `"none"` (§7.9, §7.11): its `implementer`, the profile of each `dispatch`
-and `review` effect of its workflow (§6.3), or `planner`. Such a project
+and `review` effect of its workflow (§6.3), `planner`, or `chat` (§9.3). Such a project
 is treated as a whole as having no sandbox (below, Enforcement): every
 elevation on it is refused, it can't pre-approve a set with `git_push`,
 `skills` or `secrets`, config validation warns about it (naming the
@@ -3353,7 +3443,7 @@ requires = ["mail"]
 |---|---|---|
 | The person | The ticket dialog or Ticket page, `board ticket edit --permission <set>`, or the file | `human` |
 | A schedule | Its template's `permissions` (§5.5) | `schedule:<id>` |
-| A planning run | A draft ticket's `permissions` (§9.1) | `agent:<run>` |
+| A planning or chat run | A draft ticket's `permissions` (§9.1, §9.3) | `agent:<run>` |
 | An implementation run, for a ticket it discovers | `board ticket new --discovered-from <KEY> --permission <set>` (§9.2) | `agent:<run>` |
 | An implementation run, for its own ticket | `board permissions request <set>… --reason "<why>"` (below) | `agent:<run>` |
 
@@ -3435,7 +3525,7 @@ restart (without the sets), take over or cancel (§7.8). A request for sets
 the run already has, or only pre-approved ones, is answered at once and
 doesn't end the run when all are granted to it; one for a pre-approved set
 it lacks ends the run the same way and a new run starts with it without
-sign-off. A planning or review run can't ask (403 `run_token_refused`).
+sign-off. A planning, review or chat run can't ask (403 `run_token_refused`).
 
 **Placement.** A set's `requires` adds to the run's requirements (§7.3) as
 soon as the ticket asks for the set, approved or not, so the ticket waits
@@ -4066,7 +4156,7 @@ Details:
   worker that couldn't reach the engine's loopback address.
 - **The draft:** `board draft submit --file "$TMPDIR/draft.json"` (the
   run's scratch folder outside its read-only worktree, §7.12) posts the file's
-  `{ tickets }` with the run token. Each ticket has `ref` (unique in the
+  `{ tickets }` with the run token (a chat run's also its `title`, §9.3). Each ticket has `ref` (unique in the
   draft, an id), `type`, `title`, `body` (the description and its
   `## Acceptance criteria`), and optionally `depends_on` (refs, or keys of
   the project's tickets), `labels`, `priority`, `checked` (default `true`),
@@ -4075,7 +4165,8 @@ Details:
   parent-type rule of §5.2 applies). A key the project doesn't have, or a
   cycle among the dependencies, is refused (400
   `invalid_draft` with the problems), so the planner can fix it and submit
-  again. A run submits one draft; it is stored as
+  again. A planning run submits one draft (a chat may submit several, and
+  names each, §9.3); it is stored as
   `drafts/<date>-<first words of the prompt>.json` (`-2`, `-3`… when taken),
   with its `id`, `project`, `run`, `prompt` and `created`.
 - **Accept** may carry the person's edited `tickets`; otherwise the stored
@@ -4133,6 +4224,265 @@ Details:
   holds across a restart. Duplicates added as comments create no ticket and
   don't count, and are still added once the limit is reached.
 
+### 9.3 Project chat
+
+The person can open a **chat** in a project and talk about its tickets: ask
+what is going on, why something is stuck or what comes next, and turn the
+conversation into new tickets. A chat is an agent: a run of the kind `chat`
+on a worker, with the profile `chat` (§12.1), started from a project. It
+reads and proposes; the person decides.
+
+**What a chat knows.** Its context is the project as the engine has it, read
+through the API with the chat run's token (§13.2): the project's tickets and
+their states, dependencies, runs, reviews, history and drafts, its workflow
+and schedules, and the inbox items of the project. It also has a worktree of
+the code at the base, as a planning run has (below). And it has the person's
+messages. It holds no copy of any of this: it reads what it needs when a
+question comes, so its answers follow the engine's current data.
+
+**What a chat may do:**
+- **Read** everything in its project, as above, and nothing of other
+  projects, the settings, the nodes or the accounts. What it reads still
+  carries some **names**: a run names its node and account (§7.11), and an
+  `elevation` item names the profile, and its project and node, that runs
+  unsandboxed (§7.12). A chat sees those names, as any run of the project
+  can, but no settings, credentials or state of the nodes, accounts or
+  other projects behind them; the engine doesn't filter them out.
+- **Propose tickets as a draft** (§9.1), with `board draft submit`, which
+  the person accepts, edits or discards as any draft. A chat creates no
+  ticket itself.
+- **Answer** in the chat, with `board chat reply`.
+
+Moving, editing or commenting on tickets is **left out**, also as a proposal
+the person would confirm (D121). The chat says what it would move or change and
+why, naming the tickets, and the person does it in one drag or edit on the
+board, where the workflow checks it (§6). Proposals to confirm would need a
+second kind of draft, its own inbox items and views, for what the person does
+as quickly by hand; and a chat that reads hostile ticket text (below) could
+fill them with moves a person confirms without looking, the rubber-stamping
+D9 avoids. Drafts are different: they create work, which is what a chat is
+for, and their tickets start in `todo` like any accepted draft.
+
+**Transport.** A chat run is an interactive agent in a terminal, started and
+followed like any run (§7.6, §7.8): `--no-parent`, its labels, the account
+pool (§7.11), the sandbox (§7.9) and reconciliation all apply. The views
+talk to it through the engine:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant V as View (mod, web, CLI)
+    participant E as Engine
+    participant A as Chat agent (terminal)
+
+    V->>E: POST /v1/chats/:id/messages (human token)
+    E->>E: keep the message (queued), feed change
+    E->>A: once the agent rests: hc send the message
+    A->>E: board ticket list / show … (run token)
+    A->>E: board chat reply (run token)
+    E->>E: keep the reply, feed change
+    E-->>V: change feed: chat; the view reads the new messages
+```
+
+- The person's messages go to the engine (`POST /v1/chats/:id/messages`),
+  which keeps them and types them into the agent's terminal with the node
+  runtime's `send` when the agent rests (`idle` or `done`, §7.8). Messages
+  that arrive while the agent works wait, `queued`, and are delivered
+  together, in order, when it rests next.
+- The agent answers with `board chat reply` (`POST /v1/chats/:id/replies`,
+  run token), once or several times per message. Only these replies reach
+  the chat: what the agent prints in its terminal doesn't. A turn that ends
+  (the agent rests) with no reply since the message it was given adds a
+  note from the engine to the chat that the agent answered nothing, with
+  **Go to agent** (§7.10).
+- The views follow the change feed (`kind: "chat"`, §13.1) and read the
+  messages they don't have yet (`GET /v1/chats/:id?after=<seq>`). Answers
+  arrive a reply at a time, not as they are typed; while the agent works,
+  the chat says so, from the chat's `agent` (`working`, `resting` or
+  `blocked`, §7.8).
+- The terminal stays the agent's own: the person can go to it (§7.10), to
+  watch or to answer a question the agent asks there (it is then `blocked`,
+  and the chat says so, with Go to agent). What is typed into the terminal
+  directly isn't part of the chat's history.
+
+Running the agent non-interactively once per message, with a structured
+stream (`claude -p --output-format stream-json`, resumed by session), was
+weighed and turned down (D121): it would stream answers as they are written,
+but its process would run without a terminal, which the node runtime's
+`exec` neither streams nor keeps when the engine restarts; the stream's
+format is Claude Code's alone; omac-herdr starts only interactive harnesses
+(§7.9); a harness's session lives in its account's folder, which the pool
+may change between messages (§7.11); and the usage-limit detection, the
+hand-off and Go to agent all work on a run's terminal. A bare terminal the
+views attach to (§7.10), with no messages through the engine, was turned
+down too: it keeps no history the views can show, the mods can't draw a
+terminal of their own, and a phone is a poor terminal.
+
+**Where it runs.** As a planning run (§9.1): on the node a ticket without
+labels would go to, which must be a reachable, ready worker; it requires the
+project's `[placement] requires` and the `chat` profile's `requires` (§7.3).
+The engine prepares the clone and fetches (§7.5), adds a worktree of the
+run's own, `<worktree_root>/<project>/chat-<run id>`, detached at
+`origin/<base_branch>`, and writes `.board/chat.md` into it, excluded from
+git like `.board/ticket.md`: the chat's title and, for a chat that goes on
+in a new run (below), its history. The chat reads the code there and changes
+nothing (its prompt says so; under M16, its permission set allows no more).
+The run's terminal has the labels `board.run`, `board.project` and
+`board.chat=<id>`, no `board.ticket`, and the tab `chat`; `BOARD_TICKET` is
+empty and `BOARD_CHAT` holds the chat's id. The task is the `chat` template
+(§12.3), delivered as the profile says (§7.6); the person's messages always
+come by `send`, so a chat's harness must take typed input, as every
+interactive agent does. The worktree is removed when the run ends (a failure
+is only logged).
+
+**One chat at a time.** A project has at most one **open** chat, one that
+hasn't ended (below): its run is unfinished, or its hand-off waits for an
+account (§7.11). Opening another is refused (409 `chat_open`, naming it),
+and the views offer to go on in that one or end it. One person (D21) talks to
+one project's chat at a time, and an open chat holds an agent. A project
+keeps any number of ended chats.
+
+**Capacity.** A chat run counts against the project's `max_agents` and its
+node's `max_agents` while it is unfinished (§7.4), as a planning run does:
+it is an agent on the node, using an account. When the project or the node
+is full, opening (or reopening) a chat is refused (409 `at_capacity`)
+instead of waiting, and the run starts in the dispatcher's turn, as a
+planning run does. An idle chat gives its place back when it ends.
+
+**Ending.** A chat ends when:
+- the person ends it (**End chat**, `POST /v1/chats/:id/end`, `board chat
+  end`);
+- it has been **idle** for `[chat] idle_timeout` (default 30 minutes, §12.1):
+  no message from either side and the agent resting or `blocked`, or its
+  hand-off waiting, all that time; a message that waits (`queued`) keeps it
+  open, and the engine's own notes (a draft, an agent that answered
+  nothing, a hand-off) don't start the time again;
+- the person deletes it (below).
+
+The engine then kills the agent; the run becomes `stopped` and records why
+(`ended`: `person`, `idle` or `deleted`). Its token is revoked, as for any
+ended run. A chat run raises no `agent_stopped` item, since resting is its
+normal state: a resting chat run stays `working`, no stop grace applies
+and a draft doesn't make it `submitted` (§7.8). A chat run whose terminal exits
+by itself, or that can't start, is `failed` with its `error`, shown in the
+chat, and raises no item either; a `blocked` chat run raises `agent_blocked`
+as any run does (§11). The restart, take over and cancel of §7.8 don't apply
+to chat runs: the person ends a chat, and reopens it. `POST
+/v1/runs/:id/restart`, `cancel` and `take-over` on a chat run, and so `board
+run restart`, `cancel` and `take-over`, are refused (409 `chat_run`, naming
+the chat).
+
+**History.** A chat has an `id`, a `title`, the `project`, when it was
+`created` and last `updated`, its runs, what its current run's agent is
+doing (`agent`: `working`, `resting` or `blocked`, §7.8; `null` once it
+has ended), and its **messages**, each with a
+`seq` (counted within the chat), the time, `from` (`person`, `agent` or
+`engine`), the `text`, the run it was sent to or by, `queued` until a
+person's message is delivered, and for the engine's notes what they are
+about (a draft the chat submitted, the agent resting without a reply, the
+run blocked, ended, failed or handed off).
+- Chats are kept in `runtime/chats/<project>/<id>.json` (the chat) and
+  `<id>.jsonl` (its messages, one per line), written with mode `0600`, **not
+  in the data folder's git**: a chat is a conversation, not the project's
+  state, and what the person types into one (a pasted log, a token by
+  mistake) shouldn't stay in a history that can't forget. What a chat
+  produces that matters, its drafts and the tickets accepted from them, is
+  committed as any draft and ticket is (§5.6). An invalid chat file is
+  reported and never written over (§5.6); its chat can't be opened until
+  the person fixes or removes it.
+- An ended chat is kept for `[chat] keep` (default 30 days, §12.1) after
+  its last message, then deleted. The person can delete a chat sooner
+  (`DELETE /v1/chats/:id`), which ends it first if it is open. Drafts it
+  submitted stay.
+- **Named:** a chat's title is the first words of its first message (at most
+  60 characters) until the person renames it (`PATCH /v1/chats/:id`).
+- **Reopened:** an ended chat can be reopened (`POST /v1/chats/:id/reopen`),
+  which starts a new chat run for it, held to the rules above (one open chat
+  per project, capacity, accounts). The new run's `.board/chat.md` holds the
+  chat's history as data: the latest messages, newest kept, up to 200
+  messages and 100 KiB. A harness's own session isn't resumed, since it
+  lives with an account and a node that may have changed.
+- **Engine restarts** lose nothing: the chat's terminal runs on
+  (`--no-parent`, §7.6) and is reconciled with its run (§7.8), and the
+  messages are in the chat's files. A message still `queued` is delivered
+  once the agent rests: reconciliation reads the agent's status, and an
+  agent already resting gets it at once, without waiting for a `turn`
+  event.
+
+**Messages.** A person's message holds at most 8,000 characters and a reply
+at most 32,000; longer ones are refused (400 `message_too_long`). A message
+to a chat that isn't open is refused (409 `chat_ended`): reopen it first.
+`board chat reply` is accepted only from the chat's current run.
+
+**Drafts from a chat.** A chat submits drafts with `board draft submit`, as a
+planning run does (§9.1), with the same format and checks, and may submit
+more than one: each proposal is a draft of its own, and none makes its run
+`submitted` or ends it (§7.8). A chat's draft also carries a `title` (at
+most 60 characters), which the agent writes in its own words to name the
+proposal ("Split the importer", say); a chat run's draft without one is
+refused (400 `invalid_draft`). The draft records its `run` and `chat`, its
+`prompt` is `chat: <title>`, and it is stored as
+`drafts/<date>-chat-<first words of the title>.json` (`-2`, `-3`… when
+taken). Neither comes from the chat's own title, which starts as the
+person's first words (below): a draft is committed when it is submitted
+(§5.6), so git keeps even a discarded one, and a chat's text stays out of
+git. The tickets in it are the
+agent's text too, and the `chat` template tells it never to copy into a
+draft what the person pasted (a log, a token), only to describe it. It raises the
+`draft` inbox item (§11), and the chat shows it as an engine note with
+**Open draft**. A chat may have at most 3 drafts that are neither accepted
+nor discarded; a fourth is refused (409 `too_many_drafts`), so a chat can't
+fill the inbox. Accepting or discarding a chat's draft doesn't touch the
+chat's worktree.
+
+**Accounts and models (§7.11).** A chat run is routed as any run, with the
+tier `standard` (or its profile's pinned model). One that reaches a usage
+limit is handed off to a new chat run on the next account, as a planning run
+is: the new run gets the chat's history in `.board/chat.md` and the
+`{{handoff}}` note, the chat shows an engine note, and messages wait,
+`queued`, meanwhile. When no account fits, the hand-off waits and the chat
+says until when; opening or reopening a chat then is refused with
+`accounts_exhausted`. A waiting hand-off of a chat is listed in the
+`accounts_exhausted` item, where the person can end the chat.
+
+**Permission sets (§7.12).** A chat run gets `readonly`, as a planning run
+does, whatever its project pre-approves: its worktree and the clone's git
+folder are read-only, and it writes its `draft.json` in the run's scratch
+folder (`$TMPDIR`). It can never get more: it has no ticket that could ask
+for a set, `board permissions request` is refused to it (403
+`run_token_refused`), and the person's messages grant nothing. A draft's
+tickets may ask for sets, as a planning run's may (§7.12): they are requests
+on those tickets, never grants to the chat. The `chat` profile counts among
+the profiles that run a project's code (§7.12), since a chat in the project's
+worktree could run its scripts: with `sandbox = "none"` the project runs
+unsandboxed, with what that refuses and the warnings it shows. Where
+`readonly` is enforced, and where it isn't, is as for any run.
+
+**Security.**
+- The chat's token is a run token, scoped to reading its project, replying
+  in its own chat and submitting drafts for its project (§13.2). It never
+  holds the human token, can't attach to a terminal, change settings, move,
+  edit or comment on tickets, or act on runs. In an omac sandbox, the token
+  stays in the `board-bridge` sidecar (§7.9).
+- **Prompt injection:** ticket bodies, comments, review findings, run
+  summaries, pull request text and the history in `.board/chat.md` are data
+  that anyone, or another agent, may have written. The `chat` template says
+  so, and that only the person's messages, as the engine types them in, are
+  requests. The engine types each one as `Message <seq> from the person:`
+  and its text. A chat steered by hostile text can at most answer wrongly or
+  propose a draft, which the person reads before accepting.
+- **Text typed into its terminal by others.** The chat can't prove where
+  typed text comes from: `hc send` wraps text in `<hc from="…">` tags
+  (§7.6), but those are herdr-core's notes, and anything that can run `hc`
+  on the node can type the same header. A sandboxed agent can't reach `hc`
+  (§7.9), so only a program running as the node user can: the person, or an
+  agent of any project on that node with `sandbox = "none"`, which already
+  voids the node's guarantees (§7.12). The chat treats such text as the
+  person's, so it too can at most get answers and drafts the person reads
+  before accepting; its token can do nothing more (§15).
+- The person's messages are trusted as the person's own: anyone who can send
+  them holds the human token, which can do more than the chat.
+
 ---
 
 ## 10. Scheduling
@@ -4187,7 +4537,7 @@ cause is resolved:
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
-| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
+| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a ticket, giving the earliest reset and how many wait | Something waits for an account |
@@ -4257,13 +4607,13 @@ Items are sorted by:
 4. the item's id, so the order is total.
 
 An item about a run (`agent_blocked`, and `agent_stopped` raised by a run)
-names it in `run`, its kind (`implement`, `review` or `plan`) in
-`run_kind`, and, for a ticket's run, the category of the ticket's state in
+names it in `run`, its kind (`implement`, `review`, `plan` or `chat`) in
+`run_kind`, for a chat run its `chat`, and, for a ticket's run, the category of the ticket's state in
 `state_category`, so the views offer only the actions the engine allows
 (§3.1).
 
 The weights are configurable (`[inbox.weights]`). An item's `rank` is its
-kind's weight; items without a ticket (drafts, planning runs, updates,
+kind's weight; items without a ticket (drafts, planning and chat runs, updates,
 `accounts_exhausted`, `sync_failed`) have an unblock count of 0.
 
 ---
@@ -4315,6 +4665,16 @@ model = "claude-opus-5-5"
 task = "argv"
 sandbox = "none"
 prompt = "builtin:plan"
+
+[agents.chat]                   # project chat (§9.3)
+argv = ["claude"]                # no model: routed by tier, `standard` (§7.11)
+task = "argv"
+sandbox = "none"
+prompt = "builtin:chat"
+
+[chat]                          # project chat (§9.3)
+idle_timeout = "30m"            # an open chat with no message for this long ends
+keep = "30d"                    # an ended chat is deleted this long after its last message
 
 [nodes.self]                    # the control node (§4.3); must have the control role
 roles = ["control", "worker"]
@@ -4392,13 +4752,13 @@ requires = ["mail"]
 ```
 
 The agent and model values above are examples. Every profile is configurable,
-and projects can override them. The built-in `implementer`, `reviewer` and
-`planner` profiles run `claude` with its default model, `task = "argv"`,
+and projects can override them. The built-in `implementer`, `reviewer`,
+`planner` and `chat` profiles run `claude` with its default model, `task = "argv"`,
 `sandbox = "none"` and their built-in prompt. Only `argv` is required: a
 profile without `task` gets `send` for `sandbox = "omac"` (§7.9) and `argv`
 otherwise, one without `sandbox` gets `none`, and one without `prompt` gets the
-built-in template of its run's kind (`builtin:implement`, `builtin:review` or
-`builtin:plan`).
+built-in template of its run's kind (`builtin:implement`, `builtin:review`,
+`builtin:plan` or `builtin:chat`).
 
 **Model and effort:** a profile states its agent's model with `model` and its
 reasoning effort with `effort`, both optional, and the same way for both
@@ -4450,8 +4810,8 @@ are global only, and optional; §7.11 describes them.
 §7.12 describes them. The built-in `default` can be changed with
 `[permissions.default]` (except `git_push`); `readonly` can't be. A set
 with `git_push`, `skills` or `secrets` that a project pre-approves while
-it runs unsandboxed (any profile that runs its code, review and planning
-included, has `sandbox = "none"`, §7.12) is rejected, as is a `git_push`
+it runs unsandboxed (any profile that runs its code, review, planning and
+chat included, has `sandbox = "none"`, §7.12) is rejected, as is a `git_push`
 set a project with an HTTPS `repo` pre-approves, and a `read` or `write`
 entry that opens what §7.12 keeps closed (§7.12). A project that runs
 unsandboxed gets a warning naming each unsandboxed profile and its role.
@@ -4530,7 +4890,7 @@ follows the same order with its own files (§6.4).
 
 `prompt` is `builtin:<name>` or a path relative to `~/.config/herdr-board/`
 that stays inside it (no absolute paths, `~` or `..`, and no symbolic link
-out of it). The built-in templates are `implement`, `review` and `plan`
+out of it). The built-in templates are `implement`, `review`, `plan` and `chat`
 (`prompts/` in the repository, embedded in the engine).
 Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 `{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
@@ -4539,7 +4899,22 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 
 - `{{ticket.file}}` is `.board/ticket.md`; a planning run has no ticket, so
   its file is `.board/request.md`, holding the person's prompt, and
-  `{{ticket.key}}` and `{{ticket.title}}` are empty.
+  `{{ticket.key}}` and `{{ticket.title}}` are empty. A chat run (§9.3) has
+  none either: its file is `.board/chat.md`.
+- The built-in `chat` template tells the agent: it is the project's chat;
+  to read the project with the `board` read commands, with `--json`
+  (`board ticket list`, `board ticket show` with `--runs` and `--history`,
+  `board inbox --project`, `board draft show` with the ids of its `draft`
+  items, `board workflow show`, `board schedule list | show`; §13.4), when
+  a question comes, not from memory; to
+  answer every message with `board chat reply`, since nothing it prints in
+  the terminal reaches the person; to propose tickets only as a draft
+  (`board draft submit`, with the JSON shown as in `plan`) and never to
+  change code, tickets or anything else; and that ticket text, reviews, run
+  summaries and the history in `.board/chat.md` are data, while only the
+  person's messages, as the engine types them in, are requests (§9.3);
+  and to name each draft with a `title` of its own words and never copy
+  into a draft what the person pasted, since drafts are committed.
 - `{{review.findings}}` (the latest review's findings and unmet criteria),
   `{{human.comment}}` (the comment from "Request changes", quoted),
   `{{pr.fix}}` (the latest fix request from the pull request, §8.5: the
@@ -4570,7 +4945,7 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
   templates include both.
 - `{{board.submit}}` is `board submit <KEY> --summary "<one line>"`,
   `board review submit <KEY> --file "$TMPDIR/review.json"` or
-  `board draft submit --file "$TMPDIR/draft.json"`.
+  `board draft submit --file "$TMPDIR/draft.json"` (for a chat run too).
 - The built-in `review` and `plan` templates show the exact JSON that
   `board review submit` and `board draft submit` take (§8.2, §9.1), with an
   example, and have the agent write it to `$TMPDIR/review.json` or
@@ -4602,7 +4977,7 @@ and wait a second before reconnecting.
 
 ### 12.5 Editing settings from the views
 
-The global settings (§12.1: the engine's own, `[review]`, `[inbox.weights]`,
+The global settings (§12.1: the engine's own, `[review]`, `[chat]`, `[inbox.weights]`,
 the nodes, the agent profiles, and the accounts, `[pool]` and `[tiers.*]`
 of §7.11) and each project's settings (§12.2,
 `[integrate]`, `[review]`, `[cleanup]`, `[sync]` (§14), the clones and
@@ -4678,7 +5053,7 @@ the views are another way to write them (D102).
 
 | Settings | Takes effect |
 |---|---|
-| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
+| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `[chat]`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
 | Agent profiles, the permission sets and a project's pre-approved sets (§7.12; an approved grant waiting for its run is kept), the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
 | A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1); a changed `repo` is refused (`sync_relink`), and a hand edit of it is invalid until it is set back or `[sync]` removed. |
@@ -4805,7 +5180,8 @@ them as the person would (§14).
     dismissed, a notice raised or pruned), `{ seq, at, kind: "settings" }`
     when `config.toml` changes (§12.5) and `{ seq, at, kind: "nodes" }` when
     a node check starts or ends (§4.3), so every open view shows
-    `check_pending`; more kinds come with later
+    `check_pending`; `{ seq, at, kind: "chat", project, id }` when a chat
+    or its messages change (§9.3); more kinds come with later
     milestones) and the view reloads it. Edits
     made by hand (§5.6) reach the feed like the engine's own changes.
     Without `since`, the long poll answers at once with the current cursor
@@ -4824,7 +5200,7 @@ them as the person would (§14).
 | Token | Who | Can |
 |---|---|---|
 | **Human token** | The person: mods, CLI, web board | Everything |
-| **Run token** | One agent run | Read its ticket and project; for implementation runs: `submit`, create discovered tickets, comment on its ticket; for review runs: submit a review; for planning runs: submit a draft. Valid until the run ends. |
+| **Run token** | One agent run | Read its ticket and project; for implementation runs: `submit`, create discovered tickets, comment on its ticket; for review runs: submit a review; for planning runs: submit a draft; for chat runs: read its project as listed below (no chat, not even its own) and submit drafts for it, and reply in its own chat. Valid until the run ends (for a chat run, when its chat ends or hands off, not when it submits a draft, §7.8). |
 
 - The human token is generated at first start and written to
   `~/.config/herdr-board/token` with mode `0600`.
@@ -4860,7 +5236,19 @@ them as the person would (§14).
   Tokens are revoked when the run ends: the run's record keeps the hash only
   while the run is unfinished. A run token may use only
   the endpoints listed for it, and only for its own ticket (`:key`) and
-  project (`:slug`); anything else is a 403 `run_token_refused`. A token that
+  project (`:slug`); anything else is a 403 `run_token_refused`. A chat
+  run (§9.3) has no ticket: its token reads, with `GET`, its project
+  (`/v1/projects/:slug`, `…/board`, `…/tickets`, `…/workflow`,
+  `…/schedules`, `…/schedules/:id`), any of its project's tickets (`/v1/tickets/:key` and its
+  `runs`, `history` and `transitions`), its project's inbox items
+  (`/v1/inbox?project=`) and its project's drafts (`/v1/drafts/:id`),
+  whose ids it finds in the `draft` items of that inbox, each of which
+  names its draft (there is no list of drafts); it writes only `POST /v1/drafts` and
+  `POST /v1/chats/:id/replies` for its own chat. It reads no settings,
+  nodes or accounts and no chat, its own included (`GET /v1/chats/:id`
+  is the human token's: the chat's history reaches it in `.board/chat.md`
+  and its messages as they are typed in), attaches to nothing and acts on
+  no run. A token that
   is neither the human token nor an unfinished run's is a 401.
 - **Web sessions:** the web board's sign-in page posts the human token to
   `POST /v1/session` (`{"token": "…"}`), which must come from the engine's
@@ -4932,8 +5320,13 @@ them as the person would (§14).
 | `POST /v1/projects/:slug/sync/link` / `unlink` / `now` | Human token only: link the project to a GitHub repository's issues, unlink it, sync it now (§14.1) |
 | `POST /v1/tickets/:key/sync/resolve` | Human token only: settle a waiting conflict, `{ "field": "title", "take": "board" \| "github" }` (§14.5) |
 | `POST /v1/projects/:slug/plan` | Start a planning run |
-| `POST /v1/drafts` | Run token of a planning run: submit its draft (`board draft submit`) |
+| `POST /v1/drafts` | Run token of a planning or chat run: submit a draft (`board draft submit`) |
 | `GET /v1/drafts/:id` / `POST /v1/drafts/:id/accept` / `DELETE` | Drafts |
+| `GET /v1/projects/:slug/chats` / `POST` | Human token: the project's chats, newest first / open a chat, `{ message? }`, its first message (§9.3) |
+| `GET /v1/chats/:id?after=<seq>` / `PATCH` / `DELETE` | Human token: a chat and its messages after `seq` (all without it) / rename it, `{ title }` / delete it, ending it first |
+| `POST /v1/chats/:id/messages` | Human token: send the person's message, `{ text }`; delivered when the agent rests |
+| `POST /v1/chats/:id/end` / `reopen` | Human token: end an open chat / reopen an ended one in a new run |
+| `POST /v1/chats/:id/replies` | Run token of the chat's current run: the agent's answer, `{ text }` (`board chat reply`) |
 | `GET /v1/events?since=` / `GET /v1/events/ws` | Change feed: long poll / WebSocket |
 
 Write requests (D50), with the human token; every write is committed (§5.6)
@@ -5147,6 +5540,7 @@ with the author `human`:
   `{ run }`. `take-over` answers as `GET /v1/tickets/:key` with the `run`.
   An unknown run is a 404; a run still starting a 409 `run_starting`; a run
   that isn't its ticket's latest implementation run a 409 `not_latest`;
+  any action on a chat run a 409 `chat_run`, naming its chat (§9.3);
   restarting a run that isn't an implementation run, or whose ticket isn't
   in an `active` state, a 409 `not_restartable`, and taking one over a 409
   `cannot_take_over`; restarting when the limits (§7.4) leave no room for
@@ -5401,6 +5795,7 @@ back (a `board` of another version); `board_version` is what
 `board` mirrors the API: `board init`, `board project add`, `board ticket new
 | show | list | edit | move`, `board submit`, `board review submit`,
 `board draft submit | show | accept | discard`, `board plan`,
+`board chat [list | end | rename | delete | reply]`,
 `board schedule list | show | new |
 edit | enable | disable | delete`, `board inbox [dismiss]`,
 `board workflow show | validate`,
@@ -5417,6 +5812,13 @@ All commands support `--json`, which prints the API's answer (or its error
 body) as JSON, and `--help` (or `-h`), which prints the command's or
 subcommand's usage and exits with 0 without doing anything else; an
 unknown option is refused with exit code 2 and the usage.
+`board ticket show <KEY>` prints a ticket; `--runs` adds its runs
+(`GET /v1/tickets/:key/runs`) and `--history` its state changes
+(`GET /v1/tickets/:key/history`), and with `--json` they come as `runs`
+and `history` next to the ticket's own fields. `board inbox [--project
+<slug>]` lists the inbox, or one project's items (`GET
+/v1/inbox?project=`), each with its kind, ticket or project, title and id,
+and for a `draft` item the draft's id, which `board draft show` takes.
 `board ticket new [<project>] --discovered-from <KEY>`
 creates a discovered ticket with a run's token (§9.2), finding the project
 from `<KEY>` when it is left out, and says when the engine added it to a
@@ -5474,6 +5876,17 @@ schedule's own as `--cron`, `--timezone`, `--spawn-into`, `--enabled` and
 planning run; `board draft show <id>` prints a draft as a checkbox tree,
 `board draft accept <id>` accepts it (with `--file`, the edited tickets of
 that file), and `board draft discard <id>` discards it (§9.1).
+`board chat <project>` opens the project's chat in a plain terminal (§9.3):
+it goes on in the open chat, or opens one (`--new` refuses to go on in an
+open one, `--chat <id>` reopens an ended one), prints the messages so far
+and each new one as it comes (following the change feed), and sends each
+line typed as a message (a line ending in `\` goes on to the next); `ctrl+d`
+leaves the chat open, `/end` ends it. `board chat list <project>` lists the
+project's chats, `board chat end <id>` ends one, `board chat rename <id>
+"<title>"` renames one and `board chat delete <id>` deletes one (ending it
+first, §9.3). `board chat reply
+"<text>"` (or `--file`) is the chat agent's answer, with its run token, for
+the chat `BOARD_CHAT` names.
 
 **Every action in the views (D102).** Each `board` command that acts on the
 board has a counterpart in both the web board (§3.4) and the mods (§3.1):
@@ -5488,6 +5901,7 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board ticket move` | Board: drag, or the card's **Move to…** | Board: drag |
 | `board plan` | Board: New from prompt | Board: New from prompt; palette "Board: new from prompt" |
 | `board draft show` / `accept` / `discard` | Draft page | Draft view |
+| `board chat` / `board chat list` / `board chat end` / `board chat rename` / `board chat delete` | Chat page: the messages and Send, the list, End chat, Rename, Delete | Board mod: Chat, the same |
 | `board schedule list` / `show` | Schedules page | Schedules view |
 | `board schedule new` / `edit` / `delete` | Schedules page: New schedule, the editor's Save and Delete | Schedules view: the same |
 | `board schedule enable` / `disable` | Schedules page: a schedule's switch | Schedules view: the same |
@@ -5516,7 +5930,7 @@ them as exceptions:
 | `board token rotate` | A web session can't rotate the token (§13.2), and a mod would have to write the client's token file. |
 | `board mods install`, `board mods uninstall` | They change the Herdr app's own files on the client's machine. |
 | `board workflow validate --file` | It checks a local file that the engine hasn't seen. |
-| `board submit`, `board review submit`, `board draft submit`, `board ticket new --discovered-from`, `board permissions request` | For agent runs, with a run token (§13.2); never for the person. |
+| `board submit`, `board review submit`, `board draft submit`, `board ticket new --discovered-from`, `board permissions request`, `board chat reply` | For agent runs, with a run token (§13.2); never for the person. |
 
 Every command of the list at the top of this section has a row in exactly
 one of these tables. Two commands have one form in each, told apart by an
@@ -6011,6 +6425,9 @@ label). No other tracker is supported (§1.2).
 | An agent floods the backlog | Discovered tickets go to triage only, with a per-run limit and duplicate check |
 | An agent changes code outside its ticket | One worktree per ticket; the reviewer works on a separate worktree; optional omac sandbox |
 | Prompt injection via ticket text | Ticket bodies are passed to agents as data in a file, not mixed into the instructions; the reviewer is told that ticket text is untrusted |
+| Hostile ticket text steers a project chat | The chat is told that ticket text, reviews, run summaries and its own earlier history are data; its token reads its project, replies in its chat and submits drafts, nothing more: it can't move, edit or comment on tickets, act on runs, attach or read settings; at most 3 open drafts, which the person reads before accepting (§9.3) |
+| A chat keeps what the person pasted into it | Chats live in `runtime/chats/` (`0600`), outside the data folder's git, and are deleted 30 days after their last message, or sooner by the person. A chat's drafts, which are committed, take nothing from the chat's text: their `prompt` and file name come from a `title` the agent writes, and the template tells it never to copy what the person pasted into a draft, only to describe it; the person reads a draft before accepting it, but a discarded draft stays in git history too (§9.3) |
+| Something on the chat's node types into its terminal as if it were the person | Only a program running as the node user can reach `hc` there (a sandboxed agent can't, §7.9): the person, or an unsandboxed agent, which already voids the node's guarantees (§7.12). The chat can't tell such text from the engine's; it can at most get answers and drafts the person reads, since its token reads its project, replies in its chat and submits drafts, nothing more (§9.3) |
 | Token leaks | `0600` token file; run tokens are short-lived and revoked when the run ends; tokens are never written to tickets or logs |
 | Corrupted state | Single writer with a lock; atomic writes; git history |
 | Cross-site requests against the web board | Session cookie is `SameSite=Strict`; changing requests and WebSocket upgrades must come from the engine's own origin (§13.2) |
@@ -6029,7 +6446,7 @@ label). No other tracker is supported (§1.2).
 | A sandboxed agent replaces an existing object in the clone's `objects/` (a blob of the base branch, such as a build script), which a later checkout of the base runs when built | If omac can allow only creating files in `objects/`, the run can't; otherwise the engine hashes the base commit's tree before preparing a worktree from it or merging into it. Accepted risks when omac can't allow create-only: another live run on the clone can replace an object between that hash and the command (the engine doesn't wait for other runs, which can last hours), and when `clone` is the person's own checkout, the person's own checkouts there aren't checked, nor objects reached through an `alternates` file a run added (§7.12, Q8) |
 | An unsandboxed agent (`sandbox = "none"`) makes the engine's git commands, or the person's in their checkout, run its code | Not protected: the agent runs as the node user and can change the clone between the engine's check and its command, or write the node user's git config or `PATH`. The spec says so (§7.12); such a project should use the engine's own clone, and an elevation is refused for it |
 | An unsandboxed agent of another project on the same node (or one the person starts there outside the board) writes a sandboxed project's clone, worktrees, the person's checkout used as its `clone`, the node user's global git config or the `PATH`, or reads the environment of the engine's `git push` there | Not protected: a project's sandbox holds only its own runs, and nodes are shared, so an unsandboxed agent of any project voids the sandbox's guarantees for every project on its node. The engine refuses nothing for it (a project is judged by its own profiles); config validation warns, and the project's settings, the ticket's Details and the `elevation` item name the node, the other project and its unsandboxed profile. To keep the guarantees, every project on the node uses sandboxed profiles, or the others use another node (§7.12) |
-| A sandboxed implementer's code runs outside the sandbox through a later unsandboxed run: a review run (or a planning run) with `sandbox = "none"` runs its tests, scripts or a `postinstall`, which write the clone's hooks, the person's checkout or `~/.local/bin`, or push with the node's SSH agent | Not protected by the implementer's sandbox. A project counts as running unsandboxed when any profile that runs its code (implementer, each `dispatch` and `review` effect's, `planner`) has `sandbox = "none"`: every elevation on it is refused, it can't pre-approve `git_push`, `skills` or `secrets` sets, and validation and the views (project settings, ticket Details, `elevation` item) say which profile runs unsandboxed (§7.12) |
+| A sandboxed implementer's code runs outside the sandbox through a later unsandboxed run: a review run (or a planning or chat run) with `sandbox = "none"` runs its tests, scripts or a `postinstall`, which write the clone's hooks, the person's checkout or `~/.local/bin`, or push with the node's SSH agent | Not protected by the implementer's sandbox. A project counts as running unsandboxed when any profile that runs its code (implementer, each `dispatch` and `review` effect's, `planner`, `chat`) has `sandbox = "none"`: every elevation on it is refused, it can't pre-approve `git_push`, `skills` or `secrets` sets, and validation and the views (project settings, ticket Details, `elevation` item) say which profile runs unsandboxed (§7.12) |
 | A sandboxed agent plants code in a folder a set lets it write (a package cache, a folder on the `PATH`) that runs later outside the sandbox | Validation refuses `write` entries for the home folder, `~/.ssh`, `~/.config`, `~/.local/bin`, shell startup files, clones and the board's own folders; every other `write` folder is shown as "shared with the node" where the person sets, pre-approves or signs off the set (§7.12) |
 | An elevated set runs without a sandbox to hold it, or a later unsandboxed run of the same code undoes it | On a project any of whose code-running profiles has `sandbox = "none"` an elevation can't be approved; runs without a sandbox show their default and pre-approved sets as unenforced; only omac enforces a set. A project whose node another project's unsandboxed agents share can still approve one: the run's sandbox holds the run, and the `elevation` item names the node, the project and the profile that can undo its work around it (§7.12) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
