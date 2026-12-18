@@ -34,7 +34,7 @@ import {
   type Ticket,
   type Transition,
 } from "@herdr-board/core";
-import { endRun } from "../dispatch/actions.ts";
+import { endRun, killAgent } from "../dispatch/actions.ts";
 import { CleanupRetries } from "../dispatch/cleanup.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
@@ -241,6 +241,10 @@ function followsIntegration(transition: Transition): boolean {
  * `merging → human_review` for one closed without merging. Under `merge`
  * and `none` a ticket passes through `merging` at once. Returns the ticket
  * as it is afterwards.
+ *
+ * A run still starting (no terminal yet) is recorded `cancelled` at once,
+ * so its submission is refused, and handed to `onStarting`, which ends its
+ * agent once the terminal is known.
  */
 export async function followIntegration(
   store: Store,
@@ -248,6 +252,7 @@ export async function followIntegration(
   key: string,
   now: Date,
   runtime?: NodeRuntime | undefined,
+  onStarting?: (run: Run) => void,
 ): Promise<Ticket | undefined> {
   for (let step = 0; step < 5; step += 1) {
     const project = store.project(slug);
@@ -275,12 +280,28 @@ export async function followIntegration(
       if (error instanceof Unmoved) return store.ticket(slug, key);
       throw error;
     }
-    if ((transition.guards ?? []).includes("pr_merged") && runtime !== undefined) {
+    if ((transition.guards ?? []).includes("pr_merged")) {
       // Merged by hand: its runs still under way end, and a submission
       // that arrives from one afterwards is refused (§8.5).
       for (const run of store.runs()) {
         if (run.project !== slug || run.ticket !== key || !isRunInProgress(run)) continue;
-        if (run.terminal === null) continue;
+        if (run.terminal === null) {
+          const ended = await store
+            .updateRun(run.id, (current) =>
+              !isRunInProgress(current) || current.terminal !== null
+                ? undefined
+                : { ...current, state: "cancelled", ended_at: now.toISOString() },
+            )
+            .catch(() => undefined);
+          if (ended !== undefined && ended.state === "cancelled" && ended.terminal === null) {
+            onStarting?.(ended);
+          } else if (ended !== undefined && isRunInProgress(ended) && runtime !== undefined) {
+            // Its terminal came in meanwhile.
+            await endRun({ store, runtime, now: () => now }, ended).catch(() => undefined);
+          }
+          continue;
+        }
+        if (runtime === undefined) continue;
         await endRun({ store, runtime, now: () => now }, run).catch(() => undefined);
       }
     }
@@ -490,7 +511,19 @@ export interface PullRequestFollowerOptions {
 }
 
 /** A step of the lifecycle that the follower does for a ticket. */
-type Step = "push" | "open" | "review" | "ready" | "auto_merge" | "decision" | "close" | "merge";
+type Step =
+  | "push"
+  | "open"
+  | "review"
+  | "ready"
+  | "auto_merge"
+  | "decision"
+  | "close"
+  | "merge"
+  | "merged";
+
+/** Steps that write nothing to the forge's API, so don't wait for its rate limit (§8.5). */
+const UNLIMITED: ReadonlySet<Step> = new Set(["push", "merged"]);
 
 /** What the step does, for the `pr_failed` reason. */
 const STEP_TEXT: Record<Step, string> = {
@@ -502,7 +535,11 @@ const STEP_TEXT: Record<Step, string> = {
   decision: "posting the decision",
   close: "closing the pull request",
   merge: "merging the pull request",
+  merged: "moving the ticket after its pull request merged",
 };
+
+/** How long a run cancelled while starting is watched for its terminal, to end its agent. */
+const END_ON_START_MS = 15 * 60_000;
 
 /** A forge waiting or failing, for `/v1/health` (§8.5, §13.3). */
 export interface ForgeWait {
@@ -522,6 +559,8 @@ export class PullRequestFollower {
   private readonly retries = new CleanupRetries();
   /** Failing steps by ticket (`project/key`). */
   private readonly failing = new Map<string, Set<Step>>();
+  /** Runs cancelled while still starting (a merge by hand): run id to when, to end their agent. */
+  private readonly endOnStart = new Map<string, number>();
   /** Per repository: until when it waits (rate limit), and since when its polls fail. */
   private readonly repos = new Map<
     string,
@@ -601,6 +640,7 @@ export class PullRequestFollower {
   /** One look at every ticket of every project whose tickets follow pull requests. */
   async pass(): Promise<void> {
     const { store } = this.options;
+    await this.endStarted();
     for (const project of store.projects()) {
       const repo = prRepo(project, store.global);
       if (repo === undefined) continue;
@@ -612,6 +652,46 @@ export class PullRequestFollower {
         }
       }
     }
+  }
+
+  /** Ends the agents of runs cancelled while starting, once their terminal is known. */
+  private async endStarted(): Promise<void> {
+    const { store, runtime } = this.options;
+    const now = this.now().getTime();
+    for (const [id, since] of this.endOnStart) {
+      const run = store.run(id);
+      if (run === undefined) {
+        this.endOnStart.delete(id);
+      } else if (run.terminal !== null) {
+        this.endOnStart.delete(id);
+        await killAgent(runtime, run).catch((error) => this.onError(error));
+      } else if (now - since > END_ON_START_MS) {
+        // Its start failed, or ended without a terminal.
+        this.endOnStart.delete(id);
+      }
+    }
+  }
+
+  /** Hands a run cancelled while starting to {@link endStarted}. */
+  private readonly onStarting = (run: Run): void => {
+    this.endOnStart.set(run.id, this.now().getTime());
+  };
+
+  /** The repository's status: its rate-limit wait, and its polls' failures. */
+  private repoStatus(repo: GitHubRepo) {
+    const name = repoName(repo).toLowerCase();
+    let status = this.repos.get(name);
+    if (status === undefined) {
+      status = {};
+      this.repos.set(name, status);
+    }
+    return status;
+  }
+
+  /** Whether the forge asked the engine to wait (rate limit): nothing is sent to it until then. */
+  private waiting(repo: GitHubRepo): boolean {
+    const until = this.repoStatus(repo).waitUntil;
+    return until !== undefined && this.now().getTime() < until;
   }
 
   /** Whether `step` of the ticket may be tried now (it hasn't failed lately). */
@@ -627,13 +707,21 @@ export class PullRequestFollower {
     project: Project,
     ticket: Ticket,
     step: Step,
+    repo: GitHubRepo,
     work: () => Promise<void>,
   ): Promise<boolean> {
     const id = `${project.slug}/${ticket.key}`;
     if (!this.due(id, step)) return false;
+    // Writes wait for the forge's rate limit as polls do (§8.5).
+    if (!UNLIMITED.has(step) && this.waiting(repo)) return false;
     try {
       await work();
     } catch (error) {
+      if (error instanceof GitHubError && error.waitUntil !== undefined) {
+        // The forge asks for a wait: not a failure, the step goes on after it.
+        this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
+        return false;
+      }
       this.retries.fail(`${id}:${step}`, this.now());
       const set = this.failing.get(id) ?? new Set<Step>();
       set.add(step);
@@ -659,7 +747,8 @@ export class PullRequestFollower {
   }
 
   private async app(): Promise<GitHubApp> {
-    const state = await this.options.github.state();
+    // The latest state when it is recent: not the key files read again per ticket per pass.
+    const state = await this.options.github.recentState();
     if (!state.configured) throw new Error("[github] isn't set");
     if (!state.ok) throw new Error(state.problem);
     return state.app;
@@ -674,18 +763,30 @@ export class PullRequestFollower {
     if (run === undefined) return;
     const state = project.workflow.states.find((s) => s.id === ticket.status);
     const cancelled = state?.category === "cancelled";
+    // A closed ticket pushes nothing and opens nothing: one that closed
+    // without a pull request (under `merge`, or `none` before the App was
+    // set up) keeps it that way (§8.5).
+    const closed = cancelled || state?.category === "done";
     const raw = store.prs.get(slug, key);
     const record = currentRecord(store, slug, key);
 
+    // 0. A merge the ticket hasn't followed yet.
+    if (raw?.move_pending) {
+      await this.step(project, ticket, "merged", repo, () =>
+        this.settleMerge(project, key, raw.url ?? `#${raw.number ?? ""}`),
+      );
+      return;
+    }
+
     // 1. The submission's push.
     if (
-      !cancelled &&
+      !closed &&
       run.id !== record?.pushed_run &&
       run.id !== record?.refused_run &&
       record?.state !== "merged"
     ) {
       if (
-        !(await this.step(project, ticket, "push", () =>
+        !(await this.step(project, ticket, "push", repo, () =>
           this.push(project, ticket, repo, run, raw, record),
         ))
       ) {
@@ -699,10 +800,12 @@ export class PullRequestFollower {
       pushed !== undefined &&
       pushed.pushed_run === run.id &&
       pushed.opened_run !== run.id &&
-      !cancelled
+      !closed
     ) {
       if (
-        !(await this.step(project, ticket, "open", () => this.open(project, ticket, repo, run)))
+        !(await this.step(project, ticket, "open", repo, () =>
+          this.open(project, ticket, repo, run),
+        ))
       ) {
         return;
       }
@@ -720,7 +823,7 @@ export class PullRequestFollower {
       .filter((r) => r.ticket === key && r.round > current.reviews_posted)
       .sort((a, b) => a.round - b.round);
     if (open && reviews.length > 0) {
-      const ok = await this.step(project, ticket, "review", async () => {
+      const ok = await this.step(project, ticket, "review", repo, async () => {
         const diff = await pulls.diffLines(number);
         for (const review of reviews) {
           const { body, comments } = reviewPost(review, diff);
@@ -748,7 +851,7 @@ export class PullRequestFollower {
       latestState?.category === "review" &&
       (notifies || integrates)
     ) {
-      const ok = await this.step(project, ticket, "ready", async () => {
+      const ok = await this.step(project, ticket, "ready", repo, async () => {
         await pulls.markReady(current.id as string);
         await store.prs.update(slug, key, (r) => (r === undefined ? r : { ...r, draft: false }));
         this.changed();
@@ -758,7 +861,7 @@ export class PullRequestFollower {
 
     // 5. Auto-merge off once the ticket has left the state that integrates.
     if (open && (current.auto_merge || current.merge_when_ready) && !integrates) {
-      const ok = await this.step(project, ticket, "auto_merge", async () => {
+      const ok = await this.step(project, ticket, "auto_merge", repo, async () => {
         if (current.auto_merge) await pulls.disableAutoMerge(current.id as string);
         await store.prs.update(slug, key, (r) =>
           r === undefined ? r : { ...r, auto_merge: false, merge_when_ready: false },
@@ -774,7 +877,7 @@ export class PullRequestFollower {
       .filter((d) => d.ticket === key && d.number > current.decisions_posted)
       .sort((a, b) => a.number - b.number);
     if (decisions.length > 0) {
-      const ok = await this.step(project, ticket, "decision", async () => {
+      const ok = await this.step(project, ticket, "decision", repo, async () => {
         for (const decision of decisions) {
           await this.postDecision(pulls, slug, key, decision);
         }
@@ -785,7 +888,7 @@ export class PullRequestFollower {
     // 7. Closed with the ticket cancelled other than by Cancel.
     const after = store.prs.get(slug, key);
     if (cancelled && after?.state === "open" && after.number !== undefined) {
-      await this.step(project, ticket, "close", async () => {
+      await this.step(project, ticket, "close", repo, async () => {
         await pulls.comment(
           number,
           `The ticket ${key} was moved to ${state?.name ?? ticket.status} in the board, so its pull request is closed.`,
@@ -1081,18 +1184,19 @@ export class PullRequestFollower {
   }
 
   private async poll(): Promise<void> {
+    // Writes go before reads (§8.5): the pass under way ends first.
+    await this.running?.catch(() => {});
     const byRepo = new Map<string, ReturnType<PullRequestFollower["followed"]>>();
     for (const entry of this.followed()) {
       const name = repoName(entry.repo).toLowerCase();
       byRepo.set(name, [...(byRepo.get(name) ?? []), entry]);
     }
-    for (const [name, entries] of byRepo) {
-      const status = this.repos.get(name) ?? {};
-      this.repos.set(name, status);
+    for (const [, entries] of byRepo) {
+      const repo = entries[0]?.repo as GitHubRepo;
+      const status = this.repoStatus(repo);
       const now = this.now().getTime();
       if (status.waitUntil !== undefined && now < status.waitUntil) continue;
       if (status.nextAt !== undefined && now < status.nextAt) continue;
-      const repo = entries[0]?.repo as GitHubRepo;
       let answer: Awaited<ReturnType<GitHubPulls["poll"]>>;
       try {
         const pulls = new GitHubPulls(await this.app(), repo);
@@ -1137,6 +1241,8 @@ export class PullRequestFollower {
     const now = this.now();
     const merged = pull.state === "merged" && record.state !== "merged";
     const closed = pull.state === "closed" && record.state !== "closed";
+    // A merge is recorded with the ticket's move still to follow, so a move
+    // that fails is tried again rather than lost (step 0 of a pass).
     await store.prs.update(slug, key, (r) =>
       r === undefined
         ? r
@@ -1150,31 +1256,19 @@ export class PullRequestFollower {
             merged_at: pull.state === "merged" ? (pull.merged_at ?? now.toISOString()) : null,
             closed_at: pull.state === "closed" ? (pull.closed_at ?? now.toISOString()) : null,
             ...(pull.state !== "open" ? { merge_when_ready: false } : {}),
+            ...(merged ? { move_pending: true } : {}),
             polled_at: now.toISOString(),
           },
     );
     const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
     if (merged) {
-      if (category === "cancelled") {
-        // Its work is in the base; undoing it is the person's call (§8.5).
-        await dropPrNotice(store, "pr_failed", slug, key);
-        this.failing.delete(`${slug}/${key}`);
-        await raisePrNotice(
-          store,
-          "pr_merged",
-          slug,
-          key,
-          ticket.status,
-          `the pull request of the cancelled ticket was merged: ${pull.url}`,
-          now,
-        );
-        return;
-      }
-      await followIntegration(store, slug, key, now, runtime);
+      await this.step(project, ticket, "merged", repo, () =>
+        this.settleMerge(project, key, pull.url),
+      );
       return;
     }
     if (closed && !record.closed_by_board) {
-      const after = await followIntegration(store, slug, key, now, runtime);
+      const after = await followIntegration(store, slug, key, now, runtime, this.onStarting);
       if (category !== "cancelled") {
         await raisePrNotice(
           store,
@@ -1199,7 +1293,7 @@ export class PullRequestFollower {
       pull.mergeable === "MERGEABLE" &&
       pull.merge_state === "CLEAN"
     ) {
-      await this.step(project, ticket, "merge", async () => {
+      const ok = await this.step(project, ticket, "merge", repo, async () => {
         const pulls = new GitHubPulls(await this.app(), repo);
         await pulls.merge(pull, mergeMethod(project));
         await store.prs.update(slug, key, (r) =>
@@ -1211,11 +1305,62 @@ export class PullRequestFollower {
                 merged_at: this.now().toISOString(),
                 closed_at: null,
                 merge_when_ready: false,
+                move_pending: true,
               },
         );
-        await followIntegration(store, slug, key, this.now(), runtime);
       });
+      if (ok) {
+        await this.step(project, ticket, "merged", repo, () =>
+          this.settleMerge(project, key, pull.url),
+        );
+      }
     }
+  }
+
+  /**
+   * The ticket follows its merged pull request (§8.5): `merging → done` or
+   * `* → done`, ending its runs still under way. A ticket that can't follow
+   * it gets a `pr_merged` item instead: a cancelled one, which has no way
+   * out, and one that entered its state after the merge (a Request changes
+   * taken before the poll saw it). The record's `move_pending` is cleared
+   * only then; a move that fails (a store error) throws, and the step is
+   * tried again.
+   */
+  private async settleMerge(project: Project, key: string, url: string): Promise<void> {
+    const { store, runtime } = this.options;
+    const slug = project.slug;
+    const now = this.now();
+    const after = await followIntegration(store, slug, key, now, runtime, this.onStarting);
+    if (after !== undefined) {
+      const state = project.workflow.states.find((s) => s.id === after.status);
+      if (state?.category === "cancelled") {
+        // Its work is in the base; undoing it is the person's call (§8.5).
+        await dropPrNotice(store, "pr_failed", slug, key);
+        this.failing.delete(`${slug}/${key}`);
+        await raisePrNotice(
+          store,
+          "pr_merged",
+          slug,
+          key,
+          after.status,
+          `the pull request of the cancelled ticket was merged: ${url}`,
+          now,
+        );
+      } else if (state?.category !== "done") {
+        await raisePrNotice(
+          store,
+          "pr_merged",
+          slug,
+          key,
+          after.status,
+          `its pull request was merged before the ticket entered ${state?.name ?? after.status}, so the ticket stays there: its work is in the base (${url})`,
+          now,
+        );
+      }
+    }
+    await store.prs.update(slug, key, (r) =>
+      r === undefined || !r.move_pending ? r : { ...r, move_pending: false },
+    );
   }
 
   /** Forges that wait (rate limit) or whose polls have failed for 10 minutes, for `/v1/health`. */

@@ -42,6 +42,12 @@ export const PrRecordSchema = z.looseObject({
   auto_merge: z.boolean().optional(),
   /** Merge once the forge reports it mergeable: the repository doesn't allow auto-merge (§8.5). */
   merge_when_ready: z.boolean().optional(),
+  /**
+   * Merged, and the ticket hasn't yet taken the move that follows (§8.5):
+   * set when the engine sees the merge, cleared once the ticket has moved or
+   * can't (a `pr_merged` item says so); while set, the move is tried again.
+   */
+  move_pending: z.boolean().optional(),
   /** Whether the board closed it (Cancel, a ticket moved to a cancelled state). */
   closed_by_board: z.boolean().optional(),
   /** The pull request's head commit, mergeability and merge state, as the last poll saw them. */

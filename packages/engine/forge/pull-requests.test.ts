@@ -56,6 +56,8 @@ let server: EngineServer | undefined;
 /** The App's pushes as the node ran them. */
 let pushes: { argv: string[]; env: Record<string, string> | undefined }[];
 let personToken: string | undefined;
+/** While set, GitHub answers every request about the repository with its rate limit (429). */
+let limited: boolean;
 
 const tick = (ms = 60_000) => {
   clock = new Date(clock.getTime() + ms);
@@ -169,7 +171,16 @@ async function openStore(
     config: () => store.global?.github,
     home,
     apiUrl: github.url,
-    fetch: github.fetch,
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (limited && (url.pathname.startsWith("/repos/") || url.pathname === "/graphql")) {
+        return new Response(JSON.stringify({ message: "secondary rate limit" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "120" },
+        });
+      }
+      return github.fetch(input, init);
+    }) as typeof fetch,
     now: () => clock,
   });
   follower = new PullRequestFollower({ store, runtime, github: app, now: () => clock });
@@ -301,6 +312,7 @@ beforeEach(async () => {
   runs = 0;
   pushes = [];
   personToken = undefined;
+  limited = false;
   root = await realpath(await tempDir());
   home = join(root, "home");
   bare = join(root, "github", "dash.git");
@@ -473,6 +485,21 @@ describe("a ticket's life on its pull request (§8.5)", () => {
       started_at: clock.toISOString(),
       ended_at: null,
     });
+    // A run still starting: no terminal yet.
+    const starting = await store.writeRun({
+      id: "r_rev_starting",
+      kind: "review",
+      project: "dash",
+      ticket: "DASH-1",
+      profile: "reviewer",
+      node: "gpu-box",
+      terminal: null,
+      worktree: null,
+      branch: null,
+      state: "starting",
+      started_at: clock.toISOString(),
+      ended_at: null,
+    });
     tick();
     github.mergeByHand(REPO, 1);
     tick();
@@ -480,7 +507,107 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     expect(ticket().status).toBe("done");
     // Its review run still under way is ended.
     expect(store.runs().find((r) => r.id === reviewer.id)?.state).toBe("cancelled");
+    // The starting one too, at once, so its submission is refused…
+    expect(store.run(starting.id)?.state).toBe("cancelled");
     expect(items()).toEqual([]);
+    // …and its agent is ended once its start records the terminal, as start.ts does.
+    await store.updateRun(starting.id, (r) => ({
+      ...r,
+      terminal: "gpu-box/t51",
+      state: r.state === "starting" ? "working" : r.state,
+    }));
+    expect(store.run(starting.id)?.state).toBe("cancelled");
+    await follower.pass();
+    expect(runtime.calls).toContainEqual({ op: "kill", terminal: "gpu-box/t51" });
+  });
+
+  // As after the upgrade from `merge`, or a ticket closed while the project worked as none.
+  test.each(["done", "cancelled"])(
+    "a ticket closed without a pull request never gets one: %s",
+    async (closed) => {
+      await openStore("refined");
+      await implement();
+      await moveTo(closed);
+      await follower.pass();
+      tick(7 * 3_600_000);
+      await follower.pass();
+      expect(pushes).toEqual([]);
+      expect(github.pulls.get(REPO)).toBeUndefined();
+      expect(record()).toBeUndefined();
+      expect(items()).toEqual([]);
+    },
+  );
+
+  test("a merge the ticket can't follow (it entered its state afterwards) is a pr_merged item", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    // Merged by hand, then Request changes before the poll sees it.
+    tick();
+    github.mergeByHand(REPO, 1);
+    tick();
+    await decide("changes", "One more thing.");
+    expect(ticket().status).toBe("in_progress");
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("in_progress");
+    expect(record()).toMatchObject({ state: "merged", move_pending: false });
+    expect(items()).toContain("pr_merged");
+    expect(store.inbox().notices?.find((n) => n.kind === "pr_merged")?.reason).toContain(
+      "merged before the ticket entered",
+    );
+  });
+
+  test("a move that fails after a merge is tried again, not lost", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    tick();
+    github.mergeByHand(REPO, 1);
+    tick();
+    const update = store.updateTicket.bind(store);
+    let failures = 1;
+    store.updateTicket = (async (...args: Parameters<Store["updateTicket"]>) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("disk full");
+      }
+      return update(...args);
+    }) as Store["updateTicket"];
+    await follower.pollNow();
+    expect(ticket().status).toBe("agent_review");
+    expect(record()).toMatchObject({ state: "merged", move_pending: true });
+    expect(items()).toContain("pr_failed");
+    // The poll no longer reads a merged pull request: the pass tries the move again.
+    tick(61_000);
+    await follower.pass();
+    expect(ticket().status).toBe("done");
+    expect(record()?.move_pending).toBe(false);
+    expect(items()).toEqual([]);
+  });
+
+  test("writes wait for the forge's rate limit, without a pr_failed item", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    limited = true;
+    await follower.pass();
+    expect(pull().reviews).toEqual([]);
+    expect(items()).not.toContain("pr_failed");
+    expect(follower.problems()[0]?.message).toContain("rate limit");
+    // Nothing is sent before the wait is over.
+    limited = false;
+    const sent = github.requests.length;
+    await follower.pass();
+    await follower.pollNow();
+    expect(github.requests.length).toBe(sent);
+    tick(121_000);
+    await follower.pass();
+    expect(pull().reviews).toHaveLength(1);
+    expect(pull().draft).toBe(false);
   });
 
   test("a pull request closed without merging sends the ticket back to human review; Approve reopens it", async () => {

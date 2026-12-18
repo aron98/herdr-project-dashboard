@@ -418,6 +418,7 @@
  * @property {boolean} [approval_posted]
  * @property {boolean} [auto_merge]
  * @property {boolean} [merge_when_ready]
+ * @property {boolean} [move_pending]
  * @property {boolean} [closed_by_board]
  * @property {string} [head]
  * @property {string} [mergeable]
