@@ -1574,12 +1574,16 @@ made by hand before guided setup) that forwards one of the ports the board's
 tunnel needs would keep it from listening; `autossh` also waits longer and
 longer between tries, so one can stay down long after the network is back.
 `board setup` and `board nodes add` show such a service, its state and the
-ports, and with the person's yes replace it: they stop it (`launchctl bootout`,
+ports, and with the person's yes replace it (with several, each is asked
+first, and none is stopped unless every one is accepted): they stop it (`launchctl bootout`,
 or `systemctl --user disable --now`), move its file to
 `~/.config/herdr-board/replaced/` (from where it can be put back), and then
 write or restart theirs; only once the board's route is known to work, so the
-worker is never left without either. Declined, the board's service isn't
-written and the tunnel isn't complete (left to do, as above). Other
+worker is never left without either: when the first login with the tunnel's
+key fails, the hand-made service is kept and the board's isn't written.
+Declined, the board's service isn't written (or, already written, can't
+listen while the other runs, which they say) and the tunnel isn't complete
+(left to do, as above). Other
 services, and ones on other ports, are left alone.
 
 **Restricted keys:** a tunnel key's line in `authorized_keys` is
@@ -1616,9 +1620,12 @@ holds no run back. The same check reads the worker's clock; one more than
 tunnel service here (up; not running; or failing: ended with an error and
 waiting to be restarted, or given up on; with its restarts and last exit,
 the command that shows why, and the one that restarts it), each tunnel
-service made by hand (a warning while it runs, with the command that restarts
+service made by hand that forwards one of the board's own ports (those of the
+board's tunnel services here, and the engine's port when `client.toml`'s URL
+is on this computer; a warning while it runs, with the command that restarts
 it and that `board setup` or `board nodes add` replace it, since an
-`autossh` one can stay down after sleep; a problem when it doesn't run), the
+`autossh` one can stay down after sleep; a problem when it doesn't run; a
+hand-made tunnel on other ports isn't reported), the
 token, whether
 the engine answers (if not: where it runs, and that the tunnel or the
 engine is the thing to look at), its version against this `board`'s, this
