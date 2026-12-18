@@ -25,6 +25,7 @@ import {
   restrictedKey,
   safeComment,
   sameSshTarget,
+  setDefaultNode,
   startTunnelScript,
   systemdTunnelUnit,
   type Tunnel,
@@ -333,6 +334,36 @@ describe("nodeSection", () => {
     const more = nodeAddition(declared, true, section, "board nodes add");
     expect(more).toStartWith("\n# Added by board nodes add (spec §4.7).\n[nodes.gpu-box]");
     expect(parseGlobalConfig(declared + more).ok).toBe(true);
+  });
+
+  test("nodeAddition may declare the control node as running the engine only", () => {
+    const section = { name: "gpu-box", runtime: "gpu-box" };
+    const config = setDefaultNode('bind = "127.0.0.1:7317"\n', "gpu-box");
+    const text = config + nodeAddition(config, false, section, "board nodes add", ["control"]);
+    expect(text).toContain(
+      '# Added by board nodes add (spec §4.7): the control node, it runs the engine only.\n[nodes.self]\nroles = ["control"]\n',
+    );
+    const parsed = parseGlobalConfig(text);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.default_node).toBe("gpu-box");
+      expect(parsed.value.nodes?.self).toMatchObject({ roles: ["control"] });
+    }
+  });
+
+  test("setDefaultNode replaces the top-level line, or adds one where top-level keys end", () => {
+    expect(setDefaultNode('bind = "x"\ndefault_node = "self"\n', "gpu-box")).toBe(
+      'bind = "x"\ndefault_node = "gpu-box"\n',
+    );
+    expect(setDefaultNode('bind = "x"', "gpu-box")).toBe('bind = "x"\ndefault_node = "gpu-box"\n');
+    expect(setDefaultNode("", "gpu-box")).toBe('default_node = "gpu-box"\n');
+    // Before the first table and the comments that lead into it; a key in a table isn't it.
+    expect(
+      setDefaultNode('bind = "x"\n\n# Review.\n[review]\ndefault_node = "no"\n', "gpu-box"),
+    ).toBe('bind = "x"\ndefault_node = "gpu-box"\n\n# Review.\n[review]\ndefault_node = "no"\n');
+    expect(setDefaultNode("[review]\nmax = 1\n", "gpu-box")).toBe(
+      'default_node = "gpu-box"\n\n[review]\nmax = 1\n',
+    );
   });
 
   test("updateNodeSection changes only what this run writes, and keeps every other line", () => {
