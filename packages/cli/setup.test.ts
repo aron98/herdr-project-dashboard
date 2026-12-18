@@ -292,6 +292,10 @@ describe("board setup, the engine on another machine, through tunnels", () => {
   test("a write of authorized_keys there that fails is said with why, left to do, and the run goes on", async () => {
     // ~/.ssh on the machine is a file: its authorized_keys can't be written.
     await writeFile(join(node, ".ssh"), "not a folder\n");
+    // An rm -f that succeeds on a path under a file, as GNU rm does (BSD rm
+    // fails): the write must fail on its own, not by its last command.
+    await writeFile(join(fakeBin, "rm"), '#!/bin/sh\n/bin/rm "$@" 2>/dev/null\nexit 0\n');
+    await chmod(join(fakeBin, "rm"), 0o755);
     const t = await setup(["--engine", "homelab", "--reach", "tunnel"]);
     expect(t.code).toBe(1);
     expect(t.out).toContain("Failed: changing ~/.ssh/authorized_keys on homelab:");
