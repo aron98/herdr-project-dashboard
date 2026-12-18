@@ -38,10 +38,16 @@ export const DEFAULT_WORKFLOW: Workflow = deepFreeze({
       on_enter: [{ effect: "notify" }],
     },
     {
+      id: "merging",
+      name: "Merging",
+      category: "review",
+      on_enter: [{ effect: "integrate" }],
+    },
+    {
       id: "done",
       name: "Done",
       category: "done",
-      on_enter: [{ effect: "integrate" }, { effect: "cleanup" }],
+      on_enter: [{ effect: "cleanup" }],
     },
     {
       id: "cancelled",
@@ -71,17 +77,24 @@ export const DEFAULT_WORKFLOW: Workflow = deepFreeze({
     { from: "agent_review", to: "human_review", actor: ["system"], guards: ["review_exhausted"] },
     {
       from: "agent_review",
-      to: "done",
+      to: "merging",
       actor: ["system"],
       guards: ["review_passed", "auto_done_allowed"],
     },
-    { from: "human_review", to: "done", actor: ["human"] },
+    { from: "human_review", to: "merging", actor: ["human"] },
     { from: "human_review", to: "in_progress", actor: ["human"] },
+    { from: "merging", to: "done", actor: ["system"], guards: ["integrated"] },
+    { from: "merging", to: "in_progress", actor: ["human"] },
+    { from: "merging", to: "human_review", actor: ["system"], guards: ["pr_closed"] },
     { from: "done", to: "in_progress", actor: ["human"] },
     { from: "triage", to: "cancelled", actor: ["human"] },
     { from: "todo", to: "cancelled", actor: ["human"] },
     { from: "refined", to: "cancelled", actor: ["human"] },
     { from: "human_review", to: "cancelled", actor: ["human"] },
+    { from: "merging", to: "cancelled", actor: ["human"] },
+    // A pull request merged by hand closes its ticket from any state but a
+    // cancelled one (§6.4, §8.5).
+    { from: "*", to: "done", actor: ["system"], guards: ["pr_merged"] },
   ],
 });
 

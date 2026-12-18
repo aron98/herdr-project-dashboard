@@ -33,7 +33,10 @@ export function health(context: ApiContext): Health {
     ),
   ];
   const unreachableNodes = context.nodes?.unreachable() ?? [];
-  const forges = context.github?.problems() ?? [];
+  const forges = [
+    ...(context.github?.problems() ?? []),
+    ...(context.pullRequests?.problems() ?? []),
+  ];
   const checkedAt = context.nodes?.latest()?.checked_at ?? null;
   return {
     status: invalidFiles.length + unreachableNodes.length + forges.length === 0 ? "ok" : "degraded",

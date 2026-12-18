@@ -103,6 +103,7 @@ describe("addState", () => {
       "in_progress",
       "agent_review",
       "human_review",
+      "merging",
       "qa",
       "done",
       "cancelled",
@@ -124,6 +125,7 @@ describe("addState", () => {
   });
 
   test("a new state with no way to done is a problem", () => {
+    // `* → done` (a pull request merged by hand) doesn't count as a way.
     const e = ok(addState(editor(), { name: "Icebox" }));
     expect(canSave(e)).toBe(false);
     expect(e.problems).toEqual([
@@ -252,13 +254,13 @@ describe("setBoardOrder", () => {
     const e = ok(setBoardOrder(editor(), "cancelled", 1));
     expect(ids(e)[0]).toBe("cancelled");
     expect(editorGraph(e).boxes.find((b) => b.id === "cancelled")?.order).toBe(1);
-    const last = ok(setBoardOrder(editor(), "triage", 8));
+    const last = ok(setBoardOrder(editor(), "triage", 9));
     expect(ids(last).at(-1)).toBe("triage");
   });
 
   test("refuses an order outside the states", () => {
     expect(refused(setBoardOrder(editor(), "todo", 0))).toBe("invalid_order");
-    expect(refused(setBoardOrder(editor(), "todo", 9))).toBe("invalid_order");
+    expect(refused(setBoardOrder(editor(), "todo", 10))).toBe("invalid_order");
     expect(refused(setBoardOrder(editor(), "todo", 1.5))).toBe("invalid_order");
   });
 });
@@ -420,11 +422,12 @@ describe("updateTransition", () => {
 
 describe("deleteTransition", () => {
   test("removes the arrow; losing the way to done is a problem", () => {
-    const index = DEFAULT_WORKFLOW.transitions.findIndex(
+    const base = editor();
+    const index = base.workflow.transitions.findIndex(
       (t) => t.from === "triage" && t.to === "todo",
     );
-    const e = ok(deleteTransition(editor(), index));
-    expect(e.workflow.transitions).toHaveLength(DEFAULT_WORKFLOW.transitions.length - 1);
+    const e = ok(deleteTransition(base, index));
+    expect(e.workflow.transitions).toHaveLength(base.workflow.transitions.length - 1);
     expect(e.problems).toEqual([
       expect.objectContaining({
         state: "triage",

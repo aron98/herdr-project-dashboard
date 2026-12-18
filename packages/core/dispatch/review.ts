@@ -14,7 +14,7 @@ import {
 } from "../model/review.ts";
 import type { Run } from "../model/run.ts";
 import type { Ticket } from "../model/ticket.ts";
-import type { StateCategory, Workflow } from "../model/workflow.ts";
+import type { State, StateCategory, Workflow } from "../model/workflow.ts";
 import {
   canTransition,
   type TransitionContext,
@@ -292,9 +292,11 @@ export type DecisionMove =
 
 /**
  * Where a human decision moves `ticket` (§8.4): the first state, in workflow
- * order, of the decision's category ({@link DECISION_CATEGORIES}) that the
- * person may move it to now. Without one, the reasons of every such state;
- * `no_transition` when the workflow has no state of that category.
+ * order, that the person may move it to now. For Approve, a state with the
+ * `integrate` effect, else one of the `done` category; for the others, one of
+ * the decision's category ({@link DECISION_CATEGORIES}). Without one, the
+ * reasons of every such state; `no_transition` when the workflow has no
+ * state of that category.
  */
 export function decisionMove(
   ticket: TransitionTicket,
@@ -302,9 +304,15 @@ export function decisionMove(
   context: TransitionContext,
 ): DecisionMove {
   const category = DECISION_CATEGORIES[decision];
-  const targets = context.workflow.states.filter(
-    (s) => s.category === category && s.id !== ticket.status,
-  );
+  const integrates = (s: State) => (s.on_enter ?? []).some((e) => e.effect === "integrate");
+  const others = context.workflow.states.filter((s) => s.id !== ticket.status);
+  const targets =
+    decision === "approve"
+      ? [
+          ...others.filter(integrates),
+          ...others.filter((s) => s.category === category && !integrates(s)),
+        ]
+      : others.filter((s) => s.category === category);
   const reasons: TransitionProblem[] = [];
   for (const state of targets) {
     const check = canTransition(ticket, state.id, { type: "human" }, context);

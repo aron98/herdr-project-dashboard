@@ -87,6 +87,11 @@ export class GitHubError extends Error {
     message: string,
     /** The HTTP status; 0 without an answer. */
     readonly status: number,
+    /**
+     * When GitHub's rate limit refused the call: the time to send nothing
+     * until (its `Retry-After`, else the budget's reset, §8.5).
+     */
+    readonly waitUntil?: Date,
   ) {
     super(message);
     this.name = "GitHubError";
@@ -328,8 +333,59 @@ export class GitHubApp {
     body?: unknown,
   ): Promise<T> {
     const token = await this.token(repo);
+    return this.requestAs<T>(token, method, path, body);
+  }
+
+  /**
+   * An API call with another token: the person's (`[github]
+   * person_token_file`, §8.5), for their decisions.
+   */
+  async requestAs<T = unknown>(
+    token: string,
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
     const response = await this.call(method, path, token, body, "token");
     return (await this.answer(response, `${method} ${path}`)) as T;
+  }
+
+  /**
+   * A GraphQL call on `repo`'s installation (`POST /graphql`), with the
+   * engine's own token or `token`. Answers `data`; errors throw a
+   * {@link GitHubError} with GitHub's messages (status 422).
+   */
+  async graphql<T = Record<string, unknown>>(
+    repo: GitHubRepo,
+    query: string,
+    variables: Record<string, unknown>,
+    token?: string,
+  ): Promise<T> {
+    const response = await this.call(
+      "POST",
+      "/graphql",
+      token ?? (await this.token(repo)),
+      { query, variables },
+      "token",
+    );
+    const body = (await this.answer(response, "POST /graphql")) as {
+      data?: (T & { rateLimit?: { resetAt?: string } }) | null;
+      errors?: { message?: string; type?: string }[];
+    };
+    if (body.errors !== undefined && body.errors.length > 0) {
+      const message = body.errors.map((e) => e.message ?? e.type ?? "error").join("; ");
+      if (body.errors.some((e) => e.type === "RATE_LIMITED")) {
+        // GitHub answers a spent GraphQL budget with 200 and this error: the
+        // engine waits for the budget's reset as for REST's 403/429 (§8.5).
+        throw new GitHubError(
+          `GitHub's rate limit: ${message}`,
+          429,
+          graphqlWaitUntil(body.data?.rateLimit?.resetAt, response.headers, this.now()),
+        );
+      }
+      throw new GitHubError(`GitHub answered: ${message}`, 422);
+    }
+    return (body.data ?? {}) as T;
   }
 
   private async call(
@@ -379,13 +435,40 @@ export class GitHubApp {
       (response.status === 403 || response.status === 429) &&
       (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after"))
     ) {
-      throw new GitHubError(`GitHub's rate limit while ${doing}: ${said}`, response.status);
+      throw new GitHubError(
+        `GitHub's rate limit while ${doing}: ${said}`,
+        response.status,
+        waitUntil(response.headers, this.now()),
+      );
     }
     throw new GitHubError(
       `GitHub answered ${response.status} while ${doing}: ${said}`,
       response.status,
     );
   }
+}
+
+/**
+ * Until when GitHub asks for nothing more: its `Retry-After` (seconds), else
+ * the budget's reset (`x-ratelimit-reset`, epoch seconds), else a minute.
+ */
+function waitUntil(headers: Headers, now: Date): Date {
+  const after = Number(headers.get("retry-after"));
+  if (Number.isFinite(after) && after > 0) return new Date(now.getTime() + after * 1000);
+  const reset = Number(headers.get("x-ratelimit-reset"));
+  if (Number.isFinite(reset) && reset * 1000 > now.getTime()) return new Date(reset * 1000);
+  return new Date(now.getTime() + 60_000);
+}
+
+/**
+ * Until when a GraphQL `RATE_LIMITED` error asks for nothing more: the
+ * query's own `rateLimit { resetAt }` when it is later, else the answer's
+ * headers (as {@link waitUntil}: the reset, else a minute).
+ */
+function graphqlWaitUntil(resetAt: string | undefined, headers: Headers, now: Date): Date {
+  const reset = resetAt !== undefined ? Date.parse(resetAt) : Number.NaN;
+  if (Number.isFinite(reset) && reset > now.getTime()) return new Date(reset);
+  return waitUntil(headers, now);
 }
 
 /** A refusal that may come from an installation looked up earlier: gone (404) or changed (422). */
