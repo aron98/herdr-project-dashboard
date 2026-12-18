@@ -1472,7 +1472,9 @@ without asking.
   (below, with `-L` to the engine's address only) to the machine's
   `authorized_keys`, logs in once to accept the machine's host key, and
   writes and starts a tunnel service here (below); a login that fails
-  writes no service and leaves the tunnel to do. A step of these that
+  writes no service and leaves the tunnel to do. Without the line there
+  (declined, or its write failed) the key can't log in, so the login and
+  the service aren't offered and are left to do. A step of these that
   fails (the login, the write of `authorized_keys` there, starting the
   service) fails the command as above. Then it runs `board
   engine install --on <host> --bind <bind>` (§4.5), with `--url
@@ -1533,12 +1535,15 @@ computer when the engine runs here.
    uses it; a `--port` in use is refused. The worker's SSH server may
    listen on `127.0.0.1` only. The control node then logs in once through
    the tunnel, accepting the worker's host key (asked for unless its
-   `known_hosts` has `[127.0.0.1]:<port>`). When one of these steps is
+   `known_hosts` has `[127.0.0.1]:<port>`); when an earlier step was
+   declined or failed the tunnel isn't up, so that login isn't tried but
+   left to do. When one of these steps is
    declined or fails (a login from the worker or from the control node
    included, which fails the command: the worker isn't usable), the
    tunnel isn't complete: step 3 is skipped and left to do
    (running `nodes add` again once the tunnel is made), since herdr-core
-   and the engine would get a worker they can't reach. Last, it checks that
+   and the engine would get a worker they can't reach. Last, however far
+   the tunnel got, it checks that
    sshd on the control node drops a dead session (`ClientAliveInterval`,
    from `sshd -T` when it may, else the first value in the readable
    `/etc/ssh/sshd_config.d/*.conf` and `/etc/ssh/sshd_config`): with none,

@@ -397,6 +397,9 @@ cat "$k.pub"
     comment: safeComment(was?.comment ?? "", "board-tunnel client"),
   });
   const blob = publicKey.split(/\s+/)[1] as string;
+  // Without the line there, the tunnel's key can't log in: the first login
+  // and the service wait for it.
+  let lineThere = true;
   if (authorized.stdout.split("\n").some((l) => l.trim() === line)) {
     say(
       `~/.ssh/authorized_keys on ${node} has this machine's tunnel key already${keepsListen ? ", which a worker's tunnel from here uses too" : ""}.`,
@@ -413,6 +416,9 @@ cat "$k.pub"
         () => host.sh(replaceKeyScript(line, blob), "changing authorized_keys"),
       );
       if (added !== undefined) say("Added it.");
+      else lineThere = false;
+    } else {
+      lineThere = false;
     }
   }
   const home = (await local.sh('echo "$HOME"\n', "asking the home folder")).trim();
@@ -439,6 +445,12 @@ cat "$k.pub"
   ) {
     say(`Kept ~/${path}: its tunnel reaches the engine at 127.0.0.1:${port} already.`);
     return asker.todo.length === todoBefore;
+  }
+  if (!lineThere) {
+    say(
+      `The tunnel's service here needs its key's line on ${node} first; run board setup again once it is there.`,
+    );
+    return false;
   }
   // The first login accepts the machine's host key, so the service never has to ask.
   const firstLogin = `"${ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -- ${shQuote(node)} true`;

@@ -12,7 +12,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "n
 import { tmpdir, userInfo } from "node:os";
 import { join, relative } from "node:path";
 import { parseGlobalConfig } from "@herdr-board/core";
-import { clientAliveScript } from "./commands/nodes-add.ts";
+import { clientAliveScript, hcWhy } from "./commands/nodes-add.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 import { PATH_LINE, tunnelPort } from "./setup/files.ts";
@@ -65,7 +65,9 @@ const LOG = (name: string) => `#!/bin/sh\necho "$*" >> "$HOME/.${name}-log"\n`;
 
 /**
  * ssh: logs, and a login with -p and accept-new adds `[127.0.0.1]:<port>` to
- * known_hosts, or fails when `~/.ssh-fails` exists. A host listed in
+ * known_hosts. It fails, as with no tunnel there, when `~/.ssh-fails` exists,
+ * when `~/.ssh/authorized_keys` there lets no key listen on the port, or when
+ * no worker's tunnel service (a home beside this one) forwards it. A host listed in
  * `~/.ssh-unresolvable` can't be resolved.
  */
 const SSH = (hostKey: string) => `#!/bin/sh
@@ -79,7 +81,9 @@ case " $* " in
   *StrictHostKeyChecking=accept-new*)
     port=""; prev=""
     for a in "$@"; do [ "$prev" = "-p" ] && port="$a"; prev="$a"; done
-    if [ -n "$port" ] && [ -f "$HOME/.ssh-fails" ]; then
+    if [ -n "$port" ] && { [ -f "$HOME/.ssh-fails" ] ||
+      ! grep -q "permitlisten=.127\\.0\\.0\\.1:$port[^0-9]" "$HOME/.ssh/authorized_keys" 2>/dev/null ||
+      ! grep -rqsF -- "127.0.0.1:$port:127.0.0.1:22" "$HOME"/../*/.config/systemd/user "$HOME"/../*/Library/LaunchAgents; }; then
       echo "ssh: connect to host 127.0.0.1 port $port: Connection refused" >&2; exit 255
     fi
     if [ -n "$port" ]; then
@@ -428,6 +432,8 @@ describe("board nodes add --tunnel", () => {
     const text = t.out.join("\n");
     expect(text).toContain("ssh-keygen -t ed25519 -N \"\" -C 'board-tunnel gpu-box'");
     expect(text).toContain("The rest of the tunnel needs its key");
+    // sshd on the control node is checked even when the tunnel stops early.
+    expect(text).toContain("sshd on the control node drops dead sessions (ClientAliveInterval 15)");
     expect(text).toContain(
       "The tunnel isn't complete, so gpu-box isn't added to the control node yet",
     );
@@ -459,7 +465,14 @@ describe("board nodes add --tunnel", () => {
       ["gpu-box", "--tunnel", "--bin", boardBin],
       (q) => !q.startsWith("Log in once"),
     );
+    // The tunnel isn't up, so the control node's login through it is left
+    // to do, not tried: a decline never fails.
     expect(service.code).toBe(0);
+    expect(service.asked).not.toContain("Log in through the tunnel from the control node once?");
+    expect(service.out.join("\n")).toContain(
+      "The tunnel isn't up, so the control node's first login to this machine through it",
+    );
+    expect(await read(join(control, ".ssh-log"))).not.toContain(`-p ${tunnelPort("gpu-box")}`);
     expect(await Bun.file(join(worker, ".ssh", "board-tunnel-engine")).exists()).toBe(true);
     expect(service.asked).not.toContain("Add gpu-box to the control node's herdr-core?");
     expect(await read(join(control, ".hc-log"))).toBe("");
@@ -1218,6 +1231,36 @@ describe("board nodes add: what the guided setup's hand run found (#255)", () =>
     const json = JSON.parse(t.out.at(-1) as string);
     expect(json.machine).toBeNull();
     expect(json.port).toBeNull();
+  });
+});
+
+describe("hcWhy", () => {
+  test("says the message and hint of hc's JSON-RPC error, not the JSON", () => {
+    const error = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      error: {
+        code: -32000,
+        message: "can't reach gpu-box",
+        data: { kind: "unreachable", hint: "check ssh gpu-box" },
+      },
+    });
+    expect(hcWhy({ code: 1, stdout: "", stderr: `${error}\n` })).toBe(
+      "can't reach gpu-box (check ssh gpu-box)",
+    );
+    expect(
+      hcWhy({
+        code: 1,
+        stdout: `${JSON.stringify({ error: { message: "no such core" } })}\n`,
+        stderr: "",
+      }),
+    ).toBe("no such core");
+  });
+
+  test("anything else is said as it was printed", () => {
+    expect(hcWhy({ code: 1, stdout: "", stderr: "hc: add failed\n" })).toBe("hc: add failed");
+    expect(hcWhy({ code: 1, stdout: "", stderr: "{not json\n" })).toBe("{not json");
+    expect(hcWhy({ code: 2, stdout: "", stderr: "" })).toBe("exit code 2");
   });
 });
 

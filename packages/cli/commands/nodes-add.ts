@@ -33,7 +33,7 @@ import { CONFIG_DEFAULTS, type GlobalConfig, parseGlobalConfig } from "@herdr-bo
 import { agentCommands } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
-import type { CliContext } from "../context.ts";
+import type { CliContext, ExecResult } from "../context.ts";
 import { type Asker, askerFor, indent } from "../setup/ask.ts";
 import {
   DEFAULT_PORT,
@@ -254,6 +254,8 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
     );
     complete = done?.complete ?? false;
     port = done?.port;
+    // Last, sshd on the control node, even when the tunnel stopped early.
+    await checkClientAlive(control, asker);
     if (port !== undefined) machineTarget = `${w.user}@127.0.0.1:${port}`;
     engineUrl = `http://127.0.0.1:${apiPort}`;
   } else {
@@ -903,8 +905,8 @@ cat "$k.pub"
   }
   // The control node accepts the worker's host key through the tunnel; a
   // login that failed leaves the tunnel incomplete, as one declined does.
-  const login = await acceptWorkerHostKey(name, worker, w, control, port, asker);
-  await checkClientAlive(control, asker);
+  // A tunnel that is incomplete already isn't up: its login is left to do.
+  const login = await acceptWorkerHostKey(name, worker, w, control, port, complete, asker);
   return { port, complete: complete && (login === "known" || login === "ok") };
 }
 
@@ -1098,8 +1100,10 @@ interface TunnelResult {
 /**
  * The worker's host key in the control node's `known_hosts`, as
  * `[127.0.0.1]:<port>`, so herdr-core's logins through the tunnel never ask:
- * one login through the tunnel, asked for first. Says whether it was known
- * already, the login worked, was declined or failed.
+ * one login through the tunnel, asked for first. When the tunnel isn't up
+ * (`up` false: a step of it was declined or failed), the login is left to
+ * do, not tried. Says whether it was known already, the login worked, was
+ * declined (or left to do) or failed.
  */
 async function acceptWorkerHostKey(
   name: string,
@@ -1107,6 +1111,7 @@ async function acceptWorkerHostKey(
   w: WorkerFacts,
   control: Host,
   port: number,
+  up: boolean,
   asker: Asker,
 ): Promise<"known" | "ok" | "declined" | "failed"> {
   const known = await control.run(
@@ -1117,6 +1122,14 @@ async function acceptWorkerHostKey(
     return "known";
   }
   const login = `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -p ${port} ${shQuote(`${w.user}@127.0.0.1`)} true`;
+  if (!up) {
+    const rest = `on the control node, once the tunnel is up: ${login}`;
+    asker.todo.push(rest);
+    asker.say(
+      `The tunnel isn't up, so the control node's first login to ${worker.name} through it (which adds its host key to ~/.ssh/known_hosts there) is left to do:\n    ${rest}`,
+    );
+    return "declined";
+  }
   asker.say(
     `The control node logs in to ${worker.name} (${name}) through the tunnel; a first login adds its host key to ~/.ssh/known_hosts on the control node:`,
   );
@@ -1193,9 +1206,12 @@ async function addToControl(
       `adding ${name} to the control node's herdr-core`,
       `on the control node: ${add}`,
       async () => {
-        await control.sh(`PATH="$HOME/.local/bin:$PATH"\n${add} </dev/null\n`, "hc machine add", {
+        const result = await control.run(`PATH="$HOME/.local/bin:$PATH"\n${add} </dev/null\n`, {
           timeoutMs: 180_000,
         });
+        if (result.code !== 0) {
+          throw new CliError(`hc machine add on ${control.name} failed: ${hcWhy(result)}`);
+        }
         asker.say(`herdr-core on the control node knows ${name}.`);
         return true as const;
       },
@@ -1352,7 +1368,7 @@ exit 14
           : swap.code === 15
             ? `herdr-core there has forgotten ${name}; to finish: ${add}`
             : `see hc machine ls there`;
-    throw new CliError(`replacing ${name} on ${control.name} failed (${why(swap)}); ${left}`);
+    throw new CliError(`replacing ${name} on ${control.name} failed (${hcWhy(swap)}); ${left}`);
   }
   const state =
     result.code === 10
@@ -1362,7 +1378,28 @@ exit 14
         : result.code === 12
           ? `herdr-core there has forgotten ${name} (${was}) and knows the worker only as ${temp} (${target}); to finish: ${steps[2]}`
           : `herdr-core there may know the worker as ${name} (${was}), ${temp} (${target}) or both; see hc machine ls there`;
-  throw new CliError(`replacing ${name} on ${control.name} failed (${why(result)}); ${state}`);
+  throw new CliError(`replacing ${name} on ${control.name} failed (${hcWhy(result)}); ${state}`);
+}
+
+/**
+ * Why an `hc` command failed: the message (and hint) of the JSON-RPC error it
+ * printed, else its last lines.
+ */
+export function hcWhy(result: ExecResult): string {
+  const lines = `${result.stderr}\n${result.stdout}`.split("\n").reverse();
+  for (const line of lines) {
+    if (!line.trim().startsWith("{")) continue;
+    try {
+      const { error } = JSON.parse(line) as {
+        error?: { message?: unknown; data?: { hint?: unknown } };
+      };
+      if (typeof error?.message === "string" && error.message) {
+        const hint = error.data?.hint;
+        return typeof hint === "string" && hint ? `${error.message} (${hint})` : error.message;
+      }
+    } catch {}
+  }
+  return why(result);
 }
 
 /**
