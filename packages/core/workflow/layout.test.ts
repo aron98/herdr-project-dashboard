@@ -15,6 +15,7 @@ describe("layoutWorkflow", () => {
       in_progress: { x: left + column, y: top },
       agent_review: { x: left + 2 * column, y: top },
       human_review: { x: left + 2 * column, y: top + row },
+      merging: { x: left + 2 * column, y: top + 2 * row },
       done: { x: left + 3 * column, y: top },
       cancelled: { x: left + 4 * column, y: top },
     });

@@ -52,6 +52,28 @@ export interface TransitionContext {
   maxRounds: number;
   /** `[review] human`, with defaults applied (§8.4). */
   humanReview: HumanReviewPolicy;
+  /**
+   * The ticket's integration (§8.5) for `integrated`, `pr_merged` and
+   * `pr_closed`. Left out, the ticket follows no pull request: its
+   * integration is done before it enters a state with `integrate`, so
+   * `integrated` holds and the others don't.
+   */
+  integration?: IntegrationFacts | undefined;
+}
+
+/** What the engine knows of a ticket's integration (§6.3, §8.5). */
+export interface IntegrationFacts {
+  /**
+   * Whether the ticket follows a pull request: the project's effective
+   * `[integrate] mode` is `pr` and its branch has something to integrate.
+   */
+  pr: boolean;
+  /** When its pull request was merged, as the engine saw it; `null` while it isn't. */
+  mergedAt: string | null;
+  /** When its pull request was closed without merging; `null` while it isn't. */
+  closedAt: string | null;
+  /** When the ticket entered its current state (§11); `null` when unknown. */
+  enteredAt: string | null;
 }
 
 export type TransitionProblemCode =
@@ -233,7 +255,39 @@ export function checkGuard(
       );
     case "agent_allowed":
       return ticket.agent !== "never" || "the ticket is set to agent: never";
+    case "integrated": {
+      const facts = context.integration;
+      if (!facts?.pr) return true;
+      return facts.mergedAt !== null || "its pull request isn't merged yet";
+    }
+    case "pr_merged": {
+      const facts = context.integration;
+      if (!facts?.pr) return "the ticket follows no pull request";
+      const category = context.workflow.states.find((s) => s.id === ticket.status)?.category;
+      if (category === "cancelled") return "a cancelled ticket stays cancelled";
+      if (facts.mergedAt === null) return "its pull request isn't merged";
+      return (
+        since(facts.mergedAt, facts.enteredAt) ||
+        "its pull request was merged before the ticket entered its state"
+      );
+    }
+    case "pr_closed": {
+      const facts = context.integration;
+      if (!facts?.pr) return "the ticket follows no pull request";
+      if (facts.mergedAt !== null || facts.closedAt === null) {
+        return "its pull request isn't closed without merging";
+      }
+      return (
+        since(facts.closedAt, facts.enteredAt) ||
+        "its pull request was closed before the ticket entered its state"
+      );
+    }
   }
+}
+
+/** Whether `at` isn't before `entered` (an unknown entry counts as before it). */
+function since(at: string, entered: string | null): boolean {
+  return entered === null || !(Date.parse(at) < Date.parse(entered));
 }
 
 function noPass(context: TransitionContext): string {

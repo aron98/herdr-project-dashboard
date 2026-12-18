@@ -58,7 +58,14 @@ describe("inbox", () => {
 
   test("toasts only for the kinds of §3.2 (D32)", () => {
     expect([...TOAST_INBOX_KINDS].sort() as string[]).toEqual(
-      ["agent_blocked", "agent_stopped", "due", "human_review", "review_exhausted"].sort(),
+      [
+        "agent_blocked",
+        "agent_stopped",
+        "due",
+        "human_review",
+        "pr_closed",
+        "review_exhausted",
+      ].sort(),
     );
     for (const kind of TOAST_INBOX_KINDS) expect(INBOX_KINDS.includes(kind)).toBe(true);
   });

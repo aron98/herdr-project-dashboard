@@ -16,6 +16,7 @@ import {
   HUMAN_REVIEW_POLICIES,
   INBOX_KINDS,
   INTEGRATE_MODES,
+  MERGE_METHODS,
   NODE_ROLES,
   type ProjectConfig,
   SANDBOXES,
@@ -125,6 +126,14 @@ export const SETTINGS: readonly SettingInfo[] = [
   entry("integrate.mode", "project", "enum", CONFIG_DEFAULTS.integrate.mode, "now", {
     values: INTEGRATE_MODES,
   }),
+  entry(
+    "integrate.merge_method",
+    "project",
+    "enum",
+    CONFIG_DEFAULTS.integrate.merge_method,
+    "now",
+    { values: MERGE_METHODS },
+  ),
   entry("cleanup.terminals", "project", "enum", CONFIG_DEFAULTS.cleanup.terminals, "now", {
     values: CLEANUP_TERMINALS,
   }),
