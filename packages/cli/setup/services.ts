@@ -33,8 +33,11 @@ const OURS = /^(dev\.herdr\.board-tunnel\.|board-tunnel-)/;
 
 /**
  * The script that lists the tunnel services in the home folder: guided
- * setup's (by name), and every other launchd agent or systemd user unit
- * whose file names `ssh` or `autossh`; each as `==> <path>\t<name>`, its text,
+ * setup's (by name), and every other launchd agent (`~/Library/LaunchAgents`)
+ * or systemd user unit (`~/.config/systemd/user`, `~/.local/share/systemd/user`)
+ * whose file names `ssh` or `autossh` anywhere (a command line may go on over
+ * several lines); each as `==> <path>\t<name>`, its text (a binary plist as
+ * XML, by `plutil`),
  * and `--> <status>` (`key = value;` from `launchctl print`, `Key=Value;`
  * from `systemctl --user show`; nothing when it isn't loaded), with
  * `age=<elapsed>` (`ps`'s `[[dd-]hh:]mm:ss`) when its process runs.
@@ -44,14 +47,15 @@ export function scanServicesScript(os: string): string {
     return `t=$(printf '\\t')
 for f in "$HOME"/Library/LaunchAgents/*.plist; do
   [ -f "$f" ] || continue
+  x=$(plutil -convert xml1 -o - "$f" 2>/dev/null) || x=$(cat "$f")
   case "$(basename "$f")" in
     dev.herdr.board-tunnel.*) ;;
-    *) grep -qE '(auto)?ssh' "$f" || continue ;;
+    *) printf '%s\n' "$x" | grep -q ssh || continue ;;
   esac
-  l=$(tr -d '\\n' < "$f" | sed -n 's/.*<key>Label<\\/key>[[:space:]]*<string>\\([^<]*\\)<\\/string>.*/\\1/p')
+  l=$(printf '%s' "$x" | tr -d '\\n' | sed -n 's/.*<key>Label<\\/key>[[:space:]]*<string>\\([^<]*\\)<\\/string>.*/\\1/p')
   [ -n "$l" ] || l=$(basename "$f" .plist)
   printf '==> %s\t%s\n' "\${f#"$HOME"/}" "$l"
-  cat "$f"; echo
+  printf '%s\n' "$x"
   s=$(launchctl print "gui/$(id -u)/$l" 2>/dev/null | grep -E "^\${t}(state|runs|last exit code|pid) = " | sed "s/^\${t}//" | tr '\\n' ';')
   p=$(printf '%s' "$s" | tr ';' '\\n' | sed -n 's/^pid = //p')
   a=; [ -n "$p" ] && a=$(ps -o etime= -p "$p" 2>/dev/null | tr -d ' ')
@@ -59,12 +63,17 @@ for f in "$HOME"/Library/LaunchAgents/*.plist; do
 done
 `;
   }
-  return `for f in "$HOME"/.config/systemd/user/*.service; do
+  return `seen=' '
+for f in "$HOME"/.config/systemd/user/*.service "$HOME"/.local/share/systemd/user/*.service; do
   [ -f "$f" ] || continue
   u=$(basename "$f" .service)
+  # The first one found is the one systemd loads.
+  case "$seen" in *" $u "*) continue ;; esac
+  seen="$seen$u "
   case "$u" in
     board-tunnel-*) ;;
-    *) grep -qE '^[[:space:]]*ExecStart=.*(auto)?ssh' "$f" || continue ;;
+    *@) continue ;;
+    *) grep -q ssh "$f" || continue ;;
   esac
   printf '==> %s\t%s\n' "\${f#"$HOME"/}" "$u"
   cat "$f"; echo
@@ -131,13 +140,14 @@ export interface SshTunnel {
 /** The tunnel a service file runs, when it runs `ssh` or `autossh` with forwards. */
 export function sshTunnelOf(text: string): SshTunnel | undefined {
   // A command run through `sh -c "…"` is one word: its words count too.
-  const words = (serviceArgv(text) ?? []).flatMap((w) => w.split(/\s+/)).filter(Boolean);
+  const words = (serviceArgv(text) ?? []).flatMap((w) => (/\s/.test(w) ? shellWords(w) : [w]));
   const at = words.findIndex((w) => /(^|\/)(auto)?ssh$/.test(w));
   if (at === -1) return undefined;
   const program = (words[at] as string).endsWith("autossh") ? "autossh" : "ssh";
   const tunnel: SshTunnel = { program, local: [], remote: [] };
-  const add = (kind: "L" | "R", port: number | undefined) => {
-    if (port !== undefined) (kind === "L" ? tunnel.local : tunnel.remote).push(port);
+  const add = (kind: "L" | "R" | "D", port: number | undefined) => {
+    // A dynamic forward (`-D`, SOCKS) listens here, as `-L` does.
+    if (port !== undefined) (kind === "R" ? tunnel.remote : tunnel.local).push(port);
   };
   for (let i = at + 1; i < words.length; i++) {
     const word = words[i] as string;
@@ -151,14 +161,16 @@ export function sshTunnelOf(text: string): SshTunnel | undefined {
       const flag = word[c] as string;
       if (!SSH_VALUE_FLAGS.includes(flag)) continue;
       const value = word.slice(c + 1) || words[++i] || "";
-      if (flag === "L" || flag === "R") add(flag, listenPort(value));
+      if (flag === "L" || flag === "R" || flag === "D") add(flag, listenPort(value));
       if (flag === "o") {
         // `-o LocalForward=<port> <host:port>`, `-o "LocalForward <port> …"`:
         // split into words above, the port is the option's value or the next word.
-        const option = /^(Local|Remote)Forward(?:=(.*))?$/i.exec(value);
+        // `-o "LocalForward 7317 …"` inside `sh -c '…'` stays one word.
+        const option = /^(Local|Remote|Dynamic)Forward(?:\s*[=\s]\s*(\S*))?/i.exec(value);
         if (option) {
           const spec = option[2] || words[++i] || "";
-          add(option[1]?.toLowerCase() === "local" ? "L" : "R", forwardOptionPort(spec));
+          const kind = option[1]?.toLowerCase();
+          add(kind === "remote" ? "R" : "L", forwardOptionPort(spec));
         }
       }
       break;
@@ -176,10 +188,44 @@ function forwardOptionPort(value: string): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
-/** The port a forward (`[bind:]port:host:hostport`) listens on. */
+/**
+ * The port a forward listens on: `[bind:]port:host:hostport`, or
+ * `[bind:]port:/socket` (to a Unix socket), or `[bind:]port` alone (`-D`, or
+ * `-R` as a SOCKS proxy). One that listens on a Unix socket has none.
+ */
 function listenPort(spec: string): number | undefined {
-  const m = /^(?:(?:\[[^\]]*\]|[^:]*):)?(\d+):(?:\[[^\]]*\]|[^:]+):\d+$/.exec(spec);
+  const m = /^(?:(?:\[[^\]]*\]|[^:/]*):)?(\d+)(?::(?:(?:\[[^\]]*\]|[^:]+):\d+|\/.*))?$/.exec(spec);
   return m ? Number(m[1]) : undefined;
+}
+
+/** The words of a shell command line (`sh -c "…"`'s): split at blanks, quotes and backslashes taken off. */
+function shellWords(line: string): string[] {
+  const words: string[] = [];
+  let word: string | undefined;
+  let quote: string | undefined;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i] as string;
+    if (quote === "'") {
+      if (c === "'") quote = undefined;
+      else word = `${word ?? ""}${c}`;
+    } else if (quote === '"') {
+      if (c === '"') quote = undefined;
+      else if (c === "\\" && /["\\$`]/.test(line[i + 1] ?? "")) word = `${word ?? ""}${line[++i]}`;
+      else word = `${word ?? ""}${c}`;
+    } else if (/\s/.test(c)) {
+      if (word !== undefined) words.push(word);
+      word = undefined;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      word ??= "";
+    } else if (c === "\\" && i + 1 < line.length) {
+      word = (word ?? "") + line[++i];
+    } else {
+      word = (word ?? "") + c;
+    }
+  }
+  if (word !== undefined) words.push(word);
+  return words;
 }
 
 /** A tunnel service guided setup didn't write, and the ports of ours it forwards too. */
@@ -346,8 +392,13 @@ export function replaceServiceScript(file: ServiceFile, os: string): string {
  * `ours` needs, and offers to replace each (stop it, move its file away),
  * shown and asked like every other change. `restart` (lines that restart
  * our tunnel's service, when it is written already) runs after them: it
- * couldn't listen while they did. Whether none is left in the way.
+ * couldn't listen while they did. `"clear"` when none is left in the way,
+ * `"in the way"` when one is kept (or the route doesn't work), and
+ * `"unseen"` when the scan itself failed: then nothing is written next to a
+ * tunnel it couldn't see, which it says, and it is left to do.
  */
+export type ClearWay = "clear" | "in the way" | "unseen";
+
 export async function replaceHandMade(options: {
   host: Host;
   os: string;
@@ -363,15 +414,23 @@ export async function replaceHandMade(options: {
    */
   routeWorks?: () => Promise<boolean>;
   asker: Asker;
-}): Promise<boolean> {
+}): Promise<ClearWay> {
   const { host, os, ours, command, restart, routeWorks, asker } = options;
+  const on = host.local ? "" : ` on ${host.name}`;
   const scan = await host.run(scanServicesScript(os));
-  if (scan.code !== 0) return true;
+  if (scan.code !== 0) {
+    const why = scan.stderr.trim().split("\n").at(-1) || `exit ${scan.code}`;
+    const rest = `${on ? `${on.trim()}: ` : ""}make the scan of tunnel services work (${why}), then run ${command} again`;
+    asker.say(
+      `Couldn't look for tunnel services made by hand${on} (${why}), so the board's tunnel service isn't written or restarted next to one it can't see. To fix it:\n    ${rest}`,
+    );
+    asker.todo.push(rest);
+    return "unseen";
+  }
   const inTheWay = handMadeTunnels(parseServiceScan(scan.stdout), ours).filter(
     (h) => h.clashes.length > 0,
   );
-  if (inTheWay.length > 0 && routeWorks && !(await routeWorks())) return false;
-  const on = host.local ? "" : ` on ${host.name}`;
+  if (inTheWay.length > 0 && routeWorks && !(await routeWorks())) return "in the way";
   // Each is asked first; none is stopped until every one is accepted, so a
   // no never leaves some stopped and the board's tunnel still unwritten.
   const accepted: { h: HandMade; script: string }[] = [];
@@ -401,9 +460,9 @@ export async function replaceHandMade(options: {
         `Nothing is replaced${on}: ${accepted.map((a) => a.h.file.name).join(", ")} keep(s) running too, as the board's tunnel can't listen until every one is replaced.`,
       );
     }
-    return false;
+    return "in the way";
   }
-  if (accepted.length === 0) return true;
+  if (accepted.length === 0) return "clear";
   await host.sh(
     accepted.map((a) => a.script).join("") + (restart ?? ""),
     `replacing ${accepted.map((a) => a.h.file.name).join(", ")}`,
@@ -411,5 +470,5 @@ export async function replaceHandMade(options: {
   asker.say(
     `Replaced ${accepted.map((a) => a.h.file.name).join(", ")}; the file(s) are in ~/${REPLACED_DIR}/${on}.`,
   );
-  return true;
+  return "clear";
 }

@@ -49,7 +49,7 @@ import {
   SshHost,
   writeFileScript,
 } from "../setup/hosts.ts";
-import { loginWorked, replaceHandMade } from "../setup/services.ts";
+import { type ClearWay, loginWorked, replaceHandMade } from "../setup/services.ts";
 import { engineCommand, initCommand } from "./engine.ts";
 import { checkNodeName, clientNode, engineInstall, shQuote, why } from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
@@ -439,9 +439,10 @@ cat "$k.pub"
       ...(check ? { routeWorks: check } : {}),
       asker,
     });
-  // The board's tunnel can't listen while a hand-made one on its port runs.
-  const blocked = () => {
-    if (!noRoute) {
+  // The board's tunnel can't listen while a hand-made one on its port runs
+  // (a failed scan or route said why itself).
+  const blocked = (result: ClearWay) => {
+    if (result === "in the way" && !noRoute) {
       say(
         "The board's tunnel can't listen while that one runs; run board setup again once it is replaced.",
       );
@@ -449,7 +450,7 @@ cat "$k.pub"
   };
   if (current === file) {
     say(`Kept ~/${path}: it is this tunnel already.`);
-    if (!(await clearWay(startTunnelScript(id, os), () => routeWorks(node)))) blocked();
+    blocked(await clearWay(startTunnelScript(id, os), () => routeWorks(node)));
     return asker.todo.length === todoBefore;
   }
   const running = current === undefined ? undefined : parseTunnelService(current);
@@ -484,21 +485,22 @@ cat "$k.pub"
           `write ~/${path} as shown, then: ${startTunnelScript(id, os).trim().replaceAll("\n", "; ")}`,
         )
       ) {
-        if (await clearWay()) {
+        const result = await clearWay();
+        if (result === "clear") {
           await local.sh(
             `${writeFileScript(path, today, "644")}${startTunnelScript(id, os)}`,
             "updating the tunnel",
           );
           say(`Updated ~/${path}; the tunnel runs.`);
         } else {
-          blocked();
+          blocked(result);
         }
-      } else if (!(await clearWay(startTunnelScript(id, os)))) {
-        blocked();
+      } else {
+        blocked(await clearWay(startTunnelScript(id, os)));
       }
       return asker.todo.length === todoBefore;
     }
-    if (!(await clearWay(startTunnelScript(id, os), check))) blocked();
+    blocked(await clearWay(startTunnelScript(id, os), check));
     return asker.todo.length === todoBefore;
   }
   const firstLogin = loginTo(node);
@@ -515,10 +517,13 @@ cat "$k.pub"
     // A hand-made tunnel is replaced only once the board's route is known
     // to work, so this machine is never left without either.
     if (!(await routeWorks(node))) return false;
-    if (!(await clearWay())) {
-      say(
-        "The board's tunnel service couldn't listen while that one runs, so it isn't written; run board setup again once it is replaced.",
-      );
+    const result = await clearWay();
+    if (result !== "clear") {
+      if (result === "in the way") {
+        say(
+          "The board's tunnel service couldn't listen while that one runs, so it isn't written; run board setup again once it is replaced.",
+        );
+      }
       return false;
     }
     await local.sh(

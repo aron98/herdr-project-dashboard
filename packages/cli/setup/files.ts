@@ -120,51 +120,147 @@ export function parseTunnelService(
   return tunnel;
 }
 
-/** The command line a launchd agent (`ProgramArguments`) or systemd unit (`ExecStart=`) runs. */
+/**
+ * The command line a launchd agent (`ProgramArguments`, or `Program`) or
+ * systemd unit (`ExecStart=`) runs.
+ */
 export function serviceArgv(text: string): string[] | undefined {
   return text.includes("<plist") ? plistArguments(text) : systemdExecStart(text);
 }
 
-/** The words of a systemd unit's `ExecStart=`, unquoted as {@link systemdQuote} quotes them. */
+/**
+ * A systemd unit's lines as systemd reads them: a line ending in `\` goes on
+ * on the next (the two joined with a space, comment lines between them
+ * skipped), and blank lines and comments (`#`, `;`) are dropped.
+ */
+function systemdLines(text: string): string[] {
+  const lines: string[] = [];
+  let pending: string | undefined;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const comment = /^[#;]/.test(line);
+    if (pending === undefined && (line === "" || comment)) continue;
+    if (pending !== undefined && comment) continue;
+    const joined = pending === undefined ? line : `${pending} ${line}`;
+    // An odd number of backslashes at the end continues the line.
+    if ((/\\+$/.exec(joined)?.[0].length ?? 0) % 2 === 1 && line !== "") {
+      pending = joined.slice(0, -1).trimEnd();
+      continue;
+    }
+    pending = undefined;
+    lines.push(joined);
+  }
+  if (pending !== undefined) lines.push(pending);
+  return lines;
+}
+
+/**
+ * The words of a systemd unit's first `ExecStart=` (in `[Service]`; an empty
+ * one resets it), unquoted and with its `Environment=` variables put in as
+ * systemd does: `${NAME}` inside a word, `$NAME` alone split into words.
+ * Specifiers other than `%%` (`%h`, `%i` …) stay as they are: they never
+ * stand for a port. `EnvironmentFile=` and drop-ins aren't read.
+ */
 function systemdExecStart(text: string): string[] | undefined {
-  const line = text.split("\n").find((l) => l.trim().startsWith("ExecStart="));
-  if (line === undefined) return undefined;
+  let section = "";
+  let exec: string | undefined;
+  const env = new Map<string, string>();
+  for (const line of systemdLines(text)) {
+    if (/^\[.*\]$/.test(line)) {
+      section = line;
+      continue;
+    }
+    const m = /^([A-Za-z]+)\s*=\s*(.*)$/.exec(line);
+    if (!m || (section !== "" && section !== "[Service]")) continue;
+    const [, key, value = ""] = m;
+    if (key === "ExecStart") {
+      if (value === "") exec = undefined;
+      else exec ??= value;
+    } else if (key === "Environment") {
+      for (const assignment of systemdWords(value, new Map())) {
+        const at = assignment.indexOf("=");
+        if (at > 0) env.set(assignment.slice(0, at), assignment.slice(at + 1));
+      }
+    }
+  }
+  if (exec === undefined) return undefined;
   // A prefix such as `-` (failure ignored) or `@` isn't part of the command.
-  const rest = line
-    .trim()
-    .slice("ExecStart=".length)
-    .replace(/^[-@:+!]+/, "");
+  return systemdWords(exec.replace(/^[-@:+!|]+/, ""), env);
+}
+
+/** The words of a systemd command line: quoted, escaped and with variables as systemd reads them. */
+function systemdWords(line: string, env: Map<string, string>): string[] {
   const words: string[] = [];
+  const space = (c: string | undefined) => c === " " || c === "\t";
   let i = 0;
-  while (i < rest.length) {
-    if (rest[i] === " ") {
+  while (i < line.length) {
+    if (space(line[i])) {
       i++;
       continue;
     }
+    const start = i;
     let word = "";
-    if (rest[i] === '"') {
-      i++;
-      while (i < rest.length && rest[i] !== '"') {
-        if (rest[i] === "\\" && i + 1 < rest.length) i++;
-        word += rest[i];
+    let quote: string | undefined;
+    while (i < line.length && (quote !== undefined || !space(line[i]))) {
+      const c = line[i] as string;
+      if (quote === undefined && (c === '"' || c === "'")) {
+        quote = c;
+        i++;
+      } else if (c === quote) {
+        quote = undefined;
+        i++;
+      } else if (c === "\\" && i + 1 < line.length) {
+        const next = line[i + 1] as string;
+        word += next === "n" ? "\n" : next === "t" ? "\t" : next;
+        i += 2;
+      } else if (c === "%" && line[i + 1] === "%") {
+        word += "%";
+        i += 2;
+      } else if (c === "$" && line[i + 1] === "$") {
+        word += "$";
+        i += 2;
+      } else if (c === "$" && line[i + 1] === "{") {
+        const close = line.indexOf("}", i);
+        const name = close === -1 ? "" : line.slice(i + 2, close);
+        if (/^\w+$/.test(name)) {
+          word += env.get(name) ?? "";
+          i = close + 1;
+        } else {
+          word += c;
+          i++;
+        }
+      } else {
+        word += c;
         i++;
       }
-      i++;
-    } else {
-      while (i < rest.length && rest[i] !== " ") word += rest[i++];
     }
-    words.push(word.replaceAll("%%", "%").replaceAll("$$", () => "$"));
+    // `$NAME` as a word of its own is split into words; inside one it stays.
+    const bare = /^\$(\w+)$/.exec(line.slice(start, i));
+    if (bare) words.push(...(env.get(bare[1] as string) ?? "").split(/\s+/).filter(Boolean));
+    else words.push(word);
   }
   return words;
 }
 
-/** The `<string>`s of a launchd agent's `ProgramArguments`. */
+/**
+ * A launchd agent's command line: its `ProgramArguments`' strings, with
+ * `Program`, when it is there too, as the program they run. `undefined`
+ * without either. Comments are skipped; a binary plist is read only once
+ * the scan has turned it into XML (`plutil`).
+ */
 function plistArguments(text: string): string[] | undefined {
-  const m = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text);
-  if (!m) return undefined;
-  return [...(m[1] as string).matchAll(/<string>([\s\S]*?)<\/string>/g)].map((s) =>
-    xmlUnescape(s[1] as string),
+  const xml = text.replace(/<!--[\s\S]*?-->/g, "");
+  const strings = (body: string) =>
+    [...body.matchAll(/<string>([\s\S]*?)<\/string>|<string\s*\/>/g)].map((s) =>
+      xmlUnescape(s[1] ?? ""),
+    );
+  const program = /<key>\s*Program\s*<\/key>\s*<string>([\s\S]*?)<\/string>/.exec(xml)?.[1];
+  const m = /<key>\s*ProgramArguments\s*<\/key>\s*(?:<array>([\s\S]*?)<\/array>|<array\s*\/>)/.exec(
+    xml,
   );
+  if (!m) return program === undefined ? undefined : [xmlUnescape(program)];
+  const args = strings(m[1] ?? "");
+  return program === undefined ? args : [xmlUnescape(program), ...args.slice(1)];
 }
 
 /** The `PATH` a tunnel service runs with: ssh may need a `ProxyCommand` (`aws`, `cloudflared` …). */
@@ -660,6 +756,11 @@ function xmlEscape(text: string): string {
 
 function xmlUnescape(text: string): string {
   return text
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16)),
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
+    .replaceAll("&apos;", "'")
     .replaceAll("&quot;", '"')
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")

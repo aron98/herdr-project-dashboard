@@ -65,7 +65,7 @@ import {
   replaceKeyScript,
   writeFileScript,
 } from "../setup/hosts.ts";
-import { loginWorked, replaceHandMade } from "../setup/services.ts";
+import { type ClearWay, loginWorked, replaceHandMade } from "../setup/services.ts";
 import { CONFIG, checkNodeName, clientNode, START_SCRIPT, shQuote, why } from "./engine-install.ts";
 import { BOARD_BIN, nodesSetup, runningCompiled } from "./nodes-setup.ts";
 
@@ -835,7 +835,7 @@ cat "$k.pub"
       complete = false;
     } else {
       say(`~/${path} on ${worker.name} is this tunnel already.`);
-      if (!(await clearWay(startTunnelScript(TUNNEL_ID, w.os)))) complete = false;
+      if ((await clearWay(startTunnelScript(TUNNEL_ID, w.os))) !== "clear") complete = false;
     }
   } else if (!lineThere) {
     say(
@@ -926,7 +926,7 @@ async function startTunnel(
   path: string,
   first: Route,
   unitFor: (route: Route) => string,
-  clearWay: () => Promise<boolean>,
+  clearWay: () => Promise<ClearWay>,
   asker: Asker,
 ): Promise<boolean> {
   const { say } = asker;
@@ -954,10 +954,13 @@ async function startTunnel(
       route = tries < 2 ? await askRoute(worker, undefined, asker) : undefined;
       continue;
     }
-    if (!(await clearWay())) {
-      say(
-        `The board's tunnel service on ${worker.name} couldn't listen while that one runs, so it isn't written; run board nodes add again once it is replaced.`,
-      );
+    const result = await clearWay();
+    if (result !== "clear") {
+      if (result === "in the way") {
+        say(
+          `The board's tunnel service on ${worker.name} couldn't listen while that one runs, so it isn't written; run board nodes add again once it is replaced.`,
+        );
+      }
       return false;
     }
     await worker.sh(

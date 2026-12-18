@@ -89,7 +89,13 @@ function service(
 
 const ACTIVE = "LoadState=loaded;ActiveState=active;SubState=running;NRestarts=0;ExecMainStatus=0;";
 
-async function doctor(engine: Engine, tunnels = "", args: string[] = [], platform = "linux") {
+async function doctor(
+  engine: Engine,
+  tunnels = "",
+  args: string[] = [],
+  platform = "linux",
+  scan: Partial<ExecResult> = {},
+) {
   const out: string[] = [];
   const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -122,7 +128,7 @@ async function doctor(engine: Engine, tunnels = "", args: string[] = [], platfor
   ): Promise<ExecResult> => {
     expect(argv).toEqual(["sh", "-s"]);
     expect(opts.input).toContain("board-tunnel");
-    return { code: 0, stdout: tunnels, stderr: "" };
+    return { code: 0, stdout: tunnels, stderr: "", ...scan };
   };
   const code = await main(["doctor", ...args], {
     home,
@@ -256,6 +262,20 @@ describe("board doctor", () => {
       "✓ tunnel dev.herdr.board-tunnel.up is up",
     ]);
     expect(t.code).toBe(1);
+  });
+
+  test("a hand-made autossh unit whose ExecStart= goes on over several lines is found too", async () => {
+    const unit = `[Unit]\nDescription=AutoSSH tunnel\n\n[Service]\nEnvironment="AUTOSSH_GATETIME=0"\nExecStart=/usr/bin/autossh -M 0 -N \\\n    -o "ServerAliveInterval 30" \\\n    -L 7317:127.0.0.1:7317 \\\n    homelab\nRestart=always\n`;
+    const t = await doctor({}, service("homelab-tunnel", ACTIVE, unit));
+    expect(t.out[0]).toStartWith(
+      "! ~/.config/systemd/user/homelab-tunnel.service is a tunnel service the board didn't write (homelab-tunnel, autossh, active/running) on the board's ports (-L 7317)",
+    );
+  });
+
+  test("a scan of the tunnel services that fails is a warning, not silence", async () => {
+    const t = await doctor({}, "", [], "linux", { code: 2, stderr: "sh: 1: syntax error\n" });
+    expect(t.out[0]).toBe("! couldn't look at the tunnel services here (sh: 1: syntax error)");
+    expect(t.code).toBe(0);
   });
 
   test("a hand-made autossh tunnel the board's tunnel doesn't cover: a warning while it runs, a problem when it keeps failing", async () => {

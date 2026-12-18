@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { serviceArgv, type Tunnel, tunnelServiceFile } from "./files.ts";
+import { serviceArgv, type Tunnel, tunnelArgv, tunnelServiceFile } from "./files.ts";
 import {
   elapsedSeconds,
   handMadeTunnels,
@@ -18,6 +18,7 @@ import {
   loginWorked,
   parseServiceScan,
   removeCommand,
+  replaceHandMade,
   replaceServiceScript,
   restartCommand,
   scanServicesScript,
@@ -132,6 +133,111 @@ describe("sshTunnelOf", () => {
     expect(sshTunnelOf("[Service]\nExecStart=/usr/bin/rsync -L a b\n")).toBeUndefined();
   });
 
+  test("a systemd unit whose ExecStart= goes on over several lines (a typical autossh unit)", () => {
+    const unit = `[Unit]
+Description=AutoSSH tunnel to homelab
+After=network-online.target
+
+[Service]
+Environment="AUTOSSH_GATETIME=0"
+ExecStart=/usr/bin/autossh -M 0 -N \\
+    -o "ServerAliveInterval 30" \\
+    -o "ServerAliveCountMax 3" \\
+    -o ExitOnForwardFailure=yes \\
+    -i %h/.ssh/id_homelab \\
+    -L 7317:127.0.0.1:7317 \\
+    -R 2222:127.0.0.1:22 \\
+    homelab
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+`;
+    expect(sshTunnelOf(unit)).toEqual({ program: "autossh", local: [7317], remote: [2222] });
+    // The same with CRLF line ends, a comment between continued lines,
+    // the first line ending right after ExecStart=, and spaces round "=".
+    expect(
+      sshTunnelOf(
+        "[Service]\r\nExecStart = \\\r\n  /usr/bin/ssh -N \\\r\n# the engine\r\n  -L 7317:127.0.0.1:7317 homelab\r\n",
+      ),
+    ).toEqual({ program: "ssh", local: [7317], remote: [] });
+    // A doubled backslash at the end doesn't continue the line.
+    expect(
+      sshTunnelOf("[Service]\nExecStart=/usr/bin/ssh -N homelab x\\\\\n-L 7317:127.0.0.1:7317\n"),
+    ).toBeUndefined();
+  });
+
+  test("systemd's variables, quoting and specifiers, as people write them", () => {
+    // `${PORT}` inside a word, `$FORWARDS` as words of their own.
+    expect(
+      sshTunnelOf(`[Service]
+Environment=PORT=7317 "FORWARDS=-R 2222:127.0.0.1:22 -D 1080"
+ExecStart=/usr/bin/autossh -M 20000 -N -L \${PORT}:127.0.0.1:\${PORT} $FORWARDS -i %h/.ssh/k homelab
+`),
+    ).toEqual({ program: "autossh", local: [7317, 1080], remote: [2222] });
+    // Single quotes round sh -c, with quotes inside it.
+    expect(
+      sshTunnelOf(
+        `[Service]\nExecStart=/bin/bash -c 'exec autossh -M 0 -N -o "LocalForward 7317 127.0.0.1:7317" homelab'\n`,
+      ),
+    ).toEqual({ program: "autossh", local: [7317], remote: [] });
+    // An empty ExecStart= resets it; ExecStartPre= isn't the command.
+    expect(
+      sshTunnelOf(
+        "[Service]\nExecStartPre=/usr/bin/ssh -L 1:a:1 x\nExecStart=/usr/bin/true\nExecStart=\nExecStart=/usr/bin/ssh -N -L 7317:127.0.0.1:7317 homelab\n",
+      ),
+    ).toEqual({ program: "ssh", local: [7317], remote: [] });
+    // Forwards to a Unix socket listen on a port; ones from a socket don't.
+    expect(
+      sshTunnelOf(
+        "[Service]\nExecStart=/usr/bin/ssh -N -L 7317:/run/board.sock -L /tmp/s:127.0.0.1:22 homelab\n",
+      ),
+    ).toEqual({ program: "ssh", local: [7317], remote: [] });
+  });
+
+  test("a launchd agent's ProgramArguments in its ordinary layouts", () => {
+    const plist = (body: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${body}\n</dict>\n</plist>\n`;
+    // One string per line, as plutil writes it, with a comment.
+    expect(
+      sshTunnelOf(
+        plist(`\t<key>Label</key>
+\t<string>dev.example.tunnel</string>
+\t<key>ProgramArguments</key>
+\t<!-- the engine -->
+\t<array>
+\t\t<string>/usr/local/bin/autossh</string>
+\t\t<string>-M</string>
+\t\t<string>0</string>
+\t\t<string>-o</string>
+\t\t<string/>
+\t\t<string>-NL</string>
+\t\t<string>127.0.0.1:7317:127.0.0.1:7317</string>
+\t\t<string>homelab</string>
+\t</array>`),
+      ),
+    ).toEqual({ program: "autossh", local: [7317], remote: [] });
+    // `Program` names what runs; ProgramArguments' first is only its name.
+    expect(
+      sshTunnelOf(
+        plist(
+          "<key>Program</key><string>/opt/homebrew/bin/autossh</string><key>ProgramArguments</key><array><string>tunnel</string><string>-M</string><string>0</string><string>-R</string><string>2222:127.0.0.1:22</string><string>homelab</string></array>",
+        ),
+      ),
+    ).toEqual({ program: "autossh", local: [], remote: [2222] });
+    // Through a shell, with entities.
+    expect(
+      sshTunnelOf(
+        plist(
+          "<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>sleep 5 &amp;&amp; exec ssh -N -L 7317:127.0.0.1:7317 homelab</string></array>",
+        ),
+      ),
+    ).toEqual({ program: "ssh", local: [7317], remote: [] });
+    // Program alone has no forwards.
+    expect(sshTunnelOf(plist("<key>Program</key><string>/usr/bin/ssh</string>"))).toBeUndefined();
+  });
+
   test("a board tunnel's own file reads back too", () => {
     for (const os of ["Linux", "Darwin"]) {
       expect(sshTunnelOf(tunnelServiceFile(TUNNEL, os, "/usr/bin/ssh", "/home/dev", "t"))).toEqual({
@@ -177,6 +283,40 @@ esac
     ]);
     expect(restartCommand(files[0] as never, "Linux")).toBe(
       "systemctl --user restart board-tunnel-engine",
+    );
+  });
+
+  test("Linux: a unit whose ExecStart= goes on over lines, and units in ~/.local/share; templates skipped", async () => {
+    const config = join(home, ".config", "systemd", "user");
+    const share = join(home, ".local", "share", "systemd", "user");
+    await mkdir(config, { recursive: true });
+    await mkdir(share, { recursive: true });
+    await writeFile(
+      join(config, "continued.service"),
+      "[Service]\nExecStart=\\\n  /usr/bin/autossh -M 0 -N \\\n  -L 7317:127.0.0.1:7317 homelab\n",
+    );
+    await writeFile(
+      join(share, "shared.service"),
+      "[Service]\nExecStart=/usr/bin/ssh -N -R 22001:127.0.0.1:22 homelab\n",
+    );
+    // The one in ~/.config wins over one of the same name in ~/.local/share.
+    await writeFile(join(share, "continued.service"), "[Service]\nExecStart=/usr/bin/ssh x\n");
+    await writeFile(join(config, "tunnel@.service"), "[Service]\nExecStart=/usr/bin/ssh -L %i x\n");
+    await script(
+      join(bin, "systemctl"),
+      "#!/bin/sh\nprintf 'LoadState=loaded\\nActiveState=active\\n'\n",
+    );
+    const files = parseServiceScan(sh(scanServicesScript("Linux")));
+    expect(files.map((f) => f.path)).toEqual([
+      ".config/systemd/user/continued.service",
+      ".local/share/systemd/user/shared.service",
+    ]);
+    expect(handMadeTunnels(files, TUNNEL).map((h) => [h.file.name, h.clashes])).toEqual([
+      ["continued", ["-L 7317"]],
+      ["shared", ["-R 22001"]],
+    ]);
+    expect(removeCommand(files[1] as never, "Linux")).toContain(
+      `mv -f "$HOME"/'.local/share/systemd/user/shared.service'`,
     );
   });
 
@@ -319,6 +459,46 @@ printf 'gui/501/dev.example.tunnel = {\\n\\tstate = running\\n\\tpid = 812\\n\\t
       "--user disable --now my tunnel.service",
     );
   });
+
+  test("a scan that fails isn't taken as nothing in the way: it says so, nothing runs, and it is left to do", async () => {
+    const said: string[] = [];
+    const todo: string[] = [];
+    const ran: string[] = [];
+    const result = await replaceHandMade({
+      host: {
+        name: "gpu-box",
+        local: false,
+        run: async () => ({
+          code: 255,
+          stdout: "",
+          stderr: "ssh: connect to host gpu-box: timed out\n",
+        }),
+        sh: async (script) => {
+          ran.push(script);
+          return "";
+        },
+      },
+      os: "Linux",
+      ours: TUNNEL,
+      command: "board nodes add gpu-box",
+      restart: "systemctl --user restart board-tunnel-node\n",
+      asker: {
+        say: (text) => said.push(text),
+        confirm: async () => true,
+        text: async () => undefined,
+        todo,
+        yes: true,
+      },
+    });
+    expect(result).toBe("unseen");
+    expect(ran).toEqual([]);
+    expect(said.join("\n")).toContain(
+      "Couldn't look for tunnel services made by hand on gpu-box (ssh: connect to host gpu-box: timed out)",
+    );
+    expect(todo).toEqual([
+      "on gpu-box: make the scan of tunnel services work (ssh: connect to host gpu-box: timed out), then run board nodes add gpu-box again",
+    ]);
+  });
 });
 
 /**
@@ -349,12 +529,15 @@ describe("a board tunnel comes back by itself", () => {
   /**
    * The fake ssh: until `$OUTAGE_END` (simulated seconds, `$NOW` now) the
    * network or the proxy is down: it fails as AWS SSM's ProxyCommand does,
-   * or (`$HANGS`) hangs until ssh's ConnectTimeout. After it, it connects.
+   * or (`$HANGS`) the proxy stalls: before the server's banner, which ssh's
+   * ConnectTimeout ends, or after it (key exchange, login), which its
+   * keep-alive timeout ends (ServerAliveInterval × ServerAliveCountMax;
+   * both checked with the real ssh below). After it, it connects.
    */
   const FAKE_SSH = `#!/bin/sh
 echo "$*" >> "$LOG"
 if [ "$NOW" -lt "$OUTAGE_END" ]; then
-  if [ -n "$HANGS" ]; then echo "hang"; else echo "fail"; fi
+  if [ -n "$HANGS" ]; then echo "hang $HANGS"; else echo "fail"; fi
   echo "Cannot perform start session: EOF" >&2
   exit 255
 fi
@@ -368,7 +551,7 @@ echo up
    */
   async function superviseUntilUp(
     os: string,
-    outage: { ended: number; end: number; hangs: boolean },
+    outage: { ended: number; end: number; hangs?: "banner" | "login" },
   ): Promise<{ up: number; tries: number }> {
     await script(join(bin, "ssh"), FAKE_SSH);
     const file = tunnelServiceFile(
@@ -382,6 +565,7 @@ echo up
     expect(policy.unlimited).toBe(true);
     const argv = serviceArgv(file) as string[];
     const connectTimeout = option(argv, "ConnectTimeout");
+    const aliveTimeout = option(argv, "ServerAliveInterval") * option(argv, "ServerAliveCountMax");
     let now = outage.ended + policy.delay;
     for (let tries = 1; tries < 1000; tries++) {
       const proc = Bun.spawnSync(argv, {
@@ -390,13 +574,16 @@ echo up
           NOW: String(now),
           OUTAGE_END: String(outage.end),
           LOG: join(root, "ssh-log"),
-          ...(outage.hangs ? { HANGS: "1" } : {}),
+          ...(outage.hangs ? { HANGS: outage.hangs } : {}),
         },
       });
       const said = proc.stdout.toString().trim();
       if (said === "up") return { up: now, tries };
-      // A try that hangs ends at ssh's ConnectTimeout; then the manager waits.
-      now += (said === "hang" ? connectTimeout : 0) + policy.delay;
+      // A try that hangs ends at ssh's ConnectTimeout before the banner, at
+      // its keep-alive timeout after it; then the manager waits.
+      const hung =
+        said === "hang banner" ? connectTimeout : said === "hang login" ? aliveTimeout : 0;
+      now += hung + policy.delay;
     }
     throw new Error("never came back");
   }
@@ -412,13 +599,17 @@ echo up
 
       // Woken after a night's sleep: the old ssh ends at most `detect` s
       // later, the network is back at once.
-      const woke = await superviseUntilUp(os, { ended: detect, end: detect, hangs: false });
+      const woke = await superviseUntilUp(os, { ended: detect, end: detect });
       expect(woke.up).toBeLessThanOrEqual(60);
     });
 
     test(`${os}: a proxy that fails for 5 minutes, then works: up within a minute after, however long it was down`, async () => {
-      for (const hangs of [false, true]) {
-        const { up, tries } = await superviseUntilUp(os, { ended: 0, end: 300, hangs });
+      for (const hangs of [undefined, "banner", "login"] as const) {
+        const { up, tries } = await superviseUntilUp(os, {
+          ended: 0,
+          end: 300,
+          ...(hangs ? { hangs } : {}),
+        });
         expect(tries).toBeGreaterThan(1);
         // No back-off: the try after the outage comes a fixed interval later.
         expect(up - 300).toBeLessThanOrEqual(60);
@@ -426,4 +617,57 @@ echo up
       }
     });
   }
+});
+
+/**
+ * The real ssh, with the tunnel's own command line (its timeouts scaled
+ * down to seconds), behind a ProxyCommand that stalls: before the server's
+ * banner ConnectTimeout ends the try, after it (during key exchange or the
+ * login) the keep-alive timeout does, as OpenSSH times out reads from the
+ * start of the connection by ServerAliveInterval × ServerAliveCountMax.
+ * Without keep-alives a stall after the banner would hang for good.
+ */
+describe.skipIf(!Bun.which("ssh"))("ssh ends a try whose proxy stalls", () => {
+  async function tryWith(stall: "banner" | "login", alive: string): Promise<number | null> {
+    const proxy = join(bin, `stall-${stall}`);
+    await script(
+      proxy,
+      `#!/bin/sh\n${stall === "login" ? "printf 'SSH-2.0-OpenSSH_9.6\\r\\n'\n" : ""}exec sleep 20 2>/dev/null\n`,
+    );
+    const argv = tunnelArgv({ ...TUNNEL, proxy }, Bun.which("ssh") as string).map((word) =>
+      word.startsWith("ConnectTimeout=")
+        ? "ConnectTimeout=2"
+        : word.startsWith("ServerAliveInterval=")
+          ? `ServerAliveInterval=${alive}`
+          : word.startsWith("ServerAliveCountMax=")
+            ? "ServerAliveCountMax=2"
+            : word,
+    );
+    // Only the test's own files: no ~/.ssh/config, no known_hosts.
+    argv.splice(1, 0, "-F", "/dev/null", "-o", "UserKnownHostsFile=/dev/null");
+    const started = performance.now();
+    const proc = Bun.spawnSync(argv, {
+      env: { HOME: home, PATH: "/usr/bin:/bin" },
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      timeout: 5_000,
+    });
+    const took = (performance.now() - started) / 1000;
+    return proc.exitCode === 255 ? took : null;
+  }
+
+  test("before the banner: ConnectTimeout", async () => {
+    // Without keep-alives, so it is ConnectTimeout alone that ends it.
+    const took = await tryWith("banner", "0");
+    expect(took).not.toBeNull();
+    expect(took as number).toBeLessThan(4);
+  });
+
+  test("after the banner (key exchange, login): the keep-alives' timeout, and nothing without them", async () => {
+    const took = await tryWith("login", "1");
+    expect(took).not.toBeNull();
+    expect(took as number).toBeLessThan(4);
+    expect(await tryWith("login", "0")).toBeNull();
+  }, 15_000);
 });

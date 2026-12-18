@@ -260,7 +260,11 @@ async function checkTunnels(
 ): Promise<void> {
   const os = (context.platform ?? process.platform) === "darwin" ? "Darwin" : "Linux";
   const result = await new LocalHost(context.exec ?? spawnExec).run(scanServicesScript(os));
-  if (result.code !== 0) return;
+  if (result.code !== 0) {
+    const why = result.stderr.trim().split("\n").at(-1) || `exit ${result.code}`;
+    add("warning", `couldn't look at the tunnel services here (${why})`);
+    return;
+  }
   const files = parseServiceScan(result.stdout);
   const boards = files.filter(isOurs);
   for (const file of boards) {
