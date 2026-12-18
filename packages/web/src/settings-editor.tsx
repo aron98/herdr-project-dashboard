@@ -329,7 +329,8 @@ export function Field({
         </span>
         <span class="field-value">{settingText(effective ?? value ?? fallback)}</span>
         <span class="field-note muted">
-          Stays in files: change it in <code>{data?.file}</code>. Why: {info.why_not}.
+          <InFiles file={data?.file} line={data?.lines?.[path]} path={path} />
+          Why: {info.why_not}.
         </span>
       </div>
     );
@@ -367,6 +368,34 @@ export function Field({
         </ul>
       )}
     </div>
+  );
+}
+
+/**
+ * Where a setting that stays in files is changed (§12.5): the file and its
+ * line, or the file when it doesn't set it. A project's `slug` isn't in a
+ * file: it is the project's folder name.
+ */
+function InFiles({
+  file,
+  line,
+  path,
+}: {
+  file: string | undefined;
+  line: number | undefined;
+  path: string;
+}) {
+  if (path === "slug") {
+    return <>Stays in files: it is the project's folder name, set once with the project. </>;
+  }
+  return line === undefined ? (
+    <>
+      Stays in files: set it in <code>{file}</code>.{" "}
+    </>
+  ) : (
+    <>
+      Stays in files: change it in <code>{file}</code>, line {line}.{" "}
+    </>
   );
 }
 
@@ -640,7 +669,12 @@ function ConflictView({ editor }: { editor: SettingsEditor }) {
 function ReviewSheet({ editor }: { editor: SettingsEditor }) {
   const sheet = editor.sheet;
   const first = useRef<HTMLButtonElement>(null);
-  useEffect(() => first.current?.focus(), []);
+  // The first button takes the focus when the sheet opens, and again when it
+  // turns from the confirmation into the change.
+  const kind = sheet?.kind;
+  useEffect(() => {
+    if (kind !== undefined) first.current?.focus();
+  }, [kind]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") editor.closeSheet();

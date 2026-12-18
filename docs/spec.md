@@ -5035,6 +5035,15 @@ the views are another way to write them (D102).
   the change it showed is the same (D117). Settings nobody is editing follow
   changes made elsewhere while the view is open (the `settings` and
   `project` changes of the feed, §13.1).
+- A profile the file doesn't set (one a project inherits, or a built-in one
+  in `config.toml`) is copied whole when one of its settings is edited, since
+  a profile is written as a whole. A setting cleared in the copy takes the
+  inherited value again, as the view shows it; the view says so, and that a
+  setting is left out of the copy by saving the copy first and then clearing
+  it there. A copy edited back to the profile it was taken from is no
+  change: saving it would write an override identical to that profile,
+  which would then stop later changes of it reaching this file without
+  notice.
 - Before saving, a view shows the change: every setting that changes, old
   and new value, and what the change needs (below). The engine computes this
   without writing (`dry_run`, §13.3), so the view shows the engine's own
@@ -5087,7 +5096,9 @@ node removed from `config.toml` by hand while a project still has a
 in use).
 
 **Stays in files.** These settings are shown in the views, read-only, with
-the file and line to change and why:
+the file and line to change (the file alone when it doesn't set the
+setting; for a project's `slug`, that it is the project's folder name) and
+why:
 
 | Setting | Why |
 |---|---|
@@ -5342,8 +5353,10 @@ with the author `human`:
   restart_pending }`: the path of `config.toml`, its version (§12.5), the
   settings the file sets, the effective settings (with the built-in
   defaults), where each effective value comes from (`builtin` or `global`,
-  by its dotted path), and the settings written but not yet in use, each
-  `{ setting, running, file }`. A missing `config.toml` reads as empty, with
+  by its dotted path), `lines`, the line each setting and table the file
+  sets is written on, by its dotted path (for a setting that stays in files,
+  the file and line to change, §12.5), and the settings written but not yet
+  in use, each `{ setting, running, file }`. A missing `config.toml` reads as empty, with
   the version `null`. With a project, `GET /v1/projects/:slug` answers the
   same fields for its `project.toml` beside `project` (`sources` then also
   name `project`); a run token reads `project` only.

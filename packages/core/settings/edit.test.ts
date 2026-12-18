@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  editedUnits,
   editedValue,
   editsPatch,
   editUnit,
@@ -65,6 +66,30 @@ describe("setEdit and editsPatch", () => {
     expect(editsPatch(edits)).toEqual({
       agents: { reviewer: { argv: ["codex", "-q"], sandbox: "omac", task: "send" } },
     });
+  });
+
+  test("an inherited profile edited back to where it started is no change", () => {
+    const inherited = { argv: ["codex"], sandbox: "omac", task: "send" };
+    const at = "agents.reviewer.argv";
+    let edits = setEdit("project", {}, {}, at, ["codex", "-q"], inherited);
+    expect(editedUnits(edits)).toEqual(["agents.reviewer"]);
+    edits = setEdit("project", {}, edits, at, ["codex"], inherited);
+    expect(edits).toEqual({});
+    expect(editsPatch(edits)).toEqual({});
+    // A field cleared in the copy shows, and so takes, the value it inherits.
+    edits = setEdit("project", {}, {}, at, ["codex", "-q"], inherited);
+    edits = setEdit("project", {}, edits, at, undefined, inherited);
+    expect(edits).toEqual({});
+    edits = setEdit("project", {}, {}, "agents.reviewer.task", "argv", inherited);
+    edits = setEdit("project", {}, edits, at, undefined, inherited);
+    expect(editsPatch(edits)).toEqual({
+      agents: { reviewer: { argv: ["codex"], sandbox: "omac", task: "argv" } },
+    });
+    // A profile the file does set still counts as edited until it is back.
+    const own = { agents: { reviewer: { argv: ["claude"] } } };
+    edits = setEdit("project", own, {}, at, ["codex"], inherited);
+    expect(editedUnits(edits)).toEqual(["agents.reviewer"]);
+    expect(setEdit("project", own, edits, at, ["claude"], inherited)).toEqual({});
   });
 
   test("a profile or node removed is null", () => {

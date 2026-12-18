@@ -87,6 +87,13 @@ export function editedValue(
  * it). An edit that brings a unit back to where it started is dropped.
  * `start` is the unit's value an edit of a part starts from when the file
  * doesn't set it, such as the built-in profile a global one overrides.
+ *
+ * In such a copy, a part removed takes `start`'s value again: a view shows
+ * an empty field of a unit the file doesn't set as the value it inherits,
+ * so clearing it goes back to that value rather than leaving it out of the
+ * copy. A copy back at `start` is dropped: saving it would write a table
+ * identical to the one it inherits, which would then stop later changes of
+ * that table reaching this file, without notice.
  */
 export function setEdit(
   file: SettingsFile,
@@ -99,14 +106,17 @@ export function setEdit(
   const unit = editUnit(file, path);
   const existing = Object.hasOwn(edits, unit) ? edits[unit] : undefined;
   const base = existing ? existing.base : valueAt(settings, unit);
+  const inherited = base === undefined && unit !== path && start !== undefined;
   let next: unknown;
   if (unit === path) next = value;
   else {
+    const part = path.slice(unit.length + 1);
     const from = existing ? existing.value : (base ?? structuredClone(start));
-    next = withValueAt(from ?? {}, path.slice(unit.length + 1), value);
+    const wanted = value === undefined && inherited ? structuredClone(valueAt(start, part)) : value;
+    next = withValueAt(from ?? {}, part, wanted);
   }
   const result = { ...edits };
-  if (sameSetting(base, next)) delete result[unit];
+  if (sameSetting(base, next) || (inherited && sameSetting(start, next))) delete result[unit];
   else result[unit] = { base, value: next };
   return result;
 }
