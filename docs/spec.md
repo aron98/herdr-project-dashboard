@@ -1577,18 +1577,29 @@ in the home folder that runs `ssh` or `autossh` with forwards, such as one
 made by hand before guided setup) that forwards one of the ports the board's
 tunnel needs would keep it from listening; `autossh` also waits longer and
 longer between tries, so one can stay down long after the network is back.
+Its forwards are read from its command line: `-L` and `-R`, alone or in a
+cluster of flags (`-fNL`), and `-o LocalForward` or `-o RemoteForward`.
+Forwards it takes from `~/.ssh/config` (under the `Host` it names) aren't
+seen, so such a service isn't found; the board's tunnel then keeps failing to
+listen, which `board doctor` reports.
 `board setup` and `board nodes add` show such a service, its state and the
 ports, and with the person's yes replace it (with several, each is asked
 first, and none is stopped unless every one is accepted): they stop it
 (`launchctl bootout`, or `systemctl --user disable --now`), move its file to
 `~/.config/herdr-board/replaced/` (from where it can be put back), and then
 write or restart theirs. They do so only once the board's route is known to
-work, so the worker is never left without either: when the first login with
-the tunnel's key fails, the hand-made service is kept and the board's isn't
-written. Declined, the board's service isn't written (or, already written,
-can't listen while the other runs, which they say) and the tunnel isn't
-complete (left to do, as above). Other services, and ones on other ports, are
-left alone.
+work, so the worker is never left without either; this holds on every run,
+also when the board's service is written already and kept: a login with the
+tunnel's key along the route its service uses (its host and `ProxyCommand`)
+comes first, and when it fails (ssh's own failure, or no answer within its
+time), the hand-made service is kept and not offered, and the board's isn't
+written or changed (left to do). Declined, the board's service isn't written
+(or, already written, can't listen while the other runs, which they say) and
+the tunnel isn't complete (left to do, as above). Other services, and ones on
+other ports, are left alone. A worker's tunnel that an older
+`board nodes add` wrote on a computer that is a client too, and that
+`board setup` keeps, is rewritten with today's ssh options (the same tunnel)
+with the person's yes, once its route works; declined, it is left to do.
 
 **Restricted keys:** a tunnel key's line in `authorized_keys` is
 `restrict,port-forwarding,permitopen="<engine address>",permitlisten="127.0.0.1:<port>",command="/bin/false"`:
