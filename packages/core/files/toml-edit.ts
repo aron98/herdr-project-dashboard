@@ -77,10 +77,18 @@ export function tomlLines(text: string): Record<string, number> {
     return {};
   }
   const lines: Record<string, number> = {};
+  // Where each line starts, built once; a setting's line is found by binary search.
+  const starts = [0];
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
   const lineOf = (offset: number) => {
-    let line = 1;
-    for (let i = text.indexOf("\n"); i !== -1 && i < offset; i = text.indexOf("\n", i + 1)) line++;
-    return line;
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if ((starts[mid] ?? 0) <= offset) low = mid;
+      else high = mid - 1;
+    }
+    return low + 1;
   };
   const note = (path: readonly string[], offset: number) => {
     const key = path.join(".");
