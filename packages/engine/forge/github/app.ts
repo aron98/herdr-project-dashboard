@@ -361,19 +361,29 @@ export class GitHubApp {
     variables: Record<string, unknown>,
     token?: string,
   ): Promise<T> {
-    const body = await this.requestAs<{ data?: T; errors?: { message?: string; type?: string }[] }>(
-      token ?? (await this.token(repo)),
+    const response = await this.call(
       "POST",
       "/graphql",
+      token ?? (await this.token(repo)),
       { query, variables },
+      "token",
     );
+    const body = (await this.answer(response, "POST /graphql")) as {
+      data?: (T & { rateLimit?: { resetAt?: string } }) | null;
+      errors?: { message?: string; type?: string }[];
+    };
     if (body.errors !== undefined && body.errors.length > 0) {
       const message = body.errors.map((e) => e.message ?? e.type ?? "error").join("; ");
-      const limited = body.errors.some((e) => e.type === "RATE_LIMITED");
-      throw new GitHubError(
-        limited ? `GitHub's rate limit: ${message}` : `GitHub answered: ${message}`,
-        limited ? 429 : 422,
-      );
+      if (body.errors.some((e) => e.type === "RATE_LIMITED")) {
+        // GitHub answers a spent GraphQL budget with 200 and this error: the
+        // engine waits for the budget's reset as for REST's 403/429 (§8.5).
+        throw new GitHubError(
+          `GitHub's rate limit: ${message}`,
+          429,
+          graphqlWaitUntil(body.data?.rateLimit?.resetAt, response.headers, this.now()),
+        );
+      }
+      throw new GitHubError(`GitHub answered: ${message}`, 422);
     }
     return (body.data ?? {}) as T;
   }
@@ -448,6 +458,17 @@ function waitUntil(headers: Headers, now: Date): Date {
   const reset = Number(headers.get("x-ratelimit-reset"));
   if (Number.isFinite(reset) && reset * 1000 > now.getTime()) return new Date(reset * 1000);
   return new Date(now.getTime() + 60_000);
+}
+
+/**
+ * Until when a GraphQL `RATE_LIMITED` error asks for nothing more: the
+ * query's own `rateLimit { resetAt }` when it is later, else the answer's
+ * headers (as {@link waitUntil}: the reset, else a minute).
+ */
+function graphqlWaitUntil(resetAt: string | undefined, headers: Headers, now: Date): Date {
+  const reset = resetAt !== undefined ? Date.parse(resetAt) : Number.NaN;
+  if (Number.isFinite(reset) && reset > now.getTime()) return new Date(reset);
+  return waitUntil(headers, now);
 }
 
 /** A refusal that may come from an installation looked up earlier: gone (404) or changed (422). */
