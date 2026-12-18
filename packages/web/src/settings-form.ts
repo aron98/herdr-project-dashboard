@@ -21,6 +21,8 @@ export interface SettingsAnswer {
   settings: Record<string, unknown>;
   effective: Record<string, unknown>;
   sources: Record<string, SettingSource>;
+  /** The line each setting and table is written on in the file, by its dotted path. */
+  lines: Record<string, number>;
   restart_pending: RestartPending[];
 }
 
