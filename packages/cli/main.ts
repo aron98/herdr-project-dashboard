@@ -37,7 +37,7 @@ import { SETUP_GUIDE_USAGE, setupCommand } from "./commands/setup.ts";
 import { SUBMIT_USAGE, submitCommand } from "./commands/submit.ts";
 import { TOKEN_USAGE, tokenCommand } from "./commands/token.ts";
 import type { CliContext } from "./context.ts";
-import { defaultProgressTerminal, Progress } from "./progress.ts";
+import { commandProgress } from "./progress.ts";
 
 export const USAGE = `Usage: board [--json] <command> …
 
@@ -173,9 +173,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
   const err = options.err ?? ((text: string) => console.error(text));
   // The spinner draws on standard error when it is a terminal (and nobody
   // took the output over, as tests do); other output first takes it away.
-  const progress =
-    options.progress ??
-    new Progress(err, options.err === undefined ? defaultProgressTerminal() : undefined);
+  const progress = commandProgress(options, err);
   const context: CliContext = {
     home,
     configDir: options.configDir ?? defaultConfigDir(home),

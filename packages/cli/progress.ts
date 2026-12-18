@@ -15,6 +15,11 @@ import type { CliContext, Exec, ExecOptions } from "./context.ts";
 /** A terminal to draw the spinner on (standard error, when it is one). */
 export interface ProgressTerminal {
   write(text: string): void;
+  /**
+   * Calls `handler` when the person presses Ctrl+C, before the command
+   * ends; returns what stops listening.
+   */
+  onInterrupt?(handler: () => void): () => void;
 }
 
 export interface StepOptions {
@@ -67,8 +72,11 @@ export class Progress {
       slowSaid = true;
       this.print(slowLine(label, this.now() - started, usualMs, options.waitingFor));
     };
+    let offInterrupt: (() => void) | undefined;
     if (spin) {
       this.drawn = { label, started, frame: 0 };
+      // Ctrl+C takes the spinner away, so the prompt comes back on a clean line.
+      offInterrupt = this.terminal?.onInterrupt?.(() => this.clear());
       this.draw();
       timer = setInterval(() => {
         if (this.drawn) this.drawn.frame++;
@@ -80,16 +88,23 @@ export class Progress {
       // A step that asks the person waits for them, not for a machine.
       if (!options.interactive) timer = setInterval(slow, Math.min(usualMs, this.tickMs * 10));
     }
+    let failed = false;
     try {
       return await fn();
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
       clearInterval(timer);
+      offInterrupt?.();
       this.depth--;
       if (spin) {
         this.clear();
         this.drawn = undefined;
         const took = this.now() - started;
-        if (took >= KEEP_AFTER_MS) this.terminal?.write(`${label}… (${seconds(took)})\n`);
+        // A step that failed keeps its line, marked, whatever it took.
+        if (failed) this.terminal?.write(`${label}… failed (${seconds(took)})\n`);
+        else if (took >= KEEP_AFTER_MS) this.terminal?.write(`${label}… (${seconds(took)})\n`);
       }
     }
   }
@@ -226,8 +241,47 @@ export function labelOf(what: string, host: string): string {
   return `${action} on ${host}`;
 }
 
-/** The terminal progress draws on: standard error, when it is one. */
-export function defaultProgressTerminal(): ProgressTerminal | undefined {
-  if (!process.stderr.isTTY || process.env.TERM === "dumb") return undefined;
-  return { write: (text) => void process.stderr.write(text) };
+/**
+ * The progress of a `board` command (`main`): the one given, else plain
+ * lines through `err`, with a spinner on `terminal()` (standard error, when
+ * it is a terminal), unless the caller took standard error over (as tests
+ * do): then never a spinner, and never on standard output.
+ */
+export function commandProgress(
+  given: { progress?: Progress; err?: unknown },
+  err: (text: string) => void,
+  terminal: () => ProgressTerminal | undefined = defaultProgressTerminal,
+): Progress {
+  return given.progress ?? new Progress(err, given.err === undefined ? terminal() : undefined);
+}
+
+/** What `defaultProgressTerminal` needs of the process; tests pass a fake. */
+export interface ProgressProcess {
+  stderr: { isTTY?: boolean; write(text: string): unknown };
+  env: Readonly<Record<string, string | undefined>>;
+  once(signal: "SIGINT", listener: () => void): unknown;
+  off(signal: "SIGINT", listener: () => void): unknown;
+  exit(code: number): never;
+}
+
+/**
+ * The terminal progress draws on: standard error, when it is a terminal
+ * and not a dumb one. Ctrl+C clears the spinner, then ends the command as
+ * it would have (exit code 130).
+ */
+export function defaultProgressTerminal(
+  proc: ProgressProcess = process as unknown as ProgressProcess,
+): ProgressTerminal | undefined {
+  if (!proc.stderr.isTTY || proc.env.TERM === "dumb") return undefined;
+  return {
+    write: (text) => void proc.stderr.write(text),
+    onInterrupt: (handler) => {
+      const listener = () => {
+        handler();
+        proc.exit(130);
+      };
+      proc.once("SIGINT", listener);
+      return () => void proc.off("SIGINT", listener);
+    },
+  };
 }

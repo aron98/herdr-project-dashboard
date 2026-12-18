@@ -331,7 +331,9 @@ echo "ssh=$(command -v ssh || true)"
       "looking for the tunnel's key",
     ),
   );
-  const authorized = await host.run('cat "$HOME/.ssh/authorized_keys" 2>/dev/null || true\n');
+  const authorized = await host.run('cat "$HOME/.ssh/authorized_keys" 2>/dev/null || true\n', {
+    step: `Reading authorized_keys on ${node}`,
+  });
   if (authorized.code !== 0) {
     throw new CliError(
       `can't run commands on ${node} over SSH: ${why(authorized)}\nboard setup logs in with a key (for example: ssh-copy-id ${node}).`,
@@ -399,7 +401,7 @@ cat "$k.pub"
       say("Added it.");
     }
   }
-  const home = (await local.sh('echo "$HOME"\n', "asking the home folder")).trim();
+  const home = (await local.sh('echo "$HOME"\n', "looking up the home folder")).trim();
   const tunnel: Tunnel = {
     id,
     host: node,

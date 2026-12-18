@@ -1491,14 +1491,17 @@ printed as what to do by hand, and the command goes on. Nothing changes
 sshd's config at all. Running a command again with nothing changed changes
 nothing and asks nothing.
 
-**Progress:** these commands, `board engine install` and `board nodes
-setup` name each step that can take long (a compile, a copy, a login, a
+**Progress:** these commands, `board engine install`, `board nodes
+setup` and `board nodes connect` (its logins to the control node) name
+each step that can take long (a compile, a copy, a login, a
 script on another machine, starting the engine) and its machine on
 standard error before it starts ("Copying board-engine to server…",
 "Logging in from gpu-box to the control node as homelab…"), so standard
 output stays the answer (`--json`). In a terminal the line has a spinner
 and the time so far, and stays, with the time it took, when the step took
-a second or more; otherwise it is a plain line. A step that takes longer
+a second or more, or marked "failed" when it failed; otherwise it is a
+plain line. Ctrl+C takes the spinner's line away before the command ends.
+A step that takes longer
 than it usually does says so once, and what it waits for (the machine to
 answer over SSH, through its `ProxyCommand`, the engine to answer).
 

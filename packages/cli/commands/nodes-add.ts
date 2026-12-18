@@ -677,7 +677,9 @@ async function setUpTunnel(options: {
 
   // The worker's key.
   const keyPath = tunnelKeyPath(TUNNEL_ID);
-  const existing = await worker.run(`cat "$HOME/${keyPath}.pub" 2>/dev/null\n`);
+  const existing = await worker.run(`cat "$HOME/${keyPath}.pub" 2>/dev/null\n`, {
+    step: `Looking for the tunnel's key on ${worker.name}`,
+  });
   let publicKey = existing.code === 0 ? existing.stdout.trim() : "";
   if (publicKey) {
     say(`The tunnel's key on ${worker.name}: ~/${keyPath}`);
@@ -797,7 +799,9 @@ cat "$k.pub"
   // which checks that route and accepts the control node's host key, so
   // the service never has to ask; the service is written only once it works.
   const path = tunnelServicePath(TUNNEL_ID, w.os);
-  const current = await worker.run(`cat "$HOME/${path}" 2>/dev/null\n`);
+  const current = await worker.run(`cat "$HOME/${path}" 2>/dev/null\n`, {
+    step: `Reading the tunnel's service on ${worker.name}`,
+  });
   const written = current.code === 0 ? parseTunnelService(current.stdout) : undefined;
   let route: Route | undefined =
     givenRoute ??
@@ -1010,6 +1014,7 @@ async function acceptWorkerHostKey(
 ): Promise<"known" | "ok" | "declined" | "failed"> {
   const known = await control.run(
     `ssh-keygen -F ${shQuote(`[127.0.0.1]:${port}`)} -f "$HOME/.ssh/known_hosts" >/dev/null 2>&1\n`,
+    { step: `Looking for ${worker.name}'s host key on the control node` },
   );
   if (known.code === 0) {
     asker.say(`The control node knows ${worker.name}'s host key (as [127.0.0.1]:${port}) already.`);

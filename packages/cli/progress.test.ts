@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { ExecOptions } from "./context.ts";
-import { execWithProgress, labelOf, Progress } from "./progress.ts";
+import {
+  commandProgress,
+  defaultProgressTerminal,
+  execWithProgress,
+  labelOf,
+  Progress,
+  type ProgressProcess,
+  type ProgressTerminal,
+} from "./progress.ts";
 
 /** A clock the test moves by hand. */
 function clock() {
@@ -173,6 +181,125 @@ describe("progress in a terminal", () => {
       { interactive: true },
     );
     expect(t.writes).toEqual(["Logging in to homelab…\n"]);
+  });
+
+  test("a step that failed keeps its line, marked failed, however quick it was", async () => {
+    const t = tty();
+    await expect(
+      t.progress.step("Copying board to gpu-box", async () => {
+        t.time.advance(300);
+        throw new Error("scp failed");
+      }),
+    ).rejects.toThrow("scp failed");
+    expect(t.writes.slice(-2)).toEqual(["\r\x1b[K", "Copying board to gpu-box… failed (0 s)\n"]);
+    // A slow one that failed reads differently from one that succeeded.
+    await expect(
+      t.progress.step("Logging in to gpu-box", async () => {
+        t.time.advance(5_000);
+        throw new Error("ssh failed");
+      }),
+    ).rejects.toThrow("ssh failed");
+    expect(t.writes.at(-1)).toBe("Logging in to gpu-box… failed (5 s)\n");
+  });
+
+  test("Ctrl+C while the spinner is drawn takes it away; after the step nothing listens", async () => {
+    const writes: string[] = [];
+    let interrupt: (() => void) | undefined;
+    const terminal: ProgressTerminal = {
+      write: (t) => writes.push(t),
+      onInterrupt: (handler) => {
+        interrupt = handler;
+        return () => {
+          interrupt = undefined;
+        };
+      },
+    };
+    const progress = new Progress(() => {}, terminal, 1_000);
+    await progress.step("Copying board to gpu-box", async () => {
+      expect(interrupt).toBeDefined();
+      const before = writes.length;
+      interrupt?.();
+      expect(writes.slice(before)).toEqual(["\r\x1b[K"]);
+    });
+    expect(interrupt).toBeUndefined();
+  });
+});
+
+describe("the terminal progress draws on", () => {
+  function fakeProcess(isTTY: boolean | undefined, env: Record<string, string> = {}) {
+    const written: string[] = [];
+    const listeners: (() => void)[] = [];
+    const exits: number[] = [];
+    const proc: ProgressProcess = {
+      stderr: { ...(isTTY === undefined ? {} : { isTTY }), write: (t: string) => written.push(t) },
+      env,
+      once: (_signal, listener) => listeners.push(listener),
+      off: (_signal, listener) => listeners.splice(listeners.indexOf(listener), 1),
+      exit: (code) => {
+        exits.push(code);
+        return undefined as never;
+      },
+    };
+    return { proc, written, listeners, exits };
+  }
+
+  test("standard error when it is a terminal; none when it isn't, or is a dumb one", () => {
+    expect(defaultProgressTerminal(fakeProcess(undefined).proc)).toBeUndefined();
+    expect(defaultProgressTerminal(fakeProcess(false).proc)).toBeUndefined();
+    expect(defaultProgressTerminal(fakeProcess(true, { TERM: "dumb" }).proc)).toBeUndefined();
+    const p = fakeProcess(true, { TERM: "xterm-256color" });
+    defaultProgressTerminal(p.proc)?.write("⠋ Copying board to gpu-box… 0 s");
+    expect(p.written).toEqual(["⠋ Copying board to gpu-box… 0 s"]);
+  });
+
+  test("Ctrl+C clears the line, then ends the command with 130; stopping listening removes it", () => {
+    const p = fakeProcess(true);
+    const terminal = defaultProgressTerminal(p.proc);
+    const seen: string[] = [];
+    const off = terminal?.onInterrupt?.(() => seen.push("cleared"));
+    expect(p.listeners).toHaveLength(1);
+    p.listeners[0]?.();
+    expect(seen).toEqual(["cleared"]);
+    expect(p.exits).toEqual([130]);
+    off?.();
+    expect(p.listeners).toHaveLength(0);
+  });
+
+  test("a board command draws a spinner only when nobody took standard error over", async () => {
+    const drawn: string[] = [];
+    const terminal = () => ({ write: (t: string) => void drawn.push(t) });
+    const lines: string[] = [];
+    const step = (progress: Progress) =>
+      progress.step("Copying board to gpu-box", async () => {
+        await Bun.sleep(5);
+      });
+
+    // board run as is: the spinner on the terminal, no plain line.
+    await step(commandProgress({}, (t) => lines.push(t), terminal));
+    expect(drawn[0]).toBe("\r\x1b[K⠋ Copying board to gpu-box… 0 s");
+    expect(lines).toEqual([]);
+
+    // Standard error taken over (as by tests): plain lines through it, no spinner.
+    drawn.length = 0;
+    const err: string[] = [];
+    const push = (t: string) => err.push(t);
+    await step(commandProgress({ err: push }, push, terminal));
+    expect(drawn).toEqual([]);
+    expect(err).toEqual(["Copying board to gpu-box…"]);
+
+    // No terminal: plain lines on standard error.
+    await step(
+      commandProgress(
+        {},
+        (t) => lines.push(t),
+        () => undefined,
+      ),
+    );
+    expect(lines).toEqual(["Copying board to gpu-box…"]);
+
+    // A progress given is used as it is.
+    const given = new Progress(() => {});
+    expect(commandProgress({ progress: given }, () => {}, terminal)).toBe(given);
   });
 });
 
