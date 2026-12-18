@@ -4,6 +4,22 @@
 // Use a type with: /** @typedef {import("./contract.js").Ticket} Ticket */
 
 /**
+ * @typedef {object} Account
+ * @property {Id} provider
+ * @property {AccountKind} kind
+ * @property {"claude" | "opencode"} harness
+ * @property {Id} [family]
+ * @property {Array<string>} [models]
+ * @property {Array<Duration>} [limits]
+ * @property {boolean} [use_extra_usage]
+ * @property {Record<string, string>} [env]
+ */
+
+/**
+ * @typedef {"subscription" | "api"} AccountKind
+ */
+
+/**
  * @typedef {"human" | "agent" | "system"} Actor
  */
 
@@ -265,6 +281,9 @@
  * @property {Partial<Record<Id, Node>>} [nodes]
  * @property {GitHubConfig} [github]
  * @property {{ weights?: Partial<Record<InboxKind, number>> }} [inbox]
+ * @property {Partial<Record<Id, Account>>} [accounts]
+ * @property {Pool} [pool]
+ * @property {Tiers} [tiers]
  */
 
 /**
@@ -372,6 +391,10 @@
  */
 
 /**
+ * @typedef {"any" | "different"} ModelFamilyPolicy
+ */
+
+/**
  * @typedef {object} NextRun
  * @property {string} schedule
  * @property {DateTime} at
@@ -393,6 +416,11 @@
 
 /**
  * @typedef {string} NonBlankString
+ */
+
+/**
+ * @typedef {object} Pool
+ * @property {Array<Id>} order
  */
 
 /**
@@ -507,6 +535,7 @@
  * @typedef {object} ReviewConfig
  * @property {HumanReviewPolicy} [human]
  * @property {number} [max_rounds]
+ * @property {ModelFamilyPolicy} [model_family]
  */
 
 /**
@@ -539,6 +568,10 @@
  * @property {string} [prompt]
  * @property {string} [base]
  * @property {string} [head]
+ * @property {Id} [account]
+ * @property {string} [model]
+ * @property {string} [effort]
+ * @property {Tier} [tier]
  * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at
@@ -689,6 +722,23 @@
  */
 
 /**
+ * @typedef {"light" | "standard" | "strong"} Tier
+ */
+
+/**
+ * @typedef {object} TierEntry
+ * @property {string} model
+ * @property {string} [effort]
+ */
+
+/**
+ * @typedef {object} Tiers
+ * @property {Partial<Record<Id, TierEntry>>} [light]
+ * @property {Partial<Record<Id, TierEntry>>} [standard]
+ * @property {Partial<Record<Id, TierEntry>>} [strong]
+ */
+
+/**
  * @typedef {string} TimeZone
  */
 
@@ -734,6 +784,10 @@ function deepFreeze(value) {
 }
 
 export const ACCEPTANCE_CRITERIA_HEADING = "## Acceptance criteria";
+export const ACCOUNT_KINDS = deepFreeze([
+  "subscription",
+  "api"
+]);
 export const ACTORS = deepFreeze([
   "human",
   "agent",
@@ -850,6 +904,9 @@ export const DECISION_CATEGORIES = deepFreeze({
   "changes": "active",
   "cancel": "cancelled"
 });
+export const DEFAULT_ACCOUNT_LIMITS = deepFreeze([
+  "5h"
+]);
 export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "agent_blocked": 100,
   "human_review": 80,
@@ -864,6 +921,14 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "auto_done": 5
 });
 export const DEFAULT_PRIORITY = 3;
+export const DEFAULT_ROLES = deepFreeze({
+  "implementers": [
+    "implementer"
+  ],
+  "reviewers": [
+    "reviewer"
+  ]
+});
 export const DEFAULT_SCHEDULE_ENABLED = true;
 export const DEFAULT_SKIP_IF_OPEN = true;
 export const DEFAULT_WORKFLOW = deepFreeze({
@@ -1162,6 +1227,10 @@ export const INTEGRATE_MODES = deepFreeze([
   "push"
 ]);
 export const KEY_PREFIX_PATTERN = /^[A-Z][A-Z0-9]*$/;
+export const MODEL_FAMILY_POLICIES = deepFreeze([
+  "any",
+  "different"
+]);
 export const NEEDS_LABEL_PREFIX = "needs:";
 export const NODE_LABEL_PREFIX = "node:";
 export const NODE_REACHABILITIES = deepFreeze([
@@ -1184,6 +1253,10 @@ export const OMAC_HARNESS_NAMES = deepFreeze({
   "claude": "claude-code",
   "opencode": "opencode"
 });
+export const OMAC_HOME_ENV = deepFreeze({
+  "claude": "CLAUDE_CONFIG_DIR",
+  "opencode": null
+});
 export const PACKAGE_NAME = "@herdr-board/core";
 export const PARENT_TYPES = deepFreeze({
   "epic": [],
@@ -1199,6 +1272,7 @@ export const PARENT_TYPES = deepFreeze({
     "epic"
   ]
 });
+export const PLAN_TIER = "strong";
 export const PROMPT_PLACEHOLDERS = deepFreeze([
   "ticket.key",
   "ticket.title",
@@ -1783,6 +1857,8 @@ export const SEVERITIES = deepFreeze([
   "minor",
   "nit"
 ]);
+export const SIZE_LARGE_LABEL = "size:large";
+export const SIZE_SMALL_LABEL = "size:small";
 export const STATE_CATEGORIES = deepFreeze([
   "todo",
   "active",
@@ -1850,6 +1926,12 @@ export const TICKET_TYPES = deepFreeze([
   "task",
   "bug"
 ]);
+export const TIERS = deepFreeze([
+  "light",
+  "standard",
+  "strong"
+]);
+export const TIER_LABEL_PREFIX = "tier:";
 export const TOAST_INBOX_KINDS = deepFreeze([
   "human_review",
   "agent_blocked",

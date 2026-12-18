@@ -7,6 +7,7 @@
  * and stores as `reviews/<KEY>/round-<n>.json` (§5.4).
  */
 import {
+  type AccountMark,
   checkReviewSubmission,
   chooseNode,
   completeReview,
@@ -31,6 +32,13 @@ import type { TerminalInfo } from "../runtime/types.ts";
 import { runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
+import {
+  accountWait,
+  noteUnroutable,
+  requireAccount,
+  routingRecord,
+  type Unroutable,
+} from "./accounts.ts";
 import { endRun, killAgent } from "./actions.ts";
 import { prepareReviewCheckout, ticketBranch } from "./checkout.ts";
 import {
@@ -57,6 +65,7 @@ import {
   newCredential,
   newRunId,
   nodeAliases,
+  routedEnv,
   runEnv,
   runLabels,
   type StartRunOptions,
@@ -82,6 +91,35 @@ export interface ReviewPlanOptions {
    * (§7.3), with the reason of their notice; the caller raises it.
    */
   waiting?: { ticket: Ticket; reason: string }[] | undefined;
+  /** The time, for the accounts' marks (§7.11); now by default. */
+  now?: Date | undefined;
+  /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
+  accountMarks?: readonly AccountMark[] | undefined;
+  /** Collects the runs no account could ever take (§7.11); the caller reports them. */
+  unroutable?: Unroutable[] | undefined;
+}
+
+/**
+ * Whether a ticket's run of `kind` with `profile` waits for an account of
+ * the pool (§7.11): no account fits it now. It then stays where it is; when
+ * none ever could, it is added to `options.unroutable`.
+ */
+export function waitsForAccount(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  kind: "implement" | "review",
+  profile: string,
+  options: Pick<ReviewPlanOptions, "now" | "accountMarks" | "unroutable">,
+): boolean {
+  const refused = accountWait(store, project, {
+    kind,
+    ticket,
+    profile: resolveProfile(profile, store.global, project),
+    now: options.now ?? new Date(),
+    marks: options.accountMarks,
+  });
+  return noteUnroutable(options.unroutable, ticket.key, kind, refused) !== undefined;
 }
 
 /**
@@ -238,6 +276,7 @@ export function planReview(
     if (!node) continue;
     if (capacityFor(store, topology, project, "review", undefined, replaced) !== true) continue;
     if (capacityFor(store, topology, project, "review", node.name, replaced) !== true) continue;
+    if (waitsForAccount(store, project, ticket, "review", needed.profile, options)) continue;
     return { ticket, profile: needed.profile, node };
   }
   return undefined;
@@ -288,7 +327,17 @@ export async function startReviewRun(
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
   const { ticket, node, profile: profileName } = candidate;
-  const credential = newCredential(resolveProfile(profileName, store.global, project)?.sandbox);
+  const resolved = resolveProfile(profileName, store.global, project);
+  const routing =
+    resolved &&
+    requireAccount(store, project, {
+      kind: "review",
+      ticket,
+      profile: resolved,
+      now: now(),
+      marks: options.accountMarks?.(),
+    });
+  const credential = newCredential(resolved?.sandbox);
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -301,13 +350,14 @@ export async function startReviewRun(
       worktree: null,
       branch: null,
       state: "starting",
+      ...routingRecord(routing),
       started_at: now().toISOString(),
       ended_at: null,
     },
     storedCredential(credential),
   );
   try {
-    const profile = resolveProfile(profileName, store.global, project);
+    const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
     const task = await renderTask(
       profile,
@@ -345,11 +395,16 @@ export async function startReviewRun(
       {
         cwd: checkout.worktree,
         labels: runLabels(run),
-        env: runEnv(
-          run,
-          credential,
-          typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl,
-          node,
+        env: await routedEnv(
+          runtime,
+          node.name,
+          routing,
+          runEnv(
+            run,
+            credential,
+            typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl,
+            node,
+          ),
         ),
       },
     );

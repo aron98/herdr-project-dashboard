@@ -607,7 +607,7 @@ linking again finds them.
 **Goal:** agents run with as little as they need. Profiles say who runs,
 named permission sets say what a run may do, and anything beyond what a
 project pre-approves needs the person's sign-off, for one run (spec §7.12).
-It builds on M17 (hand-offs, `omac_profile` and the run's `account` and
+It builds on M17 (hand-offs, an account's `env` and the run's `account` and
 `tier`, spec §7.11) and M14 (the settings views, the elevated-settings
 confirmation of spec §12.5 and the parity table), so it starts after both.
 
@@ -688,8 +688,8 @@ account when a usage limit is reached (spec §7.11).
 - Core: the account, pool and tier config and their validation; the ticket's
   tier; a pure router (kind, tier, profile, marks and review family in; an
   account, model and effort out, or the earliest reset).
-- Engine: runs started with the chosen account's credential reference (`env`
-  or `omac_profile`) and model; the run's `account`, `model`, `effort` and
+- Engine: runs started with the chosen account's credential reference (its
+  `env`, which omac follows for the harness's config home) and model; the run's `account`, `model`, `effort` and
   `tier`.
 - Engine: limit detection from the run's terminal, marks in
   `runtime/accounts.json`, the hand-off in the same worktree with the

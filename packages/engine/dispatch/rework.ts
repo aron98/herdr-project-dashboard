@@ -19,7 +19,7 @@ import type { Store } from "../store/store.ts";
 import { effectiveSettings } from "../views/settings.ts";
 import { killAgent } from "./actions.ts";
 import { capacityFor, type DispatchCandidate } from "./placement.ts";
-import { type ReviewPlanOptions, runNode } from "./review.ts";
+import { type ReviewPlanOptions, runNode, waitsForAccount } from "./review.ts";
 import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 /** A ticket whose rework run can start now, where and with which profile. */
@@ -72,11 +72,13 @@ export function planRework(
     if (!node) continue;
     if (capacityFor(store, topology, project, "implement", undefined, ids) !== true) continue;
     if (capacityFor(store, topology, project, "implement", node.name, ids) !== true) continue;
+    const profile = implementation?.profile ?? dispatchProfile(project.workflow, ticket.status);
+    if (waitsForAccount(store, project, ticket, "implement", profile, options)) continue;
     return {
       ticket,
       to: ticket.status,
       node,
-      profile: implementation?.profile ?? dispatchProfile(project.workflow, ticket.status),
+      profile,
       replaced,
     };
   }

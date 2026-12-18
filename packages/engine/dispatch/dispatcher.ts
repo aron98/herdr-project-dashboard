@@ -9,12 +9,13 @@
  * `keep_worktrees` (§6.3), waiting longer after each failure.
  */
 
-import type { Project, Run } from "@herdr-board/core";
+import type { AccountMark, Project, Run } from "@herdr-board/core";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { AccountsExhaustedError, type Unroutable } from "./accounts.ts";
 import { restartRun } from "./actions.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
 import { integrateOptions } from "./integrate.ts";
@@ -54,6 +55,8 @@ export interface DispatcherOptions {
   delivery?: StartRunOptions["delivery"];
   /** The board's GitHub App (§8.6), for pushes when a review closes a ticket. */
   github?: GitHubAppService | undefined;
+  /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
+  accountMarks?: () => readonly AccountMark[];
 }
 
 export class Dispatcher {
@@ -80,6 +83,8 @@ export class Dispatcher {
   private readonly cleanupRetries = new CleanupRetries();
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
+  /** The runs reported as unroutable, by project, ticket and kind, with the reason ({@link reportUnroutable}). */
+  private readonly unroutable = new Map<string, string>();
 
   constructor(private readonly options: DispatcherOptions) {
     this.now = options.now ?? (() => new Date());
@@ -221,14 +226,21 @@ export class Dispatcher {
         const project = store.project(listed.slug);
         if (!project) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
+        const routing = this.accounts();
         const next = planRework(store, project, {
           topology: nodes.topology,
           reachability,
           waiting,
+          ...routing,
         });
         await this.raiseWaiting(project, waiting);
+        this.reportUnroutable(project.slug, routing.unroutable);
         if (!next) break;
-        const result = await startReworkRun(this.startOptions(), project, next);
+        const result = await this.startPlanned(() =>
+          startReworkRun(this.startOptions(), project, next),
+        );
+        // No account fits it any more: it stays where it is, as when planned so.
+        if (result === undefined) continue;
         results.push(result);
         if (result.started) this.track(result.delivered);
         else if ("error" in result)
@@ -237,13 +249,18 @@ export class Dispatcher {
       for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
         const project = store.project(listed.slug);
         if (!project) break;
+        const routing = this.accounts();
         const plan = await planDispatch(store, project, {
           topology: nodes.topology,
           reachability,
-          now: this.now(),
+          ...routing,
         });
-        if (!plan.next) break;
-        const result = await startRun(this.startOptions(), project, plan.next);
+        this.reportUnroutable(project.slug, routing.unroutable);
+        const next = plan.next;
+        if (!next) break;
+        const result = await this.startPlanned(() => startRun(this.startOptions(), project, next));
+        // No account fits it any more: it stays where it is, as when planned so.
+        if (result === undefined) continue;
         results.push(result);
         if (result.started) this.track(result.delivered);
         else if ("error" in result)
@@ -254,14 +271,21 @@ export class Dispatcher {
         const project = store.project(listed.slug);
         if (!project) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
+        const routing = this.accounts();
         const next = planReview(store, project, {
           topology: nodes.topology,
           reachability,
           waiting,
+          ...routing,
         });
         await this.raiseWaiting(project, waiting);
+        this.reportUnroutable(project.slug, routing.unroutable);
         if (!next) break;
-        const result = await startReviewRun(this.startOptions(), project, next);
+        const result = await this.startPlanned(() =>
+          startReviewRun(this.startOptions(), project, next),
+        );
+        // No account fits it any more: it stays where it is, as when planned so.
+        if (result === undefined) continue;
         results.push(result);
         if (result.started) this.track(result.delivered);
         else if ("error" in result)
@@ -319,8 +343,53 @@ export class Dispatcher {
     }
   }
 
+  /**
+   * Starts a planned run; `undefined` when no account fits it any more
+   * (§7.11). The marks and the time are read again at the start, so an
+   * account marked since the plan leaves the ticket ready (or the review or
+   * rework waiting), as if the plan had passed over it, rather than being an
+   * engine error. Nothing is recorded for it.
+   */
+  private async startPlanned(
+    start: () => Promise<StartRunResult>,
+  ): Promise<StartRunResult | undefined> {
+    try {
+      return await start();
+    } catch (error) {
+      if (error instanceof AccountsExhaustedError) return undefined;
+      throw error;
+    }
+  }
+
+  /**
+   * The time and the accounts' marks, for routing (§7.11), and a list for
+   * the runs no account could ever take ({@link reportUnroutable}).
+   */
+  private accounts(): {
+    now: Date;
+    accountMarks?: readonly AccountMark[];
+    unroutable: Unroutable[];
+  } {
+    const marks = this.options.accountMarks?.();
+    return { now: this.now(), ...(marks ? { accountMarks: marks } : {}), unroutable: [] };
+  }
+
+  /**
+   * Reports the runs of a project that no account could ever take (§7.11),
+   * a configuration error validation should have caught, so the person sees
+   * why the ticket doesn't move: once each, again only when the reason changes.
+   */
+  private reportUnroutable(project: string, unroutable: readonly Unroutable[]): void {
+    for (const { ticket, kind, message } of unroutable) {
+      const key = `${project}/${ticket}/${kind}`;
+      if (this.unroutable.get(key) === message) continue;
+      this.unroutable.set(key, message);
+      this.onError(new Error(`${ticket}: its ${kind} run can't start: ${message}`));
+    }
+  }
+
   private startOptions(): StartRunOptions {
-    const { store, runtime, nodes, configDir, engineUrl, delivery } = this.options;
+    const { store, runtime, nodes, configDir, engineUrl, delivery, accountMarks } = this.options;
     return {
       store,
       runtime,
@@ -329,6 +398,7 @@ export class Dispatcher {
       engineUrl,
       now: this.now,
       ...(delivery ? { delivery } : {}),
+      ...(accountMarks ? { accountMarks } : {}),
     };
   }
 
