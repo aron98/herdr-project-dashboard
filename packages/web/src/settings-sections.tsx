@@ -71,6 +71,8 @@ export function NamedTables({
           const edit = Object.hasOwn(editor.edits, unit) ? editor.edits[unit] : undefined;
           const removed = edit !== undefined && edit.value === undefined;
           const added = edit !== undefined && own === undefined && !removed;
+          // A profile the file doesn't set, copied whole by an edit (§12.5).
+          const copied = added && Object.hasOwn(inUse, n);
           const source = data.sources[unit] ?? (section === "nodes" ? "global" : undefined);
           const here = editor.file === "global" ? "config.toml" : "project.toml";
           return (
@@ -101,6 +103,13 @@ export function NamedTables({
                   </p>
                 ) : (
                   <div class="fields">
+                    {copied && (
+                      <p class="muted" data-testid={`${section}-${n}-copy`}>
+                        Saving copies this {noun} whole into {here}. A setting cleared in the copy
+                        takes the value from {sourceText(source)} again; to leave it out of the
+                        copy, save the copy first, then clear the setting.
+                      </p>
+                    )}
                     {fields.map((info) => (
                       <Field
                         key={info.setting}

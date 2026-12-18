@@ -4100,10 +4100,12 @@ the views are another way to write them (D102).
 - A profile the file doesn't set (one a project inherits, or a built-in one
   in `config.toml`) is copied whole when one of its settings is edited, since
   a profile is written as a whole. A setting cleared in the copy takes the
-  inherited value again, as the view shows it, and a copy edited back to the
-  profile it was taken from is no change: saving it would write an override
-  identical to that profile, which would then stop later changes of it
-  reaching this file without notice.
+  inherited value again, as the view shows it; the view says so, and that a
+  setting is left out of the copy by saving the copy first and then clearing
+  it there. A copy edited back to the profile it was taken from is no
+  change: saving it would write an override identical to that profile,
+  which would then stop later changes of it reaching this file without
+  notice.
 - Before saving, a view shows the change: every setting that changes, old
   and new value, and what the change needs (below). The engine computes this
   without writing (`dry_run`, §13.3), so the view shows the engine's own
