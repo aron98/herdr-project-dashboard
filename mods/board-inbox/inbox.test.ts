@@ -366,9 +366,10 @@ describe("the inbox against the engine", () => {
     await until(() => inbox.data !== undefined, "the first load", 3000);
     expect(has(inbox, "DASH-7", "human_review")).toBe(true);
     const changed = Date.now();
-    // `board ticket move DASH-7 done`: the person approves the review.
+    // `board ticket move DASH-7 merging`: the person approves the review, and the
+    // ticket, without a pull request, goes on to done (§8.5).
     const moved = (await person().request("POST", "/v1/tickets/DASH-7/transition", {
-      to: "done",
+      to: "merging",
     })) as { ticket: { status: string } };
     expect(moved.ticket.status).toBe("done");
     await until(() => !has(inbox, "DASH-7", "human_review"), "the item to go", 2000);
