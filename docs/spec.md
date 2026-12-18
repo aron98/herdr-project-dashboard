@@ -2228,7 +2228,9 @@ keeps the default states. This keeps the effective workflow easy to predict.
 **Validation**, at start-up and on every change, rejecting invalid workflows:
 - Every state referenced by a transition exists.
 - There is at least one `todo` state.
-- At least one `done` state can be reached from every `todo` state.
+- At least one `done` state can be reached from every `todo` state. A
+  `from = "*"` transition only `system` takes (the default `* → done` on a
+  pull request merged by hand, above) doesn't count as a way there.
 - Every effect's profile exists.
 - In a project in `pr` mode (§8.5), no `done` state has the `integrate`
   effect.
