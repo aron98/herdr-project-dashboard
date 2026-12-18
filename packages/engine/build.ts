@@ -67,20 +67,36 @@ export interface BuildOptions {
   programs?: readonly Program[];
   outdir: string;
   /**
-   * Where `bun build`'s progress goes: this process's stdout (the default)
-   * or its stderr, for a caller whose stdout is an answer (`--json`).
+   * Where `bun build`'s progress goes: this process's stdout (the default),
+   * its stderr, for a caller whose stdout is an answer (`--json`), or
+   * nowhere (`capture`), for a caller drawing its own progress on the
+   * terminal: the output is then kept, and only shown in the error when the
+   * build fails.
    */
-  progress?: "stdout" | "stderr";
+  progress?: "stdout" | "stderr" | "capture";
   /** Starts `bun build`; `Bun.spawn` by default (tests replace it). */
-  spawn?: (argv: string[], options: SpawnOptions) => { exited: Promise<number> };
+  spawn?: (argv: string[], options: SpawnOptions) => SpawnedBuild;
+}
+
+/** A started `bun build`: its exit code, and its output when it was piped. */
+export interface SpawnedBuild {
+  exited: Promise<number>;
+  stdout?: ReadableStream<Uint8Array> | number | null | undefined;
+  stderr?: ReadableStream<Uint8Array> | number | null | undefined;
 }
 
 /** The options {@link build} starts `bun build` with. */
 export interface SpawnOptions {
   cwd: string;
-  /** `"inherit"`, or 2 (this process's stderr). */
-  stdout: "inherit" | 2;
-  stderr: "inherit";
+  /** `"inherit"`, 2 (this process's stderr), or `"pipe"` (captured). */
+  stdout: "inherit" | 2 | "pipe";
+  /** `"inherit"`, or `"pipe"` (captured). */
+  stderr: "inherit" | "pipe";
+}
+
+/** All a piped output says; nothing for one that wasn't piped. */
+async function textOf(stream: SpawnedBuild["stdout"]): Promise<string> {
+  return stream instanceof ReadableStream ? new Response(stream).text() : "";
 }
 
 export function parseArgs(argv: readonly string[]): BuildOptions {
@@ -125,12 +141,22 @@ export async function build(options: BuildOptions): Promise<string[]> {
     for (const target of options.targets) {
       const outfile = join(options.outdir, binaryName(target, program));
       const args = buildArgs(target, options.version, outfile, program);
+      const capture = options.progress === "capture";
       const proc = spawn([process.execPath, ...args], {
         cwd: ROOT,
-        stdout: options.progress === "stderr" ? 2 : "inherit",
-        stderr: "inherit",
+        stdout: capture ? "pipe" : options.progress === "stderr" ? 2 : "inherit",
+        stderr: capture ? "pipe" : "inherit",
       });
-      if ((await proc.exited) !== 0) throw new Error(`bun build failed for ${program} ${target}`);
+      const [code, stdout, stderr] = await Promise.all([
+        proc.exited,
+        textOf(proc.stdout),
+        textOf(proc.stderr),
+      ]);
+      if (code !== 0) {
+        const output = `${stdout}${stderr}`.trim();
+        const shown = output ? `:\n${output}` : "";
+        throw new Error(`bun build failed for ${program} ${target}${shown}`);
+      }
       built.push(outfile);
     }
   }
