@@ -129,6 +129,34 @@ async function patchGlobal(request: APIRequestContext, patch: Record<string, unk
   throw new Error("config.toml kept changing");
 }
 
+/**
+ * Runs `body`, then puts the setting of `config.toml` at `path` back to the
+ * value it had before, even when `body` fails partway: config.toml is shared
+ * by every test of the run.
+ */
+async function restoringGlobal(
+  request: APIRequestContext,
+  path: readonly string[],
+  body: () => Promise<void>,
+) {
+  const settingOf = (settings: unknown) =>
+    path.reduce<unknown>(
+      (at, key) =>
+        at !== null && typeof at === "object" ? (at as Record<string, unknown>)[key] : undefined,
+      settings,
+    );
+  const before = settingOf((await read<SettingsAnswer>(request, "/v1/settings")).settings);
+  try {
+    await body();
+  } finally {
+    const now = settingOf((await read<SettingsAnswer>(request, "/v1/settings")).settings);
+    if (JSON.stringify(now) !== JSON.stringify(before)) {
+      const patch = path.reduceRight<unknown>((inner, key) => ({ [key]: inner }), before ?? null);
+      await patchGlobal(request, patch as Record<string, unknown>);
+    }
+  }
+}
+
 /** The statuses of the page's settings writes (not its dry runs) to `path`, as they answer. */
 function writeStatuses(page: Page, path: string): number[] {
   const statuses: number[] = [];
@@ -374,7 +402,12 @@ test.describe("project settings", () => {
     // Typed, then cleared: the empty field shows, and takes, the inherited value.
     await argv.fill("--extra");
     await expect(bar).toContainText("1 setting changed");
+    // The copy says why a cleared setting comes back, and how to leave one out.
+    await expect(page.getByTestId("agents-reviewer-copy")).toContainText(
+      "save the copy first, then clear the setting",
+    );
     await argv.fill("");
+    await expect(page.getByTestId("agents-reviewer-copy")).toHaveCount(0);
     await expect(bar).toHaveCount(0);
     // The profile stays open while it is being edited.
     await expect(item.locator("details")).toHaveAttribute("open", "");
@@ -500,74 +533,78 @@ test.describe("global settings", () => {
   }) => {
     const kind = ownInboxKind();
     const at = `inbox.weights.${kind}`;
-    const statuses = writeStatuses(page, "/v1/settings");
-    await openSettings(page);
-    await input(page, at).fill("33");
-    let sheet = await review(page);
-    await expect(sheet).toContainText(`${at}: not set → 33`);
-    await expect(sheet).toContainText("Takes effect at once.");
-    await save(page);
-    let answer = await read<SettingsAnswer>(request, "/v1/settings");
-    expect(answer.settings.inbox?.weights?.[kind]).toBe(33);
-    await expect(field(page, at)).toContainText("Set in config.toml");
+    await restoringGlobal(request, ["inbox", "weights", kind], async () => {
+      const statuses = writeStatuses(page, "/v1/settings");
+      await openSettings(page);
+      await input(page, at).fill("33");
+      let sheet = await review(page);
+      await expect(sheet).toContainText(`${at}: not set → 33`);
+      await expect(sheet).toContainText("Takes effect at once.");
+      await save(page);
+      let answer = await read<SettingsAnswer>(request, "/v1/settings");
+      expect(answer.settings.inbox?.weights?.[kind]).toBe(33);
+      await expect(field(page, at)).toContainText("Set in config.toml");
 
-    // The same setting changes elsewhere between review and Save.
-    await input(page, at).fill("34");
-    sheet = await review(page);
-    await expect(sheet).toContainText(`${at}: 33 → 34`);
-    await patchGlobal(request, { inbox: { weights: { [kind]: 35 } } });
-    await sheet.getByRole("button", { name: "Save", exact: true }).click();
-    const conflict = page.getByTestId("conflict");
-    await expect(conflict).toContainText(`${at}: now 35; yours 34`);
-    expect(statuses).toContain(409);
-    await conflict.getByRole("button", { name: "Take theirs" }).click();
-    await expect(input(page, at)).toHaveValue("35");
-    await expect(page.getByTestId("save-bar")).toHaveCount(0);
+      // The same setting changes elsewhere between review and Save.
+      await input(page, at).fill("34");
+      sheet = await review(page);
+      await expect(sheet).toContainText(`${at}: 33 → 34`);
+      await patchGlobal(request, { inbox: { weights: { [kind]: 35 } } });
+      await sheet.getByRole("button", { name: "Save", exact: true }).click();
+      const conflict = page.getByTestId("conflict");
+      await expect(conflict).toContainText(`${at}: now 35; yours 34`);
+      expect(statuses).toContain(409);
+      await conflict.getByRole("button", { name: "Take theirs" }).click();
+      await expect(input(page, at)).toHaveValue("35");
+      await expect(page.getByTestId("save-bar")).toHaveCount(0);
 
-    // Restored: the file no longer sets it.
-    await field(page, at).getByRole("button", { name: "Clear" }).click();
-    sheet = await review(page);
-    await expect(sheet).toContainText(`${at}: 35 → not set`);
-    await save(page);
-    answer = await read<SettingsAnswer>(request, "/v1/settings");
-    expect(answer.settings.inbox?.weights?.[kind]).toBeUndefined();
+      // Restored: the file no longer sets it.
+      await field(page, at).getByRole("button", { name: "Clear" }).click();
+      sheet = await review(page);
+      await expect(sheet).toContainText(`${at}: 35 → not set`);
+      await save(page);
+      answer = await read<SettingsAnswer>(request, "/v1/settings");
+      expect(answer.settings.inbox?.weights?.[kind]).toBeUndefined();
+    });
   });
 
   test("allow_public_bind asks first, and waits for a restart", async ({ page, request }) => {
     // One setting every browser project would share: one project tests it.
     test.skip(test.info().project.name !== "chromium-desktop", "one config.toml for all");
-    await openSettings(page);
-    await expect(page.getByTestId("restart-notice")).toHaveCount(0);
-    await input(page, "allow_public_bind").selectOption("true");
-    const sheet = await review(page);
-    await expect(sheet.getByRole("heading", { name: "Confirm" })).toBeVisible();
-    await expect(sheet).toContainText("a public bind exposes the engine");
-    await expect(sheet.getByRole("button", { name: "Cancel" })).toBeFocused();
-    await sheet.getByRole("button", { name: "Confirm" }).click();
-    // The sheet turns into the change, and its first button takes the focus.
-    await expect(sheet.getByRole("heading", { name: "Save these changes?" })).toBeVisible();
-    await expect(sheet).toContainText("allow_public_bind: not set → true");
-    await expect(sheet).toContainText("At the next start of the engine.");
-    await expect(sheet.getByRole("button", { name: "Cancel" })).toBeFocused();
-    await save(page);
-    let answer = await read<SettingsAnswer>(request, "/v1/settings");
-    expect(answer.settings.allow_public_bind).toBe(true);
+    await restoringGlobal(request, ["allow_public_bind"], async () => {
+      await openSettings(page);
+      await expect(page.getByTestId("restart-notice")).toHaveCount(0);
+      await input(page, "allow_public_bind").selectOption("true");
+      const sheet = await review(page);
+      await expect(sheet.getByRole("heading", { name: "Confirm" })).toBeVisible();
+      await expect(sheet).toContainText("a public bind exposes the engine");
+      await expect(sheet.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await sheet.getByRole("button", { name: "Confirm" }).click();
+      // The sheet turns into the change, and its first button takes the focus.
+      await expect(sheet.getByRole("heading", { name: "Save these changes?" })).toBeVisible();
+      await expect(sheet).toContainText("allow_public_bind: not set → true");
+      await expect(sheet).toContainText("At the next start of the engine.");
+      await expect(sheet.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await save(page);
+      let answer = await read<SettingsAnswer>(request, "/v1/settings");
+      expect(answer.settings.allow_public_bind).toBe(true);
 
-    // The engine runs with what it started with: a real restart_pending.
-    const notice = page.getByTestId("restart-notice");
-    await expect(notice).toContainText("Restart the engine to use the new allow_public_bind.");
-    await expect(notice).toContainText("It runs with false; the file says true");
-    await expect(notice).toContainText("board engine start");
+      // The engine runs with what it started with: a real restart_pending.
+      const notice = page.getByTestId("restart-notice");
+      await expect(notice).toContainText("Restart the engine to use the new allow_public_bind.");
+      await expect(notice).toContainText("It runs with false; the file says true");
+      await expect(notice).toContainText("board engine start");
 
-    // Restored, which asks first too; the notice goes.
-    await field(page, "allow_public_bind").getByRole("button", { name: "Clear" }).click();
-    await review(page);
-    await sheet.getByRole("button", { name: "Confirm" }).click();
-    await expect(sheet).toContainText("allow_public_bind: true → not set");
-    await save(page);
-    answer = await read<SettingsAnswer>(request, "/v1/settings");
-    expect(answer.settings.allow_public_bind).toBeUndefined();
-    await expect(notice).toHaveCount(0);
+      // Restored, which asks first too; the notice goes.
+      await field(page, "allow_public_bind").getByRole("button", { name: "Clear" }).click();
+      await review(page);
+      await sheet.getByRole("button", { name: "Confirm" }).click();
+      await expect(sheet).toContainText("allow_public_bind: true → not set");
+      await save(page);
+      answer = await read<SettingsAnswer>(request, "/v1/settings");
+      expect(answer.settings.allow_public_bind).toBeUndefined();
+      await expect(notice).toHaveCount(0);
+    });
   });
 
   test("a refused engine setting shows the engine's reason; one in files says why", async ({
