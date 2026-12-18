@@ -178,7 +178,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `pr_closed` | `⊗` | The ticket's pull request was closed without merging; an approved ticket goes back to human review (§8.5) |
 | `pr_blocked` | `⧖` | The ticket's pull request can't merge: fix runs used up, or it waits for something the board can't do, such as an approval a rule asks for (§8.5) |
 | `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5) |
-| `pr_merged` | `⇲` | The pull request of a cancelled ticket was merged anyway; the ticket stays cancelled (informational, §8.5) |
+| `pr_merged` | `⇲` | The ticket's pull request was merged, but the ticket can't follow it to `done`: it is cancelled, or it entered its state after the merge; it stays where it is (informational, §8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
 | `draft` | `✎` | A breakdown proposal is ready for acceptance |
@@ -3759,7 +3759,7 @@ into `base_branch`, and the engine moves it along with the ticket:
 
 | When | On the pull request |
 |---|---|
-| An implementation run's submission is accepted (§7.6) | The engine pushes the submitted commit to `board/<KEY>` on the remote. At the first submission it opens a **draft** pull request; later ones update the same pull request, its title and body included |
+| An implementation run's submission is accepted (§7.6) | The engine pushes the submitted commit to `board/<KEY>` on the remote. At the first submission it opens a **draft** pull request; later ones update the same pull request, its title and body included. A ticket in a `done` or `cancelled` state gets neither: one that closed without a pull request (under `merge`, or under `pr` before the App was set up) keeps it that way |
 | A review is stored (§8.2) | The review is posted on the pull request, at the reviewed commit (below) |
 | The ticket enters a `review` state with `notify` (`human_review`) | The pull request is marked **ready for review** |
 | The person decides (§8.4) | Approve: an approval, then merging (below). Request changes: a change request with the comment. Cancel: the pull request is closed, with the comment |
@@ -3877,9 +3877,15 @@ into `base_branch`, and the engine moves it along with the ticket:
   (by the person or anyone else) moves the ticket to `done` from whatever
   state it is in, through the default workflow's `* → done` system
   transition (guard `pr_merged`). Its runs still under way are ended as
-  `cancelled`, and a submission that arrives from one afterwards (a review
-  run in `agent_review`, say) is refused like any submission from an ended
-  run. A **cancelled** ticket is the exception: `cancelled` has no way out
+  `cancelled` (one still starting is recorded so at once, and its agent
+  ended once its terminal is known), and a submission that arrives from one
+  afterwards (a review run in `agent_review`, say) is refused like any
+  submission from an ended run. The engine records the pull request merged
+  with the ticket's move still to follow, so a move that fails (a store
+  error) is tried again as a failed step is, with a `pr_failed` item; a
+  ticket that entered its state after the merge (a Request changes taken
+  before the poll saw it) doesn't satisfy `pr_merged` and stays there, with
+  a `pr_merged` notice saying so. A **cancelled** ticket is the exception: `cancelled` has no way out
   (§3.1), so `pr_merged` doesn't hold there and the ticket stays where it
   is (for example, one whose pull request was merged while the engine was
   still trying to close it, `pr_failed`). The engine stops trying to close
@@ -4552,8 +4558,8 @@ workflow change moved a ticket (`state_removed`), a merge failed
 ticket was closed without human review (`auto_done`), no node could take a
 ticket's run (`agent_stopped`, §7.3), and the ticket's pull request was
 closed (`pr_closed`), can't merge (`pr_blocked`), has a step that fails
-(`pr_failed`) or was merged although the ticket is cancelled (`pr_merged`,
-§8.5), or the issue sync refused a change from GitHub (`sync_refused`),
+(`pr_failed`) or was merged although the ticket can't follow it
+(`pr_merged`, §8.5), or the issue sync refused a change from GitHub (`sync_refused`),
 fails (`sync_failed`) or lost a ticket's issue (`sync_unlinked`, §14). For
 these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was
