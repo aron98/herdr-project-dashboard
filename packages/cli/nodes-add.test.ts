@@ -754,6 +754,11 @@ describe("board nodes add --tunnel", () => {
     );
     expect(await read(join(control, ".hc-log"))).toContain("machine add --name gpu-box");
     expect(text).toContain("\nDone. Check it with: board doctor");
+    // Each login names its machines on stderr before it starts.
+    expect(t.out).toContain(
+      "err: Logging in from gpu-box to the control node as ubuntu@i-0123456789abcdef0…",
+    );
+    expect(t.out).toContain("err: Logging in to gpu-box through the tunnel from the control node…");
 
     // Again: the route is the unit's; nothing is asked.
     const before = await snapshot();

@@ -38,6 +38,7 @@ import { expandHome, resolveBind } from "@herdr-board/engine/main";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
 import type { CliContext, Exec, ExecResult } from "../context.ts";
+import { execFor, labelOf, progressFor } from "../progress.ts";
 import { spawnExec } from "./nodes.ts";
 
 export const INSTALL_USAGE = `Usage: board engine install --on <node> [--bin <path>] [--bind <ip:port>] [--url <url>]
@@ -246,6 +247,17 @@ export function checkNodeName(name: string, flag: string): void {
   }
 }
 
+/**
+ * How a script runs: its time limit, and the step it is for progress
+ * (progress.ts; a script for `sh` is named by its `what`).
+ */
+export interface RunOptions {
+  timeoutMs?: number;
+  step?: string;
+  usualMs?: number;
+  waitingFor?: string;
+}
+
 /** Runs shell scripts on the node and copies files to it, over SSH. */
 export class Node {
   constructor(
@@ -256,23 +268,25 @@ export class Node {
   }
 
   /** Runs `script` with the node's `sh`; returns what it printed. */
-  async sh(script: string, what: string, options: { timeoutMs?: number } = {}): Promise<string> {
-    const result = await this.run(script, options);
+  async sh(script: string, what: string, options: RunOptions = {}): Promise<string> {
+    const result = await this.run(script, { step: labelOf(what, this.name), ...options });
     if (result.code !== 0) throw new CliError(`${what} on ${this.name} failed: ${why(result)}`);
     return result.stdout;
   }
 
-  run(script: string, options: { timeoutMs?: number } = {}): Promise<ExecResult> {
+  run(script: string, options: RunOptions = {}): Promise<ExecResult> {
     return this.exec(["ssh", ...SSH_OPTIONS, this.name, "sh", "-s"], {
+      ...options,
       input: script,
       timeoutMs: options.timeoutMs ?? SH_TIMEOUT_MS,
     });
   }
 
   /** Copies a local file to a path from the node's home folder. */
-  async copy(local: string, path: string): Promise<void> {
+  async copy(local: string, path: string, step?: string): Promise<void> {
     const result = await this.exec(["scp", "-q", ...SSH_OPTIONS, local, `${this.name}:${path}`], {
       timeoutMs: 600_000,
+      ...(step ? { step } : {}),
     });
     if (result.code !== 0) {
       throw new CliError(`copying ${local} to ${this.name} failed: ${why(result)}`);
@@ -303,7 +317,7 @@ if [ -f "$HOME/${CONFIG}" ]; then echo "config=yes"; else echo "config=no"; fi
 `;
 
 async function probe(node: Node): Promise<NodeFacts> {
-  const result = await node.run(PROBE);
+  const result = await node.run(PROBE, { step: `Logging in to ${node.name}` });
   if (result.code !== 0) {
     throw new CliError(
       `can't run commands on ${node.name} over SSH: ${why(result)}\n` +
@@ -380,7 +394,7 @@ export async function prepareNode(
   context: CliContext,
   say: (text: string) => void,
 ): Promise<PreparedNode> {
-  const node = new Node(name, context.exec ?? spawnExec);
+  const node = new Node(name, execFor(context, spawnExec));
 
   // 1. The node.
   const facts = await probe(node);
@@ -407,7 +421,7 @@ export async function prepareNode(
   if (pathNote) say(`Note: ${pathNote}`);
 
   // 2. The binary; one compiled here is removed once it is on the node.
-  const { bin, outdir } = await engineBinary(args, context, target, say);
+  const { bin, outdir } = await engineBinary(args, context, target);
   let version: string;
   let binaryChanged: boolean;
   try {
@@ -488,9 +502,11 @@ async function installBinary(
   const binaryChanged = binSha256 !== facts.engineSha256;
   if (binaryChanged) {
     await node.sh(`mkdir -p "$HOME/.local/bin"\nrm -f "$HOME/${BIN}.new"\n`, "making ~/.local/bin");
-    await node.copy(bin, `${BIN}.new`);
+    await node.copy(bin, `${BIN}.new`, `Copying board-engine to ${name}`);
     // Tried before it replaces the old: a binary for another platform fails here.
-    const tried = await node.run(`chmod 755 "$HOME/${BIN}.new"\n"$HOME/${BIN}.new" --version\n`);
+    const tried = await node.run(`chmod 755 "$HOME/${BIN}.new"\n"$HOME/${BIN}.new" --version\n`, {
+      step: `Trying the new board-engine on ${name}`,
+    });
     if (tried.code !== 0) {
       await node.run(`rm -f "$HOME/${BIN}.new"\n`);
       throw new CliError(`${bin} doesn't run on ${name} (${target}): ${why(tried)}`);
@@ -532,6 +548,9 @@ export async function startOnNode(
     // The script waits until the engine listens, or says why it ended.
     const started = await node.run(`sh "$HOME/${START_SCRIPT}"\n`, {
       timeoutMs: SH_TIMEOUT_MS + START_WAIT_S * 1000,
+      step: `${answering ? "Restarting" : "Starting"} board-engine on ${node.name}`,
+      usualMs: 20_000,
+      waitingFor: `board-engine on ${node.name} to say it listens`,
     });
     if (started.code !== 0) {
       const text = started.stderr.trim() || started.stdout.trim() || `exit code ${started.code}`;
@@ -541,7 +560,11 @@ export async function startOnNode(
           : `starting board-engine on ${node.name} failed: ${text}`,
       );
     }
-    token = await waitUntilUp(context, prepared);
+    token = await progressFor(context).step(
+      `Waiting for board-engine on ${node.name} to answer at ${url}`,
+      () => waitUntilUp(context, prepared),
+      { usualMs: 10_000, waitingFor: `an answer from ${url}` },
+    );
     say(
       `${answering ? "Restarted" : "Started"} board-engine ${version} on ${node.name}, answering at ${url}`,
     );
@@ -600,14 +623,17 @@ async function engineBinary(
   args: ParsedArgs,
   context: CliContext,
   target: EngineTarget,
-  say: (text: string) => void,
 ): Promise<{ bin: string; outdir?: string }> {
   const given = args.strings.get("bin");
   if (given !== undefined) return { bin: resolve(context.cwd, expandHome(given, context.home)) };
-  say(`Compiling board-engine ${ENGINE_VERSION} for ${target} …`);
   const outdir = await mkdtemp(join(tmpdir(), "board-engine-"));
   try {
-    return { bin: await compileEngine(target, outdir, context.spawnBuild), outdir };
+    const bin = await progressFor(context).step(
+      `Compiling board-engine ${ENGINE_VERSION} for ${target}`,
+      () => compileEngine(target, outdir, context.spawnBuild),
+      { usualMs: 120_000, waitingFor: "bun build" },
+    );
+    return { bin, outdir };
   } catch (error) {
     await rm(outdir, { recursive: true, force: true });
     throw error;
@@ -763,7 +789,9 @@ function startupFiles(facts: NodeFacts): string {
 
 /** The node's human token, once the engine has written it. */
 async function remoteToken(node: Node): Promise<string | undefined> {
-  const result = await node.run(`cat "$HOME/${TOKEN}" 2>/dev/null || true\n`);
+  const result = await node.run(`cat "$HOME/${TOKEN}" 2>/dev/null || true\n`, {
+    step: `Reading the engine's token on ${node.name}`,
+  });
   const token = result.code === 0 ? result.stdout.trim() : "";
   return token === "" ? undefined : token;
 }
@@ -958,7 +986,7 @@ else
   echo unknown
 fi
 `,
-    { timeoutMs: 20_000 },
+    { timeoutMs: 20_000, step: `Asking the engine on ${node.name} at ${local}` },
   );
   return result.code === 0 && result.stdout.trim() === "yes" ? local : undefined;
 }

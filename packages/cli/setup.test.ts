@@ -13,6 +13,7 @@ import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts
 import { ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
+import { Progress } from "./progress.ts";
 
 let home: string;
 let node: string;
@@ -89,6 +90,7 @@ async function setup(
     env: {},
     out: (t) => out.push(t),
     err: (t) => out.push(`err: ${t}`),
+    progress: new Progress((t) => out.push(`step: ${t}`)),
     runtime: () => runtime,
     startTimeoutMs: 5_000,
     startPollMs: 20,

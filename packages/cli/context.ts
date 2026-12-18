@@ -2,6 +2,7 @@
 import type { NodeRuntime, Topology } from "@herdr-board/engine";
 import type { BuildOptions } from "@herdr-board/engine/build";
 import type { HerdrApp } from "./mods/install.ts";
+import type { Progress } from "./progress.ts";
 
 export interface CliContext {
   /** The home folder, for `~` in paths. */
@@ -16,6 +17,11 @@ export interface CliContext {
   out(text: string): void;
   /** Prints to standard error. */
   err(text: string): void;
+  /**
+   * Shows long steps as they run (progress.ts); by default plain lines on
+   * standard error, with a spinner when standard error is a terminal.
+   */
+  progress?: Progress;
   /** Whether `--json` was given: print the API's answers as JSON. */
   json: boolean;
   /** Reads all of standard input (`--body-file -`); `Bun.stdin` by default. Tests pass a fake. */
@@ -78,10 +84,19 @@ export interface ExecResult {
  * Runs `argv`. `interactive` gives it this terminal (it may ask the person
  * something), so its output isn't captured; `input` is its standard input.
  */
-export type Exec = (
-  argv: readonly string[],
-  options?: { interactive?: boolean; timeoutMs?: number; input?: string },
-) => Promise<ExecResult>;
+export type Exec = (argv: readonly string[], options?: ExecOptions) => Promise<ExecResult>;
+
+export interface ExecOptions {
+  interactive?: boolean;
+  timeoutMs?: number;
+  input?: string;
+  /** The step this run is, for progress ("Logging in to homelab"); else one read from `argv`. */
+  step?: string;
+  /** How long it usually takes, in ms; after that the progress says it is still waiting. */
+  usualMs?: number;
+  /** What it waits for, for that line ("homelab to answer over SSH"). */
+  waitingFor?: string;
+}
 
 /** The terminal `board attach` shows an agent's terminal in. */
 export interface AttachTerminal {

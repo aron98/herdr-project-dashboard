@@ -27,6 +27,7 @@ import { expandHome } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { execFor, progressFor } from "../progress.ts";
 import {
   checkNodeName,
   type EngineTarget,
@@ -93,7 +94,7 @@ export async function nodesSetup(argv: readonly string[], context: CliContext): 
   if (!name) throw new UsageError(`nodes setup needs --on <host>\n\n${SETUP_USAGE}`);
   checkNodeName(name, "--on");
   const say = sayFor(context);
-  const node = new Node(name, context.exec ?? spawnExec);
+  const node = new Node(name, execFor(context, spawnExec));
 
   // 1. What the worker is.
   const facts = await probe(node);
@@ -121,9 +122,13 @@ export async function nodesSetup(argv: readonly string[], context: CliContext): 
             `give it one with --bin: the board-${target} binary of a release, or one from bun run build:binaries`,
         );
       }
-      say(`Compiling board ${ENGINE_VERSION} for ${target} …`);
-      outdir = await mkdtemp(join(tmpdir(), "board-cli-"));
-      bin = await compileBoard(target, outdir, context.spawnBuild);
+      const into = await mkdtemp(join(tmpdir(), "board-cli-"));
+      outdir = into;
+      bin = await progressFor(context).step(
+        `Compiling board ${ENGINE_VERSION} for ${target}`,
+        () => compileBoard(target, into, context.spawnBuild),
+        { usualMs: 120_000, waitingFor: "bun build" },
+      );
     }
     result = await installBoard(node, facts.get("board_sha256") ?? "", target, bin, say);
   } finally {
@@ -178,7 +183,7 @@ export async function nodesSetup(argv: readonly string[], context: CliContext): 
 }
 
 async function probe(node: Node): Promise<Map<string, string>> {
-  const result = await node.run(PROBE);
+  const result = await node.run(PROBE, { step: `Logging in to ${node.name}` });
   if (result.code !== 0) {
     throw new CliError(
       `can't run commands on ${node.name} over SSH: ${why(result)}\n` +
@@ -214,10 +219,11 @@ async function installBoard(
     `mkdir -p "$HOME/.local/bin"\nrm -f "$HOME/${BOARD_BIN}.new"\n`,
     "making ~/.local/bin",
   );
-  await node.copy(bin, `${BOARD_BIN}.new`);
+  await node.copy(bin, `${BOARD_BIN}.new`, `Copying board to ${node.name}`);
   // Tried before it replaces the old: a binary for another platform fails here.
   const tried = await node.run(
     `chmod 755 "$HOME/${BOARD_BIN}.new"\n"$HOME/${BOARD_BIN}.new" --version\n`,
+    { step: `Trying the new board on ${node.name}` },
   );
   if (tried.code !== 0) {
     await node.run(`rm -f "$HOME/${BOARD_BIN}.new"\n`);

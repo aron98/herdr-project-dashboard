@@ -26,6 +26,7 @@ import { expandHome, loadGlobalConfig, resolveBind } from "@herdr-board/engine/m
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, engineToken } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { execFor, progressFor } from "../progress.ts";
 import { type Asker, askerFor } from "../setup/ask.ts";
 import {
   DEFAULT_PORT,
@@ -108,8 +109,8 @@ export async function setupCommand(argv: readonly string[], context: CliContext)
   const reach = REACHES.find((r) => r === reachAnswer);
   if (!reach) throw new UsageError(`--reach is network, tailscale or tunnel, not ${reachAnswer}`);
   const host: Host = here
-    ? new LocalHost(context.exec ?? spawnExec)
-    : new SshHost(where, context.exec ?? spawnExec);
+    ? new LocalHost(execFor(context, spawnExec))
+    : new SshHost(where, execFor(context, spawnExec));
   const bind = await chooseBind(args.strings.get("bind"), reach, host, here, asker, context);
   say(`The engine: ${here ? "this machine" : where}, listening on ${bind} (${reach})`);
 
@@ -151,7 +152,9 @@ async function chooseBind(
     } catch {}
   }
   if (reach === "tailscale") {
-    const found = await host.run("tailscale ip -4 2>/dev/null | head -n 1\n");
+    const found = await host.run("tailscale ip -4 2>/dev/null | head -n 1\n", {
+      step: `Asking ${host.name} for its Tailscale address`,
+    });
     const ip = found.stdout.trim();
     if (found.code === 0 && isIP(ip) === 4) return `${ip}:${DEFAULT_PORT}`;
     const answer = await asker.text(
@@ -207,7 +210,11 @@ async function setUpHere(
 
   let code = await initCommand([], { ...context, json: false, out: say });
   if (code !== 0) return code;
-  code = await engineCommand(["start"], { ...context, json: false, out: say });
+  code = await progressFor(context).step(
+    "Starting board-engine on this machine",
+    () => engineCommand(["start"], { ...context, json: false, out: say }),
+    { usualMs: 20_000, waitingFor: "board-engine to answer" },
+  );
   if (code !== 0) return code;
 
   // client.toml: only when the engine isn't at the default address.
@@ -312,7 +319,7 @@ async function clientTunnel(
   const { say } = asker;
   // Every step that is declined leaves something to do by hand.
   const todoBefore = asker.todo.length;
-  const local = new LocalHost(context.exec ?? spawnExec);
+  const local = new LocalHost(execFor(context, spawnExec));
   const os = (context.platform ?? process.platform) === "darwin" ? "Darwin" : "Linux";
   const id = "engine";
   const keyPath = tunnelKeyPath(id);
@@ -429,7 +436,12 @@ cat "$k.pub"
       `${firstLogin}; write ~/${path} as shown, then: ${startTunnelScript(id, os).trim().replaceAll("\n", "; ")}`,
     )
   ) {
-    await local.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
+    await local.run(`${firstLogin}\n`, {
+      timeoutMs: 60_000,
+      step: `Logging in to ${node} once, accepting its host key`,
+      usualMs: 15_000,
+      waitingFor: `${node} to answer over SSH`,
+    });
     await local.sh(
       `${writeFileScript(path, file, "644")}${startTunnelScript(id, os)}`,
       "starting the tunnel",

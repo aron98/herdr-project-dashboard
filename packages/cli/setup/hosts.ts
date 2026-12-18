@@ -5,17 +5,18 @@
  */
 
 import { CliError } from "../client.ts";
-import { Node, SH_TIMEOUT_MS, shQuote, why } from "../commands/engine-install.ts";
+import { Node, type RunOptions, SH_TIMEOUT_MS, shQuote, why } from "../commands/engine-install.ts";
 import { spawnExec } from "../commands/nodes.ts";
 import type { CliContext, Exec, ExecResult } from "../context.ts";
+import { execFor, labelOf } from "../progress.ts";
 
 export interface Host {
   /** How messages name it: its SSH host, or "this machine". */
   readonly name: string;
   /** Whether it is this machine. */
   readonly local: boolean;
-  run(script: string, options?: { timeoutMs?: number }): Promise<ExecResult>;
-  sh(script: string, what: string, options?: { timeoutMs?: number }): Promise<string>;
+  run(script: string, options?: RunOptions): Promise<ExecResult>;
+  sh(script: string, what: string, options?: RunOptions): Promise<string>;
 }
 
 /** This machine, through `sh -s`. */
@@ -24,15 +25,16 @@ export class LocalHost implements Host {
   readonly local = true;
   constructor(private readonly exec: Exec) {}
 
-  run(script: string, options: { timeoutMs?: number } = {}): Promise<ExecResult> {
+  run(script: string, options: RunOptions = {}): Promise<ExecResult> {
     return this.exec(["sh", "-s"], {
+      ...options,
       input: script,
       timeoutMs: options.timeoutMs ?? SH_TIMEOUT_MS,
     });
   }
 
-  async sh(script: string, what: string, options: { timeoutMs?: number } = {}): Promise<string> {
-    const result = await this.run(script, options);
+  async sh(script: string, what: string, options: RunOptions = {}): Promise<string> {
+    const result = await this.run(script, { step: labelOf(what, this.name), ...options });
     if (result.code !== 0) throw new CliError(`${what} on ${this.name} failed: ${why(result)}`);
     return result.stdout;
   }
@@ -49,17 +51,17 @@ export class SshHost implements Host {
     this.node = new Node(name, exec);
   }
 
-  run(script: string, options: { timeoutMs?: number } = {}): Promise<ExecResult> {
+  run(script: string, options: RunOptions = {}): Promise<ExecResult> {
     return this.node.run(script, options);
   }
 
-  sh(script: string, what: string, options: { timeoutMs?: number } = {}): Promise<string> {
+  sh(script: string, what: string, options: RunOptions = {}): Promise<string> {
     return this.node.sh(script, what, options);
   }
 }
 
 export function hostFor(target: string | undefined, context: CliContext): Host {
-  const exec = context.exec ?? spawnExec;
+  const exec = execFor(context, spawnExec);
   return target === undefined ? new LocalHost(exec) : new SshHost(target, exec);
 }
 

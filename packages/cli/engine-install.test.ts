@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { clientUrl, startScript, targetFor } from "./commands/engine-install.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
+import { Progress } from "./progress.ts";
 
 const FAKE_HC = `#!/bin/sh
 d="$HOME/.hc"; mkdir -p "$d"
@@ -102,6 +103,8 @@ const hcLog = async () => (await readFile(node(".hc/log"), "utf8").catch(() => "
 function cli(args: string[], fetchOverride?: typeof fetch) {
   const out: string[] = [];
   const err: string[] = [];
+  /** The progress lines, each step's before it starts. */
+  const steps: string[] = [];
   const ran: { argv: readonly string[]; input?: string }[] = [];
   const built: string[] = [];
   const outdirs: string[] = [];
@@ -156,6 +159,7 @@ function cli(args: string[], fetchOverride?: typeof fetch) {
       env: {},
       out: (t) => out.push(t),
       err: (t) => err.push(t),
+      progress: new Progress((t) => steps.push(t)),
       exec,
       fetch: fetcher,
       startTimeoutMs: 2_000,
@@ -179,7 +183,7 @@ function cli(args: string[], fetchOverride?: typeof fetch) {
         };
       },
     });
-  return { run, out, err, ran, built, outdirs, builds, text: () => out.join("\n") };
+  return { run, out, err, steps, ran, built, outdirs, builds, text: () => out.join("\n") };
 }
 
 describe("board engine install --on <node>", () => {
@@ -188,6 +192,19 @@ describe("board engine install --on <node>", () => {
     const t = cli(["--bin", bin, "--bind", "100.64.0.5:7317"]);
     expect(await t.run()).toBe(0);
     expect(t.err).toEqual([]);
+    // Each step that can take long names itself, and its machine, before it starts.
+    expect(t.steps).toEqual([
+      "Logging in to homelab…",
+      "Making ~/.local/bin on homelab…",
+      "Copying board-engine to homelab…",
+      "Trying the new board-engine on homelab…",
+      "Replacing the engine binary on homelab…",
+      "Creating ~/.config/herdr-board/config.toml on homelab…",
+      "Writing the start script and startup entry on homelab…",
+      "Reading the engine's token on homelab…",
+      "Starting board-engine on homelab…",
+      "Waiting for board-engine on homelab to answer at http://100.64.0.5:7317…",
+    ]);
 
     // The binary, executable, where the start script runs it.
     expect(await readFile(node(".local/bin/board-engine"), "utf8")).toBe(
@@ -313,6 +330,8 @@ describe("board engine install --on <node>", () => {
     expect(t.builds.map((b) => b.stdout)).toEqual([2]);
     expect(t.builds[0]?.argv).toContain("--target=bun-linux-x64");
     expect(t.err.join("\n")).toContain("compile ");
+    // Progress, the compile's included, isn't on stdout either.
+    expect(t.steps).toContain("Compiling board-engine 0.0.0 for linux-x64…");
     expect(t.out).toHaveLength(1);
     expect(JSON.parse(t.out[0] as string)).toMatchObject({ version: "0.0.0", binary: "copied" });
   });

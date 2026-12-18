@@ -1,0 +1,233 @@
+/**
+ * Progress of long steps (`board setup`, `board engine install`, `board nodes
+ * add`, `board nodes setup`): each step names itself before it starts, so a
+ * slow one (a compile, a copy, a login over a slow SSH proxy) is never
+ * silent.
+ *
+ * Progress goes to standard error, so standard output stays the command's
+ * answer (`--json`). Without a terminal each step is one plain line; in a
+ * terminal the line has a spinner and the time so far, and stays (with the
+ * time it took) only when the step took a second or more. A step that takes
+ * longer than it usually does says so, and what it waits for.
+ */
+import type { CliContext, Exec, ExecOptions } from "./context.ts";
+
+/** A terminal to draw the spinner on (standard error, when it is one). */
+export interface ProgressTerminal {
+  write(text: string): void;
+}
+
+export interface StepOptions {
+  /** How long the step usually takes, in ms; after that it says it is still waiting. */
+  usualMs?: number;
+  /** What it waits for, for that line ("homelab to answer over SSH"). */
+  waitingFor?: string;
+  /**
+   * The step talks to the person (an `ssh` that may ask for a password or a
+   * host key): its line is printed, but no spinner is drawn over it.
+   */
+  interactive?: boolean;
+}
+
+const FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+/** How long a step usually takes unless it says otherwise. */
+export const DEFAULT_USUAL_MS = 10_000;
+/** A step that took this long keeps its line in a terminal. */
+const KEEP_AFTER_MS = 1_000;
+const CLEAR = "\r\x1b[K";
+
+export class Progress {
+  private depth = 0;
+  /** The step drawn on the terminal now, if any. */
+  private drawn: { label: string; started: number; frame: number } | undefined;
+
+  constructor(
+    /** Prints a whole line of progress without a terminal. */
+    private readonly line: (text: string) => void,
+    /** The terminal to draw on; none: plain lines. */
+    private readonly terminal?: ProgressTerminal,
+    private readonly tickMs = 100,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /**
+   * Runs `fn` as the step `label` ("Copying board-engine to homelab").
+   * A step inside another is part of it and says nothing of its own.
+   */
+  async step<T>(label: string, fn: () => Promise<T>, options: StepOptions = {}): Promise<T> {
+    if (this.depth > 0) return fn();
+    this.depth++;
+    const started = this.now();
+    const usualMs = options.usualMs ?? DEFAULT_USUAL_MS;
+    const spin = this.terminal !== undefined && !options.interactive;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let slowSaid = false;
+    const slow = () => {
+      if (slowSaid || this.now() - started < usualMs) return;
+      slowSaid = true;
+      this.print(slowLine(label, this.now() - started, usualMs, options.waitingFor));
+    };
+    if (spin) {
+      this.drawn = { label, started, frame: 0 };
+      this.draw();
+      timer = setInterval(() => {
+        if (this.drawn) this.drawn.frame++;
+        slow();
+        this.draw();
+      }, this.tickMs);
+    } else {
+      this.print(`${label}…`);
+      // A step that asks the person waits for them, not for a machine.
+      if (!options.interactive) timer = setInterval(slow, Math.min(usualMs, this.tickMs * 10));
+    }
+    try {
+      return await fn();
+    } finally {
+      clearInterval(timer);
+      this.depth--;
+      if (spin) {
+        this.clear();
+        this.drawn = undefined;
+        const took = this.now() - started;
+        if (took >= KEEP_AFTER_MS) this.terminal?.write(`${label}… (${seconds(took)})\n`);
+      }
+    }
+  }
+
+  /** Takes the spinner's line off the terminal before other output; the next tick draws it again. */
+  clear(): void {
+    if (this.drawn) this.terminal?.write(CLEAR);
+  }
+
+  private draw(): void {
+    const d = this.drawn;
+    if (!d || !this.terminal) return;
+    const frame = FRAMES[d.frame % FRAMES.length];
+    this.terminal.write(`${CLEAR}${frame} ${d.label}… ${seconds(this.now() - d.started)}`);
+  }
+
+  private print(text: string): void {
+    if (this.terminal) {
+      this.clear();
+      this.terminal.write(`${text}\n`);
+      this.draw();
+    } else {
+      this.line(text);
+    }
+  }
+}
+
+function seconds(ms: number): string {
+  return `${Math.floor(ms / 1000)} s`;
+}
+
+function slowLine(label: string, tookMs: number, usualMs: number, waitingFor?: string): string {
+  const what = label.charAt(0).toLowerCase() + label.slice(1);
+  const usual = usualMs >= 60_000 ? `${Math.round(usualMs / 60_000)} min` : seconds(usualMs);
+  return (
+    `Still ${what} after ${seconds(tookMs)} (it usually takes under ${usual})` +
+    (waitingFor ? `: waiting for ${waitingFor}.` : ".")
+  );
+}
+
+const byContext = new WeakMap<CliContext, Progress>();
+
+/** The progress of `context`'s command: `context.progress`, else plain lines on standard error. */
+export function progressFor(context: CliContext): Progress {
+  if (context.progress) return context.progress;
+  let progress = byContext.get(context);
+  if (!progress) {
+    progress = new Progress((text) => context.err(text));
+    byContext.set(context, progress);
+  }
+  return progress;
+}
+
+/** `context`'s way of running programs (`context.exec`, else `spawn`), each run a step. */
+export function execFor(context: CliContext, spawn: Exec): Exec {
+  return execWithProgress(context.exec ?? spawn, progressFor(context));
+}
+
+/**
+ * Runs each program as a step: the label its caller gives (`step`), else
+ * one read from its arguments ("Copying board-engine to homelab" for `scp`,
+ * "Running commands on homelab" for `ssh`). A program on this machine
+ * without a label is quick, and runs without one.
+ */
+export function execWithProgress(exec: Exec, progress: Progress): Exec {
+  return (argv, options = {}) => {
+    const step = stepOf(argv, options);
+    if (!step) return exec(argv, options);
+    return progress.step(step.label, () => exec(argv, options), {
+      ...(options.usualMs !== undefined ? { usualMs: options.usualMs } : { usualMs: step.usualMs }),
+      ...(step.waitingFor !== undefined ? { waitingFor: step.waitingFor } : {}),
+      ...(options.interactive ? { interactive: true } : {}),
+    });
+  };
+}
+
+interface ExecStep {
+  label: string;
+  usualMs: number;
+  waitingFor?: string;
+}
+
+function stepOf(argv: readonly string[], options: ExecOptions): ExecStep | undefined {
+  const program = argv[0] ?? "";
+  const remote = program === "ssh" || program === "scp" ? sshHost(argv) : undefined;
+  const waitingFor =
+    options.waitingFor ?? (remote ? `${remote.host} to answer over SSH` : undefined);
+  const usualMs = program === "scp" ? 60_000 : DEFAULT_USUAL_MS;
+  const base = { usualMs, ...(waitingFor !== undefined ? { waitingFor } : {}) };
+  if (options.step) return { label: options.step, ...base };
+  if (!remote) return undefined;
+  if (program === "scp") {
+    return { label: `Copying ${basename(remote.source ?? "")} to ${remote.host}`, ...base };
+  }
+  return { label: `Running commands on ${remote.host}`, ...base };
+}
+
+/** SSH options that take a value (`ssh -o X host`). */
+const VALUED = new Set("BbcDEeFIiJLlmOoPpQRSWw".split("").map((c) => `-${c}`));
+
+/** The host `ssh` or `scp` connects to, and the file `scp` copies. */
+function sshHost(argv: readonly string[]): { host: string; source?: string } | undefined {
+  const rest: string[] = [];
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    if (rest.length === 0 && arg === "--") continue;
+    if (rest.length === 0 && arg.startsWith("-")) {
+      if (VALUED.has(arg)) i++;
+      continue;
+    }
+    rest.push(arg);
+  }
+  if (argv[0] === "scp") {
+    const to = rest.at(-1) ?? "";
+    const at = to.indexOf(":");
+    return at > 0 ? { host: to.slice(0, at), source: rest[0] ?? "" } : undefined;
+  }
+  return rest[0] ? { host: rest[0] } : undefined;
+}
+
+function basename(path: string): string {
+  return path.split("/").filter(Boolean).at(-1) ?? path;
+}
+
+/**
+ * A step's label from what a script on `host` does ("changing
+ * authorized_keys" → "Changing authorized_keys on homelab").
+ */
+export function labelOf(what: string, host: string): string {
+  const first = what.split(" ")[0] ?? "";
+  const action = first.endsWith("ing")
+    ? what.charAt(0).toUpperCase() + what.slice(1)
+    : `Running ${what}`;
+  return `${action} on ${host}`;
+}
+
+/** The terminal progress draws on: standard error, when it is one. */
+export function defaultProgressTerminal(): ProgressTerminal | undefined {
+  if (!process.stderr.isTTY || process.env.TERM === "dumb") return undefined;
+  return { write: (text) => void process.stderr.write(text) };
+}

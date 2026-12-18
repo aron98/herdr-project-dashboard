@@ -12,6 +12,7 @@ import { ENGINE_VERSION } from "@herdr-board/engine";
 import { runningCompiled, type SetupResult } from "./commands/nodes-setup.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
+import { Progress } from "./progress.ts";
 
 const FAKE_UNAME = `#!/bin/sh
 case "$1" in
@@ -70,6 +71,7 @@ const node = (path: string) => join(nodeHome, path);
 function cli(args: string[], json = false, compiled = false) {
   const out: string[] = [];
   const err: string[] = [];
+  const steps: string[] = [];
   const ran: (readonly string[])[] = [];
   const built: string[][] = [];
   const exec = async (
@@ -121,6 +123,7 @@ function cli(args: string[], json = false, compiled = false) {
       env: {},
       out: (t) => out.push(t),
       err: (t) => err.push(t),
+      progress: new Progress((t) => steps.push(t)),
       exec,
       compiled,
       // `bun build`, through the real compileBoard: it writes a pretend binary.
@@ -135,7 +138,7 @@ function cli(args: string[], json = false, compiled = false) {
         };
       },
     });
-  return { run, out, err, ran, built, text: () => out.join("\n") };
+  return { run, out, err, steps, ran, built, text: () => out.join("\n") };
 }
 
 describe("board nodes setup --on <host>", () => {
@@ -144,6 +147,15 @@ describe("board nodes setup --on <host>", () => {
     const t = cli([]);
     expect(await t.run()).toBe(0);
     expect(t.err).toEqual([]);
+    expect(t.steps).toEqual([
+      "Logging in to gpu-box…",
+      `Compiling board ${ENGINE_VERSION} for linux-arm64…`,
+      "Making ~/.local/bin on gpu-box…",
+      "Copying board to gpu-box…",
+      "Trying the new board on gpu-box…",
+      "Replacing board on gpu-box…",
+      "Checking the PATH and git on gpu-box…",
+    ]);
     // Compiled for Linux arm64 from the CLI's entry point, with the engine's version.
     expect(t.built).toHaveLength(1);
     expect(t.built[0]).toContain("--target=bun-linux-arm64");
