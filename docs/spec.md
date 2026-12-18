@@ -1559,7 +1559,14 @@ computer when the engine runs here.
 **Tunnel services** run `ssh -N` with the tunnel's key only, `BatchMode`,
 `ExitOnForwardFailure`, a 20 s `ConnectTimeout` and keep-alives every 15 s
 (a dead connection ends within about 45 s), every forward with an explicit
-`127.0.0.1`. On Linux they are systemd user units
+`127.0.0.1`. `ConnectTimeout` ends a try that gets no answer until the
+server's banner; after the banner, ssh ends any read that waits longer than
+the keep-alives allow (15 s × 3) from the start of the connection, so a
+proxy that stalls during key exchange or the login ends a try within 45 s
+too. A try therefore never hangs for good, whatever the proxy does: the
+service relies on these two bounds of ssh's and on the service manager, not
+on the proxy's own timeouts. The logins guided setup tries along a route
+(below) end after 60 s at the latest. On Linux they are systemd user units
 (`~/.config/systemd/user/board-tunnel-<id>.service`, restarted 10 s after
 they end, without limit; a worker needs lingering to keep one up while nobody
 is logged in); on macOS launchd agents (`dev.herdr.board-tunnel.<id>`, kept
@@ -1577,11 +1584,22 @@ in the home folder that runs `ssh` or `autossh` with forwards, such as one
 made by hand before guided setup) that forwards one of the ports the board's
 tunnel needs would keep it from listening; `autossh` also waits longer and
 longer between tries, so one can stay down long after the network is back.
-Its forwards are read from its command line: `-L` and `-R`, alone or in a
-cluster of flags (`-fNL`), and `-o LocalForward` or `-o RemoteForward`.
-Forwards it takes from `~/.ssh/config` (under the `Host` it names) aren't
-seen, so such a service isn't found; the board's tunnel then keeps failing to
-listen, which `board doctor` reports.
+Its command line is read as its service manager reads it: a systemd user
+unit's (in `~/.config/systemd/user` or `~/.local/share/systemd/user`) first
+`ExecStart=` in `[Service]`, continued over lines that end in `\`, with its
+quotes and the variables of its `Environment=` lines; a launchd agent's
+`ProgramArguments` (with `Program` as the program, when it names one; a
+binary plist is turned into XML first); and a command it runs through
+`sh -c`. Its forwards are `-L`, `-R` and `-D`, alone or in a cluster of
+flags (`-fNL`), and `-o LocalForward`, `RemoteForward` or `DynamicForward`;
+one to a Unix socket listens on its port, one that listens on a socket has
+none. Not seen, so such a service isn't found: forwards it takes from
+`~/.ssh/config` or a file given with `-F` (under the `Host` it names),
+variables from `EnvironmentFile=`, an `ExecStart=` from a drop-in,
+template units (`name@.service`), and services outside the home folder
+(`/etc/systemd/system`, `/Library/LaunchDaemons`), which only root can stop.
+The board's tunnel then keeps failing to listen, which `board doctor`
+reports.
 `board setup` and `board nodes add` show such a service, its state and the
 ports, and with the person's yes replace it (with several, each is asked
 first, and none is stopped unless every one is accepted): they stop it
@@ -1596,7 +1614,9 @@ time), the hand-made service is kept and not offered, and the board's isn't
 written or changed (left to do). Declined, the board's service isn't written
 (or, already written, can't listen while the other runs, which they say) and
 the tunnel isn't complete (left to do, as above). Other services, and ones on
-other ports, are left alone. A worker's tunnel that an older
+other ports, are left alone. When the services can't be listed (the scan
+fails), the board's service isn't written or restarted next to one it
+couldn't see: they say why, and it is left to do; `board doctor` warns. A worker's tunnel that an older
 `board nodes add` wrote on a computer that is a client too, and that
 `board setup` keeps, is rewritten with today's ssh options (the same tunnel)
 with the person's yes, once its route works; declined, it is left to do.
