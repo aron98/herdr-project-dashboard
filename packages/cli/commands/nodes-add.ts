@@ -65,7 +65,7 @@ import {
   replaceKeyScript,
   writeFileScript,
 } from "../setup/hosts.ts";
-import { replaceHandMade } from "../setup/services.ts";
+import { loginWorked, replaceHandMade } from "../setup/services.ts";
 import { CONFIG, checkNodeName, clientNode, START_SCRIPT, shQuote, why } from "./engine-install.ts";
 import { BOARD_BIN, nodesSetup, runningCompiled } from "./nodes-setup.ts";
 
@@ -826,7 +826,7 @@ cat "$k.pub"
     // A rerun asks nothing, but the route is checked again: a unit written
     // before routes were checked may name a host the worker can't reach.
     const tried = await worker.run(`${routeLogin(w, keyPath, route)}\n`, { timeoutMs: 60_000 });
-    if (tried.code === 255) {
+    if (!loginWorked(tried)) {
       const rest = `on ${worker.name}: make ssh reach the control node as ${route.host}, or run board nodes add again with --tunnel-host and --tunnel-proxy`;
       say(
         `~/${path} on ${worker.name} is this tunnel already, but ${worker.name} can't log in to the control node as ${route.host} (${why(tried)}). To fix it:\n    ${rest}`,
@@ -865,7 +865,8 @@ interface Route {
  * A login from the worker to the control node with the tunnel's key, the
  * way its service connects: it checks the route and accepts the control
  * node's host key. The key's line runs /bin/false: a login that works ends
- * with 1; ssh's own failures with 255.
+ * with 1 ({@link loginWorked}); ssh's own failures with 255, one that took
+ * too long with a signal.
  */
 function routeLogin(w: WorkerFacts, keyPath: string, route: Route): string {
   const proxy = route.proxy ? `-o ${shQuote(`ProxyCommand=${route.proxy}`)} ` : "";
@@ -946,7 +947,7 @@ async function startTunnel(
       return false;
     }
     const tried = await worker.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
-    if (tried.code === 255) {
+    if (!loginWorked(tried)) {
       say(
         `${worker.name} can't log in to the control node as ${route.host} (${why(tried)}), so the tunnel's service isn't written.`,
       );

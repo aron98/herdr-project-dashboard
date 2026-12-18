@@ -34,6 +34,7 @@ import {
   parseTunnelService,
   restrictedKey,
   safeComment,
+  serviceArgv,
   startTunnelScript,
   type Tunnel,
   tunnelKeyPath,
@@ -48,7 +49,7 @@ import {
   SshHost,
   writeFileScript,
 } from "../setup/hosts.ts";
-import { replaceHandMade } from "../setup/services.ts";
+import { loginWorked, replaceHandMade } from "../setup/services.ts";
 import { engineCommand, initCommand } from "./engine.ts";
 import { checkNodeName, clientNode, engineInstall, shQuote, why } from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
@@ -406,38 +407,101 @@ cat "$k.pub"
   // Unchanged, or a tunnel board nodes add made here (this machine is a
   // worker too), which forwards the engine already: kept.
   const current = await readOptional(join(home, path));
+  // A login with the tunnel's key along a route, the way its service
+  // connects; the first one accepts the machine's host key, so the service
+  // never has to ask.
+  const loginTo = (to: string, proxy?: string) =>
+    `"${ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 ${proxy ? `-o ${shQuote(`ProxyCommand=${proxy}`)} ` : ""}-- ${shQuote(to)} true`;
+  // Whether the board's route works; when it doesn't, says so and leaves it to do.
+  let noRoute = false;
+  const routeWorks = async (to: string, proxy?: string) => {
+    const tried = await local.run(`${loginTo(to, proxy)}\n`, { timeoutMs: 60_000 });
+    if (loginWorked(tried)) return true;
+    noRoute = true;
+    const rest = `make ssh here reach ${to} with ~/${keyPath}, then run board setup again`;
+    say(
+      `This machine can't log in to ${to} with the tunnel's key (${why(tried)}), so the board's tunnel service isn't written or changed, and no tunnel made by hand is replaced. To fix it:\n    ${rest}`,
+    );
+    asker.todo.push(rest);
+    return false;
+  };
   // A tunnel service made by hand (autossh, say) that forwards the same port
-  // would keep the board's from listening: replaced with a yes.
-  const clearWay = (restart?: string) =>
+  // would keep the board's from listening: replaced with a yes, and only
+  // once the board's route is known to work, so this machine is never left
+  // without either. The first write checks it before; a kept service, here.
+  const clearWay = (restart?: string, check?: () => Promise<boolean>) =>
     replaceHandMade({
       host: local,
       os,
       ours: tunnel,
       command: "board setup",
       ...(restart ? { restart } : {}),
+      ...(check ? { routeWorks: check } : {}),
       asker,
     });
   // The board's tunnel can't listen while a hand-made one on its port runs.
-  const blocked = () =>
-    say(
-      "The board's tunnel can't listen while that one runs; run board setup again once it is replaced.",
-    );
+  const blocked = () => {
+    if (!noRoute) {
+      say(
+        "The board's tunnel can't listen while that one runs; run board setup again once it is replaced.",
+      );
+    }
+  };
   if (current === file) {
     say(`Kept ~/${path}: it is this tunnel already.`);
-    if (!(await clearWay(startTunnelScript(id, os)))) blocked();
+    if (!(await clearWay(startTunnelScript(id, os), () => routeWorks(node)))) blocked();
     return asker.todo.length === todoBefore;
   }
   const running = current === undefined ? undefined : parseTunnelService(current);
   if (
+    current !== undefined &&
     running?.local.some((f) => f.listen === `127.0.0.1:${port}` && f.to === engineAt) &&
     running.remote.length > 0
   ) {
     say(`Kept ~/${path}: its tunnel reaches the engine at 127.0.0.1:${port} already.`);
-    if (!(await clearWay(startTunnelScript(id, os)))) blocked();
+    const check = () => routeWorks(running.host, running.proxy);
+    // One an older board nodes add wrote lacks today's ssh options (it would
+    // take longer to come back after sleep or an outage): rewritten with a
+    // yes, the same tunnel, once its route works.
+    const program = serviceArgv(current)?.[0] ?? ssh;
+    const today = tunnelServiceFile(
+      { id, key: `${home}/${keyPath}`, ...running },
+      os,
+      program,
+      home,
+      COMMAND,
+    );
+    const argv = (text: string) => JSON.stringify(serviceArgv(text) ?? []);
+    if (argv(today) !== argv(current)) {
+      say(
+        `~/${path} has older ssh options; with today's (ConnectTimeout=20, ServerAliveInterval=15, ServerAliveCountMax=3) it comes back within about a minute after sleep or an outage:`,
+      );
+      if (!(await check())) return asker.todo.length === todoBefore;
+      if (
+        await asker.confirm(
+          "Update it and restart the tunnel?",
+          today,
+          `write ~/${path} as shown, then: ${startTunnelScript(id, os).trim().replaceAll("\n", "; ")}`,
+        )
+      ) {
+        if (await clearWay()) {
+          await local.sh(
+            `${writeFileScript(path, today, "644")}${startTunnelScript(id, os)}`,
+            "updating the tunnel",
+          );
+          say(`Updated ~/${path}; the tunnel runs.`);
+        } else {
+          blocked();
+        }
+      } else if (!(await clearWay(startTunnelScript(id, os)))) {
+        blocked();
+      }
+      return asker.todo.length === todoBefore;
+    }
+    if (!(await clearWay(startTunnelScript(id, os), check))) blocked();
     return asker.todo.length === todoBefore;
   }
-  // The first login accepts the machine's host key, so the service never has to ask.
-  const firstLogin = `"${ssh}" -i "$HOME/${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -- ${shQuote(node)} true`;
+  const firstLogin = loginTo(node);
   say(
     `The tunnel's ${os === "Darwin" ? "launchd agent" : "systemd user unit"}, ~/${path}, after a login to ${node} with the tunnel's key that adds its host key to ~/.ssh/known_hosts here:`,
   );
@@ -449,18 +513,8 @@ cat "$k.pub"
     )
   ) {
     // A hand-made tunnel is replaced only once the board's route is known
-    // to work, so this machine is never left without either. The key's line
-    // runs /bin/false: a login that works ends with 1; ssh's own failures
-    // with 255.
-    const tried = await local.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
-    if (tried.code === 255) {
-      const rest = `make ssh here reach ${node} with ~/${keyPath}, then run board setup again`;
-      say(
-        `This machine can't log in to ${node} with the tunnel's key (${why(tried)}), so the tunnel's service isn't written. To fix it:\n    ${rest}`,
-      );
-      asker.todo.push(rest);
-      return false;
-    }
+    // to work, so this machine is never left without either.
+    if (!(await routeWorks(node))) return false;
     if (!(await clearWay())) {
       say(
         "The board's tunnel service couldn't listen while that one runs, so it isn't written; run board setup again once it is replaced.",

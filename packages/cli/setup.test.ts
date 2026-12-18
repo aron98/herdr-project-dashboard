@@ -13,6 +13,7 @@ import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts
 import { ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
+import { tunnelServiceFile } from "./setup/files.ts";
 
 let home: string;
 let node: string;
@@ -339,7 +340,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     });
     expect(t.asked).not.toContain("Replace homelab-tunnel with the board's tunnel?");
     expect(t.out).toContain(
-      "This machine can't log in to homelab with the tunnel's key (ssh: Could not resolve hostname homelab), so the tunnel's service isn't written.",
+      "This machine can't log in to homelab with the tunnel's key (ssh: Could not resolve hostname homelab), so the board's tunnel service isn't written or changed, and no tunnel made by hand is replaced.",
     );
     expect(t.out).toContain("The tunnel isn't complete");
     expect(await read(handMade)).toBe(text);
@@ -356,7 +357,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
       ask: (q) => !q.startsWith("Install"),
     });
     expect(t.out).toContain(
-      "This machine can't log in to homelab with the tunnel's key (ssh: connect to host homelab port 22: Connection timed out), so the tunnel's service isn't written.",
+      "This machine can't log in to homelab with the tunnel's key (ssh: connect to host homelab port 22: Connection timed out), so the board's tunnel service isn't written or changed, and no tunnel made by hand is replaced.",
     );
     expect(t.out).toContain("The tunnel isn't complete");
     expect(
@@ -476,17 +477,161 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(await read(keys)).toBe(`${line}\n`);
   });
 
+  test("the board's tunnel kept, but its login fails: a hand-made one on its port is kept and not offered", async () => {
+    await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    const units = join(home, ".config", "systemd", "user");
+    const handMade = join(units, "homelab-tunnel.service");
+    const text = "[Service]\nExecStart=/usr/bin/autossh -M 0 -N -L 7317:127.0.0.1:7317 homelab\n";
+    await writeFile(handMade, text);
+    await writeFile(join(home, ".systemctl-log"), "");
+    await writeFile(
+      join(fakeBin, "ssh"),
+      `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: Could not resolve hostname homelab" >&2\nexit 255\n`,
+    );
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(t.out).toContain("Kept ~/.config/systemd/user/board-tunnel-engine.service");
+    expect(t.asked).not.toContain("Replace homelab-tunnel with the board's tunnel?");
+    expect(t.out).toContain(
+      "This machine can't log in to homelab with the tunnel's key (ssh: Could not resolve hostname homelab), so the board's tunnel service isn't written or changed, and no tunnel made by hand is replaced.",
+    );
+    expect(t.out).not.toContain("can't listen while that one runs");
+    expect(t.out).toContain("The tunnel isn't complete");
+    expect(await read(handMade)).toBe(text);
+    const log = await read(join(home, ".systemctl-log"));
+    expect(log).not.toContain("disable");
+    expect(log).not.toContain("restart");
+
+    // Nothing in the way: no login is needed, and none is made.
+    await rm(handMade);
+    await writeFile(join(home, ".ssh-log"), "");
+    const clear = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(clear.out).not.toContain("can't log in");
+    expect(await read(join(home, ".ssh-log"))).toBe("");
+  });
+
   test("a worker tunnel made here already forwards the engine: it is kept", async () => {
+    // Made by today's board nodes add: nothing to update.
     const path = join(home, ".config", "systemd", "user", "board-tunnel-engine.service");
     await mkdir(join(home, ".config", "systemd", "user"), { recursive: true });
+    const unit = workerUnit();
+    await writeFile(path, unit);
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(t.out).toContain("its tunnel reaches the engine at 127.0.0.1:7317 already");
+    expect(t.asked).not.toContain("Update it and restart the tunnel?");
+    expect(await read(path)).toBe(unit);
+  });
+
+  test("a worker tunnel kept, but its route's login fails: a hand-made one on its port is kept and not offered", async () => {
+    const units = join(home, ".config", "systemd", "user");
+    await mkdir(units, { recursive: true });
+    const path = join(units, "board-tunnel-engine.service");
+    const unit = workerUnit("control-alias");
+    await writeFile(path, unit);
+    const handMade = join(units, "worker-tunnel.service");
+    const text =
+      "[Service]\nExecStart=/usr/bin/autossh -M 0 -N -R 20001:127.0.0.1:22 -L 7317:127.0.0.1:7317 homelab\n";
+    await writeFile(handMade, text);
     await writeFile(
-      path,
-      "ExecStart=ssh -L 127.0.0.1:7317:127.0.0.1:7317 -R 127.0.0.1:20001:127.0.0.1:22 -- homelab\n",
+      join(fakeBin, "ssh"),
+      `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: Could not resolve hostname control-alias" >&2\nexit 255\n`,
     );
     const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
       ask: (q) => !q.startsWith("Install"),
     });
     expect(t.out).toContain("its tunnel reaches the engine at 127.0.0.1:7317 already");
-    expect(await read(path)).toContain(" -R ");
+    // The route checked is the kept unit's, not the engine's host name here.
+    expect(await read(join(home, ".ssh-log"))).toContain("-- control-alias true");
+    expect(t.asked).not.toContain("Replace worker-tunnel with the board's tunnel?");
+    expect(t.out).toContain("This machine can't log in to control-alias with the tunnel's key");
+    expect(await read(handMade)).toBe(text);
+    expect(await read(path)).toBe(unit);
+    expect(await read(join(home, ".systemctl-log"))).not.toContain("disable");
+
+    // Its route works: offered, and replaced with a yes.
+    await writeFile(join(fakeBin, "ssh"), `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\nexit 1\n`);
+    const yes = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(yes.asked).toContain("Replace worker-tunnel with the board's tunnel?");
+    expect(await Bun.file(handMade).exists()).toBe(false);
+    expect(await read(join(home, ".systemctl-log"))).toContain(
+      "--user restart board-tunnel-engine.service",
+    );
+  });
+
+  test("a worker tunnel from an older board nodes add gets today's ssh options, with a yes, once its route works", async () => {
+    const path = join(home, ".config", "systemd", "user", "board-tunnel-engine.service");
+    await mkdir(join(home, ".config", "systemd", "user"), { recursive: true });
+    const old =
+      "ExecStart=/usr/bin/ssh -N -i /k -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:7317:127.0.0.1:7317 -R 127.0.0.1:20001:127.0.0.1:22 -- homelab\n";
+    await writeFile(path, old);
+
+    // Its login fails: left as it is, and left to do.
+    await writeFile(
+      join(fakeBin, "ssh"),
+      `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: Could not resolve hostname homelab" >&2\nexit 255\n`,
+    );
+    const failing = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(failing.out).toContain("has older ssh options");
+    expect(failing.asked).not.toContain("Update it and restart the tunnel?");
+    expect(failing.out).toContain("The tunnel isn't complete");
+    expect(await read(path)).toBe(old);
+
+    // A no: kept as it is, and left to do.
+    await writeFile(join(fakeBin, "ssh"), `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\n`);
+    const no = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install") && !q.startsWith("Update"),
+    });
+    expect(no.asked).toContain("Update it and restart the tunnel?");
+    expect(no.out).toContain("The tunnel isn't complete");
+    expect(await read(path)).toBe(old);
+
+    // A yes: the same tunnel, with today's options, restarted.
+    const yes = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(yes.asked).toContain("Update it and restart the tunnel?");
+    const unit = await read(path);
+    expect(unit).toContain("ConnectTimeout=20");
+    expect(unit).toContain("ServerAliveInterval=15");
+    expect(unit).toContain(
+      "-L 127.0.0.1:7317:127.0.0.1:7317 -R 127.0.0.1:20001:127.0.0.1:22 -- homelab",
+    );
+    expect(unit).toContain(`-i ${home}/.ssh/board-tunnel-engine`);
+    expect(await read(join(home, ".systemctl-log"))).toContain(
+      "--user restart board-tunnel-engine.service",
+    );
+    // Then nothing more to update.
+    const again = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(again.asked).not.toContain("Update it and restart the tunnel?");
   });
 });
+
+/** The unit today's `board nodes add` writes on a worker that is this machine. */
+function workerUnit(host = "homelab"): string {
+  return tunnelServiceFile(
+    {
+      id: "engine",
+      host,
+      key: `${home}/.ssh/board-tunnel-engine`,
+      local: [{ listen: "127.0.0.1:7317", to: "127.0.0.1:7317" }],
+      remote: [{ listen: "127.0.0.1:20001", to: "127.0.0.1:22" }],
+    },
+    "Linux",
+    "/usr/bin/ssh",
+    home,
+    "board nodes add worker",
+  );
+}

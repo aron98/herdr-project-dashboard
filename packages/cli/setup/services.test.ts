@@ -15,6 +15,7 @@ import {
   handMadeTunnels,
   healthOf,
   logCommand,
+  loginWorked,
   parseServiceScan,
   removeCommand,
   replaceServiceScript,
@@ -82,6 +83,15 @@ const HAND_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `;
 
+describe("loginWorked", () => {
+  test("the key's /bin/false (1) or a looser line (0) worked; ssh's 255 or a kill for taking too long didn't", () => {
+    expect(loginWorked({ code: 1 })).toBe(true);
+    expect(loginWorked({ code: 0 })).toBe(true);
+    expect(loginWorked({ code: 255 })).toBe(false);
+    expect(loginWorked({ code: 143 })).toBe(false);
+  });
+});
+
 describe("sshTunnelOf", () => {
   test("reads ssh or autossh and the ports its forwards listen on, however they're spelled", () => {
     expect(sshTunnelOf(HAND_PLIST)).toEqual({ program: "autossh", local: [7317], remote: [2222] });
@@ -95,6 +105,28 @@ describe("sshTunnelOf", () => {
         `[Service]\nExecStart=/bin/sh -c "exec autossh -M 0 -N -L [::1]:7317:127.0.0.1:7317 homelab"\n`,
       ),
     ).toEqual({ program: "autossh", local: [7317], remote: [] });
+    // Flags run together, and forwards given as options.
+    expect(
+      sshTunnelOf("[Service]\nExecStart=/usr/bin/autossh -M 0 -fNL 7317:127.0.0.1:7317 homelab\n"),
+    ).toEqual({ program: "autossh", local: [7317], remote: [] });
+    expect(
+      sshTunnelOf(
+        "[Service]\nExecStart=/usr/bin/ssh -N -o LocalForward=7317 127.0.0.1:7317 -oRemoteForward=127.0.0.1:2222 localhost:22 -o ServerAliveInterval=30 homelab\n",
+      ),
+    ).toEqual({ program: "ssh", local: [7317], remote: [2222] });
+    expect(
+      sshTunnelOf(
+        `[Service]\nExecStart=/usr/bin/ssh -N -o "LocalForward 7317 127.0.0.1:7317" -p 2200 -l me homelab\n`,
+      ),
+    ).toEqual({ program: "ssh", local: [7317], remote: [] });
+    // A flag's value that looks like a forward isn't one.
+    expect(
+      sshTunnelOf("[Service]\nExecStart=/usr/bin/ssh -N -i -L -L 7317:127.0.0.1:7317 homelab\n"),
+    ).toEqual({ program: "ssh", local: [7317], remote: [] });
+    // Forwards only in ~/.ssh/config, under the Host the unit names, aren't seen (§4.7).
+    expect(
+      sshTunnelOf("[Service]\nExecStart=/usr/bin/autossh -M 0 -N homelab-tunnel\n"),
+    ).toBeUndefined();
     // Without forwards, or not ssh at all: not a tunnel.
     expect(sshTunnelOf("[Service]\nExecStart=/usr/bin/ssh homelab rsync\n")).toBeUndefined();
     expect(sshTunnelOf("[Service]\nExecStart=/usr/bin/rsync -L a b\n")).toBeUndefined();

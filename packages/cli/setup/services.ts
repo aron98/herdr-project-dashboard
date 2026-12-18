@@ -9,6 +9,7 @@
  * to restart only when it is the way to the engine.
  */
 import { shQuote } from "../commands/engine-install.ts";
+import type { ExecResult } from "../context.ts";
 import type { Asker } from "./ask.ts";
 import type { Forward, Tunnel } from "./files.ts";
 import { serviceArgv } from "./files.ts";
@@ -104,6 +105,15 @@ export function parseServiceScan(stdout: string): ServiceFile[] {
   return files;
 }
 
+/**
+ * Whether a login with a tunnel's key worked. Its line runs /bin/false, so
+ * a login that works ends with 1 (or 0, under a looser line); ssh's own
+ * failures end with 255, and one killed for taking too long with a signal.
+ */
+export function loginWorked(result: Pick<ExecResult, "code">): boolean {
+  return result.code === 0 || result.code === 1;
+}
+
 /** Whether guided setup wrote the service (by its name). */
 export function isOurs(file: ServiceFile): boolean {
   return OURS.test(file.name);
@@ -126,16 +136,44 @@ export function sshTunnelOf(text: string): SshTunnel | undefined {
   if (at === -1) return undefined;
   const program = (words[at] as string).endsWith("autossh") ? "autossh" : "ssh";
   const tunnel: SshTunnel = { program, local: [], remote: [] };
+  const add = (kind: "L" | "R", port: number | undefined) => {
+    if (port !== undefined) (kind === "L" ? tunnel.local : tunnel.remote).push(port);
+  };
   for (let i = at + 1; i < words.length; i++) {
     const word = words[i] as string;
-    // `-L <spec>` or `-L<spec>`; `-o`'s and `-i`'s values never start with `-`.
-    const flag = /^-([LR])(.*)$/.exec(word);
-    if (!flag) continue;
-    const spec = flag[2] || words[++i] || "";
-    const port = listenPort(spec);
-    if (port !== undefined) (flag[1] === "L" ? tunnel.local : tunnel.remote).push(port);
+    // Options end at `--`; the host and a command aren't options (OpenSSH
+    // takes options after the host too).
+    if (word === "--") break;
+    if (!word.startsWith("-") || word.length < 2) continue;
+    // A cluster of flags (`-fNL <spec>`): each letter, until one that takes
+    // a value, which is the rest of the word or the next word.
+    for (let c = 1; c < word.length; c++) {
+      const flag = word[c] as string;
+      if (!SSH_VALUE_FLAGS.includes(flag)) continue;
+      const value = word.slice(c + 1) || words[++i] || "";
+      if (flag === "L" || flag === "R") add(flag, listenPort(value));
+      if (flag === "o") {
+        // `-o LocalForward=<port> <host:port>`, `-o "LocalForward <port> …"`:
+        // split into words above, the port is the option's value or the next word.
+        const option = /^(Local|Remote)Forward(?:=(.*))?$/i.exec(value);
+        if (option) {
+          const spec = option[2] || words[++i] || "";
+          add(option[1]?.toLowerCase() === "local" ? "L" : "R", forwardOptionPort(spec));
+        }
+      }
+      break;
+    }
   }
   return tunnel.local.length + tunnel.remote.length > 0 ? tunnel : undefined;
+}
+
+/** ssh's flags that take a value (`ssh -h`), and autossh's `-M`. */
+const SSH_VALUE_FLAGS = "BbcDEeFIiJLlMmOoPpQRSWw";
+
+/** The port `LocalForward`'s or `RemoteForward`'s first value (`[bind:]port`) listens on. */
+function forwardOptionPort(value: string): number | undefined {
+  const m = /^(?:(?:\[[^\]]*\]|[^:\s]*):)?(\d+)$/.exec(value.trim());
+  return m ? Number(m[1]) : undefined;
 }
 
 /** The port a forward (`[bind:]port:host:hostport`) listens on. */
@@ -317,14 +355,22 @@ export async function replaceHandMade(options: {
   /** What runs board again: `board setup`, `board nodes add <name>`. */
   command: string;
   restart?: string;
+  /**
+   * Whether the board's route works (a login along it), checked once one
+   * is in the way and before anything is asked: when it doesn't, none is
+   * offered, so the person is never left without a working tunnel. It says
+   * why itself. Callers that checked already leave it out.
+   */
+  routeWorks?: () => Promise<boolean>;
   asker: Asker;
 }): Promise<boolean> {
-  const { host, os, ours, command, restart, asker } = options;
+  const { host, os, ours, command, restart, routeWorks, asker } = options;
   const scan = await host.run(scanServicesScript(os));
   if (scan.code !== 0) return true;
   const inTheWay = handMadeTunnels(parseServiceScan(scan.stdout), ours).filter(
     (h) => h.clashes.length > 0,
   );
+  if (inTheWay.length > 0 && routeWorks && !(await routeWorks())) return false;
   const on = host.local ? "" : ` on ${host.name}`;
   // Each is asked first; none is stopped until every one is accepted, so a
   // no never leaves some stopped and the board's tunnel still unwritten.
