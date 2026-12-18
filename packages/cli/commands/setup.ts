@@ -417,9 +417,14 @@ cat "$k.pub"
       ...(restart ? { restart } : {}),
       asker,
     });
+  // The board's tunnel can't listen while a hand-made one on its port runs.
+  const blocked = () =>
+    say(
+      "The board's tunnel can't listen while that one runs; run board setup again once it is replaced.",
+    );
   if (current === file) {
     say(`Kept ~/${path}: it is this tunnel already.`);
-    await clearWay(startTunnelScript(id, os));
+    if (!(await clearWay(startTunnelScript(id, os)))) blocked();
     return asker.todo.length === todoBefore;
   }
   const running = current === undefined ? undefined : parseTunnelService(current);
@@ -428,7 +433,7 @@ cat "$k.pub"
     running.remote.length > 0
   ) {
     say(`Kept ~/${path}: its tunnel reaches the engine at 127.0.0.1:${port} already.`);
-    await clearWay(startTunnelScript(id, os));
+    if (!(await clearWay(startTunnelScript(id, os)))) blocked();
     return asker.todo.length === todoBefore;
   }
   // The first login accepts the machine's host key, so the service never has to ask.
@@ -443,7 +448,19 @@ cat "$k.pub"
       `${firstLogin}; write ~/${path} as shown, then: ${startTunnelScript(id, os).trim().replaceAll("\n", "; ")}`,
     )
   ) {
-    await local.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
+    // A hand-made tunnel is replaced only once the board's route is known
+    // to work, so this machine is never left without either. The key's line
+    // runs /bin/false: a login that works ends with 1; ssh's own failures
+    // with 255.
+    const tried = await local.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
+    if (tried.code === 255) {
+      const rest = `make ssh here reach ${node} with ~/${keyPath}, then run board setup again`;
+      say(
+        `This machine can't log in to ${node} with the tunnel's key (${why(tried)}), so the tunnel's service isn't written. To fix it:\n    ${rest}`,
+      );
+      asker.todo.push(rest);
+      return false;
+    }
     if (!(await clearWay())) {
       say(
         "The board's tunnel service couldn't listen while that one runs, so it isn't written; run board setup again once it is replaced.",

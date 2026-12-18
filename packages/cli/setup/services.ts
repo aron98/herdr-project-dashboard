@@ -266,8 +266,10 @@ export async function replaceHandMade(options: {
   const inTheWay = handMadeTunnels(parseServiceScan(scan.stdout), ours).filter(
     (h) => h.clashes.length > 0,
   );
-  let clear = true;
   const on = host.local ? "" : ` on ${host.name}`;
+  // Each is asked first; none is stopped until every one is accepted, so a
+  // no never leaves some stopped and the board's tunnel still unwritten.
+  const accepted: { h: HandMade; script: string }[] = [];
   for (const h of inTheWay) {
     const kind = os === "Darwin" ? "launchd agent" : "systemd user unit";
     const why =
@@ -277,7 +279,7 @@ export async function replaceHandMade(options: {
     asker.say(
       `~/${h.file.path}${on} is a tunnel ${kind} the board didn't write (${h.file.name}, ${h.tunnel.program}, ${describeState(h.file, os)}); it forwards the ports this tunnel needs (${h.clashes.join(", ")}), and ${why}. Replacing it stops it and moves its file to ~/${REPLACED_DIR}/:`,
     );
-    const script = replaceServiceScript(h.file, os) + (restart ?? "");
+    const script = replaceServiceScript(h.file, os);
     if (
       await asker.confirm(
         `Replace ${h.file.name}${on} with the board's tunnel?`,
@@ -285,11 +287,24 @@ export async function replaceHandMade(options: {
         `${on ? `${on.trim()}: ` : ""}${script.trim().replaceAll("\n", "; ")}; then run ${command} again`,
       )
     ) {
-      await host.sh(script, `replacing ${h.file.name}`);
-      asker.say(`Replaced it; its file is in ~/${REPLACED_DIR}/${on}.`);
-    } else {
-      clear = false;
+      accepted.push({ h, script });
     }
   }
-  return clear;
+  if (accepted.length < inTheWay.length) {
+    if (accepted.length > 0) {
+      asker.say(
+        `Nothing is replaced${on}: ${accepted.map((a) => a.h.file.name).join(", ")} keep(s) running too, as the board's tunnel can't listen until every one is replaced.`,
+      );
+    }
+    return false;
+  }
+  if (accepted.length === 0) return true;
+  await host.sh(
+    accepted.map((a) => a.script).join("") + (restart ?? ""),
+    `replacing ${accepted.map((a) => a.h.file.name).join(", ")}`,
+  );
+  asker.say(
+    `Replaced ${accepted.map((a) => a.h.file.name).join(", ")}; the file(s) are in ~/${REPLACED_DIR}/${on}.`,
+  );
+  return true;
 }
