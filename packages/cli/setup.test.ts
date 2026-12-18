@@ -249,13 +249,13 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(t.out).toContain('ssh-keygen -t ed25519 -N "" -C "board-tunnel client"');
   });
 
-  test("a first login that fails writes no unit, and leaves the tunnel and the install to do", async () => {
+  test("a first login that fails writes no unit, leaves the tunnel and the install to do, and exits 1", async () => {
     await writeFile(
       join(fakeBin, "ssh"),
       '#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: connect to host homelab port 22: Connection timed out" >&2\nexit 255\n',
     );
     const t = await setup(["--engine", "homelab", "--reach", "tunnel"]);
-    expect(t.code).toBe(0);
+    expect(t.code).toBe(1);
     expect(t.asked).not.toContain("Install the engine on homelab?");
     expect(
       await Bun.file(
@@ -264,10 +264,54 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     ).toBe(false);
     expect(await read(join(home, ".systemctl-log"))).toBe("");
     expect(t.out).toContain(
-      "This machine can't log in to homelab with the tunnel's key (ssh: connect to host homelab port 22: Connection timed out), so the tunnel's service isn't written.",
+      "Failed: this machine can't log in to homelab with the tunnel's key (ssh: connect to host homelab port 22: Connection timed out), so the tunnel's service isn't written.",
     );
     expect(t.out).toContain("The tunnel isn't complete, so the engine isn't installed yet");
-    expect(t.out).toContain("2 step(s) left to do by hand (above).");
+    expect(t.out).toContain("2 step(s) left to do by hand (1 of them failed) (above).");
+  });
+
+  test("a write of authorized_keys there that fails is said with why, left to do, and the run goes on", async () => {
+    // ~/.ssh on the machine is a file: its authorized_keys can't be written.
+    await writeFile(join(node, ".ssh"), "not a folder\n");
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"]);
+    expect(t.code).toBe(1);
+    expect(t.out).toContain("Failed: changing ~/.ssh/authorized_keys on homelab:");
+    expect(t.out).toContain(
+      "add this line to ~/.ssh/authorized_keys on homelab: restrict,port-forwarding,",
+    );
+    // The tunnel's service here doesn't need the line to be written.
+    expect(t.asked).toContain("Log in once, write it and start the tunnel?");
+    // The install needs a tunnel that is all there.
+    expect(t.asked).not.toContain("Install the engine on homelab?");
+    expect(t.out).toContain("The tunnel isn't complete, so the engine isn't installed yet");
+    expect(t.out).toContain("2 step(s) left to do by hand (1 of them failed) (above).");
+  });
+
+  test("a tunnel service that fails to start is said with why, left to do, and the install isn't offered", async () => {
+    await writeFile(
+      join(fakeBin, "systemctl"),
+      '#!/bin/sh\necho "Failed to connect to bus: No medium found" >&2\nexit 1\n',
+    );
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"]);
+    expect(t.code).toBe(1);
+    expect(t.out).toContain("Failed: writing and starting the tunnel's service:");
+    expect(t.out).toContain("Failed to connect to bus");
+    expect(t.out).not.toContain("The tunnel runs:");
+    expect(t.asked).not.toContain("Install the engine on homelab?");
+    expect(t.out).toContain("2 step(s) left to do by hand (1 of them failed) (above).");
+  });
+
+  test("an engine install that fails is said with why, left to do, and exits 1", async () => {
+    const missing = join(home, "no-such-engine");
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel", "--bin", missing]);
+    expect(t.code).toBe(1);
+    expect(t.asked).toContain("Install the engine on homelab?");
+    expect(t.out).toContain("Failed: installing the engine on homelab:");
+    expect(t.out).toContain(
+      `board engine install --on homelab --bind 127.0.0.1:7317 --url http://127.0.0.1:7317 --bin ${missing}`,
+    );
+    expect(t.out).toContain("Next, add each worker");
+    expect(t.out).toContain("1 step(s) left to do by hand (1 of them failed) (above).");
   });
 
   test("key declined: the engine install isn't offered, and is left to do", async () => {

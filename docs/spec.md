@@ -1472,13 +1472,16 @@ without asking.
   (below, with `-L` to the engine's address only) to the machine's
   `authorized_keys`, logs in once to accept the machine's host key, and
   writes and starts a tunnel service here (below); a login that fails
-  writes no service and leaves the tunnel to do. Then it runs `board
+  writes no service and leaves the tunnel to do. A step of these that
+  fails (the login, the write of `authorized_keys` there, starting the
+  service) fails the command as above. Then it runs `board
   engine install --on <host> --bind <bind>` (§4.5), with `--url
   http://127.0.0.1:<port>` for a tunnel; not when one of the tunnel's
-  steps was declined (the install is left to do, since its `client.toml`
+  steps was declined or failed (the install is left to do, since its `client.toml`
   would name a tunnel that isn't there), and not when `client.toml` names that
   machine (at that URL) already and the engine there answers with this
-  computer's token (`board engine update` updates it).
+  computer's token (`board engine update` updates it). An install that
+  fails is left to do, and the command exits with 1.
 
 **`board nodes add <name> (--ssh <target> | --tunnel)`** adds a worker. The
 worker is the machine `--ssh` names (as SSH reaches it from here and from the
@@ -1532,7 +1535,8 @@ computer when the engine runs here.
    the tunnel, accepting the worker's host key (asked for unless its
    `known_hosts` has `[127.0.0.1]:<port>`). When one of these steps is
    declined or fails (a login from the worker or from the control node
-   included), the tunnel isn't complete: step 3 is skipped and left to do
+   included, which fails the command: the worker isn't usable), the
+   tunnel isn't complete: step 3 is skipped and left to do
    (running `nodes add` again once the tunnel is made), since herdr-core
    and the engine would get a worker they can't reach. Last, it checks that
    sshd on the control node drops a dead session (`ClientAliveInterval`,
@@ -1543,7 +1547,8 @@ computer when the engine runs here.
    port forwarding failed") until it is killed. That is a warning, with
    the lines to add (`ClientAliveInterval 15`, `ClientAliveCountMax 4` in
    `/etc/ssh/sshd_config.d/10-board-tunnels.conf`) left to do; a config it
-   can't read is a note with how to check it.
+   can't read (on an Ubuntu cloud image it is root's alone) is a warning
+   too, with how to check it and the same lines left to do.
 3. **The control node:** `hc machine add --name <name> <target>` (`<target>`
    is `--ssh`, or `<user>@127.0.0.1:<port>` through a tunnel); a machine of
    that name with another target (its `--ssh` one, before a tunnel; a

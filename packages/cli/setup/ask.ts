@@ -23,6 +23,11 @@ export interface Asker {
    * by hand, which is left to do, and the command goes on. `undefined` then.
    */
   attempt<T>(what: string, byHand: string, step: () => Promise<T>): Promise<T | undefined>;
+  /**
+   * Records a step that failed without throwing (a login, say), whose caller
+   * has said why: `byHand` is left to do, and it counts as failed.
+   */
+  fail(byHand: string): void;
   /** What was left to do by hand, in order. */
   readonly todo: string[];
   /** How many steps failed (rather than were declined). */
@@ -42,6 +47,10 @@ export function askerFor(context: CliContext, yes: boolean): Asker {
   const prompt = context.prompt ?? terminalPrompt;
   const todo: string[] = [];
   let failed = 0;
+  const fail = (byHand: string) => {
+    failed++;
+    todo.push(byHand);
+  };
   return {
     say,
     todo,
@@ -54,12 +63,12 @@ export function askerFor(context: CliContext, yes: boolean): Asker {
         return await step();
       } catch (error) {
         if (!(error instanceof CliError)) throw error;
-        failed++;
-        todo.push(byHand);
+        fail(byHand);
         say(`Failed: ${what}: ${error.message}\nTo do it by hand:\n${indent(byHand)}`);
         return undefined;
       }
     },
+    fail,
     async confirm(question, what, byHand) {
       if (what !== undefined) say(indent(what));
       if (yes || (await ask(question)) === true) return true;

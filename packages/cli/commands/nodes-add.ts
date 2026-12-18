@@ -254,7 +254,7 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
     );
     complete = done?.complete ?? false;
     port = done?.port;
-    machineTarget = `${w.user}@127.0.0.1:${port ?? "<port>"}`;
+    if (port !== undefined) machineTarget = `${w.user}@127.0.0.1:${port}`;
     engineUrl = `http://127.0.0.1:${apiPort}`;
   } else {
     // An engine_url set by hand (a Tailscale address, say) is kept; one on
@@ -269,7 +269,9 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
     const changed = await addToControl(name, machineTarget, engineUrl, control, c, asker);
     if (changed) await restartEngine(control, asker);
   } else {
-    const rest = `once the tunnel is complete, run board nodes add again: it adds ${name} to the control node's herdr-core (hc machine add --name ${name} ${machineTarget}), adds [nodes.${name}] to ~/${CONFIG} there and restarts the engine`;
+    // A tunnel that failed part-way has no port yet to name.
+    const add = port === undefined ? "" : ` (hc machine add --name ${name} ${machineTarget})`;
+    const rest = `once the tunnel is complete, run board nodes add again: it adds ${name} to the control node's herdr-core${add}, adds [nodes.${name}] to ~/${CONFIG} there and restarts the engine`;
     asker.todo.push(rest);
     say(`The tunnel isn't complete, so ${name} isn't added to the control node yet; ${rest}.`);
   }
@@ -286,7 +288,7 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
     context.out(
       JSON.stringify({
         node: name,
-        machine: machineTarget,
+        machine: tunnel && port === undefined ? null : machineTarget,
         tunnel,
         port: port ?? null,
         todo: asker.todo,
@@ -886,7 +888,7 @@ cat "$k.pub"
       say(
         `~/${path} on ${worker.name} is this tunnel already, but ${worker.name} can't log in to the control node as ${route.host} (${why(tried)}). To fix it:\n    ${rest}`,
       );
-      asker.todo.push(rest);
+      asker.fail(rest);
       complete = false;
     } else {
       say(`~/${path} on ${worker.name} is this tunnel already.`);
@@ -953,8 +955,12 @@ async function checkClientAlive(control: Host, asker: Asker): Promise<void> {
     return;
   }
   if (interval === undefined || interval === "") {
+    // Unread (an Ubuntu cloud image's sshd config is root's alone): its
+    // default is off, so the check and the fix are left to do.
+    const check = `on the control node, if sudo sshd -T | grep clientaliveinterval says 0: ${fix.replace("on the control node: ", "")}`;
+    asker.todo.push(check);
     asker.say(
-      `Note: couldn't read sshd's ClientAliveInterval on the control node (${found.get("unknown")?.trim() || "no answer"}); without one, sshd keeps a dead tunnel's session and its port, and the worker's tunnel can't reconnect. Check it there: sudo sshd -T | grep clientalive; to set it: ${fix}`,
+      `Warning: couldn't read sshd's ClientAliveInterval on the control node (${found.get("unknown")?.trim() || "no answer"}); its default is 0, and then sshd keeps a dead tunnel's session and its port, so the worker's tunnel can't reconnect. To check and fix it:\n    ${check}`,
     );
     return;
   }
@@ -1074,8 +1080,8 @@ async function startTunnel(
     return true;
   }
   const rest = `on ${worker.name}: make ssh reach the control node (a host it resolves, a Host in its ~/.ssh/config, or --tunnel-host and --tunnel-proxy), then run board nodes add again`;
-  asker.todo.push(rest);
-  say(`Not done. To do it by hand:\n    ${rest}`);
+  asker.fail(rest);
+  say(`Failed: ${worker.name} can't log in to the control node. To do it by hand:\n    ${rest}`);
   return false;
 }
 
@@ -1138,9 +1144,9 @@ ${login}
     asker.say(`The control node logs in to ${worker.name} through the tunnel.`);
     return "ok";
   }
-  asker.todo.push(`on the control node, once the tunnel is up: ${login}`);
+  asker.fail(`on the control node, once the tunnel is up: ${login}`);
   asker.say(
-    `Warning: the control node can't log in to ${worker.name} through the tunnel yet (${why(through)}); is the worker's SSH server listening on 127.0.0.1:22, and is the tunnel up?`,
+    `Failed: the control node can't log in to ${worker.name} through the tunnel yet (${why(through)}); is the worker's SSH server listening on 127.0.0.1:22, and is the tunnel up?`,
   );
   return "failed";
 }

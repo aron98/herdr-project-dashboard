@@ -91,10 +91,11 @@ esac
 
 /**
  * sshd -T: its ClientAliveInterval, 15, or 0 when `~/.sshd-alive-off` exists
- * (Ubuntu's default).
+ * (Ubuntu's default); nothing when `~/.sshd-unreadable` does.
  */
 const SSHD = `#!/bin/sh
 [ "$1" = -T ] || exit 1
+[ -f "$HOME/.sshd-unreadable" ] && exit 0
 if [ -f "$HOME/.sshd-alive-off" ]; then echo "clientaliveinterval 0"; else echo "clientaliveinterval 15"; fi
 `;
 
@@ -692,7 +693,7 @@ describe("board nodes add --tunnel", () => {
     });
   });
 
-  test("a login through the tunnel that failed leaves it incomplete: the control node's side is left to do", async () => {
+  test("a login through the tunnel that failed leaves it incomplete and exits 1: the control node's side is left to do", async () => {
     await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
     const log = await read(join(control, ".hc-log"));
     const config = await read(join(control, ".config", "herdr-board", "config.toml"));
@@ -701,7 +702,7 @@ describe("board nodes add --tunnel", () => {
     await writeFile(join(fakeBin, "sleep"), "#!/bin/sh\n");
     await chmod(join(fakeBin, "sleep"), 0o755);
     const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
-    expect(t.code).toBe(0);
+    expect(t.code).toBe(1);
     expect(t.asked).not.toContain("Replace gpu-box in the control node's herdr-core?");
     expect(t.asked).not.toContain("Add it to ~/.config/herdr-board/config.toml on homelab?");
     expect(await read(join(control, ".hc-names"))).toBe("gpu-box gpu-box\n");
@@ -709,12 +710,12 @@ describe("board nodes add --tunnel", () => {
     expect(await read(join(control, ".config", "herdr-board", "config.toml"))).toBe(config);
     const text = t.out.join("\n");
     expect(text).toContain(
-      "Warning: the control node can't log in to gpu-box through the tunnel yet",
+      "Failed: the control node can't log in to gpu-box through the tunnel yet",
     );
     expect(text).toContain(
       "The tunnel isn't complete, so gpu-box isn't added to the control node yet",
     );
-    expect(text).toContain("2 step(s) left to do by hand (above)");
+    expect(text).toContain("2 step(s) left to do by hand (1 of them failed) (above)");
   });
 
   test("without a tunnel, an engine_url set by hand is kept; a tunnel's is offered for removal", async () => {
@@ -800,6 +801,7 @@ describe("board nodes add --tunnel", () => {
       [],
       route,
     );
+    expect(broken.code).toBe(1);
     expect(broken.asked).toEqual([]);
     expect(broken.prompted).toEqual([]);
     const said = broken.out.join("\n");
@@ -816,6 +818,8 @@ describe("board nodes add --tunnel", () => {
     await ownRemote();
     await writeFile(join(remote, ".ssh-unresolvable"), "homelab\n");
     const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin, "--yes"]);
+    // Neither login worked: the worker isn't usable, and the exit code says so.
+    expect(t.code).toBe(1);
     expect(t.prompted.filter((q) => q.startsWith("How does") || q.startsWith("A Proxy"))).toEqual(
       [],
     );
@@ -836,7 +840,7 @@ describe("board nodes add --tunnel", () => {
     await ownRemote();
     await writeFile(join(remote, ".ssh-unresolvable"), "homelab\n");
     const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
-    expect(t.code).toBe(0);
+    expect(t.code).toBe(1);
     expect(
       await Bun.file(
         join(remote, ".config", "systemd", "user", "board-tunnel-engine.service"),
@@ -1177,6 +1181,43 @@ describe("board nodes add: what the guided setup's hand run found (#255)", () =>
     // The worker is added all the same: the tunnel works until its network goes.
     expect(await read(join(control, ".hc-log"))).toContain("machine add --name gpu-box");
     expect(t.out.at(-1)).toBe("\n1 step(s) left to do by hand (above); then run board doctor.");
+  });
+
+  test("sshd's setting that can't be read is a warning, its check and fix left to do", async () => {
+    await writeFile(join(control, ".sshd-unreadable"), "");
+    const t = await add(["gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(t.code).toBe(0);
+    const text = t.out.join("\n");
+    expect(text).toContain(
+      "Warning: couldn't read sshd's ClientAliveInterval on the control node (no answer)",
+    );
+    expect(text).toContain(
+      "on the control node, if sudo sshd -T | grep clientaliveinterval says 0: printf 'ClientAliveInterval 15\\nClientAliveCountMax 4\\n' | sudo tee /etc/ssh/sshd_config.d/10-board-tunnels.conf && sudo systemctl reload ssh",
+    );
+    expect(t.out.at(-1)).toBe("\n1 step(s) left to do by hand (above); then run board doctor.");
+  });
+
+  test("a tunnel that fails part-way names no placeholder port in what is left to do", async () => {
+    await mkdir(join(control, ".ssh"), { recursive: true });
+    await writeFile(
+      join(control, ".ssh", "authorized_keys"),
+      'restrict,port-forwarding,permitlisten="127.0.0.1:20500",command="/bin/false" ssh-ed25519 AAAAother board-tunnel other\n',
+    );
+    const t = await add(
+      ["gpu-box", "--ssh", "gpu-box", "--tunnel", "--port", "20500", "--bin", boardBin],
+      () => true,
+      ["--json"],
+    );
+    expect(t.code).toBe(1);
+    const text = t.out.join("\n");
+    expect(text).toContain("Failed: setting up the tunnel: port 20500 on");
+    expect(text).not.toContain("<port>");
+    expect(text).toContain(
+      "once the tunnel is complete, run board nodes add again: it adds gpu-box to the control node's herdr-core, adds [nodes.gpu-box]",
+    );
+    const json = JSON.parse(t.out.at(-1) as string);
+    expect(json.machine).toBeNull();
+    expect(json.port).toBeNull();
   });
 });
 
