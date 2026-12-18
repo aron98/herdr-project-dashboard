@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Node } from "./commands/engine-install.ts";
 import type { ExecOptions } from "./context.ts";
 import {
   commandProgress,
@@ -181,6 +182,20 @@ describe("progress in a terminal", () => {
       { interactive: true },
     );
     expect(t.writes).toEqual(["Logging in to homelab…\n"]);
+    // One that failed (a refused password) says so on a line of its own.
+    const failed = tty();
+    await failed.progress.step(
+      "Logging in to homelab",
+      async () => {
+        failed.time.advance(3_000);
+        return { code: 255 };
+      },
+      { interactive: true, failed: (r) => r.code !== 0 },
+    );
+    expect(failed.writes).toEqual([
+      "Logging in to homelab…\n",
+      "Logging in to homelab… failed (3 s)\n",
+    ]);
   });
 
   test("a step that failed keeps its line, marked failed, however quick it was", async () => {
@@ -356,6 +371,68 @@ describe("programs as steps", () => {
       "Looking at the worker gpu-box…",
       "Still looking at the worker gpu-box after 15 s (it usually takes under 10 s): waiting for gpu-box to answer over SSH.",
     ]);
+  });
+});
+
+describe("programs that exit with an error", () => {
+  /** A terminal, and programs that end with `code` (as `spawnExec`'s do: it never throws). */
+  function exiting(code: number, ms = 2_000) {
+    const t = tty();
+    const exec = execWithProgress(async () => {
+      t.time.advance(ms);
+      return { code, stdout: "", stderr: "ssh: connect to host gpu-box port 22: timed out" };
+    }, t.progress);
+    return { ...t, exec };
+  }
+
+  test("a login, copy or timeout that exits non-zero ends its line as failed", async () => {
+    const t = exiting(255);
+    const result = await t.exec(["ssh", "gpu-box", "sh", "-s"], { step: "Logging in to gpu-box" });
+    // The result still reaches the caller, which says why.
+    expect(result.code).toBe(255);
+    expect(t.writes.at(-1)).toBe("Logging in to gpu-box… failed (2 s)\n");
+    await t.exec(["scp", "-q", "/tmp/x/board-engine", "server:.local/bin/x"]);
+    expect(t.writes.at(-1)).toBe("Copying board-engine to server… failed (2 s)\n");
+    // A quick failure keeps its line too.
+    const quick = exiting(1, 100);
+    await quick.exec(["sh", "-s"], { step: "Starting the tunnel on this machine" });
+    expect(quick.writes.at(-1)).toBe("Starting the tunnel on this machine… failed (0 s)\n");
+  });
+
+  test("one that succeeds isn't marked failed", async () => {
+    const t = exiting(0);
+    await t.exec(["ssh", "gpu-box", "sh", "-s"], { step: "Logging in to gpu-box" });
+    expect(t.writes.at(-1)).toBe("Logging in to gpu-box… (2 s)\n");
+  });
+
+  test("a probe's no is an answer, not a failure; ssh's own failure still is", async () => {
+    const no = exiting(1);
+    await no.exec(["ssh", "gpu-box", "sh", "-s"], {
+      step: "Looking for the tunnel's key on gpu-box",
+      mayFail: true,
+    });
+    expect(no.writes.at(-1)).toBe("Looking for the tunnel's key on gpu-box… (2 s)\n");
+    const unreachable = exiting(255);
+    await unreachable.exec(["ssh", "gpu-box", "sh", "-s"], {
+      step: "Looking for the tunnel's key on gpu-box",
+      mayFail: true,
+    });
+    expect(unreachable.writes.at(-1)).toBe(
+      "Looking for the tunnel's key on gpu-box… failed (2 s)\n",
+    );
+  });
+
+  test("through Node: a failed copy's line is failed before its error", async () => {
+    const t = exiting(255);
+    const node = new Node("server", t.exec);
+    await expect(node.copy("/tmp/x/board-engine", ".local/bin/board-engine")).rejects.toThrow(
+      "copying /tmp/x/board-engine to server failed",
+    );
+    expect(t.writes.at(-1)).toBe("Copying board-engine to server… failed (2 s)\n");
+    await expect(node.sh("true\n", "making ~/.local/bin")).rejects.toThrow(
+      "making ~/.local/bin on server failed",
+    );
+    expect(t.writes.at(-1)).toBe("Making ~/.local/bin on server… failed (2 s)\n");
   });
 });
 

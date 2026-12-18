@@ -515,7 +515,7 @@ async function installBoard(
   ) {
     await worker.sh(
       `mkdir -p "$HOME/.local/bin"\ncp ${shQuote(self)} "$HOME/${BOARD_BIN}.new"\nchmod 755 "$HOME/${BOARD_BIN}.new"\nmv -f "$HOME/${BOARD_BIN}.new" "$HOME/${BOARD_BIN}"\n`,
-      "copying board",
+      `copying board to ~/${BOARD_BIN}`,
     );
     asker.say(`Copied board to ~/${BOARD_BIN}.`);
   }
@@ -590,6 +590,8 @@ async function runCheck(
 ): Promise<{ check: string; ok: boolean; message: string }[] | undefined> {
   const result = await worker.run(`${script}\n`, {
     step: `Checking what agent runs need on ${worker.name}`,
+    // `board nodes check` exits with an error when a check isn't met: an answer.
+    mayFail: true,
   });
   const line = result.stdout.trim().split("\n").at(-1) ?? "";
   try {
@@ -679,6 +681,7 @@ async function setUpTunnel(options: {
   const keyPath = tunnelKeyPath(TUNNEL_ID);
   const existing = await worker.run(`cat "$HOME/${keyPath}.pub" 2>/dev/null\n`, {
     step: `Looking for the tunnel's key on ${worker.name}`,
+    mayFail: true,
   });
   let publicKey = existing.code === 0 ? existing.stdout.trim() : "";
   if (publicKey) {
@@ -801,6 +804,7 @@ cat "$k.pub"
   const path = tunnelServicePath(TUNNEL_ID, w.os);
   const current = await worker.run(`cat "$HOME/${path}" 2>/dev/null\n`, {
     step: `Reading the tunnel's service on ${worker.name}`,
+    mayFail: true,
   });
   const written = current.code === 0 ? parseTunnelService(current.stdout) : undefined;
   let route: Route | undefined =
@@ -1014,7 +1018,7 @@ async function acceptWorkerHostKey(
 ): Promise<"known" | "ok" | "declined" | "failed"> {
   const known = await control.run(
     `ssh-keygen -F ${shQuote(`[127.0.0.1]:${port}`)} -f "$HOME/.ssh/known_hosts" >/dev/null 2>&1\n`,
-    { step: `Looking for ${worker.name}'s host key on the control node` },
+    { step: `Looking for ${worker.name}'s host key on the control node`, mayFail: true },
   );
   if (known.code === 0) {
     asker.say(`The control node knows ${worker.name}'s host key (as [127.0.0.1]:${port}) already.`);

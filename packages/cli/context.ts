@@ -96,6 +96,12 @@ export interface ExecOptions {
   usualMs?: number;
   /** What it waits for, for that line ("homelab to answer over SSH"). */
   waitingFor?: string;
+  /**
+   * A non-zero exit is an answer, not a failure ("no such file" for a
+   * probe): the step isn't marked failed for it, unless `ssh` or `scp`
+   * itself failed (exit code 255).
+   */
+  mayFail?: boolean;
 }
 
 /** The terminal `board attach` shows an agent's terminal in. */

@@ -375,7 +375,7 @@ describe("board nodes add --tunnel", () => {
       "Looking at the control node homelab…",
       "Looking at the worker this machine…",
       "Changing ~/.bashrc on this machine…",
-      "Copying board on this machine…",
+      "Copying board to ~/.local/bin/board on this machine…",
       "Looking at the worker this machine…",
       "Setting git's identity on this machine…",
       "Checking what agent runs need on this machine…",

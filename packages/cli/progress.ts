@@ -10,7 +10,7 @@
  * time it took) only when the step took a second or more. A step that takes
  * longer than it usually does says so, and what it waits for.
  */
-import type { CliContext, Exec, ExecOptions } from "./context.ts";
+import type { CliContext, Exec, ExecOptions, ExecResult } from "./context.ts";
 
 /** A terminal to draw the spinner on (standard error, when it is one). */
 export interface ProgressTerminal {
@@ -22,7 +22,7 @@ export interface ProgressTerminal {
   onInterrupt?(handler: () => void): () => void;
 }
 
-export interface StepOptions {
+export interface StepOptions<T = unknown> {
   /** How long the step usually takes, in ms; after that it says it is still waiting. */
   usualMs?: number;
   /** What it waits for, for that line ("homelab to answer over SSH"). */
@@ -32,6 +32,11 @@ export interface StepOptions {
    * host key): its line is printed, but no spinner is drawn over it.
    */
   interactive?: boolean;
+  /**
+   * Whether what `fn` resolved with is a failure (a program's non-zero
+   * exit), for a step that reports failure as a value, not by throwing.
+   */
+  failed?: (result: T) => boolean;
 }
 
 const FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -59,7 +64,7 @@ export class Progress {
    * Runs `fn` as the step `label` ("Copying board-engine to homelab").
    * A step inside another is part of it and says nothing of its own.
    */
-  async step<T>(label: string, fn: () => Promise<T>, options: StepOptions = {}): Promise<T> {
+  async step<T>(label: string, fn: () => Promise<T>, options: StepOptions<T> = {}): Promise<T> {
     if (this.depth > 0) return fn();
     this.depth++;
     const started = this.now();
@@ -90,7 +95,9 @@ export class Progress {
     }
     let failed = false;
     try {
-      return await fn();
+      const result = await fn();
+      failed = options.failed?.(result) ?? false;
+      return result;
     } catch (error) {
       failed = true;
       throw error;
@@ -105,6 +112,9 @@ export class Progress {
         // A step that failed keeps its line, marked, whatever it took.
         if (failed) this.terminal?.write(`${label}… failed (${seconds(took)})\n`);
         else if (took >= KEEP_AFTER_MS) this.terminal?.write(`${label}… (${seconds(took)})\n`);
+      } else if (failed && this.terminal) {
+        // A step that asked the person has its line already; its failure gets one too.
+        this.terminal.write(`${label}… failed (${seconds(this.now() - started)})\n`);
       }
     }
   }
@@ -177,8 +187,19 @@ export function execWithProgress(exec: Exec, progress: Progress): Exec {
       ...(options.usualMs !== undefined ? { usualMs: options.usualMs } : { usualMs: step.usualMs }),
       ...(step.waitingFor !== undefined ? { waitingFor: step.waitingFor } : {}),
       ...(options.interactive ? { interactive: true } : {}),
+      failed: (result: ExecResult) => failedRun(argv, options, result),
     });
   };
+}
+
+/**
+ * Whether a run failed: a non-zero exit, unless the caller takes one as an
+ * answer (`mayFail`); `ssh`'s and `scp`'s own failure (255) always is.
+ */
+function failedRun(argv: readonly string[], options: ExecOptions, result: ExecResult): boolean {
+  if (result.code === 0) return false;
+  if (!options.mayFail) return true;
+  return (argv[0] === "ssh" || argv[0] === "scp") && result.code === 255;
 }
 
 interface ExecStep {
