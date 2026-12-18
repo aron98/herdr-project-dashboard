@@ -7,7 +7,6 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { access, appendFile, chmod, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import {
-  accountPool,
   BUILTIN_PROFILES,
   type ChosenMoves,
   checkChosenMoves,
@@ -27,7 +26,6 @@ import {
   type Project,
   type ProjectConfig,
   ProjectConfigSchema,
-  profilePoolProblems,
   type Review,
   ReviewSchema,
   type Run,
@@ -68,6 +66,7 @@ import {
   loadScheduleFile,
   loadTicketFile,
   problem,
+  projectPoolIssues,
   type StoreProblem,
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
@@ -1533,23 +1532,21 @@ export class Store {
   }
 
   /**
-   * Checks the project's own profiles against the global account pool
-   * (§7.11), as the global config's are: a routed profile with `--model` or
-   * `--effort` in `argv`, one no account fits, or an `effort` an account it
-   * could be routed to refuses. Throws a {@link StoreValidationError}.
+   * Checks the project's settings against the global account pool (§7.11),
+   * as the global config's are: its own profiles (a routed profile with
+   * `--model` or `--effort` in `argv`, one no account fits, or an `effort`
+   * an account it could be routed to refuses), and its effective `[review]
+   * model_family`, which the pool must be able to meet. Throws a
+   * {@link StoreValidationError}.
    */
   private checkPoolProfiles(
     settings: ProjectConfig,
     global: GlobalConfig | undefined = this.loadOptions.global,
   ): void {
-    const pool = global ? accountPool(global) : undefined;
-    if (pool === undefined) return;
-    const problems = Object.entries(settings.agents ?? {}).flatMap(([name, profile]) =>
-      profilePoolProblems(pool, name, profile).map((p) => ({
-        field: ["agents", name, ...p.path].join("."),
-        message: p.message,
-      })),
-    );
+    const problems = projectPoolIssues(settings, global).map((p) => ({
+      field: p.path,
+      message: p.message,
+    }));
     if (problems.length > 0) {
       throw new StoreValidationError(
         "invalid_settings",

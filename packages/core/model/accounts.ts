@@ -230,6 +230,26 @@ export function profileMisfit(account: Account, profile: PoolProfile): string | 
   return undefined;
 }
 
+/** Whether `account` has an entry for `tier` that its `models` allow (§7.11). */
+function takesTier(pool: AccountPool, account: Account, tier: Tier): boolean {
+  const entry = pool.tiers[tier]?.[account.provider];
+  return entry !== undefined && (account.models?.includes(entry.model) ?? true);
+}
+
+/**
+ * Why a review policy can never be met by the pool (§8.1); `undefined` when
+ * it can: `model_family = "different"` with accounts of one family.
+ */
+export function modelFamilyProblem(
+  pool: AccountPool,
+  policy: ModelFamilyPolicy | undefined,
+): string | undefined {
+  if (policy !== "different") return undefined;
+  const families = new Set(pool.accounts.map(({ account }) => accountFamily(account)));
+  if (families.size >= 2) return undefined;
+  return `model_family = "different" needs accounts of two families; the pool has only ${[...families].join(", ") || "no accounts"} (§8.1)`;
+}
+
 export interface PoolProblem {
   path: (string | number)[];
   message: string;
@@ -238,13 +258,16 @@ export interface PoolProblem {
 /**
  * What is wrong with a profile in the pool (§7.11): a routed profile (no
  * `model`) with `--model` or `--effort` in its `argv`; no account of the
- * pool that could take its runs; or an `effort` that the harness of an
- * account it could be routed to refuses. Paths are relative to the profile.
+ * pool that could take its runs (for a `builtin` one, the message says to
+ * redefine it); for a routed profile, a tier that accounts take but none
+ * that fits the profile; or an `effort` that the harness of an account it
+ * could be routed to refuses. Paths are relative to the profile.
  */
 export function profilePoolProblems(
   pool: AccountPool,
   name: string,
   profile: PoolProfile,
+  options: { builtin?: boolean } = {},
 ): PoolProblem[] {
   const problems: PoolProblem[] = [];
   if (profile.model === undefined) {
@@ -264,11 +287,30 @@ export function profilePoolProblems(
     const why = pool.accounts
       .map(({ name: account, account: a }) => `${account}: ${profileMisfit(a, profile)}`)
       .join("; ");
+    // A built-in profile is checked whether or not a workflow uses it, so
+    // the message says how to make the pool's accounts fit it.
+    const fix = options.builtin
+      ? `; ${name} is a built-in profile (Claude Code, sandbox = "none"): redefine [agents.${name}] ` +
+        "with a sandbox and harness the pool's accounts fit"
+      : "";
     problems.push({
       path: [],
-      message: `no account of the pool fits profile ${name} (${why}) (§7.11)`,
+      message: `no account of the pool fits profile ${name} (${why})${fix} (§7.11)`,
     });
     return problems;
+  }
+  if (profile.model === undefined) {
+    for (const tier of TIERS) {
+      // A tier no account takes at all is the pool's problem ({@link poolProblems}).
+      if (!pool.accounts.some(({ account }) => takesTier(pool, account, tier))) continue;
+      if (fitting.some(({ account }) => takesTier(pool, account, tier))) continue;
+      problems.push({
+        path: [],
+        message:
+          `no account that fits profile ${name} can take the tier ${tier}: ` +
+          `[tiers.${tier}] has no entry their models allow for ${[...new Set(fitting.map(({ account }) => account.provider))].join(", ")} (§7.11)`,
+      });
+    }
   }
   if (profile.model === undefined && profile.effort !== undefined) {
     for (const { name: account, account: a } of fitting) {
@@ -293,6 +335,8 @@ export interface PoolConfig {
   review?: { model_family?: ModelFamilyPolicy | undefined } | undefined;
   /** The profiles to check against the pool, built-in ones included. */
   profiles?: Record<string, PoolProfile> | undefined;
+  /** Which of `profiles` are built-in ones the config doesn't replace. */
+  builtins?: readonly string[] | undefined;
 }
 
 /**
@@ -340,11 +384,7 @@ export function poolProblems(config: PoolConfig): PoolProblem[] {
         }
       }
     }
-    const takes = pool.accounts.some(({ account }) => {
-      const entry = tiers[tier]?.[account.provider];
-      return entry !== undefined && (account.models?.includes(entry.model) ?? true);
-    });
-    if (!takes) {
+    if (!pool.accounts.some(({ account }) => takesTier(pool, account, tier))) {
       problems.push({
         path: ["tiers", tier],
         message:
@@ -354,20 +394,46 @@ export function poolProblems(config: PoolConfig): PoolProblem[] {
     }
   }
 
-  if (config.review?.model_family === "different") {
-    const families = new Set(pool.accounts.map(({ account }) => accountFamily(account)));
-    if (families.size < 2) {
-      problems.push({
-        path: ["review", "model_family"],
-        message: `model_family = "different" needs accounts of two families; the pool has only ${[...families].join(", ")} (§8.1)`,
-      });
+  const family = modelFamilyProblem(pool, config.review?.model_family);
+  if (family !== undefined) problems.push({ path: ["review", "model_family"], message: family });
+
+  const builtins = new Set(config.builtins ?? []);
+  for (const [name, profile] of Object.entries(config.profiles ?? {})) {
+    for (const p of profilePoolProblems(pool, name, profile, { builtin: builtins.has(name) })) {
+      problems.push({ path: ["agents", name, ...p.path], message: p.message });
     }
   }
+  return problems;
+}
 
-  for (const [name, profile] of Object.entries(config.profiles ?? {})) {
+/** What {@link projectPoolProblems} reads of a project's settings (§12.2). */
+export interface ProjectPoolSettings {
+  agents?: Record<string, PoolProfile> | undefined;
+  review?: { model_family?: ModelFamilyPolicy | undefined } | undefined;
+}
+
+/**
+ * What is wrong with a project's settings in the global pool (§7.11, §12.2):
+ * its own profiles' problems ({@link profilePoolProblems}), and its
+ * effective `[review] model_family` (its own, else the global one) that the
+ * pool can never meet ({@link modelFamilyProblem}). Paths are relative to
+ * `project.toml`.
+ */
+export function projectPoolProblems(
+  pool: AccountPool,
+  settings: ProjectPoolSettings,
+  globalReview?: { model_family?: ModelFamilyPolicy | undefined } | undefined,
+): PoolProblem[] {
+  const problems: PoolProblem[] = [];
+  for (const [name, profile] of Object.entries(settings.agents ?? {})) {
     for (const p of profilePoolProblems(pool, name, profile)) {
       problems.push({ path: ["agents", name, ...p.path], message: p.message });
     }
   }
+  const family = modelFamilyProblem(
+    pool,
+    settings.review?.model_family ?? globalReview?.model_family,
+  );
+  if (family !== undefined) problems.push({ path: ["review", "model_family"], message: family });
   return problems;
 }

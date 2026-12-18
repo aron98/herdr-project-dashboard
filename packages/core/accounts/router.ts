@@ -33,9 +33,8 @@ export const TIER_LABEL_PREFIX = "tier:";
 export const SIZE_SMALL_LABEL = "size:small";
 export const SIZE_LARGE_LABEL = "size:large";
 
-/** The tier of planning runs, and of chat runs (§7.11, §9.3). */
+/** The tier of planning runs (§7.11). */
 export const PLAN_TIER: Tier = "strong";
-export const CHAT_TIER: Tier = "standard";
 
 function shift(tier: Tier, steps: number): Tier {
   const index = Math.min(TIERS.length - 1, Math.max(0, TIERS.indexOf(tier) + steps));
@@ -43,7 +42,8 @@ function shift(tier: Tier, steps: number): Tier {
 }
 
 /**
- * A ticket's tier (§7.11): the first `tier:<name>` label naming a tier, else
+ * A ticket's tier (§7.11): the first `tier:<name>` label naming a tier (a
+ * `tier:` label naming none, such as `tier:huge`, is ignored), else
  * from its `risk` (`low` gives `light`, `med` or none `standard`, `high`
  * `strong`); then `size:small` lowers it one step and `size:large` raises it
  * one; then `raises` (the ticket's rejected reviews and requested changes,
@@ -81,7 +81,9 @@ export function tierRaises(
 /**
  * A run's tier (§7.11): implementation (and rework) runs take the ticket's
  * tier with its raises, review runs the ticket's without them (so every
- * round is reviewed alike), planning runs {@link PLAN_TIER}.
+ * round is reviewed alike), planning runs {@link PLAN_TIER}. Planning runs
+ * are the only kind of run without a ticket; chat runs (§9.3), which take
+ * `standard`, aren't a {@link RunKind} yet, and need a case here once they are.
  */
 export function runTier(
   kind: RunKind,
@@ -228,7 +230,8 @@ function choose(name: string, account: Account, request: RouteRequest): Choice {
 
 /**
  * Narrows the accounts that fit a review run to those of another family than
- * the code's (§7.11): outside every family that wrote it; when none is, outside
+ * the code's (§7.11): outside every family that wrote it; when no account
+ * that fits the run (tier, `models`, sandbox; whatever its marks) is, outside
  * the latest run's family; when that is unknown, any.
  */
 function otherFamilies<T extends { account: Account }>(

@@ -272,7 +272,14 @@ export const GlobalConfigSchema = z
     tiers: TiersSchema.optional(),
   })
   .superRefine((config, ctx) => {
-    for (const problem of poolProblems({ ...config, profiles: poolProfiles(config.agents) })) {
+    const builtins = Object.keys(BUILTIN_AGENT_PROFILES).filter(
+      (name) => !Object.hasOwn(config.agents ?? {}, name),
+    );
+    for (const problem of poolProblems({
+      ...config,
+      profiles: poolProfiles(config.agents),
+      builtins,
+    })) {
       ctx.addIssue({ code: "custom", message: problem.message, path: problem.path });
     }
     if (Boolean(config.tls_cert) !== Boolean(config.tls_key)) {

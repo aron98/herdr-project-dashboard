@@ -15,6 +15,7 @@ import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { AccountsExhaustedError } from "./accounts.ts";
 import { restartRun } from "./actions.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
 import { integrateOptions } from "./integrate.ts";
@@ -231,7 +232,11 @@ export class Dispatcher {
         });
         await this.raiseWaiting(project, waiting);
         if (!next) break;
-        const result = await startReworkRun(this.startOptions(), project, next);
+        const result = await this.startPlanned(() =>
+          startReworkRun(this.startOptions(), project, next),
+        );
+        // No account fits it any more: it stays where it is, as when planned so.
+        if (result === undefined) continue;
         results.push(result);
         if (result.started) this.track(result.delivered);
         else if ("error" in result)
@@ -246,8 +251,11 @@ export class Dispatcher {
           ...this.accounts(),
           now: this.now(),
         });
-        if (!plan.next) break;
-        const result = await startRun(this.startOptions(), project, plan.next);
+        const next = plan.next;
+        if (!next) break;
+        const result = await this.startPlanned(() => startRun(this.startOptions(), project, next));
+        // No account fits it any more: it stays where it is, as when planned so.
+        if (result === undefined) continue;
         results.push(result);
         if (result.started) this.track(result.delivered);
         else if ("error" in result)
@@ -266,7 +274,11 @@ export class Dispatcher {
         });
         await this.raiseWaiting(project, waiting);
         if (!next) break;
-        const result = await startReviewRun(this.startOptions(), project, next);
+        const result = await this.startPlanned(() =>
+          startReviewRun(this.startOptions(), project, next),
+        );
+        // No account fits it any more: it stays where it is, as when planned so.
+        if (result === undefined) continue;
         results.push(result);
         if (result.started) this.track(result.delivered);
         else if ("error" in result)
@@ -321,6 +333,24 @@ export class Dispatcher {
     } catch (error) {
       this.onError(error);
       return undefined;
+    }
+  }
+
+  /**
+   * Starts a planned run; `undefined` when no account fits it any more
+   * (§7.11). The marks and the time are read again at the start, so an
+   * account marked since the plan leaves the ticket ready (or the review or
+   * rework waiting), as if the plan had passed over it, rather than being an
+   * engine error. Nothing is recorded for it.
+   */
+  private async startPlanned(
+    start: () => Promise<StartRunResult>,
+  ): Promise<StartRunResult | undefined> {
+    try {
+      return await start();
+    } catch (error) {
+      if (error instanceof AccountsExhaustedError) return undefined;
+      throw error;
     }
   }
 

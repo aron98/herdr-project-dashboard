@@ -273,6 +273,33 @@ describe("implementation runs on the pool (§7.11)", () => {
     expect(result?.run).toMatchObject({ account: "company", state: "working" });
   });
 
+  test("an account marked between planning and starting leaves the ticket ready, without an error", async () => {
+    await open({ "DASH-1": [] });
+    const runtime = fakeRuntime();
+    // A pass reads the marks for the rework plan, then the dispatch plan,
+    // then once more as the run starts: from that read on, every account
+    // that fits is marked.
+    let reads = 0;
+    const accountMarks = () => (++reads >= 3 ? marked("company", "personal") : []);
+    const errors: unknown[] = [];
+    const results = await new Dispatcher({
+      store,
+      runtime,
+      nodes: new NodesService(topology, runtime, { now: () => NOW }),
+      configDir,
+      engineUrl: URL,
+      now: () => NOW,
+      onError: (error) => errors.push(error),
+      delivery: { timeoutMs: 200 },
+      accountMarks,
+    }).pass();
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(errors).toEqual([]);
+    expect(results).toEqual([]);
+    expect(store.runs()).toEqual([]);
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("refined");
+  });
+
   test("startRun throws accounts_exhausted and records nothing when no account fits", async () => {
     await open({ "DASH-1": [] });
     const runtime = fakeRuntime();
@@ -476,6 +503,65 @@ describe("without an account pool", () => {
     expect(result?.run.model).toBeUndefined();
     expect(runtime.callsOf("start")[0]?.argv[0]).toBe("claude");
     expect(runtime.callsOf("start")[0]?.argv).not.toContain("--model");
+  });
+});
+
+describe("a project's review policy against the pool (§7.11, §8.1)", () => {
+  /** The pool with one family only. */
+  const ONE_FAMILY = GlobalConfigSchema.parse({
+    ...POOL,
+    accounts: { company: POOL.accounts?.company },
+    pool: { order: ["company"] },
+  });
+
+  test('a project.toml with model_family = "different" is reported when loaded', async () => {
+    await mkdir(join(dir, "projects/dash"), { recursive: true });
+    await writeFile(
+      join(dir, "projects/dash/project.toml"),
+      'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\n\n[review]\nmodel_family = "different"\n',
+    );
+    store = await Store.open({ dataDir: dir, global: ONE_FAMILY, watch: false });
+    expect(store.problems()).toContainEqual({
+      path: "projects/dash/project.toml",
+      field: "review.model_family",
+      message: expect.stringContaining("two families"),
+    });
+    // The project still loads; its reviews wait.
+    expect(store.project("dash")).toBeDefined();
+  });
+
+  test("writing it to the project's settings is refused", async () => {
+    await open({}, ONE_FAMILY);
+    const error = await store
+      .writeProjectSettings(
+        "dash",
+        (settings) => ({ ...settings, review: { model_family: "different" } }),
+        "human",
+      )
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "invalid_settings",
+      problems: [
+        { field: "review.model_family", message: expect.stringContaining("two families") },
+      ],
+    });
+    expect(store.project("dash")?.review).toBeUndefined();
+  });
+
+  test("a global config that leaves the project's policy one family is refused", async () => {
+    await open({});
+    await store.writeProjectSettings(
+      "dash",
+      (settings) => ({ ...settings, review: { model_family: "different" } }),
+      "human",
+    );
+    expect(store.workflowProblemsWith(POOL)).toEqual([]);
+    expect(store.workflowProblemsWith(ONE_FAMILY)).toEqual([
+      {
+        field: "review.model_family",
+        message: expect.stringMatching(/^project dash: model_family = "different" needs/),
+      },
+    ]);
   });
 });
 

@@ -4,6 +4,7 @@ import {
   accountPool,
   envNameProblem,
   profilePoolProblems,
+  projectPoolProblems,
   routedModel,
   sandboxMisfit,
 } from "./accounts.ts";
@@ -191,6 +192,54 @@ describe("the account pool in the global config", () => {
       message: expect.stringContaining("openai-api: its harness is opencode"),
     });
   });
+
+  test("a built-in profile no account fits says to redefine it", () => {
+    const accounts = { "openai-api": poolExample.accounts["openai-api"] };
+    const config = { ...poolExample, accounts, pool: { order: ["openai-api"] } };
+    for (const name of ["implementer", "reviewer", "planner"]) {
+      expect(problems(config)).toContainEqual({
+        path: `agents.${name}`,
+        message: expect.stringContaining(`${name} is a built-in profile`),
+      });
+      expect(problems(config)).toContainEqual({
+        path: `agents.${name}`,
+        message: expect.stringContaining(`redefine [agents.${name}]`),
+      });
+    }
+    // Redefined to fit, the built-ins are fine; a profile of the config's own
+    // isn't told it is built-in.
+    const omac = { argv: ["opencode"], sandbox: "omac" };
+    const agents = {
+      implementer: omac,
+      reviewer: omac,
+      planner: omac,
+      coder: { argv: ["claude"] },
+    };
+    const result = problems({ ...config, agents });
+    expect(result.map((p) => p.path)).toEqual(["agents.coder"]);
+    expect(result[0]?.message).not.toContain("built-in");
+  });
+
+  test("a routed profile needs an account that fits it for every tier", () => {
+    // Only openai-api takes strong; it doesn't fit the built-ins (no sandbox).
+    const tiers = {
+      ...poolExample.tiers,
+      strong: { openai: poolExample.tiers.strong.openai },
+    };
+    expect(problems({ ...poolExample, tiers })).toContainEqual({
+      path: "agents.implementer",
+      message: expect.stringContaining(
+        "no account that fits profile implementer can take the tier strong",
+      ),
+    });
+    // A pinned profile isn't routed by tier.
+    const agents = {
+      implementer: { argv: ["claude"], model: "claude-opus-5-5" },
+      reviewer: { argv: ["claude"], model: "claude-opus-5-5" },
+      planner: { argv: ["claude"], model: "claude-opus-5-5" },
+    };
+    expect(problems({ ...poolExample, tiers, agents })).toEqual([]);
+  });
 });
 
 describe("sandboxMisfit and profilePoolProblems", () => {
@@ -220,5 +269,42 @@ describe("sandboxMisfit and profilePoolProblems", () => {
       profilePoolProblems(pool, "pinned", { argv: ["codex"], sandbox: "none", model: "a" })[0]
         ?.message,
     ).toContain("no account of the pool fits profile pinned");
+  });
+});
+
+describe("projectPoolProblems", () => {
+  const pool = accountPool(
+    GlobalConfigSchema.parse({
+      ...poolExample,
+      accounts: { company: poolExample.accounts.company },
+      pool: { order: ["company"] },
+    }),
+  );
+  if (!pool) throw new Error("no pool");
+
+  test('a project\'s own model_family = "different" with accounts of one family', () => {
+    expect(projectPoolProblems(pool, { review: { model_family: "different" } })).toEqual([
+      { path: ["review", "model_family"], message: expect.stringContaining("two families") },
+    ]);
+    expect(projectPoolProblems(pool, { review: { model_family: "any" } })).toEqual([]);
+  });
+
+  test("the effective policy: the project's own, else the global one", () => {
+    const different = { model_family: "different" as const };
+    expect(projectPoolProblems(pool, {}, different)).toHaveLength(1);
+    expect(projectPoolProblems(pool, { review: { model_family: "any" } }, different)).toEqual([]);
+  });
+
+  test("the project's own profiles, with paths into project.toml", () => {
+    expect(
+      projectPoolProblems(pool, {
+        agents: { coder: { argv: ["opencode"], sandbox: "omac", model: "openai/x" } },
+      }),
+    ).toEqual([
+      {
+        path: ["agents", "coder"],
+        message: expect.stringContaining("no account of the pool fits"),
+      },
+    ]);
   });
 });

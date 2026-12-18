@@ -276,6 +276,23 @@ describe("route", () => {
       });
     });
 
+    test("an account of another family that can't take the run doesn't stop the fallback", () => {
+      // openai-api is outside both families, but runs no model without a
+      // sandbox: only accounts that fit the run count, so the latest family
+      // alone (google) is avoided and company takes the review.
+      const families = { all: ["anthropic", "google"], latest: "google" };
+      expect(
+        route(request({ profile: claudeNone, modelFamily: "different", families })),
+      ).toMatchObject({ ok: true, account: "company" });
+    });
+
+    test("a marked account of another family still counts: the review waits for it", () => {
+      const marks = [{ account: "openai-api", until: LATER }];
+      expect(
+        route(review({ all: ["anthropic", "google"], latest: "google" }, marks)),
+      ).toMatchObject({ ok: false, waiting: true, until: LATER });
+    });
+
     test("any account fits when the families are unknown", () => {
       expect(route(review({ all: [], latest: undefined }))).toMatchObject({ account: "company" });
     });
@@ -482,15 +499,25 @@ function familyOf(account: Account): string {
   return account.family ?? account.provider;
 }
 
-/** The accounts §7.11 lets the request use, in pool order, before marks. */
+/**
+ * The accounts §7.11 lets the request use, in pool order, before marks,
+ * following its text: an account "could take the run" when it fits its tier
+ * (or pinned model), its `models` and its sandbox, whatever its marks.
+ */
 function eligible(request: RouteRequest): { name: string; account: Account }[] {
-  const fit = request.pool.accounts.filter(({ account }) => expectedChoice(account, request));
+  const couldTake = request.pool.accounts.filter(({ account }) => expectedChoice(account, request));
   const families = request.families;
-  if (request.modelFamily !== "different" || !families) return fit;
-  const outsideAll = fit.filter(({ account }) => !families.all.includes(familyOf(account)));
-  if (outsideAll.length > 0) return outsideAll;
-  if (families.latest === undefined) return fit;
-  return fit.filter(({ account }) => familyOf(account) !== families.latest);
+  // "any" (the default), or not a review: no family is avoided.
+  if (request.modelFamily !== "different" || !families) return couldTake;
+  // "When no account that could take the run lies outside all of them, only
+  // the latest implementation run's family is avoided; when that family is
+  // unknown too, or there is no implementation run, any account fits."
+  const liesOutsideAll = couldTake.some(({ account }) => !families.all.includes(familyOf(account)));
+  let avoided: readonly string[];
+  if (liesOutsideAll) avoided = families.all;
+  else if (families.latest !== undefined) avoided = [families.latest];
+  else avoided = [];
+  return couldTake.filter(({ account }) => !avoided.includes(familyOf(account)));
 }
 
 function available(name: string, marks: readonly AccountMark[]): boolean {

@@ -2989,7 +2989,8 @@ OpenCode takes (`none`, `minimal`), or a `#variant`, is rejected for a
 provider that has a `claude` account. An account's `models` lists models as
 the tiers name them. Moving a run to an account of another provider keeps
 its tier and takes that provider's entry. A ticket's tier is:
-1. the first `tier:<name>` label on the ticket, if any; otherwise
+1. the first `tier:<name>` label on the ticket that names a tier, if any (a
+   `tier:` label naming none, such as `tier:huge`, is ignored); otherwise
 2. from its `risk`: `low` gives `light`, `med` (or none) `standard`, `high`
    `strong`;
 3. then a `size:small` label lowers it one tier, a `size:large` label raises
@@ -3036,11 +3037,14 @@ It returns the first account in `[pool] order` that:
   both `anthropic` and `openai` are avoided, since both wrote the branch. A
   run without an `account` (it started before the pool was configured, or
   the person implemented after a take over), or whose account is no longer
-  in the pool, adds no family. When no account of the pool lies outside all
-  of them, only the latest implementation run's family is avoided, so a
-  review never waits for an account that can't exist; when that family is
-  unknown too, or there is no implementation run, any account fits, as with
-  `"any"`.
+  in the pool, adds no family. When no account that could take the run
+  (one that has the tier's entry, or takes the pinned model, and fits the
+  profile's sandbox, as above, whatever its marks) lies outside
+  all of them, only the latest implementation run's family is avoided, so a
+  review never waits for an account that can't exist; an account of another
+  family that can't take this tier or sandbox doesn't count. When that
+  family is unknown too, or there is no implementation run, any account
+  fits, as with `"any"`.
 
 With the account comes the run's model and effort. The run's command is the
 profile's `argv` when its harness is the account's, and otherwise the
@@ -3061,7 +3065,19 @@ earliest time one of the accounts that would fit is available again. A run
 that no account could ever take (for example `model_family = "different"`
 with accounts of one family, or a tier with no entry for any provider) is a
 configuration error: config validation and `board doctor` report it, and
-the item says "no account fits" with the reason.
+the item says "no account fits" with the reason. Config validation checks
+against the pool, when the global config or a project's settings are
+written (and reports it when it loads them): the global `[review]
+model_family` and each project's effective one (its own, else the global
+one); and every profile (the global config's, each project's own, and the
+built-in `implementer`, `reviewer` and `planner` the global config doesn't
+replace), each of which needs an account that fits it and, for a routed
+profile, an account that fits it for every tier that some account takes. A
+built-in profile is checked whether or not a workflow uses it, since it is
+the default; with a pool whose accounts don't fit it (for example only
+`opencode` accounts, or `claude` accounts whose `env` sets more than
+`CLAUDE_CONFIG_DIR`), the error says to redefine it under `[agents.<name>]`
+with a sandbox and harness they fit.
 
 **Usage limits.** Tracking is reactive: the engine doesn't count tokens; it
 notices when an agent says its account is out.
@@ -3608,7 +3624,7 @@ and `board permissions` list the sets (§13.3, §13.4).
   than the runs that wrote the code under review: `"different"` (the router
   skips accounts of every family whose implementation runs wrote the branch
   since the latest submitted review, falling back to the latest run's family
-  alone when the pool has nothing outside them all; a run without an account
+  alone when no account that could take the run lies outside them all; a run without an account
   adds no family, §7.11) or `"any"` (the default; the reviewer takes the
   first account that fits). Both are valid choices: a
   different family catches other mistakes, the same family keeps reviews

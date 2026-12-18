@@ -852,7 +852,6 @@ export const CARD_STATES = deepFreeze([
   "done",
   "cancelled"
 ]);
-export const CHAT_TIER = "standard";
 export const CLEANUP_TERMINALS = deepFreeze([
   "at_close",
   "with_worktrees"

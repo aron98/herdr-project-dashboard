@@ -6,6 +6,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import {
+  accountPool,
   BUILTIN_PROFILES,
   type FileIssue,
   type GlobalConfig,
@@ -13,9 +14,11 @@ import {
   type InvalidFile,
   loadWorkflow,
   type Project,
+  type ProjectConfig,
   parseProjectConfig,
   parseSchedule,
   parseTicket,
+  projectPoolProblems,
   type Schedule,
   type Ticket,
 } from "@herdr-board/core";
@@ -50,6 +53,24 @@ export interface LoadOptions {
   globalWorkflow?: string | null | undefined;
   /** Where the global `workflow.toml` is, for problems in it. */
   globalWorkflowPath?: string | undefined;
+}
+
+/**
+ * What is wrong with a project's settings in the global config's account
+ * pool (§7.11): its own profiles and its effective `[review] model_family`
+ * ({@link projectPoolProblems}), with dotted paths into `project.toml`.
+ * Empty without a pool.
+ */
+export function projectPoolIssues(
+  settings: Pick<ProjectConfig, "agents" | "review">,
+  global: GlobalConfig | undefined,
+): FileIssue[] {
+  const pool = global ? accountPool(global) : undefined;
+  if (pool === undefined) return [];
+  return projectPoolProblems(pool, settings, global?.review).map((p) => ({
+    path: p.path.join("."),
+    message: p.message,
+  }));
 }
 
 /** The global workflow's path in problems when {@link LoadOptions.globalWorkflowPath} isn't given. */
@@ -166,6 +187,10 @@ export async function loadProject(
     }
     return undefined;
   }
+
+  // Reported, but the project still loads: a run no account fits waits (§7.11).
+  const pool = projectPoolIssues(settings.value, options.global);
+  if (pool.length > 0) report(settingsPath, pool);
 
   const project: Project = { ...settings.value, slug, workflow: workflow.value };
   const prefix = project.key_prefix;
