@@ -6,7 +6,8 @@
  */
 import type { SettingInfo } from "@herdr-board/core";
 import { isSettingsTable, problemsOf, valueAt } from "@herdr-board/core/settings-editor";
-import { useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { useEffect, useState } from "preact/hooks";
 import { addedNames, Field, type SettingsEditor } from "./settings-editor.tsx";
 import { pathFor, sourceText } from "./settings-form.ts";
 
@@ -70,6 +71,8 @@ export function NamedTables({
           const edit = Object.hasOwn(editor.edits, unit) ? editor.edits[unit] : undefined;
           const removed = edit !== undefined && edit.value === undefined;
           const added = edit !== undefined && own === undefined && !removed;
+          // A profile the file doesn't set, copied whole by an edit (§12.5).
+          const copied = added && Object.hasOwn(inUse, n);
           const source = data.sources[unit] ?? (section === "nodes" ? "global" : undefined);
           const here = editor.file === "global" ? "config.toml" : "project.toml";
           return (
@@ -78,7 +81,7 @@ export function NamedTables({
               class={`table-item${removed ? " removed" : ""}`}
               data-testid={`${section}-${n}`}
             >
-              <details open={edit !== undefined || problemsOf(editor.problems, unit).length > 0}>
+              <Unfolding open={edit !== undefined || problemsOf(editor.problems, unit).length > 0}>
                 <summary>
                   <strong>{n}</strong>{" "}
                   <span class="muted">
@@ -100,6 +103,13 @@ export function NamedTables({
                   </p>
                 ) : (
                   <div class="fields">
+                    {copied && (
+                      <p class="muted" data-testid={`${section}-${n}-copy`}>
+                        Saving copies this {noun} whole into {here}. A setting cleared in the copy
+                        takes the value from {sourceText(source)} again; to leave it out of the
+                        copy, save the copy first, then clear the setting.
+                      </p>
+                    )}
                     {fields.map((info) => (
                       <Field
                         key={info.setting}
@@ -120,7 +130,7 @@ export function NamedTables({
                     )}
                   </div>
                 )}
-              </details>
+              </Unfolding>
             </li>
           );
         })}
@@ -141,6 +151,23 @@ export function NamedTables({
         )}
       </form>
     </>
+  );
+}
+
+/**
+ * A table's fold: it opens when it has an edit or a problem, and otherwise
+ * stays as the person left it, so it doesn't fold shut when an edit is
+ * taken back.
+ */
+function Unfolding({ open, children }: { open: boolean; children: ComponentChildren }) {
+  const [shown, setShown] = useState(open);
+  useEffect(() => {
+    if (open) setShown(true);
+  }, [open]);
+  return (
+    <details open={shown} onToggle={(event) => setShown(event.currentTarget.open)}>
+      {children}
+    </details>
   );
 }
 

@@ -7,6 +7,7 @@ import {
   editTomlReport,
   formatValue,
   type TomlTable,
+  tomlLines,
 } from "./toml-edit.ts";
 
 const CONFIG = `# Engine settings
@@ -262,5 +263,39 @@ describe("editTomlReport", () => {
       rewritten: false,
     });
     expect(editTomlReport("", { a: [{ x: 2 }] }).rewritten).toBe(false);
+  });
+});
+
+describe("tomlLines", () => {
+  test("names the line of each setting and table by its dotted path", () => {
+    const text = [
+      "# The project", // 1
+      'key_prefix = "WEB"', // 2
+      "", // 3
+      "[review]", // 4
+      "max_rounds = 3 # three", // 5
+      "", // 6
+      "[agents.helper]", // 7
+      "argv = [", // 8
+      '  "claude",', // 9
+      "]", // 10
+      'sandbox = "omac"', // 11
+      'cleanup.terminals = "never"', // 12
+      "",
+    ].join("\n");
+    expect(tomlLines(text)).toEqual({
+      key_prefix: 2,
+      review: 4,
+      "review.max_rounds": 5,
+      "agents.helper": 7,
+      "agents.helper.argv": 8,
+      "agents.helper.sandbox": 11,
+      "agents.helper.cleanup.terminals": 12,
+    });
+  });
+
+  test("is empty for text it can't read, and for no text", () => {
+    expect(tomlLines("[review\nmax_rounds = 1\n")).toEqual({});
+    expect(tomlLines("")).toEqual({});
   });
 });
