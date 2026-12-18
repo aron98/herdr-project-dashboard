@@ -236,18 +236,173 @@ function takesTier(pool: AccountPool, account: Account, tier: Tier): boolean {
   return entry !== undefined && (account.models?.includes(entry.model) ?? true);
 }
 
+/** An account that could take a run, whatever its marks, and what it would run. */
+export interface Candidate {
+  name: string;
+  account: Account;
+  model: string;
+  effort: string | undefined;
+}
+
+/** What {@link candidates} finds of each account: a candidate, or why it can't take the run. */
+export type Fit = ({ fits: true } & Candidate) | { fits: false; name: string; why: string };
+
 /**
- * Why a review policy can never be met by the pool (§8.1); `undefined` when
- * it can: `model_family = "different"` with accounts of one family.
+ * What each account of the pool, in `[pool] order`, would run for a run of
+ * `profile` at `tier`, whatever its marks (§7.11), or why it can't take it:
+ * it fits the profile's sandbox; for a pinned profile, has its harness and
+ * allows its model; for a routed one, has the tier's entry for its provider,
+ * allowed by its `models`; and its harness takes the model and effort. The
+ * router ({@link route}) and config validation both start from this, so they
+ * can't disagree on which accounts could take a run.
  */
-export function modelFamilyProblem(
+export function candidates(pool: AccountPool, profile: PoolProfile, tier: Tier): Fit[] {
+  return pool.accounts.map(({ name, account }): Fit => {
+    const misfit = profileMisfit(account, profile);
+    if (misfit !== undefined) return { fits: false, name, why: misfit };
+    let model: string;
+    let effort: string | undefined;
+    if (profile.model !== undefined) {
+      model = profile.model;
+      effort = profile.effort;
+    } else {
+      const entry = pool.tiers[tier]?.[account.provider];
+      if (entry === undefined) {
+        return { fits: false, name, why: `[tiers.${tier}] has no entry for ${account.provider}` };
+      }
+      if (account.models !== undefined && !account.models.includes(entry.model)) {
+        return { fits: false, name, why: `its models don't list ${entry.model}` };
+      }
+      model = routedModel(account, entry.model);
+      effort = entry.effort ?? profile.effort;
+    }
+    const problems = valueProblems(account.harness, model, effort);
+    if (problems.length > 0) {
+      return { fits: false, name, why: problems.map((p) => p.message).join("; ") };
+    }
+    return { fits: true, name, account, model, effort };
+  });
+}
+
+/** The model families that wrote the code a review run reviews (§7.11, §8.1). */
+export interface ReviewFamilies {
+  /**
+   * The families of the ticket's implementation runs started since its latest
+   * submitted review, or of all of them when none was submitted.
+   */
+  all: readonly string[];
+  /** The family of its latest implementation run; `undefined` when unknown. */
+  latest: string | undefined;
+}
+
+/**
+ * Narrows the candidates of a review run to those of another family than the
+ * code's (§7.11, §8.1), for `model_family = "different"`: those outside every
+ * family that wrote it; when none is, those outside the latest run's family
+ * (which may be none at all: then no account fits, and the review can't be
+ * routed); when that family is unknown, all of them. `avoided` is the
+ * families left out. With `"any"` (or no families), all of them.
+ */
+export function otherFamilies<T extends { account: Account }>(
+  fitting: readonly T[],
+  policy: ModelFamilyPolicy | undefined,
+  families: ReviewFamilies | undefined,
+): { accounts: readonly T[]; avoided: readonly string[] } {
+  if (policy !== "different" || families === undefined) {
+    return { accounts: fitting, avoided: [] };
+  }
+  const outside = (avoid: readonly string[]) =>
+    fitting.filter((f) => !avoid.includes(accountFamily(f.account)));
+  const all = outside(families.all);
+  if (all.length > 0) return { accounts: all, avoided: families.all };
+  if (families.latest === undefined) return { accounts: fitting, avoided: [] };
+  return { accounts: outside([families.latest]), avoided: [families.latest] };
+}
+
+/** A profile, by name, as {@link reviewPolicyProblems} reads it. */
+export interface NamedProfile {
+  name: string;
+  profile: PoolProfile;
+}
+
+/**
+ * The families whose accounts could run an implementation (rework and
+ * hand-offs included) with one of `implementers`, at any tier, whatever
+ * their marks (§7.11): the families a review run may have to avoid.
+ */
+export function implementationFamilies(
+  pool: AccountPool,
+  implementers: readonly PoolProfile[],
+): string[] {
+  const families = new Set<string>();
+  for (const profile of implementers) {
+    for (const tier of TIERS) {
+      for (const fit of candidates(pool, profile, tier)) {
+        if (fit.fits) families.add(accountFamily(fit.account));
+      }
+    }
+  }
+  return [...families].sort();
+}
+
+/**
+ * Why a review policy can't be met for some review the pool's runs could
+ * lead to (§7.11, §8.1); empty when it can. With `model_family =
+ * "different"`, for each review profile and tier, and each family an
+ * implementation could have run on ({@link implementationFamilies}) as the
+ * latest one, the router's own narrowing ({@link otherFamilies}) of the
+ * accounts that could take the review ({@link candidates}) must leave one:
+ * otherwise that review never starts. The code may have been written by
+ * every possible family, so each is avoided first; the router then falls
+ * back to the latest one alone, so a review profile needs, for each tier, an
+ * account of a family other than each implementation family. A profile or
+ * tier no account takes at all is reported elsewhere
+ * ({@link profilePoolProblems}, {@link poolProblems}), not here.
+ */
+export function reviewPolicyProblems(
   pool: AccountPool,
   policy: ModelFamilyPolicy | undefined,
-): string | undefined {
-  if (policy !== "different") return undefined;
-  const families = new Set(pool.accounts.map(({ account }) => accountFamily(account)));
-  if (families.size >= 2) return undefined;
-  return `model_family = "different" needs accounts of two families; the pool has only ${[...families].join(", ") || "no accounts"} (§8.1)`;
+  reviewers: readonly NamedProfile[],
+  implementers: readonly PoolProfile[],
+): string[] {
+  if (policy !== "different") return [];
+  const written = implementationFamilies(pool, implementers);
+  const problems: string[] = [];
+  for (const { name, profile } of reviewers) {
+    // A pinned profile's candidates are the same for every tier.
+    const tiers = profile.model === undefined ? TIERS : TIERS.slice(0, 1);
+    // By the latest family: the tiers it fails at, and the accounts that fit them.
+    const failing = new Map<string, { tiers: Tier[]; names: Set<string> }>();
+    for (const tier of tiers) {
+      const fitting = candidates(pool, profile, tier).filter(
+        (f): f is Extract<Fit, { fits: true }> => f.fits,
+      );
+      if (fitting.length === 0) continue;
+      for (const latest of written) {
+        const { accounts } = otherFamilies(fitting, policy, { all: written, latest });
+        if (accounts.length > 0) continue;
+        const entry = failing.get(latest) ?? { tiers: [], names: new Set<string>() };
+        entry.tiers.push(tier);
+        for (const f of fitting) entry.names.add(f.name);
+        failing.set(latest, entry);
+      }
+    }
+    if (failing.size > 0) {
+      const why = [...failing].map(([latest, { tiers: at, names }]) => {
+        const where =
+          profile.model === undefined
+            ? ` at the tier${at.length > 1 ? "s" : ""} ${at.join(", ")}`
+            : "";
+        return `after an implementation on ${latest}, every account that fits it${where} (${[...names].join(", ")}) is of that family`;
+      });
+      problems.push(
+        `model_family = "different" can't be met for reviews with profile ${name}: ${why.join("; ")}; ` +
+          `add an account of another family that fits ${name}, give ${name} a sandbox more accounts fit, ` +
+          `or set model_family = "any" (§7.11, §8.1)`,
+      );
+    }
+  }
+  return problems;
 }
 
 export interface PoolProblem {
@@ -324,6 +479,25 @@ export function profilePoolProblems(
       }
     }
   }
+  if (problems.length > 0) return problems;
+  // Whatever the checks above didn't name: the router's own test of an
+  // account ({@link candidates}) must leave one for every tier (once for a
+  // pinned profile), so validation and the router can't disagree.
+  const tiers =
+    profile.model === undefined
+      ? TIERS.filter((tier) => pool.accounts.some(({ account }) => takesTier(pool, account, tier)))
+      : TIERS.slice(0, 1);
+  for (const tier of tiers) {
+    const fits = candidates(pool, profile, tier);
+    if (fits.some((f) => f.fits)) continue;
+    const where = profile.model === undefined ? ` at the tier ${tier}` : "";
+    problems.push({
+      path: [],
+      message: `no account of the pool can run profile ${name}${where} (${fits
+        .map((f) => `${f.name}: ${f.fits ? "fits" : f.why}`)
+        .join("; ")}) (§7.11)`,
+    });
+  }
   return problems;
 }
 
@@ -337,14 +511,54 @@ export interface PoolConfig {
   profiles?: Record<string, PoolProfile> | undefined;
   /** Which of `profiles` are built-in ones the config doesn't replace. */
   builtins?: readonly string[] | undefined;
+  /**
+   * The profiles of `profiles` that run implementations and reviews, for the
+   * review policy ({@link reviewPolicyProblems}); the default workflow's
+   * `implementer` and `reviewer` by default (§6.4).
+   */
+  roles?: WorkflowRoles | undefined;
+}
+
+/** The profiles a workflow's runs use, by name: for implementation (and rework) and for review. */
+export interface WorkflowRoles {
+  implementers: readonly string[];
+  reviewers: readonly string[];
+}
+
+/** The default workflow's roles (§6.4): `implementer` implements, `reviewer` reviews. */
+export const DEFAULT_ROLES: WorkflowRoles = {
+  implementers: ["implementer"],
+  reviewers: ["reviewer"],
+};
+
+/**
+ * {@link reviewPolicyProblems} for the profiles `roles` names in `profiles`
+ * (a name `profiles` lacks is the workflow's problem, not the pool's).
+ */
+function rolePolicyProblems(
+  pool: AccountPool,
+  policy: ModelFamilyPolicy | undefined,
+  profiles: Readonly<Record<string, PoolProfile>>,
+  roles: WorkflowRoles,
+): string[] {
+  const named = (names: readonly string[]): NamedProfile[] =>
+    [...new Set(names)]
+      .filter((name) => Object.hasOwn(profiles, name))
+      .map((name) => ({ name, profile: profiles[name] as PoolProfile }));
+  return reviewPolicyProblems(
+    pool,
+    policy,
+    named(roles.reviewers),
+    named(roles.implementers).map((p) => p.profile),
+  );
 }
 
 /**
  * What is wrong with the account pool of the global config (§7.11): an
  * order that doesn't list every account exactly once; a tier entry a
  * harness of its provider's accounts refuses; a tier no account can take;
- * `model_family = "different"` with accounts of one family; and the
- * profiles' problems ({@link profilePoolProblems}). Paths are relative to
+ * a `model_family = "different"` that some review of the roles' profiles
+ * can't meet ({@link reviewPolicyProblems}); and the profiles' problems ({@link profilePoolProblems}). Paths are relative to
  * the global config.
  */
 export function poolProblems(config: PoolConfig): PoolProblem[] {
@@ -394,8 +608,14 @@ export function poolProblems(config: PoolConfig): PoolProblem[] {
     }
   }
 
-  const family = modelFamilyProblem(pool, config.review?.model_family);
-  if (family !== undefined) problems.push({ path: ["review", "model_family"], message: family });
+  for (const message of rolePolicyProblems(
+    pool,
+    config.review?.model_family,
+    config.profiles ?? {},
+    config.roles ?? DEFAULT_ROLES,
+  )) {
+    problems.push({ path: ["review", "model_family"], message });
+  }
 
   const builtins = new Set(config.builtins ?? []);
   for (const [name, profile] of Object.entries(config.profiles ?? {})) {
@@ -412,17 +632,27 @@ export interface ProjectPoolSettings {
   review?: { model_family?: ModelFamilyPolicy | undefined } | undefined;
 }
 
+/** What {@link projectPoolProblems} reads besides the project's settings. */
+export interface ProjectPoolContext {
+  /** The global `[review]`, whose `model_family` applies when the project sets none. */
+  globalReview?: { model_family?: ModelFamilyPolicy | undefined } | undefined;
+  /** The global config's profiles, built-in ones included, which the project's own replace. */
+  globalProfiles?: Readonly<Record<string, PoolProfile>> | undefined;
+  /** The profiles the project's effective workflow runs; {@link DEFAULT_ROLES} by default. */
+  roles?: WorkflowRoles | undefined;
+}
+
 /**
  * What is wrong with a project's settings in the global pool (§7.11, §12.2):
  * its own profiles' problems ({@link profilePoolProblems}), and its
- * effective `[review] model_family` (its own, else the global one) that the
- * pool can never meet ({@link modelFamilyProblem}). Paths are relative to
- * `project.toml`.
+ * effective `[review] model_family` (its own, else the global one) that some
+ * review of its workflow's profiles (its own, else the global ones) can't
+ * meet ({@link reviewPolicyProblems}). Paths are relative to `project.toml`.
  */
 export function projectPoolProblems(
   pool: AccountPool,
   settings: ProjectPoolSettings,
-  globalReview?: { model_family?: ModelFamilyPolicy | undefined } | undefined,
+  context: ProjectPoolContext = {},
 ): PoolProblem[] {
   const problems: PoolProblem[] = [];
   for (const [name, profile] of Object.entries(settings.agents ?? {})) {
@@ -430,10 +660,13 @@ export function projectPoolProblems(
       problems.push({ path: ["agents", name, ...p.path], message: p.message });
     }
   }
-  const family = modelFamilyProblem(
+  for (const message of rolePolicyProblems(
     pool,
-    settings.review?.model_family ?? globalReview?.model_family,
-  );
-  if (family !== undefined) problems.push({ path: ["review", "model_family"], message: family });
+    settings.review?.model_family ?? context.globalReview?.model_family,
+    { ...context.globalProfiles, ...settings.agents },
+    context.roles ?? DEFAULT_ROLES,
+  )) {
+    problems.push({ path: ["review", "model_family"], message });
+  }
   return problems;
 }

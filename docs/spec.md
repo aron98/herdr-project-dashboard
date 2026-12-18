@@ -3066,13 +3066,26 @@ that no account could ever take (for example `model_family = "different"`
 with accounts of one family, or a tier with no entry for any provider) is a
 configuration error: config validation and `board doctor` report it, and
 the item says "no account fits" with the reason. Config validation checks
-against the pool, when the global config or a project's settings are
-written (and reports it when it loads them): the global `[review]
-model_family` and each project's effective one (its own, else the global
-one); and every profile (the global config's, each project's own, and the
-built-in `implementer`, `reviewer` and `planner` the global config doesn't
-replace), each of which needs an account that fits it and, for a routed
-profile, an account that fits it for every tier that some account takes. A
+against the pool, when the global config, a project's settings or its
+workflow are written (and reports it when it loads them), with the
+router's own rules (the same functions, so the two can't disagree): the
+global `[review] model_family` against the default workflow's profiles
+(`implementer` implements, `reviewer` reviews), and each project's
+effective one (its own, else the global one) against the profiles of its
+effective workflow (`implementer` and every `dispatch` effect's profile
+implement, every `review` effect's profile reviews). With `"different"`,
+for each reviewing profile, each tier, and each family of an account that
+fits an implementing profile (the family the latest implementation run
+may have had), an account that fits the reviewing profile and the tier
+must lie outside that family; otherwise that review could never start.
+With §12.1's example pool, for example, the built-in `implementer` and
+`reviewer` (`sandbox = "none"`) fit only the `claude` accounts, so
+`"different"` is rejected until the reviewer runs in omac, where
+`openai-api` fits it too. It also checks every profile (the global
+config's, each project's own, and the built-in `implementer`, `reviewer`
+and `planner` the global config doesn't replace): each needs an account
+that could take its runs and, for a routed profile, one for every tier
+that some account takes. A
 built-in profile is checked whether or not a workflow uses it, since it is
 the default; with a pool whose accounts don't fit it (for example only
 `opencode` accounts, or `claude` accounts whose `env` sets more than

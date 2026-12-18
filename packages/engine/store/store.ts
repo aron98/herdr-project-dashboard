@@ -422,8 +422,8 @@ export class Store {
     for (const loaded of this.loaded.values()) {
       const { slug, workflow: _, ...settings } = loaded.project;
       try {
-        this.checkWorkflow(settings, this.texts(slug).workflow, global);
-        this.checkPoolProfiles(settings, global);
+        const workflow = this.checkWorkflow(settings, this.texts(slug).workflow, global);
+        this.checkPoolProfiles(settings, workflow, global);
       } catch (error) {
         if (!(error instanceof StoreValidationError)) throw error;
         for (const p of error.problems) {
@@ -1125,6 +1125,8 @@ export class Store {
       const { slug: _, workflow: __, ...settings } = this.get(slug).project;
       const text = serialiseWorkflowFile(file);
       const workflow = this.checkWorkflow(settings, text);
+      // The workflow names the profiles that implement and review (§7.11).
+      this.checkPoolProfiles(settings, workflow);
       const wrong = checkChosenMoves(picked, workflow);
       if (wrong.length > 0) {
         throw new StoreValidationError(
@@ -1526,8 +1528,8 @@ export class Store {
         { key_prefix: parsed.data.key_prefix, project: other.project.slug },
       );
     }
-    this.checkWorkflow(parsed.data, workflowText ?? null);
-    this.checkPoolProfiles(parsed.data);
+    const workflow = this.checkWorkflow(parsed.data, workflowText ?? null);
+    this.checkPoolProfiles(parsed.data, workflow);
     return parsed.data;
   }
 
@@ -1536,14 +1538,15 @@ export class Store {
    * as the global config's are: its own profiles (a routed profile with
    * `--model` or `--effort` in `argv`, one no account fits, or an `effort`
    * an account it could be routed to refuses), and its effective `[review]
-   * model_family`, which the pool must be able to meet. Throws a
-   * {@link StoreValidationError}.
+   * model_family`, which the pool must be able to meet for every review of
+   * `workflow`'s profiles. Throws a {@link StoreValidationError}.
    */
   private checkPoolProfiles(
     settings: ProjectConfig,
+    workflow: Workflow,
     global: GlobalConfig | undefined = this.loadOptions.global,
   ): void {
-    const problems = projectPoolIssues(settings, global).map((p) => ({
+    const problems = projectPoolIssues(settings, global, workflow).map((p) => ({
       field: p.path,
       message: p.message,
     }));

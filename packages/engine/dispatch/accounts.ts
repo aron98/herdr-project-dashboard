@@ -133,6 +133,29 @@ export function accountWait(
   return routing.route;
 }
 
+/**
+ * A run that no account of the pool could ever take (§7.11): a
+ * configuration error that validation should have caught. The dispatcher
+ * passes over it, as over one that waits, and reports it.
+ */
+export interface Unroutable {
+  ticket: string;
+  kind: RunKind;
+  message: string;
+}
+
+/** Adds a refusal to `unroutable` when no account could ever take the run; returns it. */
+export function noteUnroutable(
+  unroutable: Unroutable[] | undefined,
+  ticket: string,
+  kind: RunKind,
+  refused: Extract<Route, { ok: false }> | undefined,
+): Extract<Route, { ok: false }> | undefined {
+  if (refused !== undefined && !refused.waiting)
+    unroutable?.push({ ticket, kind, message: refused.message });
+  return refused;
+}
+
 /** What a run records of its routing (§5.3). */
 export function routingRecord(
   routing: AccountRouting | undefined,

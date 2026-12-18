@@ -9,6 +9,7 @@ import { join } from "node:path";
 import {
   type AccountMark,
   type AgentProfile,
+  DEFAULT_WORKFLOW,
   type GlobalConfig,
   GlobalConfigSchema,
   type Project,
@@ -129,7 +130,11 @@ function fakeRuntime(): FakeRuntime {
     .program("omac-herdr", { start: (agent) => void agent.status("idle") });
 }
 
-function dispatcher(runtime: FakeRuntime, marks: AccountMark[] = []): Dispatcher {
+function dispatcher(
+  runtime: FakeRuntime,
+  marks: AccountMark[] = [],
+  onError: (error: unknown) => void = () => {},
+): Dispatcher {
   return new Dispatcher({
     store,
     runtime,
@@ -137,7 +142,7 @@ function dispatcher(runtime: FakeRuntime, marks: AccountMark[] = []): Dispatcher
     configDir,
     engineUrl: URL,
     now: () => NOW,
-    onError: () => {},
+    onError,
     delivery: { timeoutMs: 200 },
     accountMarks: () => marks,
   });
@@ -463,6 +468,24 @@ describe("review runs on the pool (§7.11, §8.1)", () => {
     expect(await dispatcher(runtime, marked("openai-api")).pass()).toEqual([]);
     expect(store.runs().filter((r) => r.kind === "review")).toEqual([]);
   });
+
+  test("a review no account could ever take is reported once, and nothing starts", async () => {
+    // Validation rejects this config (§12.1's pool, "different", the built-in
+    // reviewer); given to the store unchecked, the dispatcher still says why.
+    const unchecked: GlobalConfig = { ...POOL, review: { model_family: "different" } };
+    await open({ "DASH-1": ["status: agent_review"] }, unchecked);
+    await implementedBy("company");
+    const errors: string[] = [];
+    const d = dispatcher(fakeRuntime(), [], (e) => errors.push(String(e)));
+    expect(await d.pass()).toEqual([]);
+    expect(await d.pass()).toEqual([]);
+    expect(store.runs().filter((r) => r.kind === "review")).toEqual([]);
+    expect(errors).toEqual([
+      expect.stringContaining(
+        "DASH-1: its review run can't start: no account fits: every account that fits is of the family anthropic",
+      ),
+    ]);
+  });
 });
 
 describe("planning runs on the pool (§7.11, §9.1)", () => {
@@ -513,21 +536,46 @@ describe("a project's review policy against the pool (§7.11, §8.1)", () => {
     accounts: { company: POOL.accounts?.company },
     pool: { order: ["company"] },
   });
+  const SETTINGS =
+    'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\n';
+
+  async function openWith(projectToml: string, global: GlobalConfig): Promise<void> {
+    await mkdir(join(dir, "projects/dash"), { recursive: true });
+    await writeFile(join(dir, "projects/dash/project.toml"), projectToml);
+    store = await Store.open({ dataDir: dir, global, watch: false });
+  }
 
   test('a project.toml with model_family = "different" is reported when loaded', async () => {
-    await mkdir(join(dir, "projects/dash"), { recursive: true });
-    await writeFile(
-      join(dir, "projects/dash/project.toml"),
-      'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\n\n[review]\nmodel_family = "different"\n',
-    );
-    store = await Store.open({ dataDir: dir, global: ONE_FAMILY, watch: false });
+    await openWith(`${SETTINGS}\n[review]\nmodel_family = "different"\n`, ONE_FAMILY);
     expect(store.problems()).toContainEqual({
       path: "projects/dash/project.toml",
       field: "review.model_family",
-      message: expect.stringContaining("two families"),
+      message: expect.stringContaining("after an implementation on anthropic"),
     });
     // The project still loads; its reviews wait.
     expect(store.project("dash")).toBeDefined();
+  });
+
+  test("with §12.1's two-family pool and the built-in profiles, it is reported too (the review's case)", async () => {
+    // The built-in implementer and reviewer (sandbox = "none") fit only the
+    // claude accounts: a review of anthropic's code has no account of
+    // another family, though the pool has two families.
+    await openWith(`${SETTINGS}\n[review]\nmodel_family = "different"\n`, POOL);
+    expect(store.problems()).toContainEqual({
+      path: "projects/dash/project.toml",
+      field: "review.model_family",
+      message: expect.stringContaining(
+        "can't be met for reviews with profile reviewer: after an implementation on anthropic",
+      ),
+    });
+  });
+
+  test("a project reviewer in omac, which openai-api fits, meets it", async () => {
+    await openWith(
+      `${SETTINGS}\n[review]\nmodel_family = "different"\n\n[agents.reviewer]\nargv = ["claude"]\nsandbox = "omac"\n`,
+      POOL,
+    );
+    expect(store.problems()).toEqual([]);
   });
 
   test("writing it to the project's settings is refused", async () => {
@@ -542,24 +590,67 @@ describe("a project's review policy against the pool (§7.11, §8.1)", () => {
     expect(error).toMatchObject({
       code: "invalid_settings",
       problems: [
-        { field: "review.model_family", message: expect.stringContaining("two families") },
+        {
+          field: "review.model_family",
+          message: expect.stringContaining("after an implementation on anthropic"),
+        },
       ],
     });
     expect(store.project("dash")?.review).toBeUndefined();
   });
 
-  test("a global config that leaves the project's policy one family is refused", async () => {
-    await open({});
+  test("a workflow whose reviews use a profile that can't meet it is refused", async () => {
+    await open({}, withAgents({ reviewer: omac, plain: { argv: ["claude"] } }));
     await store.writeProjectSettings(
       "dash",
       (settings) => ({ ...settings, review: { model_family: "different" } }),
       "human",
     );
-    expect(store.workflowProblemsWith(POOL)).toEqual([]);
-    expect(store.workflowProblemsWith(ONE_FAMILY)).toEqual([
+    const error = await store
+      .writeWorkflow(
+        "dash",
+        {
+          states: DEFAULT_WORKFLOW.states.map((state) => ({
+            ...state,
+            ...(state.on_enter
+              ? {
+                  on_enter: state.on_enter.map((e) =>
+                    e.effect === "review" ? { ...e, profile: "plain" } : e,
+                  ),
+                }
+              : {}),
+          })),
+        },
+        "human",
+        NOW,
+      )
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "invalid_settings",
+      problems: [
+        {
+          field: "review.model_family",
+          message: expect.stringContaining("reviews with profile plain"),
+        },
+      ],
+    });
+  });
+
+  test("a global config that leaves the project's policy unmet is refused", async () => {
+    await open({}, withAgents({ reviewer: omac }));
+    await store.writeProjectSettings(
+      "dash",
+      (settings) => ({ ...settings, review: { model_family: "different" } }),
+      "human",
+    );
+    expect(store.workflowProblemsWith(withAgents({ reviewer: omac }))).toEqual([]);
+    // Without the omac reviewer, the built-in one can't meet it.
+    expect(store.workflowProblemsWith(POOL)).toEqual([
       {
         field: "review.model_family",
-        message: expect.stringMatching(/^project dash: model_family = "different" needs/),
+        message: expect.stringMatching(
+          /^project dash: model_family = "different" can't be met for reviews with profile reviewer/,
+        ),
       },
     ]);
   });

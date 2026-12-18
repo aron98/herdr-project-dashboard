@@ -8,7 +8,7 @@ import {
   routedModel,
   sandboxMisfit,
 } from "./accounts.ts";
-import { GlobalConfigSchema } from "./config.ts";
+import { GlobalConfigSchema, poolProfiles } from "./config.ts";
 
 /** The account pool of §12.1's example. */
 const poolExample = {
@@ -56,7 +56,57 @@ function problems(config: unknown): { path: string; message: string }[] {
 describe("the account pool in the global config", () => {
   test("§12.1's example is valid", () => {
     expect(problems(poolExample)).toEqual([]);
-    expect(problems({ ...poolExample, review: { model_family: "different" } })).toEqual([]);
+    // With a reviewer every family's accounts fit, a review always has one of another family.
+    const reviewer = { argv: ["claude"], sandbox: "omac" };
+    expect(
+      problems({ ...poolExample, agents: { reviewer }, review: { model_family: "different" } }),
+    ).toEqual([]);
+  });
+
+  test('model_family = "different" a review profile can\'t meet is a configuration error', () => {
+    // The review's case (§7.11): the built-in implementer and reviewer
+    // (sandbox = "none") fit only the claude accounts, so after an
+    // implementation on anthropic no account that fits the reviewer is of
+    // another family, and the review would never start.
+    const config = { ...poolExample, review: { model_family: "different" } };
+    expect(problems(config)).toEqual([
+      {
+        path: "review.model_family",
+        message: expect.stringContaining(
+          'model_family = "different" can\'t be met for reviews with profile reviewer: ' +
+            "after an implementation on anthropic, every account that fits it at the tiers light, standard, strong " +
+            "(company, personal) is of that family",
+        ),
+      },
+    ]);
+    const parsed = GlobalConfigSchema.safeParse(config);
+    expect(parsed.success).toBe(false);
+  });
+
+  test("the review policy is checked against the profiles that implement, not every profile", () => {
+    // An implementer only openai accounts fit and a reviewer only anthropic ones fit.
+    const agents = {
+      // Pinned to an openai model: only openai-api takes it.
+      implementer: { argv: ["opencode"], sandbox: "omac", model: "openai/gpt-large" },
+      reviewer: { argv: ["claude"], sandbox: "none" },
+    };
+    expect(problems({ ...poolExample, agents, review: { model_family: "different" } })).toEqual([]);
+    // The reviewer may be any profile a workflow names; a pinned one is checked once.
+    const pinned = { ...agents, reviewer: { argv: ["claude"], model: "claude-opus-5-5" } };
+    expect(
+      problems({ ...poolExample, agents: pinned, review: { model_family: "different" } }),
+    ).toEqual([]);
+    const both = { ...pinned, implementer: { argv: ["claude"], sandbox: "omac" } };
+    expect(
+      problems({ ...poolExample, agents: both, review: { model_family: "different" } }),
+    ).toEqual([
+      {
+        path: "review.model_family",
+        message: expect.stringContaining(
+          "after an implementation on anthropic, every account that fits it (company, personal)",
+        ),
+      },
+    ]);
   });
 
   test("a config without accounts has no pool", () => {
@@ -150,7 +200,7 @@ describe("the account pool in the global config", () => {
     });
   });
 
-  test('model_family = "different" needs accounts of two families', () => {
+  test('model_family = "different" with accounts of one family is a configuration error', () => {
     const accounts = { company: poolExample.accounts.company };
     expect(
       problems({
@@ -161,7 +211,7 @@ describe("the account pool in the global config", () => {
       }),
     ).toContainEqual({
       path: "review.model_family",
-      message: expect.stringContaining("two families"),
+      message: expect.stringContaining("after an implementation on anthropic"),
     });
   });
 
@@ -282,17 +332,49 @@ describe("projectPoolProblems", () => {
   );
   if (!pool) throw new Error("no pool");
 
+  const globalProfiles = poolProfiles(undefined);
+
   test('a project\'s own model_family = "different" with accounts of one family', () => {
-    expect(projectPoolProblems(pool, { review: { model_family: "different" } })).toEqual([
-      { path: ["review", "model_family"], message: expect.stringContaining("two families") },
+    expect(
+      projectPoolProblems(pool, { review: { model_family: "different" } }, { globalProfiles }),
+    ).toEqual([
+      {
+        path: ["review", "model_family"],
+        message: expect.stringContaining("after an implementation on anthropic"),
+      },
     ]);
-    expect(projectPoolProblems(pool, { review: { model_family: "any" } })).toEqual([]);
+    expect(
+      projectPoolProblems(pool, { review: { model_family: "any" } }, { globalProfiles }),
+    ).toEqual([]);
   });
 
   test("the effective policy: the project's own, else the global one", () => {
-    const different = { model_family: "different" as const };
-    expect(projectPoolProblems(pool, {}, different)).toHaveLength(1);
-    expect(projectPoolProblems(pool, { review: { model_family: "any" } }, different)).toEqual([]);
+    const globalReview = { model_family: "different" as const };
+    expect(projectPoolProblems(pool, {}, { globalReview, globalProfiles })).toHaveLength(1);
+    expect(
+      projectPoolProblems(
+        pool,
+        { review: { model_family: "any" } },
+        { globalReview, globalProfiles },
+      ),
+    ).toEqual([]);
+  });
+
+  test("the review policy is checked for the profiles the project's workflow runs", () => {
+    const example = accountPool(GlobalConfigSchema.parse(poolExample));
+    if (!example) throw new Error("no pool");
+    const settings = {
+      review: { model_family: "different" as const },
+      agents: { "omac-review": { argv: ["claude"], sandbox: "omac" as const } },
+    };
+    // The default roles: the built-in reviewer fits only anthropic accounts.
+    expect(projectPoolProblems(example, settings, { globalProfiles })).toHaveLength(1);
+    // A workflow whose reviews run with omac-review, which openai-api fits too.
+    const roles = { implementers: ["implementer"], reviewers: ["omac-review"] };
+    expect(projectPoolProblems(example, settings, { globalProfiles, roles })).toEqual([]);
+    // A project's own reviewer replaces the global one.
+    const own = { ...settings, agents: { reviewer: settings.agents["omac-review"] } };
+    expect(projectPoolProblems(example, own, { globalProfiles })).toEqual([]);
   });
 
   test("the project's own profiles, with paths into project.toml", () => {

@@ -339,7 +339,7 @@ export type GlobalConfig = z.infer<typeof GlobalConfigSchema>;
  * The profiles the global config's runs may use, checked against the pool
  * (§7.11): its own, and the built-in ones it doesn't replace.
  */
-function poolProfiles(
+export function poolProfiles(
   agents: Record<string, AgentProfile> | undefined,
 ): Record<string, PoolProfile> {
   return { ...BUILTIN_AGENT_PROFILES, ...agents };

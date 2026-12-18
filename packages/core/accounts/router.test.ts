@@ -4,14 +4,18 @@ import {
   type Account,
   type AccountPool,
   HARNESS_EFFORTS,
+  implementationFamilies,
+  type ModelFamilyPolicy,
   type PoolProfile,
+  poolProblems,
+  type ReviewFamilies,
+  reviewPolicyProblems,
   TIERS,
   type Tier,
   type Tiers,
 } from "../model/index.ts";
 import {
   type AccountMark,
-  type ReviewFamilies,
   type RouteRequest,
   reviewFamilies,
   route,
@@ -306,6 +310,37 @@ describe("route", () => {
       });
     });
 
+    test("no route when every account that fits is of the latest family, and validation says so", () => {
+      // The review's case with §12.1's example pool: the built-in reviewer
+      // (sandbox = "none") fits only the claude accounts, and so does the
+      // built-in implementer, so the code is always anthropic's.
+      const families = { all: ["anthropic"], latest: "anthropic" };
+      const result = route(request({ profile: claudeNone, modelFamily: "different", families }));
+      expect(result).toMatchObject({ ok: false, waiting: false });
+      expect(!result.ok && result.message).toContain(
+        "every account that fits is of the family anthropic",
+      );
+      expect(implementationFamilies(POOL, [claudeNone])).toEqual(["anthropic"]);
+      expect(
+        reviewPolicyProblems(
+          POOL,
+          "different",
+          [{ name: "reviewer", profile: claudeNone }],
+          [claudeNone],
+        ),
+      ).toEqual([expect.stringContaining("after an implementation on anthropic")]);
+      // A reviewer in omac fits openai-api too: no problem, and a route.
+      expect(
+        reviewPolicyProblems(
+          POOL,
+          "different",
+          [{ name: "reviewer", profile: omacClaude }],
+          [claudeNone],
+        ),
+      ).toEqual([]);
+      expect(route(review(families))).toMatchObject({ ok: true, account: "openai-api" });
+    });
+
     test("is ignored with model_family = any", () => {
       expect(
         route({ ...review({ all: ["anthropic"], latest: "anthropic" }), modelFamily: "any" }),
@@ -580,5 +615,158 @@ describe("route (property)", () => {
       }),
       { numRuns: 1000 },
     );
+  });
+});
+
+// ── Property: a config that passes validation can route every review ─────────
+
+/** The global config's pool settings for `pool`, as validation reads them. */
+function poolConfig(
+  pool: AccountPool,
+  profiles: { implementer: PoolProfile; reviewer: PoolProfile },
+  policy: ModelFamilyPolicy | undefined,
+) {
+  return {
+    accounts: Object.fromEntries(pool.accounts.map(({ name, account }) => [name, account])),
+    pool: { order: pool.accounts.map(({ name }) => name) },
+    tiers: pool.tiers,
+    review: { model_family: policy },
+    profiles,
+  };
+}
+
+/** Tiers with an entry for every provider, so that more generated configs are valid. */
+const fullTiersArb: fc.Arbitrary<Tiers> = fc
+  .tuple(...TIERS.map(() => fc.tuple(...PROVIDERS.map(() => entryArb))))
+  .map((tiers) =>
+    Object.fromEntries(
+      TIERS.map((tier, t) => [
+        tier,
+        Object.fromEntries(PROVIDERS.map((provider, p) => [provider, tiers[t]?.[p]])),
+      ]),
+    ),
+  );
+
+/** Accounts that fit more profiles: an env only of the config home, models mostly open. */
+const plainAccountArb: fc.Arbitrary<Account> = fc
+  .record({
+    provider: fc.constantFrom(...PROVIDERS),
+    harness: fc.constantFrom("claude" as const, "opencode" as const),
+    family: fc.option(fc.constantFrom("fam-a"), { nil: undefined, freq: 4 }),
+    home: fc.boolean(),
+  })
+  .map(({ provider, harness, family, home }) => {
+    const account: Account = { provider, kind: "api", harness };
+    if (family !== undefined) account.family = family;
+    if (home && harness === "claude") account.env = { CLAUDE_CONFIG_DIR: "~/.c" };
+    return account;
+  });
+
+/** Profiles valid for every harness: routed, or pinned to a model with a provider. */
+const plainProfileArb: fc.Arbitrary<PoolProfile> = fc.record(
+  {
+    argv: fc.constantFrom(["claude"], ["opencode"]),
+    sandbox: fc.constantFrom("none" as const, "omac" as const),
+    model: fc.constantFrom("openai/m3"),
+    effort: fc.constantFrom("low", "high"),
+  },
+  { requiredKeys: ["argv", "sandbox"] },
+);
+
+const validEntryArb = fc.record(
+  { model: fc.constantFrom("openai/m3"), effort: fc.constantFrom("low", "high") },
+  { requiredKeys: ["model"] },
+);
+
+/** Tiers with an entry every harness takes for every provider. */
+const validTiersArb: fc.Arbitrary<Tiers> = fc
+  .tuple(...TIERS.map(() => fc.tuple(...PROVIDERS.map(() => validEntryArb))))
+  .map((tiers) =>
+    Object.fromEntries(
+      TIERS.map((tier, t) => [
+        tier,
+        Object.fromEntries(PROVIDERS.map((provider, p) => [provider, tiers[t]?.[p]])),
+      ]),
+    ),
+  );
+
+const validatedArb = fc.record({
+  accounts: fc.oneof(
+    { arbitrary: fc.array(plainAccountArb, { minLength: 1, maxLength: 4 }), weight: 3 },
+    { arbitrary: fc.array(accountArb, { minLength: 1, maxLength: 4 }), weight: 1 },
+  ),
+  tiers: fc.oneof(
+    { arbitrary: validTiersArb, weight: 3 },
+    { arbitrary: fullTiersArb, weight: 1 },
+    { arbitrary: tiersArb, weight: 1 },
+  ),
+  implementer: fc.oneof(
+    { arbitrary: plainProfileArb, weight: 3 },
+    { arbitrary: profileArb, weight: 1 },
+  ),
+  reviewer: fc.oneof(
+    { arbitrary: plainProfileArb, weight: 3 },
+    { arbitrary: profileArb, weight: 1 },
+  ),
+  policy: fc.constantFrom<ModelFamilyPolicy | undefined>(
+    "different",
+    "different",
+    "any",
+    undefined,
+  ),
+  // The implementation runs of a ticket: each one's tier and marks.
+  implementations: fc.array(fc.record({ tier: fc.constantFrom(...TIERS), marks: marksArb }), {
+    maxLength: 4,
+  }),
+  submittedAfter: fc.nat(4),
+  reviewTier: fc.constantFrom(...TIERS),
+  reviewMarks: marksArb,
+});
+
+describe("validation and the router (property)", () => {
+  test("a config that passes validation routes every review its implementations lead to", () => {
+    let valid = 0;
+    let different = 0;
+    fc.assert(
+      fc.property(validatedArb, (c) => {
+        const pool: AccountPool = {
+          accounts: c.accounts.map((account, i) => ({ name: `a${i}`, account })),
+          tiers: c.tiers,
+        };
+        const profiles = { implementer: c.implementer, reviewer: c.reviewer };
+        if (poolProblems(poolConfig(pool, profiles, c.policy)).length > 0) return;
+        valid++;
+        if (c.policy === "different") different++;
+        // Route the implementation runs as the dispatcher would, each with its
+        // own tier and marks; the review avoids the families of those since
+        // the latest submitted review.
+        const written = c.implementations
+          .map(({ tier, marks }) => route({ pool, tier, profile: c.implementer, marks, now: NOW }))
+          .flatMap((r) => (r.ok ? [r.family] : []));
+        const since = written.slice(Math.min(c.submittedAfter, written.length));
+        const families: ReviewFamilies = {
+          all: [...new Set(since)].sort(),
+          latest: written.at(-1),
+        };
+        const review = {
+          pool,
+          tier: c.reviewTier,
+          profile: c.reviewer,
+          now: NOW,
+          modelFamily: c.policy,
+          families,
+        };
+        // No account could ever take it: never, for a valid config.
+        expect(route(review)).toMatchObject({ ok: true });
+        expect(route({ ...review, marks: c.reviewMarks })).not.toMatchObject({
+          ok: false,
+          waiting: false,
+        });
+      }),
+      { numRuns: 4000 },
+    );
+    // The property says something: enough generated configs are valid.
+    expect(valid).toBeGreaterThan(400);
+    expect(different).toBeGreaterThan(100);
   });
 });

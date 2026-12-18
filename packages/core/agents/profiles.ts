@@ -5,6 +5,7 @@
 import {
   type AgentProfile,
   BUILTIN_AGENT_PROFILES,
+  DEFAULT_ROLES,
   effectiveTaskDelivery,
   type GlobalConfig,
   type ProjectConfig,
@@ -12,6 +13,8 @@ import {
   type RunKind,
   type Sandbox,
   type TaskDelivery,
+  type Workflow,
+  type WorkflowRoles,
 } from "../model/index.ts";
 
 export { BUILTIN_AGENT_PROFILES };
@@ -91,4 +94,23 @@ export function profileNames(
  */
 export function promptRef(profile: Pick<ResolvedProfile, "prompt">, kind: RunKind): PromptRef {
   return profile.prompt ?? `builtin:${kind}`;
+}
+
+/**
+ * The profiles a workflow's runs use (§6.3, §7.11): `implementer` (the
+ * profile of a state without a `dispatch` effect) and that of every
+ * `dispatch` effect for implementation and rework runs, and that of every
+ * `review` effect for review runs. Config validation checks the review
+ * policy against them ({@link WorkflowRoles}).
+ */
+export function workflowRoles(workflow: Pick<Workflow, "states">): WorkflowRoles {
+  const implementers = new Set([DEFAULT_ROLES.implementers[0] as string]);
+  const reviewers = new Set<string>();
+  for (const state of workflow.states) {
+    for (const effect of state.on_enter ?? []) {
+      if (effect.effect === "dispatch") implementers.add(effect.profile);
+      if (effect.effect === "review") reviewers.add(effect.profile);
+    }
+  }
+  return { implementers: [...implementers], reviewers: [...reviewers] };
 }

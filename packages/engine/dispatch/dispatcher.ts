@@ -15,7 +15,7 @@ import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
-import { AccountsExhaustedError } from "./accounts.ts";
+import { AccountsExhaustedError, type Unroutable } from "./accounts.ts";
 import { restartRun } from "./actions.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
 import { integrateOptions } from "./integrate.ts";
@@ -83,6 +83,8 @@ export class Dispatcher {
   private readonly cleanupRetries = new CleanupRetries();
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
+  /** The runs reported as unroutable, by project, ticket and kind, with the reason ({@link reportUnroutable}). */
+  private readonly unroutable = new Map<string, string>();
 
   constructor(private readonly options: DispatcherOptions) {
     this.now = options.now ?? (() => new Date());
@@ -224,13 +226,15 @@ export class Dispatcher {
         const project = store.project(listed.slug);
         if (!project) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
+        const routing = this.accounts();
         const next = planRework(store, project, {
           topology: nodes.topology,
           reachability,
           waiting,
-          ...this.accounts(),
+          ...routing,
         });
         await this.raiseWaiting(project, waiting);
+        this.reportUnroutable(project.slug, routing.unroutable);
         if (!next) break;
         const result = await this.startPlanned(() =>
           startReworkRun(this.startOptions(), project, next),
@@ -245,12 +249,13 @@ export class Dispatcher {
       for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
         const project = store.project(listed.slug);
         if (!project) break;
+        const routing = this.accounts();
         const plan = await planDispatch(store, project, {
           topology: nodes.topology,
           reachability,
-          ...this.accounts(),
-          now: this.now(),
+          ...routing,
         });
+        this.reportUnroutable(project.slug, routing.unroutable);
         const next = plan.next;
         if (!next) break;
         const result = await this.startPlanned(() => startRun(this.startOptions(), project, next));
@@ -266,13 +271,15 @@ export class Dispatcher {
         const project = store.project(listed.slug);
         if (!project) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
+        const routing = this.accounts();
         const next = planReview(store, project, {
           topology: nodes.topology,
           reachability,
           waiting,
-          ...this.accounts(),
+          ...routing,
         });
         await this.raiseWaiting(project, waiting);
+        this.reportUnroutable(project.slug, routing.unroutable);
         if (!next) break;
         const result = await this.startPlanned(() =>
           startReviewRun(this.startOptions(), project, next),
@@ -354,10 +361,31 @@ export class Dispatcher {
     }
   }
 
-  /** The time and the accounts' marks, for routing (§7.11). */
-  private accounts(): { now: Date; accountMarks?: readonly AccountMark[] } {
+  /**
+   * The time and the accounts' marks, for routing (§7.11), and a list for
+   * the runs no account could ever take ({@link reportUnroutable}).
+   */
+  private accounts(): {
+    now: Date;
+    accountMarks?: readonly AccountMark[];
+    unroutable: Unroutable[];
+  } {
     const marks = this.options.accountMarks?.();
-    return { now: this.now(), ...(marks ? { accountMarks: marks } : {}) };
+    return { now: this.now(), ...(marks ? { accountMarks: marks } : {}), unroutable: [] };
+  }
+
+  /**
+   * Reports the runs of a project that no account could ever take (§7.11),
+   * a configuration error validation should have caught, so the person sees
+   * why the ticket doesn't move: once each, again only when the reason changes.
+   */
+  private reportUnroutable(project: string, unroutable: readonly Unroutable[]): void {
+    for (const { ticket, kind, message } of unroutable) {
+      const key = `${project}/${ticket}/${kind}`;
+      if (this.unroutable.get(key) === message) continue;
+      this.unroutable.set(key, message);
+      this.onError(new Error(`${ticket}: its ${kind} run can't start: ${message}`));
+    }
   }
 
   private startOptions(): StartRunOptions {

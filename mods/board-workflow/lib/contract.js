@@ -921,6 +921,14 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "auto_done": 5
 });
 export const DEFAULT_PRIORITY = 3;
+export const DEFAULT_ROLES = deepFreeze({
+  "implementers": [
+    "implementer"
+  ],
+  "reviewers": [
+    "reviewer"
+  ]
+});
 export const DEFAULT_SCHEDULE_ENABLED = true;
 export const DEFAULT_SKIP_IF_OPEN = true;
 export const DEFAULT_WORKFLOW = deepFreeze({

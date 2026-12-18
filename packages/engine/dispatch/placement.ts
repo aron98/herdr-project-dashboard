@@ -27,7 +27,7 @@ import type { NodeSpec, Topology } from "../nodes/topology.ts";
 import type { Store } from "../store/store.ts";
 import { inboxInput } from "../views/inbox.ts";
 import { effectiveSettings } from "../views/settings.ts";
-import { accountWait } from "./accounts.ts";
+import { accountWait, noteUnroutable, type Unroutable } from "./accounts.ts";
 import { DEFAULT_IMPLEMENTER, dispatchProfile } from "./start.ts";
 
 /** The reason of the inbox item for a ticket whose node can't be reached (§7.3). */
@@ -415,6 +415,8 @@ export interface PlanOptions {
   now: Date;
   /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
   accountMarks?: readonly AccountMark[] | undefined;
+  /** Collects the runs no account could ever take (§7.11); the caller reports them. */
+  unroutable?: Unroutable[] | undefined;
 }
 
 /**
@@ -486,17 +488,22 @@ export async function planDispatch(
       continue;
     }
     // No account of the pool fits now (§7.11): the ticket stays ready.
-    const account = accountWait(store, project, {
-      kind: "implement",
-      ticket: candidate.ticket,
-      profile: resolveProfile(
-        dispatchProfile(project.workflow, candidate.to),
-        store.global,
-        project,
-      ),
-      now,
-      marks: options.accountMarks,
-    });
+    const account = noteUnroutable(
+      options.unroutable,
+      candidate.ticket.key,
+      "implement",
+      accountWait(store, project, {
+        kind: "implement",
+        ticket: candidate.ticket,
+        profile: resolveProfile(
+          dispatchProfile(project.workflow, candidate.to),
+          store.global,
+          project,
+        ),
+        now,
+        marks: options.accountMarks,
+      }),
+    );
     if (account !== undefined) {
       skipped.push({ ticket: candidate.ticket.key, reason: account.message });
       continue;

@@ -5,23 +5,23 @@
  * Pure: the engine hands in the pool, the marks and the time.
  */
 import {
-  type Account,
   type AccountPool,
   accountFamily,
+  candidates,
   type Decision,
+  type Fit,
   type Harness,
   type ModelFamilyPolicy,
+  otherFamilies,
   type PoolProfile,
   profileHarness,
-  profileMisfit,
   type Review,
+  type ReviewFamilies,
   type Run,
   type RunKind,
-  routedModel,
   TIERS,
   type Ticket,
   type Tier,
-  valueProblems,
 } from "../model/index.ts";
 
 // ── Tiers ─────────────────────────────────────────────────────────────────────
@@ -95,17 +95,6 @@ export function runTier(
 }
 
 // ── Review families ───────────────────────────────────────────────────────────
-
-/** The model families that wrote the code a review run reviews (§7.11, §8.1). */
-export interface ReviewFamilies {
-  /**
-   * The families of the ticket's implementation runs started since its latest
-   * submitted review, or of all of them when none was submitted.
-   */
-  all: readonly string[];
-  /** The family of its latest implementation run; `undefined` when unknown. */
-  latest: string | undefined;
-}
 
 /**
  * The families that wrote a ticket's branch (§7.11): its implementation runs
@@ -196,70 +185,15 @@ export type Route =
   /** No account of the pool could ever take the run: a configuration error. */
   | { ok: false; waiting: false; message: string };
 
-type Choice =
-  | { fits: true; name: string; account: Account; model: string; effort: string | undefined }
-  | { fits: false; name: string; why: string };
-
-/** What `account` runs for the request, or why it can't take it whatever its marks. */
-function choose(name: string, account: Account, request: RouteRequest): Choice {
-  const { profile, tier } = request;
-  const misfit = profileMisfit(account, profile);
-  if (misfit !== undefined) return { fits: false, name, why: misfit };
-  let model: string;
-  let effort: string | undefined;
-  if (profile.model !== undefined) {
-    model = profile.model;
-    effort = profile.effort;
-  } else {
-    const entry = request.pool.tiers[tier]?.[account.provider];
-    if (entry === undefined) {
-      return { fits: false, name, why: `[tiers.${tier}] has no entry for ${account.provider}` };
-    }
-    if (account.models !== undefined && !account.models.includes(entry.model)) {
-      return { fits: false, name, why: `its models don't list ${entry.model}` };
-    }
-    model = routedModel(account, entry.model);
-    effort = entry.effort ?? profile.effort;
-  }
-  const problems = valueProblems(account.harness, model, effort);
-  if (problems.length > 0) {
-    return { fits: false, name, why: problems.map((p) => p.message).join("; ") };
-  }
-  return { fits: true, name, account, model, effort };
-}
-
-/**
- * Narrows the accounts that fit a review run to those of another family than
- * the code's (§7.11): outside every family that wrote it; when no account
- * that fits the run (tier, `models`, sandbox; whatever its marks) is, outside
- * the latest run's family; when that is unknown, any.
- */
-function otherFamilies<T extends { account: Account }>(
-  fitting: readonly T[],
-  request: RouteRequest,
-): { accounts: readonly T[]; avoided: readonly string[] } {
-  const families = request.families;
-  if (request.modelFamily !== "different" || families === undefined) {
-    return { accounts: fitting, avoided: [] };
-  }
-  const outside = (avoid: readonly string[]) =>
-    fitting.filter((f) => !avoid.includes(accountFamily(f.account)));
-  const all = outside(families.all);
-  if (all.length > 0 || families.latest === undefined) {
-    return all.length > 0
-      ? { accounts: all, avoided: families.all }
-      : { accounts: fitting, avoided: [] };
-  }
-  return { accounts: outside([families.latest]), avoided: [families.latest] };
-}
-
 /**
  * Picks a run's account (§7.11): the first account in `[pool] order` that is
- * available (no mark, or its mark's time has passed); has the tier's entry
- * for its provider, allowed by its `models` (or, for a pinned profile, has
- * the profile's harness and allows its model); fits the profile's sandbox;
- * and, for a review run with `model_family = "different"`, is of another
- * family than the code's ({@link reviewFamilies}). With it come the model
+ * available (no mark, or its mark's time has passed) and could take the run
+ * ({@link candidates}: has the tier's entry for its provider, allowed by its
+ * `models`, or for a pinned profile has its harness and allows its model;
+ * fits the profile's sandbox), narrowed for a review run with `model_family
+ * = "different"` to another family than the code's ({@link otherFamilies},
+ * {@link reviewFamilies}). Config validation narrows with the same functions
+ * ({@link reviewPolicyProblems}), so a valid config can route every review. With it come the model
  * and effort the run uses: the tier entry's (the provider put in front for
  * OpenCode), the profile's `effort` when the entry gives none.
  *
@@ -267,14 +201,14 @@ function otherFamilies<T extends { account: Account }>(
  * their marks; when none fits at all, the message says why for each.
  */
 export function route(request: RouteRequest): Route {
-  const choices = request.pool.accounts.map(({ name, account }) => choose(name, account, request));
-  const fitting = choices.filter((c): c is Extract<Choice, { fits: true }> => c.fits);
-  const { accounts, avoided } = otherFamilies(fitting, request);
+  const fits = candidates(request.pool, request.profile, request.tier);
+  const fitting = fits.filter((f): f is Extract<Fit, { fits: true }> => f.fits);
+  const { accounts, avoided } = otherFamilies(fitting, request.modelFamily, request.families);
   if (accounts.length === 0) {
     const why =
       fitting.length > 0
         ? `every account that fits is of the family ${avoided.join(" or ")}, which wrote the code under review`
-        : choices.map((c) => `${c.name}: ${c.fits ? "fits" : c.why}`).join("; ") ||
+        : fits.map((f) => `${f.name}: ${f.fits ? "fits" : f.why}`).join("; ") ||
           "the pool has no accounts";
     return { ok: false, waiting: false, message: `no account fits: ${why}` };
   }

@@ -32,7 +32,13 @@ import type { TerminalInfo } from "../runtime/types.ts";
 import { runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
-import { accountWait, requireAccount, routingRecord } from "./accounts.ts";
+import {
+  accountWait,
+  noteUnroutable,
+  requireAccount,
+  routingRecord,
+  type Unroutable,
+} from "./accounts.ts";
 import { endRun, killAgent } from "./actions.ts";
 import { prepareReviewCheckout, ticketBranch } from "./checkout.ts";
 import {
@@ -89,11 +95,14 @@ export interface ReviewPlanOptions {
   now?: Date | undefined;
   /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
   accountMarks?: readonly AccountMark[] | undefined;
+  /** Collects the runs no account could ever take (§7.11); the caller reports them. */
+  unroutable?: Unroutable[] | undefined;
 }
 
 /**
  * Whether a ticket's run of `kind` with `profile` waits for an account of
- * the pool (§7.11): no account fits it now. It then stays where it is.
+ * the pool (§7.11): no account fits it now. It then stays where it is; when
+ * none ever could, it is added to `options.unroutable`.
  */
 export function waitsForAccount(
   store: Store,
@@ -101,17 +110,16 @@ export function waitsForAccount(
   ticket: Ticket,
   kind: "implement" | "review",
   profile: string,
-  options: Pick<ReviewPlanOptions, "now" | "accountMarks">,
+  options: Pick<ReviewPlanOptions, "now" | "accountMarks" | "unroutable">,
 ): boolean {
-  return (
-    accountWait(store, project, {
-      kind,
-      ticket,
-      profile: resolveProfile(profile, store.global, project),
-      now: options.now ?? new Date(),
-      marks: options.accountMarks,
-    }) !== undefined
-  );
+  const refused = accountWait(store, project, {
+    kind,
+    ticket,
+    profile: resolveProfile(profile, store.global, project),
+    now: options.now ?? new Date(),
+    marks: options.accountMarks,
+  });
+  return noteUnroutable(options.unroutable, ticket.key, kind, refused) !== undefined;
 }
 
 /**
