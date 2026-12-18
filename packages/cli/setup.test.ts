@@ -306,7 +306,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     // tried (which would fail too, and count the one failure twice).
     expect(t.asked).not.toContain("Log in once, write it and start the tunnel?");
     expect(await read(join(home, ".ssh-log"))).toBe("");
-    expect(t.out).toContain("The tunnel's service here needs its key's line on homelab first");
+    expect(t.out).toContain("they need its key's line on homelab first");
     // The install needs a tunnel that is all there.
     expect(t.asked).not.toContain("Install the engine on homelab?");
     expect(t.out).toContain("The tunnel isn't complete, so the engine isn't installed yet");
@@ -322,7 +322,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(t.asked).not.toContain("Log in once, write it and start the tunnel?");
     expect(await read(join(home, ".ssh-log"))).toBe("");
     expect(t.out).not.toContain("Failed:");
-    expect(t.out).toContain("The tunnel's service here needs its key's line on homelab first");
+    expect(t.out).toContain("they need its key's line on homelab first");
     expect(t.out).toContain("The tunnel isn't complete, so the engine isn't installed yet");
     expect(t.out).toMatch(/\d+ step\(s\) left to do by hand \(above\)\./);
   });

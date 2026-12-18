@@ -223,8 +223,17 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
     );
   }
   await fixPath(worker, w, asker);
-  await installBoard(name, worker, sshTarget, args.strings.get("bin"), w, context, asker);
+  const installed = await installBoard(
+    name,
+    worker,
+    sshTarget,
+    args.strings.get("bin"),
+    w,
+    context,
+    asker,
+  );
   w = await probeWorker(worker);
+  if (installed) checkBoardRuns(worker, w, asker);
   await fixGitIdentity(name, worker, w, asker);
   await checkAgents(worker, c.global, asker);
 
@@ -370,6 +379,7 @@ echo "board_on_path=$b"
 if [ -n "$b" ]; then
   echo "board_path=$b"
   if v=$("$b" --version 2>&1 </dev/null); then
+    [ -n "$v" ] || v="(no version)"
     echo "board_version=$(printf "%s\\n" "$v" | head -n 1)"
   else
     echo "board_error=$(printf "%s\\n" "$v" | tail -n 1)"
@@ -488,14 +498,14 @@ async function installBoard(
   w: WorkerFacts,
   context: CliContext,
   asker: Asker,
-): Promise<void> {
+): Promise<boolean> {
   if (w.boardPath && w.boardVersion) {
     if (sshTarget !== undefined) {
       asker.say(
         `board ${w.boardVersion} runs on ${worker.name} (${w.boardPath}); board nodes setup --on ${sshTarget} updates it.`,
       );
     }
-    return;
+    return false;
   }
   if (w.boardPath) {
     asker.say(
@@ -511,17 +521,22 @@ async function installBoard(
         byHand,
       ))
     ) {
-      return;
+      return false;
     }
-    await asker.attempt(`installing board on ${worker.name}`, byHand, async () => {
-      const code = await nodesSetup(["--on", sshTarget, ...(bin ? ["--bin", bin] : [])], {
-        ...context,
-        json: false,
-        out: (text) => asker.say(text.replace(/^Not ready yet: /, "Note: ")),
-      });
-      if (code !== 0) throw new CliError(`board nodes setup --on ${sshTarget} failed`);
-    });
-    return;
+    const installed = await asker.attempt(
+      `installing board on ${worker.name}`,
+      byHand,
+      async () => {
+        const code = await nodesSetup(["--on", sshTarget, ...(bin ? ["--bin", bin] : [])], {
+          ...context,
+          json: false,
+          out: (text) => asker.say(text.replace(/^Not ready yet: /, "Note: ")),
+        });
+        if (code !== 0) throw new CliError(`board nodes setup --on ${sshTarget} failed`);
+        return true as const;
+      },
+    );
+    return installed === true;
   }
   const self = bin ?? ((context.compiled ?? runningCompiled()) ? selfPath(context) : undefined);
   if (!self) {
@@ -531,24 +546,44 @@ async function installBoard(
     asker.say(
       `board ${w.boardPath ? "doesn't run" : "isn't on this machine's PATH"} for non-interactive shells, and this board runs from a checkout; build one with bun run build:binaries and copy it to ~/${BOARD_BIN} (or pass --bin)`,
     );
-    return;
+    return false;
   }
   const byHand = `cp ${self} ~/${BOARD_BIN}`;
   if (
-    await asker.confirm(
+    !(await asker.confirm(
       `Copy ${self} to ~/${BOARD_BIN} on ${worker.name} (${name})?`,
       undefined,
       byHand,
-    )
+    ))
   ) {
-    await asker.attempt(`copying board to ~/${BOARD_BIN}`, byHand, async () => {
-      await worker.sh(
-        `mkdir -p "$HOME/.local/bin"\ncp ${shQuote(self)} "$HOME/${BOARD_BIN}.new"\nchmod 755 "$HOME/${BOARD_BIN}.new"\nmv -f "$HOME/${BOARD_BIN}.new" "$HOME/${BOARD_BIN}"\n`,
-        "copying board",
-      );
-      asker.say(`Copied board to ~/${BOARD_BIN}.`);
-    });
+    return false;
   }
+  const copied = await asker.attempt(`copying board to ~/${BOARD_BIN}`, byHand, async () => {
+    await worker.sh(
+      `mkdir -p "$HOME/.local/bin"\ncp ${shQuote(self)} "$HOME/${BOARD_BIN}.new"\nchmod 755 "$HOME/${BOARD_BIN}.new"\nmv -f "$HOME/${BOARD_BIN}.new" "$HOME/${BOARD_BIN}"\n`,
+      "copying board",
+    );
+    asker.say(`Copied board to ~/${BOARD_BIN}.`);
+    return true as const;
+  });
+  return copied === true;
+}
+
+/**
+ * After an install, the board agents will run, probed again: one that still
+ * doesn't run (a broken one earlier on the PATH than ~/.local/bin, say) is
+ * a warning, and what to do about it is left to do.
+ */
+function checkBoardRuns(worker: Host, w: WorkerFacts, asker: Asker): void {
+  if (w.boardPath && w.boardVersion) return;
+  const what = w.boardPath
+    ? `${w.boardPath}, which comes first on that PATH, and it doesn't run: ${w.boardError || "it failed"}`
+    : "none";
+  const rest = `on ${worker.name}: make a non-interactive shell run ~/${BOARD_BIN} as board (remove or fix ${w.boardPath || "what is on its PATH"}, or put ~/.local/bin first on that PATH), then run board nodes add again`;
+  asker.say(
+    `Warning: board is installed on ${worker.name}, but the board a non-interactive shell there runs, as agents run it, is ${what}. To fix it:\n    ${rest}`,
+  );
+  asker.todo.push(rest);
 }
 
 async function fixGitIdentity(
@@ -745,26 +780,24 @@ async function setUpTunnel(options: {
     say(
       `The tunnel needs its own key on ${worker.name}, without a passphrase (its service starts it unattended):`,
     );
-    if (
-      !(await asker.confirm(
-        `Make it (~/${keyPath} on ${worker.name})?`,
-        keygen,
-        `on ${worker.name}: ${keygen.replace("\n", " && ")}; then run board nodes add again`,
-      ))
-    ) {
-      say(`The rest of the tunnel needs its key; run board nodes add again once it is made.`);
-      return { port, complete: false };
-    }
-    publicKey = (
-      await worker.sh(
-        `k="$HOME/${keyPath}"
+    const byHand = `on ${worker.name}: ${keygen.replace("\n", " && ")}; then run board nodes add again`;
+    const made = (await asker.confirm(`Make it (~/${keyPath} on ${worker.name})?`, keygen, byHand))
+      ? await asker.attempt(`making the tunnel's key on ${worker.name}`, byHand, () =>
+          worker.sh(
+            `k="$HOME/${keyPath}"
 mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
 [ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C ${shQuote(`board-tunnel ${name}`)} -f "$k"
 cat "$k.pub"
 `,
-        "making the tunnel's key",
-      )
-    ).trim();
+            "making the tunnel's key",
+          ),
+        )
+      : undefined;
+    if (made === undefined) {
+      say(`The rest of the tunnel needs its key; run board nodes add again once it is made.`);
+      return { port, complete: false };
+    }
+    publicKey = made.trim();
     say(`Made ~/${keyPath} on ${worker.name}.`);
   }
 
@@ -785,14 +818,18 @@ cat "$k.pub"
     say(
       `The control node's ~/.ssh/authorized_keys needs this line, which lets the key only forward the worker's SSH server to 127.0.0.1:${port} there and reach the engine at ${engineAt}${replace ? " (it replaces the key's line there)" : ""}:`,
     );
-    if (
-      await asker.confirm(
-        `Add it to ~/.ssh/authorized_keys on ${control.name}?`,
-        line,
-        `add this line to ~/.ssh/authorized_keys on the control node: ${line}`,
-      )
-    ) {
-      await control.sh(replaceKeyScript(line, blob), "changing authorized_keys");
+    const byHand = `add this line to ~/.ssh/authorized_keys on the control node: ${line}`;
+    const added =
+      (await asker.confirm(`Add it to ~/.ssh/authorized_keys on ${control.name}?`, line, byHand)) &&
+      (await asker.attempt(
+        `changing ~/.ssh/authorized_keys on ${control.name}`,
+        `${byHand}; then run board nodes add again`,
+        async () => {
+          await control.sh(replaceKeyScript(line, blob), "changing authorized_keys");
+          return true as const;
+        },
+      ));
+    if (added) {
       say(`Added it.`);
     } else {
       complete = false;
@@ -803,22 +840,24 @@ cat "$k.pub"
   // The control node's key, accepted by the worker from the tunnel only.
   let controlKey = c.publicKey;
   if (!controlKey) {
-    if (
-      await asker.confirm(
-        `The control node has no SSH key for herdr-core to log in to ${worker.name} with. Make one there (~/.ssh/id_ed25519)?`,
-        undefined,
-        `on the control node: ssh-keygen -t ed25519`,
-      )
-    ) {
-      controlKey = (
-        await control.sh(
-          `mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"\nssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"\ncat "$HOME/.ssh/id_ed25519.pub"\n`,
-          "making an SSH key",
+    const byHand = `on the control node: ssh-keygen -t ed25519`;
+    const made = (await asker.confirm(
+      `The control node has no SSH key for herdr-core to log in to ${worker.name} with. Make one there (~/.ssh/id_ed25519)?`,
+      undefined,
+      byHand,
+    ))
+      ? await asker.attempt(
+          `making an SSH key on ${control.name}`,
+          `${byHand}; then run board nodes add again`,
+          () =>
+            control.sh(
+              `mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"\nssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"\ncat "$HOME/.ssh/id_ed25519.pub"\n`,
+              "making an SSH key",
+            ),
         )
-      ).trim();
-    } else {
-      complete = false;
-    }
+      : undefined;
+    if (made === undefined) complete = false;
+    else controlKey = made.trim();
   }
   if (controlKey) {
     const login = tunnelLoginKey(controlKey, `board control ${c.user || "engine"}`);
@@ -832,21 +871,27 @@ cat "$k.pub"
       say(
         `herdr-core on the control node logs in to ${worker.name} through the tunnel; ~/.ssh/authorized_keys on ${worker.name} needs its key, accepted from the tunnel (127.0.0.1) only:`,
       );
-      if (
-        await asker.confirm(
+      const byHand = `add this line to ~/.ssh/authorized_keys on ${worker.name}: ${login}`;
+      const controlBlob = controlKey.split(/\s+/)[1] as string;
+      const added =
+        (await asker.confirm(
           `Add it to ~/.ssh/authorized_keys on ${worker.name}?`,
           login,
-          `add this line to ~/.ssh/authorized_keys on ${worker.name}: ${login}`,
-        )
-      ) {
-        await worker.sh(
-          appendLineScript(".ssh/authorized_keys", login, controlKey.split(/\s+/)[1] as string),
-          "changing authorized_keys",
-        );
-        say(`Added it.`);
-      } else {
-        complete = false;
-      }
+          byHand,
+        )) &&
+        (await asker.attempt(
+          `changing ~/.ssh/authorized_keys on ${worker.name}`,
+          `${byHand}; then run board nodes add again`,
+          async () => {
+            await worker.sh(
+              appendLineScript(".ssh/authorized_keys", login, controlBlob),
+              "changing authorized_keys",
+            );
+            return true as const;
+          },
+        ));
+      if (added) say(`Added it.`);
+      else complete = false;
     }
   }
 
@@ -897,7 +942,7 @@ cat "$k.pub"
     }
   } else if (!lineThere) {
     say(
-      `The tunnel's service on ${worker.name} needs its key's line on the control node first; run board nodes add again once it is there.`,
+      `The tunnel's service on ${worker.name} is left to do: it needs its key's line on the control node first; run board nodes add again once it is there.`,
     );
     complete = false;
   } else {
@@ -1274,7 +1319,12 @@ async function addToControl(
  * empty answer, or none (`--yes`), keeps the default.
  */
 async function askControlOnly(name: string, control: Host, asker: Asker): Promise<boolean> {
-  if (asker.yes) return false;
+  if (asker.yes) {
+    asker.say(
+      `Note: with --yes the control node (${control.name}) stays a worker too, so it needs board and git's identity, as every worker does. For the engine only, change [nodes.self] in ~/${CONFIG} there to roles = ["control"] and add default_node = ${JSON.stringify(name)} at the top, then restart the engine.`,
+    );
+    return false;
+  }
   for (let tries = 0; tries < 3; tries++) {
     const answer = (
       await asker.text(

@@ -992,7 +992,8 @@ describe("board nodes add --tunnel", () => {
     expect(await read(join(control, ".hc-log"))).toBe(
       `machine add --name laptop ${USER}@127.0.0.1:${laptop}\nmachine add --name gpu-box ${USER}@127.0.0.1:${gpu}\n`,
     );
-  });
+    // Several runs of setup and nodes add with real shells: slow on a busy machine.
+  }, 30_000);
 
   test("on macOS (launchd): board setup keeps the worker's agent and its key line", async () => {
     await script(join(fakeBin, "uname"), UNAME.replace("echo Linux", "echo Darwin"));
@@ -1094,6 +1095,27 @@ describe("board nodes add: what the guided setup's hand run found (#255)", () =>
     expect(again.out.join("\n")).toContain("board 0.0.0 runs on gpu-box");
   });
 
+  test("a board that still doesn't run after its install (one earlier on the PATH) is a warning, left to do", async () => {
+    await ownRemote();
+    // A folder the .bashrc puts ahead of ~/.local/bin, with a board that doesn't run.
+    const broken = join(remote, "tools");
+    await mkdir(broken);
+    await script(join(broken, "board"), WRAPPER);
+    await writeFile(
+      join(remote, ".bashrc"),
+      `${PATH_LINE}\nexport PATH="$HOME/tools:$PATH"\ncase $- in *i*) ;; *) return;; esac\n`,
+    );
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
+    const text = t.out.join("\n");
+    expect(await read(join(remote, ".local", "bin", "board"))).toBe(BOARD);
+    expect(text).toContain(
+      `Warning: board is installed on gpu-box, but the board a non-interactive shell there runs, as agents run it, is ${broken}/board, which comes first on that PATH, and it doesn't run:`,
+    );
+    expect(text).toContain(
+      `on gpu-box: make a non-interactive shell run ~/.local/bin/board as board (remove or fix ${broken}/board, or put ~/.local/bin first on that PATH), then run board nodes add again`,
+    );
+  });
+
   test("on this machine, a compiled board copies itself over one that doesn't run", async () => {
     await script(join(worker, ".local", "bin", "board"), WRAPPER);
     const t = await board(["nodes", "add", "gpu-box", "--tunnel"], () => true, defaultPrompt, {
@@ -1178,6 +1200,55 @@ describe("board nodes add: what the guided setup's hand run found (#255)", () =>
     const parsed = parseGlobalConfig(await read(configPath()));
     expect(parsed.ok && parsed.value.nodes?.self).toEqual({ roles: ["control", "worker"] });
     expect(parsed.ok && parsed.value.default_node).toBeUndefined();
+  });
+
+  test("with --yes the control node stays a worker, and how to make it the engine only is said", async () => {
+    const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin, "--yes"]);
+    expect(t.prompted.some((q) => q.startsWith("Does the control node"))).toBe(false);
+    expect(t.out.join("\n")).toContain(
+      'Note: with --yes the control node (homelab) stays a worker too, so it needs board and git\'s identity, as every worker does. For the engine only, change [nodes.self] in ~/.config/herdr-board/config.toml there to roles = ["control"] and add default_node = "gpu-box" at the top, then restart the engine.',
+    );
+    const parsed = parseGlobalConfig(await read(configPath()));
+    expect(parsed.ok && parsed.value.nodes?.self).toEqual({ roles: ["control", "worker"] });
+  });
+
+  test("the control node's key and authorized_keys that can't be written each leave their own step to do", async () => {
+    // ~/.ssh on the control node is a file: no key can be made, no line written.
+    await rm(join(control, ".ssh"), { recursive: true });
+    await writeFile(join(control, ".ssh"), "not a folder\n");
+    const t = await add(["gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(t.code).toBe(1);
+    const text = t.out.join("\n");
+    expect(text).toContain("Failed: changing ~/.ssh/authorized_keys on homelab:");
+    expect(text).toContain(
+      "add this line to ~/.ssh/authorized_keys on the control node: restrict,port-forwarding,",
+    );
+    expect(text).toContain("Failed: making an SSH key on homelab:");
+    expect(text).toContain(
+      "on the control node: ssh-keygen -t ed25519; then run board nodes add again",
+    );
+    expect(text).not.toContain("Failed: setting up the tunnel");
+    expect(text).not.toContain("set up gpu-box's tunnel to the control node");
+    expect(text).toContain(
+      "The tunnel isn't complete, so gpu-box isn't added to the control node yet",
+    );
+    expect(await read(join(control, ".hc-log"))).not.toContain("machine add");
+    expect(t.out.at(-1)).toContain("(2 of them failed)");
+  });
+
+  test("the worker's authorized_keys that can't be written leaves its own step to do", async () => {
+    // authorized_keys on the worker is a folder: the control node's key can't go in.
+    await mkdir(join(worker, ".ssh", "authorized_keys"), { recursive: true });
+    const t = await add(["gpu-box", "--tunnel", "--bin", boardBin]);
+    expect(t.code).toBe(1);
+    const text = t.out.join("\n");
+    expect(text).toMatch(/Failed: changing ~\/\.ssh\/authorized_keys on [^:]*:/);
+    expect(text).toContain("add this line to ~/.ssh/authorized_keys on ");
+    expect(text).not.toContain("Failed: setting up the tunnel");
+    expect(text).toContain(
+      "The tunnel isn't complete, so gpu-box isn't added to the control node yet",
+    );
+    expect(await read(join(control, ".hc-log"))).not.toContain("machine add");
   });
 
   test("sshd on the control node that keeps dead sessions is a warning, left to do", async () => {

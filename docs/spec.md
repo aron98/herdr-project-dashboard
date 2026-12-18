@@ -1539,7 +1539,9 @@ computer when the engine runs here.
    a `board` there already is kept only when it runs, `--version`, in a
    non-interactive shell as agents run it, and one that doesn't, such as a
    wrapper whose `bun` isn't on that `PATH`, is replaced with the person's
-   yes), git's identity (it asks for `Name <email>`; an email alone is taken
+   yes; after the install it runs the check again, and a `board` that
+   still doesn't run, one earlier on that `PATH`, say, is a warning and
+   left to do), git's identity (it asks for `Name <email>`; an email alone is taken
    and its name asked for, and any other answer is said to be neither and
    asked again, three times), and what `board nodes check` finds there
    (below, each finding a warning, as `board doctor` says it), adding the
@@ -1617,7 +1619,8 @@ computer when the engine runs here.
    gets `[nodes.self]` with its default roles too (`["control", "worker"]`),
    since a config with nodes must name it (§12.1); it asks first whether
    the control node takes agent runs too (`worker`, the default, also
-   without an answer or with `--yes`) or runs the engine only (`control`:
+   without an answer or with `--yes`, which says how to make it the engine
+   only by hand) or runs the engine only (`control`:
    `roles = ["control"]`, and the top-level `default_node` set to this
    worker), since a server meant for the engine alone isn't ready to be a
    worker (it has no `board`). The result is checked as

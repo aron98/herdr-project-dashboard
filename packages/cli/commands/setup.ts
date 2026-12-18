@@ -448,7 +448,7 @@ cat "$k.pub"
   }
   if (!lineThere) {
     say(
-      `The tunnel's service here needs its key's line on ${node} first; run board setup again once it is there.`,
+      `The first login with the tunnel's key and the tunnel's service here are left to do: they need its key's line on ${node} first; run board setup again once it is there.`,
     );
     return false;
   }
