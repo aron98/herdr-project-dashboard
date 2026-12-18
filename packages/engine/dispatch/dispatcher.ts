@@ -9,7 +9,7 @@
  * `keep_worktrees` (§6.3), waiting longer after each failure.
  */
 
-import type { Project, Run } from "@herdr-board/core";
+import type { AccountMark, Project, Run } from "@herdr-board/core";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
@@ -54,6 +54,8 @@ export interface DispatcherOptions {
   delivery?: StartRunOptions["delivery"];
   /** The board's GitHub App (§8.6), for pushes when a review closes a ticket. */
   github?: GitHubAppService | undefined;
+  /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
+  accountMarks?: () => readonly AccountMark[];
 }
 
 export class Dispatcher {
@@ -225,6 +227,7 @@ export class Dispatcher {
           topology: nodes.topology,
           reachability,
           waiting,
+          ...this.accounts(),
         });
         await this.raiseWaiting(project, waiting);
         if (!next) break;
@@ -240,6 +243,7 @@ export class Dispatcher {
         const plan = await planDispatch(store, project, {
           topology: nodes.topology,
           reachability,
+          ...this.accounts(),
           now: this.now(),
         });
         if (!plan.next) break;
@@ -258,6 +262,7 @@ export class Dispatcher {
           topology: nodes.topology,
           reachability,
           waiting,
+          ...this.accounts(),
         });
         await this.raiseWaiting(project, waiting);
         if (!next) break;
@@ -319,8 +324,14 @@ export class Dispatcher {
     }
   }
 
+  /** The time and the accounts' marks, for routing (§7.11). */
+  private accounts(): { now: Date; accountMarks?: readonly AccountMark[] } {
+    const marks = this.options.accountMarks?.();
+    return { now: this.now(), ...(marks ? { accountMarks: marks } : {}) };
+  }
+
   private startOptions(): StartRunOptions {
-    const { store, runtime, nodes, configDir, engineUrl, delivery } = this.options;
+    const { store, runtime, nodes, configDir, engineUrl, delivery, accountMarks } = this.options;
     return {
       store,
       runtime,
@@ -329,6 +340,7 @@ export class Dispatcher {
       engineUrl,
       now: this.now,
       ...(delivery ? { delivery } : {}),
+      ...(accountMarks ? { accountMarks } : {}),
     };
   }
 
