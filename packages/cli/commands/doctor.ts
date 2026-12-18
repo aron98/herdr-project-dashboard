@@ -6,15 +6,23 @@
  * /v1/nodes/check`): its reachability and readiness (§4.3), what the
  * workers' agents lack (`board nodes check`, run there by the engine), their
  * clocks, and what omac runs need on each worker a `sandbox = "omac"`
- * profile can run on (omac-herdr 0.5.0 or newer, `board-bridge`). It changes
- * nothing. Exits with 1 when something stands in the way of runs: among
- * them a node that is unreachable or not ready.
+ * profile can run on (omac-herdr 0.5.0 or newer, `board-bridge`), and the
+ * board's GitHub App, which the engine checks now too (`POST
+ * /v1/forges/check`, §8.6): its key, and its installation and permissions
+ * on each project's GitHub repository. It changes nothing. Exits with 1
+ * when something stands in the way of runs: among them a node that is
+ * unreachable or not ready.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Health } from "@herdr-board/core";
 
-import { canTakeRuns, ENGINE_VERSION, type NodesResponse } from "@herdr-board/engine";
+import {
+  canTakeRuns,
+  ENGINE_VERSION,
+  type ForgesCheckResponse,
+  type NodesResponse,
+} from "@herdr-board/engine";
 import { parseArgs, positionals } from "../args.ts";
 import { EngineClient, engineToken, engineUrl } from "../client.ts";
 import type { CliContext } from "../context.ts";
@@ -30,8 +38,10 @@ SSH tunnels), the engine's version and clock, and every node: whether the
 control node reaches it, and whether it is ready for runs (board, git's
 identity, the agents, their login and trust of worktree_root, the clock,
 and on each worker a sandbox = "omac" profile can run on, omac-herdr 0.5.0
-or newer and the board-bridge omac skill). The engine checks every node
-now for it. It changes nothing; it exits with 1 when something holds runs
+or newer and the board-bridge omac skill), and the board's GitHub App: its
+private key, and that it is installed with the permissions it needs on each
+project's GitHub repository. The engine checks every node and the App now
+for it. It changes nothing; it exits with 1 when something holds runs
 back, among them a node that is unreachable or not ready.`;
 
 /** How far this machine's clock may be off the engine's, in s. */
@@ -53,23 +63,35 @@ export async function doctorCommand(argv: readonly string[], context: CliContext
     checks.push({ level, message });
     if (!context.json) context.out(`${MARK[level]} ${message}`);
   };
-  const nodes = await doctor(context, add);
+  const found = await doctor(context, add);
+  const nodes = found?.nodes;
   if (context.json) {
     // The checks, and the engine's answer about the nodes when it gave one.
     context.out(JSON.stringify(nodes ? { checks, ...nodes } : { checks }));
   } else if (nodes) {
+    // The nodes with problems, the App's problems when the engine checked
+    // it, and the warnings of both.
+    const forges = found?.forges ?? [];
     const failing = nodes.nodes.filter((n) => !canTakeRuns(n)).length;
-    const warned = nodes.nodes.reduce((sum, n) => sum + n.warnings.length, 0);
-    context.out(`${failing} node(s) with problems, ${warned} warning(s).`);
+    const warned =
+      nodes.nodes.reduce((sum, n) => sum + n.warnings.length, 0) +
+      forges.filter((c) => c.level === "warning").length;
+    const app = found?.forges
+      ? `, ${forges.filter((c) => c.level === "problem").length} problem(s) with the GitHub App`
+      : "";
+    context.out(`${failing} node(s) with problems${app}, ${warned} warning(s).`);
   }
   return checks.some((c) => c.level === "problem") ? 1 : 0;
 }
 
-/** Runs the checks; the engine's fresh check of the nodes, when it got that far. */
+/**
+ * Runs the checks; the engine's fresh check of the nodes, when it got that
+ * far, and of the board's GitHub App, when the engine has that check.
+ */
 async function doctor(
   context: CliContext,
   add: (level: Level, message: string) => void,
-): Promise<NodesResponse | undefined> {
+): Promise<{ nodes: NodesResponse; forges?: ForgesCheckResponse["checks"] } | undefined> {
   // 1. This machine's way to the engine.
   const url = await engineUrl(context);
   const clientText = await readOptional(join(context.configDir, "client.toml"));
@@ -182,7 +204,28 @@ async function doctor(
       );
     }
   }
-  return nodes;
+
+  // 4. The board's GitHub App (§8.6), which the engine checks now: the key
+  // and tokens never leave it.
+  let forges: ForgesCheckResponse["checks"] | undefined;
+  try {
+    const response = await fetcher(`${url}/v1/forges/check`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(60_000),
+    });
+    // An engine from before the App (M6.10) has no such route.
+    if (response.status !== 404) {
+      if (!response.ok) throw new Error(`the engine answered ${response.status}`);
+      forges = ((await response.json()) as ForgesCheckResponse).checks;
+      for (const check of forges) add(check.level, check.message);
+    }
+  } catch (error) {
+    const message = `can't check the board's GitHub App: ${(error as Error).message}`;
+    forges = [{ level: "warning", message }];
+    add("warning", message);
+  }
+  return forges === undefined ? { nodes } : { nodes, forges };
 }
 
 /** The tunnel services guided setup wrote on this machine, each running or not. */

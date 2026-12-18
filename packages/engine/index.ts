@@ -6,6 +6,7 @@ export const DEPENDS_ON: readonly string[] = [CORE];
 
 export * from "./api/index.ts";
 export * from "./dispatch/index.ts";
+export * from "./forge/github/index.ts";
 export * from "./nodes/index.ts";
 export * from "./runtime/index.ts";
 export * from "./schedule/index.ts";

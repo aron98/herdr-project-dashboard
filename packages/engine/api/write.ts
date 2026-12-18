@@ -440,7 +440,7 @@ async function integrateFirst(
   before: Ticket,
   at: Date,
 ): Promise<void> {
-  const options = integrateOptions(store, context.runtime, context.nodes?.topology);
+  const options = integrateOptions(store, context.runtime, context.nodes?.topology, context.github);
   if (!options) {
     throw new ApiError(
       503,

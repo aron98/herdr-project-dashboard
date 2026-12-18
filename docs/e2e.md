@@ -800,7 +800,8 @@ it to ask the person a question before starting (status `blocked`,
 > **Done when:** (a) a ticket is implemented and reviewed by agents running
 > in omac sandboxes, (b) with the model chosen per profile; (c) the sandbox
 > never contains the run token; (d) a sandboxed agent can't call any engine
-> operation other than the five allowed ones.
+> operation other than the five allowed ones (M16 adds a sixth,
+> `board permissions request`, checked in M16-b).
 
 **Setup:** O. The implementer and reviewer profiles use `sandbox = "omac"`,
 `task = "send"` and different models. `project.toml` as in §3.
@@ -945,6 +946,123 @@ GitHub account, not the person's, can comment on and edit issues there.
       link, its status and last poll, with Link, Sync now and Unlink.
       Screenshots attached. `[M15-e]`
 
+## M16: Permission sets and elevation
+
+> **Done when:** (a) a ticket dispatches with its project's default (mostly
+> read-only) set, and one asking only for pre-approved sets dispatches the
+> same way; (b) a ticket that asks for more, including one an agent created
+> or asked for during its run, waits for the person's sign-off in the inbox
+> before it runs, and the approval is recorded on that run only; (c) the
+> granted set is enforced through the omac sandbox, and an elevation for an
+> unsandboxed profile is refused; (d) review runs are always read-only.
+
+**Setup:** O, with an omac-herdr that has `--sandbox-profile` (spec Q8).
+The global config defines `[permissions.registries]` (the package
+registry's host and its cache folder) and a set `[permissions.net-extra]`
+that allows one more host, `example.org`. The scratch project pre-approves
+`registries` (`[permissions] approved = ["registries"]`). The implementer
+and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
+
+- [ ] `board permissions` lists `default`, `readonly`, `registries` and
+      `net-extra`, and that the scratch project pre-approves `registries`.
+      Changing a set in the settings view asks for confirmation first
+      (spec §12.5). `[M16-a]`
+- [ ] A refined ticket without `permissions` starts at once. Inside its
+      sandbox the agent can write in the worktree but not in the home
+      folder; `curl https://example.org` fails at once, with no omac prompt;
+      the run records `sets: [default]` and `enforced: true`. `[M16-a]`
+- [ ] Inside that sandbox, the agent's commit on `board/<KEY>` succeeds,
+      but writing `.git/hooks/post-checkout` or `.git/config` in the
+      clone (`git config core.fsmonitor …`), `.git/info/exclude`, the
+      worktree's `.git` file, or another branch's ref fails. `[M16-c]`
+- [ ] With a `post-checkout` and a `pre-push` hook put into the clone by
+      hand, the next run's preparation and its push run neither (each
+      would write a marker file). Then, one at a time, `core.fsmonitor`,
+      a `[merge "x"] driver` with a committed `.gitattributes` of
+      `* merge=x`, a `[filter "y"] smudge` with `* filter=y`, and an
+      `include.path` to a file holding such a driver, each put into the
+      clone's config by hand: the next preparation or merge refuses with
+      an `error` item naming the key, and no marker file is written. With
+      the worktree's `commondir` changed by hand, the next command on that
+      worktree fails with an `error` naming the file. `[M16-c]`
+- [ ] A set whose `write` names `~/.config` or the clone's `.git` is
+      refused by validation; the `registries` set's cache folder is shown
+      as "shared with the node". A set with `git_push` can't be
+      pre-approved for a project whose `repo` is HTTPS, and on such a
+      project `board permissions approve` of it answers
+      `needs_ssh_remote`. `[M16-a]`
+- [ ] A ticket asking for `registries` starts without an inbox item; its
+      agent can install a dependency from the registry. `[M16-a]`
+- [ ] A ticket the person gives `net-extra` doesn't start: the inbox shows
+      `elevation` with the ticket, `net-extra` and its host, and "asked by
+      you". After Approve, it starts; its agent reaches `example.org`; the
+      run records the approval. After a rejected review, its rework run
+      waits for sign-off again. `[M16-b]`
+- [ ] Refuse on another such ticket removes `net-extra` from it, and it
+      runs with the default set. `[M16-b]`
+- [ ] An agent told by its ticket to discover a ticket asking for
+      `net-extra` (`board ticket new --discovered-from … --permission
+      net-extra`): the ticket lands in triage; moved to refined, it waits
+      for sign-off, and the item says it was asked by that run. `[M16-b]`
+- [ ] An agent that runs `board permissions request net-extra --reason …`
+      through `board-bridge` ends its run (no `agent_stopped` item); the
+      `elevation` item shows the reason; after Approve a new run continues
+      in the same worktree with the note and reaches `example.org`. `[M16-b]`
+- [ ] From inside the sandbox, `board permissions request` goes through
+      `board-bridge` to `POST /v1/tickets/:key/permissions/request`, and a
+      call to any other operation (a transition, `POST
+      …/permissions/approve`, `PATCH` of the ticket) is still refused by the
+      sidecar. `[M16-b]`
+- [ ] On a ticket asking for `net-extra` and `registries`, Approve
+      `net-extra`, then remove `registries` (`board ticket edit <KEY>
+      --no-permission registries`): no `elevation` item comes back, and the
+      run starts with `net-extra`. On another, adding a set after Approve
+      brings the item back. `[M16-b]`
+- [ ] The review run's sandbox mounts the worktree read-only: writing a
+      file there fails, and it submits its `review.json` from its scratch
+      folder. A ticket asking for `net-extra` doesn't give its review run
+      that host. `[M16-d]`
+- [ ] On a project whose tests write build output into the tree, the
+      review run copies the worktree into `$TMPDIR`, runs the tests there
+      and they pass; its prompt's permissions section told it to. `[M16-d]`
+- [ ] The omac sandbox profile written for a run on the worker matches its
+      granted sets, and is gone after the run ends. `[M16-c]`
+- [ ] With the implementer switched to `sandbox = "none"`, a ticket asking
+      for `net-extra` gets an `elevation` item that offers only Refuse, and
+      `board permissions approve` answers `needs_sandbox`; a ticket without
+      elevations runs, and its Runs tab shows its sets as "unenforced".
+      A run granted `net-extra` that was stopped while the implementer
+      still used omac: after the switch, `board run restart` answers
+      `needs_sandbox` and nothing starts. Screenshots
+      attached. `[M16-c]`
+- [ ] With the implementer back on omac and only the reviewer switched to
+      `sandbox = "none"`: config validation warns that the scratch
+      project runs unsandboxed, naming the reviewer profile; pre-approving
+      a set with `skills` is rejected; the project's settings, the ticket's
+      Details and the `elevation` item of a ticket asking for `net-extra`
+      say "runs unsandboxed" with the reviewer profile, the item offers
+      only Refuse, and `board permissions approve` answers
+      `needs_sandbox`. A test the implementer commits that writes a marker
+      into the clone's `.git/hooks/` does write it when that reviewer runs
+      the tests, as the spec says. Screenshots attached. `[M16-c]`
+- [ ] With every profile of the scratch project on omac, and a second
+      project on the same worker that keeps the built-in profiles
+      (`sandbox = "none"`): config validation warns that the scratch
+      project shares the worker with the second project, naming the
+      worker, the project and its unsandboxed profile; the scratch
+      project's settings, a ticket's Details and the `elevation` item of a
+      ticket asking for `net-extra` say "shares <worker> with <project>"
+      with that profile, and the item still offers Approve, which works.
+      An agent of the second project that writes a marker into the scratch
+      project's clone's `.git/hooks/` does write it, as the spec says.
+      Moving the second project to another node once its worktrees on the
+      worker are gone (or putting its profiles on omac) removes the mark. Screenshots attached. `[M16-c]`
+- [ ] With `core.hooksPath = .husky` in the clone's own config (as husky
+      writes it), a hook in `.husky/`, and a `core.pager` there too, the
+      next preparation, merge and push run and the hook's marker isn't
+      written; `core.gitProxy` in the clone's config is refused with an
+      `error` item naming it. `[M16-c]`
+
 ## M17: Account pool and model routing
 
 > **Done when:** (a) runs use the first available account in the configured
@@ -1039,6 +1157,10 @@ Every **Done when** clause and the items that check it.
 | M15-c | Conflicts wait and are settled in the views; others' changes put back | M15 |
 | M15-d | A discovered ticket is no issue until accepted | M15 |
 | M15-e | Unlink keeps everything; linking again finds it | M15 |
+| M16-a | Default set, and pre-approved sets without sign-off | M16 |
+| M16-b | Elevation waits for sign-off, per run, also when an agent asked | M16 |
+| M16-c | Enforced through omac; refused without a sandbox | M16 |
+| M16-d | Review runs read-only | M16 |
 | M17-a | Runs use the first available account, with the tier's model | M17 |
 | M17-b | Limit hit: hand-off in the same worktree, account avoided until reset | M17 |
 | M17-c | `model_family = "different"`: review on another family | M17 |

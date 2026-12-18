@@ -195,6 +195,25 @@ function isPort(port: number): boolean {
   return Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
+// ── The board's GitHub App (§8.6, §12.1) ─────────────────────────────────────
+
+/**
+ * `[github]`: the board's GitHub App, its identity on GitHub (§8.6). The
+ * private key stays on the control node, in `private_key_file` (mode
+ * `0600`), never in the data folder.
+ */
+export const GitHubConfigSchema = z.strictObject({
+  /** The App's ID, from its settings page on GitHub. */
+  app_id: z.int().positive(),
+  /** The App's private key (PEM), on the control node; `~` is its home folder. */
+  private_key_file: z.string().min(1),
+  /** Optional: a token of the person's, for their decisions on pull requests (§8.5, Q7). */
+  person_token_file: z.string().min(1).optional(),
+  /** How often open pull requests are read (§8.5); 60 s by default. */
+  poll_interval: DurationSchema.optional(),
+});
+export type GitHubConfig = z.infer<typeof GitHubConfigSchema>;
+
 // ── Global config: ~/.config/herdr-board/config.toml (§12.1) ──────────────────
 
 export const GlobalConfigSchema = z
@@ -222,6 +241,7 @@ export const GlobalConfigSchema = z
     worktree_root: z.string().min(1).optional(),
     ...overridableShape,
     nodes: z.record(IdSchema, NodeSchema).optional(),
+    github: GitHubConfigSchema.optional(),
     inbox: z
       .strictObject({ weights: z.partialRecord(InboxKindSchema, z.number()).optional() })
       .optional(),

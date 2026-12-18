@@ -54,6 +54,7 @@ herdr-project-dashboard/
 │   │   ├── dispatch/         eligibility, capacity, machines, checkouts, runs
 │   │   ├── review/           review runs and policy
 │   │   ├── schedule/         recurring, deferred, due
+│   │   ├── forge/            forges (§8.6): the board's GitHub App, its tokens and pushes
 │   │   └── sandbox/          none, omac
 │   ├── cli/                  the `board` command
 │   └── web/                  the web board (Preact), built into the engine binary
@@ -71,7 +72,8 @@ herdr-project-dashboard/
 ├── prompts/                  built-in prompt templates
 ├── test/
 │   ├── fixtures/             sample data folders
-│   └── fake-runtime/         a fake node runtime (and `hc` binary) for integration tests
+│   ├── fake-runtime/         a fake node runtime (and `hc` binary) for integration tests
+│   └── fake-github/          a fake of GitHub's API for the board's GitHub App
 └── .github/
     ├── workflows/ci.yml
     └── rulesets/             branch and tag rules as JSON
@@ -100,6 +102,9 @@ flowchart LR
     M5 --> M12["M12<br/>omac sandbox"]
     M5 --> M17["M17<br/>Account pool<br/>+ model routing"]
     M12 --> M17
+    M12 --> M16["M16<br/>Permission sets<br/>+ elevation"]
+    M17 --> M16
+    M14 --> M16
     M10 --> M13["M13<br/>Self-update"]
     M4 --> M14["M14<br/>Everything<br/>from the views"]
     M11 --> M14
@@ -112,7 +117,7 @@ flowchart LR
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
     classDef ops fill:#fdf0e1,stroke:#c05621,color:#652b19
     class M3,M4,M9,M11,M14 glance
-    class M5,M6,M8,M12,M15,M17,M18 auto
+    class M5,M6,M8,M12,M15,M16,M17,M18 auto
     class M10,M13 ops
 ```
 
@@ -595,6 +600,81 @@ linking again finds them.
 
 ---
 
+### M16: Permission sets and elevation
+
+**Goal:** agents run with as little as they need. Profiles say who runs,
+named permission sets say what a run may do, and anything beyond what a
+project pre-approves needs the person's sign-off, for one run (spec §7.12).
+It builds on M17 (hand-offs, `omac_profile` and the run's `account` and
+`tier`, spec §7.11) and M14 (the settings views, the elevated-settings
+confirmation of spec §12.5 and the parity table), so it starts after both.
+
+- Spec: permission sets, the `default` and `readonly` sets, requests,
+  pre-approval, sign-off, enforcement through omac and `sandbox = "none"`
+  (spec §7.12, with §5.2, §5.3, §7.1, §7.3, §7.9, §9, §11, §12, §13, §15),
+  the milestone and its decisions; an M16 section in `docs/e2e.md` (M16.1).
+- Core and engine: `[permissions.*]` in the global config and a project's
+  `[permissions] approved`, validated (unknown names, `git_push` on
+  `default`, sets a project that runs unsandboxed (any profile that runs
+  its code, review and planning included, without a sandbox) can't
+  pre-approve, with a warning naming the profile, `git_push` sets for a project with an HTTPS `repo`,
+  `read` and `write` entries that open a clone, its git folder, the board's
+  folders, the home folder, `~/.ssh`, `~/.config`, `~/.local/bin` or shell
+  startup files); the ticket's `permissions` field; a set's `requires`
+  in placement; eligibility; the granted sets recorded on each run, with
+  `enforced`; `GET /v1/permissions` and `board permissions`; the elevated
+  settings of §12.5 (M16.2).
+- Engine and views: the `elevation` inbox item, approve and refuse
+  (`POST /v1/tickets/:key/permissions/approve` and `refuse`, `board
+  permissions approve | refuse`), grants kept in `runtime/grants.json` until
+  their run starts, cancelled only by an added request (removing a set keeps
+  the grant for the rest); requests from discovered tickets, drafts and
+  `board permissions request` through `board-bridge` (its sixth operation),
+  which ends the run and continues it after approval with `{{elevation}}`,
+  added with `{{permissions}}` to the template placeholders and the
+  built-in templates;
+  the inbox, ticket dialog, Runs tab and settings in the mods and the web
+  board; the parity test's rows (M16.3).
+- Enforcement: the run's omac sandbox profile written from its granted sets
+  and passed with `omac-herdr start --sandbox-profile` (contributed to
+  omac-herdr, spec Q8), opening only `objects/`, the ticket branch's ref,
+  lock file and reflog and the run's own `worktrees/<id>/` of the clone's
+  git folder; before every git command the engine runs on a clone, a check
+  of its whole config (and what it includes) that refuses with an `error`
+  item on includes, drivers, filters, textconvs and other keys that run a
+  program and that the engine can't override on its command line (not
+  `core.hooksPath`, pager, editor, askpass or SSH command, which it
+  overrides), and of the worktree's `.git` file, `commondir`, `gitdir` and
+  `objects/info/`; git run with hooks off and `GIT_CONFIG_NOSYSTEM`, and
+  the git folder given explicitly; if omac can't allow create-only in
+  `objects/`, a hash check of the base tree before it is used;
+  `git_push` over SSH only, approvals of it for an HTTPS `repo` refused
+  (`needs_ssh_remote`); review and planning runs read-only, writing their
+  JSON to the run's scratch folder outside the worktree (`$TMPDIR`), with
+  `{{board.submit}}` and the built-in `review` and `plan` templates changed
+  to match (a review runs tests in a copy of the worktree in `$TMPDIR`);
+  the omac-herdr version and each set's skills in validation and the node
+  check; elevations refused when any profile that runs the project's code
+  (review and planning included) has `sandbox = "none"`, also a restart,
+  hand-off or approved run whose project became unsandboxed after the
+  grant, and the project marked "runs unsandboxed" in the views; a
+  project that shares a node with another project that runs unsandboxed
+  warned about in validation and marked in its settings, the ticket's
+  Details and the `elevation` item, naming the node, the project and the
+  profile, without refusing anything; `gc.auto=0` in a run's environment
+  (M16.4).
+- End-to-end on real sandboxed agents (M16.5).
+
+**Done when:** (a) a ticket dispatches with its project's default (mostly
+read-only) set, and one asking only for pre-approved sets dispatches the
+same way; (b) a ticket that asks for more, including one an agent created
+or asked for during its run, waits for the person's sign-off in the inbox
+before it runs, and the approval is recorded on that run only; (c) the
+granted set is enforced through the omac sandbox, and an elevation for an
+unsandboxed profile is refused; (d) review runs are always read-only.
+
+---
+
 ### M17: Account pool and model routing
 
 **Goal:** the engine owns a pool of accounts and models, picks one for each
@@ -695,6 +775,7 @@ data folder's git, and can be named and reopened.
 | gpui-kit limits (complex drag and drop, graph drawing) | M4, M9 harder | Streaming was settled by S1 (long poll and WebSocket); the workflow editor is last |
 | The Herdr app or hc changes their APIs | Mods or the hc adapter break | All hc calls in one adapter; the app's `.d.ts` checked on upgrade; `min` versions documented |
 | The omac-herdr change isn't accepted upstream | M12 blocked | The change is small and in a repository the person maintains; `sandbox = "none"` works without it |
+| M16's enforcement needs a new omac-herdr option (`--sandbox-profile`) and, if omac can't take a sandbox profile per start, an upstream omac change; omac's filtered network with its prompt turned off, per-start sandbox profiles, and filesystem rules that allow one named file, deny a path inside an allowed folder, or allow only creating files in a folder are unverified (spike S4 saw network go through omac's approval prompts, spec Q8) | M16.4 blocked or narrowed | M16.4 first checks each on omac and records the result in spec Q8; for the filesystem rules the spec gives the engine's fallback (checking the branch's head, checking the worktree's git files before each command, hashing the base tree; checks before use, whose race with the clone's other live runs the spec accepts as a risk), so M16.4 isn't blocked by them; omac-herdr is a repository the person maintains, and the option is as small as `--model` was; sets, requests and sign-off (M16.2, M16.3) don't depend on it |
 | Phone browsers handle the terminal view poorly (keyboard, resizing) | Answering agents from a phone is awkward | xterm.js with a key bar; Playwright phone viewports; tested on a real phone in M11 |
 | Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |

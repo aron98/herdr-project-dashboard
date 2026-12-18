@@ -76,7 +76,9 @@ touched by an agent.
 | **Effect** | Something the engine does when a ticket enters a state, such as `dispatch` or `review`. |
 | **Run** | One agent execution: an implementation or review run for one ticket, or a planning or chat run for a project. |
 | **Chat** | A conversation of the person with an agent about one project's tickets, which reads the project and proposes tickets as drafts (§9.3). |
-| **Agent profile** | Named configuration of how to start an agent: command, model, sandbox, prompt template. |
+| **Agent profile** | Named configuration of how to start an agent: command, model, sandbox, prompt template. Who runs, not what the run may do. |
+| **Permission set** | Named configuration of what a run may do: folders, network hosts, tools, secrets, push (§7.12). Every run gets `default` (implementation) or `readonly` (review, planning, chat). |
+| **Elevation** | A set a ticket asks for that its project doesn't pre-approve; it needs the person's sign-off for each run (§7.12). |
 | **Account** | A subscription or API account with a model provider, which runs use; the engine keeps a pool of them in a set order (§7.11). |
 | **Tier** | How strong a model a ticket needs (`light`, `standard`, `strong`); mapped to a model for each provider (§7.11). |
 | **Node** | A computer in the dashboard's topology, with one or more roles (§4.3). Named; `self` is the control node itself. |
@@ -184,6 +186,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `schedule_skipped` | `⏲` | A recurring run was skipped because the previous ticket is open |
 | `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
 | `accounts_exhausted` | `⏸` | Runs, hand-offs or ready tickets wait because no account of the pool fits until the earliest reset (§7.11) |
+| `elevation` | `⚿` | A ticket's next run asks for permission sets its project doesn't pre-approve, and waits for the person's sign-off (§7.12) |
 | `sync_conflict` | `⇋` | A field of the ticket was changed both on the board and on GitHub; it waits for the person's choice (§14.5) |
 | `sync_refused` | `⊘` | A change from GitHub wasn't taken: made by someone not in `people`, or refused by the workflow or the ticket's rules; the issue got the board's value back (§14.5). Also: issues carrying one ticket's hidden line, which match nothing until the person fixes them (§14.3) |
 | `sync_failed` | `⇣` | A project's issue sync fails (an unreachable or refusing GitHub, an invalid sync record) and is being tried again (§14.6) |
@@ -210,6 +213,14 @@ Actions per item:
   board's Open goes to the Settings page's Accounts section.
 - **Go to agent**: opens the agent's terminal, natively or attached through
   the engine (§7.10), for `agent_blocked`.
+- **Approve** and **Refuse**, for `elevation` (§7.12): the item lists each
+  set that needs sign-off with its description and what it adds (hosts,
+  folders, skills, secrets, push), who asked and their reason. Approve
+  grants them to the ticket's next run only; Refuse removes them from the
+  ticket, which then runs without them. Both ask first. Without a
+  sandboxed profile the item says the set can't be granted and offers only
+  Refuse. In the inbox mod they show under the selected item, with the keys
+  `a` and `x`.
 - **Restart**, **Take over** and **Cancel run** act on the item's run
   (§7.8): all three for an implementation run's `agent_stopped`, Take over
   and Cancel run for its `agent_blocked`, and only Cancel run for the item
@@ -539,8 +550,8 @@ problems show under the fields. The new project's board opens.
   an open inbox view posts them too, and each goes out once.
 - Notifications are sent for new inbox items of kinds `human_review`,
   `agent_blocked`, `agent_stopped`, `review_exhausted`, `due`, `pr_closed`,
-  `pr_blocked`, `sync_conflict` (§14.5), `update_failed` (§4.6) and
-  `accounts_exhausted` (§7.11).
+  `pr_blocked`, `sync_conflict` (§14.5), `update_failed` (§4.6),
+  `accounts_exhausted` (§7.11) and `elevation` (§7.12).
   `accounts_exhausted` is one item for the pool, so it toasts when it
   appears, not again for each further run or ticket that waits while it is
   open. The other kinds are only counted.
@@ -1620,10 +1631,13 @@ which the engine checks now for it (`POST /v1/nodes/check`, readiness
 included, not the last periodic check's): unreachable (herdr-core's reason),
 not ready (each problem), each warning (the workers' agents, their clocks,
 and on each worker a `sandbox = "omac"` profile can run on, what omac runs
-need there, §7.9), or ready. A last line counts the nodes with problems and
-the warnings; with `--json` it prints the findings and the engine's answer
-about the nodes. A node that is unreachable or not ready is a problem. It
-changes nothing.
+need there, §7.9), or ready, and the board's GitHub App, which the engine
+checks now too (`POST /v1/forges/check`, §8.6): its key, and its
+installation and permissions on each project's GitHub repository. A last
+line counts the nodes with problems, the App's problems (when the engine
+checks it) and the warnings of both; with `--json` it prints the findings
+and the engine's answer about the nodes. A node that is unreachable or not
+ready is a problem. It changes nothing.
 
 ---
 
@@ -1667,6 +1681,7 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── prs.json                  each ticket's pull request as last seen (§8.5)
     ├── attach.jsonl              attach sessions: who, which run, when, how long (§7.10)
     ├── accounts.json             accounts marked unavailable after a usage limit, and until when (§7.11)
+    ├── grants.json               elevations the person approved, until the run they are for starts (§7.12)
     ├── sync/
     │   └── dash.json             a linked project's issue sync: each ticket's base and the poll cursor (§14.5)
     ├── chats/
@@ -1675,9 +1690,9 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 ```
 
 `runtime/inbox.json`, `runtime/entered.json`, `runtime/schedules.json` and
-`runtime/prs.json`, `runtime/accounts.json`, `runtime/sync/` and
-`runtime/chats/` (§9.3) are the engine's own; one that is invalid is
-reported and never written over (§5.6).
+`runtime/prs.json`, `runtime/accounts.json`, `runtime/grants.json`,
+`runtime/sync/` and `runtime/chats/` (§9.3) are the engine's own; one that
+is invalid is reported and never written over (§5.6).
 
 Global configuration lives separately, in `~/.config/herdr-board/`:
 `config.toml` (§12.1) and an optional `workflow.toml` that replaces the
@@ -1705,6 +1720,9 @@ not_before: 2026-12-05 # optional
 due: 2026-12-20        # optional
 schedule: weekly-deps  # set when a schedule created it
 discovered_from: DASH-39  # set when an agent discovered it
+permissions:           # optional: permission sets its runs ask for (§7.12)
+  - { set: registries, by: human }
+  - { set: mail, by: "agent:R-118", reason: "Mail the release notes" }
 external: { adapter: github, repo: aron98/herdr-project-dashboard, number: 123, url: "https://github.com/aron98/herdr-project-dashboard/issues/123" }  # set by the issue sync (§14)
 created: 2026-11-29T16:40:00Z
 updated: 2026-11-29T17:02:11Z
@@ -1735,6 +1753,16 @@ Rules:
 - Labels are free text. The prefix `node:` is reserved (§7.3), and in a
   project linked to GitHub's issues so are `type:`, `priority:`, `risk:`
   and `status:` (§14.3).
+- `permissions` lists the sets the ticket's runs ask for, each once, with
+  who asked (`human`, `schedule:<id>` or `agent:<run>`) and an optional
+  `reason`. A bare name (`permissions: [registries]`, as a hand edit may
+  write it) is asked by `human`. A name the config doesn't define makes the
+  ticket's runs wait with the reason "unknown permission set", and the
+  engine's status names the ticket. A run token never grants a set and
+  never removes a request. It may set the field on a ticket it discovers
+  (§9.2), and add requests to its own ticket only through
+  `POST /v1/tickets/:key/permissions/request` (§7.12); it can't otherwise
+  change an existing ticket's field.
 - `external` is set and removed by the issue sync (§14); the API doesn't
   change it. A hand edit is taken (it links the ticket to another issue of
   the linked repository) when it names an issue no other ticket names.
@@ -1843,6 +1871,12 @@ and one whose terminal alone went as its ticket closed records when that was
 `account`, `model`, `effort` and `tier`; one that hit a usage limit records
 the `limit` (account, reason, reset time), and a hand-off links the two runs
 with `handed_off_to` and `handed_off_from`.
+Every run records its `permissions` (§7.12): the granted `sets` (`default`
+or `readonly` first), which were `pre_approved`, the `elevation` the
+person approved (its sets, `approved_at`, how: the `elevation` item or a
+restart, and who had asked), and `enforced` (`false` without a sandbox).
+A run that ended to ask for more records `elevation_requested` (the sets
+and the reason).
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
 
 `InboxItem`s are not stored. The engine derives them from tickets, runs,
@@ -2212,6 +2246,8 @@ A ticket is **ready** for an implementation run when all of these hold:
    actor, and that transition's guards hold, except `capacity`.
 3. `agent` isn't `never`.
 4. It has no unfinished run.
+5. Every permission set it asks for is pre-approved by its project, or
+   the person approved it for the ticket's next run (§7.12).
 
 The dispatcher runs whenever something relevant changes (a ticket, a run, a
 schedule) and at least every 30 seconds.
@@ -2239,7 +2275,9 @@ A run **requires** capabilities (§4.3), and the requirements add up:
 - the project's `[placement] requires` (§12.2), which holds for every run
   of the project, reviews and planning included;
 - the ticket's labels `needs:<capability>`, for every run of the ticket;
-- the `requires` of the run's agent profile (§12.1).
+- the `requires` of the run's agent profile (§12.1);
+- the `requires` of each permission set the ticket asks for (§7.12), for
+  its implementation runs, approved or not.
 
 A ticket's implementation, review and rework runs share its worktree, and
 so its node: that node must have what all of them require. A ticket's
@@ -2341,7 +2379,9 @@ through the node runtime (`hc exec --on <node>`):
    committed: the engine adds it to the worktree's `info/exclude` (which git
    shares between the clone's worktrees).
 
-Agents never set up their own checkout.
+Agents never set up their own checkout. Every git command here, as every
+one the engine runs on a clone, runs with the clone's hooks and the config
+keys that run programs turned off (§7.12).
 
 ### 7.6 Starting a run
 
@@ -2601,10 +2641,12 @@ Spike S4 found what omac compatibility needs:
 | Labels on the run's terminal | ✓ omac-herdr runs inside the terminal herdr-core started, so `board.*` labels stay | None |
 
 **Starting an omac run:** the engine starts
-`omac-herdr start <harness> --workdir <worktree> [--model <model>] [--effort <effort>]`
+`omac-herdr start <harness> --workdir <worktree> [--model <model>] [--effort <effort>] [--profile <omac_profile>] [--sandbox-profile board-<run id>]`
 in the run's terminal, with the same labels and `--no-parent` as any run
-(§7.6). It passes no `--profile`, so omac-herdr's own `default_profile`
-applies; the permission sets of M16 will choose one. The task is then typed
+(§7.6). `--profile` is the run's account's `omac_profile` (§7.11); without
+one, omac-herdr's own `default_profile` applies. `--sandbox-profile` names
+the omac sandbox profile the engine wrote from the run's granted permission
+sets (§7.12; from M16 on). The task is then typed
 in (`task = "send"`, required for omac profiles). Right before, after the
 ticket moved and before the checkout, the engine checks the run's node for
 what omac runs need (validation, below); a node that lacks it fails the run
@@ -2628,8 +2670,9 @@ with what is missing, so no terminal starts.
 following omac's skill contract (`SKILL.md` plus `omac.yaml`):
 - Inside the sandbox it provides the `board` commands an agent needs:
   `board submit`, `board review submit`, `board ticket new`,
-  `board draft submit` and `board ticket show`, and for a chat run (§9.3)
-  `board chat reply` and the read commands its prompt names. They call the skill's sidecar
+  `board draft submit`, `board ticket show` and `board permissions request`
+  (§7.12), and for a chat run (§9.3) `board chat reply` and the read
+  commands listed below. They call the skill's sidecar
   through omac's facade, the only network route out of the sandbox that needs
   no approval prompt.
 - The **sidecar** runs outside the sandbox. It knows the engine's URL and holds
@@ -2642,12 +2685,13 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   the agent could read it from its own environment. If the exchange fails,
   the sidecar still starts and answers every operation with a 503
   `bridge_unavailable` that says why.
-- The sidecar forwards only those five operations, adds the run token, and
+- The sidecar forwards only those six operations, adds the run token, and
   refuses everything else with a 403 `bridge_refused`. Its routes are the
   engine's own paths (§13.3): `POST /v1/tickets/:key/submit`,
   `POST /v1/tickets/:key/reviews`, `POST /v1/projects/:slug/tickets` (only
-  with `discovered_from`), `POST /v1/drafts` and
-  `GET /v1/tickets/:key`, plus `GET /status` for omac's health check. It
+  with `discovered_from`), `POST /v1/drafts`,
+  `GET /v1/tickets/:key` and `POST /v1/tickets/:key/permissions/request`,
+  plus `GET /status` for omac's health check. It
   forwards only the body, and passes back only the status and the body.
   omac's approvals let exactly these routes through without a prompt.
   For a chat run it also forwards `POST /v1/chats/:id/replies` and the
@@ -3081,6 +3125,444 @@ and edits the accounts, `[pool]` and `[tiers.*]` as other global settings
 (§3.1, §3.4, §12.5). `GET /v1/accounts` and `board accounts` give the same
 (§13.3, §13.4), without the accounts' `env` values.
 
+### 7.12 Permission sets
+
+An agent profile (§12.1) says **who runs**: the harness, its model or tier
+(§7.11), the prompt and whether a sandbox holds it. A **permission set**
+says **what a run may do**: which folders it may read and write, which
+hosts it may reach, which tools (omac skills) and secrets it gets, and
+whether it may push. The two are separate settings: no profile carries
+permissions, and no set names a harness or a model. Capabilities (§4.3) are
+a third, separate concept: a capability says what a node *can* do, a
+permission set what a run *may* do there. Requiring `mail`, for example,
+usually goes with an elevated set that grants the mail tool.
+
+**The sets.** Sets are named and live in the global config
+(`[permissions.<name>]`, §12.1). Every set adds to the default; none takes
+anything away. A set has:
+
+| Key | Meaning |
+|---|---|
+| `description` | One line the views and the sign-off item show ("Send mail as the team") |
+| `read` | Folders and files on the node the run may read, beyond the worktree and the harness's own (a leading `~` is the node's home) |
+| `write` | Folders on the node the run may write, beyond the worktree, such as a package cache. Anything else on the node that reads such a folder trusts what the run wrote there (below) |
+| `network` | Hosts the run may reach, as `host` or `host:port` (`registry.npmjs.org`, `*.example.com:443`), beyond the default's |
+| `skills` | omac skills mounted into the sandbox, beyond `board-bridge` (a mail or chat skill, say) |
+| `secrets` | Names of omac secrets passed into the sandbox |
+| `git_push` | `true`: the run may push to the project's remote itself, over SSH: the remote's host is reachable on its SSH port and the node's SSH agent is passed in. Only for a project whose `repo` is an SSH address (`git@host:…` or `ssh://…`): no HTTPS credentials (a credential helper, a token) are passed in, so validation refuses pre-approving such a set for a project with an HTTPS `repo`, and its elevation can't be approved there (409 `needs_ssh_remote`). Default `false`; the engine still does its own pushes (§8.5) |
+| `requires` | Capabilities a run granted this set needs on its node (§7.3), such as `["mail"]` |
+
+Names are lower case letters, digits and `-`. Two names are built in:
+
+- **`default`**, which every implementation run gets: read and write in
+  its worktree only (its `.git` file read-only), and in the clone's git
+  folder only what a commit on its branch needs (below); read the rest of
+  that git folder and the harness's own files (as omac gives them);
+  network only to the harness's model provider (as omac allows the harness)
+  and the board bridge (§7.9); `board-bridge` as its only skill; no secrets
+  and no push. The person may change it with `[permissions.default]` (an
+  elevated setting, §12.5), but `git_push` can't be set on it.
+- **`readonly`**, which every review run (§8.2) and planning run (§9.1)
+  gets, whatever the ticket asks for: the built-in `default` (not the
+  person's changes to it) with the worktree and the clone's git folder
+  read-only. The run writes its `review.json` or `draft.json` in a
+  scratch folder outside the worktree: the engine creates one on the node
+  for every review and planning run, whatever its sandbox, sets `$TMPDIR`
+  to it in the run's environment (for an omac run the sandbox profile
+  makes it writable), and removes it when the run ends. `{{board.submit}}`
+  and the built-in templates name the file there
+  (`--file "$TMPDIR/review.json"`, §12.3). A project's tests usually
+  write (build output, dependency folders, caches, coverage), so a review
+  run that runs them copies the worktree into `$TMPDIR` and runs them
+  there, or runs them with everything they write pointed outside the
+  worktree; its `{{permissions}}` says so (§8.1, §12.3). `readonly` can't
+  be configured, and a run never gets more than it: review runs are always
+  read-only.
+
+**The clone's git folder.** A worktree's commits go to its clone's git
+folder (§7.5). Every worktree of the clone shares that folder, the
+engine's own git commands use it (§7.5, §8.5), and when `clone` names the
+person's own checkout, so do theirs. Its `config`, `hooks/` and `info/`
+decide what git runs, so a run that could write them would get past its
+sandbox through the next git command anyone runs on the clone. `default`
+lets a run write only:
+
+- `objects/` (but not `objects/info/`), for its commits' objects;
+- its ticket branch's ref, `refs/heads/board/<KEY>`, with its lock file
+  (`refs/heads/board/<KEY>.lock`) and its reflog
+  (`logs/refs/heads/board/<KEY>`);
+- its own worktree's folder, `worktrees/<id>/` (its `HEAD`, `index`,
+  `logs/` and their lock files), but not its `commondir`, `gitdir` or
+  `config.worktree`.
+
+Everything else in it is read-only: `config`, `hooks/`, `info/`,
+`packed-refs` (a commit writes a loose ref, never `packed-refs`) and every
+other ref. A git command in the sandbox that needs more (`git config`,
+`git gc`, a new branch, a tag) fails, and `{{permissions}}` says so. If
+omac can allow creating files only per folder, not per name (M16.4 checks,
+Q8), the folders `refs/heads/board/` and `logs/refs/heads/board/` are
+writable instead, which lets a run move another ticket's local branch:
+the engine then checks, when it prepares a run (§7.5), that the ticket's
+local branch is at the head it last recorded for it (the head taken in or
+its last run's submitted commit) and fails the preparation with an
+`error` naming the branch if it isn't. `config`, `hooks/` and `info/`
+stay read-only either way.
+
+**Git commands the engine runs.** Before every git command on a project's
+clone or one of its worktrees (the preparation of §7.5, the fetches,
+merges, pushes and branch updates of §8.5), the engine reads the clone's
+whole config: `config`, the worktree's `config.worktree`, and every file
+they include. It refuses to run the command, and fails the step with an
+`error` item naming the clone, the file and the key, if it finds:
+
+- any `include.path` or `includeIf.*` (what they pull in could change
+  between the check and the command);
+- any `merge.*.driver`, `filter.*` (`clean`, `smudge`, `process`) or
+  `diff.*.textconv` and `diff.*.command`, whatever the driver's name,
+  since attributes in a commit can pick any of them;
+- `core.gitProxy`, which may be set many times, one per host, so a `-c`
+  adds a value instead of replacing the clone's;
+- any other key git's documentation says runs a program or a command
+  that the engine doesn't override (below), such as `gpg.program` and
+  `gpg.*.program`, `remote.*.uploadpack` and `remote.*.receivepack`,
+  `uploadpack.packObjectsHook`, `alias.*` and `url.*.insteadOf` naming an
+  `ext::` address. The list lives in the core and is tested against the
+  documentation of every git version the node check accepts.
+
+These are the keys the engine can't take back on its own command line:
+their names are chosen by whoever writes the config, a `-c` can't undo an
+include, or a key holds many values. The keys it does override, it
+doesn't refuse, since `-c` and the environment take precedence over every
+config file: it runs git with hooks off (`-c core.hooksPath=/dev/null`),
+`-c core.fsmonitor=false`, no pager, editor or askpass
+(`-c core.pager=cat`, `-c core.editor=false`,
+`-c sequence.editor=false`, `-c core.askPass=`, `GIT_TERMINAL_PROMPT=0`),
+its own `GIT_SSH_COMMAND` (which git prefers to `core.sshCommand`),
+`-c credential.helper=` before its own one-shot helper (§8.6; the empty
+value drops every helper the config files named, per-URL ones too),
+`-c protocol.ext.allow=never` and `GIT_CONFIG_NOSYSTEM=1`. "The clone's
+whole config" means the clone's own files: the node user's global git
+config (`~/.gitconfig`, `~/.config/git/config`) is read by every git
+command as usual and isn't checked, because it is trusted. It is the node
+user's own, set up by the person like the rest of their home folder, and
+outside every sandbox: validation refuses the home folder and `~/.config`
+as `write` entries (below), so no sandboxed run can write it. Only a
+program running as the node user can, which is the case of an unsandboxed
+agent (below). So a
+`core.hooksPath = .husky` that husky or a similar tool writes into a
+repository's `.git/config` on install, in the person's checkout used as
+`clone` (§7.5) or in the engine's own clone, is left alone and the
+engine's commands still run: the person's hooks just don't run for them.
+A relative `core.hooksPath` names files in whatever work tree git runs
+in, so in a run's worktree it names files the run wrote: git commands the
+person runs by hand there run them, as checking the branch out and
+building it does (below). The person's own settings of a refused key in a
+checkout used as `clone` are refused like any other, and the item says
+which key to move to their global config. The engine also gives the git
+folder and work tree itself (`--git-dir`, `--work-tree`), and before
+every command on a worktree it checks that the worktree's `.git` file and
+its `worktrees/<id>/commondir` and `gitdir` hold what the engine wrote
+when it created the worktree, and that `objects/info/` holds no
+`alternates` or `http-alternates`; if not, it fails the step with an
+`error` naming the file. This check is what protects these files if omac
+can't deny a path inside a folder it allows (M16.4 checks, Q8); otherwise
+it is a second layer behind the sandbox. As for the data folder (§5.1),
+the person's own hooks in the clone, such as a `pre-push` hook, don't run
+for the engine's commands.
+
+Both this check and the hash check of objects (below) are checks before
+use: they hold only if nothing writes between the check and the command.
+While the engine prepares a worktree or merges, other runs on the same
+clone are live, each with `objects/` writable, and, if omac can't deny a
+path inside a folder it allows or allow only creating files in `objects/`
+(Q8), able to add `objects/info/alternates` or replace an object in that
+window. The engine doesn't stop or wait for them (a ticket's run can last
+hours, so waiting would hold every other ticket of the project), and it
+accepts this race as a risk (§15): a run must land its change inside the
+window of that one command, and a change that stays (an `alternates`
+file, a replaced object) is found by the engine's next check. Where omac
+has both rules, the sandbox closes the window.
+
+**Without a sandbox there is no protection here.** With
+`sandbox = "none"` the agent runs as the node user (§12.5, §15). It can
+write the clone's config and hooks, change them between the engine's
+check and its command, write the node user's own git config, or put a
+program on the `PATH` the engine's git uses, so an unsandboxed agent can
+make the engine's git commands run code of its choosing, while the
+engine holds a push token (§8.6). The check above catches a careless
+change, not a deliberate one. Only the sandbox protects the clone, the
+engine's commands on it and the person's own checkout, and only while
+nothing else on the node runs unsandboxed (below).
+
+**Every run of the ticket's code needs a sandbox.** The implementer isn't
+the only run that executes what it wrote: a review run that runs the tests
+(§8.2, §12.3) runs the test files, scripts and build steps (a
+`postinstall`, say) of the branch, and a planning run that builds or tests
+the project runs what earlier tickets merged. `readonly` is only as
+read-only as the sandbox that holds it: an unsandboxed reviewer runs that
+code as the node user, so a sandboxed implementer can write a test that
+writes `.git/hooks/pre-push`, the person's checkout or `~/.local/bin`, or
+pushes with the node's SSH agent, and the reviewer's `npm test` does it
+without any sign-off. A project therefore **runs unsandboxed** when any
+profile that runs code from its clone has an effective `sandbox` of
+`"none"` (§7.9, §7.11): its `implementer`, the profile of each `dispatch`
+and `review` effect of its workflow (§6.3), or `planner`. Such a project
+is treated as a whole as having no sandbox (below, Enforcement): every
+elevation on it is refused, it can't pre-approve a set with `git_push`,
+`skills` or `secrets`, config validation warns about it (naming the
+project and each unsandboxed profile with its role), and the project's
+settings, the ticket dialog's Details, the web board's Ticket page and the
+`elevation` item say "runs unsandboxed: <profile> (<role>) runs this
+project's code without a sandbox". Unsandboxed runs still work, as before
+sets existed; the warning is so the person doesn't trust the
+implementer's sandbox to hold more than it does.
+
+**Every agent on the node, too.** Nodes are shared by projects (§7.3,
+§12.1), and every built-in profile defaults to `sandbox = "none"`
+(§12.1), so a project whose own profiles are all sandboxed often shares
+its node with another project that keeps the defaults. That project's
+unsandboxed agent runs as the node user. It can write the first project's
+clone (`config`, `hooks/`, objects and refs), its worktrees, the person's
+checkout used as its `clone` (§7.5), the node user's global git config
+and the `PATH`, and read the environment of the engine's `git push` on
+that node (§8.6, §15). An agent the person starts on the node outside the
+board can do the same. **An unsandboxed agent of any project voids the
+guarantees of this section (the clone, the worktrees, the person's
+checkout, the node user's git config, the `PATH` and a push's
+environment) for every project on its node.** The engine doesn't refuse
+anything for it: a project is judged as running unsandboxed (above) by
+its own profiles only, so its elevations can still be approved and its
+sets pre-approved. It says so instead. A project **shares a node with
+unsandboxed agents** when one of its nodes (its `default_node`, else the
+global one, §7.3; each node with a `[nodes.<name>] clone` for it, §12.2;
+each node where it has a worktree) is also a node of another project that
+runs unsandboxed. Config validation warns about it, and the project's
+settings, the ticket dialog's Details, the web board's Ticket page and
+the `elevation` item say "shares <node> with <project>: <profile> (<role>)
+runs there without a sandbox", once for each such node, project and
+profile. The `elevation` item still offers Approve: the run's own sandbox
+holds what the run itself can do, while the mark says what the other
+agents can undo around it. To keep the guarantees, every project on the
+node uses sandboxed profiles, or the projects that don't use another
+node. The mark reflects where the other project's runs are placed now: a
+`node:<name>` label or a capability fallback (§7.3) can place one on a
+node before it has a worktree there, so the mark can come after the
+risk. Removing the mark (the other project sandboxed, or its worktrees
+cleaned up) doesn't undo what its agent already wrote: a hook, the node
+user's `~/.gitconfig` or a program on the `PATH` stays until someone
+removes it.
+
+**Objects the run can replace.** `objects/` is writable as a folder, but
+the rest of the git folder isn't, so the git commands a run makes can't
+write `gc.pid`, `gc.log` or `packed-refs` there: the engine sets
+`gc.auto=0` in the run's environment (`GIT_CONFIG_COUNT=1`,
+`GIT_CONFIG_KEY_0=gc.auto`, `GIT_CONFIG_VALUE_0=0`), so a commit doesn't
+start an automatic `gc` that would fail halfway after repacking. The
+engine's own git commands on the clone keep git's default `gc.auto`, so
+git still collects garbage there; only the run's environment sets it to
+0. Unless omac can allow creating files there but not deleting or
+replacing them (M16.4 checks, Q8), a run can replace an existing loose
+object or pack with other content under the same name: git doesn't
+recompute an object's hash when it reads it. Pushes are safe (the remote hashes what it
+receives), local trees aren't. If omac can't allow create-only, the engine
+hashes every object of the base commit's tree before it prepares a
+worktree from it or merges into it (§7.5, §8.5), and fails the step with
+an `error` naming the object if one doesn't match its name. Another live
+run can still replace an object after that hash and before the command
+(above, an accepted risk). The person's own git commands in their
+checkout get no such check: a `clone` that is the person's checkout
+accepts that risk (§15), and with it objects reached through an
+`objects/info/alternates` a run added, which the engine's check of that
+folder catches only for the engine's own commands.
+
+**The person's own checkout.** A `clone` that is the person's own checkout
+(§7.5) is protected by the sandbox: a run can't write its `config`,
+`hooks/` or `info/`, so the git commands the person runs there afterwards
+run only what they set up. What a run does write is commits on
+`board/<KEY>`; checking that branch out and building it runs its files,
+as checking out any pull request does, so the person reads it first. With
+`sandbox = "none"` nothing protects the checkout from the agent, which runs
+as the node user (§12.5, §15): a project that runs unsandboxed, or that
+shares a node with unsandboxed agents (above), should use the engine's
+own clone (no `clone`, §7.5), not the person's checkout.
+
+**What a set's folders open.** A set's `read` and `write` can't undo the
+above: validation refuses an entry that is, or holds, a project's clone,
+its git folder or a worktree root (§7.5), the board's own config and data
+folders (§12), `~/.ssh` or the home folder itself. A `write` folder is
+shared with everything else on the node that reads it: what a run writes
+in a package cache, a folder on the `PATH` or under `~/.config` may run
+later outside the sandbox, in the node user's own builds and shells. So
+`write` is for folders only tools read from (a package cache whose
+packages are checked against their lock file, say), the views,
+`board permissions` and the `elevation` item list each `write` folder as
+"shared with the node", and validation also refuses `~/.config`,
+`~/.local/bin` and the shell's startup files.
+
+Example:
+
+```toml
+[permissions.registries]
+description = "Install dependencies"
+network = ["registry.npmjs.org", "crates.io", "static.crates.io"]
+write = ["~/.bun/install/cache", "~/.cargo/registry"]
+
+[permissions.mail]
+description = "Send mail as the team"
+skills = ["mail"]
+secrets = ["team-mail"]
+requires = ["mail"]
+```
+
+**Asking for a set.** A ticket asks for sets in its `permissions` field
+(§5.2), each with who asked:
+
+| Who asked | How | `by` |
+|---|---|---|
+| The person | The ticket dialog or Ticket page, `board ticket edit --permission <set>`, or the file | `human` |
+| A schedule | Its template's `permissions` (§5.5) | `schedule:<id>` |
+| A planning run | A draft ticket's `permissions` (§9.1) | `agent:<run>` |
+| An implementation run, for a ticket it discovers | `board ticket new --discovered-from <KEY> --permission <set>` (§9.2) | `agent:<run>` |
+| An implementation run, for its own ticket | `board permissions request <set>… --reason "<why>"` (below) | `agent:<run>` |
+
+A set the config doesn't define is refused (400 `unknown_permission_set`);
+an agent can only ask for sets the person defined, never make one. Asking
+grants nothing. Accepting a draft or a triaged ticket (moving it out of
+triage) grants nothing either: its requests stay requests.
+
+**Pre-approved sets.** A project lists the sets it pre-approves in
+`[permissions] approved` (§12.2; an elevated setting, §12.5). A run is
+**granted** `default`, plus each set its ticket asks for that the project
+pre-approves; a ticket that asks only for pre-approved sets dispatches as
+any other, whoever asked. Any other set the ticket asks for is an
+**elevation**.
+
+**Sign-off.** An elevation needs the person's sign-off, for one run:
+- A ticket that asks for an elevation isn't ready (§7.1) until the person
+  approved it for its next run. When it would otherwise be ready (or, for
+  a rework run, §8.3–§8.5, when that run would otherwise start), the inbox
+  shows an `elevation` item (§11): the ticket, each set that needs sign-off
+  with its `description` and what it adds, who asked and their reason.
+  A ticket in the backlog doesn't ask the person yet.
+- **Approve** grants those sets to the ticket's next implementation run
+  only. The engine keeps the grant in `runtime/grants.json` (§5.1) until
+  that run starts, and the run records it (§5.3): the sets, that the
+  person approved them, when, and who had asked. Only an added request
+  cancels a grant: a set added to the ticket's `permissions` before the run
+  starts makes the whole grant lapse, and the `elevation` item comes back
+  for every set that needs sign-off. Removing a set (Refuse of some sets,
+  `board ticket edit --no-permission`, the views or the file) keeps the
+  grant for the sets that remain. A grant also lapses when the ticket
+  leaves its state for a `done` or `cancelled` one.
+- **Refuse** removes the refused sets from the ticket's `permissions` (in
+  its history, by `human`). The ticket then runs with what remains (the
+  default, its pre-approved sets and any set already approved for its next
+  run, whose grant stays) on the next dispatcher pass, once it has no
+  unfinished run (§7.1): a stopped run (one that asked for the sets
+  itself, below, or a refused hand-off) is still the person's to restart
+  or cancel from its `agent_stopped` item (§7.8). To keep agents off the
+  ticket instead, the person sets `agent: never`.
+- Every run asks again: a rework run, a fix run (§8.5) and a later run after
+  a take over each need their own sign-off. Two runs continue one run's
+  work and keep its grant: a hand-off after a usage limit (§7.11), which
+  starts without the person, and the person's own **restart** (§7.8),
+  which counts as the sign-off (the views' confirmation names the sets it
+  grants again; `board run restart` prints them). Both keep only the
+  elevated sets the ticket still asks for.
+- A grant never outlives the sandbox. If the project runs unsandboxed
+  (above: the run's profile, or any other profile that runs the project's
+  code, has an effective `sandbox` of `"none"`, §7.9, §7.11; changed since
+  the grant, an elevated setting, §12.5) when a run with an elevated set
+  would start, the engine refuses
+  to start it and never drops the sets silently: a restart answers 409
+  `needs_sandbox` and ends nothing; a hand-off doesn't start, its stopped
+  run gets its `agent_stopped` item (§7.8), the grant lapses, and the
+  `elevation` item comes back offering only Refuse (below); the run after
+  an Approve doesn't start either, its grant lapsing the same way. Refuse
+  then removes the sets; after a refused hand-off the stopped run is still
+  the ticket's unfinished run (§7.1), so the person also restarts it (now
+  without the sets) or cancels it before the ticket runs again.
+- A run's sets never change while it runs.
+
+**An agent that finds it needs more.** An implementation run can ask for
+sets for its own ticket with `board permissions request <set>…
+--reason "<why>"` (through `board-bridge` in a sandbox, §7.9). The built-in
+template tells the agent to commit its work first and that the request
+ends its run. This is the only way a run token changes its own ticket's
+`permissions` (§5.2): it adds requests, never grants or removes one. The
+engine records the request on the ticket
+(`by: agent:<run>`, with the reason), then ends the run as for a hand-off
+(§7.11): its agent is killed and the run ends as `stopped`, recording
+`elevation_requested`, without an `agent_stopped` item: the `elevation`
+item stands for it. Approve starts a new run in the same worktree and
+branch, on the same node, with the granted sets and a short note
+(`{{elevation}}`, §12.3: which sets were granted, and that the earlier
+run's work is in the worktree, to continue). Refuse leaves the stopped run
+to the person as any stopped run: its `agent_stopped` item appears, to
+restart (without the sets), take over or cancel (§7.8). A request for sets
+the run already has, or only pre-approved ones, is answered at once and
+doesn't end the run when all are granted to it; one for a pre-approved set
+it lacks ends the run the same way and a new run starts with it without
+sign-off. A planning or review run can't ask (403 `run_token_refused`).
+
+**Placement.** A set's `requires` adds to the run's requirements (§7.3) as
+soon as the ticket asks for the set, approved or not, so the ticket waits
+for a node that can take it before the person is asked.
+
+**Enforcement.** The engine enforces a run's granted sets through omac:
+- `sandbox = "omac"` (§7.9): when the run starts, the engine writes an omac
+  sandbox profile for it on the run's node (`board-<run id>`, in omac's
+  sandbox profiles folder) from the union of its granted sets: the worktree
+  read and write and, in the clone's git folder, only the paths listed
+  above (`readonly`: both read only), `read` and `write` as omac's
+  filesystem rules, `network` as omac's filtered network with those hosts
+  allowed and its network prompt off, so anything else is denied without
+  asking (a prompt nobody watches would only stall the run, and sign-off
+  happens before the run, here), `skills` and `secrets` as omac's, and for
+  `git_push` the remote's host on its SSH port and the node's SSH agent.
+  It starts `omac-herdr start … --sandbox-profile board-<run id>`, an
+  option of omac-herdr that selects omac's sandbox profile for that start
+  (contributed to omac-herdr in M16.4, as `--model` and `--effort` were in
+  M12.1; Q8), and removes the profile file when the run ends. The account's
+  `omac_profile` (§7.11) is still passed as `--profile`. The node check and
+  validation (§4.3, §7.9) require an omac-herdr with that option, and that
+  each `skills` entry is registered with omac on the node.
+- `sandbox = "none"`: nothing enforces a set: the agent runs with the node
+  user's full access (§12.5, §15). The engine says so plainly instead of
+  pretending: the run records `enforced: false`, and the views show
+  "unenforced" next to its sets. The `default`, `readonly` and pre-approved
+  sets still run that way, as runs did before sets existed.
+- A project that runs unsandboxed (above), whichever of its profiles has
+  no sandbox: an **elevation is refused**, since the person can't approve a
+  set for a run that nothing would hold to it, or whose work a later
+  unsandboxed run of the same code would carry out of its sandbox. The
+  `elevation` item says "needs sandboxed profiles: <profile> (<role>) runs
+  without one", and offers only Refuse; `POST …/permissions/approve`
+  answers 409 `needs_sandbox`. A set with `git_push`, `skills` or
+  `secrets` can't be pre-approved for such a project either (config
+  validation names the project, the profile and the set), since without a
+  sandbox those keys mean nothing. A sandboxed run of such a project
+  still records `enforced: true`: its own sandbox holds while it runs, and
+  the project's "runs unsandboxed" mark says what the later runs undo.
+- `git_push` reaches only an SSH remote (above). For a project whose
+  `repo` is an HTTPS address, a `git_push` set can't be pre-approved
+  (config validation names the project and the set), and its elevation is
+  refused as above: the item says "needs an SSH remote: the project's
+  `repo` is HTTPS", offers only Refuse, and
+  `POST …/permissions/approve` answers 409 `needs_ssh_remote`.
+
+**Views:** the ticket dialog's Details and the web board's Ticket page show
+and edit the ticket's requested sets, each marked pre-approved or needing
+sign-off; the `elevation` item offers Approve and Refuse (§3.1); the Runs
+tab shows each run's granted sets, who approved an elevation, and
+"unenforced" for a run without a sandbox; a project that runs unsandboxed,
+or that shares a node with unsandboxed agents, is marked so in its
+settings, the ticket's Details and the `elevation` item, naming the
+profile and, for a shared node, the node and the other project (above); the settings view's and the web
+board's Settings page's Permissions section lists and edits the sets, and a
+project's settings its pre-approved sets (§12.5). `GET /v1/permissions`
+and `board permissions` list the sets (§13.3, §13.4).
+
 ---
 
 ## 8. Review
@@ -3102,7 +3584,12 @@ and edits the accounts, `[pool]` and `[tiers.*]` as other global settings
   running when only one provider has room.
 - The reviewer **does not see** the implementer's transcript or summary. It
   sees the ticket (with acceptance criteria), the diff between the base and the
-  ticket branch, and read access to the worktree to run tests.
+  ticket branch, and read access to the worktree (a review run is always
+  read-only: the `readonly` permission set, §7.12). To run the project's
+  tests, which usually write into the tree, it copies the worktree into
+  its scratch folder (`$TMPDIR`) and runs them there, or points
+  everything they write outside the worktree; its `{{permissions}}` and
+  the built-in `review` template tell it so.
 - An agent can never approve its own ticket: run tokens can't take human
   transitions, and a reviewer token can only submit a review.
 
@@ -3130,7 +3617,8 @@ and edits the accounts, `[pool]` and `[tiers.*]` as other global settings
    submitted when its ticket leaves the state (the person moved it) is ended
    as `cancelled`, freeing its slot (D73).
 2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
-   `board review submit <KEY> --file review.json`.
+   `board review submit <KEY> --file "$TMPDIR/review.json"`, in the
+   scratch folder outside its read-only worktree (§7.12).
 3. The engine validates it:
    - `verdict` is `pass` or `reject`;
    - `pass` is invalid if any finding is `blocker` or `major`, or any
@@ -3557,8 +4045,13 @@ requests come from the App, not from the person's account.
 - **Its private key** lives on the control node only: a file named by
   `[github] private_key_file` (§12.1), mode `0600`, never in the data
   folder or its git history, never sent to a worker. `board doctor` checks
-  that it reads, and that the App is installed on each `pr` project's
-  repository with the permissions above.
+  that it reads and GitHub takes it, and that the App is installed on each
+  project's GitHub repository with the permissions above, through the
+  engine (`POST /v1/forges/check`, §13.3), so the key and its tokens never
+  leave it: a missing installation or required permission is a problem for
+  a `pr` project and a warning for any other; a missing optional
+  permission, and a `pr` project's repository that doesn't allow
+  auto-merge, are warnings.
 - **Tokens:** with the key, the engine signs a JWT and gets an
   installation token for each repository's installation (looked up per
   repository), which lasts an hour; it uses it for its own API calls and
@@ -3566,11 +4059,21 @@ requests come from the App, not from the person's account.
   a token limited to that repository with Contents (and Workflows) write,
   and hands it to the run's node for that `git push` only: in the
   environment of the node runtime's `exec`, read by a one-shot credential
-  helper given on the command line. It is never written to a file, a
+  helper given on the command line (after an empty `credential.helper`,
+  so none of the node's own helpers is asked or stores the token; it
+  answers for `github.com` only). The push goes to the HTTPS address of
+  the project's `repo`, which also decides whether a project uses the App
+  at all, for `board doctor` as for the push (not the clone's `origin`).
+  It never falls back to the node's own credentials: an empty
+  `http.extraHeader`, unscoped and for the whole address, keeps the
+  node's own headers off it; rules for the whole address that map it to
+  itself outdo the node's `url.<base>.insteadOf` and `pushInsteadOf`
+  rewrites, only HTTPS is allowed, and a rewrite git still prefers fails
+  the push with a reason that says so. The token is never written to a file, a
   worktree or the git config, and never put in an agent's environment or
-  terminal. The engine revokes it as soon as the push ends (it would lapse
-  within the hour anyway). Worker nodes need HTTPS access to `github.com`
-  for the push.
+  terminal. The engine revokes it as soon as
+  the push ends (it would lapse within the hour anyway). Worker nodes need
+  HTTPS access to `github.com` for the push.
 - **What that keeps from agents:** an agent in an `omac` sandbox (§7.9)
   can't reach the token at all. An agent without one (a profile with
   `sandbox = "none"`) runs as the same OS user as the `git push`, and can
@@ -3581,12 +4084,16 @@ requests come from the App, not from the person's account.
   The engine narrows this without closing it: the token lives only for the
   push and allows Contents (and Workflows) on one repository only, so it
   can't merge, approve or change settings; and `board doctor` warns about
-  a `pr` project whose base branch has no rule against direct pushes, as
-  far as the App can read the repository's rules. Only a sandbox keeps
+  a `pr` project whose base branch has no rule against direct pushes (a
+  ruleset that requires a pull request or restricts updates, or branch
+  protection that requires reviews, restricts who can push or locks the
+  branch), as far as the App can read the repository's rules; protection
+  it can't read is counted neither way. Only a sandbox keeps
   the token out of an agent's reach: profiles that must not be able to
   push use `sandbox = "omac"`.
 - Creating the App and installing it is the person's step; its setup
-  guide comes with M6.10.
+  guide is [`docs/github-app.md`](github-app.md): the permissions above,
+  where the key goes, the installation and the repository settings.
 
 ---
 
@@ -3596,7 +4103,8 @@ requests come from the App, not from the person's account.
 
 1. The person writes a prompt ("New from prompt" or
    `board plan <project> "…"`).
-2. The engine starts a planning run (profile `planner`) with read access to the
+2. The engine starts a planning run (profile `planner`, permission set
+   `readonly`, §7.12) with read access to the
    project clone. Its output is a **draft**: a tree of proposed tickets with
    types, titles, bodies, acceptance criteria and dependencies, submitted with
    `board draft submit`.
@@ -3624,13 +4132,16 @@ Details:
   slot. A failure after the run is
   recorded fails it, as for an implementation run (§7.6); so does a
   worker that couldn't reach the engine's loopback address.
-- **The draft:** `board draft submit --file draft.json` posts the file's
+- **The draft:** `board draft submit --file "$TMPDIR/draft.json"` (the
+  run's scratch folder outside its read-only worktree, §7.12) posts the file's
   `{ tickets }` with the run token. Each ticket has `ref` (unique in the
   draft, an id), `type`, `title`, `body` (the description and its
   `## Acceptance criteria`), and optionally `depends_on` (refs, or keys of
-  the project's tickets), `labels`, `priority`, `checked` (default `true`)
-  and `children` (the parent-type rule of §5.2 applies). A key the project
-  doesn't have, or a cycle among the dependencies, is refused (400
+  the project's tickets), `labels`, `priority`, `checked` (default `true`),
+  `permissions` (set names with a `reason` each, asked by the planning run,
+  §7.12; accepting the draft doesn't grant them) and `children` (the
+  parent-type rule of §5.2 applies). A key the project doesn't have, or a
+  cycle among the dependencies, is refused (400
   `invalid_draft` with the problems), so the planner can fix it and submit
   again. A planning run submits one draft (a chat may submit several,
 §9.3); it is stored as
@@ -3665,7 +4176,9 @@ Details:
   `discovered_from`. In a custom workflow, "triage" is the first `todo` state
   whose `on_enter` has `notify`, else the first `todo` state. The ticket is
   committed as the run (`agent:<run>`), and its state raises a `triage` inbox
-  item (§11). Only a run token sets `discovered_from`.
+  item (§11). Only a run token sets `discovered_from`. It may ask for
+  permission sets (`--permission <set>`, with `--reason`), recorded as
+  asked by the run; moving it out of triage doesn't grant them (§7.12).
 - Before creating one, the engine compares the title with open tickets of the
   project (those not in a `done` or `cancelled` state, tickets the run
   discovered earlier included). A probable duplicate (same normalised title:
@@ -3969,6 +4482,7 @@ cause is resolved:
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a ticket, giving the earliest reset and how many wait | Something waits for an account |
+| `elevation` | A ticket that would be ready, or whose rework run would start, but for permission sets that need sign-off; or a run that ended asking for more (§7.12) | The ticket still asks for a set that needs sign-off and isn't approved for its next run, and it isn't `agent: never` |
 | `sync_conflict` | A field of a linked ticket changed on both sides, waiting (§14.5) | A field of the ticket still waits |
 
 The other kinds come from events the files can't show afterwards: a
@@ -4018,9 +4532,10 @@ succeeding, or 24 h), and is shown in the unfiltered inbox only.
 Toasts (§3.2) go only to new items of the kinds listed there (D32).
 
 Items are sorted by:
-1. kind weight: `agent_blocked` 100, `human_review` 80, `review_exhausted` 80,
-   `pr_closed` 80, `pr_blocked` 75, `agent_stopped` 70, `state_removed` 70,
-   `integration_failed` 70, `pr_failed` 70, `pr_merged` 70,
+1. kind weight: `agent_blocked` 100, `elevation` 85, `human_review` 80,
+   `review_exhausted` 80, `pr_closed` 80, `pr_blocked` 75,
+   `agent_stopped` 70, `state_removed` 70, `integration_failed` 70,
+   `pr_failed` 70, `pr_merged` 70,
    `sync_conflict` 75, `sync_failed` 70, `accounts_exhausted` 65, `due` 60,
    `draft` 50, `triage` 40, `sync_refused` 30, `update_failed` 30,
    `sync_unlinked` 10, `update_available` 10, `schedule_skipped` 10,
@@ -4165,6 +4680,17 @@ openai = { model = "openai/gpt-standard", effort = "medium" }
 [tiers.strong]
 anthropic = { model = "claude-opus-5-5", effort = "high" }
 openai = { model = "openai/gpt-large", effort = "high" }
+
+[permissions.registries]        # optional: permission sets (§7.12)
+description = "Install dependencies"
+network = ["registry.npmjs.org"]
+write = ["~/.bun/install/cache"]
+
+[permissions.mail]
+description = "Send mail as the team"
+skills = ["mail"]
+secrets = ["team-mail"]
+requires = ["mail"]
 ```
 
 The agent and model values above are examples. Every profile is configurable,
@@ -4220,7 +4746,23 @@ paths can't use `~` (§12.3), and `client.toml`'s `token_file` (§12.4) is
 expanded on the client's machine.
 
 **Accounts, pool and tiers** (`[accounts.<name>]`, `[pool]`, `[tiers.<tier>]`)
-are global only, and optional; §7.11 describes them. A project can set
+are global only, and optional; §7.11 describes them.
+
+**Permission sets** (`[permissions.<name>]`) are global only, and optional;
+§7.12 describes them. The built-in `default` can be changed with
+`[permissions.default]` (except `git_push`); `readonly` can't be. A set
+with `git_push`, `skills` or `secrets` that a project pre-approves while
+it runs unsandboxed (any profile that runs its code, review and planning
+included, has `sandbox = "none"`, §7.12) is rejected, as is a `git_push`
+set a project with an HTTPS `repo` pre-approves, and a `read` or `write`
+entry that opens what §7.12 keeps closed (§7.12). A project that runs
+unsandboxed gets a warning naming each unsandboxed profile and its role.
+An unsandboxed agent of any project voids the sandbox's guarantees for
+every project on its node (§7.12), since nodes (`[nodes.*]`) are shared:
+a project that shares a node with another project that runs unsandboxed
+gets a warning naming the node, the other project and its profile, and
+nothing is rejected for it.
+A project can set
 `[review] model_family`, as the other `[review]` keys.
 
 ### 12.2 Per project: `projects/<slug>/project.toml`
@@ -4266,6 +4808,9 @@ terminals = "at_close"          # the default: a closed ticket's finished termin
 [placement]
 requires = ["company-vpn", "bitbucket:company"]  # capabilities every run of the project needs on its node (§7.3)
 
+[permissions]
+approved = ["registries"]       # permission sets its tickets get without sign-off (§7.12); default: none
+
 [agents.reviewer]               # overrides the global profile for this project
 argv = ["opencode"]
 model = "<provider>/<model>"    # omac-herdr sets it through its OpenCode plugin (§7.9)
@@ -4276,7 +4821,8 @@ sandbox = "omac"
 message names `pr`. A `[github]` file that can't be read (missing, or
 readable by others than its owner) is a problem `board doctor` and
 `/v1/health` report; the projects that need it then work as `none` with
-that message (§8.5).
+that message (§8.5). For `person_token_file`, the App is still used and
+the person's decisions are posted as the App's comment reviews.
 
 **Precedence:** built-in defaults < global config < project config. Agent
 profiles are replaced as a whole, not merged field by field. The workflow
@@ -4290,7 +4836,8 @@ out of it). The built-in templates are `implement`, `review`, `plan` and `chat`
 (`prompts/` in the repository, embedded in the engine).
 Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
 `{{project.name}}`, `{{review.findings}}`, `{{human.comment}}`,
-`{{pr.fix}}`, `{{handoff}}`, `{{board.submit}}` (the exact submit command).
+`{{pr.fix}}`, `{{handoff}}`, `{{elevation}}`, `{{permissions}}`,
+`{{board.submit}}` (the exact submit command).
 
 - `{{ticket.file}}` is `.board/ticket.md`; a planning run has no ticket, so
   its file is `.board/request.md`, holding the person's prompt, and
@@ -4322,13 +4869,28 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
   value's text (its blank lines, trailing spaces and code blocks) and the
   rest of the template, including its own extra blank lines, its leading
   and trailing blank lines and its final newline, stay exactly as they are.
+- `{{permissions}}` lists the run's granted sets with their descriptions
+  and says what the run can't do (for example: no network beyond the model
+  provider and the board; to ask for more, commit and run
+  `board permissions request <set> --reason "<why>"`, which ends the run,
+  §7.12), so an agent doesn't spend its run fighting the sandbox; for a
+  review or planning run, that the worktree is read-only, where to
+  write its JSON, and to run tests in a copy of the worktree in
+  `$TMPDIR` (or with their output pointed outside it). It also says what
+  of the clone's git folder the run can't write (its config, hooks and
+  other branches, so no `git config`, `git gc`, new branch or tag),
+  and, with `git_push`, that pushing works over SSH only. `{{elevation}}`
+  is the note of a run that continues one which ended to ask for more
+  sets (§7.12), with its own heading, and empty otherwise. The built-in
+  templates include both.
 - `{{board.submit}}` is `board submit <KEY> --summary "<one line>"`,
-  `board review submit <KEY> --file review.json` or
-  `board draft submit --file draft.json` (for a chat run too).
+  `board review submit <KEY> --file "$TMPDIR/review.json"` or
+  `board draft submit --file "$TMPDIR/draft.json"` (for a chat run too).
 - The built-in `review` and `plan` templates show the exact JSON that
   `board review submit` and `board draft submit` take (§8.2, §9.1), with an
-  example, and have the agent write it to an untracked file in its folder
-  (`review.json`, `draft.json`).
+  example, and have the agent write it to `$TMPDIR/review.json` or
+  `$TMPDIR/draft.json`: the run's scratch folder outside its worktree,
+  which is read-only for review and planning runs (§7.12).
 - Spaces inside the braces are allowed. An unknown placeholder makes the
   template invalid; it is found when a run with that template starts, and
   that run fails. Values are put in once: a ticket title containing
@@ -4423,7 +4985,7 @@ the views are another way to write them (D102).
 | Settings | Takes effect |
 |---|---|
 | `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `[chat]`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
-| Agent profiles, the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
+| Agent profiles, the permission sets and a project's pre-approved sets (§7.12; an approved grant waiting for its run is kept), the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
 | A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1); a changed `repo` is refused (`sync_relink`), and a hand edit of it is invalid until it is set back or `[sync]` removed. |
 | `allow_public_bind` | At the next start of the engine. |
@@ -4483,8 +5045,10 @@ its own project (§13.3).
 
 **Elevated settings** ask for confirmation in the view before they are
 sent, and the engine refuses them without it (`confirm`, §13.3):
-`allow_public_bind`, and any change to the effective `sandbox` of a profile
-(setting it, or removing a project's profile so the global one applies).
+`allow_public_bind`; any change to the effective `sandbox` of a profile
+(setting it, or removing a project's profile so the global one applies);
+any change to a permission set (`[permissions.<name>]`, `default`
+included); and any change to a project's `[permissions] approved` (§7.12).
 Adding a profile counts as a change when its effective `sandbox` is
 `"none"` (set so, or left out); adding one with `sandbox = "omac"` needs no
 confirmation. So are linking a project to a public repository's issues and
@@ -4493,12 +5057,13 @@ publishes the tickets, the second lets that account change tickets from
 GitHub, their state included through the workflow's `human` transitions
 (accepting a ticket out of triage, approving one past human review).
 Only `people` has this power: write access to the repository or to an
-organization's project (`status = "project"`) gives none (§14.3).
-The permission sets planned for milestone M16 (issue #200; not yet in
-the implementation plan) join this list when they exist. The view's
+organization's project (`status = "project"`) gives none (§14.3). The view's
 confirmation says what the setting allows: a public bind exposes the
 engine beyond the private network (§13.1, §15); a profile without a sandbox
-runs its agents with the node user's full access (§7.9); a public link
+runs its agents with the node user's full access (§7.9); a set lists what
+it adds (hosts, folders, skills, secrets, push) and the projects that
+pre-approve it, and a pre-approval says that the project's tickets get the
+set without sign-off, whoever asks for it, agents included; a public link
 puts the tickets' titles, bodies and comments on the internet, and a login
 in `people` may change tickets' text, risk and state, and accept or approve
 them as the person would (§14).
@@ -4664,14 +5229,18 @@ them as the person would (§14).
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
-| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8) |
+| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox` (§7.12) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
+| `POST /v1/forges/check` | Human token only: check the board's GitHub App now, for `board doctor` (§8.6) |
 | `GET /v1/settings` / `PATCH` | Human token only: the global settings of `config.toml` / change them (§12.5) |
 | `GET /v1/settings/schema` | Human token only: every setting: where it lives, its type, default, how it takes effect, whether it can be edited and whether it is elevated (§12.5) |
 | `GET /v1/accounts` | The account pool in order: each account's provider, kind, harness, family, mark (until when, why, which run) and running runs, without its `env` values (§7.11) |
 | `POST /v1/accounts/:name/clear` | Human token only: clear an account's usage-limit mark (§7.11) |
+| `GET /v1/permissions` | Human token only: the permission sets, `default` and `readonly` included, each with what it adds and the projects that pre-approve it (§7.12) |
+| `POST /v1/tickets/:key/permissions/approve` / `refuse` | Human token only: sign off the ticket's elevation for its next run, or refuse it, `{ "sets": [...] }` (default: every set that needs sign-off); a set the ticket doesn't ask for is refused with 400 `not_requested`, an approval on a project that runs unsandboxed (§7.12) with 409 `needs_sandbox`, and one of a `git_push` set for a project with an HTTPS `repo` with 409 `needs_ssh_remote` (§7.12) |
+| `POST /v1/tickets/:key/permissions/request` | Run token of the ticket's implementation run: `{ "sets": [...], "reason": "…" }`; adds the sets to the ticket's requests (never grants or removes one; the only way a run token changes its own ticket's `permissions`, §5.2) and, unless every set is already granted to the run, ends it (§7.12) |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `GET /v1/projects/:slug/sync` | Human token only: the project's issue sync status (§14) |
 | `POST /v1/projects/:slug/sync/link` / `unlink` / `now` | Human token only: link the project to a GitHub repository's issues, unlink it, sync it now (§14.1) |
@@ -4768,6 +5337,11 @@ with the author `human`:
   an earlier check), and answers as `GET /v1/nodes` when the check has
   ended. A fresh check already running is joined; a periodic check running
   is waited for, and the fresh one follows it (D111).
+- `POST /v1/forges/check` (human token only) takes no body and answers
+  `{ checks: [{ level, message, projects? }] }`, `level` being `ok`,
+  `warning` or `problem`, as `board doctor` prints them (§8.6): without
+  `[github]`, a warning when projects need it, else no checks. It changes
+  nothing, and its answer holds no key or token.
 - `PUT /v1/projects/:slug/workflow` takes `{ workflow, moves? }`: the
   sections of a `workflow.toml` (§6.4) and, optionally, where the tickets of
   deleted states go, as the workflow editor chose (§3.1): an object from a
@@ -4974,8 +5548,8 @@ with the author `human`:
   migration (§4.6), changing requests are a 503 `updating`.
 - The changing endpoints that take the human token refuse a run token
   with a 403 `run_token_refused` unless §13.2 lists them for it; `GET
-  /v1/settings`, `GET /v1/settings/schema` and `POST /v1/nodes/check` are
-  for the human token (or a session) only.
+  /v1/settings`, `GET /v1/settings/schema`, `POST /v1/nodes/check` and
+  `POST /v1/forges/check` are for the human token (or a session) only.
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
   again answers the same. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`: every kind but
@@ -5045,7 +5619,9 @@ reachable workers that aren't ready (§4.3), their `message` starting with
 "not ready:"; `board engine status` and the dev-feed mod show these as
 "not ready", the others as unreachable. `forges` lists a forge the engine
 waits for (a rate limit, with `until`), one that has failed for 10 minutes,
-and `[github]` settings it can't use (§8.5, §8.6).
+and `[github]` settings it can't use (§8.5, §8.6): a `[github]` edit at
+once, its key files as the engine found them at most 10 s before, so that
+the views' polling doesn't look at them each time.
 
 Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the
@@ -5149,7 +5725,9 @@ edit | enable | disable | delete`, `board inbox [dismiss]`,
 `board engine start | status | install | move | update`,
 `board nodes add | check | connect | setup`, `board setup`, `board attach`,
 `board run restart | cancel | take-over`, `board accounts`,
-`board accounts clear <name>`,
+`board accounts clear <name>`, `board permissions`,
+`board permissions approve | refuse <KEY> [<set>…]`,
+`board permissions request <set>… --reason "<why>"`,
 `board sync status | link | unlink | now | resolve`,
 `board token rotate`, `board doctor`,
 `board mods install | uninstall` (§3.3).
@@ -5175,6 +5753,13 @@ is at hand; a ticket's key stands for its latest implementation run. A
 refusal is printed with its reason and code, and exits with 1.
 `board accounts` lists the account pool as `GET /v1/accounts` gives it
 (§7.11), and `board accounts clear <name>` clears an account's mark.
+`board permissions` lists the permission sets (§7.12); `board permissions
+approve <KEY>` and `refuse <KEY>` sign off or refuse a ticket's elevation,
+all its sets or those named; `board permissions request` is for an
+implementation run asking for more for its own ticket (§7.12). `board
+ticket new` and `edit` take `--permission <set>` (repeatable) and, with
+`--discovered-from`, `--reason`; `edit` takes `--no-permission <set>` to
+drop one.
 `board sync status [<project>]` prints each linked project's sync status
 (§14); `board sync link <project> [--repo <owner>/<name>] [--direction
 two_way|export] [--status label|project|none] [--project <url>] [--people
@@ -5230,10 +5815,10 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | Command | Web board | Mods |
 |---|---|---|
 | `board project add` | Home: **New project**, under the pulse rows, opens the New project page | Settings view: New project; the board's project list |
-| `board ticket new` | Board: New ticket | Board: New ticket; palette "Board: new ticket" |
+| `board ticket new` | Board: New ticket (its requested permission sets for `--permission`) | Board: New ticket; palette "Board: new ticket" (the same) |
 | `board ticket show` | Ticket page | Ticket dialog |
 | `board ticket list` | Board: filter | Board: filter |
-| `board ticket edit` | Ticket: Details, Dependencies | Ticket dialog: Details, Dependencies |
+| `board ticket edit` | Ticket: Details (its requested permission sets for `--permission` / `--no-permission`, §7.12), Dependencies | Ticket dialog: Details (the same), Dependencies |
 | `board ticket move` | Board: drag, or the card's **Move to…** | Board: drag |
 | `board plan` | Board: New from prompt | Board: New from prompt; palette "Board: new from prompt" |
 | `board draft show` / `accept` / `discard` | Draft page | Draft view |
@@ -5246,6 +5831,8 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board run restart` / `cancel` / `take-over` | Home (also a waiting planning run's Cancel run in the `accounts_exhausted` item) and Ticket's Runs tab | Inbox (the same) and the ticket dialog's Runs tab |
 | `board attach` | Agent page | Go to agent |
 | `board accounts` / `board accounts clear` | Settings: Accounts, with Clear; Home: the Accounts row | Settings view: Accounts, with Clear; the pulse drawer's Accounts row |
+| `board permissions` | Settings: Permissions | Settings view: Permissions |
+| `board permissions approve` / `refuse` | Home: the `elevation` item's Approve and Refuse | Inbox: the same |
 | `board workflow show` | Workflow page | Workflow editor |
 | `board workflow validate <project>` | Workflow page: the engine's problems with the workflow, from `/v1/health` | Workflow editor: its validation and the engine's problems |
 | `board engine status` | Settings: Engine | Settings view: Engine; the pulse drawer's connection dot |
@@ -5264,7 +5851,7 @@ them as exceptions:
 | `board token rotate` | A web session can't rotate the token (§13.2), and a mod would have to write the client's token file. |
 | `board mods install`, `board mods uninstall` | They change the Herdr app's own files on the client's machine. |
 | `board workflow validate --file` | It checks a local file that the engine hasn't seen. |
-| `board submit`, `board review submit`, `board draft submit`, `board ticket new --discovered-from`, `board chat reply` | For agent runs, with a run token (§13.2); never for the person. |
+| `board submit`, `board review submit`, `board draft submit`, `board ticket new --discovered-from`, `board permissions request`, `board chat reply` | For agent runs, with a run token (§13.2); never for the person. |
 
 Every command of the list at the top of this section has a row in exactly
 one of these tables. Two commands have one form in each, told apart by an
@@ -5361,6 +5948,9 @@ least to the state. The first import of a repository's existing issues
   merged as that field (§14.5). An issue carrying two labels of one prefix
   (`priority:1` and `priority:2`) has no valid value for that field: the
   change is refused (§14.5) and the issue gets the board's one label back.
+- A ticket's `permissions` (§7.12) stay local, as the fields the table
+  doesn't list do: nothing on GitHub asks for a permission set, and an
+  imported issue asks for none.
 - **States from GitHub:** an issue closed as *completed* takes the ticket
   to the workflow's first `done` state, one closed as *not planned* to the
   first `cancelled` state; a reopened issue goes to the state its
@@ -5771,6 +6361,14 @@ label). No other tracker is supported (§1.2).
 | Someone merges a ticket's work without review | Merging under `pr` follows the forge's own rules (required checks, approvals); the board turns auto-merge on only after the person's approval, or a passing review its policy lets close the ticket (§8.4, §8.5) |
 | A stolen human token or web session rewrites the settings: an agent profile's `argv` runs any command on every worker; a node's `runtime` or `engine_url`, or `public_url`, sends runs (and their run tokens) elsewhere | Not elevated: the human token or a session already gives shell access to every worker (it starts agents and types into their terminals, §7.10), so these settings add no reach, and `confirm` (§12.5) guards against mistakes, not theft: a thief sends it too. The token and session are protected instead (the rows above, §13.2). Every settings change is committed to the data folder's history as `human` with its diff (§12.5), so it can be seen and undone; run tokens sent elsewhere are short-lived and scoped to their run |
 | A forged or tampered release is installed by the self-update | Only releases signed by a key compiled into the binary are installed, checked before the binary is run; any mismatch refuses the release and raises an item, never retrying with a weaker check; only newer versions are installed by themselves; a new version that isn't healthy is rolled back (§4.6) |
+| An agent widens its own permissions: asks for network, secrets or push, directly or through a ticket it discovers or drafts | Runs get only `default` (or `readonly`) and the sets their project pre-approves; anything else waits for the person's sign-off, which names who asked, and holds for one run; accepting a triaged ticket or a draft grants nothing; agents can only ask for sets the person defined, never write the config, a grant or a pre-approval; a run token adds requests (never grants, never removals) to its own ticket only through `POST /v1/tickets/:key/permissions/request`, and sets them only on a ticket it discovers (§5.2); review runs are always read-only, as far as their sandbox holds them (§7.12) |
+| A sandboxed agent makes git run its code outside the sandbox: it writes the clone's hooks or config (`hooks/post-checkout`, `core.fsmonitor`, a `merge` or `filter` driver its commit's `.gitattributes` picks, an `include.path`), or repoints its worktree's `commondir` at a config it wrote, which the engine's or the person's next git command on the clone runs | The sandbox lets a run write only `objects/`, its own branch's ref and reflog and its own `worktrees/<id>/` in the clone's git folder; `config`, `hooks/`, `info/`, the worktree's `.git` file, `commondir`, `gitdir` and `config.worktree` stay read-only. Before every git command on a clone the engine reads its whole config and refuses with an `error` item on any include, driver, filter, textconv, `core.*` program key or other key that runs a program; it runs git with hooks off and `GIT_CONFIG_NOSYSTEM`, and checks that the `.git` file, `commondir`, `gitdir` and `objects/info/` hold what it wrote, which is the boundary where omac can't deny a path inside an allowed folder (Q8); keys it overrides on its command line (`core.hooksPath`, pager, editor, askpass, `GIT_SSH_COMMAND`, credential helpers) aren't refused, so a husky `core.hooksPath` keeps working; the node user's global git config is trusted and not checked, since no sandboxed run can write it. Holds only while every agent on the node is sandboxed, every run of the project's code and every other project's agent there alike (the next rows). Accepted risk: without deny-inside-allow, another live run on the clone can add `objects/info/alternates` between the engine's check and its command; a file that stays is found by the next check (§7.12) |
+| A sandboxed agent replaces an existing object in the clone's `objects/` (a blob of the base branch, such as a build script), which a later checkout of the base runs when built | If omac can allow only creating files in `objects/`, the run can't; otherwise the engine hashes the base commit's tree before preparing a worktree from it or merging into it. Accepted risks when omac can't allow create-only: another live run on the clone can replace an object between that hash and the command (the engine doesn't wait for other runs, which can last hours), and when `clone` is the person's own checkout, the person's own checkouts there aren't checked, nor objects reached through an `alternates` file a run added (§7.12, Q8) |
+| An unsandboxed agent (`sandbox = "none"`) makes the engine's git commands, or the person's in their checkout, run its code | Not protected: the agent runs as the node user and can change the clone between the engine's check and its command, or write the node user's git config or `PATH`. The spec says so (§7.12); such a project should use the engine's own clone, and an elevation is refused for it |
+| An unsandboxed agent of another project on the same node (or one the person starts there outside the board) writes a sandboxed project's clone, worktrees, the person's checkout used as its `clone`, the node user's global git config or the `PATH`, or reads the environment of the engine's `git push` there | Not protected: a project's sandbox holds only its own runs, and nodes are shared, so an unsandboxed agent of any project voids the sandbox's guarantees for every project on its node. The engine refuses nothing for it (a project is judged by its own profiles); config validation warns, and the project's settings, the ticket's Details and the `elevation` item name the node, the other project and its unsandboxed profile. To keep the guarantees, every project on the node uses sandboxed profiles, or the others use another node (§7.12) |
+| A sandboxed implementer's code runs outside the sandbox through a later unsandboxed run: a review run (or a planning run) with `sandbox = "none"` runs its tests, scripts or a `postinstall`, which write the clone's hooks, the person's checkout or `~/.local/bin`, or push with the node's SSH agent | Not protected by the implementer's sandbox. A project counts as running unsandboxed when any profile that runs its code (implementer, each `dispatch` and `review` effect's, `planner`) has `sandbox = "none"`: every elevation on it is refused, it can't pre-approve `git_push`, `skills` or `secrets` sets, and validation and the views (project settings, ticket Details, `elevation` item) say which profile runs unsandboxed (§7.12) |
+| A sandboxed agent plants code in a folder a set lets it write (a package cache, a folder on the `PATH`) that runs later outside the sandbox | Validation refuses `write` entries for the home folder, `~/.ssh`, `~/.config`, `~/.local/bin`, shell startup files, clones and the board's own folders; every other `write` folder is shown as "shared with the node" where the person sets, pre-approves or signs off the set (§7.12) |
+| An elevated set runs without a sandbox to hold it, or a later unsandboxed run of the same code undoes it | On a project any of whose code-running profiles has `sandbox = "none"` an elevation can't be approved; runs without a sandbox show their default and pre-approved sets as unenforced; only omac enforces a set. A project whose node another project's unsandboxed agents share can still approve one: the run's sandbox holds the run, and the `elevation` item names the node, the project and the profile that can undo its work around it (§7.12) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |
 
 ---
@@ -5803,3 +6401,4 @@ label). No other tracker is supported (§1.2).
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
 | Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |
 | Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | **Answered** (2026-12-11): the proposal. The App opens the pull requests; the agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). Opening pull requests with the person's token instead was turned down, so they keep coming from the App (D118) |
+| Q8 | How does omac-herdr choose omac's sandbox profile for one start? | **Open, settled in M16.4 (#204):** omac-herdr has no such option yet (its `--profile` picks its own profile: helper limits and `auto_approve`). Proposed: `omac-herdr start --sandbox-profile <name>`, passed on to omac's own choice of sandbox profile, contributed to omac-herdr as `--model` was (§7.9, §7.12). If omac itself can't choose a sandbox profile per start, M16.4 waits for that upstream. Also unverified: omac's filtered network with its network prompt off (spike S4 only saw network access go through omac's approval prompts), sandbox profiles chosen per start, and three things about its filesystem rules in the clone's git folder (§7.12): whether they can allow creating one named file (a branch's lock file) rather than any file in a folder; whether they can deny a path inside a folder they allow (`commondir`, `gitdir` and `config.worktree` inside the writable `worktrees/<id>/`, the `.git` file inside the worktree, `objects/info/` inside `objects/`), as Landlock-style rules, which only allow, can't; and whether they can allow creating files in `objects/` but not deleting or replacing them. M16.4 checks all of these on omac first (plan §5); for each one omac lacks, §7.12 gives the engine's fallback: checking the branch's head, checking those files before each command, and hashing the base tree, each a check before use whose race with the clone's other live runs is an accepted risk |

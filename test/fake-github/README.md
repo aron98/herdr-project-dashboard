@@ -1,0 +1,27 @@
+# Fake GitHub
+
+`github.ts` fakes the parts of GitHub's REST API the board's GitHub App
+uses (spec §8.6), in process: a test passes its `fetch` and `url` to the
+engine (`GitHubApp`, `GitHubAppService`, `startEngine({ github })`).
+Tests never call the real GitHub (AGENTS.md).
+
+It checks what GitHub checks:
+
+- **the App's JWT:** RS256, signed with the App's key (`appKeyPair()` makes
+  one, PKCS#1 PEM as GitHub gives it), its `iss`, `iat` and `exp`;
+- **installations:** `install({ id, account, permissions, repositories? })`;
+  `GET /repos/:owner/:repo/installation` finds one, else 404;
+- **tokens:** `POST /app/installations/:id/access_tokens` refuses
+  permissions the installation lacks (422, as GitHub does) and limits a
+  token to the repositories asked for; `DELETE /installation/token`
+  revokes one. A token works until it expires (an hour on the fake's
+  clock) or is revoked, only on its installation's repositories, and only
+  with the permission a call needs;
+- **repositories:** `repo("owner/name", { default_branch, allow_auto_merge,
+  rules, protectedBranches, protection })` for `GET /repos/:owner/:repo`,
+  its branch rules, branches and branch protection (403 for a protected
+  branch whose protection isn't given, as to an App without
+  Administration).
+
+It records every request (`requests`, with `jwt`, `token:<token>` or
+`none`) and every token it issued (`tokens`, `liveTokens()`).

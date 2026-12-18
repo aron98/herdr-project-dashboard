@@ -34,8 +34,10 @@ import { CONFIG_DEFAULTS, SETTINGS } from "./lib/contract.js";
 import {
   addNode,
   addProfile,
+  afterSave,
   builtinBelow,
   changeLine,
+  chipOn,
   cloneNodes,
   closeAction,
   confirmText,
@@ -49,12 +51,16 @@ import {
   getPath,
   HEALTH_PATH,
   isDirty,
+  isLoopbackUrl,
+  KEEP_CHANGING_TEXT,
   keepMine,
+  localFileText,
   NODES_CHECK_PATH,
   NODES_PATH,
   namedFields,
   nodeNames,
   nodeStatus,
+  onConflict,
   otherProblems,
   overrideProfile,
   ownTab,
@@ -68,9 +74,11 @@ import {
   profileOf,
   projectBelow,
   projectPath,
+  RESENDS,
   RESTART_HOW,
   readRefusal,
   rebase,
+  rebaseOnConflict,
   removeNode,
   restartNotice,
   revertEditor,
@@ -319,13 +327,21 @@ export default class SettingsViewMod extends View {
     this.wake?.();
   }
 
-  /** Reads the text of each file whose version isn't read yet. */
+  /**
+   * Reads the text of each file whose version isn't read yet. Only an engine
+   * on loopback has its files here, and only a text with the engine's
+   * version is its file: otherwise no line is shown.
+   */
   async readFiles() {
+    // Until the client has its config, which engine it reaches isn't known:
+    // nothing is read (and no missing text is kept for the version).
+    const url = this.client.config?.url;
+    if (url === undefined) return;
     for (const editor of Object.values(this.editors)) {
       const { file, version } = editor.base;
       if (file === undefined || this.texts[file]?.version === version) continue;
-      const text = await readTextFile(file).catch(() => null);
-      this.texts[file] = { version, text: typeof text === "string" ? text : null };
+      const text = isLoopbackUrl(url) ? await readTextFile(file).catch(() => null) : null;
+      this.texts[file] = { version, text: localFileText(text, version, url) };
     }
   }
 
@@ -488,7 +504,9 @@ export default class SettingsViewMod extends View {
     if (checking()) return;
     cx.spawn(async (cx) => {
       const path = this.pathOfFile(key);
-      for (let attempt = 0; attempt < 2; attempt++) {
+      let askedToConfirm = false;
+      let answered = false;
+      for (let attempt = 0; attempt < RESENDS && !answered; attempt++) {
         const current = this.editors[key];
         if (current === undefined) return;
         try {
@@ -511,19 +529,54 @@ export default class SettingsViewMod extends View {
           state.confirm = state.confirm.filter((s) =>
             state.preview?.changes.some((c) => c.setting === s || s.startsWith(`${c.setting}.`)),
           );
-          break;
+          answered = true;
         } catch (error) {
           if (seq !== state.seq) return;
           const refusal = readRefusal(error);
-          if (refusal.kind === "confirm" && attempt === 0) {
+          if (refusal.kind === "confirm" && !askedToConfirm) {
             // Ask the person, and see the rest of the change meanwhile.
+            askedToConfirm = true;
             state.confirm = [...new Set([...state.confirm, ...refusal.settings])];
             continue;
           }
+          if (refusal.kind === "conflict") {
+            // Changed elsewhere, but none of the edited settings: check the
+            // same change on the new version without asking (D117).
+            const step = onConflict({ attempt, sent: current, current, conflict: refusal });
+            if (step.action === "resend") {
+              this.editors[key] = step.sent;
+              continue;
+            }
+            if (step.action === "keep-changing") {
+              this.keepChanging(key, step.current, cx);
+              break;
+            }
+          }
           this.refused(key, refusal, cx);
-          break;
+          answered = true;
         }
       }
+      cx.notify();
+    });
+  }
+
+  /**
+   * The file kept changing elsewhere through every resend (D117): the
+   * editor follows its newest version, and the review closes, so **Review**
+   * checks the change afresh instead of waiting on a check that isn't coming.
+   *
+   * @param {string} key
+   * @param {SettingsEditor | undefined} editor The editor on the newest version.
+   */
+  keepChanging(key, editor, cx) {
+    const state = this.fileState(key);
+    if (editor !== undefined) this.editors[key] = editor;
+    state.preview = null;
+    state.reviewing = false;
+    this.notice = { text: KEEP_CHANGING_TEXT, error: true };
+    cx.spawn(async (cx) => {
+      await (key === "global" ? this.settings.reload() : this.project.reload());
+      this.sync();
       cx.notify();
     });
   }
@@ -546,14 +599,10 @@ export default class SettingsViewMod extends View {
         break;
       case "conflict": {
         const editor = this.editors[key];
-        if (editor !== undefined) {
-          this.editors[key] = rebase(editor, {
-            ...editor.base,
-            version: refusal.version,
-            settings: refusal.settings,
-          });
-        }
-        state.reviewing = false;
+        if (editor !== undefined) this.editors[key] = rebaseOnConflict(editor, refusal);
+        // Only edited settings that changed too leave the review, for the
+        // conflict view; other changes are sent again before this (D117).
+        if ((this.editors[key]?.conflicts.length ?? 0) > 0) state.reviewing = false;
         // The effective values follow with the next read.
         cx.spawn(async (cx) => {
           await (key === "global" ? this.settings.reload() : this.project.reload());
@@ -613,24 +662,56 @@ export default class SettingsViewMod extends View {
     cx.notify();
     const confirm = state.confirm.filter((s) => state.confirmed.has(s));
     cx.spawn(async (cx) => {
-      try {
-        const answer = /** @type {any} */ (
-          await this.client.request("PATCH", this.pathOfFile(key), writeBody(editor, { confirm }))
-        );
-        this.editors[key] = createEditor(editor.file, answer);
+      /** The editor whose patch is written; edits typed meanwhile stay in `this.editors`. */
+      let sent = editor;
+      for (let attempt = 0; attempt < RESENDS; attempt++) {
+        let answer;
+        try {
+          answer = /** @type {any} */ (
+            await this.client.request("PATCH", this.pathOfFile(key), writeBody(sent, { confirm }))
+          );
+        } catch (error) {
+          const refusal = readRefusal(error);
+          if (refusal.kind === "conflict") {
+            // Changed elsewhere, but none of the settings being saved: the
+            // same change goes on the new version without asking (D117).
+            const step = onConflict({
+              attempt,
+              sent,
+              current: this.editors[key],
+              conflict: refusal,
+            });
+            if (step.action === "resend") {
+              if (step.current !== undefined) this.editors[key] = step.current;
+              sent = step.sent;
+              continue;
+            }
+            if (step.action === "keep-changing") {
+              state.saving = false;
+              this.keepChanging(key, step.current, cx);
+              break;
+            }
+          }
+          state.saving = false;
+          this.refused(key, refusal, cx);
+          break;
+        }
+        this.editors[key] = afterSave(sent, this.editors[key] ?? sent, answer);
+        // Checks of the edits on the old version are answered no more.
+        state.seq++;
         delete this.files[key];
         this.notice = { text: savedText(answer), error: false };
         if (!checking())
           notify({ title: "Settings saved", body: savedText(answer), level: "info" });
+        // What was typed while saving is checked on the new version.
+        this.validate(key, cx);
         await Promise.all([
           key === "global" ? this.settings.reload() : this.project.reload(),
           this.nodes.reload(),
           this.health.reload(),
         ]);
         this.sync();
-      } catch (error) {
-        state.saving = false;
-        this.refused(key, readRefusal(error), cx);
+        break;
       }
       cx.notify();
     });
@@ -1279,7 +1360,7 @@ export default class SettingsViewMod extends View {
         [true, false].map((v) => ({
           id: `${path}-${v}`,
           label: String(v),
-          on: current.own && current.value === v,
+          on: chipOn(info.type, current.value, v),
           click: (_e, cx) => this.setField(path, v, cx),
         })),
       );
@@ -1290,7 +1371,7 @@ export default class SettingsViewMod extends View {
         info.values.map((v) => ({
           id: `${path}-${v}`,
           label: v,
-          on: current.value === v,
+          on: chipOn(info.type, current.value, v),
           click: (_e, cx) => this.setField(path, v, cx),
         })),
       );
@@ -1302,7 +1383,7 @@ export default class SettingsViewMod extends View {
         info.values.map((v) => ({
           id: `${path}-${v}`,
           label: v,
-          on: list.includes(v),
+          on: chipOn(info.type, current.value, v),
           click: (_e, cx) => this.setField(path, toggled(list, v), cx),
         })),
       );

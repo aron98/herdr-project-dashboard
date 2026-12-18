@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,9 +10,11 @@ import { BoardApiError, BoardClient } from "./lib/board-client.js";
 import {
   addNode,
   addProfile,
+  afterSave,
   buildPatch,
   builtinBelow,
   changeLine,
+  chipOn,
   cloneNodes,
   closeAction,
   confirmText,
@@ -26,12 +29,15 @@ import {
   formatValue,
   getPath,
   isDirty,
+  isLoopbackUrl,
   keepMine,
+  localFileText,
   NODES_CHECK_PATH,
   NODES_PATH,
   namedFields,
   nodeNames,
   nodeStatus,
+  onConflict,
   otherProblems,
   overrideProfile,
   ownTab,
@@ -43,8 +49,10 @@ import {
   profileOf,
   projectBelow,
   projectPath,
+  RESENDS,
   readRefusal,
   rebase,
+  rebaseOnConflict,
   removeNode,
   restartNotice,
   revertEditor,
@@ -57,6 +65,7 @@ import {
   setPath,
   setSetting,
   settingLine,
+  sha256Hex,
   stayInFilesText,
   takeTheirs,
   toggled,
@@ -137,6 +146,46 @@ describe("pages", () => {
   });
 });
 
+describe("a setting's line in a file of this machine", () => {
+  const text = 'max_agents = 3\n# ünï 😀\n[review]\nhuman = "risk"\n';
+  const version = createHash("sha256").update(text, "utf8").digest("hex");
+
+  test("sha256Hex is the engine's file version", () => {
+    for (const t of ["", "abc", text, "x".repeat(200)]) {
+      expect(sha256Hex(t)).toBe(createHash("sha256").update(t, "utf8").digest("hex"));
+    }
+  });
+
+  test("only an engine on loopback has its files here", () => {
+    for (const url of [
+      "http://127.0.0.1:7317",
+      "http://localhost:7317",
+      "http://[::1]:7317/",
+      "https://127.0.0.2",
+    ]) {
+      expect(isLoopbackUrl(url)).toBe(true);
+    }
+    for (const url of [
+      "http://homelab:7317",
+      "http://10.0.0.5:7317",
+      "http://127.0.0.1.homelab",
+      null,
+    ]) {
+      expect(isLoopbackUrl(url)).toBe(false);
+    }
+  });
+
+  test("the text is the engine's file only when it hashes to its version, on loopback", () => {
+    expect(localFileText(text, version, "http://127.0.0.1:7317")).toBe(text);
+    // A same-named file here that isn't the engine's: no line.
+    expect(localFileText("max_agents = 9\n", version, "http://127.0.0.1:7317")).toBeNull();
+    // A remote engine: no line, even with the same text.
+    expect(localFileText(text, version, "http://homelab:7317")).toBeNull();
+    expect(localFileText(null, version, "http://127.0.0.1:7317")).toBeNull();
+    expect(localFileText(text, null, "http://127.0.0.1:7317")).toBeNull();
+  });
+});
+
 describe("values", () => {
   test("are shown as text", () => {
     expect(formatValue(undefined)).toBe("");
@@ -189,6 +238,31 @@ describe("values", () => {
       "agents.x.argv",
       "agents.x.task",
     ]);
+  });
+
+  test("chips light the value that applies, the file's own or the one below, for every kind", () => {
+    const editor = createEditor("global", view({ review: { human: "always" } }));
+    const below = (path: string) => builtinBelow(path, info(path));
+    // Not in the file: the built-in value is lit, for a boolean as for an enum.
+    const bind = fieldValue(editor, "allow_public_bind", below("allow_public_bind"));
+    expect(bind.own).toBe(false);
+    expect(chipOn("boolean", bind.value, false)).toBe(true);
+    expect(chipOn("boolean", bind.value, true)).toBe(false);
+    const roles = { value: ["control", "worker"], source: "builtin" as const, own: false };
+    expect(chipOn("enum[]", roles.value, "worker")).toBe(true);
+    expect(chipOn("enum[]", roles.value, "client")).toBe(false);
+    // In the file: its own value.
+    const human = fieldValue(editor, "review.human", below("review.human"));
+    expect(human.own).toBe(true);
+    expect(chipOn("enum", human.value, "always")).toBe(true);
+    expect(chipOn("enum", human.value, "risk")).toBe(false);
+    const own = fieldValue(
+      setSetting(editor, "allow_public_bind", true),
+      "allow_public_bind",
+      below("allow_public_bind"),
+    );
+    expect(chipOn("boolean", own.value, true)).toBe(true);
+    expect(chipOn("boolean", own.value, false)).toBe(false);
   });
 
   test("toggled adds or takes out a value of a list", () => {
@@ -535,6 +609,106 @@ describe("changes made elsewhere", () => {
   });
 });
 
+describe("saving", () => {
+  test("what was typed while saving is kept on top of the saved file", () => {
+    const base = view({ max_agents: 3, review: { max_rounds: 3 } });
+    const sent = setSetting(createEditor("global", base), "max_agents", 5);
+    // Typed while the write was on its way.
+    const current = setSetting(sent, "review.max_rounds", 4);
+    const answer = view({ max_agents: 5, review: { max_rounds: 3 } }, { version: "v2" });
+    const after = afterSave(sent, current, answer);
+    expect(after.base).toBe(answer);
+    expect(after.draft).toEqual({ max_agents: 5, review: { max_rounds: 4 } });
+    expect(after.conflicts).toEqual([]);
+    expect(buildPatch(after)).toEqual({ review: { max_rounds: 4 } });
+    // A field changed again while saving: the newer value stays an edit.
+    const again = afterSave(sent, setSetting(sent, "max_agents", 6), answer);
+    expect(buildPatch(again)).toEqual({ max_agents: 6 });
+    // Nothing typed: a fresh editor.
+    const fresh = afterSave(sent, sent, answer);
+    expect(isDirty(fresh)).toBe(false);
+    expect(fresh.draft).toEqual(answer.settings);
+  });
+
+  test("a conflict in settings nobody edits is no conflict: the change can go again", () => {
+    const editor = setSetting(createEditor("global", view({ max_agents: 3 })), "max_agents", 5);
+    const quiet = rebaseOnConflict(editor, {
+      version: "v2",
+      settings: { max_agents: 3, stop_grace: "5m" },
+    });
+    expect(quiet.conflicts).toEqual([]);
+    expect(quiet.base.version).toBe("v2");
+    expect(writeBody(quiet)).toEqual({ patch: { max_agents: 5 }, version: "v2" });
+    const loud = rebaseOnConflict(editor, { version: "v3", settings: { max_agents: 4 } });
+    expect(loud.conflicts).toEqual([{ setting: "max_agents", mine: 5, theirs: 4 }]);
+  });
+});
+
+describe("a conflict on writing (D117)", () => {
+  const base = view({ max_agents: 3, review: { max_rounds: 3 } });
+  const elsewhere = { version: "v2", settings: { max_agents: 3, review: { max_rounds: 3 }, x: 1 } };
+
+  test("a conflict in settings nobody edits goes again on the new version", () => {
+    const sent = setSetting(createEditor("global", base), "max_agents", 5);
+    const step = onConflict({ attempt: 0, sent, current: sent, conflict: elsewhere });
+    if (step.action !== "resend") throw new Error(`expected a resend, got ${step.action}`);
+    expect(writeBody(step.sent)).toEqual({ patch: { max_agents: 5 }, version: "v2" });
+    // A dry run: the editor is what was sent.
+    expect(step.current).toBe(step.sent);
+  });
+
+  test("while saving, the editor (with what was typed since) follows the new version", () => {
+    const sent = setSetting(createEditor("global", base), "max_agents", 5);
+    const current = setSetting(sent, "review.max_rounds", 4);
+    const step = onConflict({ attempt: 1, sent, current, conflict: elsewhere });
+    if (step.action !== "resend") throw new Error(`expected a resend, got ${step.action}`);
+    expect(writeBody(step.sent)).toEqual({ patch: { max_agents: 5 }, version: "v2" });
+    expect(step.current?.base.version).toBe("v2");
+    expect(step.current?.conflicts).toEqual([]);
+    expect(buildPatch(step.current as NonNullable<typeof step.current>)).toEqual({
+      max_agents: 5,
+      review: { max_rounds: 4 },
+    });
+    // No editor any more (the page closed): nothing follows.
+    const gone = onConflict({ attempt: 1, sent, current: undefined, conflict: elsewhere });
+    expect(gone).toMatchObject({ action: "resend", current: undefined });
+  });
+
+  test("after the last resend the settings keep changing: no resend, the editor follows", () => {
+    const sent = setSetting(createEditor("global", base), "max_agents", 5);
+    for (let attempt = 0; attempt < RESENDS - 1; attempt++) {
+      expect(onConflict({ attempt, sent, current: sent, conflict: elsewhere }).action).toBe(
+        "resend",
+      );
+    }
+    const step = onConflict({ attempt: RESENDS - 1, sent, current: sent, conflict: elsewhere });
+    if (step.action !== "keep-changing")
+      throw new Error(`expected keep-changing, got ${step.action}`);
+    expect(step.current?.base.version).toBe("v2");
+    expect(buildPatch(step.current as NonNullable<typeof step.current>)).toEqual({ max_agents: 5 });
+  });
+
+  test("a setting being sent changed elsewhere too: a conflict, at any attempt", () => {
+    const sent = setSetting(createEditor("global", base), "max_agents", 5);
+    const loud = { version: "v3", settings: { max_agents: 4 } };
+    for (const attempt of [0, RESENDS - 1]) {
+      expect(onConflict({ attempt, sent, current: sent, conflict: loud })).toEqual({
+        action: "conflict",
+      });
+    }
+    // Only an edit typed while saving conflicts: what was sent still goes again.
+    const current = setSetting(sent, "review.max_rounds", 4);
+    const step = onConflict({
+      attempt: 0,
+      sent,
+      current,
+      conflict: { version: "v4", settings: { max_agents: 3, review: { max_rounds: 6 } } },
+    });
+    expect(step.action).toBe("resend");
+    if (step.action === "resend") expect(step.current?.conflicts.length).toBe(1);
+  });
+});
+
 describe("closing", () => {
   test("asks before dropping unsaved edits", () => {
     expect(closeAction({ dirty: false, asking: false })).toBe("close");
@@ -561,6 +735,43 @@ max_agents = 3 # three at once
 [review]
 human = "risk"   # ask when risky
 `;
+
+/** A valid value for a setting that differs from what applies now, for the dry run of each one. */
+function sampleValue(entry: SettingInfo, path: string, editor: SettingsEditor): unknown {
+  const now = getPath(editor.draft, path) ?? getPath(editor.base.effective, path) ?? entry.default;
+  switch (entry.type) {
+    case "boolean":
+      return now !== true;
+    case "integer":
+      return (typeof now === "number" ? now : 2) + 1;
+    case "number":
+      return (typeof now === "number" ? now : 10) + 1;
+    case "duration":
+      return "45s";
+    case "url":
+      return "http://homelab:7317";
+    case "node":
+      return path === "default_node" ? "self" : { roles: ["worker"], runtime: "gpu-box" };
+    case "enum":
+      return (entry.values ?? []).find((v) => v !== now);
+    case "enum[]":
+      return ["control", "worker", "client"];
+    case "string[]":
+      return path.endsWith(".argv") ? ["codex"] : ["gpu"];
+    case "profile":
+      return { argv: ["codex"], task: "argv", sandbox: "none" };
+    case "prompt":
+      return "builtin:review";
+    case "path":
+      return "~/src/elsewhere";
+    default:
+      if (path === "repo") return "git@example.com:example/elsewhere.git";
+      if (path.endsWith(".effort")) return "high";
+      if (path.endsWith(".model")) return "opus";
+      if (path.endsWith(".git_author")) return "Board <board@example.com>";
+      return "sample";
+  }
+}
 
 describe("each setting can be edited through the engine", () => {
   let home: string;
@@ -747,6 +958,110 @@ describe("each setting can be edited through the engine", () => {
     const { saved } = await save(keepMine(editor));
     expect(saved.settings.max_agents).toBe(6);
   });
+
+  test("a conflict in a setting nobody edits: the same change goes on the new version", async () => {
+    const editor = editField(createEditor("global", await globalView()), "max_agents", 6);
+    // Another view changes another setting first.
+    await save(editField(createEditor("global", await globalView()), "stop_grace", "5m"));
+    const refusal = readRefusal(
+      await client.request("PATCH", SETTINGS_PATH, writeBody(editor)).catch((e: unknown) => e),
+    );
+    if (refusal.kind !== "conflict") throw new Error(`expected a conflict: ${refusal.kind}`);
+    const resent = rebaseOnConflict(editor, refusal);
+    expect(resent.conflicts).toEqual([]);
+    const { saved } = await save(resent);
+    expect(saved.settings).toMatchObject({ max_agents: 6, stop_grace: "5m" });
+  });
+
+  test("what was typed while saving is saved next, on the new version", async () => {
+    const sent = editField(createEditor("global", await globalView()), "max_agents", 5);
+    const typed = editField(sent, "review.max_rounds", 4);
+    const { saved } = await save(sent);
+    const after = afterSave(sent, typed, saved);
+    expect(buildPatch(after)).toEqual({ review: { max_rounds: 4 } });
+    const { saved: again } = await save(after);
+    expect(again.settings).toMatchObject({ max_agents: 5, review: { max_rounds: 4 } });
+  });
+
+  test("the engine's file version is the hash of its text, so a line is shown for it only", async () => {
+    const text = await readFile(join(configDir, "config.toml"), "utf8");
+    const { version } = await globalView();
+    expect(sha256Hex(text)).toBe(version as string);
+    const url = engine.server.url.origin;
+    expect(localFileText(text, version, url)).toBe(text);
+    expect(settingLine(localFileText(text, version, url), "data_dir")).toBe(2);
+    expect(localFileText(`${text}\n# edited here\n`, version, url)).toBeNull();
+  });
+
+  test("every editable setting of the schema takes an edit (a dry run)", async () => {
+    const globalSettings = (await globalView()).settings;
+    const editable = schema.filter((s) => s.editable);
+    expect(editable.length).toBeGreaterThan(30);
+    const checked: string[] = [];
+    for (const entry of editable) {
+      for (const file of ["global", "project"] as const) {
+        if (entry.file !== file && entry.file !== "both") continue;
+        const name =
+          entry.setting === "nodes.<name>"
+            ? "gpu-box"
+            : entry.setting.startsWith("nodes.")
+              ? "self"
+              : "implementer";
+        const path = entry.setting.replace("<name>", name);
+        const target = file === "global" ? SETTINGS_PATH : projectPath("dash");
+        const current = (await client.get(target)) as SettingsView;
+        let editor = createEditor(file, current);
+        // An omac profile takes its task by `send` (§7.9).
+        if (path.endsWith(".sandbox"))
+          editor = editField(editor, path.replace(/sandbox$/, "task"), "send", globalSettings);
+        editor = editField(editor, path, sampleValue(entry, path, editor), globalSettings);
+        expect(isDirty(editor)).toBe(true);
+        const answer = await dryRun(editor, target);
+        if ("problems" in answer) {
+          throw new Error(`${file} ${path}: ${JSON.stringify(answer.problems)}`);
+        }
+        const touched = answer.changes.some(
+          (c) =>
+            c.setting === path ||
+            path.startsWith(`${c.setting}.`) ||
+            c.setting.startsWith(`${path}.`),
+        );
+        if (!touched) throw new Error(`${file} ${path}: not in ${JSON.stringify(answer.changes)}`);
+        checked.push(`${file}:${entry.setting}`);
+      }
+    }
+    // Each editable entry, in each file it is in.
+    const expected = editable.flatMap((e) =>
+      e.file === "both"
+        ? [`global:${e.setting}`, `project:${e.setting}`]
+        : [`${e.file}:${e.setting}`],
+    );
+    expect(checked).toEqual(expected);
+  });
+
+  /** A dry run as the view sends it: confirming what the engine asks to once. */
+  async function dryRun(editor: SettingsEditor, path: string) {
+    let confirm: string[] = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return (await client.request(
+          "PATCH",
+          path,
+          writeBody(editor, { dryRun: true, confirm }),
+        )) as {
+          changes: { setting: string }[];
+        };
+      } catch (error) {
+        const refusal = readRefusal(error);
+        if (refusal.kind === "confirm" && attempt === 0) {
+          confirm = refusal.settings;
+          continue;
+        }
+        return { problems: refusal };
+      }
+    }
+    throw new Error("unreachable");
+  }
 
   test("a project's settings, clones and profile overrides", async () => {
     const globalSettings = (await globalView()).settings;
