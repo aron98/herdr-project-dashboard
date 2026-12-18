@@ -129,7 +129,7 @@ function cli(args: string[], json = false, compiled = false) {
       // `bun build`, through the real compileBoard: it writes a pretend binary.
       spawnBuild: (argv, options) => {
         built.push(argv);
-        expect(options.stdout).toBe(2);
+        expect(options).toMatchObject({ stdout: "pipe", stderr: "pipe" });
         const outfile = (argv.find((a) => a.startsWith("--outfile=")) as string).slice(10);
         return {
           exited: writeFile(outfile, `#!/bin/sh\necho ${ENGINE_VERSION}\n`, { mode: 0o755 }).then(

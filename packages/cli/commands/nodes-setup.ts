@@ -249,7 +249,9 @@ export function runningCompiled(): boolean {
 
 /**
  * Compiles the board CLI for `target` into `outdir` (packages/engine/build.ts);
- * `bun build`'s progress goes to stderr, so stdout stays the answer (`--json`).
+ * `bun build`'s own output is kept, not printed: the step's spinner owns the
+ * terminal, and stdout stays the answer (`--json`). A failed build shows it
+ * in its error.
  */
 export async function compileBoard(
   target: EngineTarget,
@@ -262,7 +264,7 @@ export async function compileBoard(
     targets: [target],
     programs: ["board"],
     outdir,
-    progress: "stderr",
+    progress: "capture",
     ...(spawn ? { spawn } : {}),
   });
   if (!path) throw new CliError(`compiling board for ${target} gave no binary`);

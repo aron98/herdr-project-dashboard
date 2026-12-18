@@ -256,6 +256,8 @@ export interface RunOptions {
   step?: string;
   usualMs?: number;
   waitingFor?: string;
+  /** A non-zero exit is an answer, not a failed step (ExecOptions.mayFail). */
+  mayFail?: boolean;
 }
 
 /** Runs shell scripts on the node and copies files to it, over SSH. */
@@ -642,8 +644,9 @@ async function engineBinary(
 
 /**
  * Compiles the engine for `target` into `outdir` (packages/engine/build.ts).
- * `bun build`'s progress goes to stderr, so stdout stays the answer
- * (`--json`).
+ * `bun build`'s own output is kept, not printed: the step's spinner owns
+ * the terminal, and stdout stays the answer (`--json`). A failed build
+ * shows it in its error.
  */
 export async function compileEngine(
   target: EngineTarget,
@@ -655,7 +658,7 @@ export async function compileEngine(
     version: ENGINE_VERSION,
     targets: [target],
     outdir,
-    progress: "stderr",
+    progress: "capture",
     ...(spawn ? { spawn } : {}),
   });
   if (!path) throw new CliError(`compiling board-engine for ${target} gave no binary`);
@@ -993,7 +996,9 @@ fi
 
 /** The engine terminal's output if it has ended; `undefined` while it runs. */
 async function engineEnded(node: Node, hc: string): Promise<string | undefined> {
-  const listed = await node.run(`${shQuote(hc)} ls --all --label board.engine=1 --json\n`);
+  const listed = await node.run(`${shQuote(hc)} ls --all --label board.engine=1 --json\n`, {
+    mayFail: true,
+  });
   if (listed.code !== 0) return undefined;
   let terminals: { address?: string; name?: string; state?: string }[];
   try {

@@ -100,7 +100,7 @@ async function engineBinary(version: string, extra = ""): Promise<string> {
 const node = (path: string) => join(nodeHome, path);
 const hcLog = async () => (await readFile(node(".hc/log"), "utf8").catch(() => "")).trim();
 
-function cli(args: string[], fetchOverride?: typeof fetch) {
+function cli(args: string[], fetchOverride?: typeof fetch, progressOverride?: Progress) {
   const out: string[] = [];
   const err: string[] = [];
   /** The progress lines, each step's before it starts. */
@@ -108,7 +108,7 @@ function cli(args: string[], fetchOverride?: typeof fetch) {
   const ran: { argv: readonly string[]; input?: string }[] = [];
   const built: string[] = [];
   const outdirs: string[] = [];
-  const builds: { argv: string[]; stdout: "inherit" | 2 }[] = [];
+  const builds: { argv: string[]; stdout: "inherit" | 2 | "pipe" }[] = [];
   const exec = async (
     argv: readonly string[],
     opts: { input?: string } = {},
@@ -159,14 +159,15 @@ function cli(args: string[], fetchOverride?: typeof fetch) {
       env: {},
       out: (t) => out.push(t),
       err: (t) => err.push(t),
-      progress: new Progress((t) => steps.push(t)),
+      progress: progressOverride ?? new Progress((t) => steps.push(t)),
       exec,
       fetch: fetcher,
       startTimeoutMs: 2_000,
       startPollMs: 10,
       ...(fetchOverride ? { fetch: fetchOverride } : {}),
       // `bun build`, through the real compileEngine: it writes the binary and
-      // prints its progress where it is told, the CLI's stdout when inherited.
+      // prints its progress where it is told: the CLI's stdout when inherited,
+      // its stderr for 2, and a pipe the caller reads when captured.
       spawnBuild: (argv, options) => {
         const arg = (name: string) =>
           (argv.find((a) => a.startsWith(`--${name}=`)) as string).slice(name.length + 3);
@@ -177,9 +178,10 @@ function cli(args: string[], fetchOverride?: typeof fetch) {
         builds.push({ argv, stdout: options.stdout });
         const progress = `[12ms] bundle 1 modules\n[34ms] compile ${outfile} ${target}`;
         if (options.stdout === "inherit") out.push(progress);
-        else err.push(progress);
+        else if (options.stdout === 2) err.push(progress);
         return {
           exited: writeFile(outfile, "#!/bin/sh\necho 0.0.0\n", { mode: 0o755 }).then(() => 0),
+          ...(options.stdout === "pipe" ? { stdout: new Response(progress).body } : {}),
         };
       },
     });
@@ -326,14 +328,27 @@ describe("board engine install --on <node>", () => {
     expect(t.outdirs).toHaveLength(1);
     expect(await lstat(t.outdirs[0] as string).catch(() => null)).toBeNull();
     expect(await readFile(node(".local/bin/board-engine"), "utf8")).toContain("0.0.0");
-    // compileEngine sends `bun build`'s progress to stderr, so stdout is one answer.
-    expect(t.builds.map((b) => b.stdout)).toEqual([2]);
+    // compileEngine keeps `bun build`'s output, so it is on neither stdout nor stderr.
+    expect(t.builds.map((b) => b.stdout)).toEqual(["pipe"]);
     expect(t.builds[0]?.argv).toContain("--target=bun-linux-x64");
-    expect(t.err.join("\n")).toContain("compile ");
-    // Progress, the compile's included, isn't on stdout either.
+    expect(t.err.join("\n")).not.toContain("compile ");
     expect(t.steps).toContain("Compiling board-engine 0.0.0 for linux-x64…");
     expect(t.out).toHaveLength(1);
     expect(JSON.parse(t.out[0] as string)).toMatchObject({ version: "0.0.0", binary: "copied" });
+  });
+
+  test("bun build writes nothing under the compile step's spinner", async () => {
+    const screen: string[] = [];
+    const progress = new Progress(() => {}, { write: (text) => screen.push(text) }, 5);
+    const t = cli(["--bind", "100.64.0.5:7317"], undefined, progress);
+    expect(await t.run()).toBe(0);
+    const drawn = screen.join("");
+    expect(drawn).toContain("Compiling board-engine 0.0.0 for linux-x64… ");
+    // Neither of `bun build`'s lines reaches the terminal the spinner owns.
+    expect(drawn).not.toContain("bundle 1 modules");
+    expect(drawn).not.toContain("compile ");
+    expect(t.err.join("\n")).not.toContain("bundle");
+    expect(t.out.join("\n")).not.toContain("bundle");
   });
 
   test("removes the engine it compiled when the node refuses it", async () => {
