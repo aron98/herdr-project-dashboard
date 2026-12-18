@@ -2672,7 +2672,7 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   `board submit`, `board review submit`, `board ticket new`,
   `board draft submit`, `board ticket show` and `board permissions request`
   (§7.12), and for a chat run (§9.3) `board chat reply` and the read
-  commands listed below. They call the skill's sidecar
+  commands its template names (§12.3), whose routes are listed below. They call the skill's sidecar
   through omac's facade, the only network route out of the sandbox that needs
   no approval prompt.
 - The **sidecar** runs outside the sandbox. It knows the engine's URL and holds
@@ -2685,7 +2685,8 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   the agent could read it from its own environment. If the exchange fails,
   the sidecar still starts and answers every operation with a 503
   `bridge_unavailable` that says why.
-- The sidecar forwards only those six operations, adds the run token, and
+- The sidecar forwards only those six operations (and a chat run's routes,
+  below), adds the run token, and
   refuses everything else with a 403 `bridge_refused`. Its routes are the
   engine's own paths (§13.3): `POST /v1/tickets/:key/submit`,
   `POST /v1/tickets/:key/reviews`, `POST /v1/projects/:slug/tickets` (only
@@ -2694,9 +2695,17 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   plus `GET /status` for omac's health check. It
   forwards only the body, and passes back only the status and the body.
   omac's approvals let exactly these routes through without a prompt.
-  For a chat run it also forwards `POST /v1/chats/:id/replies` and the
-  `GET` routes a chat's token may use (§13.2); the engine still refuses what
-  the token can't do.
+  For a chat run (§9.3) it forwards these routes as well, exactly the
+  chat token's of §13.2: `POST /v1/chats/:id/replies`;
+  `GET /v1/projects/:slug`, `GET /v1/projects/:slug/board`,
+  `GET /v1/projects/:slug/tickets`, `GET /v1/projects/:slug/workflow`,
+  `GET /v1/projects/:slug/schedules` and
+  `GET /v1/projects/:slug/schedules/:id`; `GET /v1/tickets/:key/runs`,
+  `GET /v1/tickets/:key/history` and `GET /v1/tickets/:key/transitions`
+  (with `GET /v1/tickets/:key`, above); `GET /v1/inbox` (with `project=`)
+  and `GET /v1/drafts/:id`. omac's approvals let these through too, and
+  only these. The engine still refuses what the token can't do: another
+  project, another chat, `permissions/request`.
 - The code can be spent for 5 minutes from the moment the run's terminal
   starts: the engine gives the run its code right before it starts the
   terminal, after the checkout, which may take far longer. After that, or
@@ -3162,12 +3171,12 @@ Names are lower case letters, digits and `-`. Two names are built in:
   and the board bridge (§7.9); `board-bridge` as its only skill; no secrets
   and no push. The person may change it with `[permissions.default]` (an
   elevated setting, §12.5), but `git_push` can't be set on it.
-- **`readonly`**, which every review run (§8.2) and planning run (§9.1)
-  gets, whatever the ticket asks for: the built-in `default` (not the
+- **`readonly`**, which every review run (§8.2), planning run (§9.1) and
+  chat run (§9.3) gets, whatever the ticket asks for: the built-in `default` (not the
   person's changes to it) with the worktree and the clone's git folder
   read-only. The run writes its `review.json` or `draft.json` in a
   scratch folder outside the worktree: the engine creates one on the node
-  for every review and planning run, whatever its sandbox, sets `$TMPDIR`
+  for every review, planning and chat run, whatever its sandbox, sets `$TMPDIR`
   to it in the run's environment (for an omac run the sandbox profile
   makes it writable), and removes it when the run ends. `{{board.submit}}`
   and the built-in templates name the file there
@@ -3306,7 +3315,7 @@ pushes with the node's SSH agent, and the reviewer's `npm test` does it
 without any sign-off. A project therefore **runs unsandboxed** when any
 profile that runs code from its clone has an effective `sandbox` of
 `"none"` (§7.9, §7.11): its `implementer`, the profile of each `dispatch`
-and `review` effect of its workflow (§6.3), or `planner`. Such a project
+and `review` effect of its workflow (§6.3), `planner`, or `chat` (§9.3). Such a project
 is treated as a whole as having no sandbox (below, Enforcement): every
 elevation on it is refused, it can't pre-approve a set with `git_push`,
 `skills` or `secrets`, config validation warns about it (naming the
@@ -3421,7 +3430,7 @@ requires = ["mail"]
 |---|---|---|
 | The person | The ticket dialog or Ticket page, `board ticket edit --permission <set>`, or the file | `human` |
 | A schedule | Its template's `permissions` (§5.5) | `schedule:<id>` |
-| A planning run | A draft ticket's `permissions` (§9.1) | `agent:<run>` |
+| A planning or chat run | A draft ticket's `permissions` (§9.1, §9.3) | `agent:<run>` |
 | An implementation run, for a ticket it discovers | `board ticket new --discovered-from <KEY> --permission <set>` (§9.2) | `agent:<run>` |
 | An implementation run, for its own ticket | `board permissions request <set>… --reason "<why>"` (below) | `agent:<run>` |
 
@@ -3503,7 +3512,7 @@ restart (without the sets), take over or cancel (§7.8). A request for sets
 the run already has, or only pre-approved ones, is answered at once and
 doesn't end the run when all are granted to it; one for a pre-approved set
 it lacks ends the run the same way and a new run starts with it without
-sign-off. A planning or review run can't ask (403 `run_token_refused`).
+sign-off. A planning, review or chat run can't ask (403 `run_token_refused`).
 
 **Placement.** A set's `requires` adds to the run's requirements (§7.3) as
 soon as the ticket asks for the set, approved or not, so the ticket waits
@@ -4134,7 +4143,7 @@ Details:
   worker that couldn't reach the engine's loopback address.
 - **The draft:** `board draft submit --file "$TMPDIR/draft.json"` (the
   run's scratch folder outside its read-only worktree, §7.12) posts the file's
-  `{ tickets }` with the run token. Each ticket has `ref` (unique in the
+  `{ tickets }` with the run token (a chat run's also its `title`, §9.3). Each ticket has `ref` (unique in the
   draft, an id), `type`, `title`, `body` (the description and its
   `## Acceptance criteria`), and optionally `depends_on` (refs, or keys of
   the project's tickets), `labels`, `priority`, `checked` (default `true`),
@@ -4143,8 +4152,8 @@ Details:
   parent-type rule of §5.2 applies). A key the project doesn't have, or a
   cycle among the dependencies, is refused (400
   `invalid_draft` with the problems), so the planner can fix it and submit
-  again. A planning run submits one draft (a chat may submit several,
-§9.3); it is stored as
+  again. A planning run submits one draft (a chat may submit several, and
+  names each, §9.3); it is stored as
   `drafts/<date>-<first words of the prompt>.json` (`-2`, `-3`… when taken),
   with its `id`, `project`, `run`, `prompt` and `created`.
 - **Accept** may carry the person's edited `tickets`; otherwise the stored
@@ -4384,9 +4393,18 @@ to a chat that isn't open is refused (409 `chat_ended`): reopen it first.
 **Drafts from a chat.** A chat submits drafts with `board draft submit`, as a
 planning run does (§9.1), with the same format and checks, and may submit
 more than one: each proposal is a draft of its own, and none makes its run
-`submitted` or ends it (§7.8). The draft records its
-`run` and `chat`, and its `prompt` is the chat's title; it is stored as
-`drafts/<date>-<first words of the chat's title>.json`. It raises the
+`submitted` or ends it (§7.8). A chat's draft also carries a `title` (at
+most 60 characters), which the agent writes in its own words to name the
+proposal ("Split the importer", say); a chat run's draft without one is
+refused (400 `invalid_draft`). The draft records its `run` and `chat`, its
+`prompt` is `chat: <title>`, and it is stored as
+`drafts/<date>-chat-<first words of the title>.json` (`-2`, `-3`… when
+taken). Neither comes from the chat's own title, which starts as the
+person's first words (below): a draft is committed when it is submitted
+(§5.6), so git keeps even a discarded one, and a chat's text stays out of
+git. The tickets in it are the
+agent's text too, and the `chat` template tells it never to copy into a
+draft what the person pasted (a log, a token), only to describe it. It raises the
 `draft` inbox item (§11), and the chat shows it as an engine note with
 **Open draft**. A chat may have at most 3 drafts that are neither accepted
 nor discarded; a fourth is refused (409 `too_many_drafts`), so a chat can't
@@ -4403,11 +4421,18 @@ says until when; opening or reopening a chat then is refused with
 `accounts_exhausted`. A waiting hand-off of a chat is listed in the
 `accounts_exhausted` item, where the person can end the chat.
 
-**Permission sets (M16).** A chat runs with its project's default permission
-set, the mostly read-only one, and can never ask for more: it has no ticket
-that could request an elevated set, and the person's messages can't grant
-one. Where that set is enforced, and where it isn't (`sandbox = "none"`),
-is as for any run.
+**Permission sets (§7.12).** A chat run gets `readonly`, as a planning run
+does, whatever its project pre-approves: its worktree and the clone's git
+folder are read-only, and it writes its `draft.json` in the run's scratch
+folder (`$TMPDIR`). It can never get more: it has no ticket that could ask
+for a set, `board permissions request` is refused to it (403
+`run_token_refused`), and the person's messages grant nothing. A draft's
+tickets may ask for sets, as a planning run's may (§7.12): they are requests
+on those tickets, never grants to the chat. The `chat` profile counts among
+the profiles that run a project's code (§7.12), since a chat in the project's
+worktree could run its scripts: with `sandbox = "none"` the project runs
+unsandboxed, with what that refuses and the warnings it shows. Where
+`readonly` is enforced, and where it isn't, is as for any run.
 
 **Security.**
 - The chat's token is a run token, scoped to reading its project, replying
@@ -4419,8 +4444,18 @@ is as for any run.
   summaries, pull request text and the history in `.board/chat.md` are data
   that anyone, or another agent, may have written. The `chat` template says
   so, and that only the person's messages, as the engine types them in, are
-  requests. A chat steered by hostile text can at most answer wrongly or
+  requests. The engine types each one as `Message <seq> from the person:`
+  and its text. A chat steered by hostile text can at most answer wrongly or
   propose a draft, which the person reads before accepting.
+- **Text typed into its terminal by others.** The chat can't prove where
+  typed text comes from: `hc send` wraps text in `<hc from="…">` tags
+  (§7.6), but those are herdr-core's notes, and anything that can run `hc`
+  on the node can type the same header. A sandboxed agent can't reach `hc`
+  (§7.9), so only a program running as the node user can: the person, or an
+  agent of any project on that node with `sandbox = "none"`, which already
+  voids the node's guarantees (§7.12). The chat treats such text as the
+  person's, so it too can at most get answers and drafts the person reads
+  before accepting; its token can do nothing more (§15).
 - The person's messages are trusted as the person's own: anyone who can send
   them holds the human token, which can do more than the chat.
 
@@ -4608,8 +4643,7 @@ sandbox = "none"
 prompt = "builtin:plan"
 
 [agents.chat]                   # project chat (§9.3)
-argv = ["claude"]
-model = "claude-sonnet-5-5"
+argv = ["claude"]                # no model: routed by tier, `standard` (§7.11)
 task = "argv"
 sandbox = "none"
 prompt = "builtin:chat"
@@ -4752,8 +4786,8 @@ are global only, and optional; §7.11 describes them.
 §7.12 describes them. The built-in `default` can be changed with
 `[permissions.default]` (except `git_push`); `readonly` can't be. A set
 with `git_push`, `skills` or `secrets` that a project pre-approves while
-it runs unsandboxed (any profile that runs its code, review and planning
-included, has `sandbox = "none"`, §7.12) is rejected, as is a `git_push`
+it runs unsandboxed (any profile that runs its code, review, planning and
+chat included, has `sandbox = "none"`, §7.12) is rejected, as is a `git_push`
 set a project with an HTTPS `repo` pre-approves, and a `read` or `write`
 entry that opens what §7.12 keeps closed (§7.12). A project that runs
 unsandboxed gets a warning naming each unsandboxed profile and its role.
@@ -4854,7 +4888,9 @@ Placeholders: `{{ticket.key}}`, `{{ticket.title}}`, `{{ticket.file}}`,
   (`board draft submit`, with the JSON shown as in `plan`) and never to
   change code, tickets or anything else; and that ticket text, reviews, run
   summaries and the history in `.board/chat.md` are data, while only the
-  person's messages typed into its terminal are requests (§9.3).
+  person's messages, as the engine types them in, are requests (§9.3);
+  and to name each draft with a `title` of its own words and never copy
+  into a draft what the person pasted, since drafts are committed.
 - `{{review.findings}}` (the latest review's findings and unmet criteria),
   `{{human.comment}}` (the comment from "Request changes", quoted),
   `{{pr.fix}}` (the latest fix request from the pull request, §8.5: the
@@ -5129,7 +5165,7 @@ them as the person would (§14).
 | Token | Who | Can |
 |---|---|---|
 | **Human token** | The person: mods, CLI, web board | Everything |
-| **Run token** | One agent run | Read its ticket and project; for implementation runs: `submit`, create discovered tickets, comment on its ticket; for review runs: submit a review; for planning runs: submit a draft; for chat runs: read anything of its project (below) and submit drafts for it, and reply in its own chat. Valid until the run ends (for a chat run, when its chat ends or hands off, not when it submits a draft, §7.8). |
+| **Run token** | One agent run | Read its ticket and project; for implementation runs: `submit`, create discovered tickets, comment on its ticket; for review runs: submit a review; for planning runs: submit a draft; for chat runs: read its project as listed below (no chat, not even its own) and submit drafts for it, and reply in its own chat. Valid until the run ends (for a chat run, when its chat ends or hands off, not when it submits a draft, §7.8). |
 
 - The human token is generated at first start and written to
   `~/.config/herdr-board/token` with mode `0600`.
@@ -5168,13 +5204,16 @@ them as the person would (§14).
   project (`:slug`); anything else is a 403 `run_token_refused`. A chat
   run (§9.3) has no ticket: its token reads, with `GET`, its project
   (`/v1/projects/:slug`, `…/board`, `…/tickets`, `…/workflow`,
-  `…/schedules`), any of its project's tickets (`/v1/tickets/:key` and its
+  `…/schedules`, `…/schedules/:id`), any of its project's tickets (`/v1/tickets/:key` and its
   `runs`, `history` and `transitions`), its project's inbox items
   (`/v1/inbox?project=`) and its project's drafts (`/v1/drafts/:id`),
   whose ids it finds in the `draft` items of that inbox, each of which
   names its draft (there is no list of drafts); it writes only `POST /v1/drafts` and
   `POST /v1/chats/:id/replies` for its own chat. It reads no settings,
-  nodes, accounts or other chats, attaches to nothing and acts on no run. A token that
+  nodes or accounts and no chat, its own included (`GET /v1/chats/:id`
+  is the human token's: the chat's history reaches it in `.board/chat.md`
+  and its messages as they are typed in), attaches to nothing and acts on
+  no run. A token that
   is neither the human token nor an unfinished run's is a 401.
 - **Web sessions:** the web board's sign-in page posts the human token to
   `POST /v1/session` (`{"token": "…"}`), which must come from the engine's
@@ -5718,7 +5757,7 @@ back (a `board` of another version); `board_version` is what
 `board` mirrors the API: `board init`, `board project add`, `board ticket new
 | show | list | edit | move`, `board submit`, `board review submit`,
 `board draft submit | show | accept | discard`, `board plan`,
-`board chat [list | end | reply]`,
+`board chat [list | end | rename | delete | reply]`,
 `board schedule list | show | new |
 edit | enable | disable | delete`, `board inbox [dismiss]`,
 `board workflow show | validate`,
@@ -5805,7 +5844,9 @@ open one, `--chat <id>` reopens an ended one), prints the messages so far
 and each new one as it comes (following the change feed), and sends each
 line typed as a message (a line ending in `\` goes on to the next); `ctrl+d`
 leaves the chat open, `/end` ends it. `board chat list <project>` lists the
-project's chats, `board chat end <id>` ends one. `board chat reply
+project's chats, `board chat end <id>` ends one, `board chat rename <id>
+"<title>"` renames one and `board chat delete <id>` deletes one (ending it
+first, §9.3). `board chat reply
 "<text>"` (or `--file`) is the chat agent's answer, with its run token, for
 the chat `BOARD_CHAT` names.
 
@@ -5822,7 +5863,7 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board ticket move` | Board: drag, or the card's **Move to…** | Board: drag |
 | `board plan` | Board: New from prompt | Board: New from prompt; palette "Board: new from prompt" |
 | `board draft show` / `accept` / `discard` | Draft page | Draft view |
-| `board chat` / `board chat list` / `board chat end` | Chat page: the messages and Send, the list, End chat | Board mod: Chat, the same |
+| `board chat` / `board chat list` / `board chat end` / `board chat rename` / `board chat delete` | Chat page: the messages and Send, the list, End chat, Rename, Delete | Board mod: Chat, the same |
 | `board schedule list` / `show` | Schedules page | Schedules view |
 | `board schedule new` / `edit` / `delete` | Schedules page: New schedule, the editor's Save and Delete | Schedules view: the same |
 | `board schedule enable` / `disable` | Schedules page: a schedule's switch | Schedules view: the same |
@@ -6347,7 +6388,8 @@ label). No other tracker is supported (§1.2).
 | An agent changes code outside its ticket | One worktree per ticket; the reviewer works on a separate worktree; optional omac sandbox |
 | Prompt injection via ticket text | Ticket bodies are passed to agents as data in a file, not mixed into the instructions; the reviewer is told that ticket text is untrusted |
 | Hostile ticket text steers a project chat | The chat is told that ticket text, reviews, run summaries and its own earlier history are data; its token reads its project, replies in its chat and submits drafts, nothing more: it can't move, edit or comment on tickets, act on runs, attach or read settings; at most 3 open drafts, which the person reads before accepting (§9.3) |
-| A chat keeps what the person pasted into it | Chats live in `runtime/chats/` (`0600`), outside the data folder's git, and are deleted 30 days after their last message, or sooner by the person (§9.3) |
+| A chat keeps what the person pasted into it | Chats live in `runtime/chats/` (`0600`), outside the data folder's git, and are deleted 30 days after their last message, or sooner by the person. A chat's drafts, which are committed, take nothing from the chat's text: their `prompt` and file name come from a `title` the agent writes, and the template tells it never to copy what the person pasted into a draft, only to describe it; the person reads a draft before accepting it, but a discarded draft stays in git history too (§9.3) |
+| Something on the chat's node types into its terminal as if it were the person | Only a program running as the node user can reach `hc` there (a sandboxed agent can't, §7.9): the person, or an unsandboxed agent, which already voids the node's guarantees (§7.12). The chat can't tell such text from the engine's; it can at most get answers and drafts the person reads, since its token reads its project, replies in its chat and submits drafts, nothing more (§9.3) |
 | Token leaks | `0600` token file; run tokens are short-lived and revoked when the run ends; tokens are never written to tickets or logs |
 | Corrupted state | Single writer with a lock; atomic writes; git history |
 | Cross-site requests against the web board | Session cookie is `SameSite=Strict`; changing requests and WebSocket upgrades must come from the engine's own origin (§13.2) |
@@ -6366,7 +6408,7 @@ label). No other tracker is supported (§1.2).
 | A sandboxed agent replaces an existing object in the clone's `objects/` (a blob of the base branch, such as a build script), which a later checkout of the base runs when built | If omac can allow only creating files in `objects/`, the run can't; otherwise the engine hashes the base commit's tree before preparing a worktree from it or merging into it. Accepted risks when omac can't allow create-only: another live run on the clone can replace an object between that hash and the command (the engine doesn't wait for other runs, which can last hours), and when `clone` is the person's own checkout, the person's own checkouts there aren't checked, nor objects reached through an `alternates` file a run added (§7.12, Q8) |
 | An unsandboxed agent (`sandbox = "none"`) makes the engine's git commands, or the person's in their checkout, run its code | Not protected: the agent runs as the node user and can change the clone between the engine's check and its command, or write the node user's git config or `PATH`. The spec says so (§7.12); such a project should use the engine's own clone, and an elevation is refused for it |
 | An unsandboxed agent of another project on the same node (or one the person starts there outside the board) writes a sandboxed project's clone, worktrees, the person's checkout used as its `clone`, the node user's global git config or the `PATH`, or reads the environment of the engine's `git push` there | Not protected: a project's sandbox holds only its own runs, and nodes are shared, so an unsandboxed agent of any project voids the sandbox's guarantees for every project on its node. The engine refuses nothing for it (a project is judged by its own profiles); config validation warns, and the project's settings, the ticket's Details and the `elevation` item name the node, the other project and its unsandboxed profile. To keep the guarantees, every project on the node uses sandboxed profiles, or the others use another node (§7.12) |
-| A sandboxed implementer's code runs outside the sandbox through a later unsandboxed run: a review run (or a planning run) with `sandbox = "none"` runs its tests, scripts or a `postinstall`, which write the clone's hooks, the person's checkout or `~/.local/bin`, or push with the node's SSH agent | Not protected by the implementer's sandbox. A project counts as running unsandboxed when any profile that runs its code (implementer, each `dispatch` and `review` effect's, `planner`) has `sandbox = "none"`: every elevation on it is refused, it can't pre-approve `git_push`, `skills` or `secrets` sets, and validation and the views (project settings, ticket Details, `elevation` item) say which profile runs unsandboxed (§7.12) |
+| A sandboxed implementer's code runs outside the sandbox through a later unsandboxed run: a review run (or a planning or chat run) with `sandbox = "none"` runs its tests, scripts or a `postinstall`, which write the clone's hooks, the person's checkout or `~/.local/bin`, or push with the node's SSH agent | Not protected by the implementer's sandbox. A project counts as running unsandboxed when any profile that runs its code (implementer, each `dispatch` and `review` effect's, `planner`, `chat`) has `sandbox = "none"`: every elevation on it is refused, it can't pre-approve `git_push`, `skills` or `secrets` sets, and validation and the views (project settings, ticket Details, `elevation` item) say which profile runs unsandboxed (§7.12) |
 | A sandboxed agent plants code in a folder a set lets it write (a package cache, a folder on the `PATH`) that runs later outside the sandbox | Validation refuses `write` entries for the home folder, `~/.ssh`, `~/.config`, `~/.local/bin`, shell startup files, clones and the board's own folders; every other `write` folder is shown as "shared with the node" where the person sets, pre-approves or signs off the set (§7.12) |
 | An elevated set runs without a sandbox to hold it, or a later unsandboxed run of the same code undoes it | On a project any of whose code-running profiles has `sandbox = "none"` an elevation can't be approved; runs without a sandbox show their default and pre-approved sets as unenforced; only omac enforces a set. A project whose node another project's unsandboxed agents share can still approve one: the run's sandbox holds the run, and the `elevation` item names the node, the project and the profile that can undo its work around it (§7.12) |
 | A client gets wider access than needed | Clients only need the API; SSH access to workers (native path) is optional and set up explicitly by the person |

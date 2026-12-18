@@ -112,6 +112,8 @@ flowchart LR
     M14 --> M15
     M8 --> M18["M18<br/>Project chat"]
     M11 --> M18
+    M17 --> M18
+    M16 --> M18
 
     classDef glance fill:#d8ecff,stroke:#2b6cb0,color:#1a365d
     classDef auto fill:#e6f4ea,stroke:#2f855a,color:#1c4532
@@ -717,11 +719,21 @@ views show which account each run used and when marked accounts reset.
 mods or a terminal, asks about its tickets, states, runs and reviews, and
 gets answers from the engine's current data; asking for work gives a draft
 of tickets the person accepts or edits, as planning does (spec §9.3).
+It builds on M8 (drafts and planning runs), M11 (the web board's Chat
+page), M17 and M16, so it starts after all four. M17 gives it the router
+that sends a chat run to the tier `standard`, usage-limit detection and the
+hand-off a chat goes on through, and the `accounts_exhausted` item that
+lists a waiting chat and refuses to open one; through M17 it also has M12's
+`board-bridge`, which M18.2 extends with the chat's routes. M16 gives it
+the `readonly` set and the run's `$TMPDIR` that a chat run gets, the
+"runs unsandboxed" check the `chat` profile joins, and the refusal of
+`board permissions request` that a chat run shares with planning runs.
 
 - Spec: what a chat is and knows, what it may do (read, propose drafts,
   reply; no moves or edits, not even as proposals), the transport, history,
   limits, security and its fit with M16 and M17 (spec §9.3, §3.1, §3.4,
-  §12.1, §13), the milestone and its decisions (M18.1).
+  §7.8, §7.9, §7.12, §12.1, §13, §15), the milestone and its decisions
+  (M18.1).
 - Core: the chat and message model and their schemas; the run kind `chat`;
   the chat token's scope; the `chat` profile and `[chat]` settings and their
   validation.
@@ -730,14 +742,19 @@ of tickets the person accepts or edits, as planning does (spec §9.3).
   `runtime/chats/`, delivered with `send` when the agent rests, `queued`
   meanwhile; `board chat reply`; the engine's notes; one open chat per
   project, capacity, the idle timeout, End, Reopen, Delete and `keep`;
-  drafts from a chat with their limit; hand-off on a usage limit; the chat
+  drafts from a chat with their limit and the agent's `title` (their
+  `prompt` and file name never taken from the chat's text); hand-off on a
+  usage limit; the chat run's `readonly` set and `$TMPDIR`, the `chat`
+  profile in the "runs unsandboxed" check, and `board permissions
+  request` refused to it; the chat
   endpoints and the `chat` change; the chat run's states (a resting chat
   stays `working`, no stop grace, a draft doesn't submit it) and the
-  chat's `agent`; the `builtin:chat` template; `board chat`, `list`,
-  `end` and `reply`; the read commands the template names that the CLI
+  chat's `agent`; the `builtin:chat` template, with each message typed in
+  as `Message <seq> from the person:`; `board chat`, `list`, `end`,
+  `rename`, `delete` and `reply`; the read commands the template names that the CLI
   lacks (`board ticket show --runs --history`, and `board inbox
   --project` printing a `draft` item's draft id); the bridge's chat
-  routes (M18.2).
+  routes, exactly those of spec §7.9 (M18.2).
 - Views: the board mod's Chat tab and the web board's Chat page, with the
   list of chats, the messages, Send, New chat, Reopen, Rename, End chat,
   Delete, Open draft and Go to agent; a waiting chat in the
