@@ -1466,7 +1466,11 @@ without asking.
   computer (`~/.ssh/board-tunnel-engine`), adds its restricted line
   (below, with `-L` to the engine's address only) to the machine's
   `authorized_keys`, logs in once to accept the machine's host key, and
-  writes and starts a tunnel service here (below). Then it runs `board
+  writes and starts a tunnel service here (below). That login checks the
+  route: only when it works is the service written; when it fails, the
+  command says why, the service isn't written and the tunnel is left to do
+  (running `board setup` again once ssh here reaches the machine with the
+  tunnel's key). Then it runs `board
   engine install --on <host> --bind <bind>` (§4.5), with `--url
   http://127.0.0.1:<port>` for a tunnel; not when one of the tunnel's
   steps was declined (the install is left to do, since its `client.toml`
@@ -1575,16 +1579,16 @@ tunnel needs would keep it from listening; `autossh` also waits longer and
 longer between tries, so one can stay down long after the network is back.
 `board setup` and `board nodes add` show such a service, its state and the
 ports, and with the person's yes replace it (with several, each is asked
-first, and none is stopped unless every one is accepted): they stop it (`launchctl bootout`,
-or `systemctl --user disable --now`), move its file to
+first, and none is stopped unless every one is accepted): they stop it
+(`launchctl bootout`, or `systemctl --user disable --now`), move its file to
 `~/.config/herdr-board/replaced/` (from where it can be put back), and then
-write or restart theirs; only once the board's route is known to work, so the
-worker is never left without either: when the first login with the tunnel's
-key fails, the hand-made service is kept and the board's isn't written.
-Declined, the board's service isn't written (or, already written, can't
-listen while the other runs, which they say) and the tunnel isn't complete
-(left to do, as above). Other
-services, and ones on other ports, are left alone.
+write or restart theirs. They do so only once the board's route is known to
+work, so the worker is never left without either: when the first login with
+the tunnel's key fails, the hand-made service is kept and the board's isn't
+written. Declined, the board's service isn't written (or, already written,
+can't listen while the other runs, which they say) and the tunnel isn't
+complete (left to do, as above). Other services, and ones on other ports, are
+left alone.
 
 **Restricted keys:** a tunnel key's line in `authorized_keys` is
 `restrict,port-forwarding,permitopen="<engine address>",permitlisten="127.0.0.1:<port>",command="/bin/false"`:
@@ -1617,16 +1621,11 @@ holds no run back. The same check reads the worker's clock; one more than
 **`board doctor`** checks from this computer and prints one line per finding
 (`✓`, `!` a warning, `✗` a problem), exiting with 1 when there is a problem:
 `client.toml` naming `localhost` (a tunnel key permits `127.0.0.1`), each
-tunnel service here (up; not running; or failing: ended with an error and
-waiting to be restarted, or given up on; with its restarts and last exit,
-the command that shows why, and the one that restarts it), each tunnel
-service made by hand that forwards one of the board's own ports (those of the
-board's tunnel services here, and the engine's port when `client.toml`'s URL
-is on this computer; a warning while it runs, with the command that restarts
-it and that `board setup` or `board nodes add` replace it, since an
-`autossh` one can stay down after sleep; a problem when it doesn't run; a
-hand-made tunnel on other ports isn't reported), the
-token, whether
+tunnel service here (up; just started, a warning; not running; or failing:
+ended with an error and waiting to be restarted, or given up on; with its
+restarts and last exit, the command that shows why, and the one that
+restarts it), each tunnel service made by hand that forwards one of the
+board's own ports (below), the token, whether
 the engine answers (if not: where it runs, and that the tunnel or the
 engine is the thing to look at), its version against this `board`'s, this
 computer's clock against the engine's (its `Date` header), and every node,
@@ -1641,6 +1640,29 @@ line counts the nodes with problems, the App's problems (when the engine
 checks it) and the warnings of both; with `--json` it prints the findings
 and the engine's answer about the nodes. A node that is unreachable or not
 ready is a problem. It changes nothing.
+
+A tunnel service's process runs while ssh still connects (up to its 20 s
+`ConnectTimeout`, longer behind a proxy), and one that keeps failing runs for
+most of each try, so doctor calls a running tunnel up only once its process
+(`ps`'s elapsed time, from `MainPID` or launchd's `pid`) has run for a
+minute; before that it is a warning that it just started and may still be
+connecting, to check again in a minute. The board's ports, for a tunnel
+service made by hand, are those of the board's tunnel services here, and the
+engine's port when `client.toml`'s URL is on this computer; a hand-made
+tunnel on other ports isn't reported. When one of the board's tunnel
+services forwards the same ports, the hand-made one is never to be started:
+while it runs, a warning that one of the two can't listen, with the command
+that removes it (stops it and moves its file to
+`~/.config/herdr-board/replaced/`, as `board setup` does); while it doesn't
+run (stopped, not loaded, or failing because the board's holds the port), a
+warning that it is a leftover file, with the same command. When none does
+(the engine's port only), it may be this computer's way to the engine: a
+warning while it runs, with the command that restarts it if it is stuck and
+that `board setup` or `board nodes add` replace it, since an `autossh` one
+can stay down after sleep; a problem when it keeps failing, with the command
+that restarts it; and when it is stopped or not loaded, a warning with the
+command that starts it should the engine not answer, and otherwise the one
+that removes it.
 
 ---
 
