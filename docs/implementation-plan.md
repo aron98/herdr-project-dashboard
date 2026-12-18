@@ -747,7 +747,8 @@ the `readonly` set and the run's `$TMPDIR` that a chat run gets, the
   usage limit; the chat run's `readonly` set and `$TMPDIR`, the `chat`
   profile in the "runs unsandboxed" check, and `board permissions
   request` refused to it; the chat
-  endpoints and the `chat` change; the chat run's states (a resting chat
+  endpoints and the `chat` change; run actions refused on a chat run (409
+  `chat_run`); an inbox item about a chat run naming its `chat`; the chat run's states (a resting chat
   stays `working`, no stop grace, a draft doesn't submit it) and the
   chat's `agent`; the `builtin:chat` template, with each message typed in
   as `Message <seq> from the person:`; `board chat`, `list`, `end`,
@@ -757,7 +758,9 @@ the `readonly` set and the run's `$TMPDIR` that a chat run gets, the
   routes, exactly those of spec §7.9 (M18.2).
 - Views: the board mod's Chat tab and the web board's Chat page, with the
   list of chats, the messages, Send, New chat, Reopen, Rename, End chat,
-  Delete, Open draft and Go to agent; a waiting chat in the
+  Delete, Open draft and Go to agent; the web page's address
+  (`/projects/<slug>/chat`) and breadcrumb, and the Agent page's for a chat
+  run; an item about a chat run opening its chat; a waiting chat in the
   `accounts_exhausted` item (M18.3, M18.4). Answers arrive live, a reply
   at a time, through the change feed (spec §9.3: not as they are typed).
 - End to end on real agents: a chat on a worker answers from the project

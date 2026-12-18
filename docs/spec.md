@@ -205,6 +205,12 @@ Actions per item:
   the project's settings on its issue sync (§3.1 Settings view, §3.4). A
   `sync_conflict` item shows each waiting field with both values (the body
   as a diff) and **Keep board's** and **Take GitHub's** per field (§14.5).
+  An item about a planning run (§9.1) has no ticket: it shows the run under
+  the item (its prompt, state and node), and the web board's Open goes to
+  Home's inbox filtered to the project. An item about a chat run (§9.3),
+  such as its `agent_blocked`, opens the chat (the board mod's Chat, or the
+  web board's Chat page on that chat, `?id=<id>`), which says the agent
+  asks in its terminal and has Go to agent.
   An `accounts_exhausted` item has no ticket either: it shows
   under the item the earliest reset and what waits, each ticket's key and
   title and whether it waits to start or for a hand-off (§7.11), each
@@ -226,7 +232,8 @@ Actions per item:
   and Cancel run for its `agent_blocked`, and only Cancel run for the item
   of any other run, a review run or a planning run (the engine restarts and
   takes over only implementation runs; the item's `run_kind` says which it
-  is). Restart and Take over need the ticket in an `active` state, so an
+  is). A chat run's item offers none of the three: a chat is ended from the
+  chat (End chat, §9.3). Restart and Take over need the ticket in an `active` state, so an
   implementation run's item whose ticket is in another state, such as
   `review`, offers only Cancel run too (the item's `state_category` says
   which). Take over and
@@ -633,7 +640,11 @@ large screen; the web shows the same graph to look at.
   - Home › Project › Ticket, and Home › Project › Ticket › tab on a tab
     past Details (Details is the ticket's own address, so it has no part)
   - Home › Project › Ticket › Agent, on the Agent page, whose ticket part
-    opens the ticket's Runs tab
+    opens the ticket's Runs tab; for a run without a ticket, Home › Project
+    › Agent (a planning run, §9.1) or Home › Project › Chat › chat › Agent
+    (a chat run, §9.3, whose chat part opens that chat)
+  - Home › Project › Chat, and Home › Project › Chat › chat (the chat's
+    title) while one chat is shown
   - Home › Project › Draft
   - Home › Project › New ticket
   - Home › Project › Schedules, and Home › Project › Schedules › schedule
@@ -644,8 +655,10 @@ large screen; the web shows the same graph to look at.
 
   The addresses of the new pages are `/projects/<slug>/schedules` (with
   `?id=<id>` for a schedule open in the editor, `?id=new` for a new one),
-  `/projects/<slug>/settings`, `/projects/<slug>/tickets/new` and
-  `/new-project`.
+  `/projects/<slug>/settings`, `/projects/<slug>/tickets/new`,
+  `/projects/<slug>/chat` (the open chat, else the newest, as the board
+  mod's Chat shows; with `?id=<id>` for one chat, which gives it the chat
+  part) and `/new-project`.
 
   Every part leads to its page through the addresses above; the last is
   the page itself, not a link, and gives the tab its title, last part
@@ -4229,7 +4242,12 @@ question comes, so its answers follow the engine's current data.
 
 **What a chat may do:**
 - **Read** everything in its project, as above, and nothing of other
-  projects, the settings, the nodes or the accounts.
+  projects, the settings, the nodes or the accounts. What it reads still
+  carries some **names**: a run names its node and account (§7.11), and an
+  `elevation` item names the profile, and its project and node, that runs
+  unsandboxed (§7.12). A chat sees those names, as any run of the project
+  can, but no settings, credentials or state of the nodes, accounts or
+  other projects behind them; the engine doesn't filter them out.
 - **Propose tickets as a draft** (§9.1), with `board draft submit`, which
   the person accepts, edits or discards as any draft. A chat creates no
   ticket itself.
@@ -4337,7 +4355,8 @@ planning run does. An idle chat gives its place back when it ends.
 - it has been **idle** for `[chat] idle_timeout` (default 30 minutes, §12.1):
   no message from either side and the agent resting or `blocked`, or its
   hand-off waiting, all that time; a message that waits (`queued`) keeps it
-  open;
+  open, and the engine's own notes (a draft, an agent that answered
+  nothing, a hand-off) don't start the time again;
 - the person deletes it (below).
 
 The engine then kills the agent; the run becomes `stopped` and records why
@@ -4348,7 +4367,10 @@ and a draft doesn't make it `submitted` (§7.8). A chat run whose terminal exits
 by itself, or that can't start, is `failed` with its `error`, shown in the
 chat, and raises no item either; a `blocked` chat run raises `agent_blocked`
 as any run does (§11). The restart, take over and cancel of §7.8 don't apply
-to chat runs: the person ends a chat, and reopens it.
+to chat runs: the person ends a chat, and reopens it. `POST
+/v1/runs/:id/restart`, `cancel` and `take-over` on a chat run, and so `board
+run restart`, `cancel` and `take-over`, are refused (409 `chat_run`, naming
+the chat).
 
 **History.** A chat has an `id`, a `title`, the `project`, when it was
 `created` and last `updated`, its runs, what its current run's agent is
@@ -4383,7 +4405,9 @@ run blocked, ended, failed or handed off).
 - **Engine restarts** lose nothing: the chat's terminal runs on
   (`--no-parent`, §7.6) and is reconciled with its run (§7.8), and the
   messages are in the chat's files. A message still `queued` is delivered
-  once the agent rests.
+  once the agent rests: reconciliation reads the agent's status, and an
+  agent already resting gets it at once, without waiting for a `turn`
+  event.
 
 **Messages.** A person's message holds at most 8,000 characters and a reply
 at most 32,000; longer ones are refused (400 `message_too_long`). A message
@@ -4583,13 +4607,13 @@ Items are sorted by:
 4. the item's id, so the order is total.
 
 An item about a run (`agent_blocked`, and `agent_stopped` raised by a run)
-names it in `run`, its kind (`implement`, `review` or `plan`) in
-`run_kind`, and, for a ticket's run, the category of the ticket's state in
+names it in `run`, its kind (`implement`, `review`, `plan` or `chat`) in
+`run_kind`, for a chat run its `chat`, and, for a ticket's run, the category of the ticket's state in
 `state_category`, so the views offer only the actions the engine allows
 (§3.1).
 
 The weights are configurable (`[inbox.weights]`). An item's `rank` is its
-kind's weight; items without a ticket (drafts, planning runs, updates,
+kind's weight; items without a ticket (drafts, planning and chat runs, updates,
 `accounts_exhausted`, `sync_failed`) have an unblock count of 0.
 
 ---
@@ -5503,6 +5527,7 @@ with the author `human`:
   `{ run }`. `take-over` answers as `GET /v1/tickets/:key` with the `run`.
   An unknown run is a 404; a run still starting a 409 `run_starting`; a run
   that isn't its ticket's latest implementation run a 409 `not_latest`;
+  any action on a chat run a 409 `chat_run`, naming its chat (§9.3);
   restarting a run that isn't an implementation run, or whose ticket isn't
   in an `active` state, a 409 `not_restartable`, and taking one over a 409
   `cannot_take_over`; restarting when the limits (§7.4) leave no room for
