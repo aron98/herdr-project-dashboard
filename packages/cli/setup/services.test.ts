@@ -11,9 +11,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serviceArgv, type Tunnel, tunnelServiceFile } from "./files.ts";
 import {
+  elapsedSeconds,
   handMadeTunnels,
   healthOf,
+  logCommand,
   parseServiceScan,
+  removeCommand,
   replaceServiceScript,
   restartCommand,
   scanServicesScript,
@@ -177,6 +180,91 @@ esac
     expect(restartCommand(files[1] as never, "Darwin")).toBe(
       "launchctl kickstart -k gui/$(id -u)/dev.example.tunnel",
     );
+  });
+
+  test("a running tunnel that started less than a minute ago isn't known to be up yet (ps's elapsed time)", async () => {
+    const units = join(home, ".config", "systemd", "user");
+    await mkdir(units, { recursive: true });
+    for (const id of ["young", "old", "dead"]) {
+      await writeFile(
+        join(units, `board-tunnel-${id}.service`),
+        tunnelServiceFile({ ...TUNNEL, id }, "Linux", "/usr/bin/ssh", home, "t"),
+      );
+    }
+    // A Type=simple unit is active/running while its ssh still connects.
+    await script(
+      join(bin, "systemctl"),
+      `#!/bin/sh
+case "$3" in
+  board-tunnel-young) printf 'LoadState=loaded\\nActiveState=active\\nSubState=running\\nNRestarts=12\\nExecMainStatus=255\\nMainPID=4001\\n' ;;
+  board-tunnel-old) printf 'LoadState=loaded\\nActiveState=active\\nSubState=running\\nNRestarts=12\\nExecMainStatus=255\\nMainPID=4002\\n' ;;
+  *) printf 'LoadState=loaded\\nActiveState=activating\\nSubState=auto-restart\\nNRestarts=3\\nExecMainStatus=255\\nMainPID=0\\n' ;;
+esac
+`,
+    );
+    await script(
+      join(bin, "ps"),
+      `#!/bin/sh
+case "$4" in
+  4001) echo '      00:14' ;;
+  4002) echo ' 1-02:03:04' ;;
+  *) echo "ps: no pid $4" >&2; exit 1 ;;
+esac
+`,
+    );
+    const files = parseServiceScan(sh(scanServicesScript("Linux")));
+    expect(files.map((f) => [f.name, healthOf(f, "Linux"), f.status.get("age")])).toEqual([
+      ["board-tunnel-dead", "failing", undefined],
+      ["board-tunnel-old", "up", "1-02:03:04"],
+      ["board-tunnel-young", "starting", "00:14"],
+    ]);
+  });
+
+  test("macOS: the age comes from the agent's pid", async () => {
+    const agents = join(home, "Library", "LaunchAgents");
+    await mkdir(agents, { recursive: true });
+    await writeFile(join(agents, "tunnel.plist"), HAND_PLIST);
+    await script(
+      join(bin, "launchctl"),
+      `#!/bin/sh
+printf 'gui/501/dev.example.tunnel = {\\n\\tstate = running\\n\\tpid = 812\\n\\truns = 9\\n\\tlast exit code = 255\\n}\\n'
+`,
+    );
+    await script(join(bin, "ps"), `#!/bin/sh\n[ "$4" = 812 ] && echo '   00:31'\n`);
+    const [file] = parseServiceScan(sh(scanServicesScript("Darwin")));
+    expect(file?.status.get("age")).toBe("00:31");
+    expect(healthOf(file as never, "Darwin")).toBe("starting");
+  });
+
+  test("ps's elapsed time in seconds", () => {
+    expect(elapsedSeconds("00:14")).toBe(14);
+    expect(elapsedSeconds("05:02")).toBe(302);
+    expect(elapsedSeconds("01:00:00")).toBe(3600);
+    expect(elapsedSeconds("2-00:00:01")).toBe(172801);
+    expect(elapsedSeconds("soon")).toBeUndefined();
+  });
+
+  test("names and labels a shell would split are quoted in the commands", () => {
+    const file = {
+      path: "Library/LaunchAgents/my tunnel.plist",
+      name: 'my "tunnel" $(x)',
+      text: "",
+      status: new Map([["state", "running"]]),
+    };
+    expect(restartCommand(file, "Darwin")).toBe(
+      `launchctl kickstart -k gui/$(id -u)/'my "tunnel" $(x)'`,
+    );
+    expect(logCommand(file, "Darwin")).toBe(`launchctl print gui/$(id -u)/'my "tunnel" $(x)'`);
+    expect(replaceServiceScript(file, "Darwin")).toStartWith(
+      `launchctl bootout "gui/$(id -u)/"'my "tunnel" $(x)' >/dev/null`,
+    );
+    expect(restartCommand({ ...file, status: new Map() }, "Darwin")).toBe(
+      "launchctl bootstrap gui/$(id -u) ~/'Library/LaunchAgents/my tunnel.plist'",
+    );
+    expect(restartCommand({ ...file, name: "my tunnel", status: new Map() }, "Linux")).toBe(
+      "systemctl --user daemon-reload && systemctl --user restart 'my tunnel'",
+    );
+    expect(removeCommand({ ...file, name: "my tunnel" }, "Linux")).not.toContain("\n");
   });
 
   test("replacing a hand-made service stops it and moves its file aside", async () => {

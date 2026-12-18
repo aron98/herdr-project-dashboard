@@ -347,6 +347,25 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(await read(join(home, ".systemctl-log"))).toBe("");
   });
 
+  test("without any hand-made tunnel, a failing first login writes no service either, and leaves the tunnel to do", async () => {
+    await writeFile(
+      join(fakeBin, "ssh"),
+      `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: connect to host homelab port 22: Connection timed out" >&2\nexit 255\n`,
+    );
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Install"),
+    });
+    expect(t.out).toContain(
+      "This machine can't log in to homelab with the tunnel's key (ssh: connect to host homelab port 22: Connection timed out), so the tunnel's service isn't written.",
+    );
+    expect(t.out).toContain("The tunnel isn't complete");
+    expect(
+      await Bun.file(
+        join(home, ".config", "systemd", "user", "board-tunnel-engine.service"),
+      ).exists(),
+    ).toBe(false);
+  });
+
   test("several hand-made tunnels in the way: all are asked first, and none is stopped unless all are accepted", async () => {
     const units = join(home, ".config", "systemd", "user");
     await mkdir(units, { recursive: true });

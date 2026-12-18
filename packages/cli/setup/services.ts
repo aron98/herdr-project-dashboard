@@ -3,8 +3,10 @@
  * ones guided setup wrote, and ones it didn't (an `autossh` or `ssh`
  * launchd agent or systemd user unit made by hand), each with its state.
  * `board setup` and `board nodes add` offer to replace a hand-made one that
- * forwards the ports their tunnel needs; `board doctor` reports each one
- * that isn't up, or keeps failing, with the command that restarts it.
+ * forwards the ports their tunnel needs; `board doctor` reports each of
+ * the board's that isn't up, just started or keeps failing, and a hand-made
+ * one on the board's ports: to remove when the board's tunnel forwards them,
+ * to restart only when it is the way to the engine.
  */
 import { shQuote } from "../commands/engine-install.ts";
 import type { Asker } from "./ask.ts";
@@ -33,7 +35,8 @@ const OURS = /^(dev\.herdr\.board-tunnel\.|board-tunnel-)/;
  * setup's (by name), and every other launchd agent or systemd user unit
  * whose file names `ssh` or `autossh`; each as `==> <path>\t<name>`, its text,
  * and `--> <status>` (`key = value;` from `launchctl print`, `Key=Value;`
- * from `systemctl --user show`; nothing when it isn't loaded).
+ * from `systemctl --user show`; nothing when it isn't loaded), with
+ * `age=<elapsed>` (`ps`'s `[[dd-]hh:]mm:ss`) when its process runs.
  */
 export function scanServicesScript(os: string): string {
   if (os === "Darwin") {
@@ -48,7 +51,10 @@ for f in "$HOME"/Library/LaunchAgents/*.plist; do
   [ -n "$l" ] || l=$(basename "$f" .plist)
   printf '==> %s\t%s\n' "\${f#"$HOME"/}" "$l"
   cat "$f"; echo
-  echo "--> $(launchctl print "gui/$(id -u)/$l" 2>/dev/null | grep -E "^\${t}(state|runs|last exit code) = " | sed "s/^\${t}//" | tr '\\n' ';')"
+  s=$(launchctl print "gui/$(id -u)/$l" 2>/dev/null | grep -E "^\${t}(state|runs|last exit code|pid) = " | sed "s/^\${t}//" | tr '\\n' ';')
+  p=$(printf '%s' "$s" | tr ';' '\\n' | sed -n 's/^pid = //p')
+  a=; [ -n "$p" ] && a=$(ps -o etime= -p "$p" 2>/dev/null | tr -d ' ')
+  echo "--> $s\${a:+age=$a;}"
 done
 `;
   }
@@ -61,7 +67,10 @@ done
   esac
   printf '==> %s\t%s\n' "\${f#"$HOME"/}" "$u"
   cat "$f"; echo
-  echo "--> $(systemctl --user show "$u" -p LoadState -p ActiveState -p SubState -p NRestarts -p ExecMainStatus 2>/dev/null | tr '\\n' ';')"
+  s=$(systemctl --user show "$u" -p LoadState -p ActiveState -p SubState -p NRestarts -p ExecMainStatus -p MainPID 2>/dev/null | tr '\\n' ';')
+  p=$(printf '%s' "$s" | tr ';' '\\n' | sed -n 's/^MainPID=//p')
+  a=; [ -n "$p" ] && [ "$p" != 0 ] && a=$(ps -o etime= -p "$p" 2>/dev/null | tr -d ' ')
+  echo "--> $s\${a:+age=$a;}"
 done
 `;
 }
@@ -165,10 +174,37 @@ export function handMadeTunnels(
   return found;
 }
 
+/**
+ * How long a service's process has run before doctor trusts that it is up:
+ * a tunnel's ssh is running while it still connects (up to its 20 s
+ * `ConnectTimeout`, longer behind a slow proxy), and one that keeps failing
+ * is never older than that and the 10 s wait between tries.
+ */
+export const SETTLED_S = 60;
+
+/** Seconds in `ps`'s elapsed time, `[[dd-]hh:]mm:ss`. */
+export function elapsedSeconds(etime: string): number | undefined {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(etime.trim());
+  if (!m) return undefined;
+  const [, d = "0", h = "0", min = "0", sec = "0"] = m;
+  return ((Number(d) * 24 + Number(h)) * 60 + Number(min)) * 60 + Number(sec);
+}
+
+/** How long the service's process has run, in seconds, when the scan says. */
+export function ageOf(file: ServiceFile): number | undefined {
+  const age = file.status.get("age");
+  return age === undefined ? undefined : elapsedSeconds(age);
+}
+
 /** How a service is doing, from its status. */
 export type Health =
-  /** Running. */
+  /** Running for a while: connected. */
   | "up"
+  /**
+   * Running, but started less than {@link SETTLED_S} ago: it may still be
+   * connecting, or be one more try of a tunnel that keeps failing.
+   */
+  | "starting"
   /** Ended with an error and waits to be started again, or gave up. */
   | "failing"
   /** Loaded, not running, and not ended with an error. */
@@ -177,6 +213,17 @@ export type Health =
   | "not loaded";
 
 export function healthOf(file: ServiceFile, os: string): Health {
+  const health = managerHealth(file, os);
+  const age = ageOf(file);
+  return health === "up" && age !== undefined && age < SETTLED_S ? "starting" : health;
+}
+
+/** Whether a service is running, as its service manager says. */
+export function isRunning(health: Health): boolean {
+  return health === "up" || health === "starting";
+}
+
+function managerHealth(file: ServiceFile, os: string): Health {
   const s = file.status;
   if (os === "Darwin") {
     if (!s.has("state")) return "not loaded";
@@ -212,23 +259,35 @@ export function describeState(file: ServiceFile, os: string): string {
   return parts.join(", ");
 }
 
+/** A word for a command line: as it is when the shell keeps it so, else quoted. */
+export function shWord(value: string): string {
+  return /^[\w@%+=:,./-]+$/.test(value) ? value : shQuote(value);
+}
+
 /** The command that restarts a service now (and starts one that isn't loaded). */
 export function restartCommand(file: ServiceFile, os: string): string {
+  const name = shWord(file.name);
   if (os === "Darwin") {
     return file.status.has("state")
-      ? `launchctl kickstart -k gui/$(id -u)/${file.name}`
-      : `launchctl bootstrap gui/$(id -u) ~/${file.path}`;
+      ? `launchctl kickstart -k gui/$(id -u)/${name}`
+      : `launchctl bootstrap gui/$(id -u) ~/${shWord(file.path)}`;
   }
   return file.status.get("LoadState") === "loaded"
-    ? `systemctl --user restart ${file.name}`
-    : `systemctl --user daemon-reload && systemctl --user restart ${file.name}`;
+    ? `systemctl --user restart ${name}`
+    : `systemctl --user daemon-reload && systemctl --user restart ${name}`;
 }
 
 /** The command that shows why a service ended. */
 export function logCommand(file: ServiceFile, os: string): string {
+  const name = shWord(file.name);
   return os === "Darwin"
-    ? `launchctl print gui/$(id -u)/${file.name}`
-    : `journalctl --user -u ${file.name} -n 20`;
+    ? `launchctl print gui/$(id -u)/${name}`
+    : `journalctl --user -u ${name} -n 20`;
+}
+
+/** {@link replaceServiceScript} as one line to paste: stops a service and moves its file aside. */
+export function removeCommand(file: ServiceFile, os: string): string {
+  return replaceServiceScript(file, os).trim().replaceAll("\n", "; ");
 }
 
 /**
@@ -240,7 +299,7 @@ export function replaceServiceScript(file: ServiceFile, os: string): string {
   const dir = `"$HOME"/${REPLACED_DIR}`;
   const move = `mkdir -p ${dir}\nmv -f ${from} ${dir}/\n`;
   return os === "Darwin"
-    ? `launchctl bootout "gui/$(id -u)/${file.name}" >/dev/null 2>&1 || true\n${move}`
+    ? `launchctl bootout "gui/$(id -u)/"${shQuote(file.name)} >/dev/null 2>&1 || true\n${move}`
     : `systemctl --user disable --now ${shQuote(`${file.name}.service`)} >/dev/null 2>&1 || true\n${move}systemctl --user daemon-reload\n`;
 }
 

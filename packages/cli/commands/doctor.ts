@@ -29,13 +29,18 @@ import type { CliContext } from "../context.ts";
 import { type Forward, parseTunnelService } from "../setup/files.ts";
 import { LocalHost } from "../setup/hosts.ts";
 import {
+  ageOf,
   describeState,
   handMadeTunnels,
   healthOf,
   isOurs,
+  isRunning,
   logCommand,
   parseServiceScan,
+  REPLACED_DIR,
+  removeCommand,
   restartCommand,
+  type ServiceFile,
   scanServicesScript,
 } from "../setup/services.ts";
 import { clientNode } from "./engine-install.ts";
@@ -240,13 +245,13 @@ async function doctor(
 }
 
 /**
- * This machine's tunnel services: the ones guided setup wrote, each up, not
- * running or failing (ended with an error and restarted every 10 s, or given
- * up on), and ones made by hand (`autossh`, say) that forward the board's
- * own ports, which may stay down after sleep or an outage; with the command
- * that restarts each. The board's ports are its tunnel services' forwards
- * and the engine's URL here when it is on this machine (a tunnel's end);
- * hand-made tunnels on other ports aren't the board's business.
+ * This machine's tunnel services: the ones guided setup wrote, each up, just
+ * started (it may still be connecting), not running or failing (ended with
+ * an error and restarted every 10 s, or given up on), and ones made by hand
+ * (`autossh`, say) that forward the board's own ports. The board's ports are
+ * its tunnel services' forwards and the engine's URL here when it is on this
+ * machine (a tunnel's end); hand-made tunnels on other ports aren't the
+ * board's business.
  */
 async function checkTunnels(
   context: CliContext,
@@ -257,12 +262,20 @@ async function checkTunnels(
   const result = await new LocalHost(context.exec ?? spawnExec).run(scanServicesScript(os));
   if (result.code !== 0) return;
   const files = parseServiceScan(result.stdout);
-  for (const file of files.filter(isOurs)) {
+  const boards = files.filter(isOurs);
+  for (const file of boards) {
     const health = healthOf(file, os);
     const state = describeState(file, os);
     const restart = restartCommand(file, os);
     if (health === "up") {
       add("ok", `tunnel ${file.name} is up`);
+    } else if (health === "starting") {
+      // A tunnel's ssh runs while it connects, so a running one that started
+      // just now isn't known to be up: it may be one more failing try.
+      add(
+        "warning",
+        `tunnel ${file.name} started ${ageOf(file)} s ago (${state}): it may still be connecting, or keep failing and be started again every 10 s; run board doctor again in a minute; see why: ${logCommand(file, os)}`,
+      );
     } else if (health === "failing") {
       add(
         "problem",
@@ -275,8 +288,18 @@ async function checkTunnels(
       );
     }
   }
+  // The ports each of the board's tunnel services forwards, as `-L <port>`
+  // and `-R <port>`, like a hand-made one's clashes.
+  const portsOf = (file: ServiceFile) => {
+    const forwards = parseTunnelService(file.text);
+    const port = (f: Forward) => f.listen.split(":").at(-1);
+    return [
+      ...(forwards?.local ?? []).map((f) => `-L ${port(f)}`),
+      ...(forwards?.remote ?? []).map((f) => `-R ${port(f)}`),
+    ];
+  };
   const ours: { local: Forward[]; remote: Forward[] } = { local: [], remote: [] };
-  for (const file of files.filter(isOurs)) {
+  for (const file of boards) {
     const forwards = parseTunnelService(file.text);
     ours.local.push(...(forwards?.local ?? []));
     ours.remote.push(...(forwards?.remote ?? []));
@@ -289,25 +312,52 @@ async function checkTunnels(
   for (const { file, tunnel, clashes } of clashing) {
     const health = healthOf(file, os);
     const state = describeState(file, os);
-    const replace =
-      "board setup (or board nodes add for a worker) replaces it with a tunnel service that comes back by itself 10 s after it ends";
-    if (health === "up") {
+    const what = `~/${file.path} is a tunnel service the board didn't write (${file.name}, ${tunnel.program}, ${state}) on the board's ports (${clashes.join(", ")})`;
+    const remove = `remove it (this stops it and moves its file to ~/${REPLACED_DIR}/): ${removeCommand(file, os)}`;
+    // The board's own tunnel services that forward these ports: then the
+    // hand-made one is in the way, or a leftover, never one to restart.
+    const board = boards.filter((b) => portsOf(b).some((p) => clashes.includes(p)));
+    if (board.length > 0) {
+      const names = board.map((b) => b.name).join(", ");
+      if (isRunning(health)) {
+        add(
+          "warning",
+          `${what}, which the board's tunnel ${names} forwards too: while both run, one of them can't listen; ${remove}; or let board setup (board nodes add for a worker) replace it`,
+        );
+      } else {
+        add(
+          "warning",
+          `${what}: a leftover file, not needed, as the board's tunnel ${names} forwards these ports now; don't start it again (it would take the port from the board's), ${remove}`,
+        );
+      }
+    } else if (isRunning(health)) {
       add(
         "warning",
-        `~/${file.path} is a tunnel service the board didn't write (${file.name}, ${tunnel.program}, ${state}) on the board's ports (${clashes.join(", ")})${
+        `${what}${
           tunnel.program === "autossh"
             ? "; autossh waits longer and longer between tries after a failure, so after sleep or a network outage it can stay down for long"
             : ""
-        }; if it is stuck, restart it: ${restartCommand(file, os)}; ${replace}`,
+        }; if it is stuck, restart it: ${restartCommand(file, os)}; ${REPLACE}`,
       );
-    } else {
+    } else if (health === "failing") {
       add(
         "problem",
-        `~/${file.path}, a tunnel service the board didn't write (${file.name}, ${tunnel.program}) on the board's ports (${clashes.join(", ")}), ${health === "failing" ? "keeps failing" : "isn't running"} (${state}); see why: ${logCommand(file, os)}; restart it: ${restartCommand(file, os)}; ${replace}`,
+        `${what}, keeps failing; see why: ${logCommand(file, os)}; restart it: ${restartCommand(file, os)}; ${REPLACE}`,
+      );
+    } else {
+      // Stopped by hand, or never loaded: most likely a leftover, unless it
+      // is how this machine reaches the engine (the checks below say).
+      add(
+        "warning",
+        `${what}, isn't running; if the engine doesn't answer below and this is how this machine reaches it, start it: ${restartCommand(file, os)}, or let ${REPLACE_BY}; otherwise it is a leftover file: ${remove}`,
       );
     }
   }
 }
+
+const REPLACE_BY = "board setup (or board nodes add for a worker) replace it";
+const REPLACE =
+  "board setup (or board nodes add for a worker) replaces it with a tunnel service that comes back by itself 10 s after it ends";
 
 async function readOptional(path: string): Promise<string | undefined> {
   try {

@@ -258,13 +258,15 @@ describe("board doctor", () => {
     expect(t.code).toBe(1);
   });
 
-  test("a hand-made autossh tunnel: a warning with its restart command while it runs, a problem when it doesn't", async () => {
+  test("a hand-made autossh tunnel the board's tunnel doesn't cover: a warning while it runs, a problem when it keeps failing", async () => {
     const unit = `[Service]\nExecStart=/usr/bin/autossh -M 0 -N -o ServerAliveInterval=30 -L 7317:127.0.0.1:7317 homelab\nRestart=always\n`;
     const up = await doctor({}, service("homelab-tunnel", ACTIVE, unit));
     expect(up.out[0]).toBe(
       "! ~/.config/systemd/user/homelab-tunnel.service is a tunnel service the board didn't write (homelab-tunnel, autossh, active/running) on the board's ports (-L 7317); autossh waits longer and longer between tries after a failure, so after sleep or a network outage it can stay down for long; if it is stuck, restart it: systemctl --user restart homelab-tunnel; board setup (or board nodes add for a worker) replaces it with a tunnel service that comes back by itself 10 s after it ends",
     );
     expect(up.code).toBe(0);
+    // No board tunnel holds the port: it is how this machine reaches the
+    // engine, so restarting it is the advice.
     const down = await doctor(
       {},
       service(
@@ -273,10 +275,19 @@ describe("board doctor", () => {
         unit,
       ),
     );
-    expect(down.out[0]).toStartWith(
-      "✗ ~/.config/systemd/user/homelab-tunnel.service, a tunnel service the board didn't write (homelab-tunnel, autossh) on the board's ports (-L 7317), keeps failing (failed/failed, restarted 5 time(s), last exit status 1); see why: journalctl --user -u homelab-tunnel -n 20; restart it: systemctl --user restart homelab-tunnel;",
+    expect(down.out[0]).toBe(
+      "✗ ~/.config/systemd/user/homelab-tunnel.service is a tunnel service the board didn't write (homelab-tunnel, autossh, failed/failed, restarted 5 time(s), last exit status 1) on the board's ports (-L 7317), keeps failing; see why: journalctl --user -u homelab-tunnel -n 20; restart it: systemctl --user restart homelab-tunnel; board setup (or board nodes add for a worker) replaces it with a tunnel service that comes back by itself 10 s after it ends",
     );
     expect(down.code).toBe(1);
+    // Stopped by hand: a warning, a leftover unless the engine doesn't answer.
+    const stopped = await doctor(
+      {},
+      service("homelab-tunnel", "LoadState=loaded;ActiveState=inactive;SubState=dead;", unit),
+    );
+    expect(stopped.out[0]).toStartWith(
+      "! ~/.config/systemd/user/homelab-tunnel.service is a tunnel service the board didn't write (homelab-tunnel, autossh, inactive/dead) on the board's ports (-L 7317), isn't running; if the engine doesn't answer below and this is how this machine reaches it, start it: systemctl --user restart homelab-tunnel, or let board setup (or board nodes add for a worker) replace it; otherwise it is a leftover file: remove it (this stops it and moves its file to ~/.config/herdr-board/replaced/): systemctl --user disable --now 'homelab-tunnel.service'",
+    );
+    expect(stopped.code).toBe(0);
     // A unit that runs ssh without forwards isn't a tunnel.
     const other = await doctor(
       {},
@@ -307,18 +318,126 @@ describe("board doctor", () => {
     expect(mac.code).toBe(0);
   });
 
-  test("a hand-made tunnel on a port of the board's own tunnel service (a worker's -R) is reported", async () => {
+  test("a hand-made tunnel that doesn't run on the board's tunnel's ports is a leftover file, never one to restart", async () => {
+    const ours = `[Service]\nExecStart=/usr/bin/ssh -N -L 127.0.0.1:7400:127.0.0.1:7317 -R 127.0.0.1:2201:127.0.0.1:22 -- homelab\n`;
+    const theirs = `[Service]\nExecStart=/usr/bin/autossh -M 0 -N -R 2201:127.0.0.1:22 homelab\nRestart=always\n`;
+    // Stopped by hand, failing because the board's tunnel holds the port,
+    // or not loaded at all: the state that's wanted, so no problem.
+    const states: [string, string][] = [
+      ["LoadState=loaded;ActiveState=inactive;SubState=dead;", "inactive/dead"],
+      [
+        "LoadState=loaded;ActiveState=activating;SubState=auto-restart;NRestarts=40;ExecMainStatus=255;",
+        "activating/auto-restart, restarted 40 time(s), last exit status 255",
+      ],
+      ["LoadState=not-found;", "not loaded"],
+    ];
+    for (const [status, state] of states) {
+      const t = await doctor(
+        {},
+        service("board-tunnel-worker", ACTIVE, ours) + service("worker-tunnel", status, theirs),
+      );
+      expect(t.out[0]).toBe("✓ tunnel board-tunnel-worker is up");
+      expect(t.out[1]).toBe(
+        `! ~/.config/systemd/user/worker-tunnel.service is a tunnel service the board didn't write (worker-tunnel, autossh, ${state}) on the board's ports (-R 2201): a leftover file, not needed, as the board's tunnel board-tunnel-worker forwards these ports now; don't start it again (it would take the port from the board's), remove it (this stops it and moves its file to ~/.config/herdr-board/replaced/): systemctl --user disable --now 'worker-tunnel.service' >/dev/null 2>&1 || true; mkdir -p "$HOME"/.config/herdr-board/replaced; mv -f "$HOME"/'.config/systemd/user/worker-tunnel.service' "$HOME"/.config/herdr-board/replaced/; systemctl --user daemon-reload`,
+      );
+      expect(t.out.join("\n")).not.toContain("restart worker-tunnel");
+      expect(t.code).toBe(0);
+    }
+    // macOS: an agent that isn't loaded (unloaded by hand, file left).
+    const plist = (label: string, args: string[]) =>
+      `<plist><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array>${args.map((a) => `<string>${a}</string>`).join("")}</array></dict></plist>`;
+    const mac = await doctor(
+      {},
+      service(
+        "dev.herdr.board-tunnel.worker",
+        "state = running;runs = 2;last exit code = 0;",
+        plist("dev.herdr.board-tunnel.worker", [
+          "/usr/bin/ssh",
+          "-N",
+          "-R",
+          "127.0.0.1:2201:127.0.0.1:22",
+          "--",
+          "homelab",
+        ]),
+        "Library/LaunchAgents/dev.herdr.board-tunnel.worker.plist",
+      ) +
+        service(
+          "worker-tunnel",
+          "",
+          plist("worker-tunnel", [
+            "/opt/homebrew/bin/autossh",
+            "-M",
+            "0",
+            "-N",
+            "-R",
+            "2201:localhost:22",
+            "homelab",
+          ]),
+          "Library/LaunchAgents/worker-tunnel.plist",
+        ),
+      [],
+      "darwin",
+    );
+    expect(mac.out[1]).toStartWith(
+      "! ~/Library/LaunchAgents/worker-tunnel.plist is a tunnel service the board didn't write (worker-tunnel, autossh, not loaded) on the board's ports (-R 2201): a leftover file, not needed",
+    );
+    expect(mac.out[1]).toContain(`launchctl bootout "gui/$(id -u)/"'worker-tunnel'`);
+    expect(mac.out.join("\n")).not.toContain("launchctl bootstrap");
+    expect(mac.code).toBe(0);
+  });
+
+  test("a hand-made tunnel that runs beside the board's on its ports: a warning to remove it, not to restart it", async () => {
     const ours = `[Service]\nExecStart=/usr/bin/ssh -N -L 127.0.0.1:7400:127.0.0.1:7317 -R 127.0.0.1:2201:127.0.0.1:22 -- homelab\n`;
     const theirs = `[Service]\nExecStart=/usr/bin/autossh -M 0 -N -R 2201:127.0.0.1:22 homelab\n`;
     const t = await doctor(
       {},
-      service("board-tunnel-worker", ACTIVE, ours) +
-        service("worker-tunnel", "LoadState=loaded;ActiveState=inactive;SubState=dead;", theirs),
+      service(
+        "board-tunnel-worker",
+        "LoadState=loaded;ActiveState=activating;SubState=auto-restart;NRestarts=9;ExecMainStatus=255;",
+        ours,
+      ) + service("worker-tunnel", ACTIVE, theirs),
     );
     expect(t.out[1]).toStartWith(
-      "✗ ~/.config/systemd/user/worker-tunnel.service, a tunnel service the board didn't write (worker-tunnel, autossh) on the board's ports (-R 2201), isn't running",
+      "! ~/.config/systemd/user/worker-tunnel.service is a tunnel service the board didn't write (worker-tunnel, autossh, active/running) on the board's ports (-R 2201), which the board's tunnel board-tunnel-worker forwards too: while both run, one of them can't listen; remove it (this stops it and moves its file to ~/.config/herdr-board/replaced/): systemctl --user disable --now 'worker-tunnel.service'",
     );
-    expect(t.code).toBe(1);
+    expect(t.out[1]).toEndWith("; or let board setup (board nodes add for a worker) replace it");
+    expect(t.out[1]).not.toContain("restart worker-tunnel");
+  });
+
+  test("a board tunnel that runs but started less than a minute ago isn't called up", async () => {
+    const young = await doctor(
+      {},
+      service(
+        "board-tunnel-engine",
+        "LoadState=loaded;ActiveState=active;SubState=running;NRestarts=31;ExecMainStatus=255;MainPID=4001;age=00:12;",
+      ),
+    );
+    expect(young.out[0]).toBe(
+      "! tunnel board-tunnel-engine started 12 s ago (active/running, restarted 31 time(s), last exit status 255): it may still be connecting, or keep failing and be started again every 10 s; run board doctor again in a minute; see why: journalctl --user -u board-tunnel-engine -n 20",
+    );
+    expect(young.code).toBe(0);
+    const settled = await doctor(
+      {},
+      service(
+        "board-tunnel-engine",
+        "LoadState=loaded;ActiveState=active;SubState=running;NRestarts=31;ExecMainStatus=255;MainPID=4001;age=03:12:40;",
+      ),
+    );
+    expect(settled.out[0]).toBe("✓ tunnel board-tunnel-engine is up");
+    const mac = await doctor(
+      {},
+      service(
+        "dev.herdr.board-tunnel.engine",
+        "state = running;pid = 812;runs = 40;last exit code = 255;age=00:05;",
+        `<plist><dict><key>Label</key><string>dev.herdr.board-tunnel.engine</string><key>ProgramArguments</key><array><string>/usr/bin/ssh</string><string>-N</string><string>-L</string><string>127.0.0.1:7317:127.0.0.1:7317</string><string>--</string><string>homelab</string></array></dict></plist>`,
+        "Library/LaunchAgents/dev.herdr.board-tunnel.engine.plist",
+      ),
+      [],
+      "darwin",
+    );
+    expect(mac.out[0]).toStartWith(
+      "! tunnel dev.herdr.board-tunnel.engine started 5 s ago (running, started 40 time(s), last exit code 255): it may still be connecting",
+    );
   });
 
   test("a URL with localhost, a refused token, a missing token", async () => {
