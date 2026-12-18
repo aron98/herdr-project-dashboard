@@ -4,6 +4,7 @@
  */
 import {
   type AgentProfile,
+  BUILTIN_AGENT_PROFILES,
   effectiveTaskDelivery,
   type GlobalConfig,
   type ProjectConfig,
@@ -13,16 +14,7 @@ import {
   type TaskDelivery,
 } from "../model/index.ts";
 
-/**
- * The built-in profiles, the lowest layer of the precedence (§12.2). The
- * global config's examples (§12.1) pick models; the built-in ones leave the
- * model to the agent's own default.
- */
-export const BUILTIN_AGENT_PROFILES: Readonly<Record<string, AgentProfile>> = {
-  implementer: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:implement" },
-  reviewer: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:review" },
-  planner: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:plan" },
-};
+export { BUILTIN_AGENT_PROFILES };
 
 /** A profile with every value filled in. */
 export interface ResolvedProfile {
