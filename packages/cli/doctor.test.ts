@@ -262,7 +262,7 @@ describe("board doctor", () => {
     const unit = `[Service]\nExecStart=/usr/bin/autossh -M 0 -N -o ServerAliveInterval=30 -L 7317:127.0.0.1:7317 homelab\nRestart=always\n`;
     const up = await doctor({}, service("homelab-tunnel", ACTIVE, unit));
     expect(up.out[0]).toBe(
-      "! ~/.config/systemd/user/homelab-tunnel.service is a tunnel service the board didn't write (homelab-tunnel, autossh, active/running); autossh waits longer and longer between tries after a failure, so after sleep or a network outage it can stay down for long; if it is stuck, restart it: systemctl --user restart homelab-tunnel; board setup (or board nodes add for a worker) replaces it with a tunnel service that comes back by itself 10 s after it ends",
+      "! ~/.config/systemd/user/homelab-tunnel.service is a tunnel service the board didn't write (homelab-tunnel, autossh, active/running) on the board's ports (-L 7317); autossh waits longer and longer between tries after a failure, so after sleep or a network outage it can stay down for long; if it is stuck, restart it: systemctl --user restart homelab-tunnel; board setup (or board nodes add for a worker) replaces it with a tunnel service that comes back by itself 10 s after it ends",
     );
     expect(up.code).toBe(0);
     const down = await doctor(
@@ -274,7 +274,7 @@ describe("board doctor", () => {
       ),
     );
     expect(down.out[0]).toStartWith(
-      "✗ ~/.config/systemd/user/homelab-tunnel.service, a tunnel service the board didn't write (homelab-tunnel, autossh), keeps failing (failed/failed, restarted 5 time(s), last exit status 1); see why: journalctl --user -u homelab-tunnel -n 20; restart it: systemctl --user restart homelab-tunnel;",
+      "✗ ~/.config/systemd/user/homelab-tunnel.service, a tunnel service the board didn't write (homelab-tunnel, autossh) on the board's ports (-L 7317), keeps failing (failed/failed, restarted 5 time(s), last exit status 1); see why: journalctl --user -u homelab-tunnel -n 20; restart it: systemctl --user restart homelab-tunnel;",
     );
     expect(down.code).toBe(1);
     // A unit that runs ssh without forwards isn't a tunnel.
@@ -283,6 +283,42 @@ describe("board doctor", () => {
       service("sync", ACTIVE, "[Service]\nExecStart=/usr/bin/ssh homelab rsync\n"),
     );
     expect(other.out[0]).toStartWith("✓ the engine");
+  });
+
+  test("a hand-made tunnel on other ports is neither a warning nor a problem, running or not", async () => {
+    const unit = `[Service]\nExecStart=/usr/bin/autossh -M 0 -N -L 5432:127.0.0.1:5432 -R 2222:127.0.0.1:22 server\n`;
+    for (const status of [
+      ACTIVE,
+      "LoadState=loaded;ActiveState=failed;SubState=failed;NRestarts=5;ExecMainStatus=1;",
+      "LoadState=loaded;ActiveState=inactive;SubState=dead;",
+    ]) {
+      const t = await doctor({}, service("db-tunnel", status, unit));
+      expect(t.out.join("\n")).not.toContain("db-tunnel");
+      expect(t.code).toBe(0);
+    }
+    const plist = `<plist><dict><key>Label</key><string>db-tunnel</string><key>ProgramArguments</key><array><string>/usr/bin/ssh</string><string>-N</string><string>-L</string><string>5432:127.0.0.1:5432</string><string>server</string></array></dict></plist>`;
+    const mac = await doctor(
+      {},
+      service("db-tunnel", "", plist, "Library/LaunchAgents/db-tunnel.plist"),
+      [],
+      "darwin",
+    );
+    expect(mac.out.join("\n")).not.toContain("db-tunnel");
+    expect(mac.code).toBe(0);
+  });
+
+  test("a hand-made tunnel on a port of the board's own tunnel service (a worker's -R) is reported", async () => {
+    const ours = `[Service]\nExecStart=/usr/bin/ssh -N -L 127.0.0.1:7400:127.0.0.1:7317 -R 127.0.0.1:2201:127.0.0.1:22 -- homelab\n`;
+    const theirs = `[Service]\nExecStart=/usr/bin/autossh -M 0 -N -R 2201:127.0.0.1:22 homelab\n`;
+    const t = await doctor(
+      {},
+      service("board-tunnel-worker", ACTIVE, ours) +
+        service("worker-tunnel", "LoadState=loaded;ActiveState=inactive;SubState=dead;", theirs),
+    );
+    expect(t.out[1]).toStartWith(
+      "✗ ~/.config/systemd/user/worker-tunnel.service, a tunnel service the board didn't write (worker-tunnel, autossh) on the board's ports (-R 2201), isn't running",
+    );
+    expect(t.code).toBe(1);
   });
 
   test("a URL with localhost, a refused token, a missing token", async () => {

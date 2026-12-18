@@ -26,6 +26,7 @@ import {
 import { parseArgs, positionals } from "../args.ts";
 import { EngineClient, engineToken, engineUrl } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { type Forward, parseTunnelService } from "../setup/files.ts";
 import { LocalHost } from "../setup/hosts.ts";
 import {
   describeState,
@@ -113,7 +114,7 @@ async function doctor(
       `the engine's URL ${url} names localhost; an SSH tunnel's key allows only 127.0.0.1 (its permitopen), so use http://127.0.0.1:${new URL(url).port || "80"} in ${join(context.configDir, "client.toml")}`,
     );
   }
-  await checkTunnels(context, add);
+  await checkTunnels(context, url, add);
 
   let token: string;
   try {
@@ -241,11 +242,15 @@ async function doctor(
 /**
  * This machine's tunnel services: the ones guided setup wrote, each up, not
  * running or failing (ended with an error and restarted every 10 s, or given
- * up on), and ones made by hand (`autossh`, say), which may stay down after
- * sleep or an outage; with the command that restarts each.
+ * up on), and ones made by hand (`autossh`, say) that forward the board's
+ * own ports, which may stay down after sleep or an outage; with the command
+ * that restarts each. The board's ports are its tunnel services' forwards
+ * and the engine's URL here when it is on this machine (a tunnel's end);
+ * hand-made tunnels on other ports aren't the board's business.
  */
 async function checkTunnels(
   context: CliContext,
+  url: string,
   add: (level: Level, message: string) => void,
 ): Promise<void> {
   const os = (context.platform ?? process.platform) === "darwin" ? "Darwin" : "Linux";
@@ -270,7 +275,18 @@ async function checkTunnels(
       );
     }
   }
-  for (const { file, tunnel } of handMadeTunnels(files)) {
+  const ours: { local: Forward[]; remote: Forward[] } = { local: [], remote: [] };
+  for (const file of files.filter(isOurs)) {
+    const forwards = parseTunnelService(file.text);
+    ours.local.push(...(forwards?.local ?? []));
+    ours.remote.push(...(forwards?.remote ?? []));
+  }
+  const engine = new URL(url);
+  if (["127.0.0.1", "localhost"].includes(engine.hostname) && engine.port) {
+    ours.local.push({ listen: `127.0.0.1:${engine.port}`, to: "" });
+  }
+  const clashing = handMadeTunnels(files, ours).filter((h) => h.clashes.length > 0);
+  for (const { file, tunnel, clashes } of clashing) {
     const health = healthOf(file, os);
     const state = describeState(file, os);
     const replace =
@@ -278,7 +294,7 @@ async function checkTunnels(
     if (health === "up") {
       add(
         "warning",
-        `~/${file.path} is a tunnel service the board didn't write (${file.name}, ${tunnel.program}, ${state})${
+        `~/${file.path} is a tunnel service the board didn't write (${file.name}, ${tunnel.program}, ${state}) on the board's ports (${clashes.join(", ")})${
           tunnel.program === "autossh"
             ? "; autossh waits longer and longer between tries after a failure, so after sleep or a network outage it can stay down for long"
             : ""
@@ -287,7 +303,7 @@ async function checkTunnels(
     } else {
       add(
         "problem",
-        `~/${file.path}, a tunnel service the board didn't write (${file.name}, ${tunnel.program}), ${health === "failing" ? "keeps failing" : "isn't running"} (${state}); see why: ${logCommand(file, os)}; restart it: ${restartCommand(file, os)}; ${replace}`,
+        `~/${file.path}, a tunnel service the board didn't write (${file.name}, ${tunnel.program}) on the board's ports (${clashes.join(", ")}), ${health === "failing" ? "keeps failing" : "isn't running"} (${state}); see why: ${logCommand(file, os)}; restart it: ${restartCommand(file, os)}; ${replace}`,
       );
     }
   }
