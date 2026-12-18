@@ -406,7 +406,7 @@ export async function integratePullRequest(
     const record = currentRecord(store, project.slug, key);
     let pull: PullRequest | undefined;
     if (record?.number !== undefined) pull = await pulls.get(record.number);
-    else if (record === undefined || record.number === undefined) {
+    else {
       const found = await pulls.findByHead(branchOf(key));
       if (found !== undefined && found.state !== "merged") pull = found;
     }
@@ -423,7 +423,7 @@ export async function integratePullRequest(
       };
     }
     if (pull.state === "merged") {
-      await saveRecord(store, project.slug, key, repo, pull, options.now);
+      await saveRecord(store, project.slug, key, repo, pull);
       return { ok: true, result: "merged", pullRequest: pull.url };
     }
     if (pull.state === "closed") pull = await pulls.update(pull.number, { state: "open" });
@@ -485,9 +485,7 @@ async function saveRecord(
   key: string,
   repo: GitHubRepo,
   pull: PullRequest,
-  now: Date,
 ): Promise<void> {
-  void now;
   await store.prs.update(slug, key, (current) => ({
     ...(current ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
     ...recordFields(repo, pull),
@@ -739,11 +737,58 @@ export class PullRequestFollower {
     }
     this.retries.succeed(`${id}:${step}`);
     const set = this.failing.get(id);
-    if (set?.delete(step) && set.size === 0) {
+    set?.delete(step);
+    if (set === undefined || set.size === 0) {
+      // No step of the ticket is failing: its pr_failed item goes, also one
+      // raised before the engine restarted, which `failing` doesn't know.
+      // A refused push's item stays until the next submission (§8.5).
       this.failing.delete(id);
-      await dropPrNotice(this.options.store, "pr_failed", project.slug, ticket.key);
+      const { store } = this.options;
+      const refused = store.prs.get(project.slug, ticket.key)?.refused_run;
+      if (
+        refused === undefined ||
+        refused !== latestSubmission(store, project.slug, ticket.key)?.id
+      ) {
+        await dropPrNotice(store, "pr_failed", project.slug, ticket.key);
+      }
     }
     return true;
+  }
+
+  /**
+   * Posts a review at the commit it reviewed (§8.5). The forge refuses a
+   * commit no longer in the pull request (a later submission rewrote the
+   * branch) or an inline comment it can't place (422): the review is then
+   * posted at the pull request's head with every finding in its body, saying
+   * which commit it read, so it doesn't hold the ticket's later steps.
+   */
+  private async postReview(
+    pulls: GitHubPulls,
+    number: number,
+    review: Review,
+    diff: ReadonlyMap<string, ReadonlySet<number>>,
+    record: PrRecord,
+  ): Promise<void> {
+    const reviewed = commitOf(review.head);
+    const { body, comments } = reviewPost(review, diff);
+    try {
+      await pulls.review(number, {
+        commit: reviewed ?? record.head ?? record.pushed ?? "",
+        body,
+        event: "COMMENT",
+        comments,
+      });
+      return;
+    } catch (error) {
+      if (!(error instanceof GitHubError) || error.status !== 422) throw error;
+    }
+    const head = (await pulls.get(number)).head;
+    const plain = reviewPost(review, new Map());
+    const note =
+      reviewed !== undefined && reviewed !== head
+        ? `\n\nThis review read ${reviewed}, which is no longer the pull request's head.`
+        : "";
+    await pulls.review(number, { commit: head, body: `${plain.body}${note}`, event: "COMMENT" });
   }
 
   private async app(): Promise<GitHubApp> {
@@ -822,13 +867,19 @@ export class PullRequestFollower {
       .reviews(slug)
       .filter((r) => r.ticket === key && r.round > current.reviews_posted)
       .sort((a, b) => a.round - b.round);
+    if (!open && reviews.length > 0) {
+      // Stored while the pull request is closed or merged: out of date by
+      // the time it could be posted, so not posted (§8.5).
+      const last = reviews.at(-1)?.round ?? 0;
+      await store.prs.update(slug, key, (r) =>
+        r === undefined ? r : { ...r, reviews_posted: Math.max(r.reviews_posted, last) },
+      );
+    }
     if (open && reviews.length > 0) {
       const ok = await this.step(project, ticket, "review", repo, async () => {
         const diff = await pulls.diffLines(number);
         for (const review of reviews) {
-          const { body, comments } = reviewPost(review, diff);
-          const commit = commitOf(review.head) ?? current.head ?? current.pushed ?? "";
-          await pulls.review(number, { commit, body, event: "COMMENT", comments });
+          await this.postReview(pulls, number, review, diff, current);
           await store.prs.update(slug, key, (r) =>
             r === undefined
               ? r

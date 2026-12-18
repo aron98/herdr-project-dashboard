@@ -3832,7 +3832,12 @@ into `base_branch`, and the engine moves it along with the ticket:
   comment, where the forge lets the board's identity do so. GitHub doesn't
   let a pull request's author approve or request changes on it, and the
   board's App is the author, so on GitHub both are comment reviews whose
-  first line is the verdict (Q7).
+  first line is the verdict (Q7). When the forge refuses the reviewed commit
+  (a later push rewrote the branch, so it is no longer in the pull request),
+  the review is posted at the pull request's head with every finding in its
+  body and the commit it read, so it holds none of the later steps. A
+  review stored while the pull request is closed or merged isn't posted,
+  even when the pull request opens again: it would be out of date.
 - **The person's decisions:** Approve becomes an approval, Request changes
   a change request with the person's comment, Cancel a comment and the
   pull request closed. They are posted as the person when the engine has a

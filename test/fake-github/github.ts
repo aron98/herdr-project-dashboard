@@ -117,6 +117,11 @@ export interface FakeGitHubOptions {
   headOf?: (repo: string, branch: string) => string | undefined;
   /** The files a pull request changes, with their patches, as `GET …/pulls/:n/files` answers. */
   filesOf?: (repo: string, pull: FakePull) => { filename: string; patch?: string }[];
+  /**
+   * Whether `sha` is one of the pull request's commits; a review whose
+   * `commit_id` isn't is refused (422), as GitHub does after a force-push.
+   */
+  inPull?: (repo: string, pull: FakePull, sha: string) => boolean;
 }
 
 export class FakeGitHub {
@@ -551,6 +556,12 @@ export class FakeGitHub {
       if (event !== "COMMENT" && user === pull.author) {
         return reply(422, {
           message: `Unprocessable Entity: Can not ${event === "APPROVE" ? "approve" : "request changes on"} your own pull request`,
+        });
+      }
+      const commit = typeof input.commit_id === "string" ? input.commit_id : "";
+      if (commit !== "" && this.options.inPull?.(fullName, pull, commit) === false) {
+        return reply(422, {
+          message: "Unprocessable Entity: commit_id is not part of the pull request",
         });
       }
       const comments = (input.comments ?? []) as { path: string; line: number; body: string }[];

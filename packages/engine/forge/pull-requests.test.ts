@@ -58,6 +58,8 @@ let pushes: { argv: string[]; env: Record<string, string> | undefined }[];
 let personToken: string | undefined;
 /** While set, GitHub answers every request about the repository with its rate limit (429). */
 let limited: boolean;
+/** While set, GitHub answers GraphQL with its `RATE_LIMITED` error (200), the budget reset then. */
+let graphqlLimited: Date | undefined;
 
 const tick = (ms = 60_000) => {
   clock = new Date(clock.getTime() + ms);
@@ -177,6 +179,17 @@ async function openStore(
         return new Response(JSON.stringify({ message: "secondary rate limit" }), {
           status: 429,
           headers: { "Content-Type": "application/json", "Retry-After": "120" },
+        });
+      }
+      if (graphqlLimited !== undefined && url.pathname === "/graphql") {
+        const errors = [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }];
+        return new Response(JSON.stringify({ data: null, errors }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Math.floor(graphqlLimited.getTime() / 1000)),
+          },
         });
       }
       return github.fetch(input, init);
@@ -313,6 +326,7 @@ beforeEach(async () => {
   pushes = [];
   personToken = undefined;
   limited = false;
+  graphqlLimited = undefined;
   root = await realpath(await tempDir());
   home = join(root, "home");
   bare = join(root, "github", "dash.git");
@@ -338,6 +352,21 @@ beforeEach(async () => {
     headOf: (_repo, branch) =>
       git("rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) || undefined,
     filesOf: (_repo, p) => filesOf(p),
+    inPull: (_repo, p, sha) =>
+      Bun.spawnSync(
+        [
+          "git",
+          "--git-dir",
+          bare,
+          "merge-base",
+          "--is-ancestor",
+          sha,
+          git("rev-parse", `refs/heads/${p.head}`),
+        ],
+        {
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+        },
+      ).exitCode === 0,
   });
   github.install({ id: 9, account: "example", permissions: PERMISSIONS });
   github.repo(REPO);
@@ -610,6 +639,80 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     expect(pull().draft).toBe(false);
   });
 
+  test("a GraphQL RATE_LIMITED error waits for the budget's reset, without a pr_failed item", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    graphqlLimited = new Date(clock.getTime() + 300_000);
+    await follower.pass();
+    // The review went (REST); ready for review (GraphQL) waits.
+    expect(pull().reviews).toHaveLength(1);
+    expect(pull().draft).toBe(true);
+    expect(items()).not.toContain("pr_failed");
+    expect(follower.problems()[0]?.message).toContain("rate limit");
+    graphqlLimited = undefined;
+    // Not a step's minute of backoff: the forge-wide wait, until the reset.
+    tick(61_000);
+    const sent = github.requests.length;
+    await follower.pass();
+    expect(github.requests.length).toBe(sent);
+    expect(pull().draft).toBe(true);
+    tick(240_000);
+    await follower.pass();
+    expect(pull().draft).toBe(false);
+    expect(items()).not.toContain("pr_failed");
+  });
+
+  test("a review of a commit the branch no longer has is posted at the head, and the steps go on", async () => {
+    await openStore("refined");
+    const run = await implement();
+    await follower.pass();
+    const reviewed = (run.head as string).split("@")[1] as string;
+    // A later push rewrites the branch before the review is posted.
+    const seed = join(root, "rewrite");
+    await must(["git", "clone", "-q", bare, seed]);
+    await must(["git", "-C", seed, "checkout", "-q", "-b", "board/DASH-1", "origin/main"]);
+    await writeFile(join(seed, "feature.txt"), "hello, rebased\n");
+    await must(["git", "-C", seed, "add", "feature.txt"]);
+    await must(["git", "-C", seed, "commit", "-q", "-m", "Rebased"]);
+    await must(["git", "-C", seed, "push", "-q", "--force", "origin", "board/DASH-1"]);
+    const head = git("rev-parse", "refs/heads/board/DASH-1");
+    await review("pass");
+    expect(ticket().status).toBe("human_review");
+    await follower.pass();
+    expect(pull().reviews).toHaveLength(1);
+    const posted = pull().reviews[0];
+    expect(posted).toMatchObject({ user: "app", event: "COMMENT", commit_id: head, comments: [] });
+    expect(posted?.body.split("\n")[0]).toBe("**Agent review: pass** (round 1)");
+    expect(posted?.body).toContain("**minor** (`feature.txt:1`): Say it louder");
+    expect(posted?.body).toContain(`This review read ${reviewed}`);
+    expect(items()).not.toContain("pr_failed");
+    // The later steps aren't held: ready for review.
+    expect(pull().draft).toBe(false);
+    expect(record()?.reviews_posted).toBe(1);
+  });
+
+  test("a review stored while the pull request is closed isn't posted when it reopens", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    tick();
+    github.closeByHand(REPO, 1);
+    tick();
+    await follower.pollNow();
+    expect(record()?.state).toBe("closed");
+    await review("reject");
+    await follower.pass();
+    expect(record()?.reviews_posted).toBe(1);
+    expect(pull().reviews).toEqual([]);
+    // The next submission reopens it; the old review isn't posted then.
+    await implement("feature.txt", "hello again\n");
+    await follower.pass();
+    expect(pull().state).toBe("open");
+    expect(pull().reviews).toEqual([]);
+  });
+
   test("a pull request closed without merging sends the ticket back to human review; Approve reopens it", async () => {
     await openStore("refined");
     await implement();
@@ -704,6 +807,22 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     github.install({ id: 9, account: "example", permissions: PERMISSIONS });
     await follower.pass();
     expect(github.pulls.get(REPO)).toBeUndefined();
+    tick(61_000);
+    await follower.pass();
+    expect(pull().draft).toBe(true);
+    expect(items()).toEqual([]);
+  });
+
+  test("a pr_failed item raised before a restart goes once the step works", async () => {
+    await openStore("refined");
+    github.uninstall(9);
+    await implement();
+    await follower.pass();
+    expect(items()).toEqual(["pr_failed"]);
+    // The engine restarts: the new follower knows of no failing step.
+    await follower.stop();
+    follower = new PullRequestFollower({ store, runtime, github: app, now: () => clock });
+    github.install({ id: 9, account: "example", permissions: PERMISSIONS });
     tick(61_000);
     await follower.pass();
     expect(pull().draft).toBe(true);

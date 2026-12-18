@@ -285,7 +285,14 @@ export function checkGuard(
   }
 }
 
-/** Whether `at` isn't before `entered` (an unknown entry counts as before it). */
+/**
+ * Whether `at` isn't before `entered` (an unknown entry counts as before it).
+ * `at` is the forge's clock (`merged_at`, `closed_at`) and `entered` the
+ * engine's, compared as they are: with the two clocks apart, a move made
+ * within that gap of the merge or close can be classed the wrong way (a
+ * merge then counts as one the ticket can't follow, §8.5). Accepted: the
+ * gap is seconds, a person's moves rarely fall in it.
+ */
 function since(at: string, entered: string | null): boolean {
   return entered === null || !(Date.parse(at) < Date.parse(entered));
 }
