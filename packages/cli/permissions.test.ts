@@ -179,18 +179,31 @@ test("board ticket edit adds and drops sets, keeping the rest", async () => {
       t.options,
     ),
   ).toBe(0);
-  expect(t.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
-    "GET /v1/tickets/DASH-4",
-    "PATCH /v1/tickets/DASH-4",
-  ]);
-  expect(t.calls[1]?.body).toEqual({ permissions: ["mail", "push"] });
+  // One PATCH that adds and drops, so the engine applies it to the ticket as it is then.
+  expect(t.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["PATCH /v1/tickets/DASH-4"]);
+  expect(t.calls[0]?.body).toEqual({
+    permissions_add: ["push"],
+    permissions_remove: ["registries"],
+  });
 
-  const missing = cli(() => Response.json({ project: "dash", ticket: TICKET }));
+  const missing = cli(() =>
+    Response.json(
+      {
+        error: {
+          code: "invalid_ticket",
+          message: "the ticket is invalid",
+          details: {
+            problems: [{ field: "permissions_remove", message: "DASH-4 doesn't ask for gpu" }],
+          },
+        },
+      },
+      { status: 400 },
+    ),
+  );
   expect(await main(["ticket", "edit", "DASH-4", "--no-permission", "gpu"], missing.options)).toBe(
     1,
   );
   expect(missing.err.join("\n")).toContain("DASH-4 doesn't ask for gpu");
-  expect(missing.calls.map((c) => c.method)).toEqual(["GET"]);
 });
 
 test("board ticket show lists the sets the ticket asks for", async () => {

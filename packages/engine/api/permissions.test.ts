@@ -154,6 +154,43 @@ describe("the person asks for sets", () => {
     expect(ticketOf(cleared.body).permissions).toBeUndefined();
   });
 
+  test("permissions_add and permissions_remove change the sets as they are at the write", async () => {
+    const added = await call("PATCH", "/v1/tickets/DASH-1", {
+      permissions_add: [{ set: "registries", reason: "Install" }],
+    });
+    expect(added.status).toBe(200);
+    expect(ticketOf(added.body).permissions).toEqual([
+      { set: "registries", by: "human", reason: "Install" },
+    ]);
+    // A request made since the caller last read the ticket stays.
+    await store.updateTicket(
+      "dash",
+      "DASH-1",
+      (t) => ({
+        ...t,
+        permissions: [...(t.permissions ?? []), { set: "mail", by: "agent:r_impl" }],
+      }),
+      "agent:r_impl",
+    );
+    const dropped = await call("PATCH", "/v1/tickets/DASH-1", {
+      permissions_remove: ["registries"],
+      permissions_add: ["mail"],
+    });
+    expect(dropped.status).toBe(200);
+    expect(ticketOf(dropped.body).permissions).toEqual([{ set: "mail", by: "agent:r_impl" }]);
+    const missing = await call("PATCH", "/v1/tickets/DASH-1", { permissions_remove: ["gpu"] });
+    expect(missing.status).toBe(400);
+    expect(JSON.stringify(errorOf(missing.body).details)).toContain("DASH-1 doesn't ask for gpu");
+    const unknown = await call("PATCH", "/v1/tickets/DASH-1", { permissions_add: ["gpu"] });
+    expect(errorOf(unknown.body).code).toBe("unknown_permission_set");
+    const mixed = await call("PATCH", "/v1/tickets/DASH-1", {
+      permissions: [],
+      permissions_add: ["registries"],
+    });
+    expect(mixed.status).toBe(400);
+    expect(errorOf(mixed.body).code).toBe("invalid_ticket");
+  });
+
   test("the person can't say someone else asked", async () => {
     const refused = await call("PATCH", "/v1/tickets/DASH-1", {
       permissions: [{ set: "mail", by: "agent:r_impl" }],
@@ -222,4 +259,23 @@ test("/v1/health names a ticket that asks for a set the config doesn't define", 
     message:
       "DASH-2 asks for unknown permission set gpu: its runs wait until config.toml defines it or the ticket stops asking",
   });
+});
+
+test("/v1/health doesn't name a done or cancelled ticket that asks for an unknown set", async () => {
+  for (const [key, status] of [
+    ["DASH-3", "done"],
+    ["DASH-4", "cancelled"],
+  ] as const) {
+    await writeFile(
+      join(dir, `projects/dash/tickets/${key}.md`),
+      ticketFile(key, "permissions:\n  - gpu").replace("status: todo", `status: ${status}`),
+    );
+  }
+  await store.close();
+  store = await Store.open({ dataDir: dir, watch: false, global: GLOBAL });
+  context.store = store;
+  handle = createHandler(apiRouter(context), HUMAN, (error) => console.error(error));
+  const health = (await call("GET", "/v1/health")).body as unknown as Health;
+  const named = health.problems.invalid_files.filter((p) => p.field === "permissions");
+  expect(named.map((p) => p.path)).toEqual(["projects/dash/tickets/DASH-2.md"]);
 });

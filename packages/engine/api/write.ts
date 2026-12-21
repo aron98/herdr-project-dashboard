@@ -238,6 +238,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
         { field: "status", message: "use POST /v1/tickets/:key/transition" },
       ]);
     }
+    const { add, remove } = setChanges(patch);
     const fields = ticketFields(patch, []);
     const at = now().toISOString();
     const ticket = await store.updateTicket(
@@ -249,6 +250,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
           if (value === null) delete next[field];
           else next[field] = value;
         }
+        if (add || remove) next.permissions = changedSets(current, add ?? [], remove ?? []);
         withRequests(store, next, current, "human");
         next.updated = at;
         return checkTicket(store, projectOr404(store, project.slug), next, current);
@@ -744,6 +746,83 @@ function withRequests(
   }
   if (entries.length === 0) delete ticket.permissions;
   else ticket.permissions = entries;
+}
+
+/**
+ * `permissions_add` and `permissions_remove` of a ticket's PATCH (§13.3),
+ * taken out of `patch`: sets to ask for and to drop, applied to the ticket
+ * as it is when the write is made, so a request made meanwhile stays. Not
+ * with `permissions`.
+ */
+function setChanges(patch: Record<string, unknown>): {
+  add?: unknown[];
+  remove?: string[];
+} {
+  const { permissions_add: add, permissions_remove: remove } = patch;
+  delete patch.permissions_add;
+  delete patch.permissions_remove;
+  if (add === undefined && remove === undefined) return {};
+  const problems: WriteProblem[] = [];
+  if ("permissions" in patch) {
+    problems.push({
+      field: "permissions",
+      message: "either the whole list, or permissions_add and permissions_remove",
+    });
+  }
+  if (add !== undefined && !Array.isArray(add)) {
+    problems.push({
+      field: "permissions_add",
+      message: "a list of sets, each a name or { set, reason }",
+    });
+  }
+  if (
+    remove !== undefined &&
+    !(Array.isArray(remove) && remove.every((r) => typeof r === "string"))
+  ) {
+    problems.push({ field: "permissions_remove", message: "a list of permission set names" });
+  }
+  if (problems.length > 0) throw invalid("invalid_ticket", "the ticket is invalid", problems);
+  return {
+    ...(add !== undefined ? { add: add as unknown[] } : {}),
+    ...(remove !== undefined ? { remove: remove as string[] } : {}),
+  };
+}
+
+/**
+ * The ticket's `permissions` with `add` asked for and `remove` dropped, as a
+ * list {@link withRequests} takes: a set already asked for keeps who asked.
+ */
+function changedSets(
+  current: Ticket,
+  add: readonly unknown[],
+  remove: readonly string[],
+): unknown[] {
+  const setOf = (item: unknown) =>
+    typeof item === "string"
+      ? item
+      : typeof item === "object" && item !== null && "set" in item
+        ? (item as { set: unknown }).set
+        : undefined;
+  const both = add.map(setOf).filter((set) => typeof set === "string" && remove.includes(set));
+  if (both.length > 0) {
+    throw invalid("invalid_ticket", "the ticket is invalid", [
+      { field: "permissions_remove", message: `${both.join(", ")} is both asked for and dropped` },
+    ]);
+  }
+  const asked = permissionRequests(current).map((r) => r.set);
+  const missing = remove.filter((set) => !asked.includes(set));
+  if (missing.length > 0) {
+    throw invalid("invalid_ticket", "the ticket is invalid", [
+      {
+        field: "permissions_remove",
+        message: `${current.key} doesn't ask for ${missing.join(", ")}`,
+      },
+    ]);
+  }
+  return [
+    ...asked.filter((set) => !remove.includes(set)),
+    ...add.filter((item) => !asked.includes(setOf(item) as string)),
+  ];
 }
 
 /** The ticket's own entry for `set`, as written in its file. */

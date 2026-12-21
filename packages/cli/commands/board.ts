@@ -281,22 +281,11 @@ async function ticketEdit(argv: readonly string[], context: CliContext): Promise
     throw new UsageError(`nothing to change\n\n${TICKET_USAGE}`);
   }
   const client = await EngineClient.connect(context);
-  if (added.length + dropped.length > 0) {
-    // The ticket's sets as they are, with these added and dropped; the
-    // engine keeps who asked for each set it already had (§7.12).
-    const { ticket } = await client.get<TicketDetail>(
-      `/v1/tickets/${encodeURIComponent(key as string)}`,
-    );
-    const current = permissionRequests(ticket).map((r) => r.set);
-    const missing = dropped.filter((set) => !current.includes(set));
-    if (missing.length > 0) {
-      throw new CliError(`${ticket.key} doesn't ask for ${missing.join(", ")}`);
-    }
-    fields.permissions = [
-      ...current.filter((set) => !dropped.includes(set)),
-      ...added.filter((set) => !current.includes(set)),
-    ];
-  }
+  // Added to and dropped from the ticket's sets as they are when the engine
+  // writes it, so a request made meanwhile stays; the engine keeps who asked
+  // for each set it already had (§7.12).
+  if (added.length > 0) fields.permissions_add = added;
+  if (dropped.length > 0) fields.permissions_remove = dropped;
   const detail = await client.patch<TicketDetail>(
     `/v1/tickets/${encodeURIComponent(key as string)}`,
     fields,
