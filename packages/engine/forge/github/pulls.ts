@@ -128,7 +128,7 @@ const POLL_QUERY = `query BoardPullRequests($ids: [ID!]!) {
   rateLimit { limit remaining resetAt }
 }`;
 
-const CHECKS_QUERY = `query BoardPullRequestChecks($id: ID!) {
+const CHECKS_QUERY = `query BoardPullRequestChecks($id: ID!, $after: String) {
   node(id: $id) {
     ... on PullRequest {
       headRefOid
@@ -137,7 +137,8 @@ const CHECKS_QUERY = `query BoardPullRequestChecks($id: ID!) {
           commit {
             oid
             statusCheckRollup {
-              contexts(first: 100) {
+              contexts(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
                 nodes {
                   __typename
                   ... on CheckRun {
@@ -168,6 +169,28 @@ const CHECKS_QUERY = `query BoardPullRequestChecks($id: ID!) {
     }
   }
 }`;
+
+/** The most pages of check contexts read for one head (100 each). */
+const MAX_CHECK_PAGES = 20;
+
+interface ChecksPage {
+  node?: {
+    headRefOid?: string;
+    commits?: {
+      nodes?: {
+        commit?: {
+          oid?: string;
+          statusCheckRollup?: {
+            contexts?: {
+              pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+              nodes?: (CheckContextNode | null)[];
+            };
+          } | null;
+        };
+      }[];
+    };
+  } | null;
+}
 
 interface CheckContextNode {
   __typename?: string;
@@ -421,26 +444,30 @@ export class GitHubPulls {
    * stands; with the head they were read at.
    */
   async checks(id: string): Promise<{ head: string; checks: PullCheck[] }> {
-    const data = await this.app.graphql<{
-      node?: {
-        headRefOid?: string;
-        commits?: {
-          nodes?: {
-            commit?: {
-              oid?: string;
-              statusCheckRollup?: { contexts?: { nodes?: (CheckContextNode | null)[] } } | null;
-            };
-          }[];
-        };
-      } | null;
-    }>(this.repo, CHECKS_QUERY, { id });
-    const commit = data.node?.commits?.nodes?.[0]?.commit;
     const checks: PullCheck[] = [];
-    for (const node of commit?.statusCheckRollup?.contexts?.nodes ?? []) {
-      const check = node ? checkOf(node) : undefined;
-      if (check) checks.push(check);
+    let head: string | undefined;
+    let after: string | null = null;
+    // Page by page: a head can have more contexts than one page holds.
+    for (let page = 0; page < MAX_CHECK_PAGES; page += 1) {
+      const data: ChecksPage = await this.app.graphql<ChecksPage>(this.repo, CHECKS_QUERY, {
+        id,
+        after,
+      });
+      const commit = data.node?.commits?.nodes?.[0]?.commit;
+      const at = commit?.oid ?? data.node?.headRefOid ?? "";
+      // The head moved between pages: the caller sees the new one.
+      if (head !== undefined && at !== head) return { head: at, checks };
+      head = at;
+      const contexts = commit?.statusCheckRollup?.contexts;
+      for (const node of contexts?.nodes ?? []) {
+        const check = node ? checkOf(node) : undefined;
+        if (check) checks.push(check);
+      }
+      const next = contexts?.pageInfo;
+      if (!next?.hasNextPage || !next.endCursor) break;
+      after = next.endCursor;
     }
-    return { head: commit?.oid ?? data.node?.headRefOid ?? "", checks };
+    return { head: head ?? "", checks };
   }
 
   /**

@@ -143,6 +143,9 @@ export interface FakeGitHubOptions {
   inPull?: (repo: string, pull: FakePull, sha: string) => boolean;
 }
 
+/** Check contexts in one page of a pull request's checks, as on GitHub. */
+const CHECKS_PAGE = 100;
+
 export class FakeGitHub {
   readonly url = "https://api.github.test";
   readonly installations: FakeInstallation[] = [];
@@ -155,6 +158,8 @@ export class FakeGitHub {
   readonly people = new Map<string, string>();
   /** GitHub Actions jobs' logs, by job id (`GET …/actions/jobs/:id/logs`). */
   readonly jobLogs = new Map<number, string>();
+  /** Pages of check contexts read, for tests of paging. */
+  checkPages = 0;
   /** A branch's head commit when no {@link FakeGitHubOptions.headOf} resolves it. */
   readonly baseShas = new Map<string, string>();
   /** The checks new pull requests start with. */
@@ -755,6 +760,9 @@ export class FakeGitHub {
                 checkSuite: { app: { slug: c.job !== undefined ? "github-actions" : "ci-app" } },
               },
         );
+        // Pages of 100, as GitHub gives them; the cursor is the next offset.
+        const start = typeof variables.after === "string" ? Number(variables.after) : 0;
+        this.checkPages += 1;
         return reply(200, {
           data: {
             node: {
@@ -764,7 +772,18 @@ export class FakeGitHub {
                   {
                     commit: {
                       oid: head,
-                      statusCheckRollup: pull.checks === null ? null : { contexts: { nodes } },
+                      statusCheckRollup:
+                        pull.checks === null
+                          ? null
+                          : {
+                              contexts: {
+                                pageInfo: {
+                                  hasNextPage: start + CHECKS_PAGE < nodes.length,
+                                  endCursor: String(start + CHECKS_PAGE),
+                                },
+                                nodes: nodes.slice(start, start + CHECKS_PAGE),
+                              },
+                            },
                     },
                   },
                 ],
