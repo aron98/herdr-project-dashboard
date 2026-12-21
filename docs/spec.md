@@ -5245,7 +5245,7 @@ the views are another way to write them (D102).
 | `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `[chat]`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
 | Agent profiles, the permission sets and a project's pre-approved sets (§7.12; an approved grant waiting for its run is kept), the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
-| A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1); a changed `repo` is refused (`sync_relink`), and a hand edit of it is invalid until it is set back or `[sync]` removed. |
+| A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1); a changed `repo` is refused (`sync_relink`), and after a hand edit of it the sync waits (`failing`, with `sync_relink`) until it is set back or `[sync]` removed. |
 | `allow_public_bind` | At the next start of the engine. |
 | `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
 | A project's `slug` and `key_prefix` | Never: they can't change (below). |
@@ -5312,7 +5312,8 @@ included); and any change to a project's `[permissions] approved` (§7.12).
 Adding a profile counts as a change when its effective `sandbox` is
 `"none"` (set so, or left out); adding one with `sandbox = "omac"` needs no
 confirmation. So are linking a project to a public repository's issues and
-adding a login to a project's `[sync] people` (§14.1, §14.5): the first
+adding a login to a project's `[sync] people` (§14.1, §14.5), which
+linking always does (`people` is filled in or given): the first
 publishes the tickets, the second lets that account change tickets from
 GitHub, their state included through the workflow's `human` transitions
 (accepting a ticket out of triage, approving one past human review).
@@ -5744,7 +5745,9 @@ with the author `human`:
   `syncing`, `waiting` for the rate budget with until when, or `failing`
   with the error), the link's `progress` (`{ imported, exported, total }`),
   `last_poll`, `next_poll`, and the counts of linked tickets, waiting
-  conflicts and tickets waiting on an invalid file. `POST
+  conflicts and tickets waiting on an invalid file, with the `error` and
+  `retry_at` of a link that failed and will be tried again, and the
+  `refused` hidden lines (duplicates, §14.6). `POST
   /v1/projects/:slug/sync/link` takes the `[sync]` settings (all optional,
   §12.2) with `import` (`open`, `all` or `none`), `into` (a `todo` state),
   `dry_run` and `confirm`, writes `[sync]` and answers `202 { sync }` with
@@ -5755,8 +5758,10 @@ with the author `human`:
   `sync_repo_taken`; a missing App, installation or permission, or an
   organization's project the App can't read, a 409 `sync_unavailable` with
   what is missing; no `people` for a repository an organization owns a
-  400 `invalid_settings`; a public repository without `confirm` a 409
-  `confirmation_required` (§12.5); an `into` that isn't a `todo` state a
+  400 `invalid_settings`; without `confirm`, a 409
+  `confirmation_required` (§12.5) naming `sync.people` (the logins whose
+  changes the board takes) and, for a public repository, `sync.repo`
+  (`confirm: true` confirms both; a dry run needs none); an `into` that isn't a `todo` state a
   400 `invalid_settings`. `POST /v1/projects/:slug/sync/unlink` removes
   `[sync]` and answers `{ sync }`. `POST /v1/projects/:slug/sync/now`
   takes an optional `{ export: [keys] }`, to export again tickets whose
@@ -5766,7 +5771,7 @@ with the author `human`:
   doesn't wait is a 409 `no_conflict`, and taking GitHub's state when the
   workflow refuses that transition a 409 `transition_refused` with its
   reasons. `GET /v1/tickets/:key` gives a linked ticket's `sync`: `{ issue:
-  { number, url }, last_synced, conflicts: [{ field, board, github }],
+  { number, url } (null before it is exported), last_synced, conflicts: [{ field, board, github }],
   outside: [urls], github_only: [{ relation, issue }], left: [{ field,
   github }], held }`: `outside` the relationships to other repositories,
   `github_only` those left alone on GitHub (§14.3), `left` the values left
@@ -6031,9 +6036,9 @@ drop one.
 `board sync status [<project>]` prints each linked project's sync status
 (§14); `board sync link <project> [--repo <owner>/<name>] [--direction
 two_way|export] [--status label|project|none] [--project <url>] [--people
-<login,…>] [--no-comments] [--import open|all|none] [--into <state>]
+<login,…>] [--no-comments] [--export-closed] [--import open|all|none] [--into <state>]
 [--dry-run] [--yes]` links it (`--yes` confirms the elevated settings
-linking writes, a public repository and the logins in `people`; without
+linking writes, the logins in `people` and a public repository; without
 it, the CLI asks on a terminal and refuses otherwise); `board sync
 unlink <project>` and `board sync now <project> [--export <KEY>…]` unlink
 and sync now; `board sync resolve <KEY> <field> --take board|github`
@@ -6206,7 +6211,7 @@ least to the state. The first import of a repository's existing issues
 | `labels` | Labels | Except `node:` labels, which stay local: they name the person's machines (§7.3). A GitHub label `node:…` isn't imported |
 | `priority` | Label `priority:<n>` (`1` … `4`) | Priority 3, the default, is exported as no label; an issue with no `priority:` label, or with `priority:3`, has priority 3, so removing `priority:3` on GitHub changes nothing |
 | `risk` | Label `risk:<level>` (`low`, `med`, `high`) | None: no risk set |
-| `status` | Open or closed: a ticket in a `done` state is a closed issue (reason *completed*), one in a `cancelled` state closed (*not planned*), any other open. The state itself by `[sync] status`: a label `status:<id>` (`"label"`, the default), a single-select field of a GitHub project whose options are the states' names (`"project"`, with `[sync] project`, the project's address), or nothing (`"none"`) | See below |
+| `status` | Open or closed: a ticket in a `done` state is a closed issue (reason *completed*), one in a `cancelled` state closed (*not planned*), any other open. The state itself by `[sync] status`: a label `status:<id>` (`"label"`, the default), a single-select field of a GitHub project whose options are the states' names (`"project"`, with `[sync] project`, the project's address; its `Status` field when that has an option for every state, otherwise the first field that has), or nothing (`"none"`) | See below |
 | `parent` | Sub-issue relationship | Within the linked repository |
 | `depends_on` | "Blocked by" relationship (issue dependencies) | Within the linked repository |
 | `## Comments` entries | Issue comments | §14.4 |
@@ -6548,8 +6553,8 @@ who wrote each (§14.4), and the project's poll cursor, in
   Relationships are applied once every issue is in, and the types of untyped
   parents are worked out from them (§14.3); one the board can't hold is left
   alone on GitHub and listed (§14.3). **The first import changes nothing on
-  GitHub but each imported issue's hidden line** (added to its body by the
-  App): it doesn't remove a label, issue type, sub-issue or blocker, write a
+  GitHub but the hidden line of each imported issue, and of a matched one
+  that lacks it** (added to its body by the App): it doesn't remove a label, issue type, sub-issue or blocker, write a
   type, priority, risk or state, or move a project item. The values it
   doesn't take are left on GitHub (§14.5) until the board changes that
   field, so linking leaves the repository's issues, their hierarchy and its
