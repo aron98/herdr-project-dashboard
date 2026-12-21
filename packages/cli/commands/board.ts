@@ -11,6 +11,7 @@ import {
   type Health,
   loadWorkflow,
   type Project,
+  permissionRequests,
   type Ticket,
   type Workflow,
 } from "@herdr-board/core";
@@ -31,13 +32,15 @@ export const TICKET_FIELDS_USAGE = `  --type <epic|story|task|bug>   --title <te
 
 export const TICKET_USAGE = `Usage: board ticket new <project> --title <text> [fields] [--status <todo state>]
        board ticket new [<project>] --discovered-from <KEY> --title <text> [fields]
+                        [--reason <why it needs its permission sets>]
        board ticket show <KEY>
        board ticket list <project> [--status <s,…>] [--type <t,…>] [--query <words>]
-       board ticket edit <KEY> [fields] [--clear <field,…>]
+       board ticket edit <KEY> [fields] [--clear <field,…>] [--no-permission <set>]
        board ticket move <KEY> <state>
 
 Fields:
 ${TICKET_FIELDS_USAGE}
+  --permission <set>   a permission set its runs ask for (repeatable; board permissions lists them)
 
 --discovered-from is for an agent run (its BOARD_TOKEN): it reports a problem
 found while working on <KEY>. The ticket starts in triage; a probable
@@ -137,7 +140,13 @@ export async function ticketCommand(argv: readonly string[], context: CliContext
 }
 
 async function ticketNew(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { ...FIELD_FLAGS, status: "string", "discovered-from": "string" });
+  const args = parseArgs(argv, {
+    ...FIELD_FLAGS,
+    status: "string",
+    "discovered-from": "string",
+    permission: "list",
+    reason: "string",
+  });
   const from = args.strings.get("discovered-from");
   // A discovered ticket's project is that of the ticket it was found from.
   const [given] =
@@ -149,6 +158,17 @@ async function ticketNew(argv: readonly string[], context: CliContext): Promise<
   fields.type ??= "task";
   setString(fields, args, "status", "status");
   if (from !== undefined) fields.discovered_from = from;
+  const reason = args.strings.get("reason");
+  if (reason !== undefined && from === undefined) {
+    throw new UsageError("--reason goes with --discovered-from: why the agent asks for the sets");
+  }
+  const sets = args.lists.get("permission");
+  if (reason !== undefined && sets === undefined) {
+    throw new UsageError("--reason says why the ticket needs its --permission sets; give them");
+  }
+  if (sets !== undefined) {
+    fields.permissions = sets.map((set) => (reason === undefined ? set : { set, reason }));
+  }
   const client = await EngineClient.connect(context);
   const project =
     given ??
@@ -187,6 +207,12 @@ function showTicket(detail: TicketDetail): string[] {
     ["parent", t.parent],
     ["depends on", t.depends_on?.join(", ")],
     ["labels", t.labels?.join(", ")],
+    [
+      "permissions",
+      permissionRequests(t)
+        .map((r) => r.set)
+        .join(", "),
+    ],
     ["not before", t.not_before],
     ["due", t.due],
     ["created", t.created],
@@ -231,7 +257,12 @@ async function ticketList(argv: readonly string[], context: CliContext): Promise
 }
 
 async function ticketEdit(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { ...FIELD_FLAGS, clear: "list" });
+  const args = parseArgs(argv, {
+    ...FIELD_FLAGS,
+    clear: "list",
+    permission: "list",
+    "no-permission": "list",
+  });
   const [key] = positionals(args, ["the ticket's key"], TICKET_USAGE);
   const fields = await ticketFields(args, context);
   for (const name of args.lists.get("clear") ?? []) {
@@ -242,10 +273,30 @@ async function ticketEdit(argv: readonly string[], context: CliContext): Promise
     if (field in fields) throw new UsageError(`${name} is both set and cleared`);
     fields[field] = null;
   }
-  if (Object.keys(fields).length === 0) {
+  const added = args.lists.get("permission") ?? [];
+  const dropped = args.lists.get("no-permission") ?? [];
+  const both = added.filter((set) => dropped.includes(set));
+  if (both.length > 0) throw new UsageError(`${both.join(", ")} is both asked for and dropped`);
+  if (Object.keys(fields).length === 0 && added.length + dropped.length === 0) {
     throw new UsageError(`nothing to change\n\n${TICKET_USAGE}`);
   }
   const client = await EngineClient.connect(context);
+  if (added.length + dropped.length > 0) {
+    // The ticket's sets as they are, with these added and dropped; the
+    // engine keeps who asked for each set it already had (§7.12).
+    const { ticket } = await client.get<TicketDetail>(
+      `/v1/tickets/${encodeURIComponent(key as string)}`,
+    );
+    const current = permissionRequests(ticket).map((r) => r.set);
+    const missing = dropped.filter((set) => !current.includes(set));
+    if (missing.length > 0) {
+      throw new CliError(`${ticket.key} doesn't ask for ${missing.join(", ")}`);
+    }
+    fields.permissions = [
+      ...current.filter((set) => !dropped.includes(set)),
+      ...added.filter((set) => !current.includes(set)),
+    ];
+  }
   const detail = await client.patch<TicketDetail>(
     `/v1/tickets/${encodeURIComponent(key as string)}`,
     fields,
