@@ -532,4 +532,18 @@ describe("permission sets in dispatch (§7.1, §7.3, §7.12)", () => {
     );
     expect(placed).toMatchObject({ ok: true, node: { name: "homelab" } });
   });
+
+  test("default's requires reaches placement for every ticket, asking or not", async () => {
+    const withDefault: GlobalConfig = {
+      ...withSets,
+      permissions: { ...withSets.permissions, default: { requires: ["mail"] } },
+    };
+    const topology = Topology.fromConfig(withDefault);
+    await open({ global: withDefault, tickets: { "DASH-1": [] } });
+    expect(ticketRequirements(store, project(), ticket("DASH-1"))).toEqual(["mail"]);
+    const runtime = new FakeRuntime({ topology, now: () => NOW.getTime() });
+    const service = new NodesService(topology, runtime, { now: () => NOW });
+    const placed = placeTicket(topology, store, project(), ticket("DASH-1"), await service.check());
+    expect(placed).toMatchObject({ ok: true, node: { name: "homelab" } });
+  });
 });

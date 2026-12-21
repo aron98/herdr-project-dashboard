@@ -8,6 +8,7 @@ import {
   capabilityList,
   chooseNode,
   combineRequirements,
+  DEFAULT_PERMISSION_SET,
   deriveInbox,
   missingCapabilities,
   type NodeChoice,
@@ -120,9 +121,9 @@ export function workflowProfiles(project: Pick<Project, "workflow">): string[] {
  * `[placement] requires`, the ticket's `needs:<capability>` labels, the
  * `requires` of every profile its runs may use ({@link workflowProfiles}),
  * since its implementation, review and rework runs share one worktree, and
- * the `requires` of each permission set the ticket asks for, approved or
- * not (§7.12), so it waits for a node that can take it before the person
- * is asked.
+ * the `requires` of `default`, which every implementation run is granted,
+ * and of each permission set the ticket asks for, approved or not (§7.12),
+ * so it waits for a node that can take it before the person is asked.
  */
 export function ticketRequirements(
   store: Store,
@@ -135,6 +136,7 @@ export function ticketRequirements(
     ...workflowProfiles(project).map(
       (name) => resolveProfile(name, store.global, project)?.requires,
     ),
+    permissionSet(store.global, DEFAULT_PERMISSION_SET)?.requires,
     ...permissionRequests(ticket).map((r) => permissionSet(store.global, r.set)?.requires),
   );
 }
