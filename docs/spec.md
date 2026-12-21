@@ -2447,8 +2447,9 @@ A run **requires** capabilities (§4.3), and the requirements add up:
   of the project, reviews and planning included;
 - the ticket's labels `needs:<capability>`, for every run of the ticket;
 - the `requires` of the run's agent profile (§12.1);
-- the `requires` of each permission set the ticket asks for (§7.12), for
-  its implementation runs, approved or not.
+- the `requires` of `default`, which every implementation run is granted,
+  and of each permission set the ticket asks for (§7.12), for its
+  implementation runs, approved or not.
 
 A ticket's implementation, review and rework runs share its worktree, and
 so its node: that node must have what all of them require. A ticket's
@@ -3632,7 +3633,11 @@ macOS's `/var/root` (`/private/var/root`) counts as under `~`, and `/`,
 `/home`, `/var/home`, `/Users`, `/var`, `/private`, `/private/var`,
 `/System`, `/System/Volumes`, `/System/Volumes/Data` and
 `/System/Volumes/Data/Users` hold the home folder. Case is ignored, since macOS's file
-systems ignore it: `~/.SSH` is refused as `~/.ssh` is. Entries are
+systems ignore it: `~/.SSH` is refused as `~/.ssh` is. An entry with
+characters outside ASCII is also checked with them folded to their ASCII
+look-alikes (compatibility forms, accents and Unicode's case mapping), and
+refused when that opens a closed path, since a file system may fold them
+too: `~/.ſsh` is refused. Entries are
 literal paths: one with `*`, `?` or `[` is refused, so no sandbox reads it
 as a pattern that matches a closed folder.
 
@@ -3744,7 +3749,8 @@ sign-off. A planning, review or chat run can't ask (403 `run_token_refused`).
 
 **Placement.** A set's `requires` adds to the run's requirements (§7.3) as
 soon as the ticket asks for the set, approved or not, so the ticket waits
-for a node that can take it before the person is asked.
+for a node that can take it before the person is asked; `default`'s
+`requires` adds to every implementation run's.
 
 **Enforcement.** The engine enforces a run's granted sets through omac
 (from M16.4; until then no run is held to its sets, and every run records
@@ -4388,17 +4394,22 @@ Details:
   draft, an id), `type`, `title`, `body` (the description and its
   `## Acceptance criteria`), and optionally `depends_on` (refs, or keys of
   the project's tickets), `labels`, `priority`, `checked` (default `true`),
-  `permissions` (set names with a `reason` each, asked by the planning run,
-  §7.12; accepting the draft doesn't grant them) and `children` (the
-  parent-type rule of §5.2 applies). A key the project doesn't have, or a
-  cycle among the dependencies, is refused (400
-  `invalid_draft` with the problems), so the planner can fix it and submit
-  again. A planning run submits one draft (a chat may submit several, and
+  `permissions` (each `{ set, reason }`, a reason required, each set once,
+  asked by the planning run, §7.12; accepting the draft doesn't grant them)
+  and `children` (the parent-type rule of §5.2 applies). A key the project
+  doesn't have, or a cycle among the dependencies, is refused (400
+  `invalid_draft` with the problems), and so is a set `config.toml` doesn't
+  define, or `default` or `readonly` (400 `unknown_permission_set`), so the
+  planner can fix it and submit again. A planning run submits one draft (a chat may submit several, and
   names each, §9.3); it is stored as
   `drafts/<date>-<first words of the prompt>.json` (`-2`, `-3`… when taken),
   with its `id`, `project`, `run`, `prompt` and `created`.
 - **Accept** may carry the person's edited `tickets`; otherwise the stored
-  ones are used. The checked tickets are created in the first `todo` state
+  ones are used. An edit may drop a set a ticket asks for, but not add one
+  (400 `invalid_draft`; the person asks for it on the ticket once it
+  exists) or change its reason: the created tickets' `permissions` are the
+  draft's, asked by `agent:<run>` (the run that submitted the draft), and
+  nothing is granted. The checked tickets are created in the first `todo` state
   that doesn't notify (as `POST /v1/projects/:slug/tickets` does without a
   `status`), parents before children, as the person. A ticket whose parent
   is unchecked goes under its nearest checked ancestor (the type rule
