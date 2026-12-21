@@ -1,6 +1,14 @@
 /** Global and project configuration, agent profiles and nodes (§4.3, §12). */
 import { z } from "zod";
 import {
+  AccountSchema,
+  ModelFamilyPolicySchema,
+  type PoolProfile,
+  PoolSchema,
+  poolProblems,
+  TiersSchema,
+} from "./accounts.ts";
+import {
   CapabilitiesSchema,
   DurationSchema,
   IdSchema,
@@ -89,6 +97,17 @@ export const AgentProfileSchema = z
   });
 export type AgentProfile = z.infer<typeof AgentProfileSchema>;
 
+/**
+ * The built-in profiles, the lowest layer of the precedence (§12.2). The
+ * global config's examples (§12.1) pick models; the built-in ones leave the
+ * model to the agent's own default.
+ */
+export const BUILTIN_AGENT_PROFILES: Readonly<Record<string, AgentProfile>> = {
+  implementer: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:implement" },
+  reviewer: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:review" },
+  planner: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:plan" },
+};
+
 export function effectiveTaskDelivery(profile: AgentProfile): TaskDelivery {
   return profile.task ?? (profile.sandbox === "omac" ? "send" : "argv");
 }
@@ -149,6 +168,8 @@ export type HumanReviewPolicy = z.infer<typeof HumanReviewPolicySchema>;
 export const ReviewConfigSchema = z.strictObject({
   human: HumanReviewPolicySchema.optional(),
   max_rounds: z.int().positive().optional(),
+  /** Whether a review must use another model family than the code's (§7.11, §8.1). */
+  model_family: ModelFamilyPolicySchema.optional(),
 });
 export type ReviewConfig = z.infer<typeof ReviewConfigSchema>;
 
@@ -264,9 +285,23 @@ export const GlobalConfigSchema = z
       .optional(),
     /** Permission sets (§7.12): what a run may do beyond the default. */
     permissions: PermissionSetsSchema.optional(),
+    /** The account pool (§7.11). */
+    accounts: z.record(IdSchema, AccountSchema).optional(),
+    pool: PoolSchema.optional(),
+    tiers: TiersSchema.optional(),
   })
   .superRefine((config, ctx) => {
     checkPermissionSets(config, ctx);
+    const builtins = Object.keys(BUILTIN_AGENT_PROFILES).filter(
+      (name) => !Object.hasOwn(config.agents ?? {}, name),
+    );
+    for (const problem of poolProblems({
+      ...config,
+      profiles: poolProfiles(config.agents),
+      builtins,
+    })) {
+      ctx.addIssue({ code: "custom", message: problem.message, path: problem.path });
+    }
     if (Boolean(config.tls_cert) !== Boolean(config.tls_key)) {
       ctx.addIssue({
         code: "custom",
@@ -370,6 +405,16 @@ function checkPermissionSets(
       }
     }
   }
+}
+
+/**
+ * The profiles the global config's runs may use, checked against the pool
+ * (§7.11): its own, and the built-in ones it doesn't replace.
+ */
+export function poolProfiles(
+  agents: Record<string, AgentProfile> | undefined,
+): Record<string, PoolProfile> {
+  return { ...BUILTIN_AGENT_PROFILES, ...agents };
 }
 
 // ── Project config: projects/<slug>/project.toml (§12.2) ──────────────────────

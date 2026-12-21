@@ -51,6 +51,7 @@ import { type Author, History } from "./commits.ts";
 import { enteredTimes, type StatusChange, statusHistory } from "./history.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
 import {
+  DATA_FORMAT_FILE,
   DataFolder,
   DRAFTS_DIR,
   GITIGNORE_LINES,
@@ -68,9 +69,16 @@ import {
   loadScheduleFile,
   loadTicketFile,
   problem,
+  projectPoolIssues,
   type StoreProblem,
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
+import {
+  DATA_FORMAT,
+  type DataFormatOptions,
+  type MigrationResult,
+  migrateDataFolder,
+} from "./migrate.ts";
 import { PrRecords } from "./prs.ts";
 import {
   byTicketAndNumber,
@@ -118,6 +126,8 @@ export interface StoreOptions extends LoadOptions {
   onRemapped?: ((store: Store, now: Date) => void | Promise<void>) | undefined;
   /** The clock for moves the store makes by itself (after hand edits); the real one by default. */
   now?: (() => Date) | undefined;
+  /** The data format's migrations (§4.6); the engine's own by default. Tests pass their own. */
+  dataFormat?: DataFormatOptions | undefined;
 }
 
 const DEFAULT_COMMIT_INTERVAL = "30s";
@@ -330,6 +340,8 @@ export class Store {
     const lock = acquireEngineLock(folder.lock);
     let store: Store | undefined;
     let historyOpened: History | undefined;
+    // Hand edits committed before the store exists (§4.6), looked at once it does.
+    const manualBeforeOpen: string[] = [];
     try {
       await mkdir(folder.projects, { recursive: true });
       await removeTempFiles(folder.root);
@@ -340,13 +352,26 @@ export class Store {
         root: folder.root,
         interval,
         // Changes git found that nobody recorded: hand edits the watcher missed.
-        onManual: (paths) =>
-          store?.processEdits(paths.map((p) => resolve(folder.root, p))).catch(() => {}),
+        onManual: (paths) => {
+          if (!store) {
+            manualBeforeOpen.push(...paths);
+            return;
+          }
+          return store.processEdits(paths.map((p) => resolve(folder.root, p))).catch(() => {});
+        },
       });
       historyOpened = history;
       if (await ensureGitignore(folder)) {
         history.record({ path: ".gitignore", author: "system" });
       }
+      // Before anything is read: the files may change format (§4.6). What
+      // changed while the engine was stopped is committed first, as `manual`.
+      const migration = await migrateDataFolder(folder, options.dataFormat, {
+        commitPending: async () => {
+          await history.flush();
+        },
+      });
+      if (migration.created) history.record({ path: DATA_FORMAT_FILE, author: "system" });
       const { projects, problems } = await loadProjects(folder, options);
       const report = (p: StoreProblem) => problems.push(p);
       const entered = await loadEnteredFile(folder, report);
@@ -362,6 +387,7 @@ export class Store {
       });
       const inbox = await loadInboxFile(folder, report);
       store = new Store(folder, lock, history, projects, records, runs, inbox, options, entered);
+      store.migration = migration;
       const opened = store;
       // A change of a ticket's pull request is a change of its project's ticket (§8.5).
       store.prs = await PrRecords.load(folder.prs, (project, key) =>
@@ -369,6 +395,11 @@ export class Store {
       );
       for (const p of problems) store.addProblem(p);
       for (const loaded of projects.values()) store.learn(loaded.texts);
+      if (manualBeforeOpen.length > 0) {
+        await store
+          .processEdits(manualBeforeOpen.map((p) => resolve(folder.root, p)))
+          .catch(() => {});
+      }
       // Commit whatever changed while the engine wasn't running, as `manual`.
       history.schedule();
       if (options.watch ?? true) {
@@ -407,6 +438,12 @@ export class Store {
     return this.folder.root;
   }
 
+  /**
+   * What the start-up check of the data format did (§4.6): the format the
+   * folder was at and is at now, and the commit before the first step if one ran.
+   */
+  migration: MigrationResult = { from: DATA_FORMAT, to: DATA_FORMAT, kept: [] };
+
   /** The global config (§12.1) in use: the one the store was opened with, or the last applied. */
   get global(): GlobalConfig | undefined {
     return this.loadOptions.global;
@@ -434,7 +471,8 @@ export class Store {
     for (const loaded of this.loaded.values()) {
       const { slug, workflow: _, ...settings } = loaded.project;
       try {
-        this.checkWorkflow(settings, this.texts(slug).workflow, global);
+        const workflow = this.checkWorkflow(settings, this.texts(slug).workflow, global);
+        this.checkPoolProfiles(settings, workflow, global);
       } catch (error) {
         if (!(error instanceof StoreValidationError)) throw error;
         for (const p of error.problems) {
@@ -1176,6 +1214,8 @@ export class Store {
           permissions.errors,
         );
       }
+      // The workflow names the profiles that implement and review (§7.11).
+      this.checkPoolProfiles(settings, workflow);
       const wrong = checkChosenMoves(picked, workflow);
       if (wrong.length > 0) {
         throw new StoreValidationError(
@@ -1590,7 +1630,34 @@ export class Store {
         permissions.errors,
       );
     }
+    this.checkPoolProfiles(parsed.data, workflow);
     return parsed.data;
+  }
+
+  /**
+   * Checks the project's settings against the global account pool (§7.11),
+   * as the global config's are: its own profiles (a routed profile with
+   * `--model` or `--effort` in `argv`, one no account fits, or an `effort`
+   * an account it could be routed to refuses), and its effective `[review]
+   * model_family`, which the pool must be able to meet for every review of
+   * `workflow`'s profiles. Throws a {@link StoreValidationError}.
+   */
+  private checkPoolProfiles(
+    settings: ProjectConfig,
+    workflow: Workflow,
+    global: GlobalConfig | undefined = this.loadOptions.global,
+  ): void {
+    const problems = projectPoolIssues(settings, global, workflow).map((p) => ({
+      field: p.path,
+      message: p.message,
+    }));
+    if (problems.length > 0) {
+      throw new StoreValidationError(
+        "invalid_settings",
+        "the project settings are invalid",
+        problems,
+      );
+    }
   }
 
   /**

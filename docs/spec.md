@@ -1417,16 +1417,26 @@ that says the bridge is too old or too new and how to rebuild it.
 **Data folder migrations.** The data folder records its **data format**, an
 integer, in `data-format` at its root (§5.1), committed with the rest. A
 data folder without the file is format 1 (every data folder made before
-this section). Each engine knows the newest format it understands; at
+this section), unless it has no commit yet: an engine commits what it
+finds (§5.6), so such a folder is new (or filled by hand) and gets the
+newest format written. A data folder without the file whose history has
+it is refused instead: the file was deleted from a folder already
+migrated, and the engine says to put it back rather than run every
+migration again on migrated data. Each engine knows the newest format it understands; at
 start-up, before it serves requests:
 
 - A data folder of an older format is migrated step by step, one format at
-  a time. Each step runs only after a git commit of the data folder (the
-  commit message names the step), rewrites what it needs, writes the new
-  `data-format` and is committed itself. A step that changes a file under
+  a time. What changed while the engine was stopped is first committed as
+  usual, with its authors (§5.6: hand edits as `manual`). Each step then
+  runs only after a git commit of the data folder (the commit message names
+  the step; it marks the point, and is empty when nothing else changed),
+  rewrites what it needs, writes the new
+  `data-format` and is committed itself, its message listing the files and
+  tickets it changed as `system`. A step that changes a file under
   `runtime/`, which git doesn't keep, first copies it to
   `<name>.before-format-<n>`. A step that fails puts the data folder back at
-  the last commit (tracked files restored, files the step created removed);
+  the last commit (tracked files restored, files the step created removed,
+  ignored ones included, and the directories it made);
   the engine then doesn't start and prints the step and the reason. The
   migrations finished before it stay.
 - A data folder of a newer format than the engine understands is refused:
@@ -2802,10 +2812,13 @@ Spike S4 found what omac compatibility needs:
 | Labels on the run's terminal | ✓ omac-herdr runs inside the terminal herdr-core started, so `board.*` labels stay | None |
 
 **Starting an omac run:** the engine starts
-`omac-herdr start <harness> --workdir <worktree> [--model <model>] [--effort <effort>] [--profile <omac_profile>] [--sandbox-profile board-<run id>]`
+`omac-herdr start <harness> --workdir <worktree> [--model <model>] [--effort <effort>] [--sandbox-profile board-<run id>]`
 in the run's terminal, with the same labels and `--no-parent` as any run
-(§7.6). `--profile` is the run's account's `omac_profile` (§7.11); without
-one, omac-herdr's own `default_profile` applies. `--sandbox-profile` names
+(§7.6). It passes no `--profile`: that is omac-herdr's own orchestration
+profile (helper-agent limits, `auto_approve`), not credentials, so
+omac-herdr's `default_profile` applies (D111). The run's account (§7.11)
+reaches the sandbox through the terminal's environment: omac follows the
+harness's config-home variable in it. `--sandbox-profile` names
 the omac sandbox profile the engine wrote from the run's granted permission
 sets (§7.12; from M16 on). The task is then typed
 in (`task = "send"`, required for omac profiles). Right before, after the
@@ -3072,8 +3085,7 @@ whatever credentials the harness finds on its node.
 | `models` | Optional: the models it may run; without it, any model the tiers name for its provider |
 | `limits` | Its usage windows, such as `["5h", "7d"]`, used when a limit message gives no reset time (below); default `["5h"]` |
 | `use_extra_usage` | Subscriptions only, default `false`: a limit stops the account even when the harness offers to go on with paid extra usage (below) |
-| `env` | For `sandbox = "none"`: environment variables that point the harness at the account's credentials on the run's node, such as `CLAUDE_CONFIG_DIR = "~/.claude-company"` (a leading `~` is that node's home, as for `clone`, §12.2) |
-| `omac_profile` | For `sandbox = "omac"`: the omac profile that gives the sandbox this account's credentials, passed as `omac-herdr start --profile` (§7.9) |
+| `env` | Environment variables that point the harness at the account's credentials on the run's node, such as `CLAUDE_CONFIG_DIR = "~/.claude-company"` (a leading `~` is that node's home, as for `clone`, §12.2); in omac, only the harness's config-home variable (below) |
 
 `[pool] order` lists every account once, in the order the router tries them.
 The person's order, for example: the company subscription first (its limit
@@ -3087,23 +3099,28 @@ order = ["company", "personal", "openai-api"]
 
 - **Credentials** never pass through the engine or the data folder: an
   account holds only a **reference** to them, held outside the sandbox. The
-  engine passes `env` to the run (and on to the harness) and `omac_profile`
-  to omac-herdr; it never reads, copies or stores what they point to. An
+  engine passes `env` to the run's terminal (and on to the harness); it
+  never reads, copies or stores what it points to. An
   `env` variable whose name looks like a secret (ending in `_KEY`, `_TOKEN`,
   `_SECRET` or `_PASSWORD`) is rejected: an API key belongs in the harness's
-  own configuration on the node (in the folder `env` points to) or in the
-  omac profile's secrets. An `env` variable named like one the engine sets
+  own configuration on the node (in the folder `env` points to). An `env` variable named like one the engine sets
   itself (§7.6: any `BOARD_*`, `GIT_AUTHOR_*` or `GIT_COMMITTER_*` name) is
   rejected too, so an account can never change which engine, run, ticket or
   author a run uses.
-- In an omac sandbox, omac decides what enters the sandbox (its profile's
-  mounts and secrets), so there the omac profile is the account's reference
-  and `env` isn't used. A run on an account without `omac_profile` never
-  runs in omac, and one without `env` runs outside omac with the harness's
-  default credentials on the node.
-- The node check (§4.3) looks, on each worker a `sandbox = "none"` profile
-  can run on, for every account's `env` value that is a path (one starting
-  with `~` or `/`), and lists one that doesn't exist there among that node's
+- In an omac sandbox, omac decides what enters the sandbox. It follows a
+  harness's **config-home variable** (Claude Code's `CLAUDE_CONFIG_DIR`):
+  given one in its environment, it grants that folder to the sandbox and
+  passes the variable on to the harness, and it strips every other
+  variable. So in omac an account's `env` reaches the harness only through
+  that variable: a `claude` account whose `env` sets anything else doesn't
+  fit an omac profile (below), since the harness would run without it.
+  OpenCode has no config-home variable omac follows, so an `opencode`
+  account fits an omac profile only without `env`, and runs on the OpenCode
+  login of the node. An account without `env` runs with the harness's
+  default credentials on the node, in omac or not.
+- The node check (§4.3) looks, on each worker, for every account's `env`
+  value that is a path (one starting with `~` or `/`), and lists one that
+  doesn't exist there among that node's
   `warnings` (`GET /v1/nodes`, `board doctor`): a harness pointed at a
   missing folder would start logged out, or on the node's default account,
   without saying so. It doesn't make the node not ready, since runs on other
@@ -3130,7 +3147,8 @@ OpenCode takes (`none`, `minimal`), or a `#variant`, is rejected for a
 provider that has a `claude` account. An account's `models` lists models as
 the tiers name them. Moving a run to an account of another provider keeps
 its tier and takes that provider's entry. A ticket's tier is:
-1. the first `tier:<name>` label on the ticket, if any; otherwise
+1. the first `tier:<name>` label on the ticket that names a tier, if any (a
+   `tier:` label naming none, such as `tier:huge`, is ignored); otherwise
 2. from its `risk`: `low` gives `light`, `med` (or none) `standard`, `high`
    `strong`;
 3. then a `size:small` label lowers it one tier, a `size:large` label raises
@@ -3166,8 +3184,8 @@ It returns the first account in `[pool] order` that:
 - is **available**: no mark, or its mark's time has passed;
 - has an entry for the tier for its provider (or, for a pinned profile, takes
   its model), allowed by its `models`;
-- **fits the profile's sandbox**: for `omac`, it has an `omac_profile`; for
-  `none`, its harness is `claude`, since §12.1 rejects a model for OpenCode
+- **fits the profile's sandbox**: for `omac`, its `env` sets nothing but its
+  harness's config-home variable (above); for `none`, its harness is `claude`, since §12.1 rejects a model for OpenCode
   outside omac (its interactive interface has no `--model`, spike S7);
 - for a review run with `[review] model_family = "different"` (§8.1), has a
   `family` other than each family that wrote the code under review: the
@@ -3177,11 +3195,14 @@ It returns the first account in `[pool] order` that:
   both `anthropic` and `openai` are avoided, since both wrote the branch. A
   run without an `account` (it started before the pool was configured, or
   the person implemented after a take over), or whose account is no longer
-  in the pool, adds no family. When no account of the pool lies outside all
-  of them, only the latest implementation run's family is avoided, so a
-  review never waits for an account that can't exist; when that family is
-  unknown too, or there is no implementation run, any account fits, as with
-  `"any"`.
+  in the pool, adds no family. When no account that could take the run
+  (one that has the tier's entry, or takes the pinned model, and fits the
+  profile's sandbox, as above, whatever its marks) lies outside
+  all of them, only the latest implementation run's family is avoided, so a
+  review never waits for an account that can't exist; an account of another
+  family that can't take this tier or sandbox doesn't count. When that
+  family is unknown too, or there is no implementation run, any account
+  fits, as with `"any"`.
 
 With the account comes the run's model and effort. The run's command is the
 profile's `argv` when its harness is the account's, and otherwise the
@@ -3189,8 +3210,10 @@ account's harness alone (`["claude"]` or `["opencode"]`), so flags written for
 one harness never reach another. The model and effort reach the harness as a
 profile's `model` and `effort` do (§12.1): with `sandbox = "none"`, as Claude
 Code's `--model` and `--effort` after `argv`; with `sandbox = "omac"`, as
-omac-herdr's `--model` and `--effort` (§7.9), with the account's
-`omac_profile` as `--profile`. `task`, `sandbox` and `prompt` stay the
+omac-herdr's `--model` and `--effort` (§7.9). The account's `env` (its `~`
+expanded to the node's home) goes into the run's terminal environment,
+before the engine's own variables (§7.6), which it can't change. `task`,
+`sandbox` and `prompt` stay the
 profile's. The run records its `account`, `model`, `effort` and `tier`
 (§5.3).
 
@@ -3200,7 +3223,32 @@ earliest time one of the accounts that would fit is available again. A run
 that no account could ever take (for example `model_family = "different"`
 with accounts of one family, or a tier with no entry for any provider) is a
 configuration error: config validation and `board doctor` report it, and
-the item says "no account fits" with the reason.
+the item says "no account fits" with the reason. Config validation checks
+against the pool, when the global config, a project's settings or its
+workflow are written (and reports it when it loads them), with the
+router's own rules (the same functions, so the two can't disagree): the
+global `[review] model_family` against the default workflow's profiles
+(`implementer` implements, `reviewer` reviews), and each project's
+effective one (its own, else the global one) against the profiles of its
+effective workflow (`implementer` and every `dispatch` effect's profile
+implement, every `review` effect's profile reviews). With `"different"`,
+for each reviewing profile, each tier, and each family of an account that
+fits an implementing profile (the family the latest implementation run
+may have had), an account that fits the reviewing profile and the tier
+must lie outside that family; otherwise that review could never start.
+With §12.1's example pool, for example, the built-in `implementer` and
+`reviewer` (`sandbox = "none"`) fit only the `claude` accounts, so
+`"different"` is rejected until the reviewer runs in omac, where
+`openai-api` fits it too. It also checks every profile (the global
+config's, each project's own, and the built-in `implementer`, `reviewer`
+and `planner` the global config doesn't replace): each needs an account
+that could take its runs and, for a routed profile, one for every tier
+that some account takes. A
+built-in profile is checked whether or not a workflow uses it, since it is
+the default; with a pool whose accounts don't fit it (for example only
+`opencode` accounts, or `claude` accounts whose `env` sets more than
+`CLAUDE_CONFIG_DIR`), the error says to redefine it under `[agents.<name>]`
+with a sandbox and harness they fit.
 
 **Usage limits.** Tracking is reactive: the engine doesn't count tokens; it
 notices when an agent says its account is out.
@@ -3715,7 +3763,7 @@ for a node that can take it before the person is asked.
   option of omac-herdr that selects omac's sandbox profile for that start
   (contributed to omac-herdr in M16.4, as `--model` and `--effort` were in
   M12.1; Q8), and removes the profile file when the run ends. The account's
-  `omac_profile` (§7.11) is still passed as `--profile`. The node check and
+  config-home variable (§7.11) still reaches the harness as omac follows it. The node check and
   validation (§4.3, §7.9) require an omac-herdr with that option, and that
   each `skills` entry is registered with omac on the node.
 - `sandbox = "none"`: nothing enforces a set: the agent runs with the node
@@ -3768,7 +3816,7 @@ and `board permissions` list the sets (§13.3, §13.4).
   than the runs that wrote the code under review: `"different"` (the router
   skips accounts of every family whose implementation runs wrote the branch
   since the latest submitted review, falling back to the latest run's family
-  alone when the pool has nothing outside them all; a run without an account
+  alone when no account that could take the run lies outside them all; a run without an account
   adds no family, §7.11) or `"any"` (the default; the reviewer takes the
   first account that fits). Both are valid choices: a
   different family catches other mistakes, the same family keeps reviews
@@ -4888,7 +4936,6 @@ harness = "claude"              # claude | opencode
 limits = ["5h", "7d"]
 use_extra_usage = false
 env = { CLAUDE_CONFIG_DIR = "~/.claude-company" }
-omac_profile = "claude-company"
 
 [accounts.personal]
 provider = "anthropic"
@@ -4896,13 +4943,11 @@ kind = "subscription"
 harness = "claude"
 limits = ["5h", "7d"]
 env = { CLAUDE_CONFIG_DIR = "~/.claude-personal" }
-omac_profile = "claude-personal"
 
 [accounts.openai-api]
 provider = "openai"
 kind = "api"
 harness = "opencode"
-omac_profile = "opencode-openai"
 
 [pool]
 order = ["company", "personal", "openai-api"]
@@ -5783,7 +5828,9 @@ with the author `human`:
   `{ prompt }` (not blank) and answers `201 { run }`, a run that failed to
   start included (its `state` and `error` say so); a full project or node
   is a 409 `at_capacity`, a node that can't take it a 503
-  `node_unavailable`. `POST /v1/drafts` (run token of a planning run) takes
+  `node_unavailable`, and no account of the pool that fits it (§7.11) a 409
+  `accounts_exhausted` with the earliest reset (`until`; without one, no
+  account ever fits). `POST /v1/drafts` (run token of a planning run) takes
   `{ tickets }` and answers `201 { draft, run }`; the human token gets a 403
   `run_token_required`, another run's a 403 `not_submittable`, a second
   submission a 409 `already_submitted`, an invalid draft a 400
@@ -5847,7 +5894,7 @@ the cause.
   "version": "0.13.1",
   "contract": 1,
   "min_contract": 1,
-  "data_format": 1,
+  "data_format": 2,
   "update": {
     "channel": "stable",
     "can_switch": true,

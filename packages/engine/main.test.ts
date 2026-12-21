@@ -16,6 +16,7 @@ import {
 } from "./main.ts";
 import type { Topology } from "./nodes/topology.ts";
 import { git } from "./store/git.ts";
+import { DATA_FORMAT } from "./store/migrate.ts";
 import { removeDir, tempDir } from "./store/test-support.test-helpers.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -138,6 +139,19 @@ describe("startEngine", () => {
     ).rejects.toThrow();
     // The engine lock was released: a second start succeeds.
     await start({ home: h, configDir, bind: "127.0.0.1:0" });
+  });
+
+  test("doesn't start on a data folder of a newer data format (§4.6)", async () => {
+    const { home: h, configDir } = await home();
+    await writeFile(join(configDir, "config.toml"), 'data_dir = "~/data"\n');
+    await mkdir(join(h, "data"), { recursive: true });
+    await writeFile(join(h, "data", "data-format"), `${DATA_FORMAT + 1}\n`);
+    await expect(
+      startEngine(withFake({ home: h, configDir, bind: "127.0.0.1:0" }).options),
+    ).rejects.toThrow(
+      `is at data format ${DATA_FORMAT + 1}, but this engine understands data formats up to ${DATA_FORMAT}`,
+    );
+    expect(await readFile(join(h, "data", "data-format"), "utf8")).toBe(`${DATA_FORMAT + 1}\n`);
   });
 
   test("refuses only one of tls_cert and tls_key, and expands ~ in them", async () => {

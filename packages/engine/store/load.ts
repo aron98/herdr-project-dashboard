@@ -6,6 +6,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import {
+  accountPool,
   BUILTIN_PROFILES,
   CONFIG_DEFAULTS,
   type FileIssue,
@@ -14,12 +15,17 @@ import {
   type InvalidFile,
   loadWorkflow,
   type Project,
+  type ProjectConfig,
   parseProjectConfig,
   parseSchedule,
   parseTicket,
+  poolProfiles,
   projectPermissionProblems,
+  projectPoolProblems,
   type Schedule,
   type Ticket,
+  type Workflow,
+  workflowRoles,
 } from "@herdr-board/core";
 import { isTempFile } from "./atomic.ts";
 import { type CounterProblem, isNotFound, KeyCounter, keyNumber } from "./keys.ts";
@@ -52,6 +58,29 @@ export interface LoadOptions {
   globalWorkflow?: string | null | undefined;
   /** Where the global `workflow.toml` is, for problems in it. */
   globalWorkflowPath?: string | undefined;
+}
+
+/**
+ * What is wrong with a project's settings in the global config's account
+ * pool (§7.11): its own profiles, and its effective `[review] model_family`
+ * against the profiles its effective workflow runs ({@link projectPoolProblems}),
+ * with dotted paths into `project.toml`. Empty without a pool.
+ */
+export function projectPoolIssues(
+  settings: Pick<ProjectConfig, "agents" | "review">,
+  global: GlobalConfig | undefined,
+  workflow: Pick<Workflow, "states">,
+): FileIssue[] {
+  const pool = global ? accountPool(global) : undefined;
+  if (pool === undefined) return [];
+  return projectPoolProblems(pool, settings, {
+    globalReview: global?.review,
+    globalProfiles: poolProfiles(global?.agents),
+    roles: workflowRoles(workflow),
+  }).map((p) => ({
+    path: p.path.join("."),
+    message: p.message,
+  }));
 }
 
 /** The global workflow's path in problems when {@link LoadOptions.globalWorkflowPath} isn't given. */
@@ -169,6 +198,10 @@ export async function loadProject(
     }
     return undefined;
   }
+
+  // Reported, but the project still loads: a run no account fits waits (§7.11).
+  const pool = projectPoolIssues(settings.value, options.global, workflow.value);
+  if (pool.length > 0) report(settingsPath, pool);
 
   const project: Project = { ...settings.value, slug, workflow: workflow.value };
   // Its pre-approved sets and clones against config.toml's sets (§7.12).

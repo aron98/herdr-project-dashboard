@@ -77,8 +77,15 @@ export async function stageAll(root: string): Promise<string[]> {
   return out.split("\0").filter((p) => p !== "");
 }
 
-/** Commits what is staged with `message`, without hooks or signing. */
-export async function commitStaged(root: string, message: string): Promise<void> {
+/**
+ * Commits what is staged with `message`, without hooks or signing; with
+ * `allowEmpty`, also when nothing is staged.
+ */
+export async function commitStaged(
+  root: string,
+  message: string,
+  options: { allowEmpty?: boolean } = {},
+): Promise<void> {
   await git(
     root,
     [
@@ -88,6 +95,7 @@ export async function commitStaged(root: string, message: string): Promise<void>
       "--quiet",
       "--no-verify",
       "--no-gpg-sign",
+      ...(options.allowEmpty ? ["--allow-empty"] : []),
       "--file=-",
     ],
     message,

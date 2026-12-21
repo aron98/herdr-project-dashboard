@@ -14,19 +14,21 @@ import {
   latestImplementationRun,
   type Project,
   type Run,
+  resolveProfile,
   type Ticket,
   takeOverTarget,
 } from "@herdr-board/core";
 import { RuntimeError } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { accountWait } from "./accounts.ts";
 import { capacityFor } from "./placement.ts";
-import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
+import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 /** Why an action on a run was refused; the API turns it into its error. */
 export class RunActionError extends Error {
   override readonly name = "RunActionError";
   constructor(
-    /** `run_starting`, `not_restartable`, `at_capacity`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`. */
+    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`. */
     readonly code: string,
     message: string,
     readonly details: Record<string, unknown> = {},
@@ -209,6 +211,25 @@ async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunR
       run: run.id,
       node: node.name,
     });
+  }
+  // A restart is routed too (§7.11): while no account fits, nothing is ended.
+  const waits = accountWait(store, project, {
+    kind: "implement",
+    ticket,
+    profile: resolveProfile(
+      dispatchProfile(project.workflow, ticket.status),
+      store.global,
+      project,
+    ),
+    now: options.now(),
+    marks: options.accountMarks?.(),
+  });
+  if (waits !== undefined) {
+    throw new RunActionError(
+      "accounts_exhausted",
+      `${ticket.key} can't start again now: ${waits.message}`,
+      { run: run.id, ...(waits.waiting ? { until: waits.until } : {}) },
+    );
   }
   // A stopped agent still rests in the worktree: the new run ends it before
   // it starts there (startRun), so only one works there.
