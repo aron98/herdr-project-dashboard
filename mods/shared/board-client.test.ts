@@ -566,13 +566,19 @@ describe("BoardClient and the version contract (§4.6)", () => {
       mods_contract: BOARD_CONTRACT,
     });
     expect(c.state.error).toBe(
-      "the board mods are too old for the engine (99.0.0); run: board mods install",
+      "the board mods are too old for the engine (99.0.0); run board mods install from a checkout of v99.0.0",
     );
     expect(tickets.data).toBeUndefined();
     // From then on it only reads /v1/health.
     const seen = paths.length;
     await until(() => paths.length >= seen + 2, "more checks");
     expect(new Set(paths.slice(seen))).toEqual(new Set(["/v1/health"]));
+    // A view's own calls don't reach the engine either.
+    const before = paths.length;
+    const refused = await c.get("/v1/projects/dash/pulse").catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(BoardApiError);
+    expect(refused).toMatchObject({ status: 409, code: "contract_mismatch" });
+    expect(paths.slice(before)).not.toContain("/v1/projects/dash/pulse");
 
     // The engine is replaced by one that serves the mods' contract.
     await stopEngine();

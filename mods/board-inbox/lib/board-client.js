@@ -378,6 +378,12 @@ export class BoardClient {
    * @returns {Promise<unknown>}
    */
   async request(method, path, body) {
+    // Against an engine of another contract the mods stop calling it (§4.6):
+    // only `/v1/health`, which every contract may read, still goes out.
+    const skew = this.state.skew;
+    if (this.state.status === "mismatched" && skew !== null && path !== "/v1/health") {
+      throw new BoardApiError(409, CONTRACT_MISMATCH, skewMessage(skew));
+    }
     const config = this.config ?? (await this.configure());
     /** @type {Record<string, string>} */
     const headers = {
@@ -678,7 +684,7 @@ export function mismatchSkew(error) {
  */
 export function skewMessage(skew) {
   return skew.side === "mods_old"
-    ? `the board mods are too old for the engine (${skew.version}); run: board mods install`
+    ? `the board mods are too old for the engine (${skew.version}); run board mods install from a checkout of v${skew.version}`
     : `the engine (${skew.version}) is older than the board mods; run: board engine update`;
 }
 

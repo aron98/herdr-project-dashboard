@@ -128,7 +128,7 @@ test("the Inbox row says when the mods or the engine are too old, and what to ru
     skew: { side, version: "0.14.0", contract: 2, min_contract: 2, mods_contract: 1 },
   });
   expect(engineNote(mismatched("mods_old"), true)).toBe(
-    "Board mods too old for engine 0.14.0: run board mods install",
+    "Board mods too old for engine 0.14.0: run board mods install from a checkout of v0.14.0",
   );
   expect(engineNote(mismatched("engine_old"), true)).toBe(
     "Board engine 0.14.0 older than the mods: run board engine update",

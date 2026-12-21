@@ -191,7 +191,7 @@ export function engineNote(state, loaded) {
     case "mismatched":
       if (state.skew === null) return "Board engine and mods don't match";
       return state.skew.side === "mods_old"
-        ? `Board mods too old for engine ${state.skew.version}: run board mods install`
+        ? `Board mods too old for engine ${state.skew.version}: run board mods install from a checkout of v${state.skew.version}`
         : `Board engine ${state.skew.version} older than the mods: run board engine update`;
     case "stopped":
       return "Stopped";
