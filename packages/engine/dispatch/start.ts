@@ -33,7 +33,15 @@ import type { NodeRuntime, TerminalInfo } from "../runtime/types.ts";
 import { requireOmac, runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
-import { type AccountRouting, accountEnv, requireAccount, routingRecord } from "./accounts.ts";
+import {
+  type AccountRouting,
+  accountEnv,
+  handoffNote,
+  handoffOf,
+  linkHandoff,
+  requireAccount,
+  routingRecord,
+} from "./accounts.ts";
 import { killAgent } from "./actions.ts";
 import { briefFor } from "./brief.ts";
 import { prepareCheckout } from "./checkout.ts";
@@ -243,10 +251,15 @@ export async function startRun(
      * routes before it ends the runs it replaces); routed here by default.
      */
     routing?: AccountRouting;
+    /**
+     * The run this one takes over from after a usage limit (§7.11): the new
+     * run records it, and its task and `.board/ticket.md` carry the note.
+     */
+    handoff?: Run;
   },
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
-  const { ticket, to, node } = candidate;
+  const { ticket, to, node, handoff } = candidate;
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
   const resolved = resolveProfile(profileName, store.global, project);
   const routing =
@@ -274,6 +287,7 @@ export async function startRun(
       branch: null,
       state: "starting",
       ...routingRecord(routing),
+      ...(handoff !== undefined ? { handed_off_from: handoff.id } : {}),
       started_at: now().toISOString(),
       ended_at: null,
       // Its sets as the ticket asks for them now; they never change while it runs (§7.12).
@@ -286,6 +300,7 @@ export async function startRun(
     },
     storedCredential(credential),
   );
+  if (handoff !== undefined) await linkHandoff(store, handoff, run);
   const end = async (state: "failed" | "cancelled", error?: string): Promise<Run> =>
     store.updateRun(run.id, (current) => ({
       ...current,
@@ -348,7 +363,11 @@ export async function startRun(
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
     const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
-    const task = await renderTask(profile, promptContext(store, project, moved), options.configDir);
+    const task = await renderTask(
+      profile,
+      promptContext(store, project, moved, handoff),
+      options.configDir,
+    );
     await checkSandbox(runtime, profile, node.name);
 
     // 3. The checkout, without an agent of an earlier run still in it.
@@ -359,7 +378,7 @@ export async function startRun(
       project,
       ticket: moved.key,
       worktreeRoot: store.global?.worktree_root,
-      brief: briefFor(store, project, moved),
+      brief: briefFor(store, project, moved, handoff && handoffNote(handoff)),
       fresh: startsAfresh(store, project.slug, moved.key),
     });
     run = await store.updateRun(run.id, (current) => ({
@@ -466,7 +485,12 @@ export function deliver(
  * rework run fixes, and the person's comment from "Request changes" (§8.4)
  * when it is the latest word on the ticket.
  */
-function promptContext(store: Store, project: Project, ticket: Ticket): PromptContext {
+function promptContext(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  handoff: Run | undefined,
+): PromptContext {
   const latest = latestReview(store.reviews(project.slug), ticket.key);
   const comment = requestedChanges(
     ticket.key,
@@ -482,6 +506,7 @@ function promptContext(store: Store, project: Project, ticket: Ticket): PromptCo
       ? { review: { round: latest.round, findings: latest.findings, criteria: latest.criteria } }
       : {}),
     ...(comment ? { comment } : {}),
+    ...(handoff !== undefined ? { handoff: handoffOf(handoff) } : {}),
   };
 }
 

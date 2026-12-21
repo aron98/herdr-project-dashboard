@@ -38,6 +38,7 @@ export function inboxInput(store: Store, now: Date): InboxInput {
     notices,
     dismissed,
     weights: inboxWeightSettings(store),
+    accountWaits: store.accounts?.waiting(),
     now,
   };
 }

@@ -51,7 +51,16 @@ export interface RunTrackerOptions {
   reconnectMs?: number;
   /** The stop grace of a project's runs; its `stop_grace` (§12) by default. */
   stopGraceMs?: (project: string) => number;
+  /**
+   * Looks for a usage-limit message in the terminal of a run that rests, is
+   * blocked or ended without a submission (§7.11), and ends the run for its
+   * hand-off when there is one; resolves with whether it did. None by default.
+   */
+  limitCheck?: (run: Run, terminal: TerminalAddress) => Promise<boolean>;
 }
+
+/** The agent statuses at which the engine looks for a usage limit (§7.11). */
+const RESTING = new Set(["idle", "done"]);
 
 interface Subscription {
   stream: EventStream;
@@ -308,6 +317,14 @@ export class RunTracker {
       this.forget(id);
       return;
     }
+    const terminal = address ?? run.terminal;
+    if (terminal !== null && this.atLimitCheck(run, observation)) {
+      if (await this.options.limitCheck?.(run, terminal)) {
+        // Stopped at a usage limit: its hand-off follows, without the stop grace (§7.11).
+        this.forget(id);
+        return;
+      }
+    }
     if (observation.type === "status" || observation.type === "found") {
       this.statuses.set(id, observation.state);
     } else if (observation.type === "turn") {
@@ -334,6 +351,28 @@ export class RunTracker {
       };
     });
     if (!isRunInProgress(updated)) this.forget(id);
+  }
+
+  /**
+   * Whether to look for a usage limit (§7.11): the run hasn't submitted, and
+   * its agent comes to rest, becomes blocked (not again while it stays so)
+   * or its terminal ended; at reconciliation, one found resting or blocked.
+   */
+  private atLimitCheck(run: Run, observation: RunObservation): boolean {
+    if (this.options.limitCheck === undefined || run.submitted_at !== undefined) return false;
+    if (run.account === undefined) return false;
+    switch (observation.type) {
+      case "turn":
+        return RESTING.has(observation.state ?? "");
+      case "status":
+        return observation.state === "blocked" && this.statuses.get(run.id) !== "blocked";
+      case "found":
+        return observation.state === "blocked" || RESTING.has(observation.state ?? "");
+      case "finished":
+        return true;
+      default:
+        return false;
+    }
   }
 
   private startGrace(run: Run): void {

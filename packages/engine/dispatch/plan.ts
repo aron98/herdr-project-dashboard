@@ -13,10 +13,18 @@ import {
   setsEnforced,
 } from "@herdr-board/core";
 import type { NodesResponse } from "../nodes/service.ts";
+import type { NodeSpec } from "../nodes/topology.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
 import { runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
-import { AccountsExhaustedError, requireAccount, routingRecord } from "./accounts.ts";
+import {
+  type AccountRouting,
+  AccountsExhaustedError,
+  handoffOf,
+  linkHandoff,
+  requireAccount,
+  routingRecord,
+} from "./accounts.ts";
 import { preparePlanCheckout } from "./checkout.ts";
 import { capacityFor, placeTicket } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
@@ -92,41 +100,58 @@ export async function startPlanRun(
   options: StartPlanOptions,
   project: Project,
   prompt: string,
+  /**
+   * A hand-off (§7.11): the planning run that stopped at a usage limit, the
+   * node it ran on, and the account already chosen; the new run plans the
+   * same request there with the same profile. Placement and the limits were
+   * checked by the caller.
+   */
+  handoff?: { from: Run; node: NodeSpec; routing?: AccountRouting },
 ): Promise<StartRunResult> {
   const { store, runtime, topology, now } = options;
-  const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability, {
-    requires: planRequirements(store, project),
-    hasRoom: (n) => capacityFor(store, topology, project, "plan", n) === true,
-  });
-  if (!placement.ok) {
-    throw new PlanError(
-      "node_unavailable",
-      `can't plan on ${placement.node}: ${placement.message}`,
-      {
-        node: placement.node,
-      },
-    );
-  }
-  const node = placement.node;
-  const capacity = capacityFor(store, topology, project, "plan", node.name);
-  if (capacity !== true) {
-    throw new PlanError("at_capacity", `can't start a planning run: ${capacity}`, {
-      project: project.slug,
-      node: node.name,
+  let node: NodeSpec;
+  let chosen: string;
+  if (handoff !== undefined) {
+    node = handoff.node;
+    chosen = node.name;
+  } else {
+    const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability, {
+      requires: planRequirements(store, project),
+      hasRoom: (n) => capacityFor(store, topology, project, "plan", n) === true,
     });
+    if (!placement.ok) {
+      throw new PlanError(
+        "node_unavailable",
+        `can't plan on ${placement.node}: ${placement.message}`,
+        {
+          node: placement.node,
+        },
+      );
+    }
+    node = placement.node;
+    chosen = placement.choice.node;
+    const capacity = capacityFor(store, topology, project, "plan", node.name);
+    if (capacity !== true) {
+      throw new PlanError("at_capacity", `can't start a planning run: ${capacity}`, {
+        project: project.slug,
+        node: node.name,
+      });
+    }
   }
-  const resolved = resolveProfile(PLANNER_PROFILE, store.global, project);
+  const profileName = handoff?.from.profile ?? PLANNER_PROFILE;
+  const resolved = resolveProfile(profileName, store.global, project);
   let routing: ReturnType<typeof requireAccount>;
   try {
     routing =
-      resolved &&
-      requireAccount(store, project, {
-        kind: "plan",
-        ticket: null,
-        profile: resolved,
-        now: now(),
-        marks: options.accountMarks?.(),
-      });
+      handoff?.routing ??
+      (resolved &&
+        requireAccount(store, project, {
+          kind: "plan",
+          ticket: null,
+          profile: resolved,
+          now: now(),
+          marks: options.accountMarks?.(),
+        }));
   } catch (error) {
     if (!(error instanceof AccountsExhaustedError)) throw error;
     throw new PlanError("accounts_exhausted", `can't start a planning run: ${error.message}`, {
@@ -142,7 +167,7 @@ export async function startPlanRun(
       kind: "plan",
       project: project.slug,
       ticket: null,
-      profile: PLANNER_PROFILE,
+      profile: profileName,
       node: node.name,
       terminal: null,
       worktree: null,
@@ -150,6 +175,7 @@ export async function startPlanRun(
       state: "starting",
       prompt,
       ...routingRecord(routing),
+      ...(handoff !== undefined ? { handed_off_from: handoff.from.id } : {}),
       started_at: now().toISOString(),
       ended_at: null,
       // Planning runs are read-only (§7.12).
@@ -157,21 +183,27 @@ export async function startPlanRun(
     },
     storedCredential(credential),
   );
+  if (handoff !== undefined) await linkHandoff(store, handoff.from, run);
   try {
     // A loopback engine URL fails a run on a worker (§7.6), as for implementation runs.
     const engineUrl =
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
     const profile = routing?.profile ?? resolved;
-    if (!profile) throw new Error(`no agent profile named ${PLANNER_PROFILE}`);
+    if (!profile) throw new Error(`no agent profile named ${profileName}`);
     const task = await renderTask(
       profile,
-      { kind: "plan", ticket: null, project: { name: project.name } },
+      {
+        kind: "plan",
+        ticket: null,
+        project: { name: project.name },
+        ...(handoff !== undefined ? { handoff: handoffOf(handoff.from) } : {}),
+      },
       options.configDir,
     );
     await checkSandbox(runtime, profile, node.name);
     const checkout = await preparePlanCheckout(runtime, {
       node: node.name,
-      aliases: nodeAliases(topology, node, placement.choice.node),
+      aliases: nodeAliases(topology, node, chosen),
       project,
       run: run.id,
       worktreeRoot: store.global?.worktree_root,

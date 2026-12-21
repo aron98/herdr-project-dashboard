@@ -13,9 +13,16 @@ import { ticketBranch } from "./checkout.ts";
 /**
  * The brief for a ticket: the ticket, its dependencies' titles, its latest
  * review and the person's comment from "Request changes" (§8.4) when no
- * review came after it and no implementation run has submitted since.
+ * review came after it and no implementation run has submitted since; and
+ * a hand-off's note (§7.11).
  */
-export function briefFor(store: Store, project: Project, ticket: Ticket): string {
+export function briefFor(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  /** The hand-off note of a run that took over after a usage limit (§7.11). */
+  handoff?: string,
+): string {
   const review = latestReview(store.reviews(project.slug), ticket.key) ?? null;
   const comment = requestedChanges(
     ticket.key,
@@ -33,5 +40,6 @@ export function briefFor(store: Store, project: Project, ticket: Ticket): string
     }),
     review,
     ...(comment ? { comment } : {}),
+    ...(handoff ? { handoff } : {}),
   });
 }

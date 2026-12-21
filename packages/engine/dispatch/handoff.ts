@@ -1,0 +1,244 @@
+/**
+ * Usage limits and hand-offs (§7.11). When a run's agent rests, becomes
+ * blocked or its terminal ends without a submission, the tracker asks
+ * {@link checkLimit} to read the last lines of its terminal: a harness's
+ * own limit message marks the account until its reset, and the run ends as
+ * `stopped` with its `limit` (its agent killed, no `agent_stopped`). The
+ * dispatcher then starts its hand-off before new tickets
+ * ({@link pendingHandoffs}, {@link startHandoff}): a run of the same kind
+ * for the same ticket, on the same node, with the same profile, routed again
+ * (the marked account is skipped), in the same worktree, with a hand-off
+ * note. While no account fits, the hand-off waits.
+ */
+import {
+  accountPool,
+  type DetectedLimit,
+  detectLimit,
+  isRunInProgress,
+  LIMIT_READ_LINES,
+  latestImplementationRun,
+  type Project,
+  type Run,
+  resolveProfile,
+  reviewProfile,
+  type Ticket,
+} from "@herdr-board/core";
+import { canTakeRuns, type NodesResponse } from "../nodes/service.ts";
+import type { NodeSpec } from "../nodes/topology.ts";
+import type { NodeRuntime, TerminalAddress } from "../runtime/types.ts";
+import type { Store } from "../store/store.ts";
+import { type AccountRouting, routeRun } from "./accounts.ts";
+import { killAgent } from "./actions.ts";
+import { capacityFor } from "./placement.ts";
+import { startPlanRun } from "./plan.ts";
+import { startReviewRun } from "./review.ts";
+import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
+
+export interface LimitCheckOptions {
+  store: Store;
+  runtime: NodeRuntime;
+  now: () => Date;
+  /**
+   * The node's offset from UTC in minutes, as its node check read it with
+   * `date +%z`; the control node's own until a check has (§7.11).
+   */
+  utcOffset?: (node: string) => number | undefined;
+  /** Called once a run stopped at a limit, so its hand-off starts at once. */
+  onLimit?: (run: Run) => void;
+  onError?: (error: unknown) => void;
+}
+
+/** The engine's own offset from UTC now, in minutes (east positive). */
+export function localUtcOffset(now: Date): number {
+  return -now.getTimezoneOffset();
+}
+
+/**
+ * Looks for a usage-limit message in the terminal of a run that rests, is
+ * blocked or has ended without a submission (§7.11). On one: the agent is
+ * killed, the account marked until the reset, and the run ends as
+ * `stopped`, recording its `limit`. Returns the limit, or `undefined` when
+ * there is none (or nothing of §7.11 applies: no pool, or a run without an
+ * account of it), leaving the run to the tracker.
+ */
+export async function checkLimit(
+  options: LimitCheckOptions,
+  run: Run,
+  address: TerminalAddress,
+): Promise<DetectedLimit | undefined> {
+  const { store, runtime } = options;
+  if (run.submitted_at !== undefined || run.account === undefined) return undefined;
+  const pool = store.global ? accountPool(store.global) : undefined;
+  const account = pool?.accounts.find((a) => a.name === run.account)?.account;
+  if (account === undefined) return undefined;
+  let text: string;
+  try {
+    text = (await runtime.read(address, LIMIT_READ_LINES)).text;
+  } catch (error) {
+    // A terminal that can't be read shows no limit; the tracker goes on as usual.
+    options.onError?.(error);
+    return undefined;
+  }
+  const now = options.now();
+  const limit = detectLimit(account, text, {
+    now,
+    offsetMinutes: options.utcOffset?.(run.node) ?? localUtcOffset(now),
+  });
+  if (limit === undefined) return undefined;
+  try {
+    await killAgent(runtime, { ...run, terminal: address });
+  } catch (error) {
+    // The new run kills it before it starts in the worktree (§7.8).
+    options.onError?.(error);
+  }
+  await store.accounts.mark(
+    {
+      account: run.account,
+      until: limit.until,
+      reason: limit.reason,
+      message: limit.message,
+      run: run.id,
+      at: now.toISOString(),
+    },
+    now,
+  );
+  const stopped = await store.updateRun(run.id, (current) =>
+    !isRunInProgress(current) || current.submitted_at !== undefined
+      ? undefined
+      : {
+          ...current,
+          state: "stopped",
+          terminal: current.terminal ?? address,
+          ended_at: now.toISOString(),
+          limit: { account: run.account as string, reason: limit.reason, until: limit.until },
+        },
+  );
+  if (stopped.limit === undefined) return undefined;
+  options.onLimit?.(stopped);
+  return limit;
+}
+
+/**
+ * Whether a run that stopped at a usage limit still waits for its hand-off
+ * (§7.11): it hasn't been handed off yet, and the person hasn't dropped it.
+ * A cancel makes it `cancelled`; for an implementation run, a restart starts
+ * a later run and a take over moves the ticket out of its `active` state;
+ * a review run's hand-off goes once its ticket leaves the review state.
+ */
+export function waitsForHandoff(store: Store, project: Project, run: Run): boolean {
+  if (run.state !== "stopped" || run.limit === undefined || run.handed_off_to !== undefined) {
+    return false;
+  }
+  if (run.kind === "plan") return true;
+  const ticket = run.ticket === null ? undefined : store.ticket(project.slug, run.ticket);
+  if (!ticket) return false;
+  const runs = store
+    .runs()
+    .filter((r) => r.project === project.slug && r.ticket === ticket.key && r.kind === run.kind);
+  if (run.kind === "implement") {
+    if (latestImplementationRun(runs)?.id !== run.id) return false;
+    const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+    return category === "active";
+  }
+  if (reviewProfile(project.workflow, ticket.status) === undefined) return false;
+  return !runs.some(
+    (r) => r.id !== run.id && Date.parse(r.started_at) >= Date.parse(run.started_at),
+  );
+}
+
+/** A project's runs whose hand-off waits ({@link waitsForHandoff}), the longest-waiting first. */
+export function pendingHandoffs(store: Store, project: Project): Run[] {
+  return store
+    .runs()
+    .filter((r) => r.project === project.slug && waitsForHandoff(store, project, r))
+    .sort(
+      (a, b) => Date.parse(a.ended_at ?? a.started_at) - Date.parse(b.ended_at ?? b.started_at),
+    );
+}
+
+export type HandoffOutcome =
+  /** The new run was started (it may have failed in its start, as any run). */
+  | { started: StartRunResult }
+  /** No account fits it now: it waits until `until` (§7.11). */
+  | { waits: string; ticket: Ticket | null }
+  /** It can't start now for another reason (its node, the limits), or ever (`message`). */
+  | { held: string };
+
+/**
+ * Starts the hand-off of a run that stopped at a usage limit (§7.11): a run
+ * of the same kind on the same node with the same profile, routed again.
+ * The limits apply as to a restart: the replaced run, finished, doesn't
+ * count. An implementation run continues in the same worktree and branch
+ * (as a restart, the ticket doesn't move); a review run reviews the same
+ * commit in the review worktree; a planning run plans the same request.
+ */
+export async function startHandoff(
+  options: StartRunOptions & { reachability: NodesResponse | undefined },
+  project: Project,
+  from: Run,
+): Promise<HandoffOutcome> {
+  const { store, topology } = options;
+  let node: NodeSpec;
+  try {
+    node = topology.node(from.node);
+  } catch {
+    return { held: `its node ${from.node} is no longer in the config` };
+  }
+  const seen = options.reachability?.nodes.find((n) => n.node === node.name);
+  if (!seen || !canTakeRuns(seen)) return { held: `node ${node.name} can't take runs now` };
+  const room = capacityFor(store, topology, project, from.kind, node.name, from.id);
+  if (room !== true) return { held: room };
+  const ticket = from.ticket === null ? null : (store.ticket(project.slug, from.ticket) ?? null);
+  if (from.kind !== "plan" && ticket === null) return { held: `${from.ticket} no longer exists` };
+  const resolved = resolveProfile(from.profile, store.global, project);
+  let routing: AccountRouting | undefined;
+  if (resolved !== undefined) {
+    const routed = routeRun(store, project, {
+      kind: from.kind,
+      ticket,
+      profile: resolved,
+      now: options.now(),
+      marks: options.accountMarks?.(),
+    });
+    if (routed.pooled && !routed.ok) {
+      if (routed.route.waiting) return { waits: routed.route.until, ticket };
+      return { held: routed.route.message };
+    }
+    if (routed.pooled) routing = routed;
+  }
+  const routed = routing !== undefined ? { routing } : {};
+  switch (from.kind) {
+    case "implement":
+      return {
+        started: await startRun({ ...options, restart: true }, project, {
+          ticket: ticket as Ticket,
+          to: (ticket as Ticket).status,
+          node,
+          profile: from.profile,
+          ...routed,
+          handoff: from,
+        }),
+      };
+    case "review":
+      return {
+        started: await startReviewRun(options, project, {
+          ticket: ticket as Ticket,
+          profile: from.profile,
+          node,
+          ...(from.head !== undefined
+            ? { commit: from.head.slice(from.head.lastIndexOf("@") + 1) }
+            : {}),
+          ...routed,
+          handoff: from,
+        }),
+      };
+    case "plan":
+      return {
+        started: await startPlanRun(options, project, from.prompt ?? "", {
+          from,
+          node,
+          ...routed,
+        }),
+      };
+  }
+}

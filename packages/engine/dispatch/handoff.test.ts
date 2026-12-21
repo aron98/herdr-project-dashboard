@@ -1,0 +1,463 @@
+/**
+ * Usage limits and hand-offs (§7.11), with a temporary data folder, the fake
+ * runtime, the run tracker and the dispatcher: a run whose agent shows its
+ * harness's limit message is handed off to the next account, in the same
+ * worktree, with a note; while no account fits, it waits, and the inbox
+ * shows `accounts_exhausted` with the earliest reset.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { type GlobalConfig, GlobalConfigSchema, type Run } from "@herdr-board/core";
+import { type ExecHandler, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { NodesService } from "../nodes/service.ts";
+import { Topology } from "../nodes/topology.ts";
+import { Store } from "../store/store.ts";
+import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { inboxItems } from "../views/inbox.ts";
+import { cancelRun, RunActionError, restartRun } from "./actions.ts";
+import { Dispatcher } from "./dispatcher.ts";
+import { checkLimit, pendingHandoffs } from "./handoff.ts";
+import { PLANNER_PROFILE } from "./plan.ts";
+import { RunTracker } from "./tracker.ts";
+
+/** 12:00 UTC; the node's clock is at UTC (`utcOffset` below). */
+const NOW = new Date("2026-12-18T12:00:00Z");
+const URL = "http://127.0.0.1:7317";
+const topology = Topology.fromConfig({});
+
+const POOL = GlobalConfigSchema.parse({
+  accounts: {
+    company: {
+      provider: "anthropic",
+      kind: "subscription",
+      harness: "claude",
+      env: { CLAUDE_CONFIG_DIR: "~/.claude-company" },
+    },
+    personal: {
+      provider: "anthropic",
+      kind: "subscription",
+      harness: "claude",
+      limits: ["7d", "5h"],
+    },
+  },
+  pool: { order: ["company", "personal"] },
+  tiers: {
+    light: { anthropic: { model: "claude-haiku-5-5" } },
+    standard: { anthropic: { model: "claude-sonnet-5-5", effort: "high" } },
+    strong: { anthropic: { model: "claude-opus-5-5", effort: "high" } },
+  },
+});
+
+let dir: string;
+let configDir: string;
+let store: Store;
+let tracker: RunTracker | undefined;
+let clock: Date;
+
+beforeEach(async () => {
+  dir = await tempDir();
+  configDir = await tempDir();
+  clock = NOW;
+});
+afterEach(async () => {
+  await tracker?.stop();
+  tracker = undefined;
+  await store?.close();
+  await removeDir(dir);
+  await removeDir(configDir);
+});
+
+async function open(
+  tickets: Record<string, string[]>,
+  global: GlobalConfig = POOL,
+  settings = "",
+): Promise<void> {
+  await mkdir(join(dir, "projects/dash/tickets"), { recursive: true });
+  await writeFile(
+    join(dir, "projects/dash/project.toml"),
+    `name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\nbase_branch = "main"\n${settings}`,
+  );
+  for (const [key, fields] of Object.entries(tickets)) {
+    await writeFile(
+      join(dir, `projects/dash/tickets/${key}.md`),
+      [
+        "---",
+        `key: ${key}`,
+        "type: task",
+        `title: Ticket ${key}`,
+        ...(fields.some((f) => f.startsWith("status:")) ? [] : ["status: refined"]),
+        ...fields,
+        "created: 2026-11-30T10:00:00Z",
+        "updated: 2026-11-30T10:00:00Z",
+        "---",
+        "Do it.",
+        "",
+      ].join("\n"),
+    );
+  }
+  store = await Store.open({ dataDir: dir, global, watch: false });
+}
+
+/** Answers what checkout asks of the node. */
+const answers: ExecHandler = (_node, argv) => {
+  const line = argv.join(" ");
+  if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+  const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
+  if (commit !== undefined) {
+    return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };
+  }
+  if (line.includes("merge-base")) return { stdout: "3f2c1a0\n" };
+  if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
+  if (line.includes("rev-parse --verify")) return { code: 1 };
+  if (line.includes("rev-list --count")) return { stdout: "1\n" };
+  return {};
+};
+
+interface Engine {
+  runtime: FakeRuntime;
+  dispatcher: Dispatcher;
+  tracker: RunTracker;
+}
+
+/** The dispatcher and the tracker as `main.ts` wires them, on the fake runtime. */
+async function engine(): Promise<Engine> {
+  const runtime = new FakeRuntime({ topology }).onExec(answers);
+  const dispatcher = new Dispatcher({
+    store,
+    runtime,
+    nodes: new NodesService(topology, runtime, { now: () => clock }),
+    configDir,
+    engineUrl: URL,
+    now: () => clock,
+    onError: () => {},
+    delivery: { timeoutMs: 200 },
+  });
+  tracker = new RunTracker({
+    store,
+    runtime,
+    topology,
+    now: () => clock,
+    reconnectMs: 5,
+    onError: () => {},
+    limitCheck: async (run, terminal) =>
+      (await checkLimit(
+        { store, runtime, now: () => clock, utcOffset: () => 0, onLimit: () => {} },
+        run,
+        terminal,
+      )) !== undefined,
+  });
+  await tracker.start();
+  return { runtime, dispatcher, tracker };
+}
+
+/** The agent of `run` works, prints `text` and comes to rest. */
+async function rests(e: Engine, run: Run, text: string): Promise<void> {
+  const terminal = e.runtime.terminal(run.terminal as string);
+  terminal.status("working");
+  terminal.print(text);
+  terminal.status("idle");
+  await e.runtime.settle();
+  await e.tracker.idle();
+}
+
+/** The text written into the worktree's `.board/ticket.md` by the last checkout of `run`. */
+function briefOf(e: Engine): string {
+  const writes = e.runtime
+    .callsOf("exec")
+    .filter((c) => c.argv.some((a) => a === ".board/ticket.md"));
+  return writes.at(-1)?.argv.at(-1) ?? "";
+}
+
+const LIMIT = "  ⎿  5-hour limit reached ∙ resets 3pm";
+
+describe("a run that hits a usage limit (§7.11)", () => {
+  test("is handed off to the next account in the same worktree, with a note", async () => {
+    await open({ "DASH-1": [] });
+    const e = await engine();
+    const [first] = await e.dispatcher.pass();
+    const old = first?.run as Run;
+    expect(old).toMatchObject({ account: "company", state: "working" });
+
+    await rests(e, old, `● Working on it\n${LIMIT}\n> `);
+    // Stopped at once, without the stop grace, recording the limit; its agent is killed.
+    expect(store.run(old.id)).toMatchObject({
+      state: "stopped",
+      limit: { account: "company", reason: "session", until: "2026-12-18T15:00:00.000Z" },
+    });
+    expect(e.runtime.callsOf("kill").map((c) => c.terminal)).toEqual([old.terminal as string]);
+    expect(store.accounts.marks(clock)).toEqual([
+      { account: "company", until: "2026-12-18T15:00:00.000Z" },
+    ]);
+    // No agent_stopped: its hand-off stands for it.
+    expect(inboxItems(store, clock)).toEqual([]);
+    expect(pendingHandoffs(store, store.project("dash") as never).map((r) => r.id)).toEqual([
+      old.id,
+    ]);
+
+    const [handoff] = await e.dispatcher.pass();
+    const next = handoff?.run as Run;
+    expect(next).toMatchObject({
+      kind: "implement",
+      ticket: "DASH-1",
+      state: "working",
+      account: "personal",
+      model: "claude-sonnet-5-5",
+      tier: "standard",
+      node: old.node,
+      worktree: old.worktree,
+      branch: old.branch,
+      profile: old.profile,
+      handed_off_from: old.id,
+    });
+    expect(store.run(old.id)?.handed_off_to).toBe(next.id);
+    // The ticket didn't move, and the run isn't pending any more.
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
+    expect(pendingHandoffs(store, store.project("dash") as never)).toEqual([]);
+
+    // The task and .board/ticket.md carry the note; nothing of the old transcript.
+    const task = e.runtime.callsOf("start").at(-1)?.argv.at(-1) ?? "";
+    expect(task).toContain("## Hand-off");
+    expect(task).toContain("the account `company` with the model `claude-sonnet-5-5`");
+    expect(task).toContain("Continue from there rather than starting over.");
+    expect(task).not.toContain("Working on it");
+    const brief = briefOf(e);
+    expect(brief).toContain("## Hand-off");
+    expect(brief).toContain("commits on `board/DASH-1` beyond the base");
+    // The new run has the account's env, not the old one's.
+    expect(e.runtime.callsOf("start").at(-1)?.options.env?.CLAUDE_CONFIG_DIR).toBe(undefined);
+  });
+
+  test("a run without a limit message stops after the grace as before; a submitted one isn't read", async () => {
+    await open({ "DASH-1": [], "DASH-2": [] });
+    const e = await engine();
+    const [one, two] = await e.dispatcher.pass();
+    await rests(e, one?.run as Run, "● All done, but I forgot to submit.\n> ");
+    expect(store.run(one?.run.id as string)?.state).toBe("working");
+    expect(store.run(one?.run.id as string)?.limit).toBe(undefined);
+
+    const submitted = await store.updateRun(two?.run.id as string, (r) => ({
+      ...r,
+      submitted_at: clock.toISOString(),
+    }));
+    await rests(e, submitted, LIMIT);
+    expect(store.run(submitted.id)?.limit).toBe(undefined);
+    expect(store.accounts.marks(clock)).toEqual([]);
+  });
+
+  test("a blocked agent and an ended terminal are read too", async () => {
+    await open({ "DASH-1": [], "DASH-2": [] });
+    const e = await engine();
+    const [one, two] = await e.dispatcher.pass();
+    const blocked = e.runtime.terminal(one?.run.terminal as string);
+    blocked.print("API Error: 429 Too Many Requests");
+    blocked.status("blocked");
+    const ended = e.runtime.terminal(two?.run.terminal as string);
+    ended.print("Weekly limit reached ∙ resets Dec 20, 9am");
+    ended.exit(1);
+    await e.runtime.settle();
+    await e.tracker.idle();
+    expect(store.run(one?.run.id as string)?.limit).toEqual({
+      account: "company",
+      reason: "rate",
+      until: "2026-12-18T12:15:00.000Z",
+    });
+    expect(store.run(two?.run.id as string)?.limit).toEqual({
+      account: "company",
+      reason: "weekly",
+      until: "2026-12-20T09:00:00.000Z",
+    });
+    // The later mark of the two stands.
+    expect(store.accounts.marks(clock)).toEqual([
+      { account: "company", until: "2026-12-20T09:00:00.000Z" },
+    ]);
+  });
+});
+
+describe("when every account is out (§7.11)", () => {
+  test("the hand-off waits with the earliest reset, before new tickets once an account is back", async () => {
+    await open({ "DASH-1": [], "DASH-2": [] }, POOL, "max_agents = 1\n");
+    const e = await engine();
+    const [first] = await e.dispatcher.pass();
+    await rests(e, first?.run as Run, LIMIT);
+    clock = new Date("2026-12-18T12:10:00Z");
+    const [second] = await e.dispatcher.pass();
+    expect(second?.run).toMatchObject({ ticket: "DASH-1", account: "personal" });
+    clock = new Date("2026-12-18T12:30:00Z");
+    // The personal account has no reset in its message: its shortest window, 5h.
+    await rests(e, second?.run as Run, "Session limit reached");
+    expect(store.accounts.marks(clock)).toEqual([
+      { account: "company", until: "2026-12-18T15:00:00.000Z" },
+      { account: "personal", until: "2026-12-18T17:30:00.000Z" },
+    ]);
+
+    // Nothing starts: the hand-off waits, and so does the ready ticket.
+    expect(await e.dispatcher.pass()).toEqual([]);
+    expect(store.ticket("dash", "DASH-2")?.status).toBe("refined");
+    const items = inboxItems(store, clock);
+    expect(items.map((i) => [i.kind, i.project, i.ticket, i.until])).toEqual([
+      ["accounts_exhausted", null, null, "2026-12-18T15:00:00.000Z"],
+    ]);
+    expect(items[0]?.waiting).toEqual([
+      {
+        project: "dash",
+        ticket: "DASH-1",
+        title: "Ticket DASH-1",
+        run_kind: "implement",
+        run: second?.run.id as string,
+        handoff: true,
+        until: "2026-12-18T15:00:00.000Z",
+        since: clock.toISOString(),
+      },
+      {
+        project: "dash",
+        ticket: "DASH-2",
+        title: "Ticket DASH-2",
+        run_kind: "implement",
+        run: null,
+        handoff: false,
+        until: "2026-12-18T15:00:00.000Z",
+        since: clock.toISOString(),
+      },
+    ]);
+
+    // A restart is routed too: refused while no account fits, and nothing ends.
+    const stopped = store.run(second?.run.id as string) as Run;
+    const restart = restartRun(
+      {
+        store,
+        runtime: e.runtime,
+        topology,
+        configDir,
+        engineUrl: URL,
+        now: () => clock,
+        accountMarks: () => store.accounts.marks(clock),
+      },
+      stopped,
+    );
+    await expect(restart).rejects.toBeInstanceOf(RunActionError);
+    await expect(restart).rejects.toMatchObject({
+      code: "accounts_exhausted",
+      details: { until: "2026-12-18T15:00:00.000Z" },
+    });
+
+    // The company account's reset passes: the hand-off starts first (max_agents = 1).
+    clock = new Date("2026-12-18T15:00:01Z");
+    const [third] = await e.dispatcher.pass();
+    expect(third?.run).toMatchObject({
+      ticket: "DASH-1",
+      account: "company",
+      handed_off_from: second?.run.id,
+    });
+    expect(store.ticket("dash", "DASH-2")?.status).toBe("refined");
+    expect(inboxItems(store, clock).filter((i) => i.kind === "accounts_exhausted")).toEqual([]);
+  });
+
+  test("clearing a mark lets the hand-off start; cancelling drops it", async () => {
+    const { personal: _, ...company } = POOL.accounts ?? {};
+    await open(
+      { "DASH-1": [] },
+      GlobalConfigSchema.parse({ ...POOL, accounts: company, pool: { order: ["company"] } }),
+    );
+    const e = await engine();
+    const [first] = await e.dispatcher.pass();
+    await rests(e, first?.run as Run, LIMIT);
+    expect(await e.dispatcher.pass()).toEqual([]);
+    expect(store.accounts.waiting().map((w) => w.run)).toEqual([first?.run.id as string]);
+
+    // Cancel run drops the waiting hand-off.
+    const cancelled = await cancelRun(
+      { store, runtime: e.runtime, now: () => clock },
+      store.run(first?.run.id as string) as Run,
+    );
+    expect(cancelled.state).toBe("cancelled");
+    expect(pendingHandoffs(store, store.project("dash") as never)).toEqual([]);
+    await e.dispatcher.pass();
+    expect(store.accounts.waiting()).toEqual([]);
+
+    // Clearing the mark makes the account available again.
+    expect(await store.accounts.clear("company", clock)).toBe(true);
+    expect(store.accounts.marks(clock)).toEqual([]);
+  });
+});
+
+describe("hand-offs of review and planning runs (§7.11)", () => {
+  test("a review run reviews the same commit on the next account, afresh", async () => {
+    await open({ "DASH-1": ["status: agent_review"] });
+    const e = await engine();
+    const [review] = await e.dispatcher.pass();
+    const old = review?.run as Run;
+    expect(old).toMatchObject({ kind: "review", account: "company" });
+    await rests(e, old, LIMIT);
+    expect(store.run(old.id)?.state).toBe("stopped");
+    const [next] = await e.dispatcher.pass();
+    expect(next?.run).toMatchObject({
+      kind: "review",
+      ticket: "DASH-1",
+      account: "personal",
+      head: old.head,
+      handed_off_from: old.id,
+    });
+    const task = e.runtime.callsOf("start").at(-1)?.argv.at(-1) ?? "";
+    expect(task).toContain("Review the work afresh");
+  });
+
+  test("a planning run plans the same request on the next account", async () => {
+    await open({});
+    const e = await engine();
+    const plan = await e.dispatcher.plan(store.project("dash") as never, "Add a health page");
+    const old = plan.run;
+    expect(old).toMatchObject({ kind: "plan", account: "company", tier: "strong" });
+    await rests(e, old, LIMIT);
+    const [next] = await e.dispatcher.pass();
+    expect(next?.run).toMatchObject({
+      kind: "plan",
+      profile: PLANNER_PROFILE,
+      prompt: "Add a health page",
+      account: "personal",
+      node: old.node,
+      handed_off_from: old.id,
+    });
+  });
+});
+
+describe("runtime/accounts.json (§5.1, §7.11)", () => {
+  test("marks survive a restart of the engine; one whose time passed is dropped", async () => {
+    await open({});
+    await store.accounts.mark(
+      {
+        account: "company",
+        until: "2026-12-18T15:00:00.000Z",
+        reason: "session",
+        run: "r_1",
+        at: NOW.toISOString(),
+      },
+      NOW,
+    );
+    await store.close();
+    store = await Store.open({ dataDir: dir, global: POOL, watch: false });
+    expect(store.accounts.marks(NOW)).toEqual([
+      { account: "company", until: "2026-12-18T15:00:00.000Z" },
+    ]);
+    expect(store.accounts.marks(new Date("2026-12-18T15:00:00Z"))).toEqual([]);
+  });
+
+  test("an invalid file is reported, never written, and read as holding no marks", async () => {
+    await mkdir(join(dir, "runtime"), { recursive: true });
+    await writeFile(join(dir, "runtime/accounts.json"), "{ broken");
+    await open({});
+    expect(store.problems().map((p) => p.path)).toContain("runtime/accounts.json");
+    await store.accounts.mark(
+      {
+        account: "company",
+        until: "2026-12-18T15:00:00.000Z",
+        reason: "session",
+        at: NOW.toISOString(),
+      },
+      NOW,
+    );
+    // Kept in memory and used by the router as any mark.
+    expect(store.accounts.marks(NOW)).toHaveLength(1);
+    expect(await readFile(join(dir, "runtime/accounts.json"), "utf8")).toBe("{ broken");
+  });
+});
