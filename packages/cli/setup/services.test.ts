@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serviceArgv, type Tunnel, tunnelArgv, tunnelServiceFile } from "./files.ts";
 import {
+  describeState,
   elapsedSeconds,
   handMadeTunnels,
   healthOf,
@@ -124,6 +125,15 @@ describe("sshTunnelOf", () => {
     expect(
       sshTunnelOf("[Service]\nExecStart=/usr/bin/ssh -N -i -L -L 7317:127.0.0.1:7317 homelab\n"),
     ).toEqual({ program: "ssh", local: [7317], remote: [] });
+    // ssh's -M (master mode) takes no value; autossh's -M takes a port.
+    expect(
+      sshTunnelOf("[Service]\nExecStart=/usr/bin/ssh -N -M -L 7317:127.0.0.1:7317 homelab\n"),
+    ).toEqual({ program: "ssh", local: [7317], remote: [] });
+    expect(
+      sshTunnelOf(
+        "[Service]\nExecStart=/usr/bin/autossh -M 20000 -N -L 7317:127.0.0.1:7317 homelab\n",
+      ),
+    ).toEqual({ program: "autossh", local: [7317], remote: [] });
     // Forwards only in ~/.ssh/config, under the Host the unit names, aren't seen (§4.7).
     expect(
       sshTunnelOf("[Service]\nExecStart=/usr/bin/autossh -M 0 -N homelab-tunnel\n"),
@@ -406,6 +416,23 @@ printf 'gui/501/dev.example.tunnel = {\\n\\tstate = running\\n\\tpid = 812\\n\\t
     const [file] = parseServiceScan(sh(scanServicesScript("Darwin")));
     expect(file?.status.get("age")).toBe("00:31");
     expect(healthOf(file as never, "Darwin")).toBe("starting");
+  });
+
+  test("macOS: an agent killed by a signal, with no exit code, is failing", async () => {
+    const agents = join(home, "Library", "LaunchAgents");
+    await mkdir(agents, { recursive: true });
+    await writeFile(join(agents, "tunnel.plist"), HAND_PLIST);
+    await script(
+      join(bin, "launchctl"),
+      `#!/bin/sh
+printf 'gui/501/dev.example.tunnel = {\\n\\tstate = not running\\n\\truns = 12\\n\\tlast terminating signal = Killed: 9\\n}\\n'
+`,
+    );
+    const [file] = parseServiceScan(sh(scanServicesScript("Darwin")));
+    expect(healthOf(file as never, "Darwin")).toBe("failing");
+    expect(describeState(file as never, "Darwin")).toBe(
+      "not running, started 12 time(s), last terminating signal Killed: 9",
+    );
   });
 
   test("ps's elapsed time in seconds", () => {

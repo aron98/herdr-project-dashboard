@@ -56,7 +56,7 @@ for f in "$HOME"/Library/LaunchAgents/*.plist; do
   [ -n "$l" ] || l=$(basename "$f" .plist)
   printf '==> %s\t%s\n' "\${f#"$HOME"/}" "$l"
   printf '%s\n' "$x"
-  s=$(launchctl print "gui/$(id -u)/$l" 2>/dev/null | grep -E "^\${t}(state|runs|last exit code|pid) = " | sed "s/^\${t}//" | tr '\\n' ';')
+  s=$(launchctl print "gui/$(id -u)/$l" 2>/dev/null | grep -E "^\${t}(state|runs|last exit code|last terminating signal|pid) = " | sed "s/^\${t}//" | tr '\\n' ';')
   p=$(printf '%s' "$s" | tr ';' '\\n' | sed -n 's/^pid = //p')
   a=; [ -n "$p" ] && a=$(ps -o etime= -p "$p" 2>/dev/null | tr -d ' ')
   echo "--> $s\${a:+age=$a;}"
@@ -159,7 +159,8 @@ export function sshTunnelOf(text: string): SshTunnel | undefined {
     // a value, which is the rest of the word or the next word.
     for (let c = 1; c < word.length; c++) {
       const flag = word[c] as string;
-      if (!SSH_VALUE_FLAGS.includes(flag)) continue;
+      // autossh's `-M <port>` takes a value; ssh's `-M` (master mode) doesn't.
+      if (!SSH_VALUE_FLAGS.includes(flag) && !(flag === "M" && program === "autossh")) continue;
       const value = word.slice(c + 1) || words[++i] || "";
       if (flag === "L" || flag === "R" || flag === "D") add(flag, listenPort(value));
       if (flag === "o") {
@@ -179,8 +180,8 @@ export function sshTunnelOf(text: string): SshTunnel | undefined {
   return tunnel.local.length + tunnel.remote.length > 0 ? tunnel : undefined;
 }
 
-/** ssh's flags that take a value (`ssh -h`), and autossh's `-M`. */
-const SSH_VALUE_FLAGS = "BbcDEeFIiJLlMmOoPpQRSWw";
+/** ssh's flags that take a value (`ssh -h`); autossh's `-M` too, above. */
+const SSH_VALUE_FLAGS = "BbcDEeFIiJLlmOoPpQRSWw";
 
 /** The port `LocalForward`'s or `RemoteForward`'s first value (`[bind:]port`) listens on. */
 function forwardOptionPort(value: string): number | undefined {
@@ -312,6 +313,8 @@ function managerHealth(file: ServiceFile, os: string): Health {
   if (os === "Darwin") {
     if (!s.has("state")) return "not loaded";
     if (s.get("state") === "running") return "up";
+    // One killed by a signal has no exit code, only its last terminating signal.
+    if (s.has("last terminating signal")) return "failing";
     const exit = s.get("last exit code") ?? "";
     return /^-?\d+/.test(exit) && !exit.startsWith("0") ? "failing" : "stopped";
   }
@@ -333,6 +336,8 @@ export function describeState(file: ServiceFile, os: string): string {
     if (s.get("runs")) parts.push(`started ${s.get("runs")} time(s)`);
     const exit = s.get("last exit code");
     if (exit && /^-?\d/.test(exit)) parts.push(`last exit code ${exit}`);
+    const signal = s.get("last terminating signal");
+    if (signal) parts.push(`last terminating signal ${signal}`);
   } else {
     parts.push([s.get("ActiveState"), s.get("SubState")].filter(Boolean).join("/") || "not loaded");
     const restarts = Number(s.get("NRestarts") ?? 0);
