@@ -21,9 +21,19 @@ makes post-quantum (SLH-DSA) keys by default; the first key, `45EAA5FCA70FCB51`,
 was one and is retired, never pinned. A new key must be made as a classic
 Ed25519 key (with minisign 0.11 or 0.12, `minisign -G`).
 
+The current key was made with minisign 2 as an Ed25519 key, so nothing in
+the repository yet shows that the workflow's minisign 0.11 reads its file.
+Check that once before the first tag ([below](#before-the-first-tag)).
+
 [`packages/engine/update/keys.ts`](../packages/engine/update/keys.ts) imports
 each file in `keys/` as text, so `bun build --compile` embeds the keys in the
-binaries; nothing a release, a server or the config says can add a key.
+binaries of any command that imports it (the updater, M13.3); nothing a
+release, a server or the config says can add a key.
+
+The tests check the verifier against a fixture the real minisign 0.11
+signed, with a throwaway key made for it
+([`packages/engine/update/fixtures/minisign-cli/`](../packages/engine/update/fixtures/minisign-cli/README.md)).
+That key is never pinned.
 
 ## How a release is signed
 
@@ -50,6 +60,46 @@ a `v*` tag:
 Step 3 is also the check that minisign wrote the classic Ed25519 format the
 engine reads: a signature in any other format fails the release before it is
 published.
+
+## Before the first tag
+
+The `sign` job first runs at a tag, and the `release` environment gives its
+secrets only to `v*` tags, so a mistake there shows only when the first
+release fails at `sign` (nothing is published). Check once by hand, from a
+checkout of the repository's root, that minisign 0.11 signs with the key
+file exactly as it is stored in `MINISIGN_SECRET_KEY`, with the password
+piped in and no tty, as the job does. It needs Docker, for Ubuntu 24.04's
+minisign:
+
+```sh
+dir="$(mktemp -d)"
+# The text stored in MINISIGN_SECRET_KEY, from the offline backup. If it is
+# only the base64 line, put "untrusted comment: minisign encrypted secret key"
+# on a line before it, as the job does.
+install -m 600 /path/to/backup/minisign.key "$dir/key"
+printf 'signing check, not a release\n' > "$dir/board-signing-check"
+(cd "$dir" && sha256sum board-signing-check > SHA256SUMS)
+read -rs -p 'Key password: ' pw; echo
+printf '%s\n' "$pw" | docker run --rm -i -v "$dir:/w" -w /w ubuntu:24.04 sh -c '
+  apt-get update -qq </dev/null >/dev/null &&
+  apt-get install -y -qq --no-install-recommends minisign </dev/null >/dev/null &&
+  minisign -v &&
+  minisign -S -s key -m SHA256SUMS -x SHA256SUMS.minisig -t "herdr-board v0.0.0 2026-01-01T00:00:00Z" &&
+  rm key && chmod -R a+rwX .'
+unset pw
+bun run verify-release "$dir" --tag v0.0.0 --all
+rm -rf "$dir"
+```
+
+`docker run` gets no `-t`, so minisign reads the password from standard
+input, as on the runner. It must print `minisign 0.11`, sign without
+asking for anything, and `verify-release` must pass with the pinned key. If
+minisign can't read the key, make a new key with minisign 0.11 or 0.12 and
+pin it before the first release (nothing has been signed with the old one).
+
+There is no `workflow_dispatch` dry run of the `sign` job: a run started by
+hand would have to come from a `v*` tag to get the secret, and widening the
+environment to a branch would hand the key to more than releases.
 
 ## Checking a release by hand
 
@@ -83,10 +133,14 @@ is introduced over three releases ([spec §4.6](spec.md#46-updating), plan §6):
    only. Engines that update to this release trust both keys.
 2. **Sign with both.** Put the new key in `MINISIGN_SECRET_KEY` and
    `MINISIGN_PASSWORD`, the old one in two new secrets of the `release`
-   environment, and add a second minisign command to the sign job that signs
-   the same `SHA256SUMS` with the old key, with the same trusted comment,
-   into `SHA256SUMS.<old key id>.minisig` (the publish job already uploads
-   `SHA256SUMS*.minisig`). Engines from before step 1 verify that file; newer
+   environment, and add a second minisign command to the same step of the
+   sign job that signs the same `SHA256SUMS` with the old key into
+   `SHA256SUMS.<old key id>.minisig` (the publish job already uploads
+   `SHA256SUMS*.minisig`). Its `-t` must be the same trusted comment,
+   `"herdr-board $GITHUB_REF_NAME $date"` with the `$date` the first command
+   used: don't call `date` again, or the two signatures name different
+   release times and engines would judge the release's age (D110)
+   differently depending on which file they verify. Engines from before step 1 verify that file; newer
    ones use `SHA256SUMS.minisig`. Keep signing with both for as long as old
    engines should keep updating by themselves.
 3. **Retire the old key.** Remove its `.pub`, its import, its secrets and the

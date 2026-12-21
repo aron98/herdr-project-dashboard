@@ -67,6 +67,8 @@ jobs:
     needs: build
     # Ubuntu 24.04's minisign (0.11) writes the classic prehashed Ed25519
     # signature the engine verifies; publish checks that before uploading.
+    # That it reads the key file is checked by hand once before the first
+    # tag (docs/release-signing.md, "Before the first tag").
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
