@@ -125,17 +125,28 @@ export class AccountMarks {
   /**
    * Replaces what waits for an account. Each keeps the `since` of the same
    * wait found before (same project, ticket, run kind and run), so the item
-   * is as old as the longest wait (§11). Tells the change feed only when the
-   * list changed.
+   * is as old as the longest wait (§11). For the projects in `cutShort`,
+   * where a pass stopped at its cap and didn't see every wait, the waits
+   * before that it didn't find again are kept. Tells the change feed only
+   * when the list changed.
    */
-  setWaiting(waits: readonly Omit<AccountWait, "since">[], now: Date): void {
+  setWaiting(
+    waits: readonly Omit<AccountWait, "since">[],
+    now: Date,
+    cutShort: ReadonlySet<string> = new Set(),
+  ): void {
     const keyOf = (w: Omit<AccountWait, "since">) =>
       `${w.project}/${w.ticket ?? ""}/${w.run_kind}/${w.run ?? ""}/${w.handoff}`;
     const before = new Map(this.waits.map((w) => [keyOf(w), w]));
-    const next = waits.map((w) => ({
+    const next: AccountWait[] = waits.map((w) => ({
       ...w,
       since: before.get(keyOf(w))?.since ?? now.toISOString(),
     }));
+    // A pass cut short didn't see all of these projects' waits: merge, don't replace.
+    const seen = new Set(next.map(keyOf));
+    for (const w of this.waits) {
+      if (cutShort.has(w.project) && !seen.has(keyOf(w))) next.push(w);
+    }
     if (JSON.stringify(next) === JSON.stringify(this.waits)) return;
     this.waits = next;
     this.onWaiting();

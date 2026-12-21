@@ -69,6 +69,59 @@ describe("findLimit", () => {
     expect(findLimit("opencode", output)).toBe(undefined);
   });
 
+  test("an agent's prose, Markdown lists and quoted fixtures that name a limit don't count", () => {
+    const negatives = [
+      // The review's examples (#276).
+      "⏺ Limit reached detection is now wired into the tracker.",
+      "⏺ I've implemented it:\n  - Weekly limit reached → marks the account until the reset",
+      "⏺ You've hit your limit is the message Claude Code prints; I added a pattern.",
+      "  * Usage limit reached ∙ resets 3pm — sample fixture",
+      // The same, with the real messages behind an agent's or Markdown's marks.
+      "⏺ 5-hour limit reached ∙ resets 3pm",
+      "● Weekly limit reached ∙ resets Dec 12, 9am",
+      "  - 5-hour limit reached ∙ resets 3pm",
+      "  * You've hit your limit · resets 3pm (Europe/Berlin)",
+      "  • Session limit reached ∙ resets 3pm",
+      "  · 5-hour limit reached ∙ resets 3pm",
+      "> 5-hour limit reached ∙ resets 3pm",
+      "| 5-hour limit reached ∙ resets 3pm | session |",
+      // Quoted fixtures, in code and in a tool result.
+      '  const LIMIT = "  ⎿  5-hour limit reached ∙ resets 3pm";',
+      '    "5-hour limit reached ∙ resets 3pm",',
+      "`Weekly limit reached ∙ resets Dec 12, 9am`",
+      '  ⎿  +const LIMIT = "5-hour limit reached ∙ resets 3pm";',
+      // Unqualified, or with prose after the reset.
+      "Limit reached",
+      "  Limit reached ∙ resets 3pm",
+      "Usage limit reached ∙ resets 3pm",
+      "5-hour limit reached",
+      "Session limit reached, so the tracker hands the run off.",
+      "5-hour limit reached ∙ resets 3pm — sample fixture",
+      "Weekly limit reached → marks the account until the reset",
+      "You've hit your limit is what Claude Code prints.",
+      "Claude usage limit reached is the old message.",
+      "  API Error: 429 handling is in handoff.ts",
+    ];
+    for (const text of negatives) {
+      expect([text, findLimit("claude", `${text}\n> `)]).toEqual([text, undefined]);
+    }
+    // Positives stay: the harness's lines, bare or under its own marks.
+    for (const text of [
+      "5-hour limit reached ∙ resets 3pm",
+      "  ⎿  5-hour limit reached ∙ resets 3pm",
+      "│ Weekly limit reached ∙ resets Dec 12, 9am │",
+      "Opus weekly limit reached ∙ resets Dec 12, 9am",
+      "You've hit your limit · resets 3pm (Europe/Berlin)",
+      "You've hit your session limit · resets 3pm",
+      "5-hour limit reached ∙ resets 3pm · /extra-usage to keep going",
+      "Session limit reached\n  resets 4pm",
+      '  ⎿  API Error: 429 {"type":"error"}',
+      "API Error: 429 Too Many Requests",
+    ]) {
+      expect([text, findLimit("claude", text)?.reason]).not.toEqual([text, undefined]);
+    }
+  });
+
   test("only the last 50 lines are read, and the latest message wins", () => {
     const old = ["5-hour limit reached ∙ resets 3pm", ...Array(50).fill("work")].join("\n");
     expect(findLimit("claude", old)).toBe(undefined);
@@ -104,9 +157,25 @@ describe("detectLimit", () => {
       until: "2026-12-18T14:00:00.000Z",
       message: "5-hour limit reached ∙ resets 3pm",
     });
-    // A time already past today is tomorrow's.
-    expect(detectLimit(claude, "limit reached ∙ resets 9am", options)?.until).toBe(
-      "2026-12-19T08:00:00.000Z",
+    // A time past by more than the account's shortest window is tomorrow's.
+    expect(detectLimit(claude, "5-hour limit reached ∙ resets 4am", options)?.until).toBe(
+      "2026-12-19T03:00:00.000Z",
+    );
+  });
+
+  test("a reset read late that passed within the window counts as passed", () => {
+    // Read at 10am: "resets 9am" is this morning's, not tomorrow's.
+    expect(detectLimit(claude, "5-hour limit reached ∙ resets 9am", options)?.until).toBe(
+      "2026-12-18T08:00:00.000Z",
+    );
+    // The engine was down: "resets 11pm" read at 23:30 is the one half an hour ago.
+    const late = { now: new Date("2026-12-18T22:30:00Z"), offsetMinutes: BERLIN };
+    expect(detectLimit(claude, "5-hour limit reached ∙ resets 11pm", late)?.until).toBe(
+      "2026-12-18T22:00:00.000Z",
+    );
+    // A weekly reset with a date, passed two days ago, within the 7-day window.
+    expect(detectLimit(claude, "Weekly limit reached ∙ resets Dec 16, 9am", options)?.until).toBe(
+      "2026-12-16T08:00:00.000Z",
     );
   });
 
@@ -117,10 +186,11 @@ describe("detectLimit", () => {
   });
 
   test("without a reset: the shortest of the account's limits, 15 minutes for a 429", () => {
-    expect(detectLimit(claude, "Session limit reached", options)?.until).toBe(
+    const noReset = "Session limit reached ∙ /extra-usage to keep going";
+    expect(detectLimit(claude, noReset, options)?.until).toBe(
       new Date(NOW.getTime() + 5 * 3_600_000).toISOString(),
     );
-    expect(detectLimit({ harness: "claude" }, "Session limit reached", options)?.until).toBe(
+    expect(detectLimit({ harness: "claude" }, noReset, options)?.until).toBe(
       new Date(NOW.getTime() + 5 * 3_600_000).toISOString(),
     );
     expect(detectLimit(claude, "API Error: 429 Too Many Requests", options)).toMatchObject({

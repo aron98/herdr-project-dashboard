@@ -61,6 +61,8 @@ export interface DispatcherOptions {
    * (`runtime/accounts.json`) by default.
    */
   accountMarks?: () => readonly AccountMark[];
+  /** Runs one pass may start per project of each kind; 100 by default. */
+  maxStartsPerPass?: number;
 }
 
 export class Dispatcher {
@@ -220,6 +222,9 @@ export class Dispatcher {
     const reachability = await this.reachability();
     // What waits for an account this pass, for the accounts_exhausted item (§11).
     const waits: PendingWait[] = [];
+    // Projects where a loop stopped at the cap: their earlier waits are kept.
+    const cutShort = new Set<string>();
+    const max = this.options.maxStartsPerPass ?? MAX_STARTS_PER_PASS;
     for (const listed of store.projects()) {
       // Review runs whose ticket has left review end first, freeing their slot (§8.2).
       const current = store.project(listed.slug);
@@ -235,7 +240,15 @@ export class Dispatcher {
         await this.startHandoffs(current, reachability, waits, results);
       }
       // Rework runs (§8.3) come before new tickets: they finish work under way.
-      for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
+      let lastRework: PendingWait[] = [];
+      for (let i = 0; ; i++) {
+        if (i >= max) {
+          // Stopped at the cap: the last plan's waits stand, and the earlier ones.
+          waits.push(...lastRework);
+          cutShort.add(listed.slug);
+          break;
+        }
+        if (this.stopped) break;
         const project = store.project(listed.slug);
         if (!project) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
@@ -249,8 +262,11 @@ export class Dispatcher {
         await this.raiseWaiting(project, waiting);
         this.reportUnroutable(project.slug, routing.unroutable);
         // The last plan, which found nothing more to start, saw every wait.
-        if (!next) waits.push(...routing.accountWaits);
-        if (!next) break;
+        if (!next) {
+          waits.push(...routing.accountWaits);
+          break;
+        }
+        lastRework = routing.accountWaits;
         const result = await this.startPlanned(() =>
           startReworkRun(this.startOptions(), project, next),
         );
@@ -261,7 +277,15 @@ export class Dispatcher {
         else if ("error" in result)
           this.onError(new Error(`run ${result.run.id}: ${result.error}`));
       }
-      for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
+      let lastNew: PendingWait[] = [];
+      for (let i = 0; ; i++) {
+        if (i >= max) {
+          // Stopped at the cap: the last plan's waits stand, and the earlier ones.
+          waits.push(...lastNew);
+          cutShort.add(listed.slug);
+          break;
+        }
+        if (this.stopped) break;
         const project = store.project(listed.slug);
         if (!project) break;
         const routing = this.accounts();
@@ -272,8 +296,11 @@ export class Dispatcher {
         });
         this.reportUnroutable(project.slug, routing.unroutable);
         const next = plan.next;
-        if (!next) waits.push(...routing.accountWaits);
-        if (!next) break;
+        if (!next) {
+          waits.push(...routing.accountWaits);
+          break;
+        }
+        lastNew = routing.accountWaits;
         const result = await this.startPlanned(() => startRun(this.startOptions(), project, next));
         // No account fits it any more: it stays where it is, as when planned so.
         if (result === undefined) continue;
@@ -283,7 +310,15 @@ export class Dispatcher {
           this.onError(new Error(`run ${result.run.id}: ${result.error}`));
       }
       // Review runs (§8.2), from their own limit, `max_reviewers` (§7.4).
-      for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
+      let lastReview: PendingWait[] = [];
+      for (let i = 0; ; i++) {
+        if (i >= max) {
+          // Stopped at the cap: the last plan's waits stand, and the earlier ones.
+          waits.push(...lastReview);
+          cutShort.add(listed.slug);
+          break;
+        }
+        if (this.stopped) break;
         const project = store.project(listed.slug);
         if (!project) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
@@ -296,8 +331,11 @@ export class Dispatcher {
         });
         await this.raiseWaiting(project, waiting);
         this.reportUnroutable(project.slug, routing.unroutable);
-        if (!next) waits.push(...routing.accountWaits);
-        if (!next) break;
+        if (!next) {
+          waits.push(...routing.accountWaits);
+          break;
+        }
+        lastReview = routing.accountWaits;
         const result = await this.startPlanned(() =>
           startReviewRun(this.startOptions(), project, next),
         );
@@ -323,7 +361,7 @@ export class Dispatcher {
         await cleanupWorktrees(cleanup, closed, this.onError);
       }
     }
-    if (!this.stopped) store.accounts?.setWaiting(waits, this.now());
+    if (!this.stopped) store.accounts?.setWaiting(waits, this.now(), cutShort);
     return results;
   }
 

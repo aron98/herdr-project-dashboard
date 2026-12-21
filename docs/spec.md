@@ -3260,11 +3260,17 @@ notices when an agent says its account is out.
   or weekly limit (Claude Code: "5-hour limit reached ∙ resets 3pm") and for
   a rate limit (an API error with status 429). Patterns match only the
   harness's own message lines, so an agent's test output that mentions 429
-  doesn't count.
+  doesn't count: the qualified message with its reset or offer next to it
+  ("5-hour limit reached ∙ resets 3pm", not a bare "Limit reached"), at the
+  start of a line or after the harness's own decoration, never after the
+  marks an agent's text or Markdown starts with (`⏺`, `●`, `-`, `*`, `>`).
 - **Reset time:** the time the message gives ("resets 3pm", "resets Dec 12,
   9am"), in the time zone it names, else the run's node's (the node check
   reads it with `date +%z` on each worker; the control node's own zone until
-  a check has), as the next such time after the message was seen. An omac
+  a check has), as the next such time after the message was seen. A message
+  read late (the engine was down while the run rested) whose reset passed
+  within the account's window before it was seen counts as passed: the
+  account isn't marked for another day. An omac
   sandbox shares its node's time zone. A limit message without a reset marks the
   account for the shortest of its `limits`; a 429 without one, for 15
   minutes.

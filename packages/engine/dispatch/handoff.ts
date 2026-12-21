@@ -91,6 +91,8 @@ export async function checkLimit(
     // The new run kills it before it starts in the worktree (§7.8).
     options.onError?.(error);
   }
+  // Marked before the run is stopped, and kept even if it submitted
+  // meanwhile (no hand-off then): the account really is out (D133).
   await store.accounts.mark(
     {
       account: run.account,

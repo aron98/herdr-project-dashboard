@@ -285,7 +285,7 @@ describe("when every account is out (§7.11)", () => {
     expect(second?.run).toMatchObject({ ticket: "DASH-1", account: "personal" });
     clock = new Date("2026-12-18T12:30:00Z");
     // The personal account has no reset in its message: its shortest window, 5h.
-    await rests(e, second?.run as Run, "Session limit reached");
+    await rests(e, second?.run as Run, "Session limit reached ∙ /extra-usage to keep going");
     expect(store.accounts.marks(clock)).toEqual([
       { account: "company", until: "2026-12-18T15:00:00.000Z" },
       { account: "personal", until: "2026-12-18T17:30:00.000Z" },

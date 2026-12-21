@@ -41,12 +41,39 @@ export interface ResetText {
 }
 
 /**
- * Decoration a harness draws before its own lines: box edges, the bullet of
- * a tool result, a prompt marker. A limit pattern must follow it directly, so
- * text an agent printed in the middle of a line (a test that mentions 429)
- * never matches.
+ * Decoration a harness draws before its own lines: indentation, box edges,
+ * the mark of a tool result, a warning sign. A limit pattern must follow it
+ * directly, so text an agent printed in the middle of a line (a test that
+ * mentions 429) never matches. The marks an agent's own text and Markdown
+ * start with (`⏺ ● • · * -`, a quote's `>`, a table's `|`) aren't in it: a
+ * line that begins with one is the agent's, not the harness's.
  */
-const LEAD = String.raw`^[\s│┃|>⎿●⏺•·*✗✘×⚠!-]*`;
+const LEAD = String.raw`^[\s│┃⎿✗✘×⚠]*`;
+
+/** A reset time as Claude Code writes it: "3pm", "3:30pm (Europe/Berlin)", "Dec 12, 9am", "15:00". */
+const TIME = String.raw`(?:[a-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?(?:\s*\([^)]+\))?`;
+
+/** One part after a limit message's separator: its reset, or the offer of extra usage. */
+const PART = String.raw`(?:resets?(?:\s+at)?\s+${TIME}|(?:run\s+)?\/extra-usage\b.*)`;
+
+/** What follows a qualified limit message on its line: `∙ resets 3pm`, `· /extra-usage …`. */
+const TAIL = new RegExp(String.raw`^(?:\s*[∙·•]\s*${PART})+\.?\s*[│┃]?\s*$`, "i");
+
+/** A line that is only a reset (and offer), the line after a message that has none. */
+const NEXT = new RegExp(
+  String.raw`^[\s│┃]*(?:[∙·•]\s*)?${PART}(?:\s*[∙·•]\s*${PART})*\.?\s*[│┃]?\s*$`,
+  "i",
+);
+
+interface LimitPattern {
+  pattern: RegExp;
+  rate: boolean;
+  /**
+   * The pattern is a message's head: what follows it on the line must be
+   * {@link TAIL}, or nothing with the line after it {@link NEXT}.
+   */
+  head?: true;
+}
 
 /**
  * The harnesses' own limit messages. Claude Code:
@@ -54,23 +81,41 @@ const LEAD = String.raw`^[\s│┃|>⎿●⏺•·*✗✘×⚠!-]*`;
  * 9am", "Session limit reached ∙ resets 3pm", "You've hit your limit · resets
  * 3pm (Europe/Berlin)", "Claude usage limit reached. Your limit will reset at
  * 3pm (America/New_York).", and "API Error: 429 …" once it has given up
- * retrying. OpenCode prints a failed provider call as an error line naming
- * the status or the provider's rate-limit text.
+ * retrying. Only the qualified forms count, with their reset or offer next
+ * to them: a bare "Limit reached" is anyone's prose. OpenCode prints a failed
+ * provider call as an error line naming the status or the provider's
+ * rate-limit text.
  */
-const LIMIT_PATTERNS: Readonly<Record<Harness, readonly { pattern: RegExp; rate: boolean }[]>> = {
+const LIMIT_PATTERNS: Readonly<Record<Harness, readonly LimitPattern[]>> = {
   claude: [
     {
       pattern: new RegExp(
-        `${LEAD}(?:claude\\s+)?(?:(?:\\d+-hour|session|daily|weekly|(?:opus|sonnet)\\s+weekly|usage)\\s+)?limit\\s+reached\\b`,
+        `${LEAD}(?:\\d+-hour|session|daily|weekly|(?:opus|sonnet)\\s+weekly)\\s+limit\\s+reached`,
+        "i",
+      ),
+      rate: false,
+      head: true,
+    },
+    {
+      pattern: new RegExp(`${LEAD}you(?:'|’)ve\\s+hit\\s+your\\s+(?:\\S+\\s+)?limit`, "i"),
+      rate: false,
+      head: true,
+    },
+    {
+      pattern: new RegExp(
+        `${LEAD}claude\\s+usage\\s+limit\\s+reached\\.?\\s+your\\s+limit\\s+will\\s+reset\\s+at\\s+${TIME}\\.?(?:\\s*[∙·•]\\s*${PART})*\\s*$`,
         "i",
       ),
       rate: false,
     },
     {
-      pattern: new RegExp(`${LEAD}you(?:'|’)ve\\s+hit\\s+your\\s+(?:\\S+\\s+)?limit\\b`, "i"),
-      rate: false,
+      // The status, then the API's JSON body or its status text.
+      pattern: new RegExp(
+        `${LEAD}api\\s+error:\\s*429(?:\\s*$|\\s+\\{|\\s+(?:too\\s+many\\s+requests|rate[\\s_-]?limit))`,
+        "i",
+      ),
+      rate: true,
     },
-    { pattern: new RegExp(`${LEAD}api\\s+error:\\s*429\\b`, "i"), rate: true },
   ],
   opencode: [
     {
@@ -150,14 +195,21 @@ export function findLimit(harness: Harness, text: string): LimitMessage | undefi
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = (lines[i] ?? "").trim();
     if (line === "" || RETRYING.test(line)) continue;
-    const found = patterns.find((p) => p.pattern.test(line));
+    const next = lines[i + 1] ?? "";
+    const found = patterns.find((p) => {
+      const match = p.pattern.exec(line);
+      if (!match) return false;
+      if (!p.head) return true;
+      const rest = line.slice(match[0].length);
+      return TAIL.test(rest) || (rest.trim() === "" && NEXT.test(next));
+    });
     if (!found) continue;
     const reason: LimitReason = found.rate
       ? "rate"
       : /\bweekly\b/i.test(line)
         ? "weekly"
         : "session";
-    const reset = parseResetText(line) ?? parseResetText(lines[i + 1] ?? "");
+    const reset = parseResetText(line) ?? parseResetText(next);
     // The offer comes with the message: on its line or the two after it.
     const extraUsage = lines.slice(i, i + 3).some((l) => EXTRA_USAGE.test(l));
     return { reason, line, ...(reset ? { reset } : {}), extraUsage };
@@ -196,7 +248,10 @@ export interface DetectLimitOptions {
  * that offer isn't one (the harness lets the run go on), but a limit without
  * it still is. The reset is the time the message gives, the next such time
  * after `now`; without one, the shortest of the account's `limits`, and 15
- * minutes for a rate limit.
+ * minutes for a rate limit. A message read late (the engine was down while
+ * the run rested) may name a reset that has already passed: one that passed
+ * within the account's window before `now` counts as passed, and `until` is
+ * that time, so the account isn't marked for another day (§7.11, D133).
  */
 export function detectLimit(
   account: Pick<Account, "harness" | "limits" | "use_extra_usage">,
@@ -208,7 +263,13 @@ export function detectLimit(
   if (account.use_extra_usage === true && found.extraUsage && found.reason !== "rate") {
     return undefined;
   }
-  const reset = found.reset && resetTime(found.reset, options.now, options.offsetMinutes);
+  const reset =
+    found.reset &&
+    resetTime(
+      found.reset,
+      new Date(options.now.getTime() - passedWithin(found.reset, account.limits)),
+      options.offsetMinutes,
+    );
   const until =
     reset ??
     new Date(
@@ -216,6 +277,18 @@ export function detectLimit(
         (found.reason === "rate" ? RATE_LIMIT_MS : shortestWindow(account.limits)),
     );
   return { reason: found.reason, until: until.toISOString(), message: found.line };
+}
+
+/**
+ * How long before `now` a reset a message names may have passed and still be
+ * that message's (§7.11): the account's shortest window for a time alone,
+ * less than a day, so "resets 9am" read at 10am is this morning's; its
+ * longest for a date.
+ */
+function passedWithin(reset: ResetText, limits: readonly string[] | undefined): number {
+  if (reset.month === undefined) return Math.min(shortestWindow(limits), 12 * 3_600_000);
+  const windows = (limits && limits.length > 0 ? limits : DEFAULT_ACCOUNT_LIMITS).map(durationMs);
+  return Math.max(...windows);
 }
 
 /** The shortest of an account's usage windows (§7.11), in ms. */
