@@ -103,7 +103,8 @@ export interface LinkRequest {
   import: SyncImport;
   into?: string;
   dryRun: boolean;
-  confirm: boolean;
+  /** The elevated settings confirmed (§12.5): `sync.repo` (a public one), `sync.people`. */
+  confirm: string[];
 }
 
 export interface SyncServiceOptions {
@@ -134,20 +135,36 @@ export class SyncService {
   private readonly cache = new Map<string, SyncRecord>();
   private readonly now: () => Date;
   private stopped = false;
+  /** Projects being linked or unlinked through the API: their own writes aren't reconciled. */
+  private readonly busy = new Set<string>();
+  /** Reconciles waiting or running, by slug, one at a time. */
+  private readonly reconciling = new Map<string, Promise<void>>();
+  private unsubscribe: (() => void) | undefined;
 
   constructor(private readonly options: SyncServiceOptions) {
     this.now = options.now ?? (() => new Date());
     this.records = new SyncRecords(options.store.dataDir, options.store.folder.runtime);
   }
 
-  /** Goes on with links that aren't done (an engine restart, §14.6). */
+  /**
+   * Goes on with links that aren't done (an engine restart, §14.6), and from
+   * then on links or unlinks a project whose `[sync]` is added or removed
+   * by a settings `PATCH` or a hand edit (§12.5).
+   */
   async start(): Promise<void> {
+    this.unsubscribe ??= this.options.store.changes.subscribe((change) => {
+      if (change.kind === "project" && "project" in change) {
+        this.reconcile(String(change.project));
+      }
+    });
     for (const project of this.options.store.projects()) {
       if (!project.sync) continue;
       try {
         const record = await this.records.read(project.slug);
         if (record) this.cache.set(project.slug, record);
         if (record && !record.link.done) this.launch(project.slug);
+        // [sync] added by hand while the engine was stopped.
+        if (!record) this.reconcile(project.slug);
       } catch (error) {
         if (!(error instanceof InvalidSyncRecordError)) throw error;
         this.jobFor(project.slug).state = "failing";
@@ -158,6 +175,9 @@ export class SyncService {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    await Promise.all(this.reconciling.values());
     for (const job of this.jobs.values()) {
       job.cancelled = true;
       if (job.timer) clearTimeout(job.timer);
@@ -246,6 +266,18 @@ export class SyncService {
     slug: string,
     request: LinkRequest,
   ): Promise<{ sync: SyncStatus } | { would: LinkWould }> {
+    this.busy.add(slug);
+    try {
+      return await this.linkNow(slug, request);
+    } finally {
+      this.busy.delete(slug);
+    }
+  }
+
+  private async linkNow(
+    slug: string,
+    request: LinkRequest,
+  ): Promise<{ sync: SyncStatus } | { would: LinkWould }> {
     const project = this.projectOr404(slug);
     if (project.sync) {
       throw new ApiError(
@@ -304,14 +336,6 @@ export class SyncService {
       people = [owner];
     }
     const sync = withDefaults(parsed.data, repo, people);
-    if (!isPrivate && !request.confirm) {
-      throw new ApiError(
-        409,
-        "confirmation_required",
-        `${repo} is public: its issues, and so the tickets' titles, bodies and comments, are public. Send confirm to link it`,
-        { settings: ["sync.repo"] },
-      );
-    }
     const settings: LinkSettings = { sync, import: request.import, into };
     if (request.dryRun) {
       const plan = await planLink(this.options.store, project, issues, settings, target).catch(
@@ -320,6 +344,26 @@ export class SyncService {
       return { would: wouldOf(plan) };
     }
 
+    // Elevated (§12.5): a public repository publishes the tickets, and
+    // people may change them from GitHub.
+    const elevated = [...(isPrivate ? [] : ["sync.repo"]), "sync.people"];
+    const unconfirmed = elevated.filter((e) => !request.confirm.includes(e));
+    if (unconfirmed.length > 0) {
+      const why = [
+        ...(isPrivate
+          ? []
+          : [
+              `${repo} is public: its issues, and so the tickets' titles, bodies and comments, are public`,
+            ]),
+        `${people.join(", ")} may change tickets from GitHub, their text, risk and state included, as you would`,
+      ];
+      throw new ApiError(
+        409,
+        "confirmation_required",
+        `confirm linking ${repo}: ${why.join("; ")}. Send ${unconfirmed.join(" and ")} in confirm`,
+        { settings: unconfirmed },
+      );
+    }
     const written: SyncConfig = { ...parsed.data, repo };
     if (request.settings.people === undefined) written.people = people;
     await this.options.store.writeProjectSettings(
@@ -358,6 +402,25 @@ export class SyncService {
    */
   async unlink(slug: string): Promise<SyncStatus> {
     this.projectOr404(slug);
+    this.busy.add(slug);
+    try {
+      await this.forget(slug);
+      await this.options.store.writeProjectSettings(
+        slug,
+        (current) => {
+          const { sync: _, ...rest } = current;
+          return rest as ProjectConfig;
+        },
+        "human",
+      );
+      return this.status(slug);
+    } finally {
+      this.busy.delete(slug);
+    }
+  }
+
+  /** Stops a project's link and removes its record. */
+  private async forget(slug: string): Promise<void> {
     const job = this.jobs.get(slug);
     if (job) {
       job.cancelled = true;
@@ -365,17 +428,71 @@ export class SyncService {
       await job.running?.catch(() => {});
       this.jobs.delete(slug);
     }
-    await this.options.store.writeProjectSettings(
-      slug,
-      (current) => {
-        const { sync: _, ...rest } = current;
-        return rest as ProjectConfig;
-      },
-      "human",
-    );
     await this.records.remove(slug);
     this.cache.delete(slug);
-    return this.status(slug);
+  }
+
+  /** Reconciles a project's link with its `[sync]` after a change of its settings. */
+  private reconcile(slug: string): void {
+    if (this.stopped || this.busy.has(slug)) return;
+    const before = this.reconciling.get(slug) ?? Promise.resolve();
+    const next = before
+      .then(() => this.reconcileNow(slug))
+      .catch((error) => {
+        const job = this.jobFor(slug);
+        job.state = "failing";
+        job.error = error instanceof Error ? error.message : String(error);
+      })
+      .finally(() => {
+        if (this.reconciling.get(slug) === next) this.reconciling.delete(slug);
+      });
+    this.reconciling.set(slug, next);
+  }
+
+  private async reconcileNow(slug: string): Promise<void> {
+    if (this.stopped || this.busy.has(slug)) return;
+    const project = this.options.store.project(slug);
+    if (!project) return;
+    const job = this.jobs.get(slug);
+    const known = this.cache.get(slug);
+    if (!project.sync) {
+      // [sync] removed: unlinked, as `board sync unlink` does (§12.5).
+      if (known || job) await this.forget(slug);
+      return;
+    }
+    const repo = fullSync(project).repo;
+    if (known) {
+      if (known.repo.toLowerCase() !== repo.toLowerCase()) {
+        // A hand edit of repo (§12.5): the sync waits until it is set back.
+        const waiting = this.jobFor(slug);
+        waiting.state = "failing";
+        waiting.error = `[sync] repo changed to ${repo} while linked to ${known.repo} (sync_relink): set it back, or remove [sync] and link the other repository`;
+      } else if (job?.error?.includes("sync_relink")) {
+        job.state = known.link.done ? "idle" : "linking";
+        delete job.error;
+        if (!known.link.done) this.launch(slug);
+      }
+      return;
+    }
+    if (job?.running) return;
+    // [sync] added: linked, as `board sync link` does, with its defaults (§12.5).
+    let record = await this.records.read(slug);
+    if (!record) {
+      const into = discoveryState(project.workflow);
+      if (into === undefined)
+        throw new Error(`${slug}'s workflow has no todo state to import into`);
+      record = {
+        version: 1,
+        repo,
+        link: { at: this.now().toISOString(), import: "open", into, done: false },
+        cursor: null,
+        tickets: {},
+        refused: [],
+      };
+      await this.records.write(slug, record);
+    }
+    this.cache.set(slug, record);
+    if (!record.link.done) this.launch(slug);
   }
 
   /** Runs (or goes on with) a project's link in the background. */
@@ -550,8 +667,25 @@ function withDefaults(sync: SyncConfig, repo: string, people: string[]): FullSyn
   };
 }
 
+/**
+ * Refuses a change of the linked repository (§14.1): 409 `sync_relink`;
+ * unlink, then link the other one.
+ */
+export function checkRelink(current: ProjectConfig, next: ProjectConfig): void {
+  if (!current.sync || !next.sync) return;
+  const was = current.sync.repo ?? defaultRepo(current);
+  const is = next.sync.repo ?? defaultRepo(next);
+  if (was?.toLowerCase() === is?.toLowerCase()) return;
+  throw new ApiError(
+    409,
+    "sync_relink",
+    `the project is linked to ${was}: unlink it, then link ${is ?? "the other repository"}`,
+    { repo: was },
+  );
+}
+
 /** The project's `repo` when it is on github.com (§14.1). */
-function defaultRepo(project: Project): string | undefined {
+function defaultRepo(project: Pick<Project, "repo">): string | undefined {
   const repo = projectGitHubRepo(project);
   return repo ? repoName(repo) : undefined;
 }
@@ -571,8 +705,11 @@ export function linkRequest(body: Record<string, unknown>): LinkRequest {
     ...(into !== undefined ? { into } : {}),
     dryRun: dry_run === true,
     confirm:
-      confirm === true ||
-      (Array.isArray(confirm) && confirm.some((c) => c === "sync" || c === "sync.repo")),
+      confirm === true
+        ? ["sync.repo", "sync.people"]
+        : Array.isArray(confirm)
+          ? confirm.filter((c): c is string => typeof c === "string")
+          : [],
   };
 }
 

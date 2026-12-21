@@ -2090,6 +2090,90 @@ export const SETTINGS = deepFreeze([
     "takes_effect": "now",
     "editable": true,
     "elevated": false
+  },
+  {
+    "setting": "sync.forge",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "github"
+    ],
+    "default": "github",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.repo",
+    "file": "project",
+    "type": "string",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "sync.direction",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "two_way",
+      "export"
+    ],
+    "default": "two_way",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.status",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "label",
+      "project",
+      "none"
+    ],
+    "default": "label",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.project",
+    "file": "project",
+    "type": "url",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.people",
+    "file": "project",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "sync.comments",
+    "file": "project",
+    "type": "boolean",
+    "default": true,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.export_closed",
+    "file": "project",
+    "type": "boolean",
+    "default": false,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
   }
 ]);
 export const SEVERITIES = deepFreeze([

@@ -179,8 +179,8 @@ export function checkEditable(
  */
 export function checkConfirmed(
   file: SettingsFile,
-  current: Pick<GlobalConfig, "agents" | "allow_public_bind">,
-  next: Pick<GlobalConfig, "agents" | "allow_public_bind">,
+  current: Pick<GlobalConfig, "agents" | "allow_public_bind"> & Pick<ProjectConfig, "sync">,
+  next: Pick<GlobalConfig, "agents" | "allow_public_bind"> & Pick<ProjectConfig, "sync">,
   confirm: readonly string[],
   lower?: GlobalConfig["agents"],
 ): void {

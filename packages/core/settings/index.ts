@@ -21,6 +21,10 @@ import {
   type ProjectConfig,
   SANDBOXES,
   SELF_NODE,
+  SYNC_DEFAULTS,
+  SYNC_DIRECTIONS,
+  SYNC_FORGES,
+  SYNC_STATUS_MODES,
   TASK_DELIVERIES,
 } from "../model/index.ts";
 
@@ -138,6 +142,20 @@ export const SETTINGS: readonly SettingInfo[] = [
     values: CLEANUP_TERMINALS,
   }),
   entry("placement.requires", "project", "string[]", [], "now"),
+  // The issue sync (§14): "now" is the project's next sync. Adding [sync]
+  // links the project; it, and a login added to people, are elevated.
+  entry("sync.forge", "project", "enum", SYNC_DEFAULTS.forge, "now", { values: SYNC_FORGES }),
+  entry("sync.repo", "project", "string", null, "now", { elevated: true }),
+  entry("sync.direction", "project", "enum", SYNC_DEFAULTS.direction, "now", {
+    values: SYNC_DIRECTIONS,
+  }),
+  entry("sync.status", "project", "enum", SYNC_DEFAULTS.status, "now", {
+    values: SYNC_STATUS_MODES,
+  }),
+  entry("sync.project", "project", "url", null, "now"),
+  entry("sync.people", "project", "string[]", [], "now", { elevated: true }),
+  entry("sync.comments", "project", "boolean", SYNC_DEFAULTS.comments, "now"),
+  entry("sync.export_closed", "project", "boolean", SYNC_DEFAULTS.export_closed, "now"),
 ];
 
 /** The schema entry of a dotted path in a file, `<name>` matching any node or profile. */
@@ -224,11 +242,19 @@ function takesEffect(file: SettingsFile, path: string[], to: unknown): TakesEffe
  */
 export function elevatedChanges(
   file: SettingsFile,
-  before: Pick<GlobalConfig, "agents" | "allow_public_bind">,
-  after: Pick<GlobalConfig, "agents" | "allow_public_bind">,
+  before: Pick<GlobalConfig, "agents" | "allow_public_bind"> & Pick<ProjectConfig, "sync">,
+  after: Pick<GlobalConfig, "agents" | "allow_public_bind"> & Pick<ProjectConfig, "sync">,
   lower: GlobalConfig["agents"] = undefined,
 ): string[] {
   const elevated: string[] = [];
+  if (file === "project" && after.sync) {
+    // Linking may publish the tickets (a public repository), and every
+    // login in people may change them from GitHub (§12.5, §14.1).
+    if (!before.sync) elevated.push("sync.repo");
+    const had = new Set((before.sync?.people ?? []).map((p) => p.toLowerCase()));
+    const added = (after.sync.people ?? []).some((p) => !had.has(p.toLowerCase()));
+    if (!before.sync || added) elevated.push("sync.people");
+  }
   if (
     file === "global" &&
     (before.allow_public_bind ?? false) !== (after.allow_public_bind ?? false)

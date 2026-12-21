@@ -65,6 +65,7 @@ import {
   UnknownTicketError,
   type WriteProblem,
 } from "../store/store.ts";
+import { checkRelink } from "../sync/service.ts";
 import { inboxItems, prunedInbox, pruneStoredInbox } from "../views/inbox.ts";
 import { ticketDetail, transitionContext } from "../views/tickets.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
@@ -132,6 +133,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
         }
         const patched = applySettingsPatch("project", current, patch);
         checkEditable("project", current, patched);
+        checkRelink(current, patched as ProjectConfig);
         const valid = validSettings(ProjectConfigSchema, patched);
         checkConfirmed("project", current, valid, write.confirm, store.global?.agents);
         next = valid;

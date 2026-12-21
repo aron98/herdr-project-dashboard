@@ -99,8 +99,9 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
   );
 }
 
+/** Links `dash`, confirming the logins in people (§12.5) unless `confirm` is given. */
 async function link(body: Record<string, unknown> = {}): Promise<Response> {
-  return call("POST", "/v1/projects/dash/sync/link", body);
+  return call("POST", "/v1/projects/dash/sync/link", { confirm: ["sync.people"], ...body });
 }
 
 async function status(): Promise<SyncStatus> {
@@ -500,12 +501,21 @@ describe("linking (§14.1)", () => {
     expect(r.status).toBe(400);
     expect((await code(r)).code).toBe("invalid_settings");
 
-    // A public repository needs confirm.
+    // The logins in people, and a public repository, need confirm (§12.5).
+    r = await link({ confirm: [] });
+    expect(r.status).toBe(409);
+    let error = (await r.json()) as { error: { code: string; details: unknown } };
+    expect(error.error).toMatchObject({
+      code: "confirmation_required",
+      details: { settings: ["sync.people"] },
+    });
     github.knownRepo("octo/dash").private = false;
     r = await link();
     expect(r.status).toBe(409);
-    expect((await code(r)).code).toBe("confirmation_required");
+    error = (await r.json()) as { error: { code: string; details: unknown } };
+    expect(error.error.details).toEqual({ settings: ["sync.repo"] });
     github.knownRepo("octo/dash").private = true;
+    expect(store.project("dash")?.sync).toBeUndefined();
 
     // The App without Issues.
     github.uninstall(7);
@@ -536,7 +546,7 @@ describe("linking (§14.1)", () => {
       { name: "Other", key_prefix: "OTH", repo: "git@github.com:octo/other.git" },
       "human",
     );
-    r = await call("POST", "/v1/projects/other/sync/link", { repo: "OCTO/dash" });
+    r = await call("POST", "/v1/projects/other/sync/link", { repo: "OCTO/dash", confirm: true });
     expect(r.status).toBe(409);
     expect((await code(r)).code).toBe("sync_repo_taken");
   });
@@ -633,5 +643,44 @@ describe("linking (§14.1)", () => {
     expect(s.error).toContain("runtime/sync/dash.json is invalid");
     expect(sync.problems().map((p) => p.path)).toEqual(["runtime/sync/dash.json"]);
     expect(await readFile(join(dir, "data/runtime/sync/dash.json"), "utf8")).toBe("{ nope");
+  });
+
+  test("[sync] added or removed in the settings links or unlinks; its repo can't change (§12.5)", async () => {
+    await setUp({ "DASH-1": [{ type: "task", title: "One", status: "todo" }] });
+    await sync.start();
+    const patch = (body: unknown) => call("PATCH", "/v1/projects/dash", body);
+
+    // Adding [sync] is elevated: it may publish the tickets, and people may change them.
+    let r = await patch({ patch: { sync: { people: ["octo"] } } });
+    expect(r.status).toBe(409);
+    expect(((await r.json()) as { error: { details: unknown } }).error.details).toEqual({
+      settings: ["sync.repo", "sync.people"],
+    });
+    r = await patch({
+      patch: { sync: { people: ["octo"] } },
+      confirm: ["sync.repo", "sync.people"],
+    });
+    expect(r.status).toBe(200);
+    for (let i = 0; i < 200 && (await status()).progress === null; i++) await Bun.sleep(5);
+    const s = await linked();
+    expect(s).toMatchObject({ linked: true, state: "idle", tickets: 1 });
+    expect(issueOf("DASH-1")?.title).toBe("One");
+
+    // A login added to people is elevated too.
+    r = await patch({ patch: { sync: { people: ["octo", "friend"] } } });
+    expect(r.status).toBe(409);
+
+    // The linked repository can't change: unlink, then link the other.
+    r = await patch({ patch: { sync: { repo: "octo/other" } } });
+    expect(r.status).toBe(409);
+    expect(((await r.json()) as { error: { code: string } }).error.code).toBe("sync_relink");
+
+    // Removing [sync] unlinks: the record goes, the ticket keeps its issue.
+    r = await patch({ patch: { sync: null } });
+    expect(r.status).toBe(200);
+    for (let i = 0; i < 100 && (await status()).tickets > 0; i++) await Bun.sleep(5);
+    expect(await status()).toMatchObject({ linked: false, state: "off", tickets: 0 });
+    await expect(readFile(join(dir, "data/runtime/sync/dash.json"))).rejects.toThrow();
+    expect(store.ticket("dash", "DASH-1")?.external).toMatchObject({ number: 1 });
   });
 });

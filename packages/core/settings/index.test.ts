@@ -20,6 +20,8 @@ describe("SETTINGS", () => {
     expect(SETTINGS.filter((s) => s.elevated).map((s) => s.setting)).toEqual([
       "allow_public_bind",
       "agents.<name>.sandbox",
+      "sync.repo",
+      "sync.people",
     ]);
   });
 
@@ -94,6 +96,14 @@ describe("elevatedChanges", () => {
       "allow_public_bind",
     ]);
     expect(elevatedChanges("global", {}, { allow_public_bind: false })).toEqual([]);
+    // Linking (§12.5): it may publish the tickets, and people may change them.
+    expect(elevatedChanges("project", {}, { sync: {} })).toEqual(["sync.repo", "sync.people"]);
+    const linked = { sync: { people: ["octo"] } };
+    expect(elevatedChanges("project", linked, { sync: { people: ["OCTO"] } })).toEqual([]);
+    expect(elevatedChanges("project", linked, { sync: { people: ["octo", "x"] } })).toEqual([
+      "sync.people",
+    ]);
+    expect(elevatedChanges("project", linked, {})).toEqual([]);
     expect(
       elevatedChanges(
         "global",
