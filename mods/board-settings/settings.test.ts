@@ -749,11 +749,15 @@ function sampleValue(entry: SettingInfo, path: string, editor: SettingsEditor): 
     case "duration":
       return "45s";
     case "url":
+      if (path === "sync.project") return "https://github.com/orgs/example/projects/1";
       return "http://homelab:7317";
     case "node":
       return path === "default_node" ? "self" : { roles: ["worker"], runtime: "gpu-box" };
     case "enum":
-      return (entry.values ?? []).find((v) => v !== now);
+      // `project` would need `sync.project` too.
+      if (path === "sync.status") return now === "none" ? "label" : "none";
+      // An enum of one value (`sync.forge`) takes it, written out.
+      return (entry.values ?? []).find((v) => v !== now) ?? entry.values?.[0];
     case "enum[]":
       return ["control", "worker", "client"];
     case "string[]":
@@ -766,6 +770,7 @@ function sampleValue(entry: SettingInfo, path: string, editor: SettingsEditor): 
       return "~/src/elsewhere";
     default:
       if (path === "repo") return "git@example.com:example/elsewhere.git";
+      if (path === "sync.repo") return "example/elsewhere";
       if (path.endsWith(".effort")) return "high";
       if (path.endsWith(".model")) return "opus";
       if (path.endsWith(".git_author")) return "Board <board@example.com>";

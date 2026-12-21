@@ -268,6 +268,9 @@ export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set([
   "--no-check",
   "--tunnel",
   "--trust",
+  "--no-comments",
+  "--export-closed",
+  "--dry-run",
 ]);
 
 /**

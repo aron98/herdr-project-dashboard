@@ -33,6 +33,7 @@ describe("the forms from the schema", () => {
       "Integrate",
       "Cleanup",
       "Placement",
+      "Issue sync",
     ]);
     expect(groups[0]?.fields.map((f) => f.setting)).toContain("key_prefix");
     expect(groups[0]?.fields.map((f) => f.setting)).not.toContain("bind");

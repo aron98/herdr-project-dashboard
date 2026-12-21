@@ -297,12 +297,25 @@ describe("the first export (§14.6)", () => {
     const body = (await missing.json()) as { error: { code: string; details: unknown } };
     expect(body.error.code).toBe("sync_unavailable");
     expect(body.error.details).toEqual({
-      missing_options: ["In progress", "Agent review", "Human review", "Done", "Cancelled"],
+      missing_options: [
+        "In progress",
+        "Agent review",
+        "Human review",
+        "Merging",
+        "Done",
+        "Cancelled",
+      ],
     });
 
     // A field with another name that has every state's option is the one used (§14.3).
     const states = ["Triage", "To do", "Refined", "In progress", "Agent review"];
-    github.issues.addField(board, "Stage", [...states, "Human review", "Done", "Cancelled"]);
+    github.issues.addField(board, "Stage", [
+      ...states,
+      "Human review",
+      "Merging",
+      "Done",
+      "Cancelled",
+    ]);
     const theirs = github.issue("acme/dash", { title: "Theirs", author: "octocat" });
     github.issues.setItem(board, theirs, "Stage", "To do");
     expect((await link(settings)).status).toBe(202);
