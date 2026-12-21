@@ -15,7 +15,7 @@
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Health } from "@herdr-board/core";
+import { type Health, healthContract } from "@herdr-board/core";
 
 import {
   canTakeRuns,
@@ -26,6 +26,7 @@ import {
 import { parseArgs, positionals } from "../args.ts";
 import { EngineClient, engineToken, engineUrl } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { healthSkew, skewMessage } from "../contract.ts";
 import { type Forward, parseTunnelService } from "../setup/files.ts";
 import { LocalHost } from "../setup/hosts.ts";
 import {
@@ -161,7 +162,11 @@ async function doctor(
   }
   const health = (await response.json()) as Health;
   add("ok", `the engine ${health.version} answers at ${url}${remote ? ` (on ${remote})` : ""}`);
-  if (health.version !== ENGINE_VERSION) {
+  const skew = healthSkew(health);
+  if (skew !== undefined) {
+    const engine = { ...healthContract(health), version: health.version };
+    add("problem", skewMessage(skew, engine, url).replace("\n", " "));
+  } else if (health.version !== ENGINE_VERSION) {
     add(
       "warning",
       `this board is version ${ENGINE_VERSION}, the engine ${health.version}; install the same version on both`,

@@ -29,7 +29,12 @@
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CONFIG_DEFAULTS, type GlobalConfig, parseGlobalConfig } from "@herdr-board/core";
+import {
+  CONFIG_DEFAULTS,
+  type GlobalConfig,
+  parseGlobalConfig,
+  versionOfOutput,
+} from "@herdr-board/core";
 import { agentCommands } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
@@ -446,7 +451,7 @@ fi
     hcVersion: f.get("hc_version") ?? "",
     boardOnPath: (f.get("board_on_path") ?? "") !== "",
     boardPath: f.get("board_path") ?? "",
-    boardVersion: f.get("board_version") ?? "",
+    boardVersion: versionOfOutput(f.get("board_version") ?? ""),
     boardError: f.get("board_error") ?? "",
     localBin: { hc: f.get("local_hc") === "yes", board: f.get("local_board") === "yes" },
     ssh: f.get("ssh") ?? "",
