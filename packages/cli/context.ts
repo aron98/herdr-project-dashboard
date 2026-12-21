@@ -42,6 +42,10 @@ export interface CliContext {
   herdrApp?: HerdrApp;
   /** `process.platform`; tests may pretend another. */
   platform?: string;
+  /** `process.arch`; tests may pretend another. */
+  arch?: string;
+  /** `process.execPath`, this board's own binary when it is compiled; tests may pretend another. */
+  execPath?: string;
   /** How long `board mods install` waits for `layout.clone`, in ms (default 5 s). */
   cloneWaitMs?: number;
   /** Runs a program on this machine (`ssh`, `scp`); tests pass a fake. */

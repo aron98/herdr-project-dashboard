@@ -930,7 +930,8 @@ capabilities = ["company-vpn", "bitbucket:company", "omac", "mail", "slack"]
   non-interactive shell there finds it on its `PATH` and whether git there
   has an identity, with how to fix either. It changes neither. Releases
   carry `board` binaries next to the engine's. A compiled `board` (a
-  release's) can't compile, so it asks for `--bin`.
+  release's) can't compile: for a worker of its own platform it copies
+  itself, and for another it asks for `--bin`.
 - Workers need to reach the control node's API. In the remote-control
   topology, that is the same private network the clients use.
 - **What a worker needs**, in sum: herdr-core, known to the control node's;
@@ -1486,7 +1487,11 @@ add` once per worker, and `board doctor` whenever something doesn't work.
 (a file, a key, a `known_hosts` entry, the config, a service) **is shown
 first and made only when the person agrees** (`--yes` agrees to all; with
 `--json`, what is shown goes to standard error). One the person declines is
-printed as what to do by hand, and the command goes on. Nothing changes
+printed as what to do by hand, and the command goes on. One that fails
+(`hc machine add`, installing `board`, a write over SSH) is printed with why
+and what to do by hand, and is left to do the same way: the command goes on
+with every step that doesn't need it, lists the steps that do as left to do,
+and exits with 1 at the end. Nothing changes
 `authorized_keys` or sshd's config without asking, and nothing changes
 sshd's config at all. Running a command again with nothing changed changes
 nothing and asks nothing.
@@ -1507,13 +1512,19 @@ without asking.
   computer (`~/.ssh/board-tunnel-engine`), adds its restricted line
   (below, with `-L` to the engine's address only) to the machine's
   `authorized_keys`, logs in once to accept the machine's host key, and
-  writes and starts a tunnel service here (below). Then it runs `board
+  writes and starts a tunnel service here (below); a login that fails
+  writes no service and leaves the tunnel to do. Without the line there
+  (declined, or its write failed) the key can't log in, so the login and
+  the service aren't offered and are left to do. A step of these that
+  fails (the login, the write of `authorized_keys` there, starting the
+  service) fails the command as above. Then it runs `board
   engine install --on <host> --bind <bind>` (§4.5), with `--url
   http://127.0.0.1:<port>` for a tunnel; not when one of the tunnel's
-  steps was declined (the install is left to do, since its `client.toml`
+  steps was declined or failed (the install is left to do, since its `client.toml`
   would name a tunnel that isn't there), and not when `client.toml` names that
   machine (at that URL) already and the engine there answers with this
-  computer's token (`board engine update` updates it).
+  computer's token (`board engine update` updates it). An install that
+  fails is left to do, and the command exits with 1.
 
 **`board nodes add <name> (--ssh <target> | --tunnel)`** adds a worker. The
 worker is the machine `--ssh` names (as SSH reaches it from here and from the
@@ -1524,9 +1535,17 @@ computer when the engine runs here.
    on the `PATH` of a non-interactive SSH shell (the line of §4.5 at the top
    of `~/.bashrc`, or `~/.zshenv` for zsh), herdr-core (a different version
    from the control node's is a warning; none stops it), `board` (as `board
-   nodes setup`, §4.3; on this computer, a compiled `board` copies itself),
-   git's identity (it asks for `Name <email>`), and what `board nodes check`
-   finds there (below), adding the agent's trust of `worktree_root`.
+   nodes setup`, §4.3; on this computer, a compiled `board` copies itself;
+   a `board` there already is kept only when it runs, `--version`, in a
+   non-interactive shell as agents run it, and one that doesn't, such as a
+   wrapper whose `bun` isn't on that `PATH`, is replaced with the person's
+   yes; after the install it runs the check again, and a `board` that
+   still doesn't run, one earlier on that `PATH`, say, is a warning and
+   left to do), git's identity (it asks for `Name <email>`; an email alone is taken
+   and its name asked for, and any other answer is said to be neither and
+   asked again, three times), and what `board nodes check` finds there
+   (below, each finding a warning, as `board doctor` says it), adding the
+   agent's trust of `worktree_root`.
 2. **With `--tunnel`** (a worker behind NAT or a VPN, which the control node
    can't reach): a key on the worker (`~/.ssh/board-tunnel-engine`); its
    restricted line in the control node's `authorized_keys`; the control
@@ -1559,10 +1578,25 @@ computer when the engine runs here.
    uses it; a `--port` in use is refused. The worker's SSH server may
    listen on `127.0.0.1` only. The control node then logs in once through
    the tunnel, accepting the worker's host key (asked for unless its
-   `known_hosts` has `[127.0.0.1]:<port>`). When one of these steps is
-   declined, the tunnel isn't complete: step 3 is skipped and left to do
+   `known_hosts` has `[127.0.0.1]:<port>`); when an earlier step was
+   declined or failed the tunnel isn't up, so that login isn't tried but
+   left to do. When one of these steps is
+   declined or fails (a login from the worker or from the control node
+   included, which fails the command: the worker isn't usable), the
+   tunnel isn't complete: step 3 is skipped and left to do
    (running `nodes add` again once the tunnel is made), since herdr-core
-   and the engine would get a worker they can't reach.
+   and the engine would get a worker they can't reach. Last, however far
+   the tunnel got, it checks that
+   sshd on the control node drops a dead session (`ClientAliveInterval`,
+   from `sshd -T` when it may, else the first value in the readable
+   `/etc/ssh/sshd_config.d/*.conf` and `/etc/ssh/sshd_config`): with none,
+   Ubuntu's default, sshd keeps a tunnel's session after its network went,
+   and with it the worker's port, so the tunnel's reconnects fail ("remote
+   port forwarding failed") until it is killed. That is a warning, with
+   the lines to add (`ClientAliveInterval 15`, `ClientAliveCountMax 4` in
+   `/etc/ssh/sshd_config.d/10-board-tunnels.conf`) left to do; a config it
+   can't read (on an Ubuntu cloud image it is root's alone) is a warning
+   too, with how to check it and the same lines left to do.
 3. **The control node:** `hc machine add --name <name> <target>` (`<target>`
    is `--ssh`, or `<user>@127.0.0.1:<port>` through a tunnel); a machine of
    that name with another target (its `--ssh` one, before a tunnel; a
@@ -1576,14 +1610,20 @@ computer when the engine runs here.
    a herdr-core once: when it refuses the new target as the one it knows
    under `<name>` already (`already_added`), the old machine is removed
    first and the new target added, and the old one added back if that
-   fails. Through a
-   tunnel whose login from the control node failed, it isn't replaced, and
-   is left to do. One reached through `--via` is kept; and the worker's
+   fails. One reached through `--via` is kept. When herdr-core couldn't add
+   or replace the machine, the config and the restart are left to do with
+   it. Then the worker's
    section appended to its config: `[nodes.<name>]` with `roles =
    ["worker"]`, `runtime = "<name>"` and, through a tunnel, `engine_url =
    "http://127.0.0.1:<api port>"`. A config that declares no control node
    gets `[nodes.self]` with its default roles too (`["control", "worker"]`),
-   since a config with nodes must name it (§12.1); the result is checked as
+   since a config with nodes must name it (§12.1); it asks first whether
+   the control node takes agent runs too (`worker`, the default, also
+   without an answer or with `--yes`, which says how to make it the engine
+   only by hand) or runs the engine only (`control`:
+   `roles = ["control"]`, and the top-level `default_node` set to this
+   worker), since a server meant for the engine alone isn't ready to be a
+   worker (it has no `board`). The result is checked as
    the engine would check it before it is written. A `[nodes.<name>]` that
    is there already is kept when it says what this run would write;
    otherwise the command shows it and what it would become (`"worker"`

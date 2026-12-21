@@ -14,6 +14,22 @@ import { ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 
+/**
+ * ssh: logs; a login with a key (`-i`) is refused, as sshd refuses it, unless
+ * the key is in `~/.ssh/authorized_keys` on the machine (`homelab`, here).
+ */
+const SSH = `#!/bin/sh
+echo "$*" >> "$HOME/.ssh-log"
+key=""; prev=""
+for a in "$@"; do [ "$prev" = "-i" ] && key="$a"; prev="$a"; done
+if [ -n "$key" ]; then
+  blob=$(cut -d' ' -f2 "$key.pub" 2>/dev/null)
+  if [ -z "$blob" ] || ! grep -qF "$blob" "$HOME/homelab/.ssh/authorized_keys" 2>/dev/null; then
+    echo "dev@homelab: Permission denied (publickey)." >&2; exit 255
+  fi
+fi
+`;
+
 let home: string;
 let node: string;
 let fakeBin: string;
@@ -28,8 +44,11 @@ beforeEach(async () => {
   configDir = join(home, ".config", "herdr-board");
   await mkdir(fakeBin, { recursive: true });
   await mkdir(node, { recursive: true });
-  for (const name of ["ssh", "systemctl"]) {
-    await writeFile(join(fakeBin, name), `#!/bin/sh\necho "$*" >> "$HOME/.${name}-log"\n`);
+  for (const [name, text] of [
+    ["ssh", SSH],
+    ["systemctl", '#!/bin/sh\necho "$*" >> "$HOME/.systemctl-log"\n'],
+  ] as const) {
+    await writeFile(join(fakeBin, name), text);
     await chmod(join(fakeBin, name), 0o755);
   }
   runtime = new FakeRuntime();
@@ -247,6 +266,92 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(await read(join(home, ".ssh-log"))).toBe("");
     expect(await read(join(node, ".ssh", "authorized_keys"))).toBe("");
     expect(t.out).toContain('ssh-keygen -t ed25519 -N "" -C "board-tunnel client"');
+  });
+
+  test("a first login that fails writes no unit, leaves the tunnel and the install to do, and exits 1", async () => {
+    await writeFile(
+      join(fakeBin, "ssh"),
+      '#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: connect to host homelab port 22: Connection timed out" >&2\nexit 255\n',
+    );
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"]);
+    expect(t.code).toBe(1);
+    expect(t.asked).not.toContain("Install the engine on homelab?");
+    expect(
+      await Bun.file(
+        join(home, ".config", "systemd", "user", "board-tunnel-engine.service"),
+      ).exists(),
+    ).toBe(false);
+    expect(await read(join(home, ".systemctl-log"))).toBe("");
+    expect(t.out).toContain(
+      "Failed: this machine can't log in to homelab with the tunnel's key (ssh: connect to host homelab port 22: Connection timed out), so the tunnel's service isn't written.",
+    );
+    expect(t.out).toContain("The tunnel isn't complete, so the engine isn't installed yet");
+    expect(t.out).toContain("2 step(s) left to do by hand (1 of them failed) (above).");
+  });
+
+  test("a write of authorized_keys there that fails is said with why, left to do, and the run goes on", async () => {
+    // ~/.ssh on the machine is a file: its authorized_keys can't be written.
+    await writeFile(join(node, ".ssh"), "not a folder\n");
+    // An rm -f that succeeds on a path under a file, as GNU rm does (BSD rm
+    // fails): the write must fail on its own, not by its last command.
+    await writeFile(join(fakeBin, "rm"), '#!/bin/sh\n/bin/rm "$@" 2>/dev/null\nexit 0\n');
+    await chmod(join(fakeBin, "rm"), 0o755);
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"]);
+    expect(t.code).toBe(1);
+    expect(t.out).toContain("Failed: changing ~/.ssh/authorized_keys on homelab:");
+    expect(t.out).toContain(
+      "add this line to ~/.ssh/authorized_keys on homelab: restrict,port-forwarding,",
+    );
+    // Without the line the tunnel's key can't log in: no first login is
+    // tried (which would fail too, and count the one failure twice).
+    expect(t.asked).not.toContain("Log in once, write it and start the tunnel?");
+    expect(await read(join(home, ".ssh-log"))).toBe("");
+    expect(t.out).toContain("they need its key's line on homelab first");
+    // The install needs a tunnel that is all there.
+    expect(t.asked).not.toContain("Install the engine on homelab?");
+    expect(t.out).toContain("The tunnel isn't complete, so the engine isn't installed yet");
+    expect(t.out).toContain("2 step(s) left to do by hand (1 of them failed) (above).");
+  });
+
+  test("the line in authorized_keys there declined: no login is tried, and a decline exits 0", async () => {
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      ask: (q) => !q.startsWith("Add it to ~/.ssh/authorized_keys"),
+    });
+    expect(t.code).toBe(0);
+    expect(t.asked).toContain("Add it to ~/.ssh/authorized_keys on homelab?");
+    expect(t.asked).not.toContain("Log in once, write it and start the tunnel?");
+    expect(await read(join(home, ".ssh-log"))).toBe("");
+    expect(t.out).not.toContain("Failed:");
+    expect(t.out).toContain("they need its key's line on homelab first");
+    expect(t.out).toContain("The tunnel isn't complete, so the engine isn't installed yet");
+    expect(t.out).toMatch(/\d+ step\(s\) left to do by hand \(above\)\./);
+  });
+
+  test("a tunnel service that fails to start is said with why, left to do, and the install isn't offered", async () => {
+    await writeFile(
+      join(fakeBin, "systemctl"),
+      '#!/bin/sh\necho "Failed to connect to bus: No medium found" >&2\nexit 1\n',
+    );
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"]);
+    expect(t.code).toBe(1);
+    expect(t.out).toContain("Failed: writing and starting the tunnel's service:");
+    expect(t.out).toContain("Failed to connect to bus");
+    expect(t.out).not.toContain("The tunnel runs:");
+    expect(t.asked).not.toContain("Install the engine on homelab?");
+    expect(t.out).toContain("2 step(s) left to do by hand (1 of them failed) (above).");
+  });
+
+  test("an engine install that fails is said with why, left to do, and exits 1", async () => {
+    const missing = join(home, "no-such-engine");
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel", "--bin", missing]);
+    expect(t.code).toBe(1);
+    expect(t.asked).toContain("Install the engine on homelab?");
+    expect(t.out).toContain("Failed: installing the engine on homelab:");
+    expect(t.out).toContain(
+      `board engine install --on homelab --bind 127.0.0.1:7317 --url http://127.0.0.1:7317 --bin ${missing}`,
+    );
+    expect(t.out).toContain("Next, add each worker");
+    expect(t.out).toContain("1 step(s) left to do by hand (1 of them failed) (above).");
   });
 
   test("key declined: the engine install isn't offered, and is left to do", async () => {
