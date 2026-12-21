@@ -1530,12 +1530,15 @@ without asking.
   computer (`~/.ssh/board-tunnel-engine`), adds its restricted line
   (below, with `-L` to the engine's address only) to the machine's
   `authorized_keys`, logs in once to accept the machine's host key, and
-  writes and starts a tunnel service here (below); a login that fails
-  writes no service and leaves the tunnel to do. Without the line there
-  (declined, or its write failed) the key can't log in, so the login and
-  the service aren't offered and are left to do. A step of these that
-  fails (the login, the write of `authorized_keys` there, starting the
-  service) fails the command as above. Then it runs `board
+  writes and starts a tunnel service here (below). That login checks the
+  route: only when it works is the service written; when it fails, the
+  command says why, the service isn't written and the tunnel is left to do
+  (running `board setup` again once ssh here reaches the machine with the
+  tunnel's key). Without the line there (declined, or its write failed) the
+  key can't log in, so the login and the service aren't offered and are
+  left to do. A step of these that fails (the login, the write of
+  `authorized_keys` there, starting the service) fails the command as
+  above. Then it runs `board
   engine install --on <host> --bind <bind>` (§4.5), with `--url
   http://127.0.0.1:<port>` for a tunnel; not when one of the tunnel's
   steps was declined or failed (the install is left to do, since its `client.toml`
@@ -1652,16 +1655,69 @@ computer when the engine runs here.
    an engine here is restarted by hand.
 
 **Tunnel services** run `ssh -N` with the tunnel's key only, `BatchMode`,
-`ExitOnForwardFailure` and keep-alives (a dead connection ends within about
-90 s), every forward with an explicit `127.0.0.1`. On Linux they are systemd
-user units (`~/.config/systemd/user/board-tunnel-<id>.service`, restarted 10 s
-after they end, without limit; a worker needs lingering to keep one up while
-nobody is logged in); on macOS launchd agents (`dev.herdr.board-tunnel.<id>`,
-kept alive, at login). The service manager restarts the tunnel, so no
-`autossh` is needed. A `ProxyCommand` in `~/.ssh/config` (such as AWS SSM's)
-works: the service's `PATH` has `~/.local/bin`, `/usr/local/bin` and, on
-macOS, `/opt/homebrew/bin`. A computer that is both a client and a worker has
-one tunnel: the worker's, which forwards the engine too.
+`ExitOnForwardFailure`, a 20 s `ConnectTimeout` and keep-alives every 15 s
+(a dead connection ends within about 45 s), every forward with an explicit
+`127.0.0.1`. `ConnectTimeout` ends a try that gets no answer until the
+server's banner; after the banner, ssh ends any read that waits longer than
+the keep-alives allow (15 s × 3) from the start of the connection, so a
+proxy that stalls during key exchange or the login ends a try within 45 s
+too. A try therefore never hangs for good, whatever the proxy does: the
+service relies on these two bounds of ssh's and on the service manager, not
+on the proxy's own timeouts. The logins guided setup tries along a route
+(below) end after 60 s at the latest. On Linux they are systemd user units
+(`~/.config/systemd/user/board-tunnel-<id>.service`, restarted 10 s after
+they end, without limit; a worker needs lingering to keep one up while nobody
+is logged in); on macOS launchd agents (`dev.herdr.board-tunnel.<id>`, kept
+alive, at login, started again 10 s after they end, `ThrottleInterval`). The
+service manager restarts the tunnel at that fixed interval, never backing off,
+so no `autossh` is needed, and a tunnel comes back by itself within about a
+minute after sleep, a network change or a proxy that failed for a while. A
+`ProxyCommand` in `~/.ssh/config` (such as AWS SSM's) works: the service's
+`PATH` has `~/.local/bin`, `/usr/local/bin` and, on macOS,
+`/opt/homebrew/bin`. A computer that is both a client and a worker has one
+tunnel: the worker's, which forwards the engine too.
+
+A tunnel service the board didn't write (a launchd agent or systemd user unit
+in the home folder that runs `ssh` or `autossh` with forwards, such as one
+made by hand before guided setup) that forwards one of the ports the board's
+tunnel needs would keep it from listening; `autossh` also waits longer and
+longer between tries, so one can stay down long after the network is back.
+Its command line is read as its service manager reads it: a systemd user
+unit's (in `~/.config/systemd/user` or `~/.local/share/systemd/user`) first
+`ExecStart=` in `[Service]`, continued over lines that end in `\`, with its
+quotes and the variables of its `Environment=` lines; a launchd agent's
+`ProgramArguments` (with `Program` as the program, when it names one; a
+binary plist is turned into XML first); and a command it runs through
+`sh -c`. Its forwards are `-L`, `-R` and `-D`, alone or in a cluster of
+flags (`-fNL`), and `-o LocalForward`, `RemoteForward` or `DynamicForward`;
+one to a Unix socket listens on its port, one that listens on a socket has
+none. Not seen, so such a service isn't found: forwards it takes from
+`~/.ssh/config` or a file given with `-F` (under the `Host` it names),
+variables from `EnvironmentFile=`, an `ExecStart=` from a drop-in,
+template units (`name@.service`), and services outside the home folder
+(`/etc/systemd/system`, `/Library/LaunchDaemons`), which only root can stop.
+The board's tunnel then keeps failing to listen, which `board doctor`
+reports.
+`board setup` and `board nodes add` show such a service, its state and the
+ports, and with the person's yes replace it (with several, each is asked
+first, and none is stopped unless every one is accepted): they stop it
+(`launchctl bootout`, or `systemctl --user disable --now`), move its file to
+`~/.config/herdr-board/replaced/` (from where it can be put back), and then
+write or restart theirs. They do so only once the board's route is known to
+work, so the worker is never left without either; this holds on every run,
+also when the board's service is written already and kept: a login with the
+tunnel's key along the route its service uses (its host and `ProxyCommand`)
+comes first, and when it fails (ssh's own failure, or no answer within its
+time), the hand-made service is kept and not offered, and the board's isn't
+written or changed (left to do). Declined, the board's service isn't written
+(or, already written, can't listen while the other runs, which they say) and
+the tunnel isn't complete (left to do, as above). Other services, and ones on
+other ports, are left alone. When the services can't be listed (the scan
+fails), the board's service isn't written or restarted next to one it
+couldn't see: they say why, and it is left to do; `board doctor` warns. A worker's tunnel that an older
+`board nodes add` wrote on a computer that is a client too, and that
+`board setup` keeps, is rewritten with today's ssh options (the same tunnel)
+with the person's yes, once its route works; declined, it is left to do.
 
 **Restricted keys:** a tunnel key's line in `authorized_keys` is
 `restrict,port-forwarding,permitopen="<engine address>",permitlisten="127.0.0.1:<port>",command="/bin/false"`:
@@ -1694,7 +1750,11 @@ holds no run back. The same check reads the worker's clock; one more than
 **`board doctor`** checks from this computer and prints one line per finding
 (`✓`, `!` a warning, `✗` a problem), exiting with 1 when there is a problem:
 `client.toml` naming `localhost` (a tunnel key permits `127.0.0.1`), each
-tunnel service here (running or not, and where to look), the token, whether
+tunnel service here (up; just started, a warning; not running; or failing:
+ended with an error and waiting to be restarted, or given up on; with its
+restarts and last exit, the command that shows why, and the one that
+restarts it), each tunnel service made by hand that forwards one of the
+board's own ports (below), the token, whether
 the engine answers (if not: where it runs, and that the tunnel or the
 engine is the thing to look at), its version against this `board`'s, this
 computer's clock against the engine's (its `Date` header), and every node,
@@ -1709,6 +1769,29 @@ line counts the nodes with problems, the App's problems (when the engine
 checks it) and the warnings of both; with `--json` it prints the findings
 and the engine's answer about the nodes. A node that is unreachable or not
 ready is a problem. It changes nothing.
+
+A tunnel service's process runs while ssh still connects (up to its 20 s
+`ConnectTimeout`, longer behind a proxy), and one that keeps failing runs for
+most of each try, so doctor calls a running tunnel up only once its process
+(`ps`'s elapsed time, from `MainPID` or launchd's `pid`) has run for a
+minute; before that it is a warning that it just started and may still be
+connecting, to check again in a minute. The board's ports, for a tunnel
+service made by hand, are those of the board's tunnel services here, and the
+engine's port when `client.toml`'s URL is on this computer; a hand-made
+tunnel on other ports isn't reported. When one of the board's tunnel
+services forwards the same ports, the hand-made one is never to be started:
+while it runs, a warning that one of the two can't listen, with the command
+that removes it (stops it and moves its file to
+`~/.config/herdr-board/replaced/`, as `board setup` does); while it doesn't
+run (stopped, not loaded, or failing because the board's holds the port), a
+warning that it is a leftover file, with the same command. When none does
+(the engine's port only), it may be this computer's way to the engine: a
+warning while it runs, with the command that restarts it if it is stuck and
+that `board setup` or `board nodes add` replace it, since an `autossh` one
+can stay down after sleep; a problem when it keeps failing, with the command
+that restarts it; and when it is stopped or not loaded, a warning with the
+command that starts it should the engine not answer, and otherwise the one
+that removes it.
 
 ---
 
