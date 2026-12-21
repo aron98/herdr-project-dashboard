@@ -1402,14 +1402,19 @@ else by a request would do harm, so the switch waits for the bridge instead
 | Client's contract | CLI | Mods | Web board |
 |---|---|---|---|
 | Within `min_contract`…`contract` | Works; `board engine status` shows both versions | Work | Served by the engine, so always matching |
-| Below `min_contract` (client too old) | Every command but `board engine status`, `board engine update` and `--version` is refused (`contract_mismatch`); it says its version, the engine's, and how to update it (a release's `board`, or a build from the checkout) | Stop calling the engine; the pulse's Inbox row says the mods are too old and to run `board mods install` | n/a |
+| Below `min_contract` (client too old) | Every command but `board engine status`, `board engine update` and `--version` is refused (`contract_mismatch`); it says its version, the engine's, and how to update it (a release's `board`, or a build from the checkout) | Stop calling the engine; the pulse's Inbox row says the mods are too old and to run `board mods install` from a checkout of the engine's version | n/a |
 | Above `contract` (engine too old) | Refused the same way; it says the engine is older and to run `board engine update` | The pulse says the engine is older than the mods | n/a |
 
 A client of a matching contract that uses something a newer engine added
 gets that endpoint's 404 and says the engine is older than it (by
 version). `board mods install` installs the mods of the engine's version
 from that release's `board-mods.tar.gz`, verified as above, when the
-checkout's mods (or `--from`) don't match the engine's contract. A web page
+checkout's mods (or `--from`) don't match the engine's contract. That
+download comes with M13.3 (D132); until then `board mods install` refuses
+mods of a contract the engine doesn't serve, installs nothing, says which
+side is older, and says to update the engine (`board engine update`, when
+the engine is the older side) or the checkout to the engine's version and
+run `board mods install` from it. A web page
 left open across an update reloads itself when its WebSocket reconnects to
 an engine of another version. A worker whose `board` speaks a contract
 outside the engine's range is not ready (§4.3), since its runs couldn't

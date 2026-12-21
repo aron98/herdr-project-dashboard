@@ -801,8 +801,9 @@ describe("the engine's contract (§4.6)", () => {
     expect(run.err[0]).toContain(
       `the mods in ${modsDir} (contract 1) are older than the engine at http://127.0.0.1:7317 (version 0.20.0, contract 2–3) serves`,
     );
-    expect(run.err[0]).toContain("releases/tag/v0.20.0");
-    expect(run.err[0]).toContain("board mods install --from");
+    // No download by hand: until M13.3, a checkout of the engine's version (D132).
+    expect(run.err[0]).toContain("run board mods install from a checkout of v0.20.0");
+    expect(run.err[0]).not.toContain("board-mods.tar.gz");
     // Nothing was installed.
     expect(existsSync(join(appHome, "mods", "board-pulse"))).toBe(false);
     expect(calls).toEqual([]);
@@ -819,6 +820,7 @@ describe("the engine's contract (§4.6)", () => {
     const out = JSON.parse(run.out[0] as string);
     expect(out.problems[0]).toContain("is older than the mods");
     expect(out.problems[0]).toContain("board engine update");
+    expect(out.problems[0]).toContain("from a checkout of v0.13.0");
   });
 
   test("this checkout's mods speak this source's contract", async () => {

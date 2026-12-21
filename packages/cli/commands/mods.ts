@@ -15,7 +15,6 @@ import { expandHome } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { EngineClient } from "../client.ts";
 import type { CliContext } from "../context.ts";
-import { RELEASES_URL } from "../contract.ts";
 import { type HerdrApp, installMods, type ModsOptions, uninstallMods } from "../mods/install.ts";
 
 export const MODS_USAGE = `Usage: board mods install | uninstall [options]
@@ -173,11 +172,10 @@ async function contractRefusal(modsDir: string, context: CliContext): Promise<st
   const skew = contractSkew(mods, range);
   if (skew === undefined) return undefined;
   const engine = `the engine at ${url} (version ${health.version}, contract ${describeContractRange(range)})`;
-  const matching =
-    `install the mods of ${health.version}: download board-mods.tar.gz from ` +
-    `${RELEASES_URL}/tag/v${health.version}, unpack it and run board mods install --from <that folder>, ` +
-    `or run board mods install from a checkout of v${health.version}`;
+  // Until M13.3 adds the verified download of a release's mods, a checkout
+  // of the engine's version is where matching mods come from (D132).
+  const matching = `run board mods install from a checkout of v${health.version}`;
   return skew === "client_old"
-    ? `the mods in ${modsDir} (contract ${mods}) are older than ${engine} serves; ${matching}`
+    ? `the mods in ${modsDir} (contract ${mods}) are older than ${engine} serves; update the checkout: ${matching}`
     : `${engine} is older than the mods in ${modsDir} (contract ${mods}); update the engine with board engine update, or ${matching}`;
 }
