@@ -3,6 +3,7 @@ export * from "./accounts.ts";
 export * from "./api.ts";
 export * from "./common.ts";
 export * from "./config.ts";
+export * from "./contract-mismatch.ts";
 export * from "./draft.ts";
 export * from "./harness.ts";
 export * from "./inbox.ts";

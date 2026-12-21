@@ -15,7 +15,8 @@
  * over only once an attach has stayed up for `STABLE_MS`, so an engine that
  * attaches and drops at once isn't asked again every second.
  */
-import { type AttachReady, BOARD_CONTRACT } from "@herdr-board/core";
+import type { AttachReady } from "@herdr-board/core";
+import { BOARD_CONTRACT } from "@herdr-board/core/version";
 import { backoff, CLOSE_POLICY, STABLE_MS } from "./feed.ts";
 
 /**

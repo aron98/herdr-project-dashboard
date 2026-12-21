@@ -3,9 +3,12 @@
  * sends and the engine checks, and what a client says when the engine speaks
  * another one. Shared by the engine, the CLI, the web board, the
  * `board-bridge` sidecar and (as constants in `contract.js`) the mods.
+ *
+ * No zod here: the web board imports this module (as
+ * `@herdr-board/core/version`), and zod probes `new Function` when it parses,
+ * which the web board's Content-Security-Policy refuses. The schema of a
+ * refusal's details is in `contract-mismatch.ts`.
  */
-import { z } from "zod";
-
 /**
  * The contract this source speaks: raised with every change of the API that
  * breaks a client. Changes that only add (a field, an endpoint) keep it.
@@ -26,15 +29,6 @@ export const WS_CLOSE_CONTRACT = 4426;
 
 /** The error code of a refusal for the contract (§4.6). */
 export const CONTRACT_MISMATCH = "contract_mismatch";
-
-/** The details of a 409 `contract_mismatch` (§4.6). */
-export const ContractMismatchDetailsSchema = z.object({
-  client_contract: z.int(),
-  contract: z.int(),
-  min_contract: z.int(),
-  version: z.string(),
-});
-export type ContractMismatchDetails = z.infer<typeof ContractMismatchDetailsSchema>;
 
 /** The contracts an engine serves: `min_contract`…`contract`. */
 export interface ContractRange {

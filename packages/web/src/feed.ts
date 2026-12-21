@@ -18,7 +18,8 @@
  * {@link STABLE_MS}, so an engine that accepts and drops at once isn't asked
  * again every second.
  */
-import { BOARD_CONTRACT, type ChangeBatch, WS_CLOSE_CONTRACT } from "@herdr-board/core";
+import type { ChangeBatch } from "@herdr-board/core";
+import { BOARD_CONTRACT, WS_CLOSE_CONTRACT } from "@herdr-board/core/version";
 
 export const FEED_PATH = "/v1/events/ws";
 

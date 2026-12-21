@@ -7,7 +7,7 @@
  * so an engine that changed between serving the page and its first feed
  * connection is noticed too.
  */
-import { BOARD_CONTRACT, CONTRACT_HEADER } from "@herdr-board/core";
+import { BOARD_CONTRACT, CONTRACT_HEADER } from "@herdr-board/core/version";
 
 /** The header every request names the page's contract in. */
 export const CONTRACT_HEADERS: Readonly<Record<string, string>> = Object.freeze({
