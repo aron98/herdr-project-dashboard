@@ -353,12 +353,13 @@ export class GitHubApp {
   /**
    * A GraphQL call on `repo`'s installation (`POST /graphql`), with the
    * engine's own token or `token`. Answers `data`; errors throw a
-   * {@link GitHubError} with GitHub's messages (status 422).
+   * {@link GitHubError} with GitHub's messages (404 for `NOT_FOUND`, 403 for
+   * `FORBIDDEN`, otherwise 422).
    */
   async graphql<T = Record<string, unknown>>(
     repo: GitHubRepo,
     query: string,
-    variables: Record<string, unknown>,
+    variables: Record<string, unknown> = {},
     token?: string,
   ): Promise<T> {
     const response = await this.call(
@@ -383,9 +384,29 @@ export class GitHubApp {
           graphqlWaitUntil(body.data?.rateLimit?.resetAt, response.headers, this.now()),
         );
       }
-      throw new GitHubError(`GitHub answered: ${message}`, 422);
+      const status = body.errors.some((e) => e.type === "NOT_FOUND")
+        ? 404
+        : body.errors.some((e) => e.type === "FORBIDDEN")
+          ? 403
+          : 422;
+      throw new GitHubError(`GitHub answered: ${message}`, status);
     }
     return (body.data ?? {}) as T;
+  }
+
+  /**
+   * {@link request}, also answering the next page's path from the `Link`
+   * header, for GitHub's paged lists.
+   */
+  async requestPage<T = unknown>(
+    repo: GitHubRepo,
+    path: string,
+  ): Promise<{ body: T; next: string | undefined }> {
+    const token = await this.token(repo);
+    const response = await this.call("GET", path, token, undefined, "token");
+    const next = nextPage(response.headers.get("link"), this.apiUrl);
+    const body = (await this.answer(response, `GET ${path}`)) as T;
+    return { body, next };
   }
 
   private async call(
@@ -480,6 +501,16 @@ function labelOf(name: string): string {
   return (
     [...REQUIRED_PERMISSIONS, ...OPTIONAL_PERMISSIONS].find((p) => p.name === name)?.label ?? name
   );
+}
+
+/** The path of a `Link` header's `rel="next"` page, under the API's URL. */
+function nextPage(link: string | null, apiUrl: string): string | undefined {
+  const match = /<([^>]+)>;\s*rel="next"/.exec(link ?? "");
+  if (!match) return undefined;
+  const url = match[1] as string;
+  return url.startsWith(apiUrl)
+    ? url.slice(apiUrl.length)
+    : new URL(url).pathname + new URL(url).search;
 }
 
 function base64url(data: string | Buffer): string {
