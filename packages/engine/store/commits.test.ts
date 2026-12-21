@@ -245,5 +245,8 @@ describe("commit messages", () => {
     expect(isAuthor("manual")).toBe(true);
     expect(isAuthor("agent:")).toBe(false);
     expect(isAuthor("robot")).toBe(false);
+    expect(isAuthor("github:octocat")).toBe(true);
+    expect(isAuthor("github:board-app[bot]")).toBe(true);
+    expect(isAuthor("github:")).toBe(false);
   });
 });

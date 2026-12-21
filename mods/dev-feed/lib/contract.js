@@ -71,6 +71,19 @@
  */
 
 /**
+ * @typedef {object} BoardBase
+ * @property {string} title
+ * @property {string} body
+ * @property {TicketType} type
+ * @property {Array<string>} labels
+ * @property {Priority} priority
+ * @property {Risk | null} risk
+ * @property {Id} status
+ * @property {TicketKey | null} parent
+ * @property {Array<TicketKey>} depends_on
+ */
+
+/**
  * @typedef {Array<Capability>} Capabilities
  */
 
@@ -226,7 +239,8 @@
 /**
  * @typedef {object} ExternalRef
  * @property {string} adapter
- * @property {string | number} id
+ * @property {RepoName} repo
+ * @property {number} number
  * @property {string} [url]
  */
 
@@ -258,6 +272,30 @@
  * @property {string} private_key_file
  * @property {string} [person_token_file]
  * @property {Duration} [poll_interval]
+ */
+
+/**
+ * @typedef {string} GitHubLogin
+ */
+
+/**
+ * @typedef {object} GitHubOnly
+ * @property {"parent" | "blocked_by"} relation
+ * @property {number} issue
+ * @property {string} reason
+ */
+
+/**
+ * @typedef {object} GitHubSide
+ * @property {string} [title]
+ * @property {string} [body]
+ * @property {Array<string>} [labels]
+ * @property {Array<string>} [type]
+ * @property {Array<string>} [priority]
+ * @property {Array<string>} [risk]
+ * @property {Array<string>} [status]
+ * @property {number | null} [parent]
+ * @property {Array<number>} [depends_on]
  */
 
 /**
@@ -478,6 +516,7 @@
  * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
+ * @property {SyncConfig} [sync]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
  * @property {Duration} [stop_grace]
@@ -501,6 +540,7 @@
  * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
+ * @property {SyncConfig} [sync]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
  * @property {Duration} [stop_grace]
@@ -542,6 +582,17 @@
 
 /**
  * @typedef {"blocked" | "needs_you" | "working" | "idle"} PulseState
+ */
+
+/**
+ * @typedef {object} RefusedMatch
+ * @property {TicketKey} ticket
+ * @property {Array<number>} issues
+ * @property {string} reason
+ */
+
+/**
+ * @typedef {string} RepoName
  */
 
 /**
@@ -705,6 +756,28 @@
  */
 
 /**
+ * @typedef {object} SyncConfig
+ * @property {"github"} [forge]
+ * @property {RepoName} [repo]
+ * @property {"two_way" | "export"} [direction]
+ * @property {"label" | "project" | "none"} [status]
+ * @property {string} [project]
+ * @property {Array<GitHubLogin>} [people]
+ * @property {boolean} [comments]
+ * @property {boolean} [export_closed]
+ */
+
+/**
+ * @typedef {object} SyncRecord
+ * @property {1} version
+ * @property {RepoName} repo
+ * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean }} link
+ * @property {DateTime | null} cursor
+ * @property {Partial<Record<TicketKey, TicketBase>>} tickets
+ * @property {Array<RefusedMatch>} refused
+ */
+
+/**
  * @typedef {"argv" | "send"} TaskDelivery
  */
 
@@ -728,6 +801,20 @@
  * @property {DateTime} created
  * @property {DateTime} updated
  * @property {string} body
+ */
+
+/**
+ * @typedef {object} TicketBase
+ * @property {number} issue
+ * @property {DateTime | null} updated_at
+ * @property {DateTime} synced_at
+ * @property {BoardBase} board
+ * @property {GitHubSide} github
+ * @property {Array<string>} left
+ * @property {Array<string>} conflicts
+ * @property {Array<GitHubOnly>} github_only
+ * @property {Array<string>} outside
+ * @property {boolean} [worked_out]
  */
 
 /**
@@ -1255,6 +1342,7 @@ export const FINISHED_RUN_STATES = deepFreeze([
   "stopped",
   "cancelled"
 ]);
+export const GITHUB_ORG_PROJECT = /^https:\/\/github\.com\/orgs\/([A-Za-z0-9-]+)\/projects\/([1-9][0-9]*)\/?$/;
 export const GUARDS = deepFreeze([
   "deps_done",
   "not_before_passed",
@@ -2018,6 +2106,45 @@ export const STATE_CATEGORIES = deepFreeze([
   "review",
   "done",
   "cancelled"
+]);
+export const SYNCED_FIELDS = deepFreeze([
+  "title",
+  "body",
+  "type",
+  "labels",
+  "priority",
+  "risk",
+  "status"
+]);
+export const SYNC_DEFAULTS = deepFreeze({
+  "forge": "github",
+  "direction": "two_way",
+  "status": "label",
+  "comments": true,
+  "export_closed": false
+});
+export const SYNC_DIRECTIONS = deepFreeze([
+  "two_way",
+  "export"
+]);
+export const SYNC_FORGES = deepFreeze([
+  "github"
+]);
+export const SYNC_IMPORTS = deepFreeze([
+  "open",
+  "all",
+  "none"
+]);
+export const SYNC_LABEL_PREFIXES = deepFreeze({
+  "type": "type:",
+  "priority": "priority:",
+  "risk": "risk:",
+  "status": "status:"
+});
+export const SYNC_STATUS_MODES = deepFreeze([
+  "label",
+  "project",
+  "none"
 ]);
 export const TAKES_EFFECT_TEXT = deepFreeze({
   "now": "Takes effect at once.",

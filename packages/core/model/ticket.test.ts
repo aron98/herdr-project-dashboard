@@ -91,6 +91,8 @@ describe("ticket front matter", () => {
     ["created", "2026-11-29"],
     ["updated", "yesterday"],
     ["external", { id: 1 }],
+    ["external", { adapter: "github", repo: "octo", number: 1 }],
+    ["external", { adapter: "github", repo: "octo/repo", number: 0 }],
   ])("rejects %s = %j", (field, value) => {
     expect(fields({ ...minimal, [field]: value })).toContain(field);
   });

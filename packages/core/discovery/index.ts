@@ -161,6 +161,18 @@ function commentsSection(lines: readonly string[]): {
 }
 
 /**
+ * A ticket's body without its `## Comments` section (§9.2): what an issue's
+ * body mirrors (§14.3). Text after the section (a later heading) stays.
+ */
+export function withoutCommentsSection(body: string): string {
+  const lines = body.split("\n");
+  const section = commentsSection(lines);
+  if (section.comments === undefined) return body;
+  const kept = [...lines.slice(0, section.comments), ...lines.slice(section.end)];
+  return kept.join("\n").replace(/\n+$/, body.endsWith("\n") ? "\n" : "");
+}
+
+/**
  * A ticket's body with a probable duplicate added as a comment (§9.2): an
  * entry at the end of its `## Comments` section, which is added at the end
  * of the body if the body has none. A heading inside a fenced code block
