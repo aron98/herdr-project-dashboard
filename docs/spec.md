@@ -1912,7 +1912,8 @@ Rules:
   `reason`. A bare name (`permissions: [registries]`, as a hand edit may
   write it) is asked by `human`. A name the config doesn't define makes the
   ticket's runs wait with the reason "unknown permission set", and the
-  engine's status names the ticket. A run token never grants a set and
+  engine's status names the ticket while it is in a state that isn't
+  `done` or `cancelled`. A run token never grants a set and
   never removes a request. It may set the field on a ticket it discovers
   (§9.2), and add requests to its own ticket only through
   `POST /v1/tickets/:key/permissions/request` (§7.12); it can't otherwise
@@ -2404,7 +2405,10 @@ A ticket is **ready** for an implementation run when all of these hold:
 3. `agent` isn't `never`.
 4. It has no unfinished run.
 5. Every permission set it asks for is pre-approved by its project, or
-   the person approved it for the ticket's next run (§7.12).
+   the person approved it for the ticket's next run (§7.12). The engine
+   checks this again as the run moves the ticket: a set asked for since the
+   run was planned that isn't pre-approved cancels the start, and the
+   ticket waits for it, so no run starts without a set its ticket asks for.
 
 The dispatcher runs whenever something relevant changes (a ticket, a run, a
 schedule) and at least every 30 seconds.
@@ -3573,10 +3577,13 @@ the board's folders (its config folder, `~/.herdr-board` with its clones
 and the worktree root, the data folder) or a clone's git folder is refused
 as well, and a `write` entry inside a project's clone. Entries are paths on
 whichever node runs the set, so they are compared by form, `~` for the
-node's home: an absolute path under `/home/<user>`, `/Users/<user>` (not
-`/Users/Shared`), `/root` or macOS's `/var/root` (`/private/var/root`)
-counts as under `~`, and `/`, `/home`, `/Users`, `/var`, `/private` and
-`/private/var` hold the home folder. Case is ignored, since macOS's file
+node's home: an absolute path under `/home/<user>`, `/var/home/<user>`
+(Fedora Atomic's form), `/Users/<user>` or macOS's
+`/System/Volumes/Data/Users/<user>` (not their `Shared`), `/root` or
+macOS's `/var/root` (`/private/var/root`) counts as under `~`, and `/`,
+`/home`, `/var/home`, `/Users`, `/var`, `/private`, `/private/var`,
+`/System`, `/System/Volumes`, `/System/Volumes/Data` and
+`/System/Volumes/Data/Users` hold the home folder. Case is ignored, since macOS's file
 systems ignore it: `~/.SSH` is refused as `~/.ssh` is. Entries are
 literal paths: one with `*`, `?` or `[` is refused, so no sandbox reads it
 as a pattern that matches a closed folder.
@@ -5608,7 +5615,11 @@ with the author `human`:
   tickets (`states`, and `problems` with `field` under `moves`), and nothing
   changes. An effective workflow that doesn't validate is a 400
   `invalid_workflow` with the problems; so is a move from a state the
-  workflow still has, or to one it doesn't (`field` under `moves`). A change that would move
+  workflow still has, or to one it doesn't (`field` under `moves`), and a
+  workflow whose effects would make the project's pre-approved sets invalid
+  (§7.12: one with `skills`, `secrets` or `git_push` once a `dispatch` or
+  `review` effect names a profile without a sandbox), with the problems. A
+  change that would move
   tickets while `runtime/inbox.json` is invalid is a 409 `invalid_file`,
   since their notices can't be written.
 - `POST /v1/projects/:slug/tickets` takes the editable fields (`type`,
@@ -5638,7 +5649,12 @@ with the author `human`:
   finished run is a 403 `bridge_code_refused`, always with the same message
   (§13.2). A body over 1 KiB is a 413 `payload_too_large`, read no further.
 - `PATCH /v1/tickets/:key` takes the editable fields; `null` clears one. A
-  ticket's state changes only through its transition.
+  ticket's state changes only through its transition. Instead of the whole
+  `permissions` list it may take `permissions_add` (sets, each a name or
+  `{ set, reason }`) and `permissions_remove` (names), applied to the
+  ticket's sets as they are when the engine writes it, so a request made
+  meanwhile stays; removing a set the ticket doesn't ask for, or sending
+  these with `permissions`, is a 400 `invalid_ticket`.
 - A ticket that breaks a rule of §5.2 (a field, a parent that isn't a
   loaded ticket of a higher type, a type its children can't have as parent,
   a dependency cycle) or names another field is a 400 `invalid_ticket`
@@ -5704,7 +5720,10 @@ with the author `human`:
   `status`, `created`, `updated`, `schedule` or `discovered_from`, a `cron`
   the engine can't parse in its time zone, a `spawn_into` that isn't a state
   of the project's workflow) is a 400 `invalid_schedule` with
-  `details.problems`; an id in use a 409 `schedule_exists`. `DELETE
+  `details.problems`; an id in use a 409 `schedule_exists`. A template's
+  `permissions` that adds a set the config doesn't define, or `default` or
+  `readonly`, is a 400 `unknown_permission_set` (§7.12); a set the schedule
+  already asked for stays through other changes. `DELETE
   /v1/projects/:slug/schedules/:id` deletes the file and answers `{ id,
   deleted: true }`; the tickets it created stay. A new or changed schedule
   starts from the time of the write (§10).
