@@ -1,6 +1,8 @@
 /**
  * Test keys and signatures in minisign's classic format. The key pairs are
- * made fresh for each test run, so no private key is ever committed.
+ * made fresh for each test run. Since this signer and the verifier follow
+ * the same reading of the format, minisign-cli.test.ts also checks the
+ * verifier against a fixture the real minisign CLI signed.
  */
 import { generateKeyPairSync, type KeyObject, randomBytes, sign } from "node:crypto";
 import { blake2b512, formatKeyId, type MinisignPublicKey, parsePublicKey } from "./minisign.ts";
