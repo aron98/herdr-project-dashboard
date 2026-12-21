@@ -11,7 +11,10 @@ export const CONTRACT_HEADERS: Readonly<Record<string, string>> = Object.freeze(
   [CONTRACT_HEADER]: String(BOARD_CONTRACT),
 });
 
-/** A reload for the contract waits this long after the last one, so a page can't reload in a loop. */
+/**
+ * A reload for the version waits this long after the last one, so a page
+ * can't reload in a loop; one asked for sooner is postponed, not dropped.
+ */
 export const RELOAD_GUARD_MS = 30_000;
 
 export interface VersionIo {
@@ -22,11 +25,15 @@ export interface VersionIo {
   lastReload: () => number | null;
   setLastReload: (at: number) => void;
   now: () => number;
+  /** Runs `run` after `ms` milliseconds. */
+  schedule: (run: () => void, ms: number) => void;
 }
 
 export class VersionWatch {
   /** The version of the engine the page came from, once read. */
   private version: string | null = null;
+  /** A reload is postponed until the guard has passed. */
+  private postponed = false;
 
   constructor(private readonly io: VersionIo) {}
 
@@ -49,7 +56,18 @@ export class VersionWatch {
   private reload(): void {
     const last = this.io.lastReload();
     const now = this.io.now();
-    if (last !== null && now - last < RELOAD_GUARD_MS) return;
+    if (last !== null && now - last < RELOAD_GUARD_MS) {
+      if (this.postponed) return;
+      this.postponed = true;
+      this.io.schedule(
+        () => {
+          this.postponed = false;
+          this.reload();
+        },
+        last + RELOAD_GUARD_MS - now,
+      );
+      return;
+    }
     this.io.setLastReload(now);
     this.io.reload();
   }
@@ -90,5 +108,8 @@ export function browserVersionWatch(): VersionWatch {
       }
     },
     now: () => Date.now(),
+    schedule: (run, ms) => {
+      window.setTimeout(run, ms);
+    },
   });
 }
