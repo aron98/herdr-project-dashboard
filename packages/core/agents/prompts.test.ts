@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   checkTemplate,
+  handoffText,
   humanCommentText,
   PROMPT_PLACEHOLDERS,
   type PromptValues,
@@ -18,6 +19,7 @@ const values: PromptValues = {
   "ticket.file": ".board/ticket.md",
   "project.name": "Dashboard",
   "review.findings": "",
+  handoff: "",
   "human.comment": "",
   "board.submit": 'board submit DASH-42 --summary "<one line>"',
 };
@@ -26,13 +28,19 @@ describe("renderTemplate", () => {
   test("replaces every placeholder, spaces inside the braces allowed", () => {
     const template = PROMPT_PLACEHOLDERS.map((name) => `${name}={{${name}}}`).join("\n");
     expect(
-      renderTemplate(template, { ...values, "review.findings": "F", "human.comment": "C" }),
+      renderTemplate(template, {
+        ...values,
+        "review.findings": "F",
+        "human.comment": "C",
+        handoff: "H",
+      }),
     ).toBe(`ticket.key=DASH-42
 ticket.title=Add a health check
 ticket.file=.board/ticket.md
 project.name=Dashboard
 review.findings=F
 human.comment=C
+handoff=H
 board.submit=board submit DASH-42 --summary "<one line>"`);
     expect(renderTemplate("{{ ticket.key }} {{ticket.key  }}", values)).toBe("DASH-42 DASH-42");
   });
@@ -188,6 +196,7 @@ describe("promptValues", () => {
       "project.name": "Dashboard",
       "review.findings": "",
       "human.comment": "## Requested changes\n\n> Please rename it.",
+      handoff: "",
       "board.submit": 'board submit DASH-42 --summary "<one line>"',
     });
   });
@@ -198,5 +207,42 @@ describe("promptValues", () => {
     expect(planned["ticket.title"]).toBe("");
     expect(planned["ticket.file"]).toBe(REQUEST_FILE);
     expect(planned["board.submit"]).toBe("board draft submit --file draft.json");
+  });
+});
+
+describe("handoffText (§7.11)", () => {
+  test("says which account and model stopped, and where the work is", () => {
+    const text = handoffText("implement", "DASH-42", {
+      account: "company",
+      model: "claude-sonnet-5-5",
+    });
+    expect(text).toStartWith("## Hand-off\n\n");
+    expect(text).toContain("the account `company` with the model `claude-sonnet-5-5`");
+    expect(text).toContain("commits on `board/DASH-42` beyond the base");
+    expect(text).toContain("`git status`");
+    expect(text).toContain("Continue from there rather than starting over.");
+  });
+
+  test("a review run reviews afresh; nothing without a hand-off", () => {
+    expect(handoffText("review", "DASH-42", { account: "company" })).toContain(
+      "Review the work afresh",
+    );
+    expect(handoffText("plan", null, { account: "company" })).toContain("Plan the request");
+    expect(handoffText("implement", "DASH-42", undefined)).toBe("");
+  });
+
+  test("the built-in templates render it under its own heading, and drop it when empty", async () => {
+    const implement = await Bun.file(
+      new URL("../../../prompts/implement.md", import.meta.url),
+    ).text();
+    const context = {
+      kind: "implement" as const,
+      ticket: { key: "DASH-42", title: "Add a health check" },
+      project: { name: "Dashboard" },
+    };
+    expect(renderTemplate(implement, promptValues(context))).not.toContain("Hand-off");
+    expect(
+      renderTemplate(implement, promptValues({ ...context, handoff: { account: "company" } })),
+    ).toContain("## Hand-off");
   });
 });

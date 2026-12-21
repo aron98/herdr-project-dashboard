@@ -30,6 +30,8 @@ so here in the terminal at once, and wait, instead of starting.
 
 {{human.comment}}
 
+{{handoff}}
+
 ## Along the way
 
 - If you find a problem that this ticket isn't about, don't fix it. Report it

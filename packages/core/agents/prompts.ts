@@ -12,6 +12,7 @@ export const PROMPT_PLACEHOLDERS = [
   "project.name",
   "review.findings",
   "human.comment",
+  "handoff",
   "board.submit",
 ] as const;
 export type PromptPlaceholder = (typeof PROMPT_PLACEHOLDERS)[number];
@@ -156,6 +157,49 @@ export function reviewFindingsText(review: ReviewFeedback | undefined): string {
   return lines.join("\n");
 }
 
+/** The run a hand-off took over from (§7.11): the account and model it used. */
+export interface Handoff {
+  account: string;
+  model?: string | undefined;
+}
+
+/**
+ * `{{handoff}}`, and the same section in `.board/ticket.md`: the hand-off
+ * note of a run that took over from one that stopped at a usage limit
+ * (§7.11): which account and model that run used and, for an
+ * implementation run, that its work is in the worktree, to continue rather
+ * than start over; a review run reviews afresh. Nothing of the old agent's
+ * transcript. Empty without a hand-off.
+ */
+export function handoffText(
+  kind: RunKind,
+  key: string | null,
+  handoff: Handoff | undefined,
+): string {
+  if (!handoff) return "";
+  const used = `the account \`${handoff.account}\`${
+    handoff.model ? ` with the model \`${handoff.model}\`` : ""
+  }`;
+  const stopped = `An earlier run of this ${kind === "plan" ? "request" : "ticket"} on another account stopped at a usage limit before it finished. It used ${used}.`;
+  const lines = ["## Hand-off", "", stopped, ""];
+  switch (kind) {
+    case "implement":
+      lines.push(
+        `Its work is in this worktree: the commits on \`board/${key}\` beyond the base, and any uncommitted changes (\`git status\` shows them). Continue from there rather than starting over.`,
+      );
+      break;
+    case "review":
+      lines.push(
+        "Its review was never submitted. Review the work afresh, from the start: nothing of it is left for you.",
+      );
+      break;
+    case "plan":
+      lines.push("Its draft was never submitted. Plan the request from the start.");
+      break;
+  }
+  return lines.join("\n");
+}
+
 /**
  * `{{human.comment}}`: the person's comment from "Request changes" (§8.4) as
  * a quoted markdown section with its own heading; empty without one.
@@ -176,6 +220,8 @@ export interface PromptContext {
   project: { name: string };
   review?: ReviewFeedback;
   comment?: string;
+  /** For a run that took over from one that hit a usage limit (§7.11). */
+  handoff?: Handoff;
 }
 
 /** The values of every placeholder for one run. */
@@ -189,6 +235,7 @@ export function promptValues(context: PromptContext): PromptValues {
     "project.name": context.project.name,
     "review.findings": reviewFindingsText(context.review),
     "human.comment": humanCommentText(context.comment),
+    handoff: handoffText(context.kind, context.ticket?.key ?? null, context.handoff),
     "board.submit": submitCommand(context.kind, ticket?.key ?? null),
   };
 }
