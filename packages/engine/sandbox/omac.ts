@@ -7,7 +7,15 @@
  * command line itself. Without a sandbox the engine adds Claude Code's own
  * `--model` and `--effort` flags (§12.1).
  */
-import { type Harness, OMAC_HARNESS_NAMES, type ResolvedProfile } from "@herdr-board/core";
+import {
+  compareVersions,
+  type Harness,
+  OMAC_HARNESS_NAMES,
+  type ResolvedProfile,
+} from "@herdr-board/core";
+
+export { compareVersions };
+
 import { runArgv } from "../dispatch/task.ts";
 import { type NodeRuntime, RuntimeError } from "../runtime/types.ts";
 
@@ -180,47 +188,4 @@ export function parseFacts(output: string): Map<string, string> {
     if (key !== "problem") facts.set(key, line.slice(at + 1).trim());
   }
   return facts;
-}
-
-/**
- * Compares versions by semver precedence: the dotted core numerically
- * (`0.10.0` > `0.5.0`), then a pre-release (`0.5.0-rc1`) before its release,
- * pre-releases by their dot-separated identifiers; build metadata (`+…`) is
- * ignored.
- */
-export function compareVersions(a: string, b: string): number {
-  const split = (v: string) => {
-    const bare = v.replace(/^v/, "").split("+")[0] ?? "";
-    const dash = bare.indexOf("-");
-    const core = dash < 0 ? bare : bare.slice(0, dash);
-    return {
-      core: core.split(".").map((p) => Number.parseInt(p, 10) || 0),
-      pre: dash < 0 ? [] : bare.slice(dash + 1).split("."),
-    };
-  };
-  const x = split(a);
-  const y = split(b);
-  for (let i = 0; i < Math.max(x.core.length, y.core.length); i++) {
-    const d = (x.core[i] ?? 0) - (y.core[i] ?? 0);
-    if (d !== 0) return d;
-  }
-  // A release outranks any of its pre-releases.
-  if (x.pre.length === 0 || y.pre.length === 0) return y.pre.length - x.pre.length;
-  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
-    const p = x.pre[i];
-    const q = y.pre[i];
-    if (p === undefined) return -1;
-    if (q === undefined) return 1;
-    const pn = /^\d+$/.test(p);
-    const qn = /^\d+$/.test(q);
-    if (pn && qn) {
-      const d = Number(p) - Number(q);
-      if (d !== 0) return d;
-    } else if (pn !== qn) {
-      return pn ? -1 : 1;
-    } else if (p !== q) {
-      return p < q ? -1 : 1;
-    }
-  }
-  return 0;
 }

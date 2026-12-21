@@ -32,14 +32,18 @@ export function bridgeRunId(method: string, pathname: string): string | undefine
   }
 }
 
-/** Spends a run's code for its token; see {@link bridgeExchange}. */
-export type BridgeExchange = (runId: string, code: string) => Promise<string>;
+/**
+ * Spends a run's code for its token; see {@link bridgeExchange}. `check`
+ * runs after the code is checked and before it is spent, and may refuse by
+ * throwing (the contract, §4.6).
+ */
+export type BridgeExchange = (runId: string, code: string, check?: () => void) => Promise<string>;
 
 /** The exchange against the store: a code works once, then the run has a new token. */
 export function bridgeExchange(store: Store, now: () => Date): BridgeExchange {
-  return async (runId, code) => {
+  return async (runId, code, check) => {
     const token = generateToken();
-    await store.exchangeBridgeCode(runId, code, now(), token);
+    await store.exchangeBridgeCode(runId, code, now(), token, check);
     return token;
   };
 }
@@ -47,12 +51,14 @@ export function bridgeExchange(store: Store, now: () => Date): BridgeExchange {
 /**
  * Answers `POST /v1/runs/:id/bridge`: `{ code }` → `{ token }`, or a 403
  * `bridge_code_refused` with one message for every refusal, naming neither
- * the run nor why (§13.2).
+ * the run nor why (§13.2). `check` is passed on to the exchange: the
+ * sidecar's contract (§4.6).
  */
 export async function answerBridge(
   request: Request,
   runId: string,
   exchange: BridgeExchange,
+  check?: () => void,
 ): Promise<Response> {
   const body = await readCappedJson(request, BRIDGE_BODY_LIMIT);
   const code =
@@ -65,7 +71,7 @@ export async function answerBridge(
     });
   }
   try {
-    return json({ token: await exchange(runId, code) });
+    return json({ token: await exchange(runId, code, check) });
   } catch (error) {
     if (error instanceof BridgeCodeRefusedError) {
       throw forbidden(error.message, "bridge_code_refused");

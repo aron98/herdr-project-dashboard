@@ -10,5 +10,6 @@ export * from "./review.ts";
 export * from "./run.ts";
 export * from "./schedule.ts";
 export * from "./ticket.ts";
+export * from "./version.ts";
 export * from "./views.ts";
 export * from "./workflow.ts";

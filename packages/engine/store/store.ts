@@ -757,9 +757,17 @@ export class Store {
    * wrong or spent code, or one that has expired, with the same message
    * every time: the caller isn't authenticated, so a refusal mustn't tell
    * whether the run exists or still holds a code (§13.2). A code works once,
-   * also when two exchanges race.
+   * also when two exchanges race. `check` runs once the code is found good
+   * and before it is spent; whatever it throws refuses the exchange and
+   * leaves the code as it was (the sidecar's contract, §4.6).
    */
-  async exchangeBridgeCode(id: string, code: string, now: Date, token: string): Promise<Run> {
+  async exchangeBridgeCode(
+    id: string,
+    code: string,
+    now: Date,
+    token: string,
+    check?: () => void,
+  ): Promise<Run> {
     this.check();
     return this.serial(async () => {
       const run = this.run(id);
@@ -773,6 +781,7 @@ export class Store {
       ) {
         throw new BridgeCodeRefusedError();
       }
+      check?.();
       // Spent from here on, whatever comes next.
       this.bridgeCodes.delete(id);
       if (now.getTime() > Date.parse(held.expiresAt)) {
