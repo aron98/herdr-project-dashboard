@@ -70,6 +70,17 @@ export const RunSchema = z
     model: z.string().min(1).optional(),
     effort: z.string().min(1).optional(),
     tier: TierSchema.optional(),
+    /**
+     * An implementation run's expected head (§7.5, §8.5): the head of
+     * `board/<KEY>` on the remote that its preparation fetched and took in,
+     * which its push may replace and nothing else; `""` when the remote had
+     * no such branch, so the push must create it. Left out when the remote
+     * branch had diverged from the run's (its push is refused), and on runs
+     * prepared before the engine recorded it.
+     */
+    expected_head: z.union([z.literal(""), z.string().regex(/^[0-9a-f]{4,64}$/)]).optional(),
+    /** Set when the remote branch had diverged from the run's at its preparation (§8.5). */
+    diverged: z.literal(true).optional(),
     /** Why the run failed before or while starting (§7.5, §7.6), for the person. */
     error: z.string().optional(),
     started_at: DateTimeSchema,

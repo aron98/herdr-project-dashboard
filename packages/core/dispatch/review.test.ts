@@ -419,8 +419,8 @@ describe("decisionMove (§8.4)", () => {
   };
   const ticket = { key: "DASH-1", status: "human_review" };
 
-  test("approve, changes and cancel move to the done, active and cancelled state", () => {
-    expect(decisionMove(ticket, "approve", context)).toEqual({ allowed: true, to: "done" });
+  test("approve moves to the state that integrates; changes and cancel to the active and cancelled state", () => {
+    expect(decisionMove(ticket, "approve", context)).toEqual({ allowed: true, to: "merging" });
     expect(decisionMove(ticket, "changes", context)).toEqual({ allowed: true, to: "in_progress" });
     expect(decisionMove(ticket, "cancel", context)).toEqual({ allowed: true, to: "cancelled" });
   });
@@ -429,7 +429,23 @@ describe("decisionMove (§8.4)", () => {
     const move = decisionMove({ ...ticket, status: "agent_review" }, "approve", context);
     expect(move.allowed).toBe(false);
     if (move.allowed) return;
-    expect(move.reasons.map((r) => r.code)).toEqual(["actor_not_allowed"]);
+    expect(move.reasons.map((r) => r.code)).toEqual(["actor_not_allowed", "actor_not_allowed"]);
+  });
+
+  test("approve goes to a done state when no state integrates", () => {
+    const workflow = {
+      states: DEFAULT_WORKFLOW.states.filter((s) => s.id !== "merging"),
+      transitions: [
+        ...DEFAULT_WORKFLOW.transitions.filter((t) => t.from !== "merging" && t.to !== "merging"),
+        { from: "human_review", to: "done", actor: ["human" as const] },
+      ],
+    };
+    expect(decisionMove(ticket, "approve", { ...context, workflow })).toEqual({
+      allowed: true,
+      to: "done",
+    });
+    // In merging, Approve has no transition (§8.4).
+    expect(decisionMove({ ...ticket, status: "merging" }, "approve", context).allowed).toBe(false);
   });
 
   test("a workflow without a state of that category says so", () => {

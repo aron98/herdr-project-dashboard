@@ -94,6 +94,7 @@ describe("toastFor", () => {
       "DASH-41: the agent stopped",
       "DASH-41: the review rounds ran out",
       "DASH-41: due soon",
+      "DASH-41: its pull request was closed without merging",
     ]);
   });
 

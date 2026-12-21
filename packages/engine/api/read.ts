@@ -6,6 +6,7 @@
 import { relative } from "node:path";
 import { type Project, profileNames, type Ticket, type TicketType } from "@herdr-board/core";
 import { ticketCapacity } from "../dispatch/placement.ts";
+import { type Integration, integrationOf } from "../forge/integration.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { Store } from "../store/store.ts";
 import { board } from "../views/board.ts";
@@ -19,6 +20,9 @@ import { projectSettingsView } from "./settings.ts";
 
 /** A project's settings as the API shows them: the file's values and the slug (§12.2). */
 export type ProjectSettings = Omit<Project, "workflow">;
+
+/** A project in `GET /v1/projects`: its settings and how it integrates (§8.5, §13.3). */
+export type ProjectEntry = ProjectSettings & { integration: Integration };
 
 export function readRoutes(router: Router, context: ApiContext): void {
   const { store } = context;
@@ -37,7 +41,15 @@ export function readRoutes(router: Router, context: ApiContext): void {
     return json({ items: inboxEntries(items, store) });
   });
 
-  router.get("/v1/projects", () => json({ projects: store.projects().map(settings) }));
+  router.get("/v1/projects", () =>
+    json({
+      projects: store
+        .projects()
+        .map(
+          (p): ProjectEntry => ({ ...settings(p), integration: integrationOf(p, store.global) }),
+        ),
+    }),
+  );
 
   router.get(
     "/v1/projects/:slug",

@@ -31,7 +31,7 @@ beforeEach(async () => {
   await mkdir(join(dir, "data/projects/dash"), { recursive: true });
   await writeFile(
     join(dir, "data/projects/dash/project.toml"),
-    'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@github.com:example/dash.git"\n[integrate]\nmode = "push"\n',
+    'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@github.com:example/dash.git"\n[integrate]\nmode = "pr"\n',
   );
   store = await Store.open({ dataDir: join(dir, "data"), watch: false });
   keyFile = join(dir, "github-app.pem");

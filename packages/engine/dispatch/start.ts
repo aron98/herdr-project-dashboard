@@ -327,11 +327,14 @@ export async function startRun(
       ticket: moved.key,
       worktreeRoot: store.global?.worktree_root,
       brief: briefFor(store, project, moved),
+      fresh: startsAfresh(store, project.slug, moved.key),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,
       worktree: checkout.worktree,
       branch: checkout.branch,
+      ...(checkout.expectedHead !== undefined ? { expected_head: checkout.expectedHead } : {}),
+      ...(checkout.diverged ? { diverged: true as const } : {}),
     }));
 
     // 4. The terminal; an omac run's bridge code is spendable from here (§7.9).
@@ -483,4 +486,25 @@ class TransitionRefused extends Error {
   constructor(reasons: string[]) {
     super(`the ticket can't move: ${reasons.join("; ")}`);
   }
+}
+
+/**
+ * Whether a ticket's next implementation run starts `board/<KEY>` afresh
+ * from the base (§7.5): its pull request merged, and no implementation run
+ * has started since, so its work is in the base already.
+ */
+export function startsAfresh(store: Store, project: string, ticket: string): boolean {
+  const record = store.prs?.get(project, ticket);
+  if (record?.state !== "merged" || record.merged_at == null) return false;
+  const merged = Date.parse(record.merged_at);
+  return !store
+    .runs()
+    .some(
+      (r) =>
+        r.kind === "implement" &&
+        r.project === project &&
+        r.ticket === ticket &&
+        r.branch !== null &&
+        !(Date.parse(r.started_at) < merged),
+    );
 }

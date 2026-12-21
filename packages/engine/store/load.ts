@@ -8,6 +8,7 @@ import { basename, join, relative } from "node:path";
 import {
   accountPool,
   BUILTIN_PROFILES,
+  CONFIG_DEFAULTS,
   type FileIssue,
   type GlobalConfig,
   ID_PATTERN,
@@ -170,6 +171,7 @@ export async function loadProject(
     global: options.globalWorkflow ?? null,
     project: workflowText ?? null,
     profiles: [...profiles],
+    prMode: (settings.value.integrate?.mode ?? CONFIG_DEFAULTS.integrate.mode) === "pr",
   });
   if (!workflow.ok) {
     const globalPath = options.globalWorkflowPath ?? GLOBAL_WORKFLOW_FILE;

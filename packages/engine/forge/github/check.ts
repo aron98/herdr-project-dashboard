@@ -8,7 +8,7 @@
  * set, can be used. It changes nothing.
  */
 import type { Project } from "@herdr-board/core";
-import { integrateMode } from "../../dispatch/integrate.ts";
+import { integrateMode } from "../integration.ts";
 import {
   describePermission,
   type GitHubApp,
@@ -40,10 +40,10 @@ export const GITHUB_APP_GUIDE = "docs/github-app.md";
 /**
  * Whether a project pushes through the board's App: its `repo` is on
  * GitHub ({@link projectGitHubRepo}, which the push decides by too) and its
- * `[integrate] mode` pushes (§8.5).
+ * `[integrate] mode` is `pr` (§8.5).
  */
 export function pushesThroughApp(project: Pick<Project, "repo" | "integrate">): boolean {
-  return projectGitHubRepo(project) !== undefined && integrateMode(project) === "push";
+  return projectGitHubRepo(project) !== undefined && integrateMode(project) === "pr";
 }
 
 /** The board's App and each project's GitHub repository, checked now. */
@@ -68,7 +68,7 @@ export async function checkGitHubApp(
     return [
       {
         level: "warning",
-        message: `[github] isn't set, so ${pushing.join(", ")} push with each node's own git credentials: set up the board's GitHub App (${GITHUB_APP_GUIDE})`,
+        message: `[github] isn't set, so ${pushing.join(", ")} close tickets without a pull request: set up the board's GitHub App (${GITHUB_APP_GUIDE})`,
         projects: pushing,
       },
     ];

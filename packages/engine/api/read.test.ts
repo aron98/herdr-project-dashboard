@@ -150,30 +150,42 @@ describe("GET /v1/inbox", () => {
 });
 
 describe("projects", () => {
-  test("GET /v1/projects lists settings without the workflow", async () => {
+  test("GET /v1/projects lists settings without the workflow, and how each integrates", async () => {
     await start();
     const { projects } = await get<{ projects: Record<string, unknown>[] }>("/v1/projects");
+    // pr is the default; example.com isn't a forge the board supports (§8.5).
+    const integration = {
+      mode: "pr",
+      effective: "none",
+      problem: "example.com isn't a supported forge: tickets close without a pull request",
+    };
     expect(projects).toEqual([
       {
         slug: "dash",
         name: "Dashboard",
         key_prefix: "DASH",
         repo: "git@example.com:example/dash.git",
+        integration,
       },
       {
         slug: "gateway",
         name: "Gateway",
         key_prefix: "GW",
         repo: "git@example.com:example/gateway.git",
+        integration,
       },
     ]);
   });
 
   test("GET /v1/projects/:slug", async () => {
     await start();
-    const { project } = await get<{ project: Record<string, unknown> }>("/v1/projects/gateway");
+    const body = await get<{ project: Record<string, unknown>; integration: unknown }>(
+      "/v1/projects/gateway",
+    );
+    const { project } = body;
     expect(project).toMatchObject({ slug: "gateway", key_prefix: "GW" });
     expect(project).not.toHaveProperty("workflow");
+    expect(body.integration).toMatchObject({ mode: "pr", effective: "none" });
     const error = await get<ErrorBody>("/v1/projects/nope", 404);
     expect(error.error.code).toBe("not_found");
   });
@@ -194,6 +206,7 @@ describe("projects", () => {
       "in_progress",
       "agent_review",
       "human_review",
+      "merging",
       "done",
       "cancelled",
     ]);
@@ -219,6 +232,7 @@ describe("GET /v1/projects/:slug/board", () => {
       ["in_progress", false],
       ["agent_review", false],
       ["human_review", false],
+      ["merging", false],
       ["done", false],
     ]);
   });
@@ -426,6 +440,7 @@ describe("GET /v1/tickets/:key/transitions", () => {
       "in_progress",
       "agent_review",
       "human_review",
+      "merging",
       "done",
       "cancelled",
     ]);
@@ -435,9 +450,14 @@ describe("GET /v1/tickets/:key/transitions", () => {
       allowed: false,
       reasons: [{ code: "guard_failed", guard: "deps_done", message: "waiting for DASH-6" }],
     });
-    expect(targets.get("done")).toMatchObject({
+    expect(targets.get("merging")).toMatchObject({
       allowed: false,
       reasons: [{ code: "no_transition" }],
+    });
+    // A pull request merged by hand closes a ticket from any state (§8.5): the engine's move.
+    expect(targets.get("done")).toMatchObject({
+      allowed: false,
+      reasons: [{ code: "actor_not_allowed" }],
     });
     const four = byTarget(await get<Transitions>("/v1/tickets/DASH-4/transitions"));
     expect(four.get("in_progress")?.allowed).toBe(true);
@@ -446,8 +466,8 @@ describe("GET /v1/tickets/:key/transitions", () => {
   test("the latest review feeds the review guards", async () => {
     await start();
     const targets = byTarget(await get<Transitions>("/v1/tickets/DASH-7/transitions"));
-    // human_review → done and → in_progress are the person's.
-    expect(targets.get("done")?.allowed).toBe(true);
+    // human_review → merging and → in_progress are the person's.
+    expect(targets.get("merging")?.allowed).toBe(true);
     expect(targets.get("in_progress")?.allowed).toBe(true);
     expect(targets.get("agent_review")).toMatchObject({ allowed: false });
   });

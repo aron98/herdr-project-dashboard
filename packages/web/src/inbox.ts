@@ -17,6 +17,9 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   agent_stopped: "✕",
   state_removed: "⇄",
   integration_failed: "⚠",
+  pr_closed: "⊗",
+  pr_failed: "↯",
+  pr_merged: "⇲",
   review_exhausted: "↻",
   triage: "＋",
   draft: "✎",
@@ -32,6 +35,9 @@ const WHY: Readonly<Record<InboxKind, string>> = {
   agent_stopped: "the run ended without submitting",
   state_removed: "its state left the workflow",
   integration_failed: "didn't integrate cleanly",
+  pr_closed: "its pull request was closed without merging",
+  pr_failed: "a step on its pull request failed",
+  pr_merged: "its pull request was merged, but the ticket is cancelled",
   review_exhausted: "the review rounds ran out",
   triage: "discovered by an agent",
   draft: "a breakdown is ready to accept",
@@ -54,6 +60,7 @@ export const NOTIFY_KINDS: readonly InboxKind[] = [
   "agent_stopped",
   "review_exhausted",
   "due",
+  "pr_closed",
 ];
 
 export function isDismissible(kind: InboxKind): boolean {
@@ -62,7 +69,12 @@ export function isDismissible(kind: InboxKind): boolean {
 
 /** How urgent an item looks: stuck, waiting on the person, or informational. */
 export function tone(kind: InboxKind): "blocked" | "needs" | "info" {
-  if (kind === "agent_blocked" || kind === "agent_stopped" || kind === "integration_failed") {
+  if (
+    kind === "agent_blocked" ||
+    kind === "agent_stopped" ||
+    kind === "integration_failed" ||
+    kind === "pr_failed"
+  ) {
     return "blocked";
   }
   return isDismissible(kind) ? "info" : "needs";
@@ -97,7 +109,12 @@ export function subject(item: InboxItem): string {
 
 /** The ticket tab an item opens on (§3.2): Review for review items, Runs for agent items. */
 export function ticketTab(kind: InboxKind): TicketTab {
-  if (kind === "human_review" || kind === "review_exhausted" || kind === "integration_failed") {
+  if (
+    kind === "human_review" ||
+    kind === "review_exhausted" ||
+    kind === "integration_failed" ||
+    kind === "pr_closed"
+  ) {
     return "review";
   }
   if (kind === "agent_blocked" || kind === "agent_stopped") return "runs";
@@ -142,6 +159,7 @@ export function noticeFor(item: InboxEntry): Notice {
       item.reason === "the run failed" ? `${who}: the run failed` : `${who}: the agent stopped`,
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
+    pr_closed: `${who}: its pull request was closed without merging`,
   };
   return {
     id: item.id,

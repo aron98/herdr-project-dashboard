@@ -89,6 +89,8 @@ export interface ValidateOptions {
    * them. Required, so the rule can't be skipped by leaving it out.
    */
   profiles: readonly string[];
+  /** Whether the project is in `[integrate] mode = "pr"` (§6.4, §8.5). */
+  prMode?: boolean;
 }
 
 /** Checks an effective workflow against the rules of §6.4. The layout isn't checked. */

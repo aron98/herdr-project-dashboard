@@ -7,6 +7,7 @@ export * from "./draft.ts";
 export * from "./harness.ts";
 export * from "./inbox.ts";
 export * from "./latest-run.ts";
+export * from "./pr.ts";
 export * from "./review.ts";
 export * from "./run.ts";
 export * from "./schedule.ts";

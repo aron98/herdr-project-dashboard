@@ -49,11 +49,18 @@ describe("workflow", () => {
       ...defaultWorkflow,
       states: [...defaultWorkflow.states, { id: "icebox", name: "Icebox", category: "todo" }],
       transitions: [
+        // `* → done` (the engine's, on a pull request merged by hand) doesn't count.
         ...defaultWorkflow.transitions,
         { from: "icebox", to: "cancelled", actor: ["human"] },
       ],
     };
     expect(messages(wf)).toEqual(["no done state can be reached from icebox"]);
+    // A `*` transition the person takes is a way.
+    const anywhere = {
+      ...wf,
+      transitions: [...wf.transitions, { from: "*", to: "done", actor: ["human"] }],
+    };
+    expect(messages(anywhere)).toEqual([]);
   });
 
   test("rejects a workflow without a done state", () => {
@@ -185,6 +192,7 @@ describe("workflow", () => {
       "done",
       "human_review",
       "in_progress",
+      "merging",
       "refined",
       "todo",
       "triage",

@@ -148,6 +148,8 @@ describe("a push gets a token for that push only (§8.5, §8.6)", () => {
       "protocol.allow=never",
       "-c",
       "protocol.https.allow=always",
+      "-c",
+      "core.hooksPath=/dev/null",
       "-C",
       "/home/dev/.herdr-board/repos/dash",
       "push",
@@ -247,6 +249,14 @@ describe("a push gets a token for that push only (§8.5, §8.6)", () => {
     expect(
       pushArgv({ ...request, lease: { ref: "refs/heads/board/DASH-1", expected: "abc123" } }),
     ).toContain("--force-with-lease=refs/heads/board/DASH-1:abc123");
+  });
+
+  test("no hook runs for the push, so none can read the token", () => {
+    const argv = pushArgv(request);
+    const at = argv.indexOf("core.hooksPath=/dev/null");
+    expect(at).toBeGreaterThan(0);
+    expect(argv[at - 1]).toBe("-c");
+    expect(at).toBeLessThan(argv.indexOf("push"));
   });
 
   test("git reads the token through the one-shot helper, and the helper stores nothing", async () => {
@@ -618,7 +628,7 @@ describe("board doctor's check of the App (§8.6)", () => {
       name: slug,
       key_prefix: slug.toUpperCase(),
       repo,
-      integrate: { mode: "push" },
+      integrate: { mode: "pr" },
       workflow: { states: [], transitions: [] },
       ...extra,
     } as unknown as Project;
@@ -815,7 +825,7 @@ describe("board doctor's check of the App (§8.6)", () => {
       {
         level: "warning",
         message:
-          "[github] isn't set, so dash push with each node's own git credentials: set up the board's GitHub App (docs/github-app.md)",
+          "[github] isn't set, so dash close tickets without a pull request: set up the board's GitHub App (docs/github-app.md)",
         projects: ["dash"],
       },
     ]);

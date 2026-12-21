@@ -67,7 +67,7 @@ describe("applyOverrides (section replace)", () => {
     expect(wf).toEqual(DEFAULT_WORKFLOW);
     expect(wf).not.toBe(DEFAULT_WORKFLOW);
     wf.states.push({ id: "x", name: "X", category: "todo" });
-    expect(DEFAULT_WORKFLOW.states).toHaveLength(8);
+    expect(DEFAULT_WORKFLOW.states).toHaveLength(9);
   });
 
   test("a file with only transitions keeps the default states", () => {

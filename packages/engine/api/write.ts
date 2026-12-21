@@ -44,6 +44,7 @@ import {
   raiseIntegrationFailed,
 } from "../dispatch/integrate.ts";
 import { ticketCapacity } from "../dispatch/placement.ts";
+import { followIntegration } from "../forge/pull-requests.ts";
 import { Topology } from "../nodes/topology.ts";
 import {
   applySettingsPatch,
@@ -287,10 +288,10 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       let integrated: string | undefined;
       if (before && hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
         checked(before);
-        await integrateFirst(context, store, p, before, at);
+        await integrateFirst(context, store, p, before, at, false);
         integrated = before.status;
       }
-      const ticket = await store.updateTicket(
+      const moved = await store.updateTicket(
         project.slug,
         key,
         (current) =>
@@ -304,6 +305,10 @@ export function writeRoutes(router: Router, context: ApiContext): void {
               ),
         "human",
       );
+      // Under merge and none a ticket passes through a state that
+      // integrates at once; under pr it waits for its pull request (§6.4).
+      const ticket =
+        (await followIntegration(store, project.slug, key, at, context.runtime)) ?? moved;
       return json(detail(store, project.slug, ticket));
     });
   });
@@ -369,7 +374,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       if (before) {
         const to = decided(before).status;
         if (hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
-          await integrateFirst(context, store, p, before, at);
+          await integrateFirst(context, store, p, before, at, kind === "approve");
           integrated = { from: before.status, to };
         }
       }
@@ -400,7 +405,9 @@ export function writeRoutes(router: Router, context: ApiContext): void {
         }),
         "human",
       );
-      return json({ ...detail(store, project.slug, ticket), decision });
+      const after =
+        (await followIntegration(store, project.slug, key, at, context.runtime)) ?? ticket;
+      return json({ ...detail(store, project.slug, after), decision });
     });
   });
 
@@ -439,6 +446,7 @@ async function integrateFirst(
   project: Project,
   before: Ticket,
   at: Date,
+  approval: boolean,
 ): Promise<void> {
   const options = integrateOptions(store, context.runtime, context.nodes?.topology, context.github);
   if (!options) {
@@ -448,7 +456,7 @@ async function integrateFirst(
       "the engine has no node runtime to integrate the branch",
     );
   }
-  const outcome = await integrateTicket(options, store, project, before);
+  const outcome = await integrateTicket(options, store, project, before, { approval, now: at });
   if (outcome.ok) return;
   const key = before.key;
   const stays = store.ticket(project.slug, key)?.status ?? before.status;

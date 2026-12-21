@@ -123,6 +123,8 @@ export interface ServerOptions {
   tracker?: SubmissionListener;
   /** The board's GitHub App (§8.6); see {@link ApiContext}. */
   github?: GitHubAppService;
+  /** See {@link ApiContext}. */
+  pullRequests?: ForgeProblems;
   /**
    * Where attach sessions are logged (§7.10); by default
    * `runtime/attach.jsonl` in the data folder, and standard error.
@@ -203,6 +205,13 @@ export interface ApiContext {
   tracker?: SubmissionListener | undefined;
   /** The board's GitHub App (§8.6): pushes, `/v1/health` and `POST /v1/forges/check`. */
   github?: GitHubAppService | undefined;
+  /** The pull requests' follower (§8.5): a forge that waits or fails, for `/v1/health`. */
+  pullRequests?: ForgeProblems | undefined;
+}
+
+/** Forges that wait or fail (§8.5), as `/v1/health` lists them. */
+export interface ForgeProblems {
+  problems(): { forge: string; message: string }[];
 }
 
 /** The API's routes. */
@@ -453,6 +462,7 @@ export function startServer(options: ServerOptions): EngineServer {
     dispatcher: options.dispatcher,
     tracker: options.tracker,
     github: options.github,
+    pullRequests: options.pullRequests,
   });
   const handle = createHandler(
     router,
