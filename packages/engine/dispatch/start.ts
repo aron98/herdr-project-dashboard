@@ -8,17 +8,21 @@ import {
   type AccountMark,
   canTransition,
   chooseNode,
+  grantedPermissions,
   isRunInProgress,
   latestDecision,
   latestReview,
   type Project,
   type PromptContext,
+  permissionWait,
   type ResolvedProfile,
   type Run,
+  type RunPermissions,
   requestedChanges,
   resolveProfile,
   type Sandbox,
   SELF_NODE,
+  setsEnforced,
   type Ticket,
   type Workflow,
 } from "@herdr-board/core";
@@ -256,6 +260,7 @@ export async function startRun(
         marks: options.accountMarks?.(),
       }));
   const credential = newCredential(resolved?.sandbox);
+  const sandbox = resolved?.sandbox;
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -271,6 +276,13 @@ export async function startRun(
       ...routingRecord(routing),
       started_at: now().toISOString(),
       ended_at: null,
+      // Its sets as the ticket asks for them now; they never change while it runs (§7.12).
+      permissions: grantedPermissions(
+        "implement",
+        store.ticket(project.slug, ticket.key) ?? ticket,
+        project,
+        setsEnforced(sandbox),
+      ),
     },
     storedCredential(credential),
   );
@@ -284,6 +296,10 @@ export async function startRun(
 
   // 2. The ticket moves first, so nothing else starts a run for it.
   let moved: Ticket;
+  // The sets as the ticket asks for them when it moves, worked out with the
+  // same project as the wait check, so a pre-approval removed in between
+  // can't drop a set from the grant unnoticed (§7.12).
+  let granted: RunPermissions | undefined;
   try {
     moved = options.restart
       ? stillIn(store, project, ticket.key, to)
@@ -300,6 +316,12 @@ export async function startRun(
               transitionContext(store, p, current, true, now()),
             );
             if (!check.allowed) throw new TransitionRefused(check.reasons.map((r) => r.message));
+            // Readiness saw the ticket as it was planned: a set asked for since
+            // that needs sign-off (or is unknown) makes the run wait, never start
+            // without it (§7.1 rule 5, §7.12).
+            const wait = permissionWait(current, store.global, p);
+            if (wait !== undefined) throw new TransitionRefused([wait]);
+            granted = grantedPermissions("implement", current, p, setsEnforced(sandbox));
             return { ...current, status: to, updated: now().toISOString() };
           },
           `agent:${run.id}`,
@@ -308,6 +330,17 @@ export async function startRun(
     const reason = error instanceof Error ? error.message : String(error);
     run = await end("cancelled");
     return { started: false, run, reason };
+  }
+  // A restart doesn't move the ticket: its sets as it asks for them now.
+  granted ??= grantedPermissions(
+    "implement",
+    moved,
+    store.project(project.slug) ?? project,
+    setsEnforced(sandbox),
+  );
+  // They may have changed since the run was recorded.
+  if (JSON.stringify(granted) !== JSON.stringify(run.permissions)) {
+    run = await store.updateRun(run.id, (current) => ({ ...current, permissions: granted }));
   }
 
   try {

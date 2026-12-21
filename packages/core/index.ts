@@ -11,6 +11,7 @@ export * from "./graph/index.ts";
 export * from "./inbox/index.ts";
 export * from "./metrics/index.ts";
 export * from "./model/index.ts";
+export * from "./permissions/index.ts";
 export * from "./settings/index.ts";
 export * from "./sync/index.ts";
 export * from "./workflow/index.ts";

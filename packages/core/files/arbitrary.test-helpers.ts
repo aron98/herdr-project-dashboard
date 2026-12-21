@@ -215,6 +215,18 @@ function shuffle(r: Random, fields: Record<string, unknown>): Record<string, unk
   return Object.fromEntries(entries);
 }
 
+/** A ticket's `permissions` (§5.2): bare names and entries with who asked, each set once. */
+function permissionRequests(r: Random): unknown[] {
+  const sets = [...new Set(Array.from({ length: r.int(1, 3) }, () => r.pick(SET_NAMES)))];
+  return sets.map((set) => {
+    if (r.bool(0.3)) return set;
+    const by = r.pick(["human", "schedule:weekly-deps", "agent:r_0123456789ab"]);
+    return r.bool() ? { set, by, reason: title(r) } : { set, by };
+  });
+}
+
+const SET_NAMES = ["registries", "mail", "gpu-2", "push"] as const;
+
 export function ticket(r: Random): Ticket {
   const type = r.pick(TICKET_TYPES);
   const k = key(r);
@@ -230,6 +242,7 @@ export function ticket(r: Random): Ticket {
   };
   if (r.bool(0.2)) fields.schedule = id(r);
   if (r.bool(0.2)) fields.discovered_from = otherKey(r, k);
+  if (r.bool(0.3)) fields.permissions = permissionRequests(r);
   return { ...shuffle(r, fields), body: body(r) } as Ticket;
 }
 

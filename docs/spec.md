@@ -1922,7 +1922,8 @@ Rules:
   `reason`. A bare name (`permissions: [registries]`, as a hand edit may
   write it) is asked by `human`. A name the config doesn't define makes the
   ticket's runs wait with the reason "unknown permission set", and the
-  engine's status names the ticket. A run token never grants a set and
+  engine's status names the ticket while it is in a state that isn't
+  `done` or `cancelled`. A run token never grants a set and
   never removes a request. It may set the field on a ticket it discovers
   (§9.2), and add requests to its own ticket only through
   `POST /v1/tickets/:key/permissions/request` (§7.12); it can't otherwise
@@ -2038,7 +2039,8 @@ with `handed_off_to` and `handed_off_from`.
 Every run records its `permissions` (§7.12): the granted `sets` (`default`
 or `readonly` first), which were `pre_approved`, the `elevation` the
 person approved (its sets, `approved_at`, how: the `elevation` item or a
-restart, and who had asked), and `enforced` (`false` without a sandbox).
+restart, and who had asked), and `enforced` (`false` without a sandbox,
+and for every run until M16.4 passes omac the run's sandbox profile, §7.12).
 A run that ended to ask for more records `elevation_requested` (the sets
 and the reason).
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
@@ -2413,7 +2415,10 @@ A ticket is **ready** for an implementation run when all of these hold:
 3. `agent` isn't `never`.
 4. It has no unfinished run.
 5. Every permission set it asks for is pre-approved by its project, or
-   the person approved it for the ticket's next run (§7.12).
+   the person approved it for the ticket's next run (§7.12). The engine
+   checks this again as the run moves the ticket: a set asked for since the
+   run was planned that isn't pre-approved cancels the start, and the
+   ticket waits for it, so no run starts without a set its ticket asks for.
 
 The dispatcher runs whenever something relevant changes (a ticket, a run, a
 schedule) and at least every 30 seconds.
@@ -2442,8 +2447,9 @@ A run **requires** capabilities (§4.3), and the requirements add up:
   of the project, reviews and planning included;
 - the ticket's labels `needs:<capability>`, for every run of the ticket;
 - the `requires` of the run's agent profile (§12.1);
-- the `requires` of each permission set the ticket asks for (§7.12), for
-  its implementation runs, approved or not.
+- the `requires` of `default`, which every implementation run is granted,
+  and of each permission set the ticket asks for (§7.12), for its
+  implementation runs, approved or not.
 
 A ticket's implementation, review and rework runs share its worktree, and
 so its node: that node must have what all of them require. A ticket's
@@ -3458,8 +3464,11 @@ whole config" means the clone's own files: the node user's global git
 config (`~/.gitconfig`, `~/.config/git/config`) is read by every git
 command as usual and isn't checked, because it is trusted. It is the node
 user's own, set up by the person like the rest of their home folder, and
-outside every sandbox: validation refuses the home folder and `~/.config`
-as `write` entries (below), so no sandboxed run can write it. Only a
+outside every sandbox: validation refuses the home folder, `~/.config`
+and `~/.gitconfig` as `write` entries (below), so no sandboxed run can
+write it. The credential store's `~/.git-credentials`, which the engine's
+commands don't read (their empty `credential.helper` drops the store) but
+which holds tokens, is closed to `read` and `write` alike. Only a
 program running as the node user can, which is the case of an unsandboxed
 agent (below). So a
 `core.hooksPath = .husky` that husky or a similar tool writes into a
@@ -3602,7 +3611,8 @@ own clone (no `clone`, §7.5), not the person's checkout.
 **What a set's folders open.** A set's `read` and `write` can't undo the
 above: validation refuses an entry that is, or holds, a project's clone,
 its git folder or a worktree root (§7.5), the board's own config and data
-folders (§12), `~/.ssh` or the home folder itself. A `write` folder is
+folders (§12), `~/.ssh`, `~/.git-credentials` or the home folder itself.
+A `write` folder is
 shared with everything else on the node that reads it: what a run writes
 in a package cache, a folder on the `PATH` or under `~/.config` may run
 later outside the sandbox, in the node user's own builds and shells. So
@@ -3610,7 +3620,26 @@ later outside the sandbox, in the node user's own builds and shells. So
 packages are checked against their lock file, say), the views,
 `board permissions` and the `elevation` item list each `write` folder as
 "shared with the node", and validation also refuses `~/.config`,
-`~/.local/bin` and the shell's startup files.
+`~/.local/bin`, the global git config `~/.gitconfig` (which the engine's
+own git commands read, above) and the shell's startup files. An entry inside `~/.ssh`,
+the board's folders (its config folder, `~/.herdr-board` with its clones
+and the worktree root, the data folder) or a clone's git folder is refused
+as well, and a `write` entry inside a project's clone. Entries are paths on
+whichever node runs the set, so they are compared by form, `~` for the
+node's home: an absolute path under `/home/<user>`, `/var/home/<user>`
+(Fedora Atomic's form), `/Users/<user>` or macOS's
+`/System/Volumes/Data/Users/<user>` (not their `Shared`), `/root` or
+macOS's `/var/root` (`/private/var/root`) counts as under `~`, and `/`,
+`/home`, `/var/home`, `/Users`, `/var`, `/private`, `/private/var`,
+`/System`, `/System/Volumes`, `/System/Volumes/Data` and
+`/System/Volumes/Data/Users` hold the home folder. Case is ignored, since macOS's file
+systems ignore it: `~/.SSH` is refused as `~/.ssh` is. An entry with
+characters outside ASCII is also checked with them folded to their ASCII
+look-alikes (compatibility forms, accents and Unicode's case mapping), and
+refused when that opens a closed path, since a file system may fold them
+too: `~/.ſsh` is refused. Entries are
+literal paths: one with `*`, `?` or `[` is refused, so no sandbox reads it
+as a pattern that matches a closed folder.
 
 Example:
 
@@ -3720,9 +3749,12 @@ sign-off. A planning, review or chat run can't ask (403 `run_token_refused`).
 
 **Placement.** A set's `requires` adds to the run's requirements (§7.3) as
 soon as the ticket asks for the set, approved or not, so the ticket waits
-for a node that can take it before the person is asked.
+for a node that can take it before the person is asked; `default`'s
+`requires` adds to every implementation run's.
 
-**Enforcement.** The engine enforces a run's granted sets through omac:
+**Enforcement.** The engine enforces a run's granted sets through omac
+(from M16.4; until then no run is held to its sets, and every run records
+`enforced: false`, sandboxed or not):
 - `sandbox = "omac"` (§7.9): when the run starts, the engine writes an omac
   sandbox profile for it on the run's node (`board-<run id>`, in omac's
   sandbox profiles folder) from the union of its granted sets: the worktree
@@ -3755,7 +3787,7 @@ for a node that can take it before the person is asked.
   `secrets` can't be pre-approved for such a project either (config
   validation names the project, the profile and the set), since without a
   sandbox those keys mean nothing. A sandboxed run of such a project
-  still records `enforced: true`: its own sandbox holds while it runs, and
+  still records `enforced: true` (from M16.4): its own sandbox holds while it runs, and
   the project's "runs unsandboxed" mark says what the later runs undo.
 - `git_push` reaches only an SSH remote (above). For a project whose
   `repo` is an HTTPS address, a `git_push` set can't be pre-approved
@@ -4362,17 +4394,22 @@ Details:
   draft, an id), `type`, `title`, `body` (the description and its
   `## Acceptance criteria`), and optionally `depends_on` (refs, or keys of
   the project's tickets), `labels`, `priority`, `checked` (default `true`),
-  `permissions` (set names with a `reason` each, asked by the planning run,
-  §7.12; accepting the draft doesn't grant them) and `children` (the
-  parent-type rule of §5.2 applies). A key the project doesn't have, or a
-  cycle among the dependencies, is refused (400
-  `invalid_draft` with the problems), so the planner can fix it and submit
-  again. A planning run submits one draft (a chat may submit several, and
+  `permissions` (each `{ set, reason }`, a reason required, each set once,
+  asked by the planning run, §7.12; accepting the draft doesn't grant them)
+  and `children` (the parent-type rule of §5.2 applies). A key the project
+  doesn't have, or a cycle among the dependencies, is refused (400
+  `invalid_draft` with the problems), and so is a set `config.toml` doesn't
+  define, or `default` or `readonly` (400 `unknown_permission_set`), so the
+  planner can fix it and submit again. A planning run submits one draft (a chat may submit several, and
   names each, §9.3); it is stored as
   `drafts/<date>-<first words of the prompt>.json` (`-2`, `-3`… when taken),
   with its `id`, `project`, `run`, `prompt` and `created`.
 - **Accept** may carry the person's edited `tickets`; otherwise the stored
-  ones are used. The checked tickets are created in the first `todo` state
+  ones are used. An edit may drop a set a ticket asks for, but not add one
+  (the person asks for it on the ticket once it exists) or change its
+  reason; either is refused with 400 `invalid_draft`. The created tickets'
+  `permissions` are the draft's, asked by `agent:<run>` (the run that
+  submitted the draft), and nothing is granted. The checked tickets are created in the first `todo` state
   that doesn't notify (as `POST /v1/projects/:slug/tickets` does without a
   `status`), parents before children, as the person. A ticket whose parent
   is unchecked goes under its nearest checked ancestor (the type rule
@@ -5013,7 +5050,10 @@ it runs unsandboxed (any profile that runs its code, review, planning and
 chat included, has `sandbox = "none"`, §7.12) is rejected, as is a `git_push`
 set a project with an HTTPS `repo` pre-approves, and a `read` or `write`
 entry that opens what §7.12 keeps closed (§7.12). A project that runs
-unsandboxed gets a warning naming each unsandboxed profile and its role.
+unsandboxed gets a warning naming each unsandboxed profile and its role,
+once `config.toml` defines a permission set (before that no set can be
+pre-approved or asked for, and every built-in profile has no sandbox, so
+the warning would only repeat the defaults; D130).
 An unsandboxed agent of any project voids the sandbox's guarantees for
 every project on its node (§7.12), since nodes (`[nodes.*]`) are shared:
 a project that shares a node with another project that runs unsandboxed
@@ -5632,7 +5672,11 @@ with the author `human`:
   tickets (`states`, and `problems` with `field` under `moves`), and nothing
   changes. An effective workflow that doesn't validate is a 400
   `invalid_workflow` with the problems; so is a move from a state the
-  workflow still has, or to one it doesn't (`field` under `moves`). A change that would move
+  workflow still has, or to one it doesn't (`field` under `moves`), and a
+  workflow whose effects would make the project's pre-approved sets invalid
+  (§7.12: one with `skills`, `secrets` or `git_push` once a `dispatch` or
+  `review` effect names a profile without a sandbox), with the problems. A
+  change that would move
   tickets while `runtime/inbox.json` is invalid is a 409 `invalid_file`,
   since their notices can't be written.
 - `POST /v1/projects/:slug/tickets` takes the editable fields (`type`,
@@ -5662,7 +5706,12 @@ with the author `human`:
   finished run is a 403 `bridge_code_refused`, always with the same message
   (§13.2). A body over 1 KiB is a 413 `payload_too_large`, read no further.
 - `PATCH /v1/tickets/:key` takes the editable fields; `null` clears one. A
-  ticket's state changes only through its transition.
+  ticket's state changes only through its transition. Instead of the whole
+  `permissions` list it may take `permissions_add` (sets, each a name or
+  `{ set, reason }`) and `permissions_remove` (names), applied to the
+  ticket's sets as they are when the engine writes it, so a request made
+  meanwhile stays; removing a set the ticket doesn't ask for, or sending
+  these with `permissions`, is a 400 `invalid_ticket`.
 - A ticket that breaks a rule of §5.2 (a field, a parent that isn't a
   loaded ticket of a higher type, a type its children can't have as parent,
   a dependency cycle) or names another field is a 400 `invalid_ticket`
@@ -5728,7 +5777,10 @@ with the author `human`:
   `status`, `created`, `updated`, `schedule` or `discovered_from`, a `cron`
   the engine can't parse in its time zone, a `spawn_into` that isn't a state
   of the project's workflow) is a 400 `invalid_schedule` with
-  `details.problems`; an id in use a 409 `schedule_exists`. `DELETE
+  `details.problems`; an id in use a 409 `schedule_exists`. A template's
+  `permissions` that adds a set the config doesn't define, or `default` or
+  `readonly`, is a 400 `unknown_permission_set` (§7.12); a set the schedule
+  already asked for stays through other changes. `DELETE
   /v1/projects/:slug/schedules/:id` deletes the file and answers `{ id,
   deleted: true }`; the tickets it created stay. A new or changed schedule
   starts from the time of the write (§10).

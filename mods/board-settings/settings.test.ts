@@ -734,6 +734,9 @@ max_agents = 3 # three at once
 
 [review]
 human = "risk"   # ask when risky
+
+[permissions.registries]
+network = ["registry.npmjs.org"]
 `;
 
 /** A valid value for a setting that differs from what applies now, for the dry run of each one. */
@@ -761,7 +764,12 @@ function sampleValue(entry: SettingInfo, path: string, editor: SettingsEditor): 
     case "enum[]":
       return ["control", "worker", "client"];
     case "string[]":
+      if (path === "permissions.approved") return ["registries"];
+      if (path.endsWith(".read") || path.endsWith(".write")) return ["/opt/cache"];
+      if (path.endsWith(".network")) return ["crates.io"];
       return path.endsWith(".argv") ? ["codex"] : ["gpu"];
+    case "permission_set":
+      return { description: "Install", network: ["crates.io"] };
     case "profile":
       return { argv: ["codex"], task: "argv", sandbox: "none" };
     case "prompt":
@@ -1011,7 +1019,9 @@ describe("each setting can be edited through the engine", () => {
             ? "gpu-box"
             : entry.setting.startsWith("nodes.")
               ? "self"
-              : "implementer";
+              : entry.setting.startsWith("permissions.")
+                ? "registries"
+                : "implementer";
         const path = entry.setting.replace("<name>", name);
         const target = file === "global" ? SETTINGS_PATH : projectPath("dash");
         const current = (await client.get(target)) as SettingsView;

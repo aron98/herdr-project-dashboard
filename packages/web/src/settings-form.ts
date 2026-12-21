@@ -54,6 +54,7 @@ const PROJECT_TITLES: Record<string, string> = {
   cleanup: "Cleanup",
   placement: "Placement",
   sync: "Issue sync",
+  permissions: "Permissions",
 };
 
 /** Whether a schema entry is a setting of `file`. */

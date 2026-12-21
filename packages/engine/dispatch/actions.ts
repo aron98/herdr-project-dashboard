@@ -183,6 +183,9 @@ async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunR
   const { store, topology } = options;
   const { project, ticket } = latestOfTicket(store, run, "not_restartable");
   const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+  // TODO(M16.3): a ticket that asks for a set needing sign-off restarts
+  // only with it approved (§7.12, the `elevation` item's restart); until
+  // then the restart starts without the set, like the run it replaces.
   if (category !== "active") {
     throw new RunActionError(
       "not_restartable",

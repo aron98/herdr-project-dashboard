@@ -27,6 +27,7 @@ import {
   type Project,
   type ProjectConfig,
   ProjectConfigSchema,
+  projectPermissionProblems,
   type Review,
   ReviewSchema,
   type Run,
@@ -480,6 +481,30 @@ export class Store {
       }
     }
     return problems;
+  }
+
+  /**
+   * The problems the projects' permission sets would have with `global`
+   * (§7.12): a pre-approved set removed or given keys the project can't
+   * pre-approve, a profile left without a sandbox, a `read` or `write`
+   * entry that opens a project's clone. Empty when every project stays valid.
+   */
+  permissionProblemsWith(global: GlobalConfig): WriteProblem[] {
+    const problems: WriteProblem[] = [];
+    for (const loaded of this.loaded.values()) {
+      const { slug } = loaded.project;
+      for (const p of projectPermissionProblems(slug, loaded.project, global).errors) {
+        problems.push({ message: `project ${slug}: ${p.field ? `${p.field}: ` : ""}${p.message}` });
+      }
+    }
+    return problems;
+  }
+
+  /** The warnings of the projects' permission sets (§7.12): those that run unsandboxed. */
+  permissionWarnings(global: GlobalConfig | undefined = this.loadOptions.global): WriteProblem[] {
+    return this.projects().flatMap(
+      (project) => projectPermissionProblems(project.slug, project, global).warnings,
+    );
   }
 
   /** The text of a project's `project.toml` and `workflow.toml` as last read or written. */
@@ -1175,6 +1200,20 @@ export class Store {
       const { slug: _, workflow: __, ...settings } = this.get(slug).project;
       const text = serialiseWorkflowFile(file);
       const workflow = this.checkWorkflow(settings, text);
+      // A workflow's effects decide which profiles run the project's code, so a
+      // write can leave it unsandboxed and break a pre-approval (§7.12, D130).
+      const permissions = projectPermissionProblems(
+        slug,
+        { ...settings, workflow },
+        this.loadOptions.global,
+      );
+      if (permissions.errors.length > 0) {
+        throw new StoreValidationError(
+          "invalid_workflow",
+          "the project's permission sets can't be used with this workflow",
+          permissions.errors,
+        );
+      }
       // The workflow names the profiles that implement and review (§7.11).
       this.checkPoolProfiles(settings, workflow);
       const wrong = checkChosenMoves(picked, workflow);
@@ -1579,6 +1618,18 @@ export class Store {
       );
     }
     const workflow = this.checkWorkflow(parsed.data, workflowText ?? null);
+    const permissions = projectPermissionProblems(
+      slug,
+      { ...parsed.data, workflow },
+      this.loadOptions.global,
+    );
+    if (permissions.errors.length > 0) {
+      throw new StoreValidationError(
+        "invalid_settings",
+        "the project's permission sets are invalid",
+        permissions.errors,
+      );
+    }
     this.checkPoolProfiles(parsed.data, workflow);
     return parsed.data;
   }

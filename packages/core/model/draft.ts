@@ -7,11 +7,28 @@ import {
   PrioritySchema,
   TicketKeySchema,
   TicketTypeSchema,
+  uniqueItems,
 } from "./common.ts";
+import { PermissionSetNameSchema } from "./permissions.ts";
 import { isValidParentType } from "./ticket.ts";
 
 /** A local reference to a proposed ticket inside its draft. */
 export const DraftRefSchema = IdSchema;
+
+/** A set a draft ticket asks for (§9.1, §7.12), always with why; the run is who asked. */
+export const DraftPermissionSchema = z.strictObject({
+  set: PermissionSetNameSchema,
+  reason: NonBlankStringSchema,
+});
+export type DraftPermission = z.infer<typeof DraftPermissionSchema>;
+
+/** A draft ticket's `permissions`: each set once. */
+export const DraftPermissionsSchema = z.array(DraftPermissionSchema).superRefine((entries, ctx) =>
+  uniqueItems(
+    entries.map((e) => e.set),
+    ctx,
+  ),
+);
 
 export interface DraftTicket {
   ref: string;
@@ -25,6 +42,8 @@ export interface DraftTicket {
   priority?: number | undefined;
   /** Whether Accept creates it; default true (§9.1). */
   checked?: boolean | undefined;
+  /** Sets its runs need, asked by the run that drafted it (§7.12); Accept grants none. */
+  permissions?: DraftPermission[] | undefined;
   children?: DraftTicket[] | undefined;
 }
 
@@ -37,6 +56,7 @@ export const DraftTicketSchema: z.ZodType<DraftTicket> = z.strictObject({
   labels: z.array(z.string().min(1)).optional(),
   priority: PrioritySchema.optional(),
   checked: z.boolean().optional(),
+  permissions: DraftPermissionsSchema.optional(),
   get children() {
     return z.array(DraftTicketSchema).optional();
   },

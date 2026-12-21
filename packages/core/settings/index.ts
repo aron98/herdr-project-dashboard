@@ -156,6 +156,16 @@ export const SETTINGS: readonly SettingInfo[] = [
   entry("sync.people", "project", "string[]", [], "now", { elevated: true }),
   entry("sync.comments", "project", "boolean", SYNC_DEFAULTS.comments, "now"),
   entry("sync.export_closed", "project", "boolean", SYNC_DEFAULTS.export_closed, "now"),
+  entry("permissions.<name>", "global", "permission_set", null, "new_runs", { elevated: true }),
+  entry("permissions.<name>.description", "global", "string", null, "new_runs", { elevated: true }),
+  entry("permissions.<name>.read", "global", "string[]", [], "new_runs", { elevated: true }),
+  entry("permissions.<name>.write", "global", "string[]", [], "new_runs", { elevated: true }),
+  entry("permissions.<name>.network", "global", "string[]", [], "new_runs", { elevated: true }),
+  entry("permissions.<name>.skills", "global", "string[]", [], "new_runs", { elevated: true }),
+  entry("permissions.<name>.secrets", "global", "string[]", [], "new_runs", { elevated: true }),
+  entry("permissions.<name>.git_push", "global", "boolean", false, "new_runs", { elevated: true }),
+  entry("permissions.<name>.requires", "global", "string[]", [], "new_runs", { elevated: true }),
+  entry("permissions.approved", "project", "string[]", [], "new_runs", { elevated: true }),
 ];
 
 /** The schema entry of a dotted path in a file, `<name>` matching any node or profile. */
@@ -202,6 +212,7 @@ export function settingChanges(
     if (sameValue(from, to)) return;
     const atomic =
       (path.length === 2 && path[0] === "agents") ||
+      (file === "global" && path.length === 2 && path[0] === "permissions") ||
       (file === "global" && path.length === 2 && path[0] === "nodes" && (!from || !to));
     if (!atomic && isTable(from ?? {}) && isTable(to ?? {}) && (isTable(from) || isTable(to))) {
       const a = (from ?? {}) as Record<string, unknown>;
@@ -231,9 +242,18 @@ function takesEffect(file: SettingsFile, path: string[], to: unknown): TakesEffe
   return settingInfo(file, path.join("."))?.takes_effect ?? "now";
 }
 
+/** What {@link elevatedChanges} compares: the profiles, the public bind and the sets. */
+export type ElevatedSettings = Pick<GlobalConfig, "agents" | "allow_public_bind"> &
+  Pick<ProjectConfig, "sync"> & {
+    /** `[permissions.<name>]` of `config.toml`, or a project's `[permissions]`. */
+    permissions?: unknown;
+  };
+
 /**
  * The elevated settings a change touches (§12.5), as dotted paths:
- * `allow_public_bind`, and `agents.<name>.sandbox` for each profile whose
+ * `allow_public_bind`; `permissions.<name>` for each permission set added,
+ * changed or removed (`default` included), and a project's
+ * `permissions.approved`; and `agents.<name>.sandbox` for each profile whose
  * effective sandbox changes. A profile added at this file's level counts
  * when its sandbox is `none`; one removed counts when the profile that
  * then applies (the global or built-in one) has another sandbox.
@@ -242,8 +262,8 @@ function takesEffect(file: SettingsFile, path: string[], to: unknown): TakesEffe
  */
 export function elevatedChanges(
   file: SettingsFile,
-  before: Pick<GlobalConfig, "agents" | "allow_public_bind"> & Pick<ProjectConfig, "sync">,
-  after: Pick<GlobalConfig, "agents" | "allow_public_bind"> & Pick<ProjectConfig, "sync">,
+  before: ElevatedSettings,
+  after: ElevatedSettings,
   lower: GlobalConfig["agents"] = undefined,
 ): string[] {
   const elevated: string[] = [];
@@ -260,6 +280,17 @@ export function elevatedChanges(
     (before.allow_public_bind ?? false) !== (after.allow_public_bind ?? false)
   ) {
     elevated.push("allow_public_bind");
+  }
+  const sets = (config: ElevatedSettings): Record<string, unknown> =>
+    isTable(config.permissions) ? config.permissions : {};
+  if (file === "global") {
+    const a = sets(before);
+    const b = sets(after);
+    for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (!sameValue(a[name], b[name])) elevated.push(`permissions.${name}`);
+    }
+  } else if (!sameValue(sets(before).approved ?? [], sets(after).approved ?? [])) {
+    elevated.push("permissions.approved");
   }
   const below = (name: string) =>
     (file === "project" && lower && Object.hasOwn(lower, name) ? lower[name] : undefined) ??

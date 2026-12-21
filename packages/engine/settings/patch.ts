@@ -5,6 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import {
+  type ElevatedSettings,
   elevatedChanges,
   type GlobalConfig,
   isTable,
@@ -179,8 +180,8 @@ export function checkEditable(
  */
 export function checkConfirmed(
   file: SettingsFile,
-  current: Pick<GlobalConfig, "agents" | "allow_public_bind"> & Pick<ProjectConfig, "sync">,
-  next: Pick<GlobalConfig, "agents" | "allow_public_bind"> & Pick<ProjectConfig, "sync">,
+  current: ElevatedSettings,
+  next: ElevatedSettings,
   confirm: readonly string[],
   lower?: GlobalConfig["agents"],
 ): void {

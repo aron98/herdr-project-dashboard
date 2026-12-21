@@ -12,6 +12,7 @@ import {
   chooseNode,
   completeReview,
   extractAcceptanceCriteria,
+  grantedPermissions,
   isRunInProgress,
   latestReview,
   type Project,
@@ -21,6 +22,7 @@ import {
   resolveProfile,
   reviewNeeded,
   reviewProfile,
+  setsEnforced,
   systemTransition,
   type Ticket,
   ticketBrief,
@@ -338,6 +340,7 @@ export async function startReviewRun(
       marks: options.accountMarks?.(),
     });
   const credential = newCredential(resolved?.sandbox);
+  const sandbox = resolved?.sandbox;
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -353,6 +356,8 @@ export async function startReviewRun(
       ...routingRecord(routing),
       started_at: now().toISOString(),
       ended_at: null,
+      // Review runs are always read-only, whatever the ticket asks for (§7.12).
+      permissions: grantedPermissions("review", ticket, project, setsEnforced(sandbox)),
     },
     storedCredential(credential),
   );
