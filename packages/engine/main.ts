@@ -104,7 +104,7 @@ export interface EngineOptions {
   /** Milliseconds between node checks (§4.3); 30 s by default. */
   nodeCheckInterval?: number;
   /** Options for the store, for tests (commit interval, watching). */
-  store?: Pick<StoreOptions, "commitInterval" | "watch" | "watchDebounce">;
+  store?: Pick<StoreOptions, "commitInterval" | "watch" | "watchDebounce" | "dataFormat">;
   /** The clock; the real one by default. */
   now?: () => Date;
   /** Tracker timings, for tests (stop grace, reconnect delay). */
