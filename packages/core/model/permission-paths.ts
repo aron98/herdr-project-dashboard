@@ -8,7 +8,8 @@
  *
  * Paths are on whichever node runs the set, so they are compared by form,
  * with `~` for the node's home: an absolute path under `/home/<user>`,
- * `/Users/<user>` (but not `/Users/Shared`), `/root` or macOS's `/var/root`
+ * `/var/home/<user>`, `/Users/<user>` or `/System/Volumes/Data/Users/<user>`
+ * (but not their `Shared`), `/root` or macOS's `/var/root`
  * (`/private/var/root`) is read as under `~`, since it is some node user's
  * home folder. Case is ignored, since macOS's file systems ignore it:
  * `~/.SSH` is `~/.ssh` there.
@@ -59,15 +60,37 @@ export function pathSegments(path: string): string[] | undefined {
     else if (top === "private" && user === "var" && segments[3] === "root") {
       segments = ["~", ...segments.slice(4)];
     } else if (top === "home" && user !== undefined) segments = ["~", ...segments.slice(3)];
-    else if (top === "users" && user !== undefined && user !== "shared") {
+    else if (top === "var" && user === "home" && segments[3] !== undefined) {
+      // Fedora Atomic and its kind: /home links to /var/home.
+      segments = ["~", ...segments.slice(4)];
+    } else if (top === "users" && user !== undefined && user !== "shared") {
       segments = ["~", ...segments.slice(3)];
+    } else if (
+      segments.slice(1, 5).join("/") === "system/volumes/data/users" &&
+      segments[5] !== undefined &&
+      segments[5] !== "shared"
+    ) {
+      // macOS's firmlink of /Users.
+      segments = ["~", ...segments.slice(6)];
     }
   }
   return segments;
 }
 
 /** The folders that hold a home folder, lower case, without the leading `/`. */
-const HOME_HOLDERS = new Set(["", "home", "users", "var", "private", "private/var"]);
+const HOME_HOLDERS = new Set([
+  "",
+  "home",
+  "users",
+  "var",
+  "var/home",
+  "private",
+  "private/var",
+  "system",
+  "system/volumes",
+  "system/volumes/data",
+  "system/volumes/data/users",
+]);
 
 /** How `entry` relates to `protectedPath`: the same, holding it, inside it, or apart. */
 export function pathRelation(
@@ -145,8 +168,9 @@ export function closedClone(clone: string, project: string, kind: "read" | "writ
  * Why `entry` opens what §7.12 keeps closed, or `undefined`. An entry is
  * refused when it is a closed path or holds one, and for paths closed
  * `inside`, when it lies inside one too. A path that holds a home folder
- * (`/`, `/home`, `/Users`, `/var`, `/private`, `/private/var`) holds the
- * home folder.
+ * (`/`, `/home`, `/Users`, `/var`, `/var/home`, `/private`, `/private/var`,
+ * `/System`, `/System/Volumes`, `/System/Volumes/Data` and its `Users`)
+ * holds the home folder.
  */
 export function closedPathReason(entry: string, closed: readonly ClosedPath[]): string | undefined {
   const segments = pathSegments(entry);

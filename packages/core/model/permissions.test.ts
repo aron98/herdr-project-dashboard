@@ -108,6 +108,12 @@ describe("[permissions.<name>] (§7.12, §12.1)", () => {
       "/var",
       "/private",
       "/private/var",
+      // Fedora Atomic's homes, and macOS's firmlink of /Users.
+      "/var/home/alice/.ssh",
+      "/var/home",
+      "/System/Volumes/Data/Users/bob/.ssh",
+      "/System/Volumes/Data/Users",
+      "/System",
     ]) {
       expect(refused("read", entry), entry).toHaveLength(1);
       expect(refused("write", entry), entry).toHaveLength(1);
@@ -118,6 +124,7 @@ describe("[permissions.<name>] (§7.12, §12.1)", () => {
     // /Users/Shared is no one's home folder.
     expect(refused("write", "/Users/Shared/cache")).toEqual([]);
     expect(refused("read", "/Users/Shared")).toEqual([]);
+    expect(refused("read", "/System/Volumes/Data/Users/Shared/x")).toEqual([]);
     // The configured data folder and worktree root, not only the defaults.
     expect(refused("write", "/srv/board/data", { data_dir: "/srv/board" })).toHaveLength(1);
     expect(refused("read", "/wt", { worktree_root: "/wt/" })).toHaveLength(1);
@@ -159,6 +166,17 @@ describe("paths", () => {
     expect(pathSegments("/var/root/.ssh")).toEqual(["~", ".ssh"]);
     expect(pathSegments("/private/var/root")).toEqual(["~"]);
     expect(pathSegments("/Users/Shared/x")).toEqual(["", "users", "shared", "x"]);
+    expect(pathSegments("/var/home/alice/.ssh")).toEqual(["~", ".ssh"]);
+    expect(pathSegments("/var/home")).toEqual(["", "var", "home"]);
+    expect(pathSegments("/System/Volumes/Data/Users/bob/.config")).toEqual(["~", ".config"]);
+    expect(pathSegments("/System/Volumes/Data/Users/Shared")).toEqual([
+      "",
+      "system",
+      "volumes",
+      "data",
+      "users",
+      "shared",
+    ]);
     expect(pathSegments("~/.SSH")).toEqual(["~", ".ssh"]);
     expect(pathSegments("/opt//x")).toEqual(["", "opt", "x"]);
     expect(pathSegments("relative")).toBeUndefined();
