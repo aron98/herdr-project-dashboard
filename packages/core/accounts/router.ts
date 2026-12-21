@@ -193,9 +193,10 @@ export type Route =
  * fits the profile's sandbox), narrowed for a review run with `model_family
  * = "different"` to another family than the code's ({@link otherFamilies},
  * {@link reviewFamilies}). Config validation narrows with the same functions
- * ({@link reviewPolicyProblems}), so a valid config can route every review. With it come the model
- * and effort the run uses: the tier entry's (the provider put in front for
- * OpenCode), the profile's `effort` when the entry gives none.
+ * ({@link reviewPolicyProblems}), so a valid config can route every review.
+ * With it come the model and effort the run uses: the tier entry's (the
+ * provider put in front for OpenCode), the profile's `effort` when the entry
+ * gives none.
  *
  * When accounts fit but all are marked, the run waits until the earliest of
  * their marks; when none fits at all, the message says why for each.
