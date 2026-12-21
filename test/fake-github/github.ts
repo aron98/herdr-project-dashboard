@@ -9,6 +9,9 @@
  * (`tokens`).
  */
 import { createPublicKey, generateKeyPairSync, type KeyObject, verify } from "node:crypto";
+import { FakeError, type FakeIssue, FakeIssues, type IssueSeed } from "./issues.ts";
+
+export type { FakeIssue, FakeProject, IssueSeed } from "./issues.ts";
 
 export type Permissions = Record<string, string>;
 
@@ -36,6 +39,14 @@ export interface FakeRepo {
    * Administration (read).
    */
   protection: Record<string, Record<string, unknown>>;
+  /** Whether it is private; a public one's issues are public (§14.1). */
+  private: boolean;
+  /** Its owner's kind: a person (`User`) or an `Organization`. */
+  ownerType: "User" | "Organization";
+  /** Its organization's issue types, by name (§14.3); none for a person's. */
+  issueTypes: string[];
+  /** Its issues, by number from 1. */
+  issues: FakeIssue[];
 }
 
 export interface IssuedToken {
@@ -126,6 +137,8 @@ export interface FakeGitHubOptions {
 
 export class FakeGitHub {
   readonly url = "https://api.github.test";
+  /** The App's slug; it acts on GitHub as `<slug>[bot]`. */
+  readonly appSlug = "board-app";
   readonly installations: FakeInstallation[] = [];
   readonly repos = new Map<string, FakeRepo>();
   readonly tokens: IssuedToken[] = [];
@@ -138,9 +151,24 @@ export class FakeGitHub {
   defaultChecks: string | null = null;
   private counter = 0;
   private readonly now: () => Date;
+  /** Issues, issue types, sub-issues, blockers and organizations' projects (§14). */
+  readonly issues: FakeIssues;
 
   constructor(private readonly options: FakeGitHubOptions) {
     this.now = options.now ?? (() => new Date());
+    this.issues = new FakeIssues(this.now, () => `${this.appSlug}[bot]`);
+  }
+
+  /** Seeds an issue in a repository the fake knows. */
+  issue(fullName: string, seed: IssueSeed): FakeIssue {
+    return this.issues.seed(this.knownRepo(fullName), seed);
+  }
+
+  /** A repository the fake knows; throws for any other. */
+  knownRepo(fullName: string): FakeRepo & { fullName: string } {
+    const repo = this.repos.get(fullName.toLowerCase());
+    if (!repo) throw new Error(`the fake doesn't know ${fullName}`);
+    return Object.assign(repo, { fullName: `${repo.owner}/${repo.name}` });
   }
 
   /** Installs the App on an account, with these permissions. */
@@ -166,6 +194,10 @@ export class FakeGitHub {
       rules: {},
       protectedBranches: [],
       protection: {},
+      private: true,
+      ownerType: "User",
+      issueTypes: [],
+      issues: [],
       ...settings,
     };
     this.repos.set(fullName.toLowerCase(), repo);
@@ -288,7 +320,7 @@ export class FakeGitHub {
     const header = request.headers.get("authorization") ?? "";
     const auth = this.authOf(header);
     this.requests.push({ method: request.method, path: url.pathname, auth: auth.label, body });
-    return this.route(request.method, decodeURI(url.pathname), auth, body);
+    return this.route(request.method, decodeURI(url.pathname), auth, body, url.searchParams);
   }) as typeof fetch;
 
   private authOf(header: string): {
@@ -351,10 +383,11 @@ export class FakeGitHub {
     path: string,
     auth: { jwt?: boolean; token?: IssuedToken; person?: string },
     body: unknown,
+    query: URLSearchParams = new URLSearchParams(),
   ): Response {
     if (method === "POST" && path === "/graphql") return this.graphql(auth, body);
     const pulls = /^\/repos\/([^/]+)\/([^/]+)\/(pulls|issues)(\/.*)?$/.exec(path);
-    if (pulls)
+    if (pulls && (pulls[3] === "pulls" || /^\/\d+\/comments$/.test(pulls[4] ?? "")))
       return this.pullRoute(
         method,
         `${pulls[1]}/${pulls[2]}`,
@@ -368,7 +401,7 @@ export class FakeGitHub {
 
     if (method === "GET" && path === "/app") {
       return (
-        needJwt() ?? reply(200, { id: this.options.appId, slug: "board-app", name: "Board App" })
+        needJwt() ?? reply(200, { id: this.options.appId, slug: this.appSlug, name: "Board App" })
       );
     }
     let match = /^\/repos\/([^/]+)\/([^/]+)\/installation$/.exec(path);
@@ -435,7 +468,13 @@ export class FakeGitHub {
           full_name: fullName,
           default_branch: repo.default_branch,
           allow_auto_merge: repo.allow_auto_merge,
+          private: repo.private,
+          visibility: repo.private ? "private" : "public",
+          owner: { login: repo.owner, type: repo.ownerType },
         });
+      }
+      if (rest.startsWith("/issues")) {
+        return this.issueRoute(method, rest, auth.token, fullName, query, body);
       }
       const protection = /^\/branches\/(.+)\/protection$/.exec(rest);
       if (method === "GET" && protection) {
@@ -601,6 +640,50 @@ export class FakeGitHub {
     return reply(404, { message: "Not Found" });
   }
 
+  private issueRoute(
+    method: string,
+    rest: string,
+    token: IssuedToken | undefined,
+    fullName: string,
+    query: URLSearchParams,
+    body: unknown,
+  ): Response {
+    const level = method === "GET" ? "read" : "write";
+    const refused = this.tokenRefusal(token, fullName, "issues", level);
+    if (refused) return refused;
+    const issueRepo = this.knownRepo(fullName);
+    const input = (body ?? {}) as Record<string, unknown>;
+    try {
+      if (rest === "/issues" && method === "GET") {
+        const { body: list, link } = this.issues.list(issueRepo, query);
+        return reply(200, list, link ? { link } : {});
+      }
+      if (rest === "/issues" && method === "POST") {
+        return reply(201, this.issues.create(issueRepo, input));
+      }
+      const one = /^\/issues\/(\d+)(\/sub_issues|\/dependencies\/blocked_by)?$/.exec(rest);
+      if (one) {
+        const number = Number(one[1]);
+        if (!one[2] && method === "GET") {
+          return reply(200, this.issues.rest(issueRepo, this.issues.get(issueRepo, number)));
+        }
+        if (!one[2] && method === "PATCH") {
+          return reply(200, this.issues.update(issueRepo, number, input));
+        }
+        if (one[2] === "/sub_issues" && method === "POST") {
+          return reply(201, this.issues.addSubIssue(issueRepo, number, input));
+        }
+        if (one[2] === "/dependencies/blocked_by" && method === "POST") {
+          return reply(201, this.issues.addBlockedBy(issueRepo, number, input));
+        }
+      }
+    } catch (error) {
+      if (error instanceof FakeError) return reply(error.status, { message: error.message });
+      throw error;
+    }
+    return reply(404, { message: "Not Found" });
+  }
+
   /** The GraphQL operations the engine sends, by name. */
   private graphql(auth: { token?: IssuedToken; person?: string }, body: unknown): Response {
     if (!auth.token && auth.person === undefined) return reply(401, { message: "Bad credentials" });
@@ -692,7 +775,44 @@ export class FakeGitHub {
         });
       }
       default:
-        return error(`unknown operation ${operation ?? "(none)"}`);
+        return this.issueGraphql(auth.token, body);
+    }
+  }
+
+  /** `POST /graphql`: the adapter's operations; errors answer 200 with `errors`, as GitHub's do. */
+  private issueGraphql(token: IssuedToken | undefined, body: unknown): Response {
+    if (!token) return reply(401, { message: "Bad credentials" });
+    try {
+      const data = this.issues.graphql(
+        (body ?? {}) as { query?: string; variables?: Record<string, unknown> },
+        (owner, name) => {
+          const fullName = `${owner}/${name}`;
+          const refused = this.tokenRefusal(token, fullName, "issues", "read");
+          if (refused || !this.repos.has(fullName.toLowerCase())) {
+            throw new FakeError(
+              200,
+              `Could not resolve to a Repository with the name '${fullName}'.`,
+            );
+          }
+          return this.knownRepo(fullName);
+        },
+        (org, write) => {
+          const installation = this.installations.find((i) => i.id === token.installation);
+          const has = token.permissions.organization_projects;
+          if (
+            installation?.account.toLowerCase() !== org.toLowerCase() ||
+            !(has === "write" || (!write && has === "read"))
+          ) {
+            throw new FakeError(200, "Resource not accessible by integration");
+          }
+        },
+      );
+      return reply(200, { data });
+    } catch (error) {
+      if (error instanceof FakeError) {
+        return reply(200, { data: null, errors: [{ message: error.message }] });
+      }
+      throw error;
     }
   }
 
@@ -740,9 +860,9 @@ function fakePatchLines(patch: string): Set<number> {
   return lines;
 }
 
-function reply(status: number, body: unknown): Response {
+function reply(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
