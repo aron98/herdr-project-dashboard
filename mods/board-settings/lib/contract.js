@@ -1272,6 +1272,8 @@ export const FINISHED_RUN_STATES = deepFreeze([
   "stopped",
   "cancelled"
 ]);
+export const GIT_CONFIG_FILE = "~/.gitconfig";
+export const GIT_CREDENTIALS_FILE = "~/.git-credentials";
 export const GUARDS = deepFreeze([
   "deps_done",
   "not_before_passed",

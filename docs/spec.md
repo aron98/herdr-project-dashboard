@@ -2028,7 +2028,8 @@ with `handed_off_to` and `handed_off_from`.
 Every run records its `permissions` (§7.12): the granted `sets` (`default`
 or `readonly` first), which were `pre_approved`, the `elevation` the
 person approved (its sets, `approved_at`, how: the `elevation` item or a
-restart, and who had asked), and `enforced` (`false` without a sandbox).
+restart, and who had asked), and `enforced` (`false` without a sandbox,
+and for every run until M16.4 passes omac the run's sandbox profile, §7.12).
 A run that ended to ask for more records `elevation_requested` (the sets
 and the reason).
 `Run.state`: `starting | working | blocked | submitted | failed | stopped | cancelled`.
@@ -3410,8 +3411,11 @@ whole config" means the clone's own files: the node user's global git
 config (`~/.gitconfig`, `~/.config/git/config`) is read by every git
 command as usual and isn't checked, because it is trusted. It is the node
 user's own, set up by the person like the rest of their home folder, and
-outside every sandbox: validation refuses the home folder and `~/.config`
-as `write` entries (below), so no sandboxed run can write it. Only a
+outside every sandbox: validation refuses the home folder, `~/.config`
+and `~/.gitconfig` as `write` entries (below), so no sandboxed run can
+write it. The credential store's `~/.git-credentials`, which the engine's
+commands don't read (their empty `credential.helper` drops the store) but
+which holds tokens, is closed to `read` and `write` alike. Only a
 program running as the node user can, which is the case of an unsandboxed
 agent (below). So a
 `core.hooksPath = .husky` that husky or a similar tool writes into a
@@ -3554,7 +3558,8 @@ own clone (no `clone`, §7.5), not the person's checkout.
 **What a set's folders open.** A set's `read` and `write` can't undo the
 above: validation refuses an entry that is, or holds, a project's clone,
 its git folder or a worktree root (§7.5), the board's own config and data
-folders (§12), `~/.ssh` or the home folder itself. A `write` folder is
+folders (§12), `~/.ssh`, `~/.git-credentials` or the home folder itself.
+A `write` folder is
 shared with everything else on the node that reads it: what a run writes
 in a package cache, a folder on the `PATH` or under `~/.config` may run
 later outside the sandbox, in the node user's own builds and shells. So
@@ -3562,14 +3567,19 @@ later outside the sandbox, in the node user's own builds and shells. So
 packages are checked against their lock file, say), the views,
 `board permissions` and the `elevation` item list each `write` folder as
 "shared with the node", and validation also refuses `~/.config`,
-`~/.local/bin` and the shell's startup files. An entry inside `~/.ssh`,
+`~/.local/bin`, the global git config `~/.gitconfig` (which the engine's
+own git commands read, above) and the shell's startup files. An entry inside `~/.ssh`,
 the board's folders (its config folder, `~/.herdr-board` with its clones
 and the worktree root, the data folder) or a clone's git folder is refused
 as well, and a `write` entry inside a project's clone. Entries are paths on
-whichever node runs the set, so they are compared as written, `~` for the
-node's home: an absolute path under `/home/<user>`, `/Users/<user>` or
-`/root` counts as under `~`, and `/`, `/home` and `/Users` hold the home
-folder.
+whichever node runs the set, so they are compared by form, `~` for the
+node's home: an absolute path under `/home/<user>`, `/Users/<user>` (not
+`/Users/Shared`), `/root` or macOS's `/var/root` (`/private/var/root`)
+counts as under `~`, and `/`, `/home`, `/Users`, `/var`, `/private` and
+`/private/var` hold the home folder. Case is ignored, since macOS's file
+systems ignore it: `~/.SSH` is refused as `~/.ssh` is. Entries are
+literal paths: one with `*`, `?` or `[` is refused, so no sandbox reads it
+as a pattern that matches a closed folder.
 
 Example:
 
@@ -3681,7 +3691,9 @@ sign-off. A planning, review or chat run can't ask (403 `run_token_refused`).
 soon as the ticket asks for the set, approved or not, so the ticket waits
 for a node that can take it before the person is asked.
 
-**Enforcement.** The engine enforces a run's granted sets through omac:
+**Enforcement.** The engine enforces a run's granted sets through omac
+(from M16.4; until then no run is held to its sets, and every run records
+`enforced: false`, sandboxed or not):
 - `sandbox = "omac"` (§7.9): when the run starts, the engine writes an omac
   sandbox profile for it on the run's node (`board-<run id>`, in omac's
   sandbox profiles folder) from the union of its granted sets: the worktree
@@ -3714,7 +3726,7 @@ for a node that can take it before the person is asked.
   `secrets` can't be pre-approved for such a project either (config
   validation names the project, the profile and the set), since without a
   sandbox those keys mean nothing. A sandboxed run of such a project
-  still records `enforced: true`: its own sandbox holds while it runs, and
+  still records `enforced: true` (from M16.4): its own sandbox holds while it runs, and
   the project's "runs unsandboxed" mark says what the later runs undo.
 - `git_push` reaches only an SSH remote (above). For a project whose
   `repo` is an HTTPS address, a `git_push` set can't be pre-approved

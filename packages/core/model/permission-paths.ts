@@ -1,19 +1,30 @@
 /**
  * What a permission set's `read` and `write` may not open (§7.12): a
  * project's clone, its git folder or a worktree root, the board's own
- * config and data folders, `~/.ssh` and the home folder itself; for `write`
- * also `~/.config`, `~/.local/bin` and the shell's startup files, which run
- * later outside the sandbox.
+ * config and data folders, `~/.ssh`, `~/.git-credentials` and the home
+ * folder itself; for `write` also `~/.config`, `~/.local/bin`,
+ * `~/.gitconfig` and the shell's startup files, which run later outside the
+ * sandbox.
  *
- * Paths are on whichever node runs the set, so they are compared as
- * written, with `~` for the node's home: an absolute path under `/home/<user>`,
- * `/Users/<user>` or `/root` is read as under `~`, since it is some node
- * user's home folder.
+ * Paths are on whichever node runs the set, so they are compared by form,
+ * with `~` for the node's home: an absolute path under `/home/<user>`,
+ * `/Users/<user>` (but not `/Users/Shared`), `/root` or macOS's `/var/root`
+ * (`/private/var/root`) is read as under `~`, since it is some node user's
+ * home folder. Case is ignored, since macOS's file systems ignore it:
+ * `~/.SSH` is `~/.ssh` there.
  */
 
 /** The board's own folders under the home folder (§12, D52): config, default clones and worktrees. */
 export const BOARD_CONFIG_DIR = "~/.config/herdr-board";
 export const BOARD_HOME_DIR = "~/.herdr-board";
+
+/**
+ * Files in the home folder that git reads (§7.12): the node user's global
+ * git config, which every git command the engine runs reads unchecked, and
+ * the credential store's file, which holds tokens.
+ */
+export const GIT_CONFIG_FILE = "~/.gitconfig";
+export const GIT_CREDENTIALS_FILE = "~/.git-credentials";
 
 /** Shell startup files: what a write there runs in the node user's next shell. */
 export const SHELL_STARTUP_FILES = [
@@ -30,24 +41,33 @@ export const SHELL_STARTUP_FILES = [
 ] as const;
 
 /**
- * A path as segments, `~` first for one under a home folder; `undefined`
- * for a relative one. A trailing slash and repeated slashes don't count.
+ * A path as lower-case segments, `~` first for one under a home folder;
+ * `undefined` for a relative one. A trailing slash and repeated slashes
+ * don't count, and neither does case (macOS's file systems ignore it).
  */
 export function pathSegments(path: string): string[] | undefined {
   let segments: string[];
-  if (path === "~" || path.startsWith("~/")) segments = ["~", ...path.slice(1).split("/")];
-  else if (path.startsWith("/")) segments = ["", ...path.split("/")];
+  const folded = path.toLowerCase();
+  if (folded === "~" || folded.startsWith("~/")) segments = ["~", ...folded.slice(1).split("/")];
+  else if (folded.startsWith("/")) segments = ["", ...folded.split("/")];
   else return undefined;
   segments = segments.filter((s, i) => i === 0 || s !== "");
   if (segments[0] === "") {
     const [, top, user] = segments;
     if (top === "root") segments = ["~", ...segments.slice(2)];
-    else if ((top === "home" || top === "Users") && user !== undefined) {
+    else if (top === "var" && user === "root") segments = ["~", ...segments.slice(3)];
+    else if (top === "private" && user === "var" && segments[3] === "root") {
+      segments = ["~", ...segments.slice(4)];
+    } else if (top === "home" && user !== undefined) segments = ["~", ...segments.slice(3)];
+    else if (top === "users" && user !== undefined && user !== "shared") {
       segments = ["~", ...segments.slice(3)];
     }
   }
   return segments;
 }
+
+/** The folders that hold a home folder, lower case, without the leading `/`. */
+const HOME_HOLDERS = new Set(["", "home", "users", "var", "private", "private/var"]);
 
 /** How `entry` relates to `protectedPath`: the same, holding it, inside it, or apart. */
 export function pathRelation(
@@ -82,6 +102,7 @@ export function closedPaths(settings: {
   return [
     { path: "~", what: "the home folder", inside: false },
     { path: "~/.ssh", what: "~/.ssh", inside: true },
+    { path: GIT_CREDENTIALS_FILE, what: "git's credential store", inside: false },
     { path: BOARD_CONFIG_DIR, what: "the board's config folder", inside: true },
     { path: BOARD_HOME_DIR, what: "the board's clones and worktrees", inside: true },
     {
@@ -102,6 +123,7 @@ export function closedToWrite(): ClosedPath[] {
   return [
     { path: "~/.config", what: "~/.config", inside: true },
     { path: "~/.local/bin", what: "~/.local/bin", inside: true },
+    { path: GIT_CONFIG_FILE, what: "the node user's global git config", inside: false },
     ...SHELL_STARTUP_FILES.map((path) => ({ path, what: "a shell startup file", inside: false })),
   ];
 }
@@ -122,17 +144,15 @@ export function closedClone(clone: string, project: string, kind: "read" | "writ
 /**
  * Why `entry` opens what §7.12 keeps closed, or `undefined`. An entry is
  * refused when it is a closed path or holds one, and for paths closed
- * `inside`, when it lies inside one too. A path that holds every home
- * folder (`/`, `/home`, `/Users`) holds the home folder.
+ * `inside`, when it lies inside one too. A path that holds a home folder
+ * (`/`, `/home`, `/Users`, `/var`, `/private`, `/private/var`) holds the
+ * home folder.
  */
 export function closedPathReason(entry: string, closed: readonly ClosedPath[]): string | undefined {
   const segments = pathSegments(entry);
   if (!segments) return undefined;
-  if (segments[0] === "" && segments.length <= 2) {
-    const top = segments[1];
-    if (top === undefined || top === "home" || top === "Users") {
-      return `${entry} holds the home folder, which no set may open`;
-    }
+  if (segments[0] === "" && HOME_HOLDERS.has(segments.slice(1).join("/"))) {
+    return `${entry} holds the home folder, which no set may open`;
   }
   for (const c of closed) {
     const relation = pathRelation(entry, c.path);

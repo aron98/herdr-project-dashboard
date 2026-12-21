@@ -51,6 +51,15 @@ describe("[permissions.<name>] (§7.12, §12.1)", () => {
     expect(messages(PermissionSetSchema, { skills: ["mail", "mail"] })).toHaveLength(1);
   });
 
+  test("paths are literal: glob characters are refused", () => {
+    for (const entry of ["~/*", "~/.ss?", "/home/[a-z]*/.ssh", "~/cache/*.tgz"]) {
+      expect(messages(PermissionSetSchema, { read: [entry] }), entry).toEqual([
+        "read.0: a path is literal: it has no *, ? or [",
+      ]);
+    }
+    expect(messages(PermissionSetSchema, { write: ["~/.cache/a]b"] })).toEqual([]);
+  });
+
   test("readonly can't be configured, and default can't push", () => {
     expect(messages(GlobalConfigSchema, { permissions: { readonly: {} } })).toEqual([
       "permissions.readonly: readonly is built in and can't be configured (§7.12)",
@@ -83,21 +92,54 @@ describe("[permissions.<name>] (§7.12, §12.1)", () => {
       "~/.herdr-board/worktrees/dash/DASH-1",
       "~/.local/share/herdr-board",
       "~/.local",
+      "~/.git-credentials",
+      "/home/alice/.git-credentials",
+      // macOS's file systems ignore case.
+      "~/.SSH",
+      "~/.Ssh/id_ed25519",
+      "/Users/bob/.ssh",
+      "/users/bob/.ssh",
+      "~/.Config/Herdr-Board",
+      "~/.HERDR-BOARD/repos",
+      // macOS's root home, and what holds it.
+      "/var/root",
+      "/var/root/.ssh",
+      "/private/var/root/.ssh",
+      "/var",
+      "/private",
+      "/private/var",
     ]) {
       expect(refused("read", entry), entry).toHaveLength(1);
       expect(refused("write", entry), entry).toHaveLength(1);
     }
     expect(refused("read", "~/.cache/bun")).toEqual([]);
     expect(refused("read", "/opt/data")).toEqual([]);
+    expect(refused("read", "/var/cache/apt")).toEqual([]);
+    // /Users/Shared is no one's home folder.
+    expect(refused("write", "/Users/Shared/cache")).toEqual([]);
+    expect(refused("read", "/Users/Shared")).toEqual([]);
     // The configured data folder and worktree root, not only the defaults.
     expect(refused("write", "/srv/board/data", { data_dir: "/srv/board" })).toHaveLength(1);
     expect(refused("read", "/wt", { worktree_root: "/wt/" })).toHaveLength(1);
   });
 
-  test("write can't open ~/.config, ~/.local/bin or a shell startup file; read can", () => {
+  test("write can't open ~/.config, ~/.local/bin, ~/.gitconfig or a shell startup file; read can", () => {
     const refused = (kind: "read" | "write", entry: string) =>
       messages(GlobalConfigSchema, { permissions: { x: { [kind]: [entry] } } });
-    for (const entry of ["~/.config/fish", "~/.local/bin", "~/.bashrc", "~/.zshrc"]) {
+    for (const entry of [
+      "~/.config/fish",
+      "~/.config/git/config",
+      "~/.local/bin",
+      "~/.bashrc",
+      "~/.zshrc",
+      // The global git config, which the engine's own git commands read unchecked.
+      "~/.gitconfig",
+      "~/.GitConfig",
+      "/home/alice/.gitconfig",
+      "/Users/bob/.gitconfig",
+      "/root/.gitconfig",
+      "/var/root/.gitconfig",
+    ]) {
       expect(refused("write", entry), entry).toHaveLength(1);
       expect(refused("read", entry), entry).toEqual([]);
     }
@@ -105,6 +147,7 @@ describe("[permissions.<name>] (§7.12, §12.1)", () => {
     expect(refused("write", "~/.config")).toHaveLength(1);
     expect(refused("read", "~/.config")).toHaveLength(1);
     expect(refused("write", "~/.bun/install/cache")).toEqual([]);
+    expect(refused("write", "~/.gitconfig-work")).toEqual([]);
   });
 });
 
@@ -113,6 +156,10 @@ describe("paths", () => {
     expect(pathSegments("/home/alice/.ssh/")).toEqual(["~", ".ssh"]);
     expect(pathSegments("/Users/bob")).toEqual(["~"]);
     expect(pathSegments("/root")).toEqual(["~"]);
+    expect(pathSegments("/var/root/.ssh")).toEqual(["~", ".ssh"]);
+    expect(pathSegments("/private/var/root")).toEqual(["~"]);
+    expect(pathSegments("/Users/Shared/x")).toEqual(["", "users", "shared", "x"]);
+    expect(pathSegments("~/.SSH")).toEqual(["~", ".ssh"]);
     expect(pathSegments("/opt//x")).toEqual(["", "opt", "x"]);
     expect(pathSegments("relative")).toBeUndefined();
   });

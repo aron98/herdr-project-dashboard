@@ -31,7 +31,9 @@ export const PermissionSetNameSchema = z
 /**
  * A folder or file on the node (`read`, `write`): absolute, or under the
  * node's home folder (`~` or `~/…`), without `.` or `..` segments, so what
- * it names can be checked against the folders §7.12 keeps closed.
+ * it names can be checked against the folders §7.12 keeps closed. Entries
+ * are literal: `*`, `?` and `[` are refused, so no sandbox can read one as
+ * a pattern that matches a closed folder.
  */
 export const PermissionPathSchema = z
   .string()
@@ -42,7 +44,10 @@ export const PermissionPathSchema = z
   .refine((path) => !path.split("/").some((segment) => segment === "." || segment === ".."), {
     message: "a path has no . or .. segments",
   })
-  .refine((path) => !/[\0\n]/.test(path), { message: "a path has no NUL or newline" });
+  .refine((path) => !/[\0\n]/.test(path), { message: "a path has no NUL or newline" })
+  .refine((path) => !/[*?[]/.test(path), {
+    message: "a path is literal: it has no *, ? or [",
+  });
 
 /** `host` or `host:port`; the host may start with `*.` for its subdomains (§7.12). */
 const NETWORK_HOST =
