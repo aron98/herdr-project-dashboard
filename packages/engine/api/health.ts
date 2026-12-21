@@ -55,14 +55,18 @@ export function health(context: ApiContext): Health {
 }
 
 /**
- * The tickets that ask for a permission set the config doesn't define
- * (§5.2): their runs wait, and the engine's status names them.
+ * The open tickets that ask for a permission set the config doesn't define
+ * (§5.2): their runs wait, and the engine's status names them. A ticket in a
+ * `done` or `cancelled` state has no runs to wait, so it isn't named.
  */
 function unknownSetProblems(context: ApiContext): InvalidFile[] {
   const { store } = context;
   const problems: InvalidFile[] = [];
   for (const project of store.projects()) {
+    const category = new Map(project.workflow.states.map((s) => [s.id, s.category]));
     for (const ticket of store.tickets(project.slug)) {
+      const c = category.get(ticket.status);
+      if (c === "done" || c === "cancelled") continue;
       const unknown = unknownRequestedSets(ticket, store.global);
       if (unknown.length === 0) continue;
       problems.push({
