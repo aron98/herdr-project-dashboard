@@ -5,11 +5,17 @@
  * issue's hidden line, and the first export, which makes an issue for each
  * ticket that has none and then sets their relationships.
  *
- * Every step is safe to run again: a ticket made from an issue gets its
- * `external` at once and the record lists its issue as imported, and an
- * exported issue carries the App's hidden line, so a link cut short (an
- * error, a restart) matches what it already did, and still gives the
- * tickets it imported their relationships.
+ * Every step is safe to run again: the record lists an issue as imported
+ * before its ticket is made, and a ticket as exported before its issue is
+ * made; a ticket made from an issue gets its `external` at once, and an
+ * exported issue carries the App's hidden line. So a link cut short (an
+ * error, a restart) matches what it already did, knows which of the
+ * matches it made itself, and still sets their relationships.
+ *
+ * The base records only what GitHub really has (§14.5): a relationship
+ * the link didn't write is left on GitHub (the issue already there lacks
+ * it, or has another) or pending (the other ticket has no issue yet),
+ * never agreed.
  */
 import {
   type BoardBase,
@@ -452,8 +458,12 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
   );
 
   // Matched tickets: their `external`, and a base as after a lost one (§14.5);
-  // one this link imported before it was cut short keeps an imported one's.
+  // one this link imported before it was cut short keeps an imported one's,
+  // and one it exported is finished as an export.
   const resumed = new Set(plan.resumed);
+  const ownExports = new Set(record.link.exported ?? []);
+  /** Tickets whose issues this link made: it sets their relationships. */
+  const fresh = new Set<string>();
   for (const [key, n] of plan.matched) {
     check();
     let issue = plan.issues.get(n) as RestIssue;
@@ -462,9 +472,19 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     if (splitHiddenLine(issue.body).key !== key) {
       issue = await issues.update(n, { body: withHiddenLine(issue.body ?? "", key) });
     }
-    record.tickets[key] = resumed.has(n)
-      ? (record.tickets[key] ?? importedBase(project, target, plan, ticket, issue, now))
-      : matchedBase(project, settings, target, plan, ticket, issue, keyOf, now);
+    if (resumed.has(n)) {
+      record.tickets[key] ??= importedBase(project, target, plan, ticket, issue, now);
+    } else if (ownExports.has(key)) {
+      fresh.add(key);
+      if (!record.tickets[key]) {
+        // Cut short while it was made: its state and project field, then
+        // a base of what the issue really has.
+        issue = await settleIssue(issues, project, target, ticket, issue, plan.details.get(n));
+        record.tickets[key] = matchedBase(project, settings, target, plan, ticket, issue, now);
+      }
+    } else {
+      record.tickets[key] = matchedBase(project, settings, target, plan, ticket, issue, now);
+    }
   }
   await options.save(record);
 
@@ -476,6 +496,12 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     const fields = importedTicket(project, settings, issue, taken, plan.relations);
     const at = now().toISOString();
     const author = githubAuthor(plan.details.get(n)?.author ?? issue.user?.login ?? null);
+    // Listed before the ticket is made, so a link that goes on knows the
+    // ticket it finds with this `external` is one it made.
+    if (!(record.link.imported ?? []).includes(n)) {
+      record.link.imported = [...(record.link.imported ?? []), n];
+      await options.save(record);
+    }
     const ticket = await store.createTicket(
       slug,
       (key) =>
@@ -495,9 +521,6 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
       author,
     );
     keyOf.set(n, ticket.key);
-    // Recorded before anything else, so a link that goes on still gives it its relationships.
-    record.link.imported = [...(record.link.imported ?? []), n];
-    await options.save(record);
     // The only change the import makes on GitHub: the issue's hidden line.
     const written = await issues.update(n, { body: withHiddenLine(issue.body ?? "", ticket.key) });
     record.tickets[ticket.key] = importedBase(project, target, plan, ticket, written, now);
@@ -507,8 +530,11 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
   }
 
   // The relationships GitHub gave, once every issue is in (§14.6), those of
-  // issues imported before the link was cut short included.
+  // issues imported before the link was cut short included; then what each
+  // imported ticket's base says of them: GitHub's own, unless the ticket
+  // couldn't take one (left on GitHub).
   const fromLink = [...plan.resumed, ...plan.imports];
+  const importedNumbers = new Map([...keyOf.entries()].map(([i, k]) => [k, i]));
   for (const n of fromLink) {
     const key = keyOf.get(n) as string;
     const parentIssue = plan.relations.parent.get(n);
@@ -516,24 +542,35 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     const depends = (plan.relations.dependsOn.get(n) ?? [])
       .map((b) => keyOf.get(b))
       .filter((k): k is string => k !== undefined);
-    if (parent === undefined && depends.length === 0) continue;
     check();
-    const updated = await store.updateTicket(
-      slug,
-      key,
-      (current) =>
-        TicketSchema.parse({
-          ...current,
-          ...(parent !== undefined ? { parent } : {}),
-          ...(depends.length > 0 ? { depends_on: depends } : {}),
-          updated: now().toISOString(),
-        }),
-      githubAuthor(plan.details.get(n)?.author ?? null),
-    );
+    let ticket = store.ticket(slug, key);
+    if (parent !== undefined || depends.length > 0) {
+      ticket = await store.updateTicket(
+        slug,
+        key,
+        (current) =>
+          TicketSchema.parse({
+            ...current,
+            ...(parent !== undefined ? { parent } : {}),
+            ...(depends.length > 0 ? { depends_on: depends } : {}),
+            updated: now().toISOString(),
+          }),
+        githubAuthor(plan.details.get(n)?.author ?? null),
+      );
+    }
     const base = record.tickets[key];
-    if (base) {
-      base.board.parent = updated.parent ?? null;
-      base.board.depends_on = [...(updated.depends_on ?? [])];
+    if (ticket && base) {
+      await relationshipBase({
+        issues,
+        target,
+        ticket,
+        issue: n,
+        details: plan.details.get(n),
+        numberOf: importedNumbers,
+        idOf,
+        canWrite: () => false,
+        base,
+      });
     }
   }
   if (fromLink.length > 0) await options.save(record);
@@ -545,42 +582,59 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     const ticket = store.ticket(slug, key);
     if (!ticket || linkedNumber(ticket, target.repo) !== undefined) continue;
     if (!exportable(ticket, project, settings.sync)) continue;
+    // Listed before the issue is made: see `imported`.
+    if (!ownExports.has(key)) {
+      ownExports.add(key);
+      record.link.exported = [...ownExports];
+      await options.save(record);
+    }
     if (created.length > 0) await sleep(options.createIntervalMs ?? 1000);
     const issue = await exportTicket(issues, project, target, ticket);
     idOf.set(issue.number, issue.id);
     nodeIdOf.set(issue.number, issue.node_id);
     keyOf.set(issue.number, key);
     const linked = await setExternal(store, slug, key, externalOf(target.repo, issue), now);
-    // Everything the issue has is the ticket's: the two sides agree.
-    record.tickets[key] = emptyBase(issue, linked, now);
+    // Every field the issue has is the ticket's: the two sides agree. It has
+    // no relationships yet: they are set below.
+    const base = emptyBase(issue, linked, now);
+    base.board.parent = null;
+    base.board.depends_on = [];
+    record.tickets[key] = base;
     await options.save(record);
     created.push(key);
+    fresh.add(key);
     progress.exported++;
     options.progress?.({ ...progress });
   }
 
-  // The relationships of the exported tickets, once their issues all exist:
-  // theirs, and a matched ticket's to one of them, which GitHub can't have had.
-  // Imported tickets' relationships are GitHub's own. One to a ticket that
-  // has no issue yet goes once it has one.
+  // The relationships of the exported tickets, once their issues all exist,
+  // and the base of every exported or matched ticket's relationships.
+  // Imported tickets' relationships are GitHub's own, set above.
   const numberOf = new Map([...keyOf.entries()].map(([n, k]) => [k, n]));
-  const fresh = new Set(created);
+  const imported = new Set(fromLink.map((n) => keyOf.get(n)));
+  const made = new Set(created);
   for (const key of [...created, ...plan.matched.keys()]) {
+    if (imported.has(key)) continue;
     check();
     const ticket = store.ticket(slug, key);
     const n = numberOf.get(key);
-    if (!ticket || n === undefined) continue;
-    const isNew = (other: string) => fresh.has(key) || fresh.has(other);
-    const parentNumber =
-      ticket.parent && isNew(ticket.parent) ? numberOf.get(ticket.parent) : undefined;
-    if (parentNumber !== undefined) {
-      await issues.addSubIssue(parentNumber, idOf.get(n) as number);
-    }
-    const blockers = (ticket.depends_on ?? [])
-      .filter(isNew)
-      .map((d) => numberOf.get(d))
-      .filter((b): b is number => b !== undefined);
-    for (const b of blockers) await issues.addBlockedBy(n, idOf.get(b) as number);
+    const base = record.tickets[key];
+    if (!ticket || n === undefined || !base) continue;
+    await relationshipBase({
+      issues,
+      target,
+      ticket,
+      issue: n,
+      // An issue made just now has none; one there before has what GitHub said.
+      details: made.has(key) ? undefined : plan.details.get(n),
+      numberOf,
+      idOf,
+      // The link writes only relationships of an issue it made: a matched
+      // issue's hierarchy stays as it was (§14.6).
+      canWrite: (other) => fresh.has(key) || fresh.has(other),
+      base,
+    });
+    await options.save(record);
   }
 
   record.link.done = true;
@@ -605,14 +659,31 @@ async function exportTicket(
     ...values.risk,
     ...values.status.filter((s) => s.startsWith("status:")),
   ];
-  let issue = await issues.create({
+  const issue = await issues.create({
     title: values.title,
     body: withHiddenLine(values.body, ticket.key),
     labels,
     ...(type !== undefined ? { type } : {}),
   });
+  return settleIssue(issues, project, target, ticket, issue, undefined);
+}
+
+/**
+ * An exported issue's state and project field, after it is made: closed if
+ * its ticket is, and its project field set (§14.3). `details`, if given, is
+ * told the field's new value.
+ */
+async function settleIssue(
+  issues: GitHubIssues,
+  project: Project,
+  target: LinkTarget,
+  ticket: Ticket,
+  made: RestIssue,
+  details: IssueDetails | undefined,
+): Promise<RestIssue> {
+  let issue = made;
   const state = issueStateOf(project.workflow, ticket.status);
-  if (state !== "open") {
+  if (state !== "open" && issue.state === "open") {
     issue = await issues.update(issue.number, {
       state: "closed",
       state_reason: state === "closed:not_planned" ? "not_planned" : "completed",
@@ -623,7 +694,10 @@ async function exportTicket(
     const option = target.project.field.options.find(
       (o) => o.name.toLowerCase() === name.toLowerCase(),
     );
-    if (option) await issues.setProjectOption(target.project, issue.node_id, option.id);
+    if (option) {
+      await issues.setProjectOption(target.project, issue.node_id, option.id);
+      if (details) details.projectStatus[target.project.id] = option.name;
+    }
   }
   return issue;
 }
@@ -709,21 +783,7 @@ function importedBase(
   base.github_only = githubOnly(plan, n);
   base.outside = plan.outside.get(n) ?? [];
   if (plan.relations.workedOut.has(n)) base.worked_out = true;
-  const d = plan.details.get(n);
-  const parentLeft = plan.relations.left.find((l) => l.relation === "parent" && l.issue === n);
-  if (parentLeft) {
-    base.github.parent = parentLeft.other;
-    base.left.push("parent");
-  }
-  const blockersLeft = plan.relations.left
-    .filter((l) => l.relation === "blocked_by" && l.issue === n)
-    .map((l) => l.other);
-  if (blockersLeft.length > 0) {
-    base.github.depends_on = (d?.blockedBy ?? [])
-      .filter((r) => sameRepoName(r.repo, target.repo))
-      .map((r) => r.number);
-    base.left.push("depends_on");
-  }
+  // Its relationships are set by `relationshipBase` once every issue is in.
   return base;
 }
 
@@ -745,7 +805,6 @@ function matchedBase(
   plan: LinkPlan,
   ticket: Ticket,
   issue: RestIssue,
-  keyOf: Map<number, string>,
   now: () => Date,
 ): TicketBase {
   const base = emptyBase(issue, ticket, now);
@@ -766,29 +825,102 @@ function matchedBase(
     if (sameValue(wouldTake[field], theirs[field])) base.conflicts.push(field);
     else base.left.push(field);
   }
-  // Relationships: what GitHub has that the ticket doesn't is left alone on GitHub.
+  // Relationships (set by `relationshipBase`): those in other repositories are listed.
   if (d) {
-    const inRepo = d.parent !== null && sameRepoName(d.parent.repo, target.repo);
-    const parentKey = inRepo && d.parent ? keyOf.get(d.parent.number) : undefined;
-    if (d.parent && (parentKey ?? null) !== (ticket.parent ?? null)) {
-      if (sameRepoName(d.parent.repo, target.repo)) {
-        base.github.parent = d.parent.number;
-        base.left.push("parent");
-      } else base.outside.push(`https://github.com/${d.parent.repo}/issues/${d.parent.number}`);
-    }
-    const blockers = d.blockedBy.filter((r) => sameRepoName(r.repo, target.repo));
-    const has = new Set(ticket.depends_on ?? []);
-    if (blockers.some((r) => !has.has(keyOf.get(r.number) ?? ""))) {
-      base.github.depends_on = blockers.map((r) => r.number);
-      base.left.push("depends_on");
-    }
-    for (const r of d.blockedBy) {
-      if (!sameRepoName(r.repo, target.repo)) {
+    for (const r of [d.parent, ...d.blockedBy]) {
+      if (r && !sameRepoName(r.repo, target.repo)) {
         base.outside.push(`https://github.com/${r.repo}/issues/${r.number}`);
       }
     }
   }
   return base;
+}
+
+/** What {@link relationshipBase} needs. */
+interface RelationshipInput {
+  issues: GitHubIssues;
+  target: LinkTarget;
+  ticket: Ticket;
+  /** The ticket's issue. */
+  issue: number;
+  /** What GitHub said of the issue's relationships; none for an issue made just now. */
+  details: IssueDetails | undefined;
+  /** Each ticket's issue, for the tickets that have one. */
+  numberOf: ReadonlyMap<string, number>;
+  /** Each issue's id, for the REST relationship writes. */
+  idOf: ReadonlyMap<number, number>;
+  /** Whether the link may write the relationship to the ticket `other`. */
+  canWrite: (other: string) => boolean;
+  /** The ticket's base, whose relationships are set. */
+  base: TicketBase;
+}
+
+/**
+ * Writes a ticket's relationships the link may write, then records in its
+ * base only what GitHub has (§14.5). A parent or blocker the ticket has
+ * and the issue lacks is written when the link may write it; otherwise it
+ * is pending, if the other ticket has no issue, or left on GitHub, with
+ * the issue's value as GitHub's side. One the issue has and the ticket
+ * lacks is left on GitHub too.
+ */
+async function relationshipBase(input: RelationshipInput): Promise<void> {
+  const { issues, target, ticket, details, numberOf, idOf, canWrite, base } = input;
+  const n = input.issue;
+  const inRepo = (r: { repo: string } | null | undefined) =>
+    r != null && sameRepoName(r.repo, target.repo);
+  const left = base.left.filter((f) => f !== "parent" && f !== "depends_on");
+  delete base.github.parent;
+  delete base.github.depends_on;
+  const pending: ("parent" | "depends_on")[] = [];
+
+  // The parent: GitHub's in this repository, or another repository's.
+  const theirs = details?.parent ?? null;
+  const theirsHere = theirs && inRepo(theirs) ? theirs.number : null;
+  const want = ticket.parent ?? null;
+  const wanted = want !== null ? numberOf.get(want) : undefined;
+  let parent: string | null = null;
+  if (want === null) {
+    if (theirsHere !== null) {
+      base.github.parent = theirsHere;
+      left.push("parent");
+    }
+  } else if (wanted !== undefined && theirsHere === wanted) {
+    parent = want;
+  } else if (wanted !== undefined && theirs === null && canWrite(want)) {
+    await issues.addSubIssue(wanted, idOf.get(n) as number);
+    parent = want;
+  } else if (wanted === undefined && theirs === null) {
+    pending.push("parent");
+  } else {
+    base.github.parent = theirsHere;
+    left.push("parent");
+    parent = want;
+  }
+
+  // Blockers, as a set: each the ticket has with an issue, written if the
+  // link may, and the issue's in-repository ones.
+  const blockers = new Set((details?.blockedBy ?? []).filter(inRepo).map((r) => r.number));
+  const wants = ticket.depends_on ?? [];
+  const reachable = wants.filter((k) => numberOf.has(k));
+  if (reachable.length < wants.length) pending.push("depends_on");
+  for (const key of reachable) {
+    const b = numberOf.get(key) as number;
+    if (!blockers.has(b) && canWrite(key)) {
+      await issues.addBlockedBy(n, idOf.get(b) as number);
+      blockers.add(b);
+    }
+  }
+  const mine = new Set(reachable.map((k) => numberOf.get(k) as number));
+  if (mine.size !== blockers.size || [...blockers].some((b) => !mine.has(b))) {
+    base.github.depends_on = [...blockers].sort((a, b) => a - b);
+    left.push("depends_on");
+  }
+
+  base.board.parent = parent;
+  base.board.depends_on = reachable;
+  base.left = left;
+  if (pending.length > 0) base.pending = pending;
+  else delete base.pending;
 }
 
 /** What the sync reads of an issue, with its project field under `status = "project"`. */

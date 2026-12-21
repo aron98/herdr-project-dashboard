@@ -767,6 +767,45 @@ describe("every way of linking goes through the same checks (§14.1, §12.5)", (
     expect(issues()[0]?.body).toBe(line);
   });
 
+  test("two links of one repository at once: only one is made, by any way of linking", async () => {
+    await setUp();
+    github.issue("octo/dash", { title: "Dash's issue", author: "octo" });
+    await other();
+    await store.createProject(
+      "third",
+      { name: "Third", key_prefix: "THD", repo: "git@github.com:octo/third.git" },
+      "human",
+    );
+    await sync.start();
+    const responses = await Promise.all([
+      link({ repo: "octo/dash" }),
+      call("POST", "/v1/projects/other/sync/link", {
+        repo: "octo/dash",
+        confirm: ["sync.people"],
+      }),
+      call("PATCH", "/v1/projects/third", {
+        patch: { sync: { repo: "octo/dash", people: ["octo"] } },
+        confirm: both,
+      }),
+    ]);
+    const made = responses.filter((r) => r.status === 202 || r.status === 200);
+    expect(made).toHaveLength(1);
+    for (const r of responses.filter((r) => !made.includes(r))) {
+      expect(r.status).toBe(409);
+      expect((await code(r)).code).toBe("sync_repo_taken");
+    }
+    const linkedTo = ["dash", "other", "third"].filter((s) => store.project(s)?.sync);
+    expect(linkedTo).toHaveLength(1);
+    for (const slug of linkedTo) {
+      for (let i = 0; i < 500 && (await statusOf(slug)).state === "linking"; i++) {
+        await Bun.sleep(5);
+      }
+    }
+    // The issue was imported once, into the one linked project.
+    const all = ["dash", "other", "third"].flatMap((s) => store.tickets(s));
+    expect(all).toHaveLength(1);
+  });
+
   test("a hand edit that links a taken repository waits, failing, and imports nothing", async () => {
     await setUp();
     github.issue("octo/dash", { title: "Dash's issue", author: "octo" });
@@ -941,5 +980,269 @@ describe("a link that goes on, and what an import takes (§14.6, §14.4)", () =>
     expect(base?.github.depends_on).toEqual([1]);
     expect(base?.outside).toEqual(["https://github.com/other/repo/issues/9"]);
     expect(store.ticket("dash", "DASH-1")?.depends_on).toBeUndefined();
+  });
+});
+
+/** Makes GitHub answer 502 to the `times`th request `match` picks (counted from 1), once. */
+function failOnce(match: (method: string, url: string) => boolean, times = 1): () => number {
+  const real = github.fetch;
+  let seen = 0;
+  (github as { fetch: typeof fetch }).fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (match(init?.method ?? "GET", url) && ++seen === times) {
+      return Response.json({ message: "Server Error" }, { status: 502 });
+    }
+    return real(input, init);
+  }) as typeof fetch;
+  return () => seen;
+}
+
+/** Waits for the link to end idle, through its retries. */
+async function idle(): Promise<SyncStatus> {
+  let s = await linked();
+  for (let i = 0; i < 500 && s.state !== "idle"; i++) {
+    await Bun.sleep(5);
+    s = await status();
+  }
+  expect(s.state).toBe("idle");
+  return s;
+}
+
+describe("the base records only what GitHub has (§14.5)", () => {
+  const external = (number: number) => ({ adapter: "github", repo: "octo/dash", number });
+
+  test("matched tickets' relationships GitHub lacks are left on GitHub, never written or agreed", async () => {
+    await setUp({
+      "DASH-1": [{ type: "story", title: "Parent", status: "todo", external: external(1) }],
+      "DASH-2": [
+        {
+          type: "task",
+          title: "Child",
+          status: "todo",
+          parent: "DASH-1",
+          depends_on: ["DASH-3"],
+          external: external(2),
+        },
+      ],
+      "DASH-3": [{ type: "task", title: "Blocker", status: "todo", external: external(3) }],
+      "DASH-4": [
+        {
+          type: "task",
+          title: "Agreed",
+          status: "todo",
+          parent: "DASH-1",
+          depends_on: ["DASH-3"],
+          external: external(4),
+        },
+      ],
+    });
+    github.issue("octo/dash", { title: "Parent", author: "octo" });
+    github.issue("octo/dash", { title: "Child", author: "octo" });
+    github.issue("octo/dash", { title: "Blocker", author: "octo" });
+    github.issue("octo/dash", { title: "Agreed", author: "octo", parent: 1, blocked_by: [3] });
+    expect((await link()).status).toBe(202);
+    await idle();
+
+    // Linking leaves the existing issues' hierarchy as it was (§14.6).
+    expect(issues()[1]?.parent).toBeNull();
+    expect(issues()[1]?.blocked_by).toEqual([]);
+    expect(
+      writes().filter((w) => /sub_issues|blocked_by/.test(w.path) && w.method === "POST"),
+    ).toEqual([]);
+
+    const saved = await record();
+    const child = saved.tickets["DASH-2"];
+    // The board's side is the ticket's; GitHub's is the issue's: they differ.
+    expect(child?.board.parent).toBe("DASH-1");
+    expect(child?.board.depends_on).toEqual(["DASH-3"]);
+    expect(child?.github.parent).toBeNull();
+    expect(child?.github.depends_on).toEqual([]);
+    expect(child?.left).toEqual(expect.arrayContaining(["parent", "depends_on"]));
+    expect(child?.pending).toBeUndefined();
+    // Where the two sides have the same relationships, they agree.
+    const agreed = saved.tickets["DASH-4"];
+    expect(agreed?.board).toMatchObject({ parent: "DASH-1", depends_on: ["DASH-3"] });
+    expect(agreed?.left).not.toContain("parent");
+    expect(agreed?.left).not.toContain("depends_on");
+    expect(agreed?.github.parent).toBeUndefined();
+    expect(agreed?.github.depends_on).toBeUndefined();
+
+    const view = (await (await call("GET", "/v1/tickets/DASH-2")).json()) as {
+      sync: { left: { field: string; github: unknown }[] };
+    };
+    expect(view.sync.left).toEqual(
+      expect.arrayContaining([
+        { field: "parent", github: null },
+        { field: "depends_on", github: [] },
+      ]),
+    );
+  });
+
+  test("an exported ticket's relationship to a ticket without an issue is pending, not agreed", async () => {
+    await setUp({
+      "DASH-1": [{ type: "story", title: "Found", status: "triage", discovered_from: "DASH-4" }],
+      "DASH-2": [{ type: "task", title: "Closed", status: "done" }],
+      "DASH-3": [{ type: "task", title: "Open", status: "todo" }],
+      "DASH-4": [
+        {
+          type: "task",
+          title: "Exported",
+          status: "todo",
+          parent: "DASH-1",
+          depends_on: ["DASH-2", "DASH-3"],
+        },
+      ],
+    });
+    expect((await link()).status).toBe(202);
+    await idle();
+    // DASH-1 is held in triage and DASH-2 closed: neither has an issue.
+    expect(issues().map((i) => splitHiddenLine(i.body).key)).toEqual(["DASH-3", "DASH-4"]);
+    const exported = issueOf("DASH-4") as FakeIssue;
+    expect(exported.parent).toBeNull();
+    expect(exported.blocked_by).toEqual([`octo/dash#${issueOf("DASH-3")?.number}`]);
+
+    const base = (await record()).tickets["DASH-4"];
+    // Only the blocker that was written is agreed; the rest waits for an issue.
+    expect(base?.board.parent).toBeNull();
+    expect(base?.board.depends_on).toEqual(["DASH-3"]);
+    expect(base?.pending).toEqual(["parent", "depends_on"]);
+    expect(base?.left).toEqual([]);
+    expect(base?.github).toEqual({});
+    const view = (await (await call("GET", "/v1/tickets/DASH-4")).json()) as {
+      sync: { pending: string[] };
+    };
+    expect(view.sync.pending).toEqual(["parent", "depends_on"]);
+  });
+
+  test("a link cut short while setting exported tickets' relationships sets them when it goes on", async () => {
+    const failed = failOnce((method, url) => method === "POST" && url.endsWith("/sub_issues"));
+    await setUp({
+      "DASH-1": [{ type: "story", title: "Parent", status: "todo" }],
+      "DASH-2": [{ type: "task", title: "Child", status: "todo", parent: "DASH-1" }],
+    });
+    expect((await link()).status).toBe(202);
+    await idle();
+    expect(failed()).toBeGreaterThan(1);
+    // Both issues are now matched, as the link's own exports: it sets the sub-issue.
+    expect(issues()).toHaveLength(2);
+    expect(issueOf("DASH-2")?.parent).toBe(issueOf("DASH-1")?.number as number);
+    const saved = await record();
+    expect(saved.link.exported).toEqual(["DASH-1", "DASH-2"]);
+    expect(saved.tickets["DASH-2"]?.board.parent).toBe("DASH-1");
+    expect(saved.tickets["DASH-2"]?.left).toEqual([]);
+  });
+
+  test("an export cut short before its issue was closed is finished when the link goes on", async () => {
+    const failed = failOnce((method, url) => method === "PATCH" && /\/issues\/1$/.test(url));
+    await setUp(
+      { "DASH-1": [{ type: "task", title: "Done", status: "done" }] },
+      "git@github.com:octo/dash.git",
+    );
+    expect((await link({ export_closed: true })).status).toBe(202);
+    await idle();
+    expect(failed()).toBeGreaterThan(1);
+    expect(issues()).toHaveLength(1);
+    expect(issues()[0]?.state).toBe("closed");
+    const base = (await record()).tickets["DASH-1"];
+    expect(base?.left).toEqual([]);
+    expect(base?.conflicts).toEqual([]);
+    expect(base?.board.status).toBe("done");
+  });
+
+  test("an issue is listed as imported before its ticket is made, so a restart finds the ticket its own", async () => {
+    // Cut short just after the ticket was made: it has its `external`, the
+    // issue has no hidden line yet, and the record lists the issue.
+    github.issue("octo/dash", { title: "Parent", author: "octo" });
+    github.issue("octo/dash", { title: "Child", author: "octo", parent: 1 });
+    await mkdir(join(dir, "data/runtime/sync"), { recursive: true });
+    const unfinished: SyncRecord = {
+      version: 1,
+      repo: "octo/dash",
+      link: { at: AT, import: "open", into: "triage", done: false, imported: [1, 2] },
+      cursor: null,
+      tickets: {},
+      refused: [],
+    };
+    await writeFile(join(dir, "data/runtime/sync/dash.json"), JSON.stringify(unfinished));
+    await setUp(
+      {
+        "DASH-1": [{ type: "task", title: "Parent", status: "triage", external: external(1) }],
+        "DASH-2": [{ type: "task", title: "Child", status: "triage", external: external(2) }],
+      },
+      "git@github.com:octo/dash.git",
+      '\n[sync]\nrepo = "octo/dash"\npeople = ["octo"]\n',
+    );
+    await sync.start();
+    await idle();
+    expect(store.tickets("dash")).toHaveLength(2);
+    // GitHub's relationship is the ticket's, and the two sides agree.
+    expect(store.ticket("dash", "DASH-2")?.parent).toBe("DASH-1");
+    const saved = await record();
+    expect(saved.tickets["DASH-2"]?.board.parent).toBe("DASH-1");
+    expect(saved.tickets["DASH-2"]?.left).not.toContain("parent");
+    expect(splitHiddenLine(issues()[1]?.body).key).toBe("DASH-2");
+  });
+});
+
+describe("a hidden line's trust rests on the latest body edit (§14.3)", () => {
+  for (const oldestFirst of [false, true]) {
+    test(`whichever way GitHub lists the edits (${oldestFirst ? "oldest" : "newest"} first)`, async () => {
+      github.issues.editsOldestFirst = oldestFirst;
+      await setUp({
+        "DASH-1": [{ type: "task", title: "Mine", status: "todo" }],
+        "DASH-2": [{ type: "task", title: "Theirs", status: "todo" }],
+      });
+      // Last edited by a person in people: trusted.
+      github.issue("octo/dash", {
+        title: "Mine",
+        author: "octo",
+        body: "<!-- herdr-board: DASH-1 -->",
+        edits: [
+          { editor: "stranger", at: "2026-12-01T00:00:00Z" },
+          { editor: "octo", at: "2026-12-02T00:00:00Z" },
+        ],
+      });
+      // Last edited by someone else: not trusted, so imported as a new ticket.
+      github.issue("octo/dash", {
+        title: "Theirs",
+        author: "octo",
+        body: "<!-- herdr-board: DASH-2 -->",
+        edits: [
+          { editor: "octo", at: "2026-12-01T00:00:00Z" },
+          { editor: "stranger", at: "2026-12-02T00:00:00Z" },
+        ],
+      });
+      expect((await link()).status).toBe(202);
+      await idle();
+      expect(store.ticket("dash", "DASH-1")?.external).toMatchObject({ number: 1 });
+      expect(store.ticket("dash", "DASH-2")?.external).toMatchObject({ number: 3 });
+      const imported = store.tickets("dash").find((t) => t.external?.number === 2);
+      expect(imported?.title).toBe("Theirs");
+    });
+  }
+});
+
+describe("an imported ticket's base (§14.5)", () => {
+  test("a parent GitHub has that the ticket can't take is left on GitHub, not agreed", async () => {
+    await setUp({ "DASH-1": [{ type: "story", title: "Board's", status: "todo" }] });
+    // Two issues with DASH-1's line: refused, so not in the link.
+    github.issue("octo/dash", { title: "A", author: "octo", body: "<!-- herdr-board: DASH-1 -->" });
+    github.issue("octo/dash", { title: "B", author: "octo", body: "<!-- herdr-board: DASH-1 -->" });
+    github.issue("octo/dash", { title: "Child", author: "octo", parent: 1, blocked_by: [2] });
+    expect((await link()).status).toBe(202);
+    await idle();
+    const child = store.tickets("dash").find((t) => t.title === "Child");
+    expect(child?.parent).toBeUndefined();
+    expect(child?.depends_on).toBeUndefined();
+    const base = (await record()).tickets[child?.key as string];
+    expect(base?.left).toEqual(expect.arrayContaining(["parent", "depends_on"]));
+    expect(base?.github.parent).toBe(1);
+    expect(base?.github.depends_on).toEqual([2]);
+    expect(base?.board.parent).toBeNull();
+    // GitHub keeps them.
+    expect(issues()[2]?.parent).toBe(1);
   });
 });

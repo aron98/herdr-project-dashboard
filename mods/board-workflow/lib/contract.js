@@ -771,7 +771,7 @@
  * @typedef {object} SyncRecord
  * @property {1} version
  * @property {RepoName} repo
- * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number> }} link
+ * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number>; exported?: Array<TicketKey> }} link
  * @property {DateTime | null} cursor
  * @property {Partial<Record<TicketKey, TicketBase>>} tickets
  * @property {Array<RefusedMatch>} refused
@@ -815,6 +815,7 @@
  * @property {Array<GitHubOnly>} github_only
  * @property {Array<string>} outside
  * @property {boolean} [worked_out]
+ * @property {Array<"parent" | "depends_on">} [pending]
  */
 
 /**

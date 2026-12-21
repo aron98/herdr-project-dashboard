@@ -5783,9 +5783,10 @@ with the author `human`:
   reasons. `GET /v1/tickets/:key` gives a linked ticket's `sync`: `{ issue:
   { number, url } (null before it is exported), last_synced, conflicts: [{ field, board, github }],
   outside: [urls], github_only: [{ relation, issue }], left: [{ field,
-  github }], held }`: `outside` the relationships to other repositories,
+  github }], pending: [field], held }`: `outside` the relationships to other repositories,
   `github_only` those left alone on GitHub (§14.3), `left` the values left
-  on GitHub (§14.5), and `held` saying that a discovered ticket waits in
+  on GitHub (§14.5), `pending` the relationships (`parent`, `depends_on`)
+  not yet on GitHub because the other ticket has no issue (§14.5), and `held` saying that a discovered ticket waits in
   triage before it is exported. A `PATCH` of `external` is a 400
   `invalid_ticket`.
 - Planning runs and drafts (§9.1): `POST /v1/projects/:slug/plan` takes
@@ -6574,11 +6575,13 @@ who wrote each (§14.4), and the project's poll cursor, in
   nothing and are refused (§14.3).
   Relationships are applied once every issue is in, and the types of untyped
   parents are worked out from them (§14.3); one the board can't hold is left
-  alone on GitHub and listed (§14.3). The sync record lists the issues the
-  import made tickets of as it goes, so a link that goes on after a failure
+  alone on GitHub and listed (§14.3). The sync record lists each issue the
+  import makes a ticket of before making it, so a link that goes on after a failure
   or a restart gives those tickets their relationships too. A matched
-  ticket keeps its own relationships: a parent or in-repository blocker
-  its issue has and it lacks is left alone on GitHub and listed. **The first import changes nothing on
+  ticket keeps its own relationships, and its issue its own: a parent or
+  in-repository blocker its issue has and it lacks, or it has and its
+  issue lacks, is left on GitHub (§14.5) and listed. The base records only
+  what GitHub has. **The first import changes nothing on
   GitHub but the hidden line of each imported issue, and of a matched one
   that lacks it** (added to its body by the App): it doesn't remove a label, issue type, sub-issue or blocker, write a
   type, priority, risk or state, or move a project item. The values it
@@ -6587,7 +6590,11 @@ who wrote each (§14.4), and the project's poll cursor, in
   project as they were. A dry run lists what it would leave on GitHub.
 - **The first export** then makes an issue for each ticket that has none,
   in key order, by §14.5's rules, and sets each one's relationships once
-  they all exist.
+  they all exist. The sync record lists each such ticket before its issue
+  is made, so a link that goes on after a failure or a restart finishes
+  it. A relationship to a ticket that has no issue (held in triage, or
+  closed and not exported) is **pending**: it is written once that ticket
+  has an issue, and until then the ticket's sync status lists it.
 
 ### 14.7 Security
 

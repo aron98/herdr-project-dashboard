@@ -219,6 +219,7 @@ fragment BoardIssue on Issue {
   author { login }
   lastEditedAt
   userContentEdits(first: 1) { nodes { editedAt editor { login } } }
+  otherEndEdits: userContentEdits(last: 1) { nodes { editedAt editor { login } } }
   parent { number repository { nameWithOwner } }
   subIssues(first: 100) { nodes { number repository { nameWithOwner } } }
   blockedBy(first: 100) { nodes { number repository { nameWithOwner } } }
@@ -339,12 +340,17 @@ export function snapshotOf(issue: RestIssue): IssueSnapshot {
   };
 }
 
+interface RawEdits {
+  nodes: { editedAt: string; editor: { login: string } | null }[];
+}
+
 interface RawDetails {
   number: number;
   id: string;
   author: { login: string } | null;
   lastEditedAt: string | null;
-  userContentEdits?: { nodes: { editedAt: string; editor: { login: string } | null }[] } | null;
+  userContentEdits?: RawEdits | null;
+  otherEndEdits?: RawEdits | null;
   parent: { number: number; repository: { nameWithOwner: string } } | null;
   subIssues?: { nodes: { number: number; repository: { nameWithOwner: string } }[] } | null;
   blockedBy?: { nodes: { number: number; repository: { nameWithOwner: string } }[] } | null;
@@ -375,7 +381,15 @@ function detailsOf(raw: RawDetails): IssueDetails {
       issueTypeActor = actor;
     }
   }
-  const lastEdit = raw.userContentEdits?.nodes?.[0];
+  // The latest body edit says whether the hidden line is trusted (§14.3).
+  // GitHub lists an issue's edits newest first, so `first: 1` is it; the
+  // other end is read too and the later of the two taken, so an edit by
+  // someone outside `people` is never missed if that order ever changed.
+  const ends = [raw.userContentEdits?.nodes?.[0], raw.otherEndEdits?.nodes?.[0]];
+  const lastEdit = ends.reduce(
+    (latest, e) => (e && (!latest || e.editedAt > latest.editedAt) ? e : latest),
+    undefined as RawEdits["nodes"][number] | undefined,
+  );
   const ref = (r: { number: number; repository: { nameWithOwner: string } }): IssueRef => ({
     repo: r.repository.nameWithOwner,
     number: r.number,

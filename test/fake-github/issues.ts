@@ -86,6 +86,11 @@ export class FakeError {
 export class FakeIssues {
   private seq = 1000;
   readonly projects: FakeProject[] = [];
+  /**
+   * Lists body edits oldest first instead of newest first as GitHub does,
+   * to check the adapter doesn't rest on that order.
+   */
+  editsOldestFirst = false;
 
   constructor(
     private readonly now: () => Date,
@@ -457,17 +462,20 @@ export class FakeIssues {
     };
     const lastLabeled = issue.events.filter((e) => e.kind !== "issue_type");
     const lastEdit = issue.edits.at(-1);
+    const ordered = this.editsOldestFirst ? [...issue.edits] : [...issue.edits].reverse();
+    const edits = ordered.map((e) => ({
+      editedAt: e.at,
+      editor: e.editor ? { login: bare(e.editor) } : null,
+    }));
     return {
       number: issue.number,
       id: issue.node_id,
       author: issue.author ? { login: issue.author.replace(/\[bot\]$/, "") } : null,
       lastEditedAt: lastEdit?.at ?? null,
-      userContentEdits: {
-        // Newest first, as GitHub lists them.
-        nodes: [...issue.edits]
-          .reverse()
-          .map((e) => ({ editedAt: e.at, editor: e.editor ? { login: bare(e.editor) } : null })),
-      },
+      // `userContentEdits(first: 1)` and `otherEndEdits: userContentEdits(last: 1)`:
+      // newest first, as GitHub lists them, unless `editsOldestFirst`.
+      userContentEdits: { nodes: edits.slice(0, 1) },
+      otherEndEdits: { nodes: edits.slice(-1) },
       parent: issue.outsideParent
         ? ref(issue.outsideParent)
         : issue.parent !== null

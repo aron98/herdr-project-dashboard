@@ -83,6 +83,8 @@ export interface TicketSync {
   outside: string[];
   github_only: { relation: string; issue: number }[];
   left: { field: string; github: unknown }[];
+  /** Relationships waiting for the other ticket's issue (§14.5). */
+  pending: string[];
   /** A discovered ticket waits in triage before it is exported (§14.5). */
   held: boolean;
 }
@@ -251,6 +253,7 @@ export class SyncService {
       outside: base?.outside ?? [],
       github_only: (base?.github_only ?? []).map((g) => ({ relation: g.relation, issue: g.issue })),
       left: (base?.left ?? []).map((field) => ({ field, github: github[field] })),
+      pending: base?.pending ?? [],
       held,
     };
   }
@@ -324,6 +327,7 @@ export class SyncService {
         if (current.sync) {
           throw new ApiError(409, "already_linked", `${slug} is already linked`);
         }
+        this.checkRepoFree(slug, repo);
         return { ...current, sync: written } as ProjectConfig;
       },
       "human",
@@ -386,19 +390,7 @@ export class SyncService {
         })),
       });
     }
-    const other = this.options.store
-      .projects()
-      .find(
-        (p) => p.slug !== slug && p.sync && fullSync(p).repo.toLowerCase() === repo.toLowerCase(),
-      );
-    if (other) {
-      throw new ApiError(
-        409,
-        "sync_repo_taken",
-        `${repo} is linked to ${other.slug}: a repository is linked to one project at most`,
-        { project: other.slug },
-      );
-    }
+    this.checkRepoFree(slug, repo);
     const state = into ?? discoveryState(project.workflow);
     const todo = project.workflow.states.filter((s) => s.category === "todo").map((s) => s.id);
     if (state === undefined || !todo.includes(state)) {
@@ -420,6 +412,28 @@ export class SyncService {
     }
     const written: SyncConfig = { ...parsed.data, repo, people };
     return { repo, into: state, issues, target, isPrivate, people, written };
+  }
+
+  /**
+   * The one-repository rule (§14.1): refuses `repo` if another project's
+   * `[sync]` names it. Checked before a link, and again inside the settings
+   * write that adds `[sync]`, which the store runs one at a time across
+   * projects, so two links of one repository at once can't both pass.
+   */
+  checkRepoFree(slug: string, repo: string): void {
+    const other = this.options.store
+      .projects()
+      .find(
+        (p) => p.slug !== slug && p.sync && fullSync(p).repo.toLowerCase() === repo.toLowerCase(),
+      );
+    if (other) {
+      throw new ApiError(
+        409,
+        "sync_repo_taken",
+        `${repo} is linked to ${other.slug}: a repository is linked to one project at most`,
+        { project: other.slug },
+      );
+    }
   }
 
   /**

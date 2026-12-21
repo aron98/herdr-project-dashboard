@@ -81,6 +81,13 @@ export const TicketBaseSchema = z.strictObject({
   outside: z.array(z.string()),
   /** Its type was worked out from its sub-issues (§14.3). */
   worked_out: z.boolean().optional(),
+  /**
+   * Relationships the ticket has that aren't on GitHub because the other
+   * ticket has no issue yet (held in triage, or closed and not exported,
+   * §14.5). The board's side leaves them out, as GitHub has nothing, so the
+   * sync writes them as the board's change once the other ticket has one.
+   */
+  pending: z.array(z.enum(["parent", "depends_on"])).optional(),
 });
 export type TicketBase = z.infer<typeof TicketBaseSchema>;
 
@@ -103,11 +110,18 @@ export const SyncRecordSchema = z.strictObject({
     into: IdSchema,
     done: z.boolean(),
     /**
-     * The issues its first import made tickets of so far, so a link that
-     * goes on after a failure or a restart still gives them their
+     * The issues its first import makes tickets of so far, each listed
+     * before its ticket is made, so a link that goes on after a failure or
+     * a restart knows the tickets it made, and still gives them their
      * relationships (§14.6).
      */
     imported: z.array(z.int().positive()).optional(),
+    /**
+     * The tickets its first export makes issues of so far, each listed
+     * before its issue is made, so a link that goes on knows the issues it
+     * made, and still sets their relationships (§14.6).
+     */
+    exported: z.array(TicketKeySchema).optional(),
   }),
   /** The poll's cursor: the newest `updated_at` read, less a minute (§14.6). */
   cursor: DateTimeSchema.nullable(),

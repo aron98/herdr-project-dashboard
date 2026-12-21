@@ -168,6 +168,8 @@ export function writeRoutes(router: Router, context: ApiContext): void {
               { version: settingsVersion(text), settings: current },
             );
           }
+          // Again here, where links of every project go one at a time (§14.1).
+          context.sync?.checkRepoFree(slug, linking.repo as string);
           if (valid.sync.people === undefined) {
             valid = validSettings(ProjectConfigSchema, {
               ...valid,
