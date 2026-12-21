@@ -223,6 +223,15 @@ describe("GET /v1/settings", () => {
     });
     expect(view.sources).toMatchObject({ max_agents: "global", max_reviewers: "builtin" });
     expect(view.restart_pending).toEqual([]);
+    // The line each setting is written on, for one that stays in files (§12.5).
+    expect(view.lines).toMatchObject({
+      max_agents: 2,
+      stop_grace: 3,
+      review: 5,
+      "review.human": 6,
+      "agents.implementer": 9,
+      "agents.implementer.argv": 10,
+    });
   });
 
   test("a missing config.toml reads as empty, with the version null", async () => {
@@ -720,6 +729,7 @@ describe("project settings", () => {
       name: "project",
       max_reviewers: "builtin",
     });
+    expect(view.lines).toEqual({ name: 1, key_prefix: 2, repo: 3 });
   });
 
   test("PATCH keeps comments, checks the version and answers the changes", async () => {

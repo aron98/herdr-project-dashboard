@@ -486,6 +486,11 @@ printf 'gui/501/dev.example.tunnel = {\\n\\tstate = running\\n\\tpid = 812\\n\\t
         say: (text) => said.push(text),
         confirm: async () => true,
         text: async () => undefined,
+        attempt: async () => undefined,
+        fail: (byHand) => {
+          todo.push(byHand);
+        },
+        failed: 0,
         todo,
         yes: true,
       },

@@ -17,6 +17,9 @@
  * Workers come next, one `board nodes add` each. Every change (keys and
  * `known_hosts` entries included) is shown first and made only with a yes
  * (`--yes` agrees to all); run again with nothing changed, it asks nothing.
+ * A step that fails (a write over SSH, the engine's install) is said with
+ * why and left to do; the steps that need it are left to do too, and the
+ * command exits with 1 at the end.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -130,8 +133,13 @@ export async function setupCommand(argv: readonly string[], context: CliContext)
   say(
     `\nNext, add each worker: board nodes add <name> ${reach === "tunnel" ? "--tunnel (run it on the worker, or with --ssh <worker>)" : "--ssh <worker>"}; then check everything with board doctor.`,
   );
-  if (asker.todo.length > 0) say(`${asker.todo.length} step(s) left to do by hand (above).`);
-  return 0;
+  if (asker.todo.length > 0) {
+    const failed = asker.failed > 0 ? ` (${asker.failed} of them failed)` : "";
+    say(`${asker.todo.length} step(s) left to do by hand${failed} (above).`);
+  }
+  // A step that failed (rather than was declined) is an error, but the
+  // command went on with the rest.
+  return asker.failed > 0 ? 1 : 0;
 }
 
 /** The address the engine listens on: `--bind`, else what `reach` implies. */
@@ -296,7 +304,15 @@ async function setUpThere(
   ) {
     return 0;
   }
-  return engineInstall(install, { ...context, json: false, out: asker.say });
+  await asker.attempt(
+    `installing the engine on ${node}`,
+    `board engine install ${install.join(" ")}`,
+    async () => {
+      const code = await engineInstall(install, { ...context, json: false, out: asker.say });
+      if (code !== 0) throw new CliError(`board engine install exited with ${code}`);
+    },
+  );
+  return 0;
 }
 
 /**
@@ -312,7 +328,7 @@ async function clientTunnel(
   context: CliContext,
 ): Promise<boolean> {
   const { say } = asker;
-  // Every step that is declined leaves something to do by hand.
+  // Every step that is declined or fails leaves something to do by hand.
   const todoBefore = asker.todo.length;
   const local = new LocalHost(context.exec ?? spawnExec);
   const os = (context.platform ?? process.platform) === "darwin" ? "Darwin" : "Linux";
@@ -328,9 +344,12 @@ echo "ssh=$(command -v ssh || true)"
   );
   const authorized = await host.run('cat "$HOME/.ssh/authorized_keys" 2>/dev/null || true\n');
   if (authorized.code !== 0) {
-    throw new CliError(
-      `can't run commands on ${node} over SSH: ${why(authorized)}\nboard setup logs in with a key (for example: ssh-copy-id ${node}).`,
+    const rest = `make this machine log in to ${node} with a key (for example: ssh-copy-id ${node}), then run board setup again`;
+    asker.fail(rest);
+    say(
+      `Failed: can't run commands on ${node} over SSH (${why(authorized)}), so nothing of the tunnel is set up there. To do it by hand:\n    ${rest}`,
     );
+    return false;
   }
   let publicKey = mine.get("pub") ?? "";
   const ssh = mine.get("ssh") || "/usr/bin/ssh";
@@ -349,16 +368,21 @@ echo "ssh=$(command -v ssh || true)"
       say("The rest of the tunnel needs its key; run board setup again once it is made.");
       return false;
     }
-    publicKey = (
-      await local.sh(
-        `k="$HOME/${keyPath}"
+    const made = await asker.attempt(
+      "making the tunnel's key",
+      `${keygen.replace("\n", " && ")}; then run board setup again`,
+      () =>
+        local.sh(
+          `k="$HOME/${keyPath}"
 mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
 [ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C "board-tunnel client" -f "$k"
 cat "$k.pub"
 `,
-        "making the tunnel's key",
-      )
-    ).trim();
+          "making the tunnel's key",
+        ),
+    );
+    if (made === undefined) return false;
+    publicKey = made.trim();
     say(`Made ~/${keyPath}.`);
   }
   // This machine may be a worker too (board nodes add --tunnel): its key is
@@ -375,6 +399,9 @@ cat "$k.pub"
     comment: safeComment(was?.comment ?? "", "board-tunnel client"),
   });
   const blob = publicKey.split(/\s+/)[1] as string;
+  // Without the line there, the tunnel's key can't log in: the first login
+  // and the service wait for it.
+  let lineThere = true;
   if (authorized.stdout.split("\n").some((l) => l.trim() === line)) {
     say(
       `~/.ssh/authorized_keys on ${node} has this machine's tunnel key already${keepsListen ? ", which a worker's tunnel from here uses too" : ""}.`,
@@ -383,15 +410,17 @@ cat "$k.pub"
     say(
       `~/.ssh/authorized_keys on ${node} needs this line, which lets this machine's tunnel key only reach the engine at ${engineAt} there${keepsListen ? ` (and forward ${was?.listen.join(", ")}, as it does for a worker's tunnel from here)` : ""}${was ? " (it replaces the key's line there)" : ""}:`,
     );
-    if (
-      await asker.confirm(
-        `Add it to ~/.ssh/authorized_keys on ${node}?`,
-        line,
-        `add this line to ~/.ssh/authorized_keys on ${node}: ${line}`,
-      )
-    ) {
-      await host.sh(replaceKeyScript(line, blob), "changing authorized_keys");
-      say("Added it.");
+    const byHand = `add this line to ~/.ssh/authorized_keys on ${node}: ${line}`;
+    if (await asker.confirm(`Add it to ~/.ssh/authorized_keys on ${node}?`, line, byHand)) {
+      const added = await asker.attempt(
+        `changing ~/.ssh/authorized_keys on ${node}`,
+        `${byHand}; then run board setup again`,
+        () => host.sh(replaceKeyScript(line, blob), "changing authorized_keys"),
+      );
+      if (added !== undefined) say("Added it.");
+      else lineThere = false;
+    } else {
+      lineThere = false;
     }
   }
   const home = (await local.sh('echo "$HOME"\n', "asking the home folder")).trim();
@@ -419,10 +448,10 @@ cat "$k.pub"
     if (loginWorked(tried)) return true;
     noRoute = true;
     const rest = `make ssh here reach ${to} with ~/${keyPath}, then run board setup again`;
+    asker.fail(rest);
     say(
-      `This machine can't log in to ${to} with the tunnel's key (${why(tried)}), so the board's tunnel service isn't written or changed, and no tunnel made by hand is replaced. To fix it:\n    ${rest}`,
+      `Failed: this machine can't log in to ${to} with the tunnel's key (${why(tried)}), so the board's tunnel service isn't written or changed, and no tunnel made by hand is replaced. To fix it:\n    ${rest}`,
     );
-    asker.todo.push(rest);
     return false;
   };
   // A tunnel service made by hand (autossh, say) that forwards the same port
@@ -503,6 +532,12 @@ cat "$k.pub"
     blocked(await clearWay(startTunnelScript(id, os), check));
     return asker.todo.length === todoBefore;
   }
+  if (!lineThere) {
+    say(
+      `The first login with the tunnel's key and the tunnel's service here are left to do: they need its key's line on ${node} first; run board setup again once it is there.`,
+    );
+    return false;
+  }
   const firstLogin = loginTo(node);
   say(
     `The tunnel's ${os === "Darwin" ? "launchd agent" : "systemd user unit"}, ~/${path}, after a login to ${node} with the tunnel's key that adds its host key to ~/.ssh/known_hosts here:`,
@@ -526,10 +561,16 @@ cat "$k.pub"
       }
       return false;
     }
-    await local.sh(
-      `${writeFileScript(path, file, "644")}${startTunnelScript(id, os)}`,
-      "starting the tunnel",
+    const started = await asker.attempt(
+      "writing and starting the tunnel's service",
+      `write ~/${path} as shown, then: ${startTunnelScript(id, os).trim().replaceAll("\n", "; ")}; then run board setup again`,
+      () =>
+        local.sh(
+          `${writeFileScript(path, file, "644")}${startTunnelScript(id, os)}`,
+          "starting the tunnel",
+        ),
     );
+    if (started === undefined) return false;
     say(`The tunnel runs: 127.0.0.1:${port} here reaches the engine on ${node}.`);
   }
   return asker.todo.length === todoBefore;

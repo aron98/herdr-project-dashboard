@@ -12,6 +12,7 @@ import {
   SETTINGS,
   type SettingChange,
   type SettingSource,
+  tomlLines,
 } from "@herdr-board/core";
 import { readSettingsRequest, settingsVersion } from "../settings/patch.ts";
 import type { WriteProblem } from "../store/store.ts";
@@ -51,6 +52,8 @@ export interface ProjectSettingsView {
   settings: ProjectConfig;
   effective: Record<string, unknown>;
   sources: Record<string, SettingSource>;
+  /** The line each setting and table is written on in `project.toml`, by its dotted path (§12.5). */
+  lines: Record<string, number>;
   /** The global settings written but not yet in use (§12.5). */
   restart_pending: RestartPending[];
 }
@@ -79,6 +82,7 @@ export function projectSettingsView(
     settings: config,
     effective,
     sources,
+    lines: tomlLines(text ?? ""),
     restart_pending: context.settings?.restartPending() ?? [],
   };
 }
