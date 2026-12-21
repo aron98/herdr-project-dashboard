@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { ChangeBatch } from "@herdr-board/core";
+import { BOARD_CONTRACT, type ChangeBatch, WS_CLOSE_CONTRACT } from "@herdr-board/core";
 import {
   BACKOFF_MS,
   backoff,
   CLOSE_POLICY,
+  type FeedHandlers,
   type FeedState,
   feedUrl,
   HELLO_WAIT_MS,
@@ -51,7 +52,7 @@ const CHANGE = {
   kind: "inbox" as const,
 };
 
-function setup(options: { online?: boolean } = {}) {
+function setup(options: { online?: boolean; handlers?: Partial<FeedHandlers> } = {}) {
   const sockets: FakeSocket[] = [];
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   // The wait for the first hello, kept apart from the reconnect timers.
@@ -79,7 +80,11 @@ function setup(options: { online?: boolean } = {}) {
       now: () => now,
       online: () => online,
     },
-    { onChange: (batch) => changes.push(batch), onState: (state) => states.push(state) },
+    {
+      onChange: (batch) => changes.push(batch),
+      onState: (state) => states.push(state),
+      ...options.handlers,
+    },
   );
   return {
     feed,
@@ -139,7 +144,7 @@ describe("LiveFeed", () => {
     t.feed.start();
     expect(t.feed.current.status).toBe("connecting");
     t.last().open();
-    expect(t.last().sent).toEqual(["{}"]);
+    expect(t.last().sent).toEqual([JSON.stringify({ contract: BOARD_CONTRACT })]);
     t.last().push({ cursor: "c1" });
     expect(t.feed.current).toEqual({ status: "live", retryAt: null });
   });
@@ -185,7 +190,7 @@ describe("LiveFeed", () => {
     expect(t.timers[1]?.ms).toBe(2_000);
     t.fire();
     t.last().open();
-    expect(t.last().sent).toEqual([JSON.stringify({ since: "c1" })]);
+    expect(t.last().sent).toEqual([JSON.stringify({ contract: BOARD_CONTRACT, since: "c1" })]);
     // The first batch after a reconnect counts as a change: the page reloads.
     t.last().push({ cursor: "c2" });
     expect(t.changes).toHaveLength(2);
@@ -316,7 +321,7 @@ describe("LiveFeed", () => {
     t.feed.retry();
     expect(t.feed.current.status).toBe("reconnecting");
     t.last().open();
-    expect(t.last().sent).toEqual([JSON.stringify({ since: "c1" })]);
+    expect(t.last().sent).toEqual([JSON.stringify({ contract: BOARD_CONTRACT, since: "c1" })]);
   });
 
   test("starting without a network is offline", () => {
@@ -361,5 +366,32 @@ describe("LiveFeed", () => {
     t.last().push({ cursor: "c1" });
     t.last().push({ cursor: "c2" });
     expect(t.states.map((s) => s.status)).toEqual(["live"]);
+  });
+});
+
+describe("the version contract (§4.6)", () => {
+  test("says when each connection is up: first, then after every reconnect", () => {
+    const connected: boolean[] = [];
+    const t = setup({ handlers: { onConnected: (first) => connected.push(first) } });
+    t.feed.start();
+    t.last().open();
+    t.last().push({ cursor: "c1" });
+    t.last().push({ cursor: "c2", changes: [CHANGE as never] });
+    expect(connected).toEqual([true]);
+    t.last().drop();
+    t.fire();
+    t.last().open();
+    t.last().push({ cursor: "c3" });
+    expect(connected).toEqual([true, false]);
+  });
+
+  test("a close for the contract is reported, and the feed tries again", () => {
+    let mismatches = 0;
+    const t = setup({ handlers: { onContractMismatch: () => mismatches++ } });
+    t.feed.start();
+    t.last().open();
+    t.last().drop(WS_CLOSE_CONTRACT);
+    expect(mismatches).toBe(1);
+    expect(t.feed.current.status).toBe("reconnecting");
   });
 });

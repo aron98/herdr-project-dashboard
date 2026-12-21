@@ -34,6 +34,7 @@ import { parseRoute, type Route, SETTINGS_PATH } from "./routes.ts";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
 import { SettingsPage } from "./settings-page.tsx";
 import { TicketPage } from "./ticket.tsx";
+import { browserVersionWatch } from "./version.ts";
 import { WorkflowPage } from "./workflow-page.tsx";
 
 /** The tab title without the count, on Home. */
@@ -253,9 +254,13 @@ function useFeed(): {
   const [revision, setRevision] = useState(0);
   const live = useRef<ReturnType<typeof browserFeed> | null>(null);
   useEffect(() => {
+    // A page left open across an engine update reloads itself (§4.6).
+    const version = browserVersionWatch();
     const client = browserFeed({
       onChange: () => setRevision((r) => r + 1),
       onState: setFeed,
+      onConnected: (first) => void version.connected(first),
+      onContractMismatch: () => version.mismatch(),
     });
     live.current = client;
     client.start();

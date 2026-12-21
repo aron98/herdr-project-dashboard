@@ -18,7 +18,7 @@
  * {@link STABLE_MS}, so an engine that accepts and drops at once isn't asked
  * again every second.
  */
-import type { ChangeBatch } from "@herdr-board/core";
+import { BOARD_CONTRACT, type ChangeBatch, WS_CLOSE_CONTRACT } from "@herdr-board/core";
 
 export const FEED_PATH = "/v1/events/ws";
 
@@ -84,6 +84,14 @@ export interface FeedHandlers {
    */
   onChange: (batch: ChangeBatch | null) => void;
   onState: (state: FeedState) => void;
+  /**
+   * A connection delivered its first batch: `first` for the page's first
+   * connection, false after a reconnect (the engine may have been updated,
+   * §4.6).
+   */
+  onConnected?: (first: boolean) => void;
+  /** The engine closed the socket for the page's contract (§4.6): the page is from another version. */
+  onContractMismatch?: () => void;
 }
 
 /** The feed address for a page at `location`: same origin, `wss:` over HTTPS. */
@@ -194,7 +202,12 @@ export class LiveFeed {
     this.socket = socket;
     let first = true;
     socket.onopen = () => {
-      socket.send(JSON.stringify(this.cursor === null ? {} : { since: this.cursor }));
+      socket.send(
+        JSON.stringify({
+          contract: BOARD_CONTRACT,
+          ...(this.cursor === null ? {} : { since: this.cursor }),
+        }),
+      );
     };
     socket.onmessage = (event) => {
       if (this.socket !== socket) return;
@@ -209,6 +222,7 @@ export class LiveFeed {
       // The hello of the first connection is the page's first load; after a
       // drop, the page may be stale.
       const connected = first;
+      const firstEver = !this.everLive;
       if (first) {
         first = false;
         this.everLive = true;
@@ -217,6 +231,7 @@ export class LiveFeed {
         this.liveSince = this.io.now();
         this.setState({ status: "live", retryAt: null });
       }
+      if (connected) this.handlers.onConnected?.(firstEver);
       if (connected || batch.reset || batch.changes.length > 0) this.handlers.onChange(batch);
     };
     socket.onclose = (event) => {
@@ -231,6 +246,7 @@ export class LiveFeed {
         this.setState({ status: "ended", retryAt: null });
         return;
       }
+      if (event.code === WS_CLOSE_CONTRACT) this.handlers.onContractMismatch?.();
       if (!this.io.online()) {
         this.setState({ status: "offline", retryAt: null });
         return;
