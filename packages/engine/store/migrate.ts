@@ -5,9 +5,10 @@
  * understands, one step at a time, with a commit before and after each step,
  * and refuses a data folder of a newer format than it understands.
  */
-import { copyFile, readdir, readFile, rename, rm } from "node:fs/promises";
+import { copyFile, readdir, readFile, rename, rm, rmdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { writeFileAtomic } from "./atomic.ts";
+import { commitMessage, ticketOfPath } from "./commits.ts";
 import { commitStaged, git, stageAll } from "./git.ts";
 import { isNotFound } from "./keys.ts";
 import { DATA_FORMAT_FILE, type DataFolder, LOCK_FILE, RUNTIME_DIR } from "./layout.ts";
@@ -97,11 +98,23 @@ export function beforeStepSubject(from: number): string {
   return `Before data format step ${from} to ${from + 1}`;
 }
 
-function stepCommitMessage(step: Migration, before: boolean): string {
-  const subject = before
+function stepCommitSubject(step: Migration, before: boolean): string {
+  return before
     ? `${beforeStepSubject(step.from)}: ${step.name}`
     : `Data format step ${step.from} to ${step.from + 1}: ${step.name}`;
-  return `${subject}\n\n${DATA_FORMAT_FILE}: system\n`;
+}
+
+/**
+ * A step commit's message: its subject, then the staged files and tickets
+ * as `system` (§5.6), as the history readers expect. The commit before a
+ * step is usually empty, and then has only its subject.
+ */
+export function stepCommitMessage(subject: string, staged: readonly string[]): string {
+  if (staged.length === 0) return `${subject}\n`;
+  const body = commitMessage(
+    staged.map((path) => ({ path, authors: ["system"], ticket: ticketOfPath(path) })),
+  );
+  return `${subject}${body.slice(body.indexOf("\n"))}`;
 }
 
 /** Reads `data-format`: its format, or `undefined` when the file is missing. */
@@ -149,6 +162,7 @@ export async function migrateDataFolder(
     await writeDataFormat(folder, options.newest);
     return { from: options.newest, to: options.newest, kept: [], created: true };
   }
+  if (recorded === undefined) await refuseLostDataFormat(folder);
   const from = recorded ?? FIRST_DATA_FORMAT;
   if (from > options.newest) throw await newerFormatError(folder, from, options.newest);
 
@@ -161,10 +175,11 @@ export async function migrateDataFolder(
       );
     }
     if (format === from) await hooks.commitPending?.();
-    const before = await commitAll(folder, stepCommitMessage(step, true));
+    const before = await commitAll(folder, stepCommitSubject(step, true));
     result.before ??= before;
     const runtimeBefore = new Set(await runtimeFiles(folder));
     const ignoredBefore = new Set(await untrackedFiles(folder));
+    const dirsBefore = new Set(await directories(folder.root));
     const kept: string[] = [];
     try {
       await step.run({
@@ -184,11 +199,16 @@ export async function migrateDataFolder(
         },
       });
       await writeDataFormat(folder, step.from + 1);
-      await commitAll(folder, stepCommitMessage(step, false));
+      await commitAll(folder, stepCommitSubject(step, false));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       try {
-        await restore(folder, before, { runtime: runtimeBefore, ignored: ignoredBefore }, kept);
+        await restore(
+          folder,
+          before,
+          { runtime: runtimeBefore, ignored: ignoredBefore, dirs: dirsBefore },
+          kept,
+        );
       } catch (restoreError) {
         const why = restoreError instanceof Error ? restoreError.message : String(restoreError);
         throw new DataFormatError(
@@ -222,10 +242,32 @@ async function isNewFolder(folder: DataFolder): Promise<boolean> {
   }
 }
 
-/** Stages everything and commits it, even when nothing changed; returns the commit. */
-async function commitAll(folder: DataFolder, message: string): Promise<string> {
-  await stageAll(folder.root);
-  await commitStaged(folder.root, message, { allowEmpty: true });
+/**
+ * Refuses a folder without `data-format` whose history has one (§4.6): it
+ * was deleted from a folder already migrated, and reading it as format 1
+ * would run every migration again on migrated data.
+ */
+async function refuseLostDataFormat(folder: DataFolder): Promise<void> {
+  const out = await git(folder.root, ["log", "-1", "--format=%H", "--", DATA_FORMAT_FILE]).catch(
+    () => "",
+  );
+  const commit = out.trim();
+  if (commit === "") return;
+  throw new DataFormatError(
+    `the data folder ${folder.root} has no ${DATA_FORMAT_FILE}, but its history has one ` +
+      `(commit ${commit}), so it was deleted from a data folder already migrated; ` +
+      `put it back (git -C ${folder.root} log -p -- ${DATA_FORMAT_FILE} shows its contents) ` +
+      `and start the engine again`,
+  );
+}
+
+/**
+ * Stages everything and commits it with `subject` and the staged paths,
+ * even when nothing changed; returns the commit.
+ */
+async function commitAll(folder: DataFolder, subject: string): Promise<string> {
+  const staged = await stageAll(folder.root);
+  await commitStaged(folder.root, stepCommitMessage(subject, staged), { allowEmpty: true });
   return (await git(folder.root, ["rev-parse", "HEAD"])).trim();
 }
 
@@ -250,12 +292,17 @@ async function untrackedFiles(folder: DataFolder): Promise<string[]> {
  * Puts the folder back at `commit` after a failed step: tracked files as
  * committed, files the step created removed (ignored ones too), `runtime/`
  * files the step changed back from their copies and the ones it created
- * removed. `before` lists the untracked files there were before the step.
+ * removed, and the directories it made emptied that way. `before` lists the
+ * untracked files and the directories there were before the step.
  */
 async function restore(
   folder: DataFolder,
   commit: string,
-  before: { runtime: ReadonlySet<string>; ignored: ReadonlySet<string> },
+  before: {
+    runtime: ReadonlySet<string>;
+    ignored: ReadonlySet<string>;
+    dirs: ReadonlySet<string>;
+  },
   kept: readonly string[],
 ): Promise<void> {
   await git(folder.root, ["reset", "--quiet", "--hard", commit]);
@@ -270,6 +317,29 @@ async function restore(
   for (const path of await runtimeFiles(folder)) {
     if (!before.runtime.has(path)) await rm(path, { force: true });
   }
+  // Deepest first, so a directory whose children were all new goes too.
+  const made = (await directories(folder.root)).filter((d) => !before.dirs.has(d));
+  for (const dir of made.sort((a, b) => b.length - a.length)) {
+    await rmdir(dir).catch(() => {});
+  }
+}
+
+/** Every directory under `dir` (absolute paths), `.git` left out. */
+async function directories(dir: string): Promise<string[]> {
+  let entries: { name: string; isDirectory(): boolean }[];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (isNotFound(error)) return [];
+    throw error;
+  }
+  const dirs: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === ".git") continue;
+    const path = join(dir, entry.name);
+    dirs.push(path, ...(await directories(path)));
+  }
+  return dirs;
 }
 
 /** Every file under `runtime/` (absolute paths) but the engine lock. */

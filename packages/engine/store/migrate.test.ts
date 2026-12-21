@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { git } from "./git.ts";
 import { isNotFound } from "./keys.ts";
@@ -51,6 +51,13 @@ async function read(path: string): Promise<string | undefined> {
     if (isNotFound(error)) return undefined;
     throw error;
   }
+}
+
+async function exists(path: string): Promise<boolean> {
+  return stat(join(dir, path)).then(
+    () => true,
+    () => false,
+  );
 }
 
 async function open(dataFormat?: DataFormatOptions): Promise<Store> {
@@ -196,7 +203,35 @@ describe("migrations", () => {
     expect(await git(dir, ["log", "-1", "--format=%B", `${before}~1`])).toBe(
       "Update .gitignore\n\n.gitignore: system\n\n",
     );
+    // The commit before a step has only its subject; a step's lists what it changed.
+    expect(await git(dir, ["log", "-1", "--format=%B", before])).toBe(
+      "Before data format step 1 to 2: step 1\n\n",
+    );
     expect(await git(dir, ["status", "--porcelain"])).toBe("");
+  });
+
+  test("a step's commit lists the files and tickets it changed as system (§5.6)", async () => {
+    await oldFolder();
+    await put("projects/dash/tickets/DASH-1.md", TICKET);
+    await open(steps(1));
+    await store?.close();
+    store = undefined;
+    await open(
+      steps(2, {
+        1: async ({ folder }) => {
+          const ticket = join(folder.root, "projects/dash/tickets/DASH-1.md");
+          await writeFile(ticket, (await readFile(ticket, "utf8")).replace("Do DASH-1", "Do it"));
+          await writeFile(join(folder.root, "notes.txt"), "new\n");
+        },
+      }),
+    );
+    expect(await git(dir, ["log", "-1", "--format=%B"])).toBe(
+      "Data format step 1 to 2: step 1\n\nDASH-1: system\ndata-format: system\nnotes.txt: system\n\n",
+    );
+    // The commit before it is empty: nothing was pending.
+    expect(await git(dir, ["log", "-1", "--format=%B", "HEAD~1"])).toBe(
+      "Before data format step 1 to 2: step 1\n\n",
+    );
   });
 
   test("a hand edit made while the engine was stopped is committed as manual before the steps", async () => {
@@ -270,6 +305,12 @@ describe("migrations", () => {
         await keepRuntimeFile("runs.jsonl");
         await writeFile(folder.runs, "half migrated\n");
         await writeFile(join(folder.runtime, "created.json"), "{}");
+        // Directories it made are removed with what's in them.
+        await mkdir(join(folder.root, "projects/dash/made/deeper"), { recursive: true });
+        await writeFile(join(folder.root, "projects/dash/made/deeper/x.txt"), "new");
+        await mkdir(join(folder.root, "projects/dash/empty"));
+        await mkdir(join(folder.runtime, "made"));
+        await writeFile(join(folder.runtime, "made/y.json"), "{}");
         await writeFile(folder.dataFormat, "3\n");
         throw new Error("disk on fire");
       },
@@ -300,12 +341,43 @@ describe("migrations", () => {
     expect(await read("runtime/runs.jsonl.before-format-2")).toBeUndefined();
     expect(await read("runtime/created.json")).toBeUndefined();
     expect(await read("runtime/inbox.json")).toBe("{}\n");
+    expect(await exists("projects/dash/made")).toBe(false);
+    expect(await exists("projects/dash/empty")).toBe(false);
+    expect(await exists("runtime/made")).toBe(false);
+    expect(await exists("projects/dash")).toBe(true);
     expect(await git(dir, ["status", "--porcelain"])).toBe("");
 
     // The lock was released: an engine whose step works picks up from format 2.
     const opened = await open(steps(4));
     expect(opened.migration.from).toBe(2);
     expect(await read("steps.log")).toBe("1\n2\n3\n");
+  });
+
+  test("a data-format deleted from a migrated data folder is refused, not migrated again", async () => {
+    await oldFolder();
+    await open(steps(3));
+    await store?.close();
+    store = undefined;
+    const migrated = await head();
+    await rm(join(dir, "data-format"));
+
+    let ran = false;
+    const error = await open(
+      steps(3, {
+        1: async () => {
+          ran = true;
+        },
+      }),
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DataFormatError);
+    expect((error as Error).message).toContain("has no data-format, but its history has one");
+    expect(ran).toBe(false);
+    expect(await head()).toBe(migrated);
+
+    // Put back, the engine starts with nothing to do.
+    await git(dir, ["checkout", "--", "data-format"]);
+    const opened = await open(steps(3));
+    expect(opened.migration).toEqual({ from: 3, to: 3, kept: [] });
   });
 
   test("a missing step is refused", async () => {

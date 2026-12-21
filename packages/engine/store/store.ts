@@ -72,13 +72,13 @@ import {
   type StoreProblem,
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
-import { PrRecords } from "./prs.ts";
 import {
   DATA_FORMAT,
   type DataFormatOptions,
   type MigrationResult,
   migrateDataFolder,
 } from "./migrate.ts";
+import { PrRecords } from "./prs.ts";
 import {
   byTicketAndNumber,
   DECISION_FILE,

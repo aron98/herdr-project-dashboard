@@ -1419,7 +1419,10 @@ integer, in `data-format` at its root (§5.1), committed with the rest. A
 data folder without the file is format 1 (every data folder made before
 this section), unless it has no commit yet: an engine commits what it
 finds (§5.6), so such a folder is new (or filled by hand) and gets the
-newest format written. Each engine knows the newest format it understands; at
+newest format written. A data folder without the file whose history has
+it is refused instead: the file was deleted from a folder already
+migrated, and the engine says to put it back rather than run every
+migration again on migrated data. Each engine knows the newest format it understands; at
 start-up, before it serves requests:
 
 - A data folder of an older format is migrated step by step, one format at
@@ -1428,11 +1431,12 @@ start-up, before it serves requests:
   runs only after a git commit of the data folder (the commit message names
   the step; it marks the point, and is empty when nothing else changed),
   rewrites what it needs, writes the new
-  `data-format` and is committed itself. A step that changes a file under
+  `data-format` and is committed itself, its message listing the files and
+  tickets it changed as `system`. A step that changes a file under
   `runtime/`, which git doesn't keep, first copies it to
   `<name>.before-format-<n>`. A step that fails puts the data folder back at
   the last commit (tracked files restored, files the step created removed,
-  ignored ones included);
+  ignored ones included, and the directories it made);
   the engine then doesn't start and prints the step and the reason. The
   migrations finished before it stay.
 - A data folder of a newer format than the engine understands is refused:
