@@ -1,6 +1,7 @@
 /** Agent runs (§5.3, §7.6, §7.8), recorded in `runtime/runs.jsonl`. */
 import { z } from "zod";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
+import { ElevationRequestedSchema, RunPermissionsSchema } from "./permissions.ts";
 
 /** Implementation (§7), review (§8) and planning (§9.1) runs. */
 export const RUN_KINDS = ["implement", "review", "plan"] as const;
@@ -87,6 +88,13 @@ export const RunSchema = z
      * before the worktree goes.
      */
     terminal_cleaned_at: DateTimeSchema.optional(),
+    /**
+     * The permission sets the run was granted (§5.3, §7.12); left out by
+     * runs recorded before sets existed.
+     */
+    permissions: RunPermissionsSchema.optional(),
+    /** The sets the run ended to ask for, and why (§7.12). */
+    elevation_requested: ElevationRequestedSchema.optional(),
   })
   .superRefine((run, ctx) => {
     if (run.kind !== "plan" && run.ticket === null) {

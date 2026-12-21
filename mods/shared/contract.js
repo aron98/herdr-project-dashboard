@@ -204,6 +204,12 @@
  */
 
 /**
+ * @typedef {object} ElevationRequested
+ * @property {Array<PermissionSetName>} sets
+ * @property {string} reason
+ */
+
+/**
  * @typedef {Partial<Record<Id, Partial<Record<TicketKey, StateEntry>>>>} EnteredFile
  */
 
@@ -265,6 +271,7 @@
  * @property {Partial<Record<Id, Node>>} [nodes]
  * @property {GitHubConfig} [github]
  * @property {{ weights?: Partial<Record<InboxKind, number>> }} [inbox]
+ * @property {PermissionSets} [permissions]
  */
 
 /**
@@ -376,6 +383,10 @@
  */
 
 /**
+ * @typedef {string} NetworkHost
+ */
+
+/**
  * @typedef {object} NextRun
  * @property {string} schedule
  * @property {DateTime} at
@@ -397,6 +408,42 @@
 
 /**
  * @typedef {string} NonBlankString
+ */
+
+/**
+ * @typedef {string} PermissionPath
+ */
+
+/**
+ * @typedef {PermissionSetName | { set: PermissionSetName; by: PermissionRequester; reason?: NonBlankString }} PermissionRequestEntry
+ */
+
+/**
+ * @typedef {string} PermissionRequester
+ */
+
+/**
+ * @typedef {Array<PermissionRequestEntry>} PermissionRequests
+ */
+
+/**
+ * @typedef {object} PermissionSet
+ * @property {NonBlankString} [description]
+ * @property {Array<PermissionPath>} [read]
+ * @property {Array<PermissionPath>} [write]
+ * @property {Array<NetworkHost>} [network]
+ * @property {Array<string>} [skills]
+ * @property {Array<string>} [secrets]
+ * @property {boolean} [git_push]
+ * @property {Capabilities} [requires]
+ */
+
+/**
+ * @typedef {string} PermissionSetName
+ */
+
+/**
+ * @typedef {Partial<Record<PermissionSetName, PermissionSet>>} PermissionSets
  */
 
 /**
@@ -450,6 +497,7 @@
  * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
+ * @property {ProjectPermissions} [permissions]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
  * @property {Duration} [stop_grace]
@@ -473,6 +521,7 @@
  * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
+ * @property {ProjectPermissions} [permissions]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
  * @property {Duration} [stop_grace]
@@ -485,6 +534,11 @@
 /**
  * @typedef {object} ProjectNode
  * @property {string} clone
+ */
+
+/**
+ * @typedef {object} ProjectPermissions
+ * @property {Array<PermissionSetName>} [approved]
  */
 
 /**
@@ -582,10 +636,28 @@
  * @property {DateTime | null} ended_at
  * @property {DateTime} [cleaned_at]
  * @property {DateTime} [terminal_cleaned_at]
+ * @property {RunPermissions} [permissions]
+ * @property {ElevationRequested} [elevation_requested]
+ */
+
+/**
+ * @typedef {object} RunElevation
+ * @property {Array<PermissionSetName>} sets
+ * @property {DateTime} approved_at
+ * @property {"elevation" | "restart"} how
+ * @property {Array<{ set: PermissionSetName; by: PermissionRequester; reason?: string }>} [asked]
  */
 
 /**
  * @typedef {"implement" | "review" | "plan"} RunKind
+ */
+
+/**
+ * @typedef {object} RunPermissions
+ * @property {Array<PermissionSetName>} sets
+ * @property {Array<PermissionSetName>} pre_approved
+ * @property {RunElevation} [elevation]
+ * @property {boolean} enforced
  */
 
 /**
@@ -645,6 +717,7 @@
  * @property {DateOrDateTime | null} [not_before]
  * @property {DateOrDateTime | null} [due]
  * @property {ExternalRef | null} [external]
+ * @property {Array<PermissionSetName>} [permissions]
  */
 
 /**
@@ -692,6 +765,7 @@
  * @property {ExternalRef | null} [external]
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
+ * @property {PermissionRequests} [permissions]
  * @property {DateTime} created
  * @property {DateTime} updated
  * @property {string} body
@@ -714,6 +788,7 @@
  * @property {ExternalRef | null} [external]
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
+ * @property {PermissionRequests} [permissions]
  * @property {DateTime} created
  * @property {DateTime} updated
  */
@@ -791,6 +866,8 @@ export const BLOCKING_SEVERITIES = deepFreeze([
   "blocker",
   "major"
 ]);
+export const BOARD_CONFIG_DIR = "~/.config/herdr-board";
+export const BOARD_HOME_DIR = "~/.herdr-board";
 export const BUILTIN_AGENT_PROFILES = deepFreeze({
   "implementer": {
     "argv": [
@@ -817,6 +894,10 @@ export const BUILTIN_AGENT_PROFILES = deepFreeze({
     "prompt": "builtin:plan"
   }
 });
+export const BUILTIN_PERMISSION_SETS = deepFreeze([
+  "default",
+  "readonly"
+]);
 export const BUILTIN_PROFILES = deepFreeze([
   "implementer",
   "reviewer",
@@ -905,6 +986,7 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "schedule_skipped": 10,
   "auto_done": 5
 });
+export const DEFAULT_PERMISSION_SET = "default";
 export const DEFAULT_PRIORITY = 3;
 export const DEFAULT_SCHEDULE_ENABLED = true;
 export const DEFAULT_SKIP_IF_OPEN = true;
@@ -1306,6 +1388,7 @@ export const PARENT_TYPES = deepFreeze({
     "epic"
   ]
 });
+export const PERMISSION_SET_NAME_PATTERN = /^[a-z0-9-]+$/;
 export const PROMPT_PLACEHOLDERS = deepFreeze([
   "ticket.key",
   "ticket.title",
@@ -1332,6 +1415,7 @@ export const PULSE_STATE_COLOURS = deepFreeze({
   "working": "working",
   "idle": "idle"
 });
+export const READONLY_PERMISSION_SET = "readonly";
 export const REQUEST_FILE = ".board/request.md";
 export const RISKS = deepFreeze([
   "low",
@@ -1928,6 +2012,96 @@ export const SETTINGS = deepFreeze([
     "takes_effect": "now",
     "editable": true,
     "elevated": false
+  },
+  {
+    "setting": "permissions.<name>",
+    "file": "global",
+    "type": "permission_set",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "permissions.<name>.description",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "permissions.<name>.read",
+    "file": "global",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "permissions.<name>.write",
+    "file": "global",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "permissions.<name>.network",
+    "file": "global",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "permissions.<name>.skills",
+    "file": "global",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "permissions.<name>.secrets",
+    "file": "global",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "permissions.<name>.git_push",
+    "file": "global",
+    "type": "boolean",
+    "default": false,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "permissions.<name>.requires",
+    "file": "global",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "permissions.approved",
+    "file": "project",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": true
   }
 ]);
 export const SEVERITIES = deepFreeze([
@@ -1935,6 +2109,18 @@ export const SEVERITIES = deepFreeze([
   "major",
   "minor",
   "nit"
+]);
+export const SHELL_STARTUP_FILES = deepFreeze([
+  "~/.profile",
+  "~/.bashrc",
+  "~/.bash_profile",
+  "~/.bash_login",
+  "~/.bash_logout",
+  "~/.zshenv",
+  "~/.zprofile",
+  "~/.zshrc",
+  "~/.zlogin",
+  "~/.zlogout"
 ]);
 export const STATE_CATEGORIES = deepFreeze([
   "todo",
@@ -1991,6 +2177,7 @@ export const TICKET_FRONT_MATTER_ORDER = deepFreeze({
     "due",
     "schedule",
     "discovered_from",
+    "permissions",
     "external",
     "created",
     "updated"
@@ -2011,6 +2198,7 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "due",
   "pr_closed"
 ]);
+export const UNKNOWN_PERMISSION_SET = "unknown permission set";
 export const VERDICTS = deepFreeze([
   "pass",
   "reject"
