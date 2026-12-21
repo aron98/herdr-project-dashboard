@@ -59,6 +59,7 @@ export function inboxEntries(items: readonly InboxItem[], store: Store): InboxEn
 }
 
 function titleOf(item: InboxItem, store: Store): string | null {
+  if (item.project === null) return null;
   if (item.ticket !== null) return store.ticket(item.project, item.ticket)?.title ?? null;
   if (item.draft != null) {
     const draft = store.drafts(item.project).find((d) => d.id === item.draft);

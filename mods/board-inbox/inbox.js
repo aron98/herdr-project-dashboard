@@ -32,6 +32,7 @@ export const GLYPHS = Object.freeze(
     due: "⏰",
     schedule_skipped: "⏲",
     auto_done: "✓",
+    accounts_exhausted: "⏸",
   }),
 );
 
@@ -52,6 +53,7 @@ const WHY = Object.freeze(
     due: "due soon",
     schedule_skipped: "a scheduled run was skipped",
     auto_done: "closed without human review",
+    accounts_exhausted: "runs wait for an account of the pool",
   }),
 );
 

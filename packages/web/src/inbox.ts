@@ -5,7 +5,14 @@
  * its schemas stay out of the page.
  */
 import type { InboxItem, InboxKind } from "@herdr-board/core";
-import { agentPath, draftPath, homePath, type TicketTab, ticketPath } from "./routes.ts";
+import {
+  agentPath,
+  draftPath,
+  homePath,
+  SETTINGS_PATH,
+  type TicketTab,
+  ticketPath,
+} from "./routes.ts";
 
 /** An inbox item as `GET /v1/inbox` sends it, with the ticket's (or draft's) title. */
 export type InboxEntry = InboxItem & { title: string | null };
@@ -26,6 +33,7 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   due: "⏰",
   schedule_skipped: "⏲",
   auto_done: "✓",
+  accounts_exhausted: "⏸",
 };
 
 /** Why an item is here, when the engine gives no reason of its own. */
@@ -44,6 +52,7 @@ const WHY: Readonly<Record<InboxKind, string>> = {
   due: "due soon",
   schedule_skipped: "a scheduled run was skipped",
   auto_done: "closed without human review",
+  accounts_exhausted: "runs wait for an account of the pool",
 };
 
 /** Only informational kinds can be dismissed (§3.1); as the core's `DISMISSIBLE_INBOX_KINDS`. */
@@ -61,6 +70,7 @@ export const NOTIFY_KINDS: readonly InboxKind[] = [
   "review_exhausted",
   "due",
   "pr_closed",
+  "accounts_exhausted",
 ];
 
 export function isDismissible(kind: InboxKind): boolean {
@@ -104,7 +114,7 @@ export function subject(item: InboxItem): string {
   if (item.ticket !== null) return item.ticket;
   if (item.draft != null) return `${item.project} draft`;
   if (item.run != null) return `${item.project} planning`;
-  return item.project;
+  return item.project ?? "accounts";
 }
 
 /** The ticket tab an item opens on (§3.2): Review for review items, Runs for agent items. */
@@ -128,6 +138,8 @@ export function ticketTab(kind: InboxKind): TicketTab {
 export function openPath(item: InboxItem): string {
   if (item.ticket !== null) return ticketPath(item.ticket, ticketTab(item.kind));
   if (item.draft != null) return draftPath(item.draft);
+  // The pool's item: the Settings page's Accounts section (§3.1).
+  if (item.kind === "accounts_exhausted") return `${SETTINGS_PATH}#accounts`;
   return homePath(item.project);
 }
 
@@ -160,6 +172,7 @@ export function noticeFor(item: InboxEntry): Notice {
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
+    accounts_exhausted: `No account of the pool is free: ${item.reason ?? "runs wait"}`,
   };
   return {
     id: item.id,

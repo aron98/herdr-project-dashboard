@@ -43,7 +43,7 @@ export function subject(item) {
   if (item.ticket !== null) return item.ticket;
   if (item.draft != null) return `${item.project} draft`;
   if (item.run != null) return `${item.project} planning`;
-  return item.project;
+  return item.project ?? "accounts";
 }
 
 /**
@@ -108,6 +108,7 @@ export function toastFor(item) {
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
+    accounts_exhausted: `No account of the pool is free: ${item.reason ?? "runs wait"}`,
   };
   /** @type {Toast} */
   const toast = {

@@ -1,6 +1,6 @@
 /** Agent runs (§5.3, §7.6, §7.8), recorded in `runtime/runs.jsonl`. */
 import { z } from "zod";
-import { TierSchema } from "./accounts.ts";
+import { LimitReasonSchema, TierSchema } from "./accounts.ts";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
 import { ElevationRequestedSchema, RunPermissionsSchema } from "./permissions.ts";
 
@@ -20,6 +20,17 @@ export const RUN_STATES = [
 ] as const;
 export const RunStateSchema = z.enum(RUN_STATES);
 export type RunState = z.infer<typeof RunStateSchema>;
+
+/**
+ * The usage limit a run stopped at (§7.11): the account it used, why, and
+ * until when the account is out.
+ */
+export const RunLimitSchema = z.strictObject({
+  account: IdSchema,
+  reason: LimitReasonSchema,
+  until: DateTimeSchema,
+});
+export type RunLimit = z.infer<typeof RunLimitSchema>;
 
 /** States in which a run is over; any other state is an unfinished run (§7.1). */
 export const FINISHED_RUN_STATES: readonly RunState[] = [
@@ -71,6 +82,16 @@ export const RunSchema = z
     model: z.string().min(1).optional(),
     effort: z.string().min(1).optional(),
     tier: TierSchema.optional(),
+    /**
+     * Set on a run that stopped at its account's usage limit before it
+     * submitted (§7.11): it is handed off to another account, and raises no
+     * `agent_stopped` item.
+     */
+    limit: RunLimitSchema.optional(),
+    /** The run this one took over from after a usage limit (§7.11). */
+    handed_off_from: z.string().min(1).optional(),
+    /** The run that took over from this one after its usage limit (§7.11). */
+    handed_off_to: z.string().min(1).optional(),
     /**
      * An implementation run's expected head (§7.5, §8.5): the head of
      * `board/<KEY>` on the remote that its preparation fetched and took in,

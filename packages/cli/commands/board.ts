@@ -91,10 +91,12 @@ interface TicketRow {
 interface InboxEntry {
   id: string;
   kind: string;
-  project: string;
+  /** `null` for the pool's `accounts_exhausted` item (§11). */
+  project: string | null;
   ticket: string | null;
   rank: number;
   title: string | null;
+  reason?: string;
   dismissible?: boolean;
 }
 
@@ -368,7 +370,12 @@ export async function inboxCommand(argv: readonly string[], context: CliContext)
   const result = await client.get<{ items: InboxEntry[] }>(
     `/v1/inbox${project === undefined ? "" : `?project=${encodeURIComponent(project)}`}`,
   );
-  const rows = result.items.map((i) => [i.kind, i.ticket ?? i.project, i.title ?? "", i.id]);
+  const rows = result.items.map((i) => [
+    i.kind,
+    i.ticket ?? i.project ?? "",
+    i.title ?? i.reason ?? "",
+    i.id,
+  ]);
   print(
     context,
     result,

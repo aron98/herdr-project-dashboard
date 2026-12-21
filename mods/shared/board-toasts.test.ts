@@ -95,6 +95,7 @@ describe("toastFor", () => {
       "DASH-41: the review rounds ran out",
       "DASH-41: due soon",
       "DASH-41: its pull request was closed without merging",
+      "No account of the pool is free: runs wait",
     ]);
   });
 

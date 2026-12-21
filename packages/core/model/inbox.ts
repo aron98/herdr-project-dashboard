@@ -6,6 +6,31 @@
 import { z } from "zod";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
 import { RunKindSchema } from "./run.ts";
+
+/**
+ * Something that waits because no account of the pool fits it now (§7.11):
+ * a ready ticket's run that can't start, a review or rework run, or a
+ * hand-off after a usage limit. The `accounts_exhausted` item lists them.
+ */
+export const AccountWaitSchema = z.strictObject({
+  project: IdSchema,
+  /** `null` for a planning run's hand-off. */
+  ticket: TicketKeySchema.nullable(),
+  /** The ticket's title; `null` without a ticket. */
+  title: z.string().nullable(),
+  /** The kind of run that waits. */
+  run_kind: RunKindSchema,
+  /** For a hand-off: the run that stopped at the limit, which the person can act on. */
+  run: z.string().min(1).nullable(),
+  /** Whether it waits for a hand-off (`true`) or to start (`false`). */
+  handoff: z.boolean(),
+  /** When an account that fits it is available again. */
+  until: DateTimeSchema,
+  /** Since when it waits. */
+  since: DateTimeSchema,
+});
+export type AccountWait = z.infer<typeof AccountWaitSchema>;
+
 import { StateCategorySchema } from "./workflow.ts";
 
 export const INBOX_KINDS = [
@@ -23,6 +48,7 @@ export const INBOX_KINDS = [
   "triage",
   "schedule_skipped",
   "auto_done",
+  "accounts_exhausted",
 ] as const;
 export const InboxKindSchema = z.enum(INBOX_KINDS);
 export type InboxKind = z.infer<typeof InboxKindSchema>;
@@ -38,6 +64,7 @@ export const DEFAULT_INBOX_WEIGHTS: Readonly<Record<InboxKind, number>> = {
   pr_closed: 80,
   pr_failed: 70,
   pr_merged: 70,
+  accounts_exhausted: 65,
   due: 60,
   draft: 50,
   triage: 40,
@@ -60,13 +87,15 @@ export const TOAST_INBOX_KINDS: readonly InboxKind[] = [
   "review_exhausted",
   "due",
   "pr_closed",
+  "accounts_exhausted",
 ];
 
 export const InboxItemSchema = z
   .strictObject({
     id: z.string().min(1),
     kind: InboxKindSchema,
-    project: IdSchema,
+    /** `null` only for `accounts_exhausted`, one item for the whole pool (§11). */
+    project: IdSchema.nullable(),
     /**
      * Absent for items about a project rather than a ticket: a draft, or a
      * planning run that is blocked or stopped (it names its run).
@@ -90,10 +119,34 @@ export const InboxItemSchema = z
     schedule: IdSchema.nullish(),
     /** Why the item is here, such as "node unreachable" (§7.3). */
     reason: z.string().optional(),
+    /** For `accounts_exhausted`: the earliest time an account that fits is available again. */
+    until: DateTimeSchema.optional(),
+    /** For `accounts_exhausted`: what waits for an account (§7.11). */
+    waiting: z.array(AccountWaitSchema).optional(),
     since: DateTimeSchema,
     rank: z.number(),
   })
   .superRefine((item, ctx) => {
+    if ((item.project === null) !== (item.kind === "accounts_exhausted")) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          item.kind === "accounts_exhausted"
+            ? "an accounts_exhausted item is about the pool, not a project"
+            : `a ${item.kind} item names its project`,
+        path: ["project"],
+      });
+    }
+    if (item.kind === "accounts_exhausted") {
+      if (item.waiting === undefined || item.until === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: "an accounts_exhausted item says what waits and until when",
+          path: ["waiting"],
+        });
+      }
+      return;
+    }
     if (item.kind === "draft" && item.draft == null) {
       ctx.addIssue({ code: "custom", message: "a draft item names its draft", path: ["draft"] });
     }
