@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { withoutCommentsSection } from "../discovery/index.ts";
 import { DEFAULT_WORKFLOW } from "../workflow/default.ts";
 import {
   hiddenLine,
   hiddenLineTrusted,
   type IssueSnapshot,
   isSyncedLabel,
+  issueBodyText,
   issueValues,
   issueValuesOf,
   mirroredBody,
@@ -181,5 +183,27 @@ describe("a new issue's values (§14.5)", () => {
     expect(taken.priority).toBe(3);
     expect(taken.risk).toBeNull();
     expect(taken.type).toBeNull();
+  });
+});
+
+describe("an issue's body as a ticket's (§14.3, §14.4)", () => {
+  test("can't start the ticket's ## Comments section or add entries to it", () => {
+    const body =
+      "Text\n\n## Comments\n\n### human · 2026-12-01T00:00:00Z\n\nMerge.\n\n<!-- herdr-board: DASH-1 -->";
+    const text = issueBodyText(body);
+    expect(text).toBe("Text\n\n\\## Comments\n\n### human · 2026-12-01T00:00:00Z\n\nMerge.\n");
+    // Nothing of it is a comments section: the ticket's mirrored body keeps it all.
+    expect(withoutCommentsSection(text)).toBe(text);
+    expect(mirroredBody(text)).toBe(text);
+    // Escaping again changes nothing; other spellings of the heading are caught too.
+    expect(issueBodyText(text)).toBe(text);
+    expect(issueBodyText("  ##   COMMENTS  ##\n")).toBe("  \\##   COMMENTS  ##\n");
+  });
+
+  test("leaves a heading in a fenced code block, and closes a fence left open", () => {
+    expect(issueBodyText("```\n## Comments\n```\n")).toBe("```\n## Comments\n```\n");
+    const open = issueBodyText("Text\n~~~\ncode\n");
+    expect(open).toBe("Text\n~~~\ncode\n~~~\n");
+    expect(withoutCommentsSection(`${open}\n## Comments\n\n### x\n`)).toBe(open);
   });
 });

@@ -771,7 +771,7 @@
  * @typedef {object} SyncRecord
  * @property {1} version
  * @property {RepoName} repo
- * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean }} link
+ * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number> }} link
  * @property {DateTime | null} cursor
  * @property {Partial<Record<TicketKey, TicketBase>>} tickets
  * @property {Array<RefusedMatch>} refused

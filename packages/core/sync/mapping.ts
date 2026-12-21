@@ -3,7 +3,7 @@
  * the hidden line, the board's label prefixes, and each synced field as the
  * issue shows it. Pure: the engine reads and writes the issues.
  */
-import { withoutCommentsSection } from "../discovery/index.ts";
+import { withCommentsHeadingsEscaped, withoutCommentsSection } from "../discovery/index.ts";
 import {
   DEFAULT_PRIORITY,
   NODE_LABEL_PREFIX,
@@ -48,6 +48,15 @@ export function splitHiddenLine(issueBody: string | null | undefined): {
 export function withHiddenLine(body: string, key: string): string {
   const text = splitHiddenLine(body).body.replace(/\n+$/, "");
   return text === "" ? hiddenLine(key) : `${text}\n\n${hiddenLine(key)}`;
+}
+
+/**
+ * The text of an issue's body as a ticket's body (§14.3): without its hidden
+ * line, and with any `## Comments` heading escaped, so an issue's body never
+ * makes entries in the ticket's `## Comments` section (§14.4).
+ */
+export function issueBodyText(issueBody: string | null | undefined): string {
+  return withCommentsHeadingsEscaped(splitHiddenLine(issueBody).body);
 }
 
 /** What an issue's body mirrors of a ticket's: its body without `## Comments` (§14.3). */
@@ -209,7 +218,7 @@ export function issueValues(issue: IssueSnapshot, target: Pick<SyncTarget, "stat
   }
   return {
     title: issue.title,
-    body: splitHiddenLine(issue.body).body,
+    body: issueBodyText(issue.body),
     labels: sortedSet(issue.labels.filter(isSyncedLabel)),
     type: [...(issue.issue_type ? [issue.issue_type] : []), ...prefixed("type")],
     priority: prefixed("priority"),
@@ -280,7 +289,7 @@ export function takenFields(
     riskText && (RISKS as readonly string[]).includes(riskText) ? (riskText as Risk) : null;
   return {
     title: issue.title,
-    body: splitHiddenLine(issue.body).body,
+    body: issueBodyText(issue.body),
     type,
     labels: sortedSet(labels.filter(isSyncedLabel)),
     priority: priority ?? DEFAULT_PRIORITY,

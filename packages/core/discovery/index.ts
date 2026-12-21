@@ -173,6 +173,35 @@ export function withoutCommentsSection(body: string): string {
 }
 
 /**
+ * Text from outside the board (an issue's body, §14.3) as a ticket's body:
+ * every `## Comments` heading outside fenced code blocks is escaped
+ * (`\## Comments`), so the text can't start the ticket's `## Comments`
+ * section (§9.2) or add entries to it, and no agent or reviewer reads it as
+ * a comment (§14.4); a fence left open is closed. It reads the same, and
+ * escaping it again changes nothing.
+ */
+export function withCommentsHeadingsEscaped(text: string): string {
+  const lines = text.split("\n");
+  let fence: string | undefined;
+  for (const [i, line] of lines.entries()) {
+    if (fence !== undefined) {
+      const closing = CLOSING_FENCE.exec(line)?.[1];
+      if (closing && closing[0] === fence[0] && closing.length >= fence.length) fence = undefined;
+      continue;
+    }
+    const opening = FENCE.exec(line)?.[1];
+    if (opening) fence = opening;
+    else if (COMMENTS_HEADING.test(line)) lines[i] = line.replace(/^( {0,3})#/, "$1\\#");
+  }
+  // A fence left open would run on over the section the board adds after it.
+  if (fence !== undefined) {
+    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    lines.push(fence, "");
+  }
+  return lines.join("\n");
+}
+
+/**
  * A ticket's body with a probable duplicate added as a comment (§9.2): an
  * entry at the end of its `## Comments` section, which is added at the end
  * of the body if the body has none. A heading inside a fenced code block
