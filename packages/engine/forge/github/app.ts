@@ -337,6 +337,19 @@ export class GitHubApp {
   }
 
   /**
+   * A GET on `repo` with the engine's own token whose answer is text, not
+   * JSON (a job's log, §8.5); GitHub's redirect to the file is followed.
+   * A status other than 2xx throws a {@link GitHubError}.
+   */
+  async requestText(repo: GitHubRepo, path: string): Promise<string> {
+    const token = await this.token(repo);
+    const response = await this.call("GET", path, token, undefined, "token");
+    if (response.ok) return response.text();
+    await this.answer(response, `GET ${path}`);
+    throw new GitHubError(`GitHub answered ${response.status} while GET ${path}`, response.status);
+  }
+
+  /**
    * An API call with another token: the person's (`[github]
    * person_token_file`, §8.5), for their decisions.
    */

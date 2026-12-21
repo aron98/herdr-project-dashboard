@@ -3,16 +3,22 @@
  * as it works now. A `pr` project works as `none` when its `repo` isn't on a
  * supported forge, or its forge has no credentials configured (no `[github]`
  * App), and says why. And what the guards need to know of a ticket's pull
- * request (`integrated`, `pr_merged`, `pr_closed`, §6.3).
+ * request (`integrated`, `pr_merged`, `pr_closed`, `pr_fix_needed`,
+ * `pr_fix_exhausted`, §6.3).
  */
 import {
   CONFIG_DEFAULTS,
+  fixesSinceDecision,
   type GlobalConfig,
   type IntegrateMode,
   type IntegrationFacts,
+  latestDecision,
+  latestFixRequest,
+  latestReview,
   type MergeMethod,
   type Project,
   type PrRecord,
+  pendingFix,
   type Ticket,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
@@ -34,6 +40,25 @@ export function integrateMode(project: Pick<Project, "integrate">): IntegrateMod
 /** The project's `[integrate] merge_method` (§8.5), `squash` by default. */
 export function mergeMethod(project: Pick<Project, "integrate">): MergeMethod {
   return project.integrate?.merge_method ?? CONFIG_DEFAULTS.integrate.merge_method;
+}
+
+/** The project's `[integrate] max_fix_runs` (§8.5), 2 by default. */
+export function maxFixRuns(project: Pick<Project, "integrate">): number {
+  return project.integrate?.max_fix_runs ?? CONFIG_DEFAULTS.integrate.max_fix_runs;
+}
+
+/**
+ * Whether the record says its pull request has failing required checks or
+ * a conflict at its head, as the last poll saw it (§8.5).
+ */
+export function unmergeable(record: PrRecord | undefined): boolean {
+  const blocked = record?.blocked;
+  return (
+    record?.state === "open" &&
+    blocked != null &&
+    (blocked.reason === "conflict" || blocked.reason === "checks") &&
+    blocked.head === record.head
+  );
 }
 
 /** The host a remote URL names, for the message about an unsupported forge. */
@@ -134,10 +159,24 @@ export function integrationFacts(
   if (prRepo(project, store.global) === undefined) return undefined;
   if (!hasBranchRun(store, project.slug, ticket.key)) return undefined;
   const record = currentRecord(store, project.slug, ticket.key);
+  const fixes = store.fixRequests(project.slug);
+  const decision = latestDecision(store.decisions(project.slug), ticket.key);
   return {
     pr: true,
     mergedAt: record?.state === "merged" ? (record.merged_at ?? null) : null,
     closedAt: record?.state === "closed" ? (record.closed_at ?? null) : null,
     enteredAt: store.enteredAt(project.slug, ticket.key) ?? null,
+    // Only a fix request no review or decision has answered since counts,
+    // so an old one can't move a ticket whose entry time isn't known.
+    fixAt:
+      pendingFix(
+        ticket.key,
+        latestReview(store.reviews(project.slug), ticket.key),
+        decision,
+        latestFixRequest(fixes, ticket.key),
+      )?.at ?? null,
+    unmergeable: unmergeable(record),
+    fixesSinceDecision: fixesSinceDecision(fixes, ticket.key, decision),
+    maxFixRuns: maxFixRuns(project),
   };
 }

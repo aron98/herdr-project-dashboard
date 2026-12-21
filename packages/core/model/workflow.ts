@@ -23,6 +23,8 @@ export const GUARDS = [
   "integrated",
   "pr_merged",
   "pr_closed",
+  "pr_fix_needed",
+  "pr_fix_exhausted",
 ] as const;
 export const GuardSchema = z.enum(GUARDS);
 export type Guard = z.infer<typeof GuardSchema>;

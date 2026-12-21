@@ -86,6 +86,10 @@ export const DEFAULT_WORKFLOW: Workflow = deepFreeze({
     { from: "merging", to: "done", actor: ["system"], guards: ["integrated"] },
     { from: "merging", to: "in_progress", actor: ["human"] },
     { from: "merging", to: "human_review", actor: ["system"], guards: ["pr_closed"] },
+    // The pull request can't merge as it is: a fix run, or the person once
+    // the fix runs are used up (§8.5).
+    { from: "merging", to: "in_progress", actor: ["system"], guards: ["pr_fix_needed"] },
+    { from: "merging", to: "human_review", actor: ["system"], guards: ["pr_fix_exhausted"] },
     { from: "done", to: "in_progress", actor: ["human"] },
     { from: "triage", to: "cancelled", actor: ["human"] },
     { from: "todo", to: "cancelled", actor: ["human"] },

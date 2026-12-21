@@ -58,6 +58,23 @@ export interface FakeReview {
   comments: { path: string; line: number; body: string }[];
 }
 
+/** A check at a fake pull request's head: a check run, or a commit status (`status: true`). */
+export interface FakeCheck {
+  name: string;
+  /** Whether the base branch's rules require it. */
+  required: boolean;
+  /** A check run's conclusion (`SUCCESS`, `FAILURE`, `TIMED_OUT`, …), `null` while it runs; a status's state. */
+  conclusion: string | null;
+  url?: string;
+  title?: string;
+  summary?: string;
+  text?: string;
+  /** A GitHub Actions job: its id, whose log `GET …/actions/jobs/:id/logs` gives. */
+  job?: number;
+  /** A commit status rather than a check run. */
+  status?: boolean;
+}
+
 /** A pull request the fake keeps. */
 export interface FakePull {
   number: number;
@@ -77,6 +94,8 @@ export interface FakePull {
   auto_merge: { method: string } | null;
   /** The rollup of its checks: `SUCCESS`, `PENDING`, `FAILURE`, or `null` without any. */
   checks: string | null;
+  /** Its checks one by one (see {@link FakeGitHub.setCheckRuns}); the rollup alone without. */
+  check_runs: FakeCheck[];
   /** `MERGEABLE` or `CONFLICTING`. */
   mergeable: "MERGEABLE" | "CONFLICTING";
   /** Whether a rule asks for an approval before it merges (GitHub's `BLOCKED`). */
@@ -124,6 +143,9 @@ export interface FakeGitHubOptions {
   inPull?: (repo: string, pull: FakePull, sha: string) => boolean;
 }
 
+/** Check contexts in one page of a pull request's checks, as on GitHub. */
+const CHECKS_PAGE = 100;
+
 export class FakeGitHub {
   readonly url = "https://api.github.test";
   readonly installations: FakeInstallation[] = [];
@@ -134,6 +156,12 @@ export class FakeGitHub {
   readonly pulls = new Map<string, FakePull[]>();
   /** The person's tokens: token to login. */
   readonly people = new Map<string, string>();
+  /** GitHub Actions jobs' logs, by job id (`GET …/actions/jobs/:id/logs`). */
+  readonly jobLogs = new Map<number, string>();
+  /** Pages of check contexts read, for tests of paging. */
+  checkPages = 0;
+  /** A branch's head commit when no {@link FakeGitHubOptions.headOf} resolves it. */
+  readonly baseShas = new Map<string, string>();
   /** The checks new pull requests start with. */
   defaultChecks: string | null = null;
   private counter = 0;
@@ -188,6 +216,35 @@ export class FakeGitHub {
   setChecks(fullName: string, number: number, checks: string | null): void {
     const pull = this.pull(fullName, number);
     pull.checks = checks;
+    this.autoMerge(fullName, pull);
+  }
+
+  /**
+   * Sets a pull request's checks one by one; the rollup follows (a failing
+   * one fails it, else a running one keeps it pending), and passing ones
+   * merge it when auto-merge is on, as GitHub does.
+   */
+  setCheckRuns(fullName: string, number: number, checks: FakeCheck[]): void {
+    const pull = this.pull(fullName, number);
+    pull.check_runs = checks;
+    const failing = (c: FakeCheck) =>
+      c.conclusion !== null &&
+      ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ERROR"].includes(c.conclusion);
+    pull.checks =
+      checks.length === 0
+        ? null
+        : checks.some(failing)
+          ? "FAILURE"
+          : checks.some((c) => c.conclusion === null || c.conclusion === "PENDING")
+            ? "PENDING"
+            : "SUCCESS";
+    this.autoMerge(fullName, pull);
+  }
+
+  /** Whether the pull request conflicts with its base, as GitHub computes it. */
+  setMergeable(fullName: string, number: number, mergeable: FakePull["mergeable"]): void {
+    const pull = this.pull(fullName, number);
+    pull.mergeable = mergeable;
     this.autoMerge(fullName, pull);
   }
 
@@ -422,6 +479,14 @@ export class FakeGitHub {
       auth.token.revoked = true;
       return new Response(null, { status: 204 });
     }
+    match = /^\/repos\/([^/]+)\/([^/]+)\/actions\/jobs\/(\d+)\/logs$/.exec(path);
+    if (method === "GET" && match) {
+      const refused = this.tokenRefusal(auth.token, `${match[1]}/${match[2]}`, "actions", "read");
+      if (refused) return refused;
+      const log = this.jobLogs.get(Number(match[3]));
+      if (log === undefined) return reply(404, { message: "Not Found" });
+      return new Response(log, { status: 200, headers: { "content-type": "text/plain" } });
+    }
     match = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(path);
     if (match) {
       const fullName = `${match[1]}/${match[2]}`;
@@ -517,6 +582,7 @@ export class FakeGitHub {
         head_sha: sha ?? "0".repeat(40),
         auto_merge: null,
         checks: this.defaultChecks,
+        check_runs: [],
         mergeable: "MERGEABLE",
         needs_approval: false,
         reviews: [],
@@ -636,6 +702,11 @@ export class FakeGitHub {
             mergeable: pull.mergeable,
             mergeStateStatus: this.mergeState(pull),
             headRefOid: this.headSha(fullName, pull),
+            baseRefName: pull.base,
+            baseRefOid:
+              this.options.headOf?.(fullName, pull.base) ??
+              this.baseShas.get(`${fullName.toLowerCase()}:${pull.base}`) ??
+              "b".repeat(40),
             autoMergeRequest:
               pull.auto_merge === null ? null : { enabledAt: "2026-01-01T00:00:00Z" },
             commits: {
@@ -656,6 +727,67 @@ export class FakeGitHub {
               limit: 5000,
               remaining: 4999,
               resetAt: new Date(this.now().getTime() + 3_600_000).toISOString(),
+            },
+          },
+        });
+      }
+      case "BoardPullRequestChecks": {
+        const found = byId(variables.id);
+        if (!found) return reply(200, { data: { node: null } });
+        const { fullName, pull } = found;
+        const head = this.headSha(fullName, pull);
+        const nodes = pull.check_runs.map((c) =>
+          c.status
+            ? {
+                __typename: "StatusContext",
+                context: c.name,
+                state: c.conclusion ?? "PENDING",
+                targetUrl: c.url ?? null,
+                description: c.summary ?? null,
+                isRequired: c.required,
+              }
+            : {
+                __typename: "CheckRun",
+                name: c.name,
+                status: c.conclusion === null ? "IN_PROGRESS" : "COMPLETED",
+                conclusion: c.conclusion,
+                detailsUrl: c.url ?? null,
+                title: c.title ?? null,
+                summary: c.summary ?? null,
+                text: c.text ?? null,
+                databaseId: c.job ?? 1000 + pull.check_runs.indexOf(c),
+                isRequired: c.required,
+                checkSuite: { app: { slug: c.job !== undefined ? "github-actions" : "ci-app" } },
+              },
+        );
+        // Pages of 100, as GitHub gives them; the cursor is the next offset.
+        const start = typeof variables.after === "string" ? Number(variables.after) : 0;
+        this.checkPages += 1;
+        return reply(200, {
+          data: {
+            node: {
+              headRefOid: head,
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      oid: head,
+                      statusCheckRollup:
+                        pull.checks === null
+                          ? null
+                          : {
+                              contexts: {
+                                pageInfo: {
+                                  hasNextPage: start + CHECKS_PAGE < nodes.length,
+                                  endCursor: String(start + CHECKS_PAGE),
+                                },
+                                nodes: nodes.slice(start, start + CHECKS_PAGE),
+                              },
+                            },
+                    },
+                  },
+                ],
+              },
             },
           },
         });

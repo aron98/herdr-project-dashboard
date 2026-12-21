@@ -4,6 +4,7 @@ import {
   humanCommentText,
   PROMPT_PLACEHOLDERS,
   type PromptValues,
+  prFixText,
   promptValues,
   REQUEST_FILE,
   renderTemplate,
@@ -19,6 +20,7 @@ const values: PromptValues = {
   "project.name": "Dashboard",
   "review.findings": "",
   "human.comment": "",
+  "pr.fix": "",
   "board.submit": 'board submit DASH-42 --summary "<one line>"',
 };
 
@@ -33,6 +35,7 @@ ticket.file=.board/ticket.md
 project.name=Dashboard
 review.findings=F
 human.comment=C
+pr.fix=
 board.submit=board submit DASH-42 --summary "<one line>"`);
     expect(renderTemplate("{{ ticket.key }} {{ticket.key  }}", values)).toBe("DASH-42 DASH-42");
   });
@@ -188,6 +191,7 @@ describe("promptValues", () => {
       "project.name": "Dashboard",
       "review.findings": "",
       "human.comment": "## Requested changes\n\n> Please rename it.",
+      "pr.fix": "",
       "board.submit": 'board submit DASH-42 --summary "<one line>"',
     });
   });
@@ -198,5 +202,80 @@ describe("promptValues", () => {
     expect(planned["ticket.title"]).toBe("");
     expect(planned["ticket.file"]).toBe(REQUEST_FILE);
     expect(planned["board.submit"]).toBe("board draft submit --file draft.json");
+  });
+});
+
+describe("prFixText (§8.5, §12.3)", () => {
+  const base = {
+    ticket: "DASH-1",
+    pr: "https://github.com/example/dash/pull/1",
+    head: "board/DASH-1@9e8d7b6",
+    base: "main@3f2c1a0",
+  };
+
+  test("failing checks: each with its link, output and log, fenced so their text can't close it", () => {
+    const text = prFixText({
+      ...base,
+      reason: "checks",
+      checks: [
+        {
+          name: "test",
+          conclusion: "failure",
+          url: "https://ci.example/7",
+          output: "2 tests failed",
+          log: "a ``` fence\nlast line",
+        },
+        { name: "build", conclusion: "timed_out" },
+      ],
+    });
+    expect(text).toBe(
+      [
+        "## Fix requested by the pull request",
+        "",
+        "The pull request https://github.com/example/dash/pull/1 can't merge: required checks failed at `board/DASH-1@9e8d7b6`.",
+        "",
+        "### test (failure)",
+        "",
+        "https://ci.example/7",
+        "",
+        "```text",
+        "2 tests failed",
+        "```",
+        "",
+        "The last lines of its log:",
+        "",
+        "````text",
+        "a ``` fence",
+        "last line",
+        "````",
+        "",
+        "### build (timed_out)",
+        "",
+        "Fix what makes them fail, run the tests, then submit.",
+      ].join("\n"),
+    );
+  });
+
+  test("a conflict: the rebase onto origin/<base_branch>", () => {
+    expect(prFixText({ ...base, reason: "conflict", checks: [] })).toBe(
+      [
+        "## Fix requested by the pull request",
+        "",
+        "The pull request https://github.com/example/dash/pull/1 has conflicts with `main`, so it can't merge.",
+        "",
+        "Rebase `board/DASH-1` onto `origin/main`, resolve the conflicts, run the tests, then submit.",
+      ].join("\n"),
+    );
+  });
+
+  test("empty without a fix request, and {{pr.fix}} has it", () => {
+    expect(prFixText(undefined)).toBe("");
+    const values = promptValues({
+      kind: "implement",
+      ticket: { key: "DASH-1", title: "Say hello" },
+      project: { name: "Dashboard" },
+      fix: { ...base, reason: "conflict", checks: [] },
+    });
+    expect(values["pr.fix"]).toStartWith("## Fix requested by the pull request");
   });
 });

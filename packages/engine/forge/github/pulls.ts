@@ -29,7 +29,32 @@ export interface PullRequest {
   merge_state?: string;
   /** The rollup of the checks at its head (`SUCCESS`, `FAILURE`, `PENDING`, …), `null` without any. */
   checks?: string | null;
+  /** Its base branch and that branch's head commit (the poll's only). */
+  base?: string;
+  base_sha?: string;
 }
+
+/** A check at a pull request's head (§8.5). */
+export interface PullCheck {
+  name: string;
+  /** Whether the base branch's rules require it. */
+  required: boolean;
+  state: "pending" | "passing" | "failing";
+  /** How it ended (`failure`, `timed_out`, `cancelled`, `success`, …), or its status while pending; lower case. */
+  conclusion: string;
+  url?: string;
+  /** Its output: title, summary and text. */
+  output?: string;
+  /** The GitHub Actions job it is, for the job's log. */
+  job?: number;
+}
+
+/** A check run's conclusions that count as failing (§8.5): a failure, a time-out or cancellation. */
+const FAILING_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"]);
+/** A commit status's states that count as failing. */
+const FAILING_STATUSES = new Set(["FAILURE", "ERROR"]);
+/** The longest output a fix request keeps of a check (its text can be long). */
+const MAX_OUTPUT = 10_000;
 
 /** A finding placed on a line of the pull request's diff. */
 export interface ReviewComment {
@@ -94,12 +119,137 @@ const POLL_QUERY = `query BoardPullRequests($ids: [ID!]!) {
       mergeable
       mergeStateStatus
       headRefOid
+      baseRefName
+      baseRefOid
       autoMergeRequest { enabledAt }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     }
   }
   rateLimit { limit remaining resetAt }
 }`;
+
+const CHECKS_QUERY = `query BoardPullRequestChecks($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on PullRequest {
+      headRefOid
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              contexts(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    name
+                    status
+                    conclusion
+                    detailsUrl
+                    title
+                    summary
+                    text
+                    databaseId
+                    isRequired(pullRequestId: $id)
+                    checkSuite { app { slug } }
+                  }
+                  ... on StatusContext {
+                    context
+                    state
+                    targetUrl
+                    description
+                    isRequired(pullRequestId: $id)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+/** The most pages of check contexts read for one head (100 each). */
+const MAX_CHECK_PAGES = 20;
+
+interface ChecksPage {
+  node?: {
+    headRefOid?: string;
+    commits?: {
+      nodes?: {
+        commit?: {
+          oid?: string;
+          statusCheckRollup?: {
+            contexts?: {
+              pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+              nodes?: (CheckContextNode | null)[];
+            };
+          } | null;
+        };
+      }[];
+    };
+  } | null;
+}
+
+interface CheckContextNode {
+  __typename?: string;
+  name?: string;
+  status?: string;
+  conclusion?: string | null;
+  detailsUrl?: string | null;
+  title?: string | null;
+  summary?: string | null;
+  text?: string | null;
+  databaseId?: number | null;
+  isRequired?: boolean;
+  checkSuite?: { app?: { slug?: string } | null } | null;
+  context?: string;
+  state?: string;
+  targetUrl?: string | null;
+  description?: string | null;
+}
+
+/** A check run or commit status as the engine reads it. */
+function checkOf(node: CheckContextNode): PullCheck | undefined {
+  const required = node.isRequired === true;
+  if (node.__typename === "StatusContext" || node.context !== undefined) {
+    if (!node.context) return undefined;
+    const state = (node.state ?? "PENDING").toUpperCase();
+    return {
+      name: node.context,
+      required,
+      state: FAILING_STATUSES.has(state) ? "failing" : state === "SUCCESS" ? "passing" : "pending",
+      conclusion: state.toLowerCase(),
+      ...(node.targetUrl ? { url: node.targetUrl } : {}),
+      ...(node.description?.trim() ? { output: node.description.trim() } : {}),
+    };
+  }
+  if (!node.name) return undefined;
+  const conclusion = node.conclusion?.toUpperCase();
+  const output = [node.title, node.summary, node.text]
+    .map((part) => part?.trim() ?? "")
+    .filter((part) => part !== "")
+    .join("\n\n");
+  return {
+    name: node.name,
+    required,
+    state:
+      conclusion === undefined || conclusion === ""
+        ? "pending"
+        : FAILING_CONCLUSIONS.has(conclusion)
+          ? "failing"
+          : "passing",
+    conclusion: (conclusion ?? node.status ?? "pending").toLowerCase(),
+    ...(node.detailsUrl ? { url: node.detailsUrl } : {}),
+    ...(output !== ""
+      ? { output: output.length > MAX_OUTPUT ? `${output.slice(0, MAX_OUTPUT)}\n…` : output }
+      : {}),
+    ...(node.checkSuite?.app?.slug === "github-actions" && typeof node.databaseId === "number"
+      ? { job: node.databaseId }
+      : {}),
+  };
+}
 
 const MARK_READY = `mutation BoardMarkReady($id: ID!) {
   markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } }
@@ -126,6 +276,8 @@ interface PolledNode {
   mergeable?: string;
   mergeStateStatus?: string;
   headRefOid?: string;
+  baseRefName?: string;
+  baseRefOid?: string;
   autoMergeRequest?: { enabledAt?: string } | null;
   commits?: { nodes?: { commit?: { statusCheckRollup?: { state?: string } | null } }[] };
 }
@@ -287,6 +439,54 @@ export class GitHubPulls {
   }
 
   /**
+   * The checks at the pull request's head (§8.5): each check run and
+   * commit status, whether the base branch's rules require it, and how it
+   * stands; with the head they were read at.
+   */
+  async checks(id: string): Promise<{ head: string; checks: PullCheck[] }> {
+    const checks: PullCheck[] = [];
+    let head: string | undefined;
+    let after: string | null = null;
+    // Page by page: a head can have more contexts than one page holds.
+    for (let page = 0; page < MAX_CHECK_PAGES; page += 1) {
+      const data: ChecksPage = await this.app.graphql<ChecksPage>(this.repo, CHECKS_QUERY, {
+        id,
+        after,
+      });
+      const commit = data.node?.commits?.nodes?.[0]?.commit;
+      const at = commit?.oid ?? data.node?.headRefOid ?? "";
+      // The head moved between pages: the caller sees the new one.
+      if (head !== undefined && at !== head) return { head: at, checks };
+      head = at;
+      const contexts = commit?.statusCheckRollup?.contexts;
+      for (const node of contexts?.nodes ?? []) {
+        const check = node ? checkOf(node) : undefined;
+        if (check) checks.push(check);
+      }
+      const next = contexts?.pageInfo;
+      if (!next?.hasNextPage || !next.endCursor) break;
+      after = next.endCursor;
+    }
+    return { head: head ?? "", checks };
+  }
+
+  /**
+   * The last `lines` lines of a GitHub Actions job's log (§8.5); this needs
+   * the App's `actions: read`. `undefined` when GitHub doesn't give it (no
+   * such permission, or the log is gone).
+   */
+  async jobLog(job: number, lines = 200): Promise<string | undefined> {
+    try {
+      const text = await this.app.requestText(this.repo, `${this.base}/actions/jobs/${job}/logs`);
+      const all = text.replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n");
+      return all.slice(-lines).join("\n");
+    } catch (error) {
+      if (error instanceof GitHubError && error.waitUntil !== undefined) throw error;
+      return undefined;
+    }
+  }
+
+  /**
    * Reads the pull requests `ids` in one request (§8.5): their state, draft
    * or ready, merged, mergeability and merge state, auto-merge, head commit
    * and checks; and the budget left. An id GitHub no longer knows is left
@@ -313,6 +513,8 @@ export class GitHubPulls {
         ...(node.mergeable !== undefined ? { mergeable: node.mergeable } : {}),
         ...(node.mergeStateStatus !== undefined ? { merge_state: node.mergeStateStatus } : {}),
         checks: node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null,
+        ...(node.baseRefName ? { base: node.baseRefName } : {}),
+        ...(node.baseRefOid ? { base_sha: node.baseRefOid } : {}),
       });
     }
     const limit = data.rateLimit;

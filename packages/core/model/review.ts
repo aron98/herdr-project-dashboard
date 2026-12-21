@@ -136,3 +136,42 @@ export const DecisionSchema = z.looseObject({
   at: DateTimeSchema,
 });
 export type Decision = z.infer<typeof DecisionSchema>;
+
+/** Why the forge asks for a fix (§8.5): failing required checks, or a conflict with the base. */
+export const FIX_REASONS = ["checks", "conflict"] as const;
+export const FixReasonSchema = z.enum(FIX_REASONS);
+export type FixReason = z.infer<typeof FixReasonSchema>;
+
+/** A failing required check named in a fix request (§5.4, §8.5). */
+export const FixCheckSchema = z.looseObject({
+  name: NonBlankStringSchema,
+  /** How it ended: `failure`, `timed_out`, `cancelled`, … (lower case). */
+  conclusion: z.string().min(1),
+  url: z.string().optional(),
+  /** Its output: title, summary and text. */
+  output: z.string().optional(),
+  /** The last 200 lines of its job's log (a GitHub Actions job, with `actions: read`). */
+  log: z.string().optional(),
+});
+export type FixCheck = z.infer<typeof FixCheckSchema>;
+
+/**
+ * A fix request the engine took from the ticket's pull request (§5.4, §8.5),
+ * `reviews/<KEY>/fix-<n>.json`: failing required checks (`checks`) or a
+ * conflict (`conflict`, `checks` empty: the run rebases onto `base`).
+ */
+export const FixRequestSchema = z.looseObject({
+  ticket: TicketKeySchema,
+  /** The `<n>` of its file: one after the ticket's highest. */
+  number: z.int().positive(),
+  reason: FixReasonSchema,
+  /** The pull request's address. */
+  pr: z.string().min(1),
+  /** `board/<KEY>@<commit>`: the pull request's head it was taken at. */
+  head: z.string().min(1),
+  /** `<base_branch>@<commit>`, or the base branch alone when its commit isn't known. */
+  base: z.string().min(1),
+  checks: z.array(FixCheckSchema),
+  at: DateTimeSchema,
+});
+export type FixRequest = z.infer<typeof FixRequestSchema>;

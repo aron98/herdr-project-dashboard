@@ -56,6 +56,19 @@ export const PrRecordSchema = z.looseObject({
   merge_state: z.string().optional(),
   /** The rollup of its checks at its head (`SUCCESS`, `FAILURE`, `PENDING`, …), if any. */
   checks: z.string().nullable().optional(),
+  /**
+   * Why it can't merge as it is, as the last poll saw it at `head` (§8.5):
+   * failing required checks (their names) or a conflict; `null` when
+   * neither.
+   */
+  blocked: z
+    .looseObject({
+      reason: z.enum(["checks", "conflict"]),
+      checks: z.array(z.string()).optional(),
+      head: z.string(),
+    })
+    .nullable()
+    .optional(),
   /** When the last poll read it. */
   polled_at: z.string().optional(),
 });

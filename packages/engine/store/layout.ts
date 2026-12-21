@@ -125,6 +125,10 @@ export class DataFolder {
   decision(slug: string, key: string, number: number): string {
     return join(this.ticketReviews(slug, key), `decision-${number}.json`);
   }
+  /** One fix request from the pull request, `reviews/<KEY>/fix-<n>.json` (§5.4, §8.5). */
+  fix(slug: string, key: string, number: number): string {
+    return join(this.ticketReviews(slug, key), `fix-${number}.json`);
+  }
   drafts(slug: string): string {
     return join(this.project(slug), DRAFTS_DIR);
   }

@@ -16,6 +16,7 @@ export const INBOX_KINDS = [
   "state_removed",
   "integration_failed",
   "pr_closed",
+  "pr_blocked",
   "pr_failed",
   "pr_merged",
   "due",
@@ -36,6 +37,7 @@ export const DEFAULT_INBOX_WEIGHTS: Readonly<Record<InboxKind, number>> = {
   state_removed: 70,
   integration_failed: 70,
   pr_closed: 80,
+  pr_blocked: 75,
   pr_failed: 70,
   pr_merged: 70,
   due: 60,
@@ -60,6 +62,7 @@ export const TOAST_INBOX_KINDS: readonly InboxKind[] = [
   "review_exhausted",
   "due",
   "pr_closed",
+  "pr_blocked",
 ];
 
 export const InboxItemSchema = z
@@ -117,6 +120,7 @@ export const NOTICE_INBOX_KINDS = [
   "state_removed",
   "integration_failed",
   "pr_closed",
+  "pr_blocked",
   "pr_failed",
   "pr_merged",
   "schedule_skipped",

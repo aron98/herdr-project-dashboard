@@ -273,6 +273,31 @@
  */
 
 /**
+ * @typedef {object} FixCheck
+ * @property {NonBlankString} name
+ * @property {string} conclusion
+ * @property {string} [url]
+ * @property {string} [output]
+ * @property {string} [log]
+ */
+
+/**
+ * @typedef {"checks" | "conflict"} FixReason
+ */
+
+/**
+ * @typedef {object} FixRequest
+ * @property {TicketKey} ticket
+ * @property {number} number
+ * @property {FixReason} reason
+ * @property {string} pr
+ * @property {string} head
+ * @property {string} base
+ * @property {Array<FixCheck>} checks
+ * @property {DateTime} at
+ */
+
+/**
  * @typedef {object} ForgeProblem
  * @property {string} forge
  * @property {string} message
@@ -315,7 +340,7 @@
  */
 
 /**
- * @typedef {"deps_done" | "not_before_passed" | "capacity" | "has_submission" | "review_passed" | "review_failed" | "review_exhausted" | "low_risk" | "not_low_risk" | "auto_done_allowed" | "not_auto_done_allowed" | "agent_allowed" | "integrated" | "pr_merged" | "pr_closed"} Guard
+ * @typedef {"deps_done" | "not_before_passed" | "capacity" | "has_submission" | "review_passed" | "review_failed" | "review_exhausted" | "low_risk" | "not_low_risk" | "auto_done_allowed" | "not_auto_done_allowed" | "agent_allowed" | "integrated" | "pr_merged" | "pr_closed" | "pr_fix_needed" | "pr_fix_exhausted"} Guard
  */
 
 /**
@@ -368,7 +393,7 @@
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done"} InboxKind
  */
 
 /**
@@ -383,7 +408,7 @@
  */
 
 /**
- * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped"} InboxNoticeKind
+ * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped"} InboxNoticeKind
  */
 
 /**
@@ -522,6 +547,7 @@
  * @property {string} [mergeable]
  * @property {string} [merge_state]
  * @property {string | null} [checks]
+ * @property {{ reason: "checks" | "conflict"; checks?: Array<string>; head: string } | null} [blocked]
  * @property {string} [polled_at]
  */
 
@@ -545,7 +571,7 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
  * @property {ProjectPermissions} [permissions]
@@ -569,7 +595,7 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
  * @property {ProjectPermissions} [permissions]
@@ -1026,7 +1052,8 @@ export const CONFIG_DEFAULTS = deepFreeze({
   },
   "integrate": {
     "mode": "pr",
-    "merge_method": "squash"
+    "merge_method": "squash",
+    "max_fix_runs": 2
   },
   "keep_worktrees": "7d",
   "cleanup": {
@@ -1063,6 +1090,7 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "state_removed": 70,
   "integration_failed": 70,
   "pr_closed": 80,
+  "pr_blocked": 75,
   "pr_failed": 70,
   "pr_merged": 70,
   "due": 60,
@@ -1292,6 +1320,26 @@ export const DEFAULT_WORKFLOW = deepFreeze({
       ]
     },
     {
+      "from": "merging",
+      "to": "in_progress",
+      "actor": [
+        "system"
+      ],
+      "guards": [
+        "pr_fix_needed"
+      ]
+    },
+    {
+      "from": "merging",
+      "to": "human_review",
+      "actor": [
+        "system"
+      ],
+      "guards": [
+        "pr_fix_exhausted"
+      ]
+    },
+    {
       "from": "done",
       "to": "in_progress",
       "actor": [
@@ -1365,6 +1413,10 @@ export const FINISHED_RUN_STATES = deepFreeze([
   "stopped",
   "cancelled"
 ]);
+export const FIX_REASONS = deepFreeze([
+  "checks",
+  "conflict"
+]);
 export const GIT_CONFIG_FILE = "~/.gitconfig";
 export const GIT_CREDENTIALS_FILE = "~/.git-credentials";
 export const GUARDS = deepFreeze([
@@ -1382,7 +1434,9 @@ export const GUARDS = deepFreeze([
   "agent_allowed",
   "integrated",
   "pr_merged",
-  "pr_closed"
+  "pr_closed",
+  "pr_fix_needed",
+  "pr_fix_exhausted"
 ]);
 export const HARNESSES = deepFreeze([
   "claude",
@@ -1424,6 +1478,7 @@ export const INBOX_KINDS = deepFreeze([
   "state_removed",
   "integration_failed",
   "pr_closed",
+  "pr_blocked",
   "pr_failed",
   "pr_merged",
   "due",
@@ -1462,6 +1517,7 @@ export const NOTICE_INBOX_KINDS = deepFreeze([
   "state_removed",
   "integration_failed",
   "pr_closed",
+  "pr_blocked",
   "pr_failed",
   "pr_merged",
   "schedule_skipped",
@@ -1500,6 +1556,7 @@ export const PROMPT_PLACEHOLDERS = deepFreeze([
   "project.name",
   "review.findings",
   "human.comment",
+  "pr.fix",
   "board.submit"
 ]);
 export const PR_STATES = deepFreeze([
@@ -1940,6 +1997,15 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.pr_blocked",
+    "file": "global",
+    "type": "number",
+    "default": 75,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "inbox.weights.pr_failed",
     "file": "global",
     "type": "number",
@@ -2091,6 +2157,15 @@ export const SETTINGS = deepFreeze([
       "rebase"
     ],
     "default": "squash",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "integrate.max_fix_runs",
+    "file": "project",
+    "type": "integer",
+    "default": 2,
     "takes_effect": "now",
     "editable": true,
     "elevated": false
@@ -2308,7 +2383,8 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "agent_stopped",
   "review_exhausted",
   "due",
-  "pr_closed"
+  "pr_closed",
+  "pr_blocked"
 ]);
 export const UNKNOWN_PERMISSION_SET = "unknown permission set";
 export const VERDICTS = deepFreeze([
