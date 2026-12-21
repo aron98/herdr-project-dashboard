@@ -2,10 +2,18 @@
  * `board mods install | uninstall` (spec §3.3): puts the board's mods into
  * the Herdr app, or takes them out again. See `../mods/install.ts`.
  */
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
+import {
+  contractSkew,
+  DEFAULT_CLIENT_CONTRACT,
+  describeContractRange,
+  healthContract,
+} from "@herdr-board/core";
 import { expandHome } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
+import { EngineClient } from "../client.ts";
 import type { CliContext } from "../context.ts";
 import { type HerdrApp, installMods, type ModsOptions, uninstallMods } from "../mods/install.ts";
 
@@ -112,9 +120,62 @@ export async function modsCommand(argv: readonly string[], context: CliContext):
     ...(layout !== undefined && { layout }),
     ...(context.cloneWaitMs !== undefined && { cloneWaitMs: context.cloneWaitMs }),
   };
+  if (sub === "install") {
+    const refusal = await contractRefusal(options.modsDir, context);
+    if (refusal !== undefined) {
+      if (context.json) {
+        context.out(JSON.stringify({ app_home: appHome, log: [], problems: [refusal] }));
+      } else context.err(refusal);
+      return 1;
+    }
+  }
   const result = sub === "install" ? await installMods(options) : await uninstallMods(options);
   if (context.json) {
     context.out(JSON.stringify({ app_home: appHome, log: lines, problems: result.problems }));
   }
   return result.problems.length > 0 ? 1 : 0;
+}
+
+/**
+ * The contract the mods in `modsDir` speak (§4.6): `BOARD_CONTRACT` in the
+ * pulse's generated `lib/contract.js`; mods from before the contract speak 1.
+ */
+export async function modsContract(modsDir: string): Promise<number> {
+  let text: string;
+  try {
+    text = await readFile(join(modsDir, "board-pulse", "lib", "contract.js"), "utf8");
+  } catch {
+    return DEFAULT_CLIENT_CONTRACT;
+  }
+  const match = /^export const BOARD_CONTRACT = (\d+);$/m.exec(text);
+  return match ? Number(match[1]) : DEFAULT_CLIENT_CONTRACT;
+}
+
+/**
+ * Why the mods in `modsDir` shouldn't be installed, if the engine this
+ * machine uses doesn't serve their contract (§4.6): it says which side is
+ * older and how to get matching mods. An engine that can't be asked (not
+ * set up, not running) doesn't hold the install back.
+ */
+async function contractRefusal(modsDir: string, context: CliContext): Promise<string | undefined> {
+  let health: { version: string; contract?: number; min_contract?: number };
+  let url: string;
+  try {
+    const client = await EngineClient.connect(context);
+    url = client.url;
+    health = await client.get("/v1/health");
+  } catch {
+    return undefined;
+  }
+  const mods = await modsContract(modsDir);
+  const range = healthContract(health);
+  const skew = contractSkew(mods, range);
+  if (skew === undefined) return undefined;
+  const engine = `the engine at ${url} (version ${health.version}, contract ${describeContractRange(range)})`;
+  // Until M13.3 adds the verified download of a release's mods, a checkout
+  // of the engine's version is where matching mods come from (D132).
+  const matching = `run board mods install from a checkout of v${health.version}`;
+  return skew === "client_old"
+    ? `the mods in ${modsDir} (contract ${mods}) are older than ${engine} serves; update the checkout: ${matching}`
+    : `${engine} is older than the mods in ${modsDir} (contract ${mods}); update the engine (board engine update, from M13.3; until then, start a newer board-engine), or ${matching}`;
 }

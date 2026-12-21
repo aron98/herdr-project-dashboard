@@ -5,6 +5,7 @@
  * this machine's config and herdr-core.
  */
 import { homedir } from "node:os";
+import { versionLine } from "@herdr-board/core";
 import { ENGINE_VERSION } from "@herdr-board/engine";
 import { defaultConfigDir } from "@herdr-board/engine/main";
 import { UsageError } from "./args.ts";
@@ -214,7 +215,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
   };
   const [name, ...args] = rest;
   if (name === "--version" || name === "-v" || name === "version") {
-    context.out(ENGINE_VERSION);
+    context.out(versionLine(ENGINE_VERSION));
     return 0;
   }
   const command = name === undefined ? undefined : COMMANDS[name];

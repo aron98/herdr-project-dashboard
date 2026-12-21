@@ -4,7 +4,7 @@
  * agent as they are; `ctrl+\` detaches. It needs the human token: run tokens
  * can't attach.
  */
-import { AttachReadySchema, inputChunks, type Run } from "@herdr-board/core";
+import { AttachReadySchema, BOARD_CONTRACT, inputChunks, type Run } from "@herdr-board/core";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient, engineToken } from "../client.ts";
 import type { AttachTerminal, CliContext } from "../context.ts";
@@ -79,7 +79,7 @@ function attach(
       fn();
     };
     ws.addEventListener("open", () => {
-      ws.send(JSON.stringify({ token, ...terminal.size() }));
+      ws.send(JSON.stringify({ token, contract: BOARD_CONTRACT, ...terminal.size() }));
     });
     ws.addEventListener("message", (event) => {
       if (typeof event.data === "string") {

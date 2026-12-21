@@ -7,7 +7,19 @@
  * command line itself. Without a sandbox the engine adds Claude Code's own
  * `--model` and `--effort` flags (§12.1).
  */
-import { type Harness, OMAC_HARNESS_NAMES, type ResolvedProfile } from "@herdr-board/core";
+import {
+  compareVersions,
+  contractSkew,
+  describeContractRange,
+  type Harness,
+  OMAC_HARNESS_NAMES,
+  parseVersionLine,
+  type ResolvedProfile,
+} from "@herdr-board/core";
+import { ENGINE_CONTRACT, type EngineContract } from "../api/contract.ts";
+
+export { compareVersions };
+
 import { runArgv } from "../dispatch/task.ts";
 import { type NodeRuntime, RuntimeError } from "../runtime/types.ts";
 
@@ -87,10 +99,15 @@ else
 fi
 store="\${XDG_CONFIG_HOME:-$HOME/.config}/omac/skills-v2/board-bridge"
 found=no
+bv=""
 for b in "$store"/*/bin/board-bridge; do
-  if [ -x "$b" ]; then found=yes; fi
+  if [ -x "$b" ]; then
+    found=yes
+    bv=$("$b" --version 2>/dev/null </dev/null | head -n 1)
+  fi
 done
 printf 'board_bridge=%s\\n' "$found"
+if [ "$found" = yes ]; then printf 'board_bridge_version=%s\\n' "$bv"; fi
 `;
 
 /** What the omac check found on a node. */
@@ -106,7 +123,11 @@ export interface OmacFacts {
  * or as part of the node check) into what omac runs lack on `node`.
  * `undefined` when the output holds no omac finding at all.
  */
-export function omacFacts(node: string, facts: ReadonlyMap<string, string>): OmacFacts | undefined {
+export function omacFacts(
+  node: string,
+  facts: ReadonlyMap<string, string>,
+  engine: EngineContract = ENGINE_CONTRACT,
+): OmacFacts | undefined {
   if (!facts.has("board_bridge")) return undefined;
   const problems: string[] = [];
   const version = facts.get("omac_herdr_version") || null;
@@ -127,6 +148,17 @@ export function omacFacts(node: string, facts: ReadonlyMap<string, string>): Oma
     problems.push(
       `the board-bridge omac skill isn't installed on ${node}; build it there with omac/board-bridge/install/install.sh and run omac register board-bridge (§7.9)`,
     );
+  } else {
+    // A bridge from before the contract prints no version: it speaks 1 (§4.6).
+    const line = facts.get("board_bridge_version") ?? "";
+    const bridge = parseVersionLine(line) ?? { version: "", contract: 1, min_contract: 1 };
+    const skew = contractSkew(bridge.contract, engine);
+    if (skew !== undefined) {
+      const named = /\scontract\s/.test(` ${line} `) ? ` ${bridge.version}` : "";
+      problems.push(
+        `board-bridge${named} on ${node} speaks contract ${bridge.contract}, ${skew === "client_old" ? "older" : "newer"} than the engine ${engine.version} serves (contract ${describeContractRange(engine)}); rebuild it there from a checkout that matches the engine (omac/board-bridge/install/install.sh) (§4.6)`,
+      );
+    }
   }
   return { problems, omacHerdrVersion: version };
 }
@@ -180,47 +212,4 @@ export function parseFacts(output: string): Map<string, string> {
     if (key !== "problem") facts.set(key, line.slice(at + 1).trim());
   }
   return facts;
-}
-
-/**
- * Compares versions by semver precedence: the dotted core numerically
- * (`0.10.0` > `0.5.0`), then a pre-release (`0.5.0-rc1`) before its release,
- * pre-releases by their dot-separated identifiers; build metadata (`+…`) is
- * ignored.
- */
-export function compareVersions(a: string, b: string): number {
-  const split = (v: string) => {
-    const bare = v.replace(/^v/, "").split("+")[0] ?? "";
-    const dash = bare.indexOf("-");
-    const core = dash < 0 ? bare : bare.slice(0, dash);
-    return {
-      core: core.split(".").map((p) => Number.parseInt(p, 10) || 0),
-      pre: dash < 0 ? [] : bare.slice(dash + 1).split("."),
-    };
-  };
-  const x = split(a);
-  const y = split(b);
-  for (let i = 0; i < Math.max(x.core.length, y.core.length); i++) {
-    const d = (x.core[i] ?? 0) - (y.core[i] ?? 0);
-    if (d !== 0) return d;
-  }
-  // A release outranks any of its pre-releases.
-  if (x.pre.length === 0 || y.pre.length === 0) return y.pre.length - x.pre.length;
-  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
-    const p = x.pre[i];
-    const q = y.pre[i];
-    if (p === undefined) return -1;
-    if (q === undefined) return 1;
-    const pn = /^\d+$/.test(p);
-    const qn = /^\d+$/.test(q);
-    if (pn && qn) {
-      const d = Number(p) - Number(q);
-      if (d !== 0) return d;
-    } else if (pn !== qn) {
-      return pn ? -1 : 1;
-    } else if (p !== q) {
-      return p < q ? -1 : 1;
-    }
-  }
-  return 0;
 }

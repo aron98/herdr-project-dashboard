@@ -50,6 +50,7 @@
 /**
  * @typedef {object} AttachHello
  * @property {string} token
+ * @property {number} [contract]
  * @property {number} [cols]
  * @property {number} [rows]
  */
@@ -136,6 +137,14 @@
  * @property {string} name
  * @property {StateCategory} category
  * @property {boolean} collapsed
+ */
+
+/**
+ * @typedef {object} ContractMismatchDetails
+ * @property {number} client_contract
+ * @property {number} contract
+ * @property {number} min_contract
+ * @property {string} version
  */
 
 /**
@@ -251,6 +260,7 @@
  * @typedef {object} FeedHello
  * @property {string} token
  * @property {string | null} [since]
+ * @property {number} [contract]
  */
 
 /**
@@ -312,6 +322,8 @@
  * @typedef {object} Health
  * @property {"ok" | "degraded"} status
  * @property {string} version
+ * @property {number} [contract]
+ * @property {number} [min_contract]
  * @property {DateTime} started_at
  * @property {"unknown" | "checked"} node_reachability
  * @property {DateTime | null} nodes_checked_at
@@ -932,7 +944,9 @@ export const BLOCKING_SEVERITIES = deepFreeze([
   "major"
 ]);
 export const BOARD_CONFIG_DIR = "~/.config/herdr-board";
+export const BOARD_CONTRACT = 1;
 export const BOARD_HOME_DIR = "~/.herdr-board";
+export const BOARD_MIN_CONTRACT = 1;
 export const BUILTIN_AGENT_PROFILES = deepFreeze({
   "implementer": {
     "argv": [
@@ -1019,6 +1033,8 @@ export const CONFIG_DEFAULTS = deepFreeze({
     "terminals": "at_close"
   }
 });
+export const CONTRACT_HEADER = "Board-Contract";
+export const CONTRACT_MISMATCH = "contract_mismatch";
 export const CROSS_SECTION = deepFreeze({
   "sections": [
     "states",
@@ -1038,6 +1054,7 @@ export const DECISION_CATEGORIES = deepFreeze({
 export const DEFAULT_ACCOUNT_LIMITS = deepFreeze([
   "5h"
 ]);
+export const DEFAULT_CLIENT_CONTRACT = 1;
 export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "agent_blocked": 100,
   "human_review": 80,
@@ -2311,4 +2328,5 @@ export const WORKFLOW_SECTIONS = deepFreeze([
   "transitions",
   "layout"
 ]);
+export const WS_CLOSE_CONTRACT = 4426;
 export const WS_MAX_MESSAGE = 4096;

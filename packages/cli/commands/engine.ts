@@ -7,9 +7,16 @@ import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
-import { CONFIG_DEFAULTS, type Health } from "@herdr-board/core";
+import {
+  BOARD_CONTRACT,
+  CONFIG_DEFAULTS,
+  describeContractRange,
+  type Health,
+  healthContract,
+} from "@herdr-board/core";
 import {
   DataFolder,
+  ENGINE_VERSION,
   EngineLockedError,
   HcRuntime,
   isEngineLocked,
@@ -28,6 +35,7 @@ import {
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient, engineUrl, loadClientConfig } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { healthSkew, skewMessage } from "../contract.ts";
 import { clientNode, engineInstall } from "./engine-install.ts";
 import { engineMove } from "./engine-move.ts";
 
@@ -473,10 +481,20 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
         : "Terminal: none on this machine (start it with: board engine start)",
     );
   }
+  const skew = health ? healthSkew(health) : undefined;
   if (health) {
+    const range = describeContractRange(healthContract(health));
     lines.push(
-      `Engine: ${health.status} at ${url}, version ${health.version}, since ${health.started_at}`,
+      `Engine: ${health.status} at ${url}, version ${health.version} (contract ${range}), since ${health.started_at}`,
     );
+    lines.push(`This board: version ${ENGINE_VERSION} (contract ${BOARD_CONTRACT})`);
+    if (skew !== undefined) {
+      lines.push(
+        ...skewMessage(skew, { ...healthContract(health), version: health.version }, url).split(
+          "\n",
+        ),
+      );
+    }
     lines.push(
       health.node_reachability === "checked"
         ? `Nodes: checked at ${health.nodes_checked_at}`
@@ -508,6 +526,8 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
       url,
       engine: health ?? null,
       engine_error: engineError,
+      board: { version: ENGINE_VERSION, contract: BOARD_CONTRACT },
+      contract_skew: skew ?? null,
     },
     lines,
   );

@@ -5,15 +5,22 @@
  *   are changes after the cursor, otherwise when one happens or after 20 s.
  * - `GET /v1/events/ws`, a WebSocket. Clients can't send credential headers on
  *   it (spike S1), so the first message carries the token, `{"token": "…"}`,
- *   optionally with `"since": "<cursor>"` to resume (§13.2). The socket is
- *   closed if no valid token arrives within 5 s.
+ *   optionally with `"since": "<cursor>"` to resume (§13.2), and the client's
+ *   `"contract"` (§4.6). The socket is closed if no valid token arrives
+ *   within 5 s, and with 4426 if the engine doesn't serve the contract.
  *
  * Both answer with {@link ChangeBatch}es: `{ cursor, changes, reset }`.
  */
-import { FeedHelloSchema, WS_MAX_MESSAGE } from "@herdr-board/core";
+import { FeedHelloSchema, WS_CLOSE_CONTRACT, WS_MAX_MESSAGE } from "@herdr-board/core";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import type { Change, ChangeBatch, ChangeLog } from "../store/changes.ts";
 import { InvalidCursorError } from "../store/changes.ts";
+import {
+  contractRefusal,
+  ENGINE_CONTRACT,
+  type EngineContract,
+  helloContract,
+} from "./contract.ts";
 import { ApiError, badRequest, json } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
@@ -107,6 +114,7 @@ export function feedWebSocket(
   log: ChangeLog,
   auth: HumanAuth,
   options: FeedOptions,
+  contract: EngineContract = ENGINE_CONTRACT,
 ): WebSocketHandler<FeedSocket> {
   return {
     maxPayloadLength: FEED_MAX_PAYLOAD,
@@ -127,6 +135,8 @@ export function feedWebSocket(
       if (typeof hello === "string") return ws.close(WS_CLOSE_POLICY, hello);
       const refused = helloRefused(auth, hello.token, ws.data.webSession);
       if (refused) return ws.close(WS_CLOSE_POLICY, refused);
+      const mismatch = contractRefusal(helloContract(hello.contract), contract);
+      if (mismatch) return ws.close(WS_CLOSE_CONTRACT, mismatch);
       let first: ChangeBatch;
       try {
         first = log.since(hello.since);
@@ -178,7 +188,7 @@ const SessionFeedHelloSchema = FeedHelloSchema.partial({ token: true });
 function parseHello(
   message: string | Buffer,
   session: boolean,
-): { token?: string; since?: string } | string {
+): { token?: string; since?: string; contract?: number } | string {
   const reason = 'the first message must be {"token": "…"}';
   if (typeof message !== "string") return reason;
   let value: unknown;
@@ -189,10 +199,15 @@ function parseHello(
   }
   const hello = (session ? SessionFeedHelloSchema : FeedHelloSchema).safeParse(value);
   if (!hello.success) {
-    return hello.error.issues.some((issue) => issue.path[0] === "since")
-      ? "since must be a cursor"
-      : reason;
+    const field = hello.error.issues[0]?.path[0];
+    if (field === "since") return "since must be a cursor";
+    if (field === "contract") return "contract must be a whole number";
+    return reason;
   }
-  const { token, since } = hello.data;
-  return { ...(token !== undefined ? { token } : {}), ...(since ? { since } : {}) };
+  const { token, since, contract } = hello.data;
+  return {
+    ...(token !== undefined ? { token } : {}),
+    ...(since ? { since } : {}),
+    ...(contract !== undefined ? { contract } : {}),
+  };
 }

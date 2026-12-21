@@ -1388,6 +1388,11 @@ agent's `board` or a sidecar with a run token included, never changes
 anything: a contract outside `min_contract`…`contract` is a 409
 `contract_mismatch` whose details are `{ client_contract, contract,
 min_contract, version }` (a WebSocket closes with 4426 and the same text).
+A `Board-Contract` that isn't a whole number of 1 or more is a 400
+`invalid_request` naming the header, and a first message whose
+`"contract"` isn't a whole number closes the WebSocket with 1008, so a
+garbled header is never read as contract 1. Web sign-in
+(`POST /v1/session`) is checked once its token is.
 `GET /v1/health` and the `/v1/engine/update` endpoints are exempt, so any
 client can still report and update. The bridge's routes are not exempt:
 they are the ones that change tickets, where a client that means something
@@ -1397,16 +1402,25 @@ else by a request would do harm, so the switch waits for the bridge instead
 | Client's contract | CLI | Mods | Web board |
 |---|---|---|---|
 | Within `min_contract`…`contract` | Works; `board engine status` shows both versions | Work | Served by the engine, so always matching |
-| Below `min_contract` (client too old) | Every command but `board engine status`, `board engine update` and `--version` is refused (`contract_mismatch`); it says its version, the engine's, and how to update it (a release's `board`, or a build from the checkout) | Stop calling the engine; the pulse's Inbox row says the mods are too old and to run `board mods install` | n/a |
-| Above `contract` (engine too old) | Refused the same way; it says the engine is older and to run `board engine update` | The pulse says the engine is older than the mods | n/a |
+| Below `min_contract` (client too old) | Every command but `board engine status`, `board engine update` and `--version` is refused (`contract_mismatch`); it says its version, the engine's, and how to update it (a release's `board`, or a build from the checkout) | Stop calling the engine; the pulse's Inbox row says the mods are too old and to run `board mods install` from a checkout of the engine's version | n/a |
+| Above `contract` (engine too old) | Refused the same way; it says the engine is older and to run `board engine update` (until M13.3, which adds that command, to start a newer `board-engine`) | The pulse says the engine is older than the mods, and says the same | n/a |
 
 A client of a matching contract that uses something a newer engine added
 gets that endpoint's 404 and says the engine is older than it (by
 version). `board mods install` installs the mods of the engine's version
 from that release's `board-mods.tar.gz`, verified as above, when the
-checkout's mods (or `--from`) don't match the engine's contract. A web page
+checkout's mods (or `--from`) don't match the engine's contract. That
+download comes with M13.3 (D132); until then `board mods install` refuses
+mods of a contract the engine doesn't serve, installs nothing, says which
+side is older, and says to update the engine (`board engine update`, which
+also comes with M13.3, so until then to start a newer `board-engine`; when
+the engine is the older side) or the checkout to the engine's version and
+run `board mods install` from it. A web page
 left open across an update reloads itself when its WebSocket reconnects to
-an engine of another version. A worker whose `board` speaks a contract
+an engine of another version than the one that served it (named in the
+page's HTML, `<meta name="board-version">`), or when the engine refuses its
+contract. It reloads at most once every 30 seconds, and after three reloads
+in a row that the engine still refuses it stops and says so (D132). A worker whose `board` speaks a contract
 outside the engine's range is not ready (§4.3), since its runs couldn't
 submit; one whose installed `board-bridge` does is not ready for `omac`
 runs (§7.9), which then start on no node where that is so; another version

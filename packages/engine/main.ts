@@ -13,11 +13,13 @@ import { join } from "node:path";
 import {
   BUILTIN_PROFILES,
   CONFIG_DEFAULTS,
+  engineVersionLine,
   type GlobalConfig,
   parseGlobalConfig,
 } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
 import { type ResolvedBind, resolveBind } from "./api/bind.ts";
+import { ENGINE_CONTRACT } from "./api/contract.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { type EngineServer, startServer } from "./api/server.ts";
 import { HumanAuth, SESSIONS_FILE } from "./api/session.ts";
@@ -346,7 +348,7 @@ async function readOptional(path: string): Promise<string | null> {
 export async function main(argv: readonly string[], options: EngineOptions = {}): Promise<number> {
   const [first, ...rest] = argv;
   if (first === "--version" || first === "-v") {
-    console.log(ENGINE_VERSION);
+    console.log(engineVersionLine(ENGINE_VERSION, ENGINE_CONTRACT));
     return 0;
   }
   if (first === "--help" || first === "-h") {

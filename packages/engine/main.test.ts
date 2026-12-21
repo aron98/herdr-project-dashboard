@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Health, InboxFile } from "@herdr-board/core";
+import { BOARD_CONTRACT, BOARD_MIN_CONTRACT, type Health, type InboxFile } from "@herdr-board/core";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { CONTENT_SECURITY_POLICY } from "./api/web.ts";
@@ -261,7 +261,7 @@ describe("startEngine", () => {
 });
 
 describe("main", () => {
-  test("--version prints the version", async () => {
+  test("--version prints the version and the contract range (§4.6)", async () => {
     const logged: string[] = [];
     const log = console.log;
     console.log = (line: string) => logged.push(line);
@@ -270,7 +270,7 @@ describe("main", () => {
     } finally {
       console.log = log;
     }
-    expect(logged).toEqual([ENGINE_VERSION]);
+    expect(logged).toEqual([`${ENGINE_VERSION} contract ${BOARD_MIN_CONTRACT}-${BOARD_CONTRACT}`]);
   });
 
   test("a hang-up (SIGHUP, as hc kill sends) stops the engine and commits what is pending", async () => {
