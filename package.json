@@ -17,6 +17,7 @@
     "bench": "bun packages/engine/perf/bench.ts",
     "build:mods": "bun mods/build.ts",
     "build:binaries": "bun packages/engine/build.ts",
+    "verify-release": "bun packages/engine/update/verify-release.ts",
     "test:web": "playwright test -c packages/web/playwright.config.ts"
   },
   "devDependencies": {
