@@ -201,7 +201,9 @@ test.describe("desktop", () => {
     const toast = page.getByTestId("toasts").locator(".toast", { hasText: f.task });
     await expect(toast).toBeVisible();
     await expect(toast).toContainText(`${f.task} can't move to Done`);
-    await expect(toast).toContainText("no transition from todo to done");
+    // The default workflow moves a ticket to done itself when its pull request
+    // merges (§8.5); the person is told so.
+    await expect(toast).toContainText("todo → done is for system, not human");
     // The card is back where it was, and the drag is over.
     await expect(page.locator(".card.ghost")).toHaveCount(0);
     await expect(cell(page, f.story, "todo").getByTestId(`card-${f.task}`)).toBeVisible();
@@ -252,6 +254,7 @@ test.describe("phone", () => {
       /In progress/,
       /Agent review/,
       /Human review/,
+      /Merging/,
       /Done/,
     ]);
     // The first column that isn't collapsed shows first.
@@ -331,7 +334,8 @@ test("a move the engine rejects after Move to… leaves the card and says why", 
   await page.getByRole("menuitem", { name: "Done" }).click();
   const toast = page.getByTestId("toasts").locator(".toast", { hasText: f.loose });
   await expect(toast).toBeVisible();
-  await expect(toast).toContainText("no transition from todo to done");
+  // Only the board moves a ticket to done, when its pull request merges (§8.5).
+  await expect(toast).toContainText("todo → done is for system, not human");
   expect(await columnOf(page, f.loose)).toBe("todo");
 });
 
