@@ -277,9 +277,9 @@ No parent     │ ...
   `node:<name>`, `risk`, `⏲ notBefore` and `⏰ due`, a warning badge while
   the ticket's node can't take it (§7.3), a warning badge without
   acceptance criteria (§5.2), and, under `pr` (§8.5), a pull request badge:
-  its number, `draft`, `ready` or `merged`, and its checks (`✓` passing,
-  `✕` failing, `…` pending), with `conflict` or `blocked` when it can't
-  merge. Clicking the badge opens the pull request in the browser. In a
+  its number, `draft`, `ready`, `merged` or `closed`, and, while it is
+  open, its checks (`✓` passing, `✕` failing, `…` pending), with
+  `conflict` or `blocked` when it can't merge. Clicking the badge opens the pull request in the browser. In a
   project linked to GitHub's issues (§14), an issue badge, `#<number>`,
   marked while a field waits on a conflict, opens the issue. Blocked
   cards are dimmed.

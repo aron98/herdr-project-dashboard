@@ -15,6 +15,7 @@ import {
   type Card,
   type CardState,
   type Column,
+  cardPr,
   dispatchOrder,
   dueTime,
   extractAcceptanceCriteria,
@@ -104,6 +105,7 @@ export function board(store: Store, project: Project, now: Date): Board {
         no_criteria: extractAcceptanceCriteria(ticket.body) === null,
         run: run?.id ?? null,
         node_warning: nodeWarnings.get(ticket.key) ?? null,
+        pr: cardPr(store.prs?.get(project.slug, ticket.key)),
       });
     }
   }

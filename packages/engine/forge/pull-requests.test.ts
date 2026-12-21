@@ -1021,6 +1021,79 @@ describe("rework from the forge (§8.5)", () => {
     );
   });
 
+  test("the ticket and its card show the pull request, its checks and merge state (§3.1, §13.3)", async () => {
+    await openStore("refined");
+    await toMerging();
+    if (!server) await serve();
+    const read = async (path: string) => {
+      const response = await fetch(new URL(path, server?.url), {
+        headers: { Authorization: `Bearer ${TOKEN}` },
+      });
+      return (await response.json()) as Record<string, unknown>;
+    };
+    const card = async () => {
+      const board = (await read("/v1/projects/dash/board")) as {
+        lanes: { cells: Record<string, { key: string; pr: unknown }[]> }[];
+      };
+      return board.lanes
+        .flatMap((l) => Object.values(l.cells).flat())
+        .find((c) => c.key === "DASH-1")?.pr;
+    };
+
+    github.setCheckRuns(REPO, 1, [
+      { name: "test", required: true, conclusion: null, url: "https://ci.example/test" },
+      { name: "lint", required: true, conclusion: "SUCCESS" },
+      { name: "coverage", required: false, conclusion: "FAILURE" },
+    ]);
+    tick();
+    await follower.pollNow();
+    const url = "https://github.com/example/dash/pull/1";
+    expect((await read("/v1/tickets/DASH-1")).pr).toEqual({
+      forge: "github",
+      repo: REPO,
+      number: 1,
+      url,
+      state: "ready",
+      auto_merge: true,
+      head: pull().head_sha,
+      checks: [
+        { name: "test", required: true, state: "pending", url: "https://ci.example/test" },
+        { name: "lint", required: true, state: "passing", url: null },
+        { name: "coverage", required: false, state: "failing", url: null },
+      ],
+      merge: "blocked",
+      blocked_reason: "required checks pending: test",
+      polled_at: clock.toISOString(),
+      error: null,
+    });
+    expect(await card()).toEqual({
+      number: 1,
+      url,
+      state: "ready",
+      checks: "failing",
+      merge: "blocked",
+    });
+
+    // While pending, each poll reads the checks again, though the rollup stays.
+    github.setCheckRuns(REPO, 1, [
+      { name: "test", required: true, conclusion: "SUCCESS", url: "https://ci.example/test" },
+      { name: "lint", required: true, conclusion: "SUCCESS" },
+      { name: "slow", required: false, conclusion: null },
+    ]);
+    tick();
+    await follower.pollNow();
+    const detail = (await read("/v1/tickets/DASH-1")).pr as { checks: { state: string }[] };
+    expect(detail.checks.map((c) => c.state)).toEqual(["passing", "passing", "pending"]);
+    expect(await card()).toMatchObject({ checks: "pending" });
+
+    // Merged: the card says so, and the ticket is done.
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "SUCCESS" }]);
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("done");
+    expect(await card()).toMatchObject({ state: "merged", checks: "passing" });
+  });
+
   test("a failing check that isn't required starts no fix run", async () => {
     await openStore("refined");
     await toMerging();

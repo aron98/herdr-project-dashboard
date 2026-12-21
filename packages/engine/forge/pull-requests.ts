@@ -28,6 +28,7 @@
  */
 import {
   ANY_STATE,
+  checksRollup,
   type Decision,
   durationMs,
   extractAcceptanceCriteria,
@@ -593,6 +594,16 @@ const STEP_TEXT: Record<Step, string> = {
 };
 
 /** Why a pull request can't merge as it is (§8.5): failing required checks, or a conflict. */
+/** A check as the ticket's record keeps it, for the views (§8.5). */
+function checkRun(check: PullCheck): NonNullable<PrRecord["check_runs"]>[number] {
+  return {
+    name: check.name,
+    required: check.required,
+    state: check.state,
+    ...(check.url !== undefined ? { url: check.url } : {}),
+  };
+}
+
 interface Blocked {
   reason: "checks" | "conflict";
   /** The failing required checks, for `checks`. */
@@ -621,7 +632,7 @@ export class PullRequestFollower {
   /** Failing steps by ticket (`project/key`). */
   private readonly failing = new Map<string, Set<Step>>();
   /** The checks last read per pull request (id), by the head and rollup they were read at. */
-  private readonly checksRead = new Map<string, { at: string; failing: PullCheck[] }>();
+  private readonly checksRead = new Map<string, { at: string; checks: PullCheck[] }>();
   /** Runs cancelled while still starting (a merge by hand): run id to when, to end their agent. */
   private readonly endOnStart = new Map<string, number>();
   /** Per repository: until when it waits (rate limit), and since when its polls fail. */
@@ -1357,6 +1368,7 @@ export class PullRequestFollower {
     const now = this.now();
     const merged = pull.state === "merged" && record.state !== "merged";
     const closed = pull.state === "closed" && record.state !== "closed";
+    const checks = pull.state === "open" ? await this.readChecks(repo, pull) : undefined;
     // A merge is recorded with the ticket's move still to follow, so a move
     // that fails is tried again rather than lost (step 0 of a pass).
     await store.prs.update(slug, key, (r) =>
@@ -1368,6 +1380,7 @@ export class PullRequestFollower {
             ...(pull.mergeable !== undefined ? { mergeable: pull.mergeable } : {}),
             ...(pull.merge_state !== undefined ? { merge_state: pull.merge_state } : {}),
             checks: pull.checks ?? null,
+            ...(checks !== undefined ? { check_runs: checks.map(checkRun) } : {}),
             // The time the engine saw it, when the forge gives none.
             merged_at: pull.state === "merged" ? (pull.merged_at ?? now.toISOString()) : null,
             closed_at: pull.state === "closed" ? (pull.closed_at ?? now.toISOString()) : null,
@@ -1401,7 +1414,8 @@ export class PullRequestFollower {
     const state = project.workflow.states.find((s) => s.id === ticket.status);
     const integrates = (state?.on_enter ?? []).some((e) => e.effect === "integrate");
     // Rework from the forge (§8.5).
-    if (pull.state === "open" && (await this.followBlocked(entry, pull, integrates))) return;
+    if (pull.state === "open" && (await this.followBlocked(entry, pull, checks, integrates)))
+      return;
     // A repository that doesn't allow auto-merge: merge once it can (§8.5).
     const current = store.prs.get(slug, key);
     if (
@@ -1436,39 +1450,50 @@ export class PullRequestFollower {
   }
 
   /**
-   * Why the pull request can't merge as it is (§8.5): a conflict, or
-   * required checks that failed at its head (read again only when its head
-   * or its checks' rollup changed). `null` when neither; `undefined` when
-   * its checks can't be read now.
+   * The checks at an open pull request's head (§8.5), for the views and the
+   * fix requests: read again when its head or its checks' rollup changed,
+   * and at each poll while they are pending. `[]` without checks;
+   * `undefined` when they can't be read now.
    */
-  private async blockedBy(
-    repo: GitHubRepo,
-    pull: PullRequest,
-  ): Promise<Blocked | null | undefined> {
-    if (pull.mergeable === "CONFLICTING") return { reason: "conflict", checks: [] };
-    if (pull.checks !== "FAILURE" && pull.checks !== "ERROR") {
+  private async readChecks(repo: GitHubRepo, pull: PullRequest): Promise<PullCheck[] | undefined> {
+    if (pull.checks == null) {
       this.checksRead.delete(pull.id);
-      return null;
+      return [];
     }
     const at = `${pull.head}:${pull.checks}`;
-    let read = this.checksRead.get(pull.id);
-    if (read?.at !== at) {
-      try {
-        const pulls = new GitHubPulls(await this.app(), repo);
-        const { head, checks } = await pulls.checks(pull.id);
-        if (head !== "" && pull.head !== "" && head !== pull.head) return undefined;
-        read = { at, failing: checks.filter((c) => c.required && c.state === "failing") };
-        this.checksRead.set(pull.id, read);
-      } catch (error) {
-        if (error instanceof GitHubError && error.waitUntil !== undefined) {
-          this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
-        } else {
-          this.onError(error);
-        }
-        return undefined;
+    const read = this.checksRead.get(pull.id);
+    if (read?.at === at && checksRollup(pull.checks) !== "pending") return read.checks;
+    try {
+      const pulls = new GitHubPulls(await this.app(), repo);
+      const { head, checks } = await pulls.checks(pull.id);
+      if (head !== "" && pull.head !== "" && head !== pull.head) return undefined;
+      this.checksRead.set(pull.id, { at, checks });
+      return checks;
+    } catch (error) {
+      if (error instanceof GitHubError && error.waitUntil !== undefined) {
+        this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
+      } else {
+        this.onError(error);
       }
+      return undefined;
     }
-    return read.failing.length > 0 ? { reason: "checks", checks: read.failing } : null;
+  }
+
+  /**
+   * Why the pull request can't merge as it is (§8.5): a conflict, or
+   * required checks that failed at its head (`checks`, as
+   * {@link readChecks} read them). `null` when neither; `undefined` when
+   * its checks can't be read now.
+   */
+  private blockedBy(
+    pull: PullRequest,
+    checks: PullCheck[] | undefined,
+  ): Blocked | null | undefined {
+    if (pull.mergeable === "CONFLICTING") return { reason: "conflict", checks: [] };
+    if (pull.checks !== "FAILURE" && pull.checks !== "ERROR") return null;
+    if (checks === undefined) return undefined;
+    const failing = checks.filter((c) => c.required && c.state === "failing");
+    return failing.length > 0 ? { reason: "checks", checks: failing } : null;
   }
 
   /**
@@ -1483,13 +1508,14 @@ export class PullRequestFollower {
   private async followBlocked(
     entry: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo },
     pull: PullRequest,
+    checks: PullCheck[] | undefined,
     integrates: boolean,
   ): Promise<boolean> {
     const { store } = this.options;
     const { project, ticket, repo } = entry;
     const slug = project.slug;
     const key = ticket.key;
-    const blocked = await this.blockedBy(repo, pull);
+    const blocked = this.blockedBy(pull, checks);
     if (blocked === undefined) return false;
     await store.prs.update(slug, key, (r) =>
       r === undefined
