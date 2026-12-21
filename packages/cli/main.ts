@@ -35,6 +35,7 @@ import { RUN_USAGE, runCommand } from "./commands/run.ts";
 import { SCHEDULE_USAGE, scheduleCommand } from "./commands/schedule.ts";
 import { SETUP_GUIDE_USAGE, setupCommand } from "./commands/setup.ts";
 import { SUBMIT_USAGE, submitCommand } from "./commands/submit.ts";
+import { SYNC_USAGE, syncCommand } from "./commands/sync.ts";
 import { TOKEN_USAGE, tokenCommand } from "./commands/token.ts";
 import type { CliContext } from "./context.ts";
 import { commandProgress } from "./progress.ts";
@@ -53,6 +54,7 @@ Commands:
   inbox [dismiss <id>]       The ranked inbox
   workflow show | validate <project>
   schedule list | show | new | edit | enable | disable | delete
+  sync status | link | unlink  A project's GitHub issue sync
   plan <project> "<prompt>"  Start a planning run that drafts tickets
   draft submit | show | accept | discard
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
@@ -83,6 +85,7 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   inbox: inboxCommand,
   workflow: workflowCommand,
   schedule: scheduleCommand,
+  sync: syncCommand,
   submit: submitCommand,
   attach: attachCommand,
   run: runCommand,
@@ -136,6 +139,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
       SCHEDULE_USAGE,
     ),
   },
+  sync: { usage: SYNC_USAGE, subcommands: subs(["status", "link", "unlink"], SYNC_USAGE) },
   submit: { usage: SUBMIT_USAGE },
   attach: { usage: ATTACH_USAGE },
   run: { usage: RUN_USAGE, subcommands: subs(["restart", "cancel", "take-over"], RUN_USAGE) },
