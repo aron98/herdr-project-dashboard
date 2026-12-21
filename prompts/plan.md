@@ -34,8 +34,7 @@ so here in the terminal at once, and wait, instead of starting.
              "ref": "endpoint",
              "type": "task",
              "title": "Add the /health endpoint",
-             "body": "Answer 200 with the version.\n\n## Acceptance criteria\n\n- [ ] A test calls it",
-             "permissions": [{ "set": "registries", "reason": "installs the HTTP test client" }]
+             "body": "Answer 200 with the version.\n\n## Acceptance criteria\n\n- [ ] A test calls it"
            },
            {
              "ref": "docs",
@@ -69,9 +68,10 @@ so here in the terminal at once, and wait, instead of starting.
      created; `true` when left out.
    - `permissions`: permission sets the ticket's work needs beyond what every
      run gets, such as network access or a skill, each
-     `{ "set": "<name>", "reason": "<why>" }`. Only sets the board's
-     configuration defines are accepted; leave it out when unsure. You ask
-     for them; the person signs them off before the ticket's run starts.
+     `{ "set": "<name>", "reason": "<why>" }`. Leave it out unless the
+     request names a set: only sets the board's configuration defines are
+     accepted. You ask for them; the person signs them off before the
+     ticket's run starts.
    - `children`: tickets under this one. A story sits under an epic; a task
      or a bug under a story or an epic; an epic under nothing.
 
