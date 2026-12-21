@@ -544,7 +544,13 @@ export async function startOnNode(
   const { node, url, version } = prepared;
   const fetcher = context.fetch ?? fetch;
   let token = await remoteToken(node);
-  const answering = token ? await health(fetcher, url, token) : undefined;
+  const answering = token
+    ? await progressFor(context).step(
+        `Asking the engine at ${url} which version runs`,
+        () => health(fetcher, url, token as string),
+        { usualMs: 2_000, waitingFor: `the engine at ${url} to answer` },
+      )
+    : undefined;
   const restart = options.restart || prepared.binaryChanged || answering?.version !== version;
   if (restart) {
     // The script waits until the engine listens, or says why it ended.
@@ -799,6 +805,9 @@ async function remoteToken(node: Node): Promise<string | undefined> {
   return token === "" ? undefined : token;
 }
 
+/** How long an engine's health may take to answer before it counts as not answering. */
+export const HEALTH_TIMEOUT_MS = 10_000;
+
 async function health(
   fetcher: typeof fetch,
   url: string,
@@ -807,6 +816,7 @@ async function health(
   try {
     const response = await fetcher(`${url}/v1/health`, {
       headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
     });
     return response.ok ? ((await response.json()) as Health) : undefined;
   } catch (error) {

@@ -436,7 +436,11 @@ if [ "$(uname -s)" = Linux ]; then
   echo "linger=$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null || true)"
 fi
 `,
-    { step: `Looking at the worker ${worker.name}` },
+    {
+      step: worker.local
+        ? "Looking at this machine (the worker)"
+        : `Looking at the worker ${worker.name}`,
+    },
   );
   if (result.code !== 0) {
     throw new CliError(

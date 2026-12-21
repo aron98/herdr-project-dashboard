@@ -98,7 +98,12 @@ function runIn(at: string, input: string | undefined): ExecResult {
 
 async function setup(
   args: string[],
-  answers: { ask?: (q: string) => boolean; prompts?: string[]; fetch?: typeof fetch } = {},
+  answers: {
+    ask?: (q: string) => boolean;
+    prompts?: string[];
+    fetch?: typeof fetch;
+    progress?: Progress;
+  } = {},
 ) {
   const out: string[] = [];
   const asked: string[] = [];
@@ -109,7 +114,7 @@ async function setup(
     env: {},
     out: (t) => out.push(t),
     err: (t) => out.push(`err: ${t}`),
-    progress: new Progress((t) => out.push(`step: ${t}`)),
+    progress: answers.progress ?? new Progress((t) => out.push(`step: ${t}`)),
     runtime: () => runtime,
     startTimeoutMs: 5_000,
     startPollMs: 20,
@@ -160,6 +165,21 @@ describe("board setup, the engine here", () => {
     expect(t.out).toContain("Next, add each worker: board nodes add <name> --ssh <worker>");
     // Starting the engine is the one long step here, announced before it runs.
     expect(t.steps).toEqual(["Starting board-engine on this machine…"]);
+  });
+
+  test("an engine that doesn't start ends its step as failed", async () => {
+    runtime.program(ENGINE_TERMINAL_NAME, {
+      start: async (terminal) => {
+        terminal.print("board-engine: the address is in use").exit(1);
+      },
+    });
+    const writes: string[] = [];
+    const t = await setup(
+      ["--engine", "here", "--reach", "network", "--bind", `127.0.0.1:${freePort()}`],
+      { progress: new Progress(() => {}, { write: (w) => writes.push(w) }) },
+    );
+    expect(t.code).not.toBe(0);
+    expect(writes.join("")).toMatch(/Starting board-engine on this machine… failed \(\d+ s\)\n/);
   });
 
   test("asks where and how, and asks Tailscale for the address; a no creates nothing", async () => {
@@ -273,6 +293,10 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(installed.code).toBe(0);
     expect(installed.asked).toEqual([]);
     expect(installed.out).toContain("The engine runs on homelab already");
+    // Asking it is a step, with a time limit, as each SSH run is.
+    expect(installed.steps).toContain(
+      "Asking the engine at http://127.0.0.1:7317 whether it runs…",
+    );
   });
 
   test("a no makes no key, no ~/.ssh and no login", async () => {

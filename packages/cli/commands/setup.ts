@@ -53,7 +53,14 @@ import {
   writeFileScript,
 } from "../setup/hosts.ts";
 import { engineCommand, initCommand } from "./engine.ts";
-import { checkNodeName, clientNode, engineInstall, shQuote, why } from "./engine-install.ts";
+import {
+  checkNodeName,
+  clientNode,
+  engineInstall,
+  HEALTH_TIMEOUT_MS,
+  shQuote,
+  why,
+} from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
 
 export const SETUP_GUIDE_USAGE = `Usage: board setup [--engine here|<ssh-host>] [--reach network|tailscale|tunnel]
@@ -221,7 +228,8 @@ async function setUpHere(
   code = await progressFor(context).step(
     "Starting board-engine on this machine",
     () => engineCommand(["start"], { ...context, json: false, out: say }),
-    { usualMs: 20_000, waitingFor: "board-engine to answer" },
+    // It throws when the engine ends at start-up; a non-zero exit is a failure too.
+    { usualMs: 20_000, waitingFor: "board-engine to answer", failed: (exit) => exit !== 0 },
   );
   if (code !== 0) return code;
 
@@ -520,10 +528,16 @@ async function installedThere(
   if (!at || (url !== undefined && at !== url)) return false;
   try {
     const token = await engineToken(context);
-    const response = await (context.fetch ?? fetch)(`${at}/v1/health`, {
-      headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(10_000),
-    });
+    // An engine that doesn't answer is an answer too (not installed there), not a failed step.
+    const response = await progressFor(context).step(
+      `Asking the engine at ${at} whether it runs`,
+      () =>
+        (context.fetch ?? fetch)(`${at}/v1/health`, {
+          headers: { authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+        }),
+      { usualMs: 2_000, waitingFor: `the engine at ${at} to answer` },
+    );
     return response.ok;
   } catch {
     return false;

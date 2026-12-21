@@ -253,6 +253,10 @@ describe("board engine install --on <node>", () => {
     expect(again.ran.some((r) => r.argv[0] === "scp")).toBe(false);
     expect(await hcLog()).toBe(log);
     expect(again.text()).toContain("board-engine 1.2.3 is running on homelab");
+    // Asking the running engine its version is a step before the start is decided.
+    expect(again.steps).toContain(
+      "Asking the engine at http://100.64.0.5:7317 which version runs…",
+    );
     expect(again.text()).not.toContain("human-token-1");
     expect(await readFile(node(".config/herdr-board/config.toml"), "utf8")).toBe(config);
     expect(await readFile(join(configDir, "client.toml"), "utf8")).toBe(client);

@@ -397,10 +397,10 @@ describe("board nodes add --tunnel", () => {
     // Each step names itself and its machine on stderr before it starts.
     expect(t.steps).toEqual([
       "Looking at the control node homelab…",
-      "Looking at the worker this machine…",
+      "Looking at this machine (the worker)…",
       "Changing ~/.bashrc on this machine…",
       "Copying board to ~/.local/bin/board on this machine…",
-      "Looking at the worker this machine…",
+      "Looking at this machine (the worker)…",
       "Setting git's identity on this machine…",
       "Checking what agent runs need on this machine…",
       "Checking what agent runs need on this machine…",
