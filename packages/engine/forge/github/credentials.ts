@@ -92,6 +92,20 @@ export class GitHubAppService {
     return (this.options.now?.() ?? new Date()).getTime();
   }
 
+  /**
+   * The person's token from `[github] person_token_file` (§8.5, Q7), for
+   * their decisions on pull requests; `undefined` without one, or when the
+   * file can't be used (a problem `/v1/health` reports).
+   */
+  async personToken(): Promise<string | undefined> {
+    const file = this.options.config()?.person_token_file;
+    if (file === undefined) return undefined;
+    const found = await this.secretFile("person_token_file", file, "your token");
+    if (found.problem !== undefined) return undefined;
+    const token = (await readFile(found.path, "utf8")).trim();
+    return token === "" ? undefined : token;
+  }
+
   /** What's wrong with `[github] person_token_file`, as the latest {@link state} found it. */
   personTokenProblem(): string | undefined {
     return this.personProblem;

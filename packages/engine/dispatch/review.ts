@@ -11,7 +11,6 @@ import {
   chooseNode,
   completeReview,
   extractAcceptanceCriteria,
-  type InboxNotice,
   isRunInProgress,
   latestReview,
   type Project,
@@ -25,6 +24,7 @@ import {
   type Ticket,
   ticketBrief,
 } from "@herdr-board/core";
+import { followIntegration, raiseAutoDone } from "../forge/pull-requests.ts";
 import { canTakeRuns, type NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec, Topology } from "../nodes/topology.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
@@ -543,7 +543,7 @@ async function moveAfterReviewNow(
   let integrated = false;
   if (hasEffect(p.workflow, planned, "integrate") && integrationPlan(store, p, current)) {
     const outcome = integrate
-      ? await integrateTicket(integrate, store, p, current)
+      ? await integrateTicket(integrate, store, p, current, { now })
       : ({ ok: false, reason: "the engine has no node runtime to integrate the branch" } as const);
     if (!outcome.ok) {
       failure = outcome.reason;
@@ -578,25 +578,16 @@ async function moveAfterReviewNow(
     await raiseIntegrationFailed(store, p.slug, key, to, failure, now);
     return moved;
   }
-  const category = p.workflow.states.find((s) => s.id === to)?.category;
-  if (category === "done") {
-    const notice: InboxNotice = {
-      kind: "auto_done",
-      project: p.slug,
-      ticket: key,
-      status: to,
-      since: now.toISOString(),
-    };
-    try {
-      await store.updateInbox((inbox) => ({
-        ...inbox,
-        notices: [...(inbox.notices ?? []), notice],
-      }));
-    } catch {
-      // An invalid runtime/inbox.json: the ticket is closed all the same,
-      // and the store reports the file.
-    }
+  // Under merge and none the ticket passes through a state that integrates
+  // at once; under pr it waits there for its pull request (§6.4, §8.5).
+  if (hasEffect(p.workflow, to, "integrate")) {
+    moved = (await followIntegration(store, p.slug, key, now, integrate?.runtime)) ?? moved;
   }
+  // Closed without the person: in a done state directly, or through the
+  // state that integrates (§8.2, §8.4). Under pr the poll raises it once
+  // the pull request merged (followIntegration).
+  const category = p.workflow.states.find((s) => s.id === moved.status)?.category;
+  if (category === "done") await raiseAutoDone(store, p.slug, key, moved.status, now);
   return moved;
 }
 

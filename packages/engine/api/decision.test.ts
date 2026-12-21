@@ -296,7 +296,12 @@ describe("Approve and Cancel", () => {
     const { status, body } = await call("/v1/tickets/DASH-1/decision", { decision: "approve" });
     expect(status).toBe(200);
     expect((body.ticket as { status: string }).status).toBe("done");
-    expect(body.decision).toMatchObject({ decision: "approve", from: "human_review", to: "done" });
+    // Through merging, which a project without a pull request leaves at once (§8.5).
+    expect(body.decision).toMatchObject({
+      decision: "approve",
+      from: "human_review",
+      to: "merging",
+    });
     expect(body.decision).not.toHaveProperty("comment");
     expect(await passFor(new Date(NOW.getTime() + 60_000))).toEqual([]);
   });

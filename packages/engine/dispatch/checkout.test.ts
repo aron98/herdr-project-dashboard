@@ -84,6 +84,7 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
       base: "origin/main",
       cloned: true,
       reused: false,
+      expectedHead: "",
     });
     expect(execs(runtime)).toEqual([
       ["sh", "-c", 'printf "%s" "$HOME"'],
@@ -112,6 +113,16 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
         "board/DASH-1",
         "/home/dev/.herdr-board/worktrees/dash/DASH-1",
         "origin/main",
+      ],
+      // The ticket's branch on the remote, which a new run takes in (§7.5): there is none.
+      [
+        "git",
+        "-C",
+        "/home/dev/src/dash",
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "refs/remotes/origin/board/DASH-1^{commit}",
       ],
       ["sh", "/home/dev/.herdr-board/worktrees/dash/DASH-1", "/.board/ticket.md"],
       [

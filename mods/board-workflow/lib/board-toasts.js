@@ -55,7 +55,12 @@ export function subject(item) {
  * @returns {"details" | "review" | "runs"}
  */
 export function ticketTab(kind) {
-  if (kind === "human_review" || kind === "review_exhausted" || kind === "integration_failed") {
+  if (
+    kind === "human_review" ||
+    kind === "review_exhausted" ||
+    kind === "integration_failed" ||
+    kind === "pr_closed"
+  ) {
     return "review";
   }
   if (kind === "agent_blocked" || kind === "agent_stopped") return "runs";
@@ -103,6 +108,7 @@ export function toastFor(item) {
       item.reason === "the run failed" ? `${who}: the run failed` : `${who}: the agent stopped`,
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
+    pr_closed: `${who}: its pull request was closed without merging`,
   };
   /** @type {Toast} */
   const toast = {

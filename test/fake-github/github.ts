@@ -48,6 +48,45 @@ export interface IssuedToken {
   revoked: boolean;
 }
 
+/** A review posted on a fake pull request. */
+export interface FakeReview {
+  /** `app` for the board's App, else the person's login. */
+  user: string;
+  event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+  body: string;
+  commit_id: string;
+  comments: { path: string; line: number; body: string }[];
+}
+
+/** A pull request the fake keeps. */
+export interface FakePull {
+  number: number;
+  node_id: string;
+  /** `app` when the board's App opened it. */
+  author: string;
+  title: string;
+  body: string;
+  head: string;
+  base: string;
+  draft: boolean;
+  state: "open" | "closed";
+  merged_at: string | null;
+  closed_at: string | null;
+  /** The head commit when no {@link FakeGitHubOptions.headOf} resolves it. */
+  head_sha: string;
+  auto_merge: { method: string } | null;
+  /** The rollup of its checks: `SUCCESS`, `PENDING`, `FAILURE`, or `null` without any. */
+  checks: string | null;
+  /** `MERGEABLE` or `CONFLICTING`. */
+  mergeable: "MERGEABLE" | "CONFLICTING";
+  /** Whether a rule asks for an approval before it merges (GitHub's `BLOCKED`). */
+  needs_approval: boolean;
+  reviews: FakeReview[];
+  comments: { user: string; body: string }[];
+  /** How it was merged, when it was. */
+  merged_with?: string;
+}
+
 export interface RecordedRequest {
   method: string;
   path: string;
@@ -74,6 +113,15 @@ export interface FakeGitHubOptions {
   now?: () => Date;
   /** How long a token lasts; an hour, as on GitHub. */
   tokenMs?: number;
+  /** A branch's head commit in a repository (`owner/name`), from a real repository in tests. */
+  headOf?: (repo: string, branch: string) => string | undefined;
+  /** The files a pull request changes, with their patches, as `GET …/pulls/:n/files` answers. */
+  filesOf?: (repo: string, pull: FakePull) => { filename: string; patch?: string }[];
+  /**
+   * Whether `sha` is one of the pull request's commits; a review whose
+   * `commit_id` isn't is refused (422), as GitHub does after a force-push.
+   */
+  inPull?: (repo: string, pull: FakePull, sha: string) => boolean;
 }
 
 export class FakeGitHub {
@@ -82,6 +130,12 @@ export class FakeGitHub {
   readonly repos = new Map<string, FakeRepo>();
   readonly tokens: IssuedToken[] = [];
   readonly requests: RecordedRequest[] = [];
+  /** Pull requests by repository (`owner/name`, lower case). */
+  readonly pulls = new Map<string, FakePull[]>();
+  /** The person's tokens: token to login. */
+  readonly people = new Map<string, string>();
+  /** The checks new pull requests start with. */
+  defaultChecks: string | null = null;
   private counter = 0;
   private readonly now: () => Date;
 
@@ -118,6 +172,103 @@ export class FakeGitHub {
     return repo;
   }
 
+  /** A token of the person's (`[github] person_token_file`), acting as `login`. */
+  personToken(token: string, login: string): void {
+    this.people.set(token, login);
+  }
+
+  /** A repository's pull request by number. */
+  pull(fullName: string, number: number): FakePull {
+    const found = this.pulls.get(fullName.toLowerCase())?.find((p) => p.number === number);
+    if (!found) throw new Error(`no pull request ${fullName}#${number}`);
+    return found;
+  }
+
+  /** Sets a pull request's checks; passing ones merge it when auto-merge is on, as GitHub does. */
+  setChecks(fullName: string, number: number, checks: string | null): void {
+    const pull = this.pull(fullName, number);
+    pull.checks = checks;
+    this.autoMerge(fullName, pull);
+  }
+
+  /** Someone approves on GitHub, meeting a rule that asks for it. */
+  approveByHand(fullName: string, number: number): void {
+    const pull = this.pull(fullName, number);
+    pull.needs_approval = false;
+    this.autoMerge(fullName, pull);
+  }
+
+  /** Someone merges the pull request on GitHub. */
+  mergeByHand(fullName: string, number: number): void {
+    const pull = this.pull(fullName, number);
+    pull.state = "closed";
+    pull.merged_at = this.now().toISOString();
+    pull.auto_merge = null;
+    pull.merged_with = "hand";
+  }
+
+  /** Someone closes the pull request on GitHub without merging it. */
+  closeByHand(fullName: string, number: number): void {
+    const pull = this.pull(fullName, number);
+    pull.state = "closed";
+    pull.closed_at = this.now().toISOString();
+    pull.auto_merge = null;
+  }
+
+  private headSha(fullName: string, pull: FakePull): string {
+    if (pull.merged_at !== null) return pull.head_sha;
+    const head = this.options.headOf?.(fullName, pull.head);
+    if (head !== undefined) pull.head_sha = head;
+    return pull.head_sha;
+  }
+
+  /** Whether it can merge now: checks passed (or none), no conflict, no approval missing. */
+  private clean(pull: FakePull): boolean {
+    return (
+      pull.state === "open" &&
+      !pull.draft &&
+      pull.mergeable === "MERGEABLE" &&
+      (pull.checks === null || pull.checks === "SUCCESS") &&
+      !pull.needs_approval
+    );
+  }
+
+  private autoMerge(fullName: string, pull: FakePull): void {
+    if (pull.auto_merge === null || !this.clean(pull)) return;
+    this.headSha(fullName, pull);
+    pull.state = "closed";
+    pull.merged_at = this.now().toISOString();
+    pull.merged_with = pull.auto_merge.method;
+    pull.auto_merge = null;
+  }
+
+  private mergeState(pull: FakePull): string {
+    if (pull.mergeable === "CONFLICTING") return "DIRTY";
+    if (pull.draft) return "DRAFT";
+    if (pull.checks === "FAILURE") return "BLOCKED";
+    if (pull.checks === "PENDING") return "BLOCKED";
+    if (pull.needs_approval) return "BLOCKED";
+    return "CLEAN";
+  }
+
+  private restPull(fullName: string, pull: FakePull): Record<string, unknown> {
+    return {
+      number: pull.number,
+      html_url: `https://github.com/${fullName}/pull/${pull.number}`,
+      node_id: pull.node_id,
+      state: pull.state,
+      draft: pull.draft,
+      title: pull.title,
+      body: pull.body,
+      merged_at: pull.merged_at,
+      closed_at: pull.closed_at,
+      head: { ref: pull.head, sha: this.headSha(fullName, pull) },
+      base: { ref: pull.base },
+      auto_merge: pull.auto_merge === null ? null : { merge_method: pull.auto_merge.method },
+      user: { login: pull.author === "app" ? "board-app[bot]" : pull.author },
+    };
+  }
+
   /** The tokens issued that are still valid. */
   liveTokens(): IssuedToken[] {
     return this.tokens.filter((t) => !t.revoked && t.expiresAt > this.now());
@@ -140,8 +291,15 @@ export class FakeGitHub {
     return this.route(request.method, decodeURI(url.pathname), auth, body);
   }) as typeof fetch;
 
-  private authOf(header: string): { label: string; jwt?: boolean; token?: IssuedToken } {
+  private authOf(header: string): {
+    label: string;
+    jwt?: boolean;
+    token?: IssuedToken;
+    person?: string;
+  } {
     const [scheme, credential = ""] = header.split(" ", 2);
+    const person = this.people.get(credential);
+    if (person !== undefined) return { label: `person:${person}`, person };
     if (scheme === "Bearer" && credential.split(".").length === 3) {
       return this.validJwt(credential) ? { label: "jwt", jwt: true } : { label: "bad-jwt" };
     }
@@ -191,9 +349,20 @@ export class FakeGitHub {
   private route(
     method: string,
     path: string,
-    auth: { jwt?: boolean; token?: IssuedToken },
+    auth: { jwt?: boolean; token?: IssuedToken; person?: string },
     body: unknown,
   ): Response {
+    if (method === "POST" && path === "/graphql") return this.graphql(auth, body);
+    const pulls = /^\/repos\/([^/]+)\/([^/]+)\/(pulls|issues)(\/.*)?$/.exec(path);
+    if (pulls)
+      return this.pullRoute(
+        method,
+        `${pulls[1]}/${pulls[2]}`,
+        pulls[3] as string,
+        pulls[4] ?? "",
+        auth,
+        body,
+      );
     const needJwt = () =>
       auth.jwt ? undefined : reply(401, { message: "A JSON web token could not be decoded" });
 
@@ -288,6 +457,245 @@ export class FakeGitHub {
     return reply(404, { message: "Not Found" });
   }
 
+  /** `/repos/:owner/:repo/pulls…` and `/issues/:n/comments`. */
+  private pullRoute(
+    method: string,
+    pathName: string,
+    kind: string,
+    rest: string,
+    auth: { token?: IssuedToken; person?: string },
+    body: unknown,
+  ): Response {
+    const fullName = pathName;
+    const write = method !== "GET";
+    if (auth.person === undefined) {
+      const refused = this.tokenRefusal(
+        auth.token,
+        fullName,
+        "pull_requests",
+        write ? "write" : "read",
+      );
+      if (refused) return refused;
+    }
+    const repo = this.repos.get(fullName.toLowerCase());
+    if (!repo) return reply(404, { message: "Not Found" });
+    const list = this.pulls.get(fullName.toLowerCase()) ?? [];
+    this.pulls.set(fullName.toLowerCase(), list);
+    const user = auth.person ?? "app";
+    const input = (body ?? {}) as Record<string, unknown>;
+
+    if (kind === "issues") {
+      const match = /^\/(\d+)\/comments$/.exec(rest);
+      const pull = match ? list.find((p) => p.number === Number(match[1])) : undefined;
+      if (method !== "POST" || !pull) return reply(404, { message: "Not Found" });
+      pull.comments.push({ user, body: String(input.body ?? "") });
+      return reply(201, { id: pull.comments.length });
+    }
+    if (rest === "" && method === "POST") {
+      const head = String(input.head ?? "");
+      if (list.some((p) => p.head === head && p.state === "open")) {
+        return reply(422, {
+          message: `A pull request already exists for ${fullName.split("/")[0]}:${head}.`,
+        });
+      }
+      const sha = this.options.headOf?.(fullName, head);
+      if (this.options.headOf && sha === undefined) {
+        return reply(422, { message: "Validation Failed: head is invalid" });
+      }
+      const pull: FakePull = {
+        number: list.length + 1,
+        node_id: `PR_${fullName}_${list.length + 1}`,
+        author: user,
+        title: String(input.title ?? ""),
+        body: String(input.body ?? ""),
+        head,
+        base: String(input.base ?? repo.default_branch),
+        draft: input.draft === true,
+        state: "open",
+        merged_at: null,
+        closed_at: null,
+        head_sha: sha ?? "0".repeat(40),
+        auto_merge: null,
+        checks: this.defaultChecks,
+        mergeable: "MERGEABLE",
+        needs_approval: false,
+        reviews: [],
+        comments: [],
+      };
+      list.push(pull);
+      return reply(201, this.restPull(fullName, pull));
+    }
+    if (rest === "" && method === "GET") {
+      return reply(200, list.map((p) => this.restPull(fullName, p)).reverse());
+    }
+    const match = /^\/(\d+)(\/[a-z]+)?$/.exec(rest);
+    const pull = match ? list.find((p) => p.number === Number(match[1])) : undefined;
+    if (!match || !pull) return reply(404, { message: "Not Found" });
+    const sub = match[2] ?? "";
+    if (sub === "" && method === "GET") return reply(200, this.restPull(fullName, pull));
+    if (sub === "" && method === "PATCH") {
+      if (typeof input.title === "string") pull.title = input.title;
+      if (typeof input.body === "string") pull.body = input.body;
+      if (input.state === "open" && pull.state === "closed") {
+        if (pull.merged_at !== null)
+          return reply(422, { message: "Cannot reopen a merged pull request" });
+        pull.state = "open";
+        pull.closed_at = null;
+      } else if (input.state === "closed" && pull.state === "open") {
+        pull.state = "closed";
+        pull.closed_at = this.now().toISOString();
+        pull.auto_merge = null;
+      }
+      return reply(200, this.restPull(fullName, pull));
+    }
+    if (sub === "/files" && method === "GET") {
+      return reply(200, this.options.filesOf?.(fullName, pull) ?? []);
+    }
+    if (sub === "/reviews" && method === "POST") {
+      const event = String(input.event ?? "COMMENT") as FakeReview["event"];
+      if (event !== "COMMENT" && user === pull.author) {
+        return reply(422, {
+          message: `Unprocessable Entity: Can not ${event === "APPROVE" ? "approve" : "request changes on"} your own pull request`,
+        });
+      }
+      const commit = typeof input.commit_id === "string" ? input.commit_id : "";
+      if (commit !== "" && this.options.inPull?.(fullName, pull, commit) === false) {
+        return reply(422, {
+          message: "Unprocessable Entity: commit_id is not part of the pull request",
+        });
+      }
+      const comments = (input.comments ?? []) as { path: string; line: number; body: string }[];
+      const files = this.options.filesOf?.(fullName, pull);
+      if (files !== undefined) {
+        for (const comment of comments) {
+          const file = files.find((f) => f.filename === comment.path);
+          if (!file || !fakePatchLines(file.patch ?? "").has(comment.line)) {
+            return reply(422, { message: "Unprocessable Entity: Line could not be resolved" });
+          }
+        }
+      }
+      pull.reviews.push({
+        user,
+        event,
+        body: String(input.body ?? ""),
+        commit_id: String(input.commit_id ?? ""),
+        comments: comments.map((c) => ({ path: c.path, line: c.line, body: c.body })),
+      });
+      if (event === "APPROVE") {
+        pull.needs_approval = false;
+        this.autoMerge(fullName, pull);
+      }
+      return reply(200, { id: pull.reviews.length });
+    }
+    if (sub === "/merge" && method === "PUT") {
+      if (pull.state !== "open") return reply(405, { message: "Pull Request is not mergeable" });
+      if (typeof input.sha === "string" && input.sha !== this.headSha(fullName, pull)) {
+        return reply(409, { message: "Head branch was modified. Review and try the merge again." });
+      }
+      if (!this.clean(pull)) return reply(405, { message: "Pull Request is not mergeable" });
+      pull.state = "closed";
+      pull.merged_at = this.now().toISOString();
+      pull.merged_with = String(input.merge_method ?? "merge");
+      return reply(200, { merged: true, sha: pull.head_sha });
+    }
+    return reply(404, { message: "Not Found" });
+  }
+
+  /** The GraphQL operations the engine sends, by name. */
+  private graphql(auth: { token?: IssuedToken; person?: string }, body: unknown): Response {
+    if (!auth.token && auth.person === undefined) return reply(401, { message: "Bad credentials" });
+    const { query = "", variables = {} } = (body ?? {}) as {
+      query?: string;
+      variables?: Record<string, unknown>;
+    };
+    const operation = /^(?:query|mutation)\s+(\w+)/.exec(query.trim())?.[1];
+    const byId = (id: unknown) => {
+      for (const [fullName, list] of this.pulls) {
+        const pull = list.find((p) => p.node_id === id);
+        if (pull) return { fullName, pull, repo: this.repos.get(fullName) as FakeRepo };
+      }
+      return undefined;
+    };
+    const error = (message: string, type = "UNPROCESSABLE") =>
+      reply(200, { data: null, errors: [{ type, message }] });
+    switch (operation) {
+      case "BoardPullRequests": {
+        const ids = (variables.ids ?? []) as string[];
+        const nodes = ids.map((id) => {
+          const found = byId(id);
+          if (!found) return null;
+          const { fullName, pull } = found;
+          return {
+            id: pull.node_id,
+            number: pull.number,
+            url: `https://github.com/${found.repo.owner}/${found.repo.name}/pull/${pull.number}`,
+            state: pull.merged_at !== null ? "MERGED" : pull.state === "closed" ? "CLOSED" : "OPEN",
+            isDraft: pull.draft,
+            mergedAt: pull.merged_at,
+            closedAt: pull.merged_at ?? pull.closed_at,
+            mergeable: pull.mergeable,
+            mergeStateStatus: this.mergeState(pull),
+            headRefOid: this.headSha(fullName, pull),
+            autoMergeRequest:
+              pull.auto_merge === null ? null : { enabledAt: "2026-01-01T00:00:00Z" },
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: pull.checks === null ? null : { state: pull.checks },
+                  },
+                },
+              ],
+            },
+          };
+        });
+        return reply(200, {
+          data: {
+            nodes,
+            rateLimit: {
+              limit: 5000,
+              remaining: 4999,
+              resetAt: new Date(this.now().getTime() + 3_600_000).toISOString(),
+            },
+          },
+        });
+      }
+      case "BoardMarkReady": {
+        const found = byId(variables.id);
+        if (!found) return error("Could not resolve to a node", "NOT_FOUND");
+        found.pull.draft = false;
+        return reply(200, {
+          data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } },
+        });
+      }
+      case "BoardEnableAutoMerge": {
+        const found = byId(variables.id);
+        if (!found) return error("Could not resolve to a node", "NOT_FOUND");
+        const { pull, repo, fullName } = found;
+        if (!repo.allow_auto_merge) {
+          return error("Pull request Auto merge is not allowed for this repository");
+        }
+        if (pull.state !== "open") return error("Pull request is closed");
+        if (this.clean(pull)) return error("Pull request Pull request is in clean status");
+        pull.auto_merge = { method: String(variables.method ?? "MERGE").toLowerCase() };
+        this.autoMerge(fullName, pull);
+        return reply(200, {
+          data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: {} } } },
+        });
+      }
+      case "BoardDisableAutoMerge": {
+        const found = byId(variables.id);
+        if (!found) return error("Could not resolve to a node", "NOT_FOUND");
+        found.pull.auto_merge = null;
+        return reply(200, {
+          data: { disablePullRequestAutoMerge: { pullRequest: { number: found.pull.number } } },
+        });
+      }
+      default:
+        return error(`unknown operation ${operation ?? "(none)"}`);
+    }
+  }
+
   /** Why a token can't make a call on `fullName` needing `name: level`; `undefined` when it can. */
   private tokenRefusal(
     token: IssuedToken | undefined,
@@ -313,6 +721,23 @@ export class FakeGitHub {
     }
     return undefined;
   }
+}
+
+/** The new version's lines a patch shows, where a review comment can go. */
+function fakePatchLines(patch: string): Set<number> {
+  const lines = new Set<number>();
+  let line = 0;
+  for (const text of patch.replace(/\n$/, "").split("\n")) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+    if (hunk) {
+      line = Number(hunk[1]);
+      continue;
+    }
+    if (text.startsWith("-") || text.startsWith("\\")) continue;
+    lines.add(line);
+    line += 1;
+  }
+  return lines;
 }
 
 function reply(status: number, body: unknown): Response {

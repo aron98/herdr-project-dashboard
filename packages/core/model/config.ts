@@ -145,9 +145,19 @@ export const ReviewConfigSchema = z.strictObject({
 });
 export type ReviewConfig = z.infer<typeof ReviewConfigSchema>;
 
-export const INTEGRATE_MODES = ["none", "merge", "push"] as const;
+/**
+ * `[integrate] mode` (§8.5): `pr` (the default) follows a pull request on
+ * the project's forge, `merge` squash-merges into the base branch in the
+ * clone, `none` leaves the branch as it is.
+ */
+export const INTEGRATE_MODES = ["pr", "merge", "none"] as const;
 export const IntegrateModeSchema = z.enum(INTEGRATE_MODES);
 export type IntegrateMode = z.infer<typeof IntegrateModeSchema>;
+
+/** `[integrate] merge_method` (§8.5): how a pull request's auto-merge merges it. */
+export const MERGE_METHODS = ["squash", "merge", "rebase"] as const;
+export const MergeMethodSchema = z.enum(MERGE_METHODS);
+export type MergeMethod = z.infer<typeof MergeMethodSchema>;
 
 /**
  * When a closed ticket's finished terminals go (`cleanup`, §6.3): as it
@@ -170,7 +180,7 @@ export const CONFIG_DEFAULTS = {
   due_warning: "2d",
   max_discovered_per_run: 5,
   review: { human: "risk", max_rounds: 3 },
-  integrate: { mode: "merge" },
+  integrate: { mode: "pr", merge_method: "squash" },
   /** How long a done or cancelled ticket keeps its worktree (`cleanup`, §6.3). */
   keep_worktrees: "7d",
   /** When a done or cancelled ticket's finished terminals go (`cleanup`, §6.3). */
@@ -316,7 +326,12 @@ export const ProjectConfigSchema = z.strictObject({
   default_node: IdSchema.optional(),
   keep_worktrees: DurationSchema.optional(),
   nodes: z.record(IdSchema, ProjectNodeSchema).optional(),
-  integrate: z.strictObject({ mode: IntegrateModeSchema.optional() }).optional(),
+  integrate: z
+    .strictObject({
+      mode: IntegrateModeSchema.optional(),
+      merge_method: MergeMethodSchema.optional(),
+    })
+    .optional(),
   cleanup: z.strictObject({ terminals: CleanupTerminalsSchema.optional() }).optional(),
   /** Capabilities every run of the project needs on its node (§7.3). */
   placement: z.strictObject({ requires: CapabilitiesSchema.optional() }).optional(),
