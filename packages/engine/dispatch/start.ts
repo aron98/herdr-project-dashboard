@@ -5,6 +5,7 @@
  */
 import { randomBytes } from "node:crypto";
 import {
+  type AccountMark,
   canTransition,
   chooseNode,
   isRunInProgress,
@@ -28,6 +29,7 @@ import type { NodeRuntime, TerminalInfo } from "../runtime/types.ts";
 import { requireOmac, runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
+import { type AccountRouting, accountEnv, requireAccount, routingRecord } from "./accounts.ts";
 import { killAgent } from "./actions.ts";
 import { briefFor } from "./brief.ts";
 import { prepareCheckout } from "./checkout.ts";
@@ -180,6 +182,23 @@ export interface StartRunOptions {
    * run is cancelled if it has left that state.
    */
   restart?: boolean;
+  /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
+  accountMarks?: () => readonly AccountMark[];
+}
+
+/**
+ * The environment of a routed run's terminal (§7.11): the account's `env`,
+ * with a leading `~` under the node's home, then the run's own ({@link
+ * runEnv}), which an account can't change.
+ */
+export async function routedEnv(
+  runtime: NodeRuntime,
+  node: string,
+  routing: AccountRouting | undefined,
+  env: Record<string, string>,
+): Promise<Record<string, string>> {
+  if (routing === undefined) return env;
+  return { ...(await accountEnv(runtime, node, routing.env)), ...env };
 }
 
 export type StartRunResult =
@@ -193,12 +212,16 @@ export type StartRunResult =
 /**
  * Starts an implementation run for a planned ticket (§7.6):
  *
- * 1. records the run (`starting`) with a new run token;
+ * 1. routes it to an account of the pool (§7.11), if there is one: when no
+ *    account fits, nothing starts and an {@link AccountsExhaustedError} is
+ *    thrown; then records the run (`starting`) with a new run token, and
+ *    its account, model, effort and tier;
  * 2. moves the ticket to the planned `active` state as the agent; if that is
  *    no longer allowed the run is cancelled;
  * 3. prepares the checkout on the node (§7.5) and renders the task (§7.7);
- * 4. starts the profile's command in a kept terminal without a parent, with
- *    the run's labels and environment, and records it (`working`);
+ * 4. starts the profile's command (with the account's harness, model and
+ *    effort) in a kept terminal without a parent, with the run's labels and
+ *    environment (and the account's `env`), and records it (`working`);
  * 5. delivers the task (§7.6): in the command for `task = "argv"`, typed in
  *    once the agent is idle for `task = "send"`, in the background.
  *
@@ -211,12 +234,28 @@ export async function startRun(
   candidate: DispatchCandidate & {
     /** The profile, for a rework run (§8.3); the `dispatch` effect's of `to` by default. */
     profile?: string;
+    /**
+     * The account, already chosen by {@link requireAccount} (a rework run
+     * routes before it ends the runs it replaces); routed here by default.
+     */
+    routing?: AccountRouting;
   },
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
   const { ticket, to, node } = candidate;
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
-  const credential = newCredential(resolveProfile(profileName, store.global, project)?.sandbox);
+  const resolved = resolveProfile(profileName, store.global, project);
+  const routing =
+    candidate.routing ??
+    (resolved &&
+      requireAccount(store, project, {
+        kind: "implement",
+        ticket,
+        profile: resolved,
+        now: now(),
+        marks: options.accountMarks?.(),
+      }));
+  const credential = newCredential(resolved?.sandbox);
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -229,6 +268,7 @@ export async function startRun(
       worktree: null,
       branch: null,
       state: "starting",
+      ...routingRecord(routing),
       started_at: now().toISOString(),
       ended_at: null,
     },
@@ -273,7 +313,7 @@ export async function startRun(
   try {
     const engineUrl =
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
-    const profile = resolveProfile(profileName, store.global, project);
+    const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
     const task = await renderTask(profile, promptContext(store, project, moved), options.configDir);
     await checkSandbox(runtime, profile, node.name);
@@ -287,11 +327,14 @@ export async function startRun(
       ticket: moved.key,
       worktreeRoot: store.global?.worktree_root,
       brief: briefFor(store, project, moved),
+      fresh: startsAfresh(store, project.slug, moved.key),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,
       worktree: checkout.worktree,
       branch: checkout.branch,
+      ...(checkout.expectedHead !== undefined ? { expected_head: checkout.expectedHead } : {}),
+      ...(checkout.diverged ? { diverged: true as const } : {}),
     }));
 
     // 4. The terminal; an omac run's bridge code is spendable from here (§7.9).
@@ -302,7 +345,7 @@ export async function startRun(
       {
         cwd: checkout.worktree,
         labels: runLabels(run),
-        env: runEnv(run, credential, engineUrl, node),
+        env: await routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
       },
     );
     run = await store.updateRun(run.id, (current) => ({
@@ -443,4 +486,25 @@ class TransitionRefused extends Error {
   constructor(reasons: string[]) {
     super(`the ticket can't move: ${reasons.join("; ")}`);
   }
+}
+
+/**
+ * Whether a ticket's next implementation run starts `board/<KEY>` afresh
+ * from the base (§7.5): its pull request merged, and no implementation run
+ * has started since, so its work is in the base already.
+ */
+export function startsAfresh(store: Store, project: string, ticket: string): boolean {
+  const record = store.prs?.get(project, ticket);
+  if (record?.state !== "merged" || record.merged_at == null) return false;
+  const merged = Date.parse(record.merged_at);
+  return !store
+    .runs()
+    .some(
+      (r) =>
+        r.kind === "implement" &&
+        r.project === project &&
+        r.ticket === ticket &&
+        r.branch !== null &&
+        !(Date.parse(r.started_at) < merged),
+    );
 }

@@ -23,6 +23,9 @@ export const GLYPHS = Object.freeze(
     agent_stopped: "✕",
     state_removed: "⇄",
     integration_failed: "⚠",
+    pr_closed: "⊗",
+    pr_failed: "↯",
+    pr_merged: "⇲",
     review_exhausted: "↻",
     triage: "＋",
     draft: "✎",
@@ -40,6 +43,9 @@ const WHY = Object.freeze(
     agent_stopped: "the run ended without submitting",
     state_removed: "its state left the workflow",
     integration_failed: "didn't integrate cleanly",
+    pr_closed: "its pull request was closed without merging",
+    pr_failed: "a step on its pull request failed",
+    pr_merged: "its pull request was merged, but the ticket is cancelled",
     review_exhausted: "the review rounds ran out",
     triage: "discovered by an agent",
     draft: "a breakdown is ready to accept",
@@ -113,7 +119,12 @@ export function openProps(item) {
  * @returns {"blocked" | "needs" | "info"}
  */
 export function tone(kind) {
-  if (kind === "agent_blocked" || kind === "agent_stopped" || kind === "integration_failed") {
+  if (
+    kind === "agent_blocked" ||
+    kind === "agent_stopped" ||
+    kind === "integration_failed" ||
+    kind === "pr_failed"
+  ) {
     return "blocked";
   }
   return isDismissible(kind) ? "info" : "needs";

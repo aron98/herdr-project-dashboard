@@ -17,6 +17,7 @@ import { addMachine, HcRuntime, type NodeRuntime, Topology } from "@herdr-board/
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
 import type { CliContext, Exec } from "../context.ts";
+import { execFor } from "../progress.ts";
 import { terminalAsk } from "./mods.ts";
 import { nodesAdd } from "./nodes-add.ts";
 import { nodesCheck } from "./nodes-check.ts";
@@ -101,7 +102,7 @@ async function connect(context: CliContext, jumpOption: string | undefined): Pro
     return 0;
   }
 
-  const exec = context.exec ?? spawnExec;
+  const exec = execFor(context, spawnExec);
   // 1. Key login to the control node (spike S6).
   const login = await exec(["ssh", ...SSH_CHECK, "--", jump, "true"], { timeoutMs: 20_000 });
   if (login.code !== 0) {

@@ -12,6 +12,8 @@ export const RUNS_FILE = "runs.jsonl";
 export const INBOX_FILE = "inbox.json";
 /** When each ticket entered its state, as the engine recorded it (§11). */
 export const ENTERED_FILE = "entered.json";
+/** Each ticket's pull request as the engine last saw it (§8.5). */
+export const PRS_FILE = "prs.json";
 /** What the scheduler last did for each schedule (§10). */
 export const SCHEDULE_RUNS_FILE = "schedules.json";
 /** The line `.gitignore` must contain so `runtime/` is never committed. */
@@ -69,6 +71,9 @@ export class DataFolder {
   }
   get entered(): string {
     return join(this.root, RUNTIME_DIR, ENTERED_FILE);
+  }
+  get prs(): string {
+    return join(this.root, RUNTIME_DIR, PRS_FILE);
   }
   get scheduleRuns(): string {
     return join(this.root, RUNTIME_DIR, SCHEDULE_RUNS_FILE);

@@ -17,6 +17,7 @@ import { SH_TIMEOUT_MS } from "./commands/engine-install.ts";
 import { absolutePaths, COPY_TIMEOUT_MS } from "./commands/engine-move.ts";
 import type { ExecResult } from "./context.ts";
 import { type CliOptions, main } from "./main.ts";
+import { Progress } from "./progress.ts";
 
 /** herdr-core on the node: the engine "runs" while `.hc/engine` exists. */
 const FAKE_HC = `#!/bin/sh
@@ -146,11 +147,14 @@ interface Result {
   code: number;
   out: string;
   err: string;
+  /** The progress lines, each step's before it starts. */
+  steps: string[];
 }
 
 async function board(argv: string[], options: CliOptions = {}): Promise<Result> {
   const out: string[] = [];
   const err: string[] = [];
+  const steps: string[] = [];
   const code = await main(argv, {
     home,
     configDir,
@@ -158,12 +162,13 @@ async function board(argv: string[], options: CliOptions = {}): Promise<Result> 
     env: {},
     out: (t) => out.push(t),
     err: (t) => err.push(t),
+    progress: new Progress((t) => steps.push(t)),
     runtime: () => runtime,
     startTimeoutMs: 5_000,
     startPollMs: 20,
     ...options,
   });
-  return { code, out: out.join("\n"), err: err.join("\n") };
+  return { code, out: out.join("\n"), err: err.join("\n"), steps };
 }
 
 async function ok(...argv: string[]): Promise<string> {

@@ -7,11 +7,11 @@
  * and stores as `reviews/<KEY>/round-<n>.json` (§5.4).
  */
 import {
+  type AccountMark,
   checkReviewSubmission,
   chooseNode,
   completeReview,
   extractAcceptanceCriteria,
-  type InboxNotice,
   isRunInProgress,
   latestReview,
   type Project,
@@ -25,12 +25,20 @@ import {
   type Ticket,
   ticketBrief,
 } from "@herdr-board/core";
+import { followIntegration, raiseAutoDone } from "../forge/pull-requests.ts";
 import { canTakeRuns, type NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec, Topology } from "../nodes/topology.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
 import { runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
+import {
+  accountWait,
+  noteUnroutable,
+  requireAccount,
+  routingRecord,
+  type Unroutable,
+} from "./accounts.ts";
 import { endRun, killAgent } from "./actions.ts";
 import { prepareReviewCheckout, ticketBranch } from "./checkout.ts";
 import {
@@ -57,6 +65,7 @@ import {
   newCredential,
   newRunId,
   nodeAliases,
+  routedEnv,
   runEnv,
   runLabels,
   type StartRunOptions,
@@ -82,6 +91,35 @@ export interface ReviewPlanOptions {
    * (§7.3), with the reason of their notice; the caller raises it.
    */
   waiting?: { ticket: Ticket; reason: string }[] | undefined;
+  /** The time, for the accounts' marks (§7.11); now by default. */
+  now?: Date | undefined;
+  /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
+  accountMarks?: readonly AccountMark[] | undefined;
+  /** Collects the runs no account could ever take (§7.11); the caller reports them. */
+  unroutable?: Unroutable[] | undefined;
+}
+
+/**
+ * Whether a ticket's run of `kind` with `profile` waits for an account of
+ * the pool (§7.11): no account fits it now. It then stays where it is; when
+ * none ever could, it is added to `options.unroutable`.
+ */
+export function waitsForAccount(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  kind: "implement" | "review",
+  profile: string,
+  options: Pick<ReviewPlanOptions, "now" | "accountMarks" | "unroutable">,
+): boolean {
+  const refused = accountWait(store, project, {
+    kind,
+    ticket,
+    profile: resolveProfile(profile, store.global, project),
+    now: options.now ?? new Date(),
+    marks: options.accountMarks,
+  });
+  return noteUnroutable(options.unroutable, ticket.key, kind, refused) !== undefined;
 }
 
 /**
@@ -238,6 +276,7 @@ export function planReview(
     if (!node) continue;
     if (capacityFor(store, topology, project, "review", undefined, replaced) !== true) continue;
     if (capacityFor(store, topology, project, "review", node.name, replaced) !== true) continue;
+    if (waitsForAccount(store, project, ticket, "review", needed.profile, options)) continue;
     return { ticket, profile: needed.profile, node };
   }
   return undefined;
@@ -288,7 +327,17 @@ export async function startReviewRun(
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
   const { ticket, node, profile: profileName } = candidate;
-  const credential = newCredential(resolveProfile(profileName, store.global, project)?.sandbox);
+  const resolved = resolveProfile(profileName, store.global, project);
+  const routing =
+    resolved &&
+    requireAccount(store, project, {
+      kind: "review",
+      ticket,
+      profile: resolved,
+      now: now(),
+      marks: options.accountMarks?.(),
+    });
+  const credential = newCredential(resolved?.sandbox);
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -301,13 +350,14 @@ export async function startReviewRun(
       worktree: null,
       branch: null,
       state: "starting",
+      ...routingRecord(routing),
       started_at: now().toISOString(),
       ended_at: null,
     },
     storedCredential(credential),
   );
   try {
-    const profile = resolveProfile(profileName, store.global, project);
+    const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
     const task = await renderTask(
       profile,
@@ -345,11 +395,16 @@ export async function startReviewRun(
       {
         cwd: checkout.worktree,
         labels: runLabels(run),
-        env: runEnv(
-          run,
-          credential,
-          typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl,
-          node,
+        env: await routedEnv(
+          runtime,
+          node.name,
+          routing,
+          runEnv(
+            run,
+            credential,
+            typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl,
+            node,
+          ),
         ),
       },
     );
@@ -543,7 +598,7 @@ async function moveAfterReviewNow(
   let integrated = false;
   if (hasEffect(p.workflow, planned, "integrate") && integrationPlan(store, p, current)) {
     const outcome = integrate
-      ? await integrateTicket(integrate, store, p, current)
+      ? await integrateTicket(integrate, store, p, current, { now })
       : ({ ok: false, reason: "the engine has no node runtime to integrate the branch" } as const);
     if (!outcome.ok) {
       failure = outcome.reason;
@@ -578,25 +633,16 @@ async function moveAfterReviewNow(
     await raiseIntegrationFailed(store, p.slug, key, to, failure, now);
     return moved;
   }
-  const category = p.workflow.states.find((s) => s.id === to)?.category;
-  if (category === "done") {
-    const notice: InboxNotice = {
-      kind: "auto_done",
-      project: p.slug,
-      ticket: key,
-      status: to,
-      since: now.toISOString(),
-    };
-    try {
-      await store.updateInbox((inbox) => ({
-        ...inbox,
-        notices: [...(inbox.notices ?? []), notice],
-      }));
-    } catch {
-      // An invalid runtime/inbox.json: the ticket is closed all the same,
-      // and the store reports the file.
-    }
+  // Under merge and none the ticket passes through a state that integrates
+  // at once; under pr it waits there for its pull request (§6.4, §8.5).
+  if (hasEffect(p.workflow, to, "integrate")) {
+    moved = (await followIntegration(store, p.slug, key, now, integrate?.runtime)) ?? moved;
   }
+  // Closed without the person: in a done state directly, or through the
+  // state that integrates (§8.2, §8.4). Under pr the poll raises it once
+  // the pull request merged (followIntegration).
+  const category = p.workflow.states.find((s) => s.id === moved.status)?.category;
+  if (category === "done") await raiseAutoDone(store, p.slug, key, moved.status, now);
   return moved;
 }
 

@@ -20,6 +20,9 @@ export const GUARDS = [
   "auto_done_allowed",
   "not_auto_done_allowed",
   "agent_allowed",
+  "integrated",
+  "pr_merged",
+  "pr_closed",
 ] as const;
 export const GuardSchema = z.enum(GUARDS);
 export type Guard = z.infer<typeof GuardSchema>;
@@ -89,6 +92,12 @@ export type Workflow = z.infer<typeof workflowObject>;
 export interface WorkflowSchemaOptions {
   /** Agent profile names; when given, every effect's profile must be one of them (§6.4). */
   profiles?: readonly string[];
+  /**
+   * Whether the project is in `[integrate] mode = "pr"` (§8.5): then no
+   * `done` state may have the `integrate` effect, since the ticket would be
+   * done before its pull request merged (§6.4).
+   */
+  prMode?: boolean;
 }
 
 /** Schema for an effective workflow with the validation rules of §6.4. */
@@ -185,17 +194,39 @@ function checkWorkflow(workflow: Workflow, ctx: z.RefinementCtx, options: Workfl
     }
   }
 
+  // Under `pr`, `done` means merged: a done state can't integrate (§6.3, §6.4).
+  if (options.prMode) {
+    for (const [i, state] of workflow.states.entries()) {
+      if (state.category !== "done") continue;
+      const j = (state.on_enter ?? []).findIndex((e) => e.effect === "integrate");
+      if (j < 0) continue;
+      ctx.addIssue({
+        code: "custom",
+        message: `${state.id} is a done state with the integrate effect, but the project is in [integrate] mode = "pr", where a ticket is done once its pull request merged: integrate in a review state before it (merging in the default workflow)`,
+        path: ["states", i, "on_enter", j],
+      });
+    }
+  }
+
   // At least one todo state: tickets in removed states move to the first one
   // (§6.4), so it must exist (decision D35).
   if (!workflow.states.some((s) => s.category === "todo")) {
     ctx.addIssue({ code: "custom", message: "no todo state", path: ["states"] });
   }
 
-  // At least one done state can be reached from every todo state.
+  // At least one done state can be reached from every todo state. A `*`
+  // transition only the engine takes follows the forge, not the work (the
+  // default `* → done` on a pull request merged by hand, §6.4), so it
+  // doesn't count.
   const done = new Set(workflow.states.filter((s) => s.category === "done").map((s) => s.id));
+  const paths = {
+    transitions: workflow.transitions.filter(
+      (t) => t.from !== ANY_STATE || t.actor.some((a) => a !== "system"),
+    ),
+  };
   for (const [i, state] of workflow.states.entries()) {
     if (state.category !== "todo") continue;
-    if (!reachableFrom(workflow, state.id).some((id) => done.has(id))) {
+    if (!reachableFrom(paths, state.id).some((id) => done.has(id))) {
       ctx.addIssue({
         code: "custom",
         message: `no done state can be reached from ${state.id}`,

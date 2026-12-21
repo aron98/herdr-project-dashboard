@@ -25,6 +25,9 @@
  *   with a reason that says so when it leads to SSH or a file, and gets no
  *   token when it leads to another HTTPS host, rather than pushing as the
  *   node's user;
+ * - no hook runs (`core.hooksPath=/dev/null`): the push runs in the run's
+ *   worktree with the token in its environment, and a `pre-push` hook
+ *   there could read it;
  * - the token is revoked as soon as the push ends, whatever its outcome.
  *
  * Agents never get it: it is never put in a terminal's environment.
@@ -94,6 +97,8 @@ export function pushArgv(request: PushRequest): string[] {
     "protocol.allow=never",
     "-c",
     "protocol.https.allow=always",
+    "-c",
+    "core.hooksPath=/dev/null",
     "-C",
     request.clone,
     "push",

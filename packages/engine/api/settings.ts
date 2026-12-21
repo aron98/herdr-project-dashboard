@@ -14,6 +14,7 @@ import {
   type SettingSource,
   tomlLines,
 } from "@herdr-board/core";
+import { type Integration, integrationOf } from "../forge/integration.ts";
 import { readSettingsRequest, settingsVersion } from "../settings/patch.ts";
 import type { WriteProblem } from "../store/store.ts";
 import { ApiError, badRequest, json, readJson } from "./errors.ts";
@@ -56,6 +57,8 @@ export interface ProjectSettingsView {
   lines: Record<string, number>;
   /** The global settings written but not yet in use (§12.5). */
   restart_pending: RestartPending[];
+  /** The configured `[integrate] mode`, the one in effect, and why they differ (§8.5). */
+  integration: Integration;
 }
 
 /** What `PATCH /v1/projects/:slug` answers. */
@@ -84,5 +87,6 @@ export function projectSettingsView(
     sources,
     lines: tomlLines(text ?? ""),
     restart_pending: context.settings?.restartPending() ?? [],
+    integration: integrationOf(config, context.store.global),
   };
 }

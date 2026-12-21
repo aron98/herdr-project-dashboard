@@ -38,6 +38,7 @@ import { SETUP_GUIDE_USAGE, setupCommand } from "./commands/setup.ts";
 import { SUBMIT_USAGE, submitCommand } from "./commands/submit.ts";
 import { TOKEN_USAGE, tokenCommand } from "./commands/token.ts";
 import type { CliContext } from "./context.ts";
+import { commandProgress } from "./progress.ts";
 
 export const USAGE = `Usage: board [--json] <command> …
 
@@ -169,14 +170,26 @@ export type CliOptions = Partial<Omit<CliContext, "json">>;
 export async function main(argv: readonly string[], options: CliOptions = {}): Promise<number> {
   const home = options.home ?? homedir();
   const { rest, json, help } = globalFlags(argv);
+  const out = options.out ?? ((text: string) => console.log(text));
+  const err = options.err ?? ((text: string) => console.error(text));
+  // The spinner draws on standard error when it is a terminal (and nobody
+  // took the output over, as tests do); other output first takes it away.
+  const progress = commandProgress(options, err);
   const context: CliContext = {
     home,
     configDir: options.configDir ?? defaultConfigDir(home),
     cwd: options.cwd ?? process.cwd(),
     env: options.env ?? process.env,
-    out: options.out ?? ((text) => console.log(text)),
-    err: options.err ?? ((text) => console.error(text)),
+    out: (text) => {
+      progress.clear();
+      out(text);
+    },
+    err: (text) => {
+      progress.clear();
+      err(text);
+    },
     json,
+    progress,
     ...(options.stdin ? { stdin: options.stdin } : {}),
     ...(options.runtime ? { runtime: options.runtime } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),

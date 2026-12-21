@@ -29,6 +29,7 @@ import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { agentEngineUrl } from "./dispatch/engine-url.ts";
 import { RunTracker, type RunTrackerOptions } from "./dispatch/tracker.ts";
 import { GitHubAppService, type GitHubAppServiceOptions } from "./forge/github/credentials.ts";
+import { PullRequestFollower } from "./forge/pull-requests.ts";
 import { NodesService } from "./nodes/service.ts";
 import { type NodeSpec, Topology } from "./nodes/topology.ts";
 import { HcRuntime } from "./runtime/hc-runtime.ts";
@@ -112,6 +113,8 @@ export interface EngineOptions {
   dispatchInterval?: number;
   /** GitHub's API for the board's App (§8.6); tests point it at a fake GitHub. */
   github?: Pick<GitHubAppServiceOptions, "apiUrl" | "fetch">;
+  /** Milliseconds between the pull requests' follower's passes besides those after changes (§8.5). */
+  pullRequestInterval?: number;
 }
 
 export interface Engine {
@@ -124,6 +127,8 @@ export interface Engine {
   scheduler: Scheduler;
   /** Follows runs' agents and reconciles runs (§7.8). */
   tracker: RunTracker;
+  /** Moves pull requests along with their tickets, and follows the forge (§8.5). */
+  pullRequests: PullRequestFollower;
   stop(): Promise<void>;
 }
 
@@ -215,6 +220,15 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       now,
       ...(options.dispatchInterval !== undefined ? { intervalMs: options.dispatchInterval } : {}),
     });
+    const pullRequests = new PullRequestFollower({
+      store,
+      runtime,
+      github,
+      now,
+      ...(options.pullRequestInterval !== undefined
+        ? { intervalMs: options.pullRequestInterval }
+        : {}),
+    });
     const tracker = new RunTracker({
       store,
       runtime,
@@ -233,6 +247,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       dispatcher,
       tracker,
       github,
+      pullRequests,
       web: WEB_BUNDLE,
       ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
@@ -251,6 +266,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       throw error;
     }
     dispatcher.start();
+    pullRequests.start();
     // The first check makes the runs missed while the engine was stopped (§10).
     scheduler.start();
     return {
@@ -260,9 +276,11 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       dispatcher,
       scheduler,
       tracker,
+      pullRequests,
       stop: async () => {
         await scheduler.stop();
         await dispatcher.stop();
+        await pullRequests.stop();
         await tracker.stop();
         started.stop();
         await watched.close();

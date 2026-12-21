@@ -91,7 +91,7 @@ describe("canTransition: actors", () => {
   });
 
   test("the system can't take a human transition", () => {
-    const check = canTransition(ticket({ status: "human_review" }), "done", system, context());
+    const check = canTransition(ticket({ status: "human_review" }), "merging", system, context());
     expect(reasons(check).map((r) => r.code)).toEqual(["actor_not_allowed"]);
   });
 
@@ -139,8 +139,8 @@ describe("canTransition: actors", () => {
 
 describe("canTransition: states", () => {
   test("no transition between the states", () => {
-    expect(reasons(canTransition(ticket({ status: "todo" }), "done", human, context()))).toEqual([
-      { code: "no_transition", message: "no transition from todo to done" },
+    expect(reasons(canTransition(ticket({ status: "todo" }), "triage", human, context()))).toEqual([
+      { code: "no_transition", message: "no transition from todo to triage" },
     ]);
   });
 
@@ -495,6 +495,91 @@ describe("canTransition: guards", () => {
     ]);
   });
 
+  test("integrated: under pr, once the pull request merged; always otherwise", () => {
+    const pr = (facts: Partial<NonNullable<TransitionContext["integration"]>>) => ({
+      integration: { pr: true, mergedAt: null, closedAt: null, enteredAt: null, ...facts },
+    });
+    expect(viaTransition("integrated", {}, {}).allowed).toBe(true);
+    expect(
+      viaTransition("integrated", {}, { integration: { ...pr({}).integration, pr: false } })
+        .allowed,
+    ).toBe(true);
+    expect(reasons(viaTransition("integrated", {}, pr({})))).toEqual([
+      { code: "guard_failed", guard: "integrated", message: "its pull request isn't merged yet" },
+    ]);
+    expect(viaTransition("integrated", {}, pr({ mergedAt: "2026-12-05T09:00:00Z" })).allowed).toBe(
+      true,
+    );
+  });
+
+  test("pr_merged: merged after the ticket entered its state, never in a cancelled one", () => {
+    const facts = (mergedAt: string | null, enteredAt: string | null) => ({
+      integration: { pr: true, mergedAt, closedAt: null, enteredAt },
+    });
+    expect(
+      viaTransition("pr_merged", {}, facts("2026-12-05T09:00:00Z", "2026-12-05T08:00:00Z")).allowed,
+    ).toBe(true);
+    expect(reasons(viaTransition("pr_merged", {}, facts(null, null)))).toEqual([
+      { code: "guard_failed", guard: "pr_merged", message: "its pull request isn't merged" },
+    ]);
+    expect(
+      reasons(
+        viaTransition("pr_merged", {}, facts("2026-12-05T07:00:00Z", "2026-12-05T08:00:00Z")),
+      ),
+    ).toEqual([
+      {
+        code: "guard_failed",
+        guard: "pr_merged",
+        message: "its pull request was merged before the ticket entered its state",
+      },
+    ]);
+    expect(reasons(viaTransition("pr_merged", {}, {}))).toEqual([
+      { code: "guard_failed", guard: "pr_merged", message: "the ticket follows no pull request" },
+    ]);
+    // A cancelled ticket stays cancelled (§8.5).
+    const cancelled: Workflow = {
+      states: [
+        { id: "dropped", name: "Dropped", category: "cancelled" },
+        { id: "closed", name: "Closed", category: "done" },
+      ],
+      transitions: [{ from: "*", to: "closed", actor: ["human"], guards: ["pr_merged"] }],
+    };
+    expect(
+      reasons(
+        canTransition(
+          ticket({ status: "dropped" }),
+          "closed",
+          human,
+          context({ workflow: cancelled, ...facts("2026-12-05T09:00:00Z", null) }),
+        ),
+      ),
+    ).toEqual([
+      { code: "guard_failed", guard: "pr_merged", message: "a cancelled ticket stays cancelled" },
+    ]);
+  });
+
+  test("pr_closed: closed without merging after the ticket entered its state", () => {
+    const facts = (closedAt: string | null, mergedAt: string | null = null) => ({
+      integration: { pr: true, mergedAt, closedAt, enteredAt: "2026-12-05T08:00:00Z" },
+    });
+    expect(viaTransition("pr_closed", {}, facts("2026-12-05T09:00:00Z")).allowed).toBe(true);
+    expect(reasons(viaTransition("pr_closed", {}, facts("2026-12-05T07:00:00Z")))).toEqual([
+      {
+        code: "guard_failed",
+        guard: "pr_closed",
+        message: "its pull request was closed before the ticket entered its state",
+      },
+    ]);
+    expect(reasons(viaTransition("pr_closed", {}, facts(null)))).toEqual([
+      {
+        code: "guard_failed",
+        guard: "pr_closed",
+        message: "its pull request isn't closed without merging",
+      },
+    ]);
+    expect(viaTransition("pr_closed", {}, {}).allowed).toBe(false);
+  });
+
   test("every guard has a test above", () => {
     // Keeps this file in step with the list of guards in the model.
     expect([...GUARDS].sort() as string[]).toEqual(
@@ -504,10 +589,13 @@ describe("canTransition: guards", () => {
         "capacity",
         "deps_done",
         "has_submission",
+        "integrated",
         "low_risk",
         "not_before_passed",
         "not_low_risk",
         "not_auto_done_allowed",
+        "pr_closed",
+        "pr_merged",
         "review_exhausted",
         "review_failed",
         "review_passed",
@@ -531,7 +619,7 @@ describe("canTransition: the default workflow after a review", () => {
   };
 
   test("a low-risk pass goes to done; a higher-risk pass to human review", () => {
-    expect(after("pass", "low", 1)).toEqual(["done"]);
+    expect(after("pass", "low", 1)).toEqual(["merging"]);
     expect(after("pass", "med", 1)).toEqual(["human_review"]);
     expect(after("pass", "high", 1)).toEqual(["human_review"]);
   });
@@ -542,9 +630,9 @@ describe("canTransition: the default workflow after a review", () => {
   });
 
   test("with human = never, every pass closes the ticket (§8.4)", () => {
-    expect(after("pass", "low", 1, "never")).toEqual(["done"]);
-    expect(after("pass", "med", 1, "never")).toEqual(["done"]);
-    expect(after("pass", "high", 1, "never")).toEqual(["done"]);
+    expect(after("pass", "low", 1, "never")).toEqual(["merging"]);
+    expect(after("pass", "med", 1, "never")).toEqual(["merging"]);
+    expect(after("pass", "high", 1, "never")).toEqual(["merging"]);
   });
 
   test("a ticket's own higher risk keeps a low-risk pass from closing it under risk", () => {
@@ -575,6 +663,7 @@ describe("allowedTransitions", () => {
       "in_progress",
       "agent_review",
       "human_review",
+      "merging",
       "done",
       "cancelled",
     ]);

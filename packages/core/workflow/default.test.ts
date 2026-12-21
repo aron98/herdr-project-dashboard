@@ -29,6 +29,7 @@ describe("default workflow", () => {
       ["in_progress", "active"],
       ["agent_review", "review"],
       ["human_review", "review"],
+      ["merging", "review"],
       ["done", "done"],
       ["cancelled", "cancelled"],
     ]);
@@ -48,7 +49,8 @@ describe("default workflow", () => {
       in_progress: ["dispatch:implementer"],
       agent_review: ["review:reviewer"],
       human_review: ["notify"],
-      done: ["integrate", "cleanup"],
+      merging: ["integrate"],
+      done: ["cleanup"],
       cancelled: ["cleanup"],
     });
   });
@@ -65,15 +67,36 @@ describe("default workflow", () => {
       "agent_review>in_progress system review_failed",
       "agent_review>human_review system review_passed+not_auto_done_allowed",
       "agent_review>human_review system review_exhausted",
-      "agent_review>done system review_passed+auto_done_allowed",
-      "human_review>done human",
+      "agent_review>merging system review_passed+auto_done_allowed",
+      "human_review>merging human",
       "human_review>in_progress human",
+      "merging>done system integrated",
+      "merging>in_progress human",
+      "merging>human_review system pr_closed",
       "done>in_progress human",
       "triage>cancelled human",
       "todo>cancelled human",
       "refined>cancelled human",
       "human_review>cancelled human",
+      "merging>cancelled human",
+      "*>done system pr_merged",
     ]);
+  });
+
+  test("is valid in a project in pr mode: no done state integrates (§6.4)", () => {
+    expect(
+      validateWorkflow(DEFAULT_WORKFLOW, { profiles: BUILTIN_PROFILES, prMode: true }).ok,
+    ).toBe(true);
+    const old = {
+      ...DEFAULT_WORKFLOW,
+      states: DEFAULT_WORKFLOW.states.map((s) =>
+        s.id === "done" ? { ...s, on_enter: [{ effect: "integrate" as const }] } : s,
+      ),
+    };
+    const checked = validateWorkflow(old, { profiles: BUILTIN_PROFILES, prMode: true });
+    expect(checked.ok).toBe(false);
+    expect(!checked.ok && checked.problems.map((p) => p.path)).toEqual(["states.7.on_enter.0"]);
+    expect(validateWorkflow(old, { profiles: BUILTIN_PROFILES }).ok).toBe(true);
   });
 
   test("can't be changed by accident", () => {

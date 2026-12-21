@@ -74,7 +74,7 @@ describe("bundles", () => {
         const editor = m.createEditor(DEFAULT_WORKFLOW, { profiles: ["implementer", "reviewer"] });
         const added = m.addState(editor, { name: "QA review" });
         expect(added.ok).toBe(true);
-        expect(m.editorGraph(added.editor).boxes).toHaveLength(9);
+        expect(m.editorGraph(added.editor).boxes).toHaveLength(10);
         // A new todo state reaches no done state yet: validation marks it.
         expect(m.canSave(added.editor)).toBe(false);
         expect(added.editor.problems.map((p: { state?: string }) => p.state)).toContain(
