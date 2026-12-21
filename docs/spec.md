@@ -4978,7 +4978,7 @@ entry that opens what §7.12 keeps closed (§7.12). A project that runs
 unsandboxed gets a warning naming each unsandboxed profile and its role,
 once `config.toml` defines a permission set (before that no set can be
 pre-approved or asked for, and every built-in profile has no sandbox, so
-the warning would only repeat the defaults; D?).
+the warning would only repeat the defaults; D130).
 An unsandboxed agent of any project voids the sandbox's guarantees for
 every project on its node (§7.12), since nodes (`[nodes.*]`) are shared:
 a project that shares a node with another project that runs unsandboxed
