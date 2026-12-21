@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Node } from "./commands/engine-install.ts";
-import type { ExecOptions } from "./context.ts";
+import type { CliContext, ExecOptions } from "./context.ts";
 import {
   commandProgress,
   defaultProgressTerminal,
@@ -9,6 +9,7 @@ import {
   Progress,
   type ProgressProcess,
   type ProgressTerminal,
+  progressFor,
 } from "./progress.ts";
 
 /** A clock the test moves by hand. */
@@ -420,6 +421,10 @@ describe("programs that exit with an error", () => {
     expect(unreachable.writes.at(-1)).toBe(
       "Looking for the tunnel's key on gpu-box… failed (2 s)\n",
     );
+    // Killed at its timeout (SIGTERM: 143), on this machine or over SSH.
+    const killed = exiting(143);
+    await killed.exec(["sh", "-s"], { step: "Logging in to gpu-box once", mayFail: true });
+    expect(killed.writes.at(-1)).toBe("Logging in to gpu-box once… failed (2 s)\n");
   });
 
   test("through Node: a failed copy's line is failed before its error", async () => {
@@ -441,4 +446,17 @@ test("a script's label from what it does", () => {
     "Changing authorized_keys on homelab",
   );
   expect(labelOf("hc machine add", "homelab")).toBe("Running hc machine add on homelab");
+});
+
+test("without context.progress, a context passed on spread shares its progress", async () => {
+  const lines: string[] = [];
+  const context = { err: (text: string) => lines.push(text) } as unknown as CliContext;
+  await progressFor(context).step("Installing board-engine on server", () =>
+    progressFor({ ...context, out: () => {} }).step(
+      "Copying board-engine to server",
+      async () => {},
+    ),
+  );
+  // The inner step is part of the outer one, as it would be through main's progress.
+  expect(lines).toEqual(["Installing board-engine on server…"]);
 });

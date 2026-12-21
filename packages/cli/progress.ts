@@ -155,15 +155,19 @@ function slowLine(label: string, tookMs: number, usualMs: number, waitingFor?: s
   );
 }
 
-const byContext = new WeakMap<CliContext, Progress>();
+/**
+ * Keyed by `err`, not the context: callers pass the context on spread
+ * (`{ ...context, out }`), and a step inside another must still find it.
+ */
+const byErr = new WeakMap<CliContext["err"], Progress>();
 
 /** The progress of `context`'s command: `context.progress`, else plain lines on standard error. */
 export function progressFor(context: CliContext): Progress {
   if (context.progress) return context.progress;
-  let progress = byContext.get(context);
+  let progress = byErr.get(context.err);
   if (!progress) {
-    progress = new Progress((text) => context.err(text));
-    byContext.set(context, progress);
+    progress = new Progress(context.err);
+    byErr.set(context.err, progress);
   }
   return progress;
 }
@@ -187,19 +191,20 @@ export function execWithProgress(exec: Exec, progress: Progress): Exec {
       ...(options.usualMs !== undefined ? { usualMs: options.usualMs } : { usualMs: step.usualMs }),
       ...(step.waitingFor !== undefined ? { waitingFor: step.waitingFor } : {}),
       ...(options.interactive ? { interactive: true } : {}),
-      failed: (result: ExecResult) => failedRun(argv, options, result),
+      failed: (result: ExecResult) => failedRun(options, result),
     });
   };
 }
 
 /**
  * Whether a run failed: a non-zero exit, unless the caller takes one as an
- * answer (`mayFail`); `ssh`'s and `scp`'s own failure (255) always is.
+ * answer (`mayFail`). Even then, an exit above 128 is a failure: a program
+ * killed by a signal (at its timeout: 143), or `ssh`'s and `scp`'s own
+ * failure (255).
  */
-function failedRun(argv: readonly string[], options: ExecOptions, result: ExecResult): boolean {
+function failedRun(options: ExecOptions, result: ExecResult): boolean {
   if (result.code === 0) return false;
-  if (!options.mayFail) return true;
-  return (argv[0] === "ssh" || argv[0] === "scp") && result.code === 255;
+  return !options.mayFail || result.code > 128;
 }
 
 interface ExecStep {

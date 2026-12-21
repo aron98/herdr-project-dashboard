@@ -102,8 +102,9 @@ export interface ExecOptions {
   waitingFor?: string;
   /**
    * A non-zero exit is an answer, not a failure ("no such file" for a
-   * probe): the step isn't marked failed for it, unless `ssh` or `scp`
-   * itself failed (exit code 255).
+   * probe): the step isn't marked failed for it, unless the exit is above
+   * 128: killed by a signal (at its timeout), or `ssh` or `scp` itself
+   * failed (255).
    */
   mayFail?: boolean;
 }
