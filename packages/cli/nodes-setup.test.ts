@@ -68,7 +68,12 @@ async function boardBinary(version: string, extra = ""): Promise<string> {
 
 const node = (path: string) => join(nodeHome, path);
 
-function cli(args: string[], json = false, compiled = false) {
+function cli(
+  args: string[],
+  json = false,
+  compiled = false,
+  self: { platform?: string; arch?: string; execPath?: string } = {},
+) {
   const out: string[] = [];
   const err: string[] = [];
   const steps: string[] = [];
@@ -126,6 +131,7 @@ function cli(args: string[], json = false, compiled = false) {
       progress: new Progress((t) => steps.push(t)),
       exec,
       compiled,
+      ...self,
       // `bun build`, through the real compileBoard: it writes a pretend binary.
       spawnBuild: (argv, options) => {
         built.push(argv);
@@ -236,17 +242,31 @@ describe("board nodes setup --on <host>", () => {
     expect(t.ran.some((a) => a[0] === "scp")).toBe(false);
   });
 
-  test("a compiled board without --bin says to give one, and compiles nothing", async () => {
-    const t = cli([], false, true);
+  test("a compiled board for another platform without --bin says to give one, and compiles nothing", async () => {
+    const t = cli([], false, true, { platform: "darwin", arch: "arm64" });
     expect(await t.run()).toBe(1);
     const said = t.err.join("\n");
-    expect(said).toContain("this board is a compiled binary");
+    expect(said).toContain("this board is a compiled binary for darwin-arm64");
     expect(said).toContain("--bin");
     expect(said).toContain("board-linux-arm64");
     expect(t.built).toEqual([]);
     expect(t.ran.some((a) => a[0] === "scp")).toBe(false);
     // With --bin it works as from a checkout.
-    expect(await cli(["--bin", await boardBinary("1.0.0")], false, true).run()).toBe(0);
+    expect(
+      await cli(["--bin", await boardBinary("1.0.0")], false, true, {
+        platform: "darwin",
+        arch: "arm64",
+      }).run(),
+    ).toBe(0);
+  });
+
+  test("a compiled board copies itself to a worker of its own platform", async () => {
+    const self = await boardBinary("2.0.0");
+    const t = cli([], false, true, { platform: "linux", arch: "arm64", execPath: self });
+    expect(await t.run()).toBe(0);
+    expect(t.built).toEqual([]);
+    expect(t.text()).toContain("Copying this board (linux-arm64)");
+    expect(await readFile(node(".local/bin/board"), "utf8")).toBe(await readFile(self, "utf8"));
   });
 
   test("from a checkout, board isn't a compiled binary", () => {

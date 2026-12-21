@@ -348,24 +348,55 @@ export function nodeSection(section: NodeSection, command: string): string {
  * What `board nodes add` appends to the engine's config for a worker: its
  * section, after a `[nodes.self]` one when the config declares no control
  * node yet (a config that declares nodes must name exactly one; §12.1). The
- * control node keeps its default roles, control and worker.
+ * control node keeps its default roles, control and worker, unless
+ * `controlRoles` names others (`["control"]`: it runs the engine only).
  */
 export function nodeAddition(
   config: string,
   hasControl: boolean,
   section: NodeSection,
   command: string,
+  controlRoles?: readonly string[],
 ): string {
   const parts: string[] = [];
   if (!hasControl) {
+    const roles = controlRoles ?? ["control", "worker"];
+    const what = controlRoles ? "it runs the engine only" : "as it was by default";
     parts.push(
-      `# Added by ${command} (spec §4.7): the control node, as it was by default.\n[nodes.self]\nroles = ["control", "worker"]\n`,
+      `# Added by ${command} (spec §4.7): the control node, ${what}.\n[nodes.self]\nroles = ${JSON.stringify(roles).replaceAll(",", ", ")}\n`,
     );
   }
   parts.push(nodeSection(section, command));
   const separator =
     config === "" || config.endsWith("\n\n") ? "" : config.endsWith("\n") ? "\n" : "\n\n";
   return `${separator}${parts.join("\n")}`;
+}
+
+/**
+ * A config with its top-level `default_node` set to `node`: the line that
+ * is there replaced, else one added before the first table (where TOML's
+ * top-level keys end), or at the end of a config without one.
+ */
+export function setDefaultNode(config: string, node: string): string {
+  checkId(node);
+  const line = `default_node = ${JSON.stringify(node)}`;
+  const lines = config.split("\n");
+  let table = lines.findIndex((l) => /^\s*\[/.test(l));
+  if (table === -1) table = lines.length;
+  const at = lines.findIndex((l, i) => i < table && /^\s*default_node\s*=/.test(l));
+  if (at !== -1) {
+    lines[at] = line;
+    return lines.join("\n");
+  }
+  if (table === lines.length) {
+    const body = config === "" || config.endsWith("\n") ? config : `${config}\n`;
+    return `${body}${line}\n`;
+  }
+  // Before the comments and blank lines that lead into the first table.
+  let insert = table;
+  while (insert > 0 && /^\s*(#.*)?$/.test(lines[insert - 1] as string)) insert--;
+  lines.splice(insert, 0, ...(insert === 0 ? [line, ""] : [line]));
+  return lines.join("\n");
 }
 
 /** Whether a config's text has a `[nodes.<name>]` section. */

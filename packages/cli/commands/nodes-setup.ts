@@ -51,7 +51,8 @@ then reports the worker ready; until then no run starts there.
         from ~/.ssh/config, such as one board nodes connect added); it must
         log in with a key.
 --bin   The board binary for the worker's platform (from bun run
-        build:binaries or a release); default: compiled from this checkout.`;
+        build:binaries or a release); default: compiled from this checkout,
+        or this board itself when it is a compiled one for the same platform.`;
 
 /** Where `board` goes on the worker, from its home folder. */
 export const BOARD_BIN = ".local/bin/board";
@@ -117,18 +118,24 @@ export async function nodesSetup(argv: readonly string[], context: CliContext): 
       bin = resolve(context.cwd, expandHome(given, context.home));
     } else {
       if (context.compiled ?? runningCompiled()) {
-        throw new CliError(
-          `this board is a compiled binary, so it can't compile board for ${name} (${target}); ` +
-            `give it one with --bin: the board-${target} binary of a release, or one from bun run build:binaries`,
+        // A compiled board runs on its own platform: it is what that worker needs.
+        if (localTarget(context) !== target) {
+          throw new CliError(
+            `this board is a compiled binary for ${localTarget(context) ?? "another platform"}, so it can't make board for ${name} (${target}); ` +
+              `give it one with --bin: the board-${target} binary of a release, or one from bun run build:binaries`,
+          );
+        }
+        bin = selfPath(context);
+        say(`Copying this board (${target}) …`);
+      } else {
+        const into = await mkdtemp(join(tmpdir(), "board-cli-"));
+        outdir = into;
+        bin = await progressFor(context).step(
+          `Compiling board ${ENGINE_VERSION} for ${target}`,
+          () => compileBoard(target, into, context.spawnBuild),
+          { usualMs: 120_000, waitingFor: "bun build" },
         );
       }
-      const into = await mkdtemp(join(tmpdir(), "board-cli-"));
-      outdir = into;
-      bin = await progressFor(context).step(
-        `Compiling board ${ENGINE_VERSION} for ${target}`,
-        () => compileBoard(target, into, context.spawnBuild),
-        { usualMs: 120_000, waitingFor: "bun build" },
-      );
     }
     result = await installBoard(node, facts.get("board_sha256") ?? "", target, bin, say);
   } finally {
@@ -235,6 +242,21 @@ async function installBoard(
     `${installedSha256 ? "Replaced" : "Copied"} ~/${BOARD_BIN} on ${node.name} (version ${version})`,
   );
   return { version, copied: true };
+}
+
+/** The platform this board runs on, as `targetFor` names it; `undefined` for one board isn't built for. */
+export function localTarget(context: CliContext): EngineTarget | undefined {
+  const platform = context.platform ?? process.platform;
+  const arch = context.arch ?? process.arch;
+  return targetFor(
+    platform === "darwin" ? "Darwin" : platform === "linux" ? "Linux" : platform,
+    arch === "x64" ? "x86_64" : arch,
+  );
+}
+
+/** This board's own binary, when it is a compiled one. */
+export function selfPath(context: CliContext): string {
+  return context.execPath ?? process.execPath;
 }
 
 /**

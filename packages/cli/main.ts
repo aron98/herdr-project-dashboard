@@ -198,6 +198,8 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.prompt ? { prompt: options.prompt } : {}),
     ...(options.herdrApp ? { herdrApp: options.herdrApp } : {}),
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    ...(options.arch !== undefined ? { arch: options.arch } : {}),
+    ...(options.execPath !== undefined ? { execPath: options.execPath } : {}),
     ...(options.cloneWaitMs !== undefined ? { cloneWaitMs: options.cloneWaitMs } : {}),
     ...(options.exec ? { exec: options.exec } : {}),
     ...(options.spawnBuild ? { spawnBuild: options.spawnBuild } : {}),

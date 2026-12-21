@@ -33,7 +33,7 @@ import { CONFIG_DEFAULTS, type GlobalConfig, parseGlobalConfig } from "@herdr-bo
 import { agentCommands } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
-import type { CliContext } from "../context.ts";
+import type { CliContext, ExecResult } from "../context.ts";
 import { type Asker, askerFor, indent } from "../setup/ask.ts";
 import {
   DEFAULT_PORT,
@@ -49,6 +49,7 @@ import {
   replacementMachine,
   restrictedKey,
   sameSshTarget,
+  setDefaultNode,
   startTunnelScript,
   tunnelKeyPath,
   tunnelLoginKey,
@@ -74,7 +75,7 @@ import {
   shQuote,
   why,
 } from "./engine-install.ts";
-import { BOARD_BIN, nodesSetup, runningCompiled } from "./nodes-setup.ts";
+import { BOARD_BIN, nodesSetup, runningCompiled, selfPath } from "./nodes-setup.ts";
 
 export const ADD_USAGE = `Usage: board nodes add <name> (--ssh <target> | --tunnel) [--control <host>]
                        [--tunnel-host <host>] [--tunnel-proxy <command>]
@@ -138,6 +139,12 @@ interface WorkerFacts {
   hc: string;
   hcVersion: string;
   boardOnPath: boolean;
+  /** The `board` agents will run, if any: on the `PATH`, else `~/.local/bin`'s. */
+  boardPath: string;
+  /** Its `--version`, when it runs; else "". */
+  boardVersion: string;
+  /** Why it didn't run (its last line), when it didn't. */
+  boardError: string;
   localBin: { hc: boolean; board: boolean };
   ssh: string;
   gitName: string;
@@ -224,8 +231,17 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
     );
   }
   await fixPath(worker, w, asker);
-  await installBoard(name, worker, sshTarget, args.strings.get("bin"), w, context, asker);
+  const installed = await installBoard(
+    name,
+    worker,
+    sshTarget,
+    args.strings.get("bin"),
+    w,
+    context,
+    asker,
+  );
   w = await probeWorker(worker);
+  if (installed) checkBoardRuns(worker, w, asker);
   await fixGitIdentity(name, worker, w, asker);
   await checkAgents(worker, c.global, asker);
 
@@ -234,26 +250,30 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
   let engineUrl: string | undefined;
   let port: number | undefined;
   let complete = true;
-  // Whether herdr-core can reach the worker at its new target, as far as
-  // this run knows: through a tunnel, only after a login through it worked.
-  let reachable = true;
   if (tunnel) {
-    let loggedIn: boolean;
-    ({ port, complete, loggedIn } = await setUpTunnel({
-      name,
-      worker,
-      w,
-      control,
-      c,
-      tunnelHost: tunnelHost as string,
-      givenRoute,
-      givenPort,
-      apiPort,
-      engineAt,
-      asker,
-    }));
-    reachable = loggedIn;
-    machineTarget = `${w.user}@127.0.0.1:${port}`;
+    const done = await asker.attempt(
+      "setting up the tunnel",
+      `set up ${name}'s tunnel to the control node, then run board nodes add again`,
+      () =>
+        setUpTunnel({
+          name,
+          worker,
+          w,
+          control,
+          c,
+          tunnelHost: tunnelHost as string,
+          givenRoute,
+          givenPort,
+          apiPort,
+          engineAt,
+          asker,
+        }),
+    );
+    complete = done?.complete ?? false;
+    port = done?.port;
+    // Last, sshd on the control node, even when the tunnel stopped early.
+    await checkClientAlive(control, asker);
+    if (port !== undefined) machineTarget = `${w.user}@127.0.0.1:${port}`;
     engineUrl = `http://127.0.0.1:${apiPort}`;
   } else {
     // An engine_url set by hand (a Tailscale address, say) is kept; one on
@@ -265,24 +285,21 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
   // 4. The control node's side: only through a tunnel that is all there,
   // or herdr-core and the engine would get a worker they can't reach.
   if (complete) {
-    const changed = await addToControl(
-      name,
-      machineTarget,
-      engineUrl,
-      reachable,
-      control,
-      c,
-      asker,
-    );
+    const changed = await addToControl(name, machineTarget, engineUrl, control, c, asker);
     if (changed) await restartEngine(control, asker);
   } else {
-    const rest = `once the tunnel is complete, run board nodes add again: it adds ${name} to the control node's herdr-core (hc machine add --name ${name} ${machineTarget}), adds [nodes.${name}] to ~/${CONFIG} there and restarts the engine`;
+    // A tunnel that failed part-way has no port yet to name.
+    const add = port === undefined ? "" : ` (hc machine add --name ${name} ${machineTarget})`;
+    const rest = `once the tunnel is complete, run board nodes add again: it adds ${name} to the control node's herdr-core${add}, adds [nodes.${name}] to ~/${CONFIG} there and restarts the engine`;
     asker.todo.push(rest);
     say(`The tunnel isn't complete, so ${name} isn't added to the control node yet; ${rest}.`);
   }
 
   if (asker.todo.length > 0) {
-    say(`\n${asker.todo.length} step(s) left to do by hand (above); then run board doctor.`);
+    const failed = asker.failed > 0 ? ` (${asker.failed} of them failed)` : "";
+    say(
+      `\n${asker.todo.length} step(s) left to do by hand${failed} (above); then run board doctor.`,
+    );
   } else {
     say(`\nDone. Check it with: board doctor`);
   }
@@ -290,14 +307,16 @@ export async function nodesAdd(argv: readonly string[], context: CliContext): Pr
     context.out(
       JSON.stringify({
         node: name,
-        machine: machineTarget,
+        machine: tunnel && port === undefined ? null : machineTarget,
         tunnel,
         port: port ?? null,
         todo: asker.todo,
       }),
     );
   }
-  return 0;
+  // A step that failed (rather than was declined) is an error, but the
+  // command went on with the rest.
+  return asker.failed > 0 ? 1 : 0;
 }
 
 async function clientToml(context: CliContext): Promise<string | undefined> {
@@ -358,6 +377,28 @@ cat "$HOME/${CONFIG}" 2>/dev/null || true
 }
 
 /**
+ * What a non-interactive shell finds and runs: `hc` and `board` on its
+ * `PATH`, and the `board` agents will run (that one, else `~/.local/bin`'s,
+ * which the `PATH` line puts there), run as they will run it. No single
+ * quotes: on this machine it goes inside them.
+ */
+function runProbe(): string {
+  return `echo "hc_on_path=$(command -v hc)"
+b=$(command -v board)
+echo "board_on_path=$b"
+[ -n "$b" ] || { [ -x "$HOME/${BOARD_BIN}" ] && b="$HOME/${BOARD_BIN}"; }
+if [ -n "$b" ]; then
+  echo "board_path=$b"
+  if v=$("$b" --version 2>&1 </dev/null); then
+    [ -n "$v" ] || v="(no version)"
+    echo "board_version=$(printf "%s\\n" "$v" | head -n 1)"
+  else
+    echo "board_error=$(printf "%s\\n" "$v" | tail -n 1)"
+  fi
+fi`;
+}
+
+/**
  * What the worker has, as a non-interactive SSH shell there sees it: over
  * SSH that is the shell the script runs in; on this machine it is mimicked
  * with a clean environment that reads the same startup file sshd's shell
@@ -370,12 +411,9 @@ async function probeWorker(worker: Host): Promise<WorkerFacts> {
   zsh) s=zsh rc='[ -f "$HOME/.zshenv" ] && . "$HOME/.zshenv" >/dev/null 2>&1' ;;
   *) s=sh rc=: ;;
 esac
-p=$(env -i HOME="$HOME" USER="$USER" PATH=/usr/local/bin:/usr/bin:/bin "$s" -c "$rc"'; echo "h=$(command -v hc)"; echo "b=$(command -v board)"' 2>/dev/null)
-echo "hc_on_path=$(printf '%s\\n' "$p" | sed -n 's/^h=//p')"
-echo "board_on_path=$(printf '%s\\n' "$p" | sed -n 's/^b=//p')"
+env -i HOME="$HOME" USER="$USER" PATH=/usr/local/bin:/usr/bin:/bin "$s" -c "$rc"'; ${runProbe()}' 2>/dev/null
 `
-    : `echo "hc_on_path=$(command -v hc || true)"
-echo "board_on_path=$(command -v board || true)"
+    : `${runProbe()}
 `;
   const result = await worker.run(
     `${nonInteractive}case "$(basename "\${SHELL:-sh}")" in
@@ -420,6 +458,9 @@ fi
     hc: f.get("hc") ?? "",
     hcVersion: f.get("hc_version") ?? "",
     boardOnPath: (f.get("board_on_path") ?? "") !== "",
+    boardPath: f.get("board_path") ?? "",
+    boardVersion: f.get("board_version") ?? "",
+    boardError: f.get("board_error") ?? "",
     localBin: { hc: f.get("local_hc") === "yes", board: f.get("local_board") === "yes" },
     ssh: f.get("ssh") ?? "",
     gitName: f.get("git_name") ?? "",
@@ -449,19 +490,20 @@ if ! grep -qxF ${shQuote(PATH_LINE)} ${file}; then
   rm -f ${file}.board-new
 fi
 `;
-  if (
-    await asker.confirm(
-      `Add it to ~/${w.rc} on ${worker.name}?`,
-      PATH_LINE,
-      `put this line at the top of ~/${w.rc} on ${worker.name}: ${PATH_LINE}`,
-    )
-  ) {
-    await worker.sh(script, `changing ~/${w.rc}`);
-    asker.say(`Added it to ~/${w.rc} on ${worker.name}.`);
+  const byHand = `put this line at the top of ~/${w.rc} on ${worker.name}: ${PATH_LINE}`;
+  if (await asker.confirm(`Add it to ~/${w.rc} on ${worker.name}?`, PATH_LINE, byHand)) {
+    await asker.attempt(`changing ~/${w.rc} on ${worker.name}`, byHand, async () => {
+      await worker.sh(script, `changing ~/${w.rc}`);
+      asker.say(`Added it to ~/${w.rc} on ${worker.name}.`);
+    });
   }
 }
 
-/** `board` on the worker: `board nodes setup` over SSH; on this machine, this binary. */
+/**
+ * `board` on the worker: `board nodes setup` over SSH; on this machine, this
+ * binary. One that is there already is kept only when it runs as agents will
+ * run it (a non-interactive shell's `PATH`); one that doesn't is replaced.
+ */
 async function installBoard(
   name: string,
   worker: Host,
@@ -470,55 +512,92 @@ async function installBoard(
   w: WorkerFacts,
   context: CliContext,
   asker: Asker,
-): Promise<void> {
-  if (sshTarget !== undefined) {
-    if (w.boardOnPath) {
+): Promise<boolean> {
+  if (w.boardPath && w.boardVersion) {
+    if (sshTarget !== undefined) {
       asker.say(
-        `board is on the PATH on ${worker.name}; board nodes setup --on ${sshTarget} updates it.`,
+        `board ${w.boardVersion} runs on ${worker.name} (${w.boardPath}); board nodes setup --on ${sshTarget} updates it.`,
       );
-      return;
     }
+    return false;
+  }
+  if (w.boardPath) {
+    asker.say(
+      `board on ${worker.name} (${w.boardPath}) doesn't run in a non-interactive shell, as agents run it: ${w.boardError || "it failed"}. A compiled board at ~/${BOARD_BIN} does.`,
+    );
+  }
+  if (sshTarget !== undefined) {
+    const byHand = `board nodes setup --on ${sshTarget}${bin ? ` --bin ${bin}` : ""}`;
     if (
       !(await asker.confirm(
         `Install board on ${worker.name} (~/${BOARD_BIN}, as board nodes setup)?`,
         undefined,
-        `board nodes setup --on ${sshTarget}`,
+        byHand,
       ))
     ) {
-      return;
+      return false;
     }
-    const code = await nodesSetup(["--on", sshTarget, ...(bin ? ["--bin", bin] : [])], {
-      ...context,
-      json: false,
-      out: (text) => asker.say(text.replace(/^Not ready yet: /, "Note: ")),
-    });
-    if (code !== 0) throw new CliError(`board nodes setup --on ${sshTarget} failed`);
-    return;
+    const installed = await asker.attempt(
+      `installing board on ${worker.name}`,
+      byHand,
+      async () => {
+        const code = await nodesSetup(["--on", sshTarget, ...(bin ? ["--bin", bin] : [])], {
+          ...context,
+          json: false,
+          out: (text) => asker.say(text.replace(/^Not ready yet: /, "Note: ")),
+        });
+        if (code !== 0) throw new CliError(`board nodes setup --on ${sshTarget} failed`);
+        return true as const;
+      },
+    );
+    return installed === true;
   }
-  if (w.boardOnPath || w.localBin.board) return;
-  const self = bin ?? ((context.compiled ?? runningCompiled()) ? process.execPath : undefined);
+  const self = bin ?? ((context.compiled ?? runningCompiled()) ? selfPath(context) : undefined);
   if (!self) {
     asker.todo.push(
       `put a board binary at ~/${BOARD_BIN} on this machine (bun run build:binaries, then copy dist/board-<platform>)`,
     );
     asker.say(
-      `board isn't on this machine's PATH for non-interactive shells, and this board runs from a checkout; build one with bun run build:binaries and copy it to ~/${BOARD_BIN} (or pass --bin)`,
+      `board ${w.boardPath ? "doesn't run" : "isn't on this machine's PATH"} for non-interactive shells, and this board runs from a checkout; build one with bun run build:binaries and copy it to ~/${BOARD_BIN} (or pass --bin)`,
     );
-    return;
+    return false;
   }
+  const byHand = `cp ${self} ~/${BOARD_BIN}`;
   if (
-    await asker.confirm(
+    !(await asker.confirm(
       `Copy ${self} to ~/${BOARD_BIN} on ${worker.name} (${name})?`,
       undefined,
-      `cp ${self} ~/${BOARD_BIN}`,
-    )
+      byHand,
+    ))
   ) {
+    return false;
+  }
+  const copied = await asker.attempt(`copying board to ~/${BOARD_BIN}`, byHand, async () => {
     await worker.sh(
       `mkdir -p "$HOME/.local/bin"\ncp ${shQuote(self)} "$HOME/${BOARD_BIN}.new"\nchmod 755 "$HOME/${BOARD_BIN}.new"\nmv -f "$HOME/${BOARD_BIN}.new" "$HOME/${BOARD_BIN}"\n`,
       `copying board to ~/${BOARD_BIN}`,
     );
     asker.say(`Copied board to ~/${BOARD_BIN}.`);
-  }
+    return true as const;
+  });
+  return copied === true;
+}
+
+/**
+ * After an install, the board agents will run, probed again: one that still
+ * doesn't run (a broken one earlier on the PATH than ~/.local/bin, say) is
+ * a warning, and what to do about it is left to do.
+ */
+function checkBoardRuns(worker: Host, w: WorkerFacts, asker: Asker): void {
+  if (w.boardPath && w.boardVersion) return;
+  const what = w.boardPath
+    ? `${w.boardPath}, which comes first on that PATH, and it doesn't run: ${w.boardError || "it failed"}`
+    : "none";
+  const rest = `on ${worker.name}: make a non-interactive shell run ~/${BOARD_BIN} as board (remove or fix ${w.boardPath || "what is on its PATH"}, or put ~/.local/bin first on that PATH), then run board nodes add again`;
+  asker.say(
+    `Warning: board is installed on ${worker.name}, but the board a non-interactive shell there runs, as agents run it, is ${what}. To fix it:\n    ${rest}`,
+  );
+  asker.todo.push(rest);
 }
 
 async function fixGitIdentity(
@@ -532,21 +611,51 @@ async function fixGitIdentity(
     return;
   }
   const byHand = `on ${worker.name}: git config --global user.name "Name" && git config --global user.email "name@example.com" (or [nodes.${name}] git_author = "Name <email>" in the engine's config)`;
-  const answer = await asker.text(
-    `git on ${worker.name} has no identity, which agents' commits need. Their author (Name <email>), or empty to skip:`,
-  );
-  const match = answer ? /^\s*(.+?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/.exec(answer) : null;
-  if (!match) {
+  const identity = await askIdentity(worker, asker);
+  if (!identity) {
     asker.todo.push(byHand);
     asker.say(`Not done. To do it by hand:\n    ${byHand}`);
     return;
   }
-  const [, gitName, gitEmail] = match as unknown as [string, string, string];
+  const { gitName, gitEmail } = identity;
   const script = `git config --global user.name ${shQuote(gitName)}\ngit config --global user.email ${shQuote(gitEmail)}\n`;
   if (await asker.confirm(`Set it on ${worker.name}?`, script, byHand)) {
-    await worker.sh(script, "setting git's identity");
-    asker.say(`git on ${worker.name} commits as ${gitName} <${gitEmail}>.`);
+    await asker.attempt(`setting git's identity on ${worker.name}`, byHand, async () => {
+      await worker.sh(script, "setting git's identity");
+      asker.say(`git on ${worker.name} commits as ${gitName} <${gitEmail}>.`);
+    });
   }
+}
+
+/**
+ * Asks for git's identity, `Name <email>`; an email alone is taken, and its
+ * name asked for. Something else is said to be neither, and asked again (three
+ * tries); an empty answer skips. `undefined` when skipped.
+ */
+async function askIdentity(
+  worker: Host,
+  asker: Asker,
+): Promise<{ gitName: string; gitEmail: string } | undefined> {
+  for (let tries = 0; tries < 3; tries++) {
+    const answer = await asker.text(
+      `git on ${worker.name} has no identity, which agents' commits need. Their author (Name <email>), or empty to skip:`,
+    );
+    if (!answer) return undefined;
+    const both = /^\s*(.+?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/.exec(answer);
+    if (both) return { gitName: both[1] as string, gitEmail: both[2] as string };
+    const email = /^\s*<?([^<>\s]+@[^<>\s]+?)>?\s*$/.exec(answer)?.[1];
+    if (email) {
+      const gitName = await asker.text(
+        `The name to go with ${email} (git's user.name), or empty to skip:`,
+      );
+      if (!gitName) return undefined;
+      return { gitName, gitEmail: email };
+    }
+    asker.say(
+      `${JSON.stringify(answer)} isn't Name <email> (for example: Dev Agent <agent@example.com>) or an email.`,
+    );
+  }
+  return undefined;
 }
 
 /** Each agent's command, login and trust of `worktree_root`, by `board nodes check` there. */
@@ -562,7 +671,8 @@ async function checkAgents(worker: Host, global: GlobalConfig, asker: Asker): Pr
     );
     return;
   }
-  for (const f of findings) asker.say(`${f.ok ? "ok" : "Not ready yet"}: ${f.message}`);
+  // Warnings, as board doctor calls them: a heuristic holds no run back (§4.7).
+  for (const f of findings) asker.say(`${f.ok ? "ok" : "Warning"}: ${f.message}`);
   if (findings.some((f) => !f.ok && f.check.startsWith("trust "))) {
     if (
       await asker.confirm(
@@ -691,26 +801,24 @@ async function setUpTunnel(options: {
     say(
       `The tunnel needs its own key on ${worker.name}, without a passphrase (its service starts it unattended):`,
     );
-    if (
-      !(await asker.confirm(
-        `Make it (~/${keyPath} on ${worker.name})?`,
-        keygen,
-        `on ${worker.name}: ${keygen.replace("\n", " && ")}; then run board nodes add again`,
-      ))
-    ) {
-      say(`The rest of the tunnel needs its key; run board nodes add again once it is made.`);
-      return { port, complete: false, loggedIn: false };
-    }
-    publicKey = (
-      await worker.sh(
-        `k="$HOME/${keyPath}"
+    const byHand = `on ${worker.name}: ${keygen.replace("\n", " && ")}; then run board nodes add again`;
+    const made = (await asker.confirm(`Make it (~/${keyPath} on ${worker.name})?`, keygen, byHand))
+      ? await asker.attempt(`making the tunnel's key on ${worker.name}`, byHand, () =>
+          worker.sh(
+            `k="$HOME/${keyPath}"
 mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
 [ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C ${shQuote(`board-tunnel ${name}`)} -f "$k"
 cat "$k.pub"
 `,
-        "making the tunnel's key",
-      )
-    ).trim();
+            "making the tunnel's key",
+          ),
+        )
+      : undefined;
+    if (made === undefined) {
+      say(`The rest of the tunnel needs its key; run board nodes add again once it is made.`);
+      return { port, complete: false };
+    }
+    publicKey = made.trim();
     say(`Made ~/${keyPath} on ${worker.name}.`);
   }
 
@@ -731,14 +839,18 @@ cat "$k.pub"
     say(
       `The control node's ~/.ssh/authorized_keys needs this line, which lets the key only forward the worker's SSH server to 127.0.0.1:${port} there and reach the engine at ${engineAt}${replace ? " (it replaces the key's line there)" : ""}:`,
     );
-    if (
-      await asker.confirm(
-        `Add it to ~/.ssh/authorized_keys on ${control.name}?`,
-        line,
-        `add this line to ~/.ssh/authorized_keys on the control node: ${line}`,
-      )
-    ) {
-      await control.sh(replaceKeyScript(line, blob), "changing authorized_keys");
+    const byHand = `add this line to ~/.ssh/authorized_keys on the control node: ${line}`;
+    const added =
+      (await asker.confirm(`Add it to ~/.ssh/authorized_keys on ${control.name}?`, line, byHand)) &&
+      (await asker.attempt(
+        `changing ~/.ssh/authorized_keys on ${control.name}`,
+        `${byHand}; then run board nodes add again`,
+        async () => {
+          await control.sh(replaceKeyScript(line, blob), "changing authorized_keys");
+          return true as const;
+        },
+      ));
+    if (added) {
       say(`Added it.`);
     } else {
       complete = false;
@@ -749,22 +861,24 @@ cat "$k.pub"
   // The control node's key, accepted by the worker from the tunnel only.
   let controlKey = c.publicKey;
   if (!controlKey) {
-    if (
-      await asker.confirm(
-        `The control node has no SSH key for herdr-core to log in to ${worker.name} with. Make one there (~/.ssh/id_ed25519)?`,
-        undefined,
-        `on the control node: ssh-keygen -t ed25519`,
-      )
-    ) {
-      controlKey = (
-        await control.sh(
-          `mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"\nssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"\ncat "$HOME/.ssh/id_ed25519.pub"\n`,
-          "making an SSH key",
+    const byHand = `on the control node: ssh-keygen -t ed25519`;
+    const made = (await asker.confirm(
+      `The control node has no SSH key for herdr-core to log in to ${worker.name} with. Make one there (~/.ssh/id_ed25519)?`,
+      undefined,
+      byHand,
+    ))
+      ? await asker.attempt(
+          `making an SSH key on ${control.name}`,
+          `${byHand}; then run board nodes add again`,
+          () =>
+            control.sh(
+              `mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"\nssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"\ncat "$HOME/.ssh/id_ed25519.pub"\n`,
+              "making an SSH key",
+            ),
         )
-      ).trim();
-    } else {
-      complete = false;
-    }
+      : undefined;
+    if (made === undefined) complete = false;
+    else controlKey = made.trim();
   }
   if (controlKey) {
     const login = tunnelLoginKey(controlKey, `board control ${c.user || "engine"}`);
@@ -778,21 +892,27 @@ cat "$k.pub"
       say(
         `herdr-core on the control node logs in to ${worker.name} through the tunnel; ~/.ssh/authorized_keys on ${worker.name} needs its key, accepted from the tunnel (127.0.0.1) only:`,
       );
-      if (
-        await asker.confirm(
+      const byHand = `add this line to ~/.ssh/authorized_keys on ${worker.name}: ${login}`;
+      const controlBlob = controlKey.split(/\s+/)[1] as string;
+      const added =
+        (await asker.confirm(
           `Add it to ~/.ssh/authorized_keys on ${worker.name}?`,
           login,
-          `add this line to ~/.ssh/authorized_keys on ${worker.name}: ${login}`,
-        )
-      ) {
-        await worker.sh(
-          appendLineScript(".ssh/authorized_keys", login, controlKey.split(/\s+/)[1] as string),
-          "changing authorized_keys",
-        );
-        say(`Added it.`);
-      } else {
-        complete = false;
-      }
+          byHand,
+        )) &&
+        (await asker.attempt(
+          `changing ~/.ssh/authorized_keys on ${worker.name}`,
+          `${byHand}; then run board nodes add again`,
+          async () => {
+            await worker.sh(
+              appendLineScript(".ssh/authorized_keys", login, controlBlob),
+              "changing authorized_keys",
+            );
+            return true as const;
+          },
+        ));
+      if (added) say(`Added it.`);
+      else complete = false;
     }
   }
 
@@ -842,26 +962,92 @@ cat "$k.pub"
       say(
         `~/${path} on ${worker.name} is this tunnel already, but ${worker.name} can't log in to the control node as ${route.host} (${why(tried)}). To fix it:\n    ${rest}`,
       );
-      asker.todo.push(rest);
+      asker.fail(rest);
       complete = false;
     } else {
       say(`~/${path} on ${worker.name} is this tunnel already.`);
     }
   } else if (!lineThere) {
     say(
-      `The tunnel's service on ${worker.name} needs its key's line on the control node first; run board nodes add again once it is there.`,
+      `The tunnel's service on ${worker.name} is left to do: it needs its key's line on the control node first; run board nodes add again once it is there.`,
     );
     complete = false;
   } else {
     complete = (await startTunnel(worker, w, keyPath, path, route, unitFor, asker)) && complete;
   }
-  // The control node accepts the worker's host key through the tunnel.
-  const login = await acceptWorkerHostKey(name, worker, w, control, port, asker);
-  return {
-    port,
-    complete: complete && login !== "declined",
-    loggedIn: login === "known" || login === "ok",
-  };
+  // The control node accepts the worker's host key through the tunnel; a
+  // login that failed leaves the tunnel incomplete, as one declined does.
+  // A tunnel that is incomplete already isn't up: its login is left to do.
+  const login = await acceptWorkerHostKey(name, worker, w, control, port, complete, asker);
+  return { port, complete: complete && (login === "known" || login === "ok") };
+}
+
+/**
+ * The script that reads sshd's `ClientAliveInterval` there: `sshd -T` when it
+ * may (as root), else the first value in `<dir>/sshd_config.d/*.conf` and
+ * `<dir>/sshd_config` (Ubuntu's order; a `Match` block ends a file's search).
+ * Prints `interval=<seconds>`, or `unknown=<the files it couldn't read>`.
+ */
+export function clientAliveScript(dir = "/etc/ssh"): string {
+  return `s=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)
+if out=$("$s" -T 2>/dev/null </dev/null); then
+  echo "interval=$(printf '%s\\n' "$out" | awk '$1 == "clientaliveinterval" { print $2; exit }')"
+  exit 0
+fi
+unread=""
+for f in ${dir}/sshd_config.d/*.conf ${dir}/sshd_config; do
+  [ -e "$f" ] || continue
+  if [ ! -r "$f" ]; then unread="$unread $f"; continue; fi
+  v=$(awk 'tolower($1) == "match" { exit } tolower($1) == "clientaliveinterval" { print $2; exit }' "$f")
+  if [ -n "$v" ]; then
+    if [ -n "$unread" ]; then echo "unknown=$unread"; else echo "interval=$v"; fi
+    exit 0
+  fi
+done
+if [ -n "$unread" ]; then echo "unknown=$unread"; else echo "interval=0"; fi
+`;
+}
+
+/** The lines that make sshd drop a dead session (and its tunnel's port) within about a minute. */
+export const CLIENT_ALIVE = "ClientAliveInterval 15\nClientAliveCountMax 4";
+/** Where the person puts them: read before Ubuntu's `50-cloud-init.conf`, so its value wins. */
+const CLIENT_ALIVE_FILE = "/etc/ssh/sshd_config.d/10-board-tunnels.conf";
+
+/**
+ * Whether sshd on the control node drops a dead session: with Ubuntu's
+ * default (no `ClientAliveInterval`) it keeps a tunnel's session after its
+ * network went, and with it the worker's port, so the tunnel's reconnects
+ * fail ("remote port forwarding failed") until it is killed. Nothing changes
+ * sshd's config (§4.7): it is checked, and left to do when it is off.
+ */
+async function checkClientAlive(control: Host, asker: Asker): Promise<void> {
+  const found = facts(
+    (
+      await control.run(clientAliveScript(), {
+        step: "Checking that sshd on the control node drops dead sessions",
+      })
+    ).stdout,
+  );
+  const interval = found.get("interval");
+  const fix = `on the control node: printf '${CLIENT_ALIVE.replace("\n", "\\n")}\\n' | sudo tee ${CLIENT_ALIVE_FILE} && sudo systemctl reload ssh`;
+  if (interval !== undefined && interval !== "" && Number.parseInt(interval, 10) > 0) {
+    asker.say(`sshd on the control node drops dead sessions (ClientAliveInterval ${interval}).`);
+    return;
+  }
+  if (interval === undefined || interval === "") {
+    // Unread (an Ubuntu cloud image's sshd config is root's alone): its
+    // default is off, so the check and the fix are left to do.
+    const check = `on the control node, if sudo sshd -T | grep clientaliveinterval says 0: ${fix.replace("on the control node: ", "")}`;
+    asker.todo.push(check);
+    asker.say(
+      `Warning: couldn't read sshd's ClientAliveInterval on the control node (${found.get("unknown")?.trim() || "no answer"}); its default is 0, and then sshd keeps a dead tunnel's session and its port, so the worker's tunnel can't reconnect. To check and fix it:\n    ${check}`,
+    );
+    return;
+  }
+  asker.todo.push(fix);
+  asker.say(
+    `Warning: sshd on the control node keeps a dead session forever (ClientAliveInterval 0), and with it a tunnel's port, so a worker's tunnel that lost its network can't reconnect ("remote port forwarding failed"). To fix it:\n    ${fix}`,
+  );
 }
 
 /** How the worker's ssh reaches the control node: a host, and a `ProxyCommand` if it needs one. */
@@ -988,25 +1174,28 @@ async function startTunnel(
     return true;
   }
   const rest = `on ${worker.name}: make ssh reach the control node (a host it resolves, a Host in its ~/.ssh/config, or --tunnel-host and --tunnel-proxy), then run board nodes add again`;
-  asker.todo.push(rest);
-  say(`Not done. To do it by hand:\n    ${rest}`);
+  asker.fail(rest);
+  say(`Failed: ${worker.name} can't log in to the control node. To do it by hand:\n    ${rest}`);
   return false;
 }
 
 /** What the tunnel's setup left. */
 interface TunnelResult {
   port: number;
-  /** No step of it was declined. */
+  /**
+   * No step of it was declined or failed: the control node logs in to the
+   * worker through it (or did before).
+   */
   complete: boolean;
-  /** The control node logs in to the worker through it (or did before). */
-  loggedIn: boolean;
 }
 
 /**
  * The worker's host key in the control node's `known_hosts`, as
  * `[127.0.0.1]:<port>`, so herdr-core's logins through the tunnel never ask:
- * one login through the tunnel, asked for first. Says whether it was known
- * already, the login worked, was declined or failed.
+ * one login through the tunnel, asked for first. When the tunnel isn't up
+ * (`up` false: a step of it was declined or failed), the login is left to
+ * do, not tried. Says whether it was known already, the login worked, was
+ * declined (or left to do) or failed.
  */
 async function acceptWorkerHostKey(
   name: string,
@@ -1014,6 +1203,7 @@ async function acceptWorkerHostKey(
   w: WorkerFacts,
   control: Host,
   port: number,
+  up: boolean,
   asker: Asker,
 ): Promise<"known" | "ok" | "declined" | "failed"> {
   const known = await control.run(
@@ -1025,6 +1215,14 @@ async function acceptWorkerHostKey(
     return "known";
   }
   const login = `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -p ${port} ${shQuote(`${w.user}@127.0.0.1`)} true`;
+  if (!up) {
+    const rest = `on the control node, once the tunnel is up: ${login}`;
+    asker.todo.push(rest);
+    asker.say(
+      `The tunnel isn't up, so the control node's first login to ${worker.name} through it (which adds its host key to ~/.ssh/known_hosts there) is left to do:\n    ${rest}`,
+    );
+    return "declined";
+  }
   asker.say(
     `The control node logs in to ${worker.name} (${name}) through the tunnel; a first login adds its host key to ~/.ssh/known_hosts on the control node:`,
   );
@@ -1057,40 +1255,44 @@ ${login}
     asker.say(`The control node logs in to ${worker.name} through the tunnel.`);
     return "ok";
   }
+  asker.fail(`on the control node, once the tunnel is up: ${login}`);
   asker.say(
-    `Warning: the control node can't log in to ${worker.name} through the tunnel yet (${why(through)}); is the worker's SSH server listening on 127.0.0.1:22, and is the tunnel up? board doctor checks again`,
+    `Failed: the control node can't log in to ${worker.name} through the tunnel yet (${why(through)}); is the worker's SSH server listening on 127.0.0.1:22, and is the tunnel up?`,
   );
   return "failed";
 }
 
-/** `hc machine add` and `[nodes.<name>]` on the control node; whether the config changed. */
+/**
+ * `hc machine add` and `[nodes.<name>]` on the control node; whether the
+ * config changed. When herdr-core couldn't add the worker, the config is
+ * left as it is, and left to do with it.
+ */
 async function addToControl(
   name: string,
   target: string,
   engineUrl: string | undefined,
-  reachable: boolean,
   control: Host,
   c: ControlFacts,
   asker: Asker,
 ): Promise<boolean> {
   const add = `hc machine add --name ${shQuote(name)} ${shQuote(target)}`;
   const known = c.machines.find((m) => m.name === name);
+  let machine: true | undefined = true;
   if (known && (known.via || !known.target || sameSshTarget(known.target, target, c.user))) {
     asker.say(
       known.via
         ? `herdr-core on the control node knows ${name} already, reached through a command (--via); it is kept.`
         : `herdr-core on the control node knows ${name} already.`,
     );
-  } else if (known && !reachable) {
-    // Replacing it now could leave herdr-core with a target it can't reach.
-    asker.todo.push(
-      `once the control node logs in to ${name} through the tunnel, run board nodes add again: it replaces ${name} (now ${known.target}) in the control node's herdr-core with ${target}`,
-    );
-    asker.say(
-      `herdr-core on the control node knows ${name} as ${known.target}; it is kept, since the control node couldn't log in to ${name} through the tunnel. Once it can, run board nodes add again to replace it with ${target}.`,
-    );
   } else if (known) {
-    await replaceMachine(name, known.target, target, control, c, asker);
+    machine = await asker.attempt(
+      `replacing ${name} in the control node's herdr-core`,
+      `make herdr-core on the control node reach ${name} as ${target} (as said above), then run board nodes add again`,
+      async () => {
+        await replaceMachine(name, known.target, target, control, c, asker);
+        return true as const;
+      },
+    );
   } else if (
     await asker.confirm(
       `Add ${name} to the control node's herdr-core?`,
@@ -1098,42 +1300,99 @@ async function addToControl(
       `on the control node: ${add}`,
     )
   ) {
-    await control.sh(`PATH="$HOME/.local/bin:$PATH"\n${add} </dev/null\n`, "hc machine add", {
-      timeoutMs: 180_000,
-    });
-    asker.say(`herdr-core on the control node knows ${name}.`);
+    machine = await asker.attempt(
+      `adding ${name} to the control node's herdr-core`,
+      `on the control node: ${add}`,
+      async () => {
+        const result = await control.run(`PATH="$HOME/.local/bin:$PATH"\n${add} </dev/null\n`, {
+          timeoutMs: 180_000,
+          step: `Adding ${name} to herdr-core on the control node`,
+          usualMs: 30_000,
+          waitingFor: `herdr-core to reach ${target}`,
+        });
+        if (result.code !== 0) {
+          throw new CliError(`hc machine add on ${control.name} failed: ${hcWhy(result)}`);
+        }
+        asker.say(`herdr-core on the control node knows ${name}.`);
+        return true as const;
+      },
+    );
+  }
+  if (!machine) {
+    const rest = `once herdr-core on the control node reaches ${name}, run board nodes add again: it adds [nodes.${name}] to ~/${CONFIG} there and restarts the engine`;
+    asker.todo.push(rest);
+    asker.say(`[nodes.${name}] isn't added to the engine's config yet; ${rest}.`);
+    return false;
   }
   const section = { name, runtime: name, ...(engineUrl ? { engineUrl } : {}) };
   if (hasNodeSection(c.configText, name)) {
     return replaceNodeSection(section, control, c, asker);
   }
   const hasControl = Object.values(c.global.nodes ?? {}).some((n) => n.roles.includes("control"));
-  const addition = nodeAddition(c.configText, hasControl, section, COMMAND);
+  // A config without nodes: the control node is a worker too by default,
+  // which a server meant for the engine alone isn't ready to be.
+  const controlOnly = !hasControl && (await askControlOnly(name, control, asker));
+  const base = controlOnly ? setDefaultNode(c.configText, name) : c.configText;
+  const addition = nodeAddition(
+    base,
+    hasControl,
+    section,
+    COMMAND,
+    controlOnly ? ["control"] : undefined,
+  );
+  const config = base + addition;
   // Never write a config the engine would refuse at its next start.
-  const after = parseGlobalConfig(c.configText + addition);
+  const after = parseGlobalConfig(config);
   if (!after.ok) {
     throw new CliError(
       `adding [nodes.${name}] would make the engine's config invalid: ${after.issues.map((i) => i.message).join("; ")}`,
     );
   }
+  const shown = `${controlOnly ? `default_node = ${JSON.stringify(name)}\n\n` : ""}${addition.replace(/^\n+/, "")}`;
   asker.say(
-    `The engine's config (~/${CONFIG} on the control node) needs the worker${hasControl ? "" : ", and the control node declared with it"}:`,
+    `The engine's config (~/${CONFIG} on the control node) needs the worker${hasControl ? "" : controlOnly ? `, the control node declared with it (control only), and ${name} as where runs go (default_node, at the top)` : ", and the control node declared with it"}:`,
   );
-  if (
-    !(await asker.confirm(
-      `Add it to ~/${CONFIG} on ${control.name}?`,
-      addition.replace(/^\n+/, ""),
-      `add to ~/${CONFIG} on the control node:\n${addition.replace(/^\n+/, "")}`,
-    ))
-  ) {
+  const byHand = `add to ~/${CONFIG} on the control node:\n${shown}`;
+  if (!(await asker.confirm(`Add it to ~/${CONFIG} on ${control.name}?`, shown, byHand))) {
     return false;
   }
-  await control.sh(
-    `printf '%s' ${shQuote(addition)} >> "$HOME/${CONFIG}"\n`,
-    "changing the engine's config",
-  );
-  asker.say(`Added [nodes.${name}].`);
-  return true;
+  const written = await asker.attempt("changing the engine's config", byHand, async () => {
+    await control.sh(
+      controlOnly
+        ? writeFileScript(CONFIG, config)
+        : `printf '%s' ${shQuote(addition)} >> "$HOME/${CONFIG}"\n`,
+      "changing the engine's config",
+    );
+    asker.say(`Added [nodes.${name}].`);
+    return true;
+  });
+  return written === true;
+}
+
+/**
+ * Asks whether the control node takes agent runs too (its default roles) or
+ * runs the engine only, sending runs to this worker (`default_node`). An
+ * empty answer, or none (`--yes`), keeps the default.
+ */
+async function askControlOnly(name: string, control: Host, asker: Asker): Promise<boolean> {
+  if (asker.yes) {
+    asker.say(
+      `Note: with --yes the control node (${control.name}) stays a worker too, so it needs board and git's identity, as every worker does. For the engine only, change [nodes.self] in ~/${CONFIG} there to roles = ["control"] and add default_node = ${JSON.stringify(name)} at the top, then restart the engine.`,
+    );
+    return false;
+  }
+  for (let tries = 0; tries < 3; tries++) {
+    const answer = (
+      await asker.text(
+        `Does the control node (${control.name}) take agent runs too? worker (it needs board and git's identity there, as every worker does), or control (the engine only; runs go to ${name}) [worker]:`,
+        "worker",
+      )
+    )?.toLowerCase();
+    if (answer === "worker" || answer === undefined) return false;
+    if (answer === "control") return true;
+    asker.say(`${JSON.stringify(answer)} isn't worker or control.`);
+  }
+  return false;
 }
 
 /**
@@ -1225,7 +1484,7 @@ exit 14
           : swap.code === 15
             ? `herdr-core there has forgotten ${name}; to finish: ${add}`
             : `see hc machine ls there`;
-    throw new CliError(`replacing ${name} on ${control.name} failed (${why(swap)}); ${left}`);
+    throw new CliError(`replacing ${name} on ${control.name} failed (${hcWhy(swap)}); ${left}`);
   }
   const state =
     result.code === 10
@@ -1235,7 +1494,28 @@ exit 14
         : result.code === 12
           ? `herdr-core there has forgotten ${name} (${was}) and knows the worker only as ${temp} (${target}); to finish: ${steps[2]}`
           : `herdr-core there may know the worker as ${name} (${was}), ${temp} (${target}) or both; see hc machine ls there`;
-  throw new CliError(`replacing ${name} on ${control.name} failed (${why(result)}); ${state}`);
+  throw new CliError(`replacing ${name} on ${control.name} failed (${hcWhy(result)}); ${state}`);
+}
+
+/**
+ * Why an `hc` command failed: the message (and hint) of the JSON-RPC error it
+ * printed, else its last lines.
+ */
+export function hcWhy(result: ExecResult): string {
+  const lines = `${result.stderr}\n${result.stdout}`.split("\n").reverse();
+  for (const line of lines) {
+    if (!line.trim().startsWith("{")) continue;
+    try {
+      const { error } = JSON.parse(line) as {
+        error?: { message?: unknown; data?: { hint?: unknown } };
+      };
+      if (typeof error?.message === "string" && error.message) {
+        const hint = error.data?.hint;
+        return typeof hint === "string" && hint ? `${error.message} (${hint})` : error.message;
+      }
+    } catch {}
+  }
+  return why(result);
 }
 
 /**
@@ -1272,9 +1552,16 @@ async function replaceNodeSection(
   ) {
     return false;
   }
-  await control.sh(writeFileScript(CONFIG, update.config), "changing the engine's config");
-  asker.say(`Replaced [nodes.${name}].`);
-  return true;
+  const written = await asker.attempt(
+    "changing the engine's config",
+    `change [nodes.${name}] in ~/${CONFIG} on the control node to:\n${update.after}`,
+    async () => {
+      await control.sh(writeFileScript(CONFIG, update.config), "changing the engine's config");
+      asker.say(`Replaced [nodes.${name}].`);
+      return true;
+    },
+  );
+  return written === true;
 }
 
 async function restartEngine(control: Host, asker: Asker): Promise<void> {
@@ -1292,10 +1579,16 @@ async function restartEngine(control: Host, asker: Asker): Promise<void> {
       `ssh ${control.name} ${START_SCRIPT}`,
     )
   ) {
-    const out = await control.sh(`sh "$HOME/${START_SCRIPT}"\n`, "restarting the engine", {
-      timeoutMs: 120_000,
-    });
-    asker.say(out.trim() || "Restarted the engine.");
+    await asker.attempt(
+      `restarting the engine on ${control.name}`,
+      `ssh ${control.name} ${START_SCRIPT}`,
+      async () => {
+        const out = await control.sh(`sh "$HOME/${START_SCRIPT}"\n`, "restarting the engine", {
+          timeoutMs: 120_000,
+        });
+        asker.say(out.trim() || "Restarted the engine.");
+      },
+    );
   }
 }
 

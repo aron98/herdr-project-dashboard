@@ -80,29 +80,40 @@ mv -f ${file}.board-new ${file}
 
 /**
  * Shell lines that add `line` to `path` (from the home folder) unless a line
- * with `marker` (a fixed string) is there already.
+ * with `marker` (a fixed string) is there already. They stop at the first
+ * line that fails, and exit with its status.
  */
 export function appendLineScript(path: string, line: string, marker: string, mode = "600"): string {
   const file = `"$HOME"/${shQuote(path)}`;
-  return `mkdir -p "$(dirname ${file})"
+  return `(set -e
+mkdir -p "$(dirname ${file})"
 touch ${file}
 chmod ${mode} ${file}
 if ! grep -qF -- ${shQuote(marker)} ${file}; then
   if [ -s ${file} ] && [ "$(tail -c 1 ${file} | od -An -c | tr -d ' ')" != '\\n' ]; then echo >> ${file}; fi
   printf '%s\\n' ${shQuote(line)} >> ${file}
 fi
+)
 `;
 }
 
-/** Shell lines that put `line` in `~/.ssh/authorized_keys`, replacing any line with the key's `blob`. */
+/**
+ * Shell lines that put `line` in `~/.ssh/authorized_keys`, replacing any line
+ * with the key's `blob`. They stop at the first line that fails, and exit with
+ * its status.
+ */
 export function replaceKeyScript(line: string, blob: string): string {
-  return `f="$HOME/.ssh/authorized_keys"
-mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
-touch "$f" && chmod 600 "$f"
+  return `(set -e
+f="$HOME/.ssh/authorized_keys"
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+touch "$f"
+chmod 600 "$f"
 grep -vF ${shQuote(blob)} "$f" > "$f.board-new" || true
 printf '%s\\n' ${shQuote(line)} >> "$f.board-new"
 cat "$f.board-new" > "$f"
 rm -f "$f.board-new"
+)
 `;
 }
 

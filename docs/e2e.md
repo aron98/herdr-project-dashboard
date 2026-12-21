@@ -681,8 +681,9 @@ profiles configured on `homelab`. `project.toml` as in §3
       server --reach tunnel` shows the tunnel key it makes, the
       restricted key line, the first login (which adds the server's host
       key to `known_hosts`) and the tunnel unit before making them,
-      installs the engine there and writes `client.toml`; `board ticket
-      list` works on the laptop. Then on the laptop `board nodes add
+      installs the engine there and writes `client.toml`; `board engine
+      status` works on the laptop (a fresh engine has no project for
+      `board ticket list`). Then on the laptop `board nodes add
       laptop --tunnel`, and from the laptop `board nodes add gpu-box --ssh
       gpu-box --tunnel` for a worker behind NAT: each shows and asks
       before changing `~/.bashrc`, making the tunnel key, `authorized_keys`
