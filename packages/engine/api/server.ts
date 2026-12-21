@@ -498,7 +498,7 @@ export function startServer(options: ServerOptions): EngineServer {
     auth,
     options.onError,
     (token) => options.store.runOfToken(token),
-    options.web ? webHandler(options.web) : undefined,
+    options.web ? webHandler(options.web, options.contract?.version) : undefined,
     bridgeExchange(options.store, options.now ?? (() => new Date())),
     options.contract,
   );
