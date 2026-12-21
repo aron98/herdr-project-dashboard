@@ -317,10 +317,10 @@ describe("WebSockets", () => {
 });
 
 describe("the bridge exchange", () => {
-  async function grant(): Promise<string> {
+  async function grant(lifeMs = 60_000): Promise<string> {
     await store.writeRun(run("r_1"));
     const code = "bridge-code-0123456789";
-    await store.grantBridgeCode("r_1", code, new Date(Date.now() + 60_000));
+    await store.grantBridgeCode("r_1", code, new Date(Date.now() + lifeMs));
     return code;
   }
 
@@ -358,6 +358,21 @@ describe("the bridge exchange", () => {
     });
     expect(refused.status).toBe(403);
     expect((await errorOf(refused)).code).toBe("bridge_code_refused");
+  });
+
+  test("an expired code is refused as a bad code, saying nothing of the contract", async () => {
+    const code = await grant(-1_000);
+    start(ENGINE);
+    const refused = await call("/v1/runs/r_1/bridge", {
+      token: null,
+      contract: "1",
+      method: "POST",
+      body: { code },
+    });
+    expect(refused.status).toBe(403);
+    const error = await errorOf(refused);
+    expect(error.code).toBe("bridge_code_refused");
+    expect(JSON.stringify(error)).not.toContain("9.1.0");
   });
 });
 

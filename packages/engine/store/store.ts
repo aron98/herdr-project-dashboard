@@ -774,7 +774,7 @@ export class Store {
    * every time: the caller isn't authenticated, so a refusal mustn't tell
    * whether the run exists or still holds a code (§13.2). A code works once,
    * also when two exchanges race. `check` runs once the code is found good
-   * and before it is spent; whatever it throws refuses the exchange and
+   * and unexpired, and before it is spent; whatever it throws refuses the exchange and
    * leaves the code as it was (the sidecar's contract, §4.6).
    */
   async exchangeBridgeCode(
@@ -797,13 +797,16 @@ export class Store {
       ) {
         throw new BridgeCodeRefusedError();
       }
-      check?.();
-      // Spent from here on, whatever comes next.
-      this.bridgeCodes.delete(id);
       if (now.getTime() > Date.parse(held.expiresAt)) {
+        // An expired code is spent and refused like any other bad code,
+        // before the contract is looked at (§4.6).
+        this.bridgeCodes.delete(id);
         await this.putRun(run, undefined);
         throw new BridgeCodeRefusedError();
       }
+      check?.();
+      // Spent from here on, whatever comes next.
+      this.bridgeCodes.delete(id);
       await this.putRun(run, token);
       return run;
     });
