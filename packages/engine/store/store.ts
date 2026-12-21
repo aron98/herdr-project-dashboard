@@ -1162,6 +1162,20 @@ export class Store {
       const { slug: _, workflow: __, ...settings } = this.get(slug).project;
       const text = serialiseWorkflowFile(file);
       const workflow = this.checkWorkflow(settings, text);
+      // A workflow's effects decide which profiles run the project's code, so a
+      // write can leave it unsandboxed and break a pre-approval (§7.12, D130).
+      const permissions = projectPermissionProblems(
+        slug,
+        { ...settings, workflow },
+        this.loadOptions.global,
+      );
+      if (permissions.errors.length > 0) {
+        throw new StoreValidationError(
+          "invalid_workflow",
+          "the project's permission sets can't be used with this workflow",
+          permissions.errors,
+        );
+      }
       const wrong = checkChosenMoves(picked, workflow);
       if (wrong.length > 0) {
         throw new StoreValidationError(

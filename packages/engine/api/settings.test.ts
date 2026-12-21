@@ -976,6 +976,42 @@ describe("permission sets (§7.12, §12.5)", () => {
     expect(JSON.stringify(unsandbox.error.details)).toContain("reviewer (review)");
   });
 
+  test("a workflow that would leave a pre-approving project unsandboxed is refused", async () => {
+    await start();
+    let version = await addSets();
+    const omac = { argv: ["claude"], sandbox: "omac", task: "send" };
+    ({ version } = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: {
+        agents: { implementer: omac, reviewer: omac, planner: omac, fast: { argv: ["claude"] } },
+      },
+      version,
+      confirm: ["agents.implementer.sandbox", "agents.fast.sandbox"],
+    }));
+    await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { permissions: { approved: ["mail"] } },
+      confirm: ["permissions.approved"],
+    });
+    const before = store?.project("dash")?.workflow;
+    const workflow = structuredClone(before);
+    if (!workflow) throw new Error("no workflow");
+    const active = workflow.states.findIndex((s) => s.category === "active");
+    workflow.states[active] = {
+      ...workflow.states[active],
+      on_enter: [{ effect: "dispatch", profile: "fast" }],
+    } as (typeof workflow.states)[number];
+    const refused = await call<ErrorBody>("PUT", "/v1/projects/dash/workflow", { workflow }, 400);
+    expect(refused.error.code).toBe("invalid_workflow");
+    expect(JSON.stringify(refused.error.details)).toContain(
+      "mail has skills, secrets, which mean nothing without a sandbox",
+    );
+    expect(JSON.stringify(refused.error.details)).toContain("fast (implementation)");
+    // Nothing was written: the project keeps its workflow and stays loaded.
+    expect(store?.project("dash")?.workflow).toEqual(before);
+    expect(await Bun.file(join(dataDir, "projects/dash/workflow.toml")).exists()).toBe(false);
+    const health = await get<{ status: string }>("/v1/health");
+    expect(health.status).not.toBe("degraded");
+  });
+
   test("a set a project pre-approves can't be removed from config.toml", async () => {
     await start();
     const version = await addSets();
