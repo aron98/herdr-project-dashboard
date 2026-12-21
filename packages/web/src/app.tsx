@@ -34,7 +34,7 @@ import { parseRoute, type Route, SETTINGS_PATH } from "./routes.ts";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
 import { SettingsPage } from "./settings-page.tsx";
 import { TicketPage } from "./ticket.tsx";
-import { browserVersionWatch } from "./version.ts";
+import { browserVersionWatch, STUCK_MESSAGE } from "./version.ts";
 import { WorkflowPage } from "./workflow-page.tsx";
 
 /** The tab title without the count, on Home. */
@@ -249,17 +249,20 @@ function useFeed(): {
   revision: number;
   retry: () => void;
   restart: () => void;
+  /** Reloading didn't bring a page the engine takes (§4.6). */
+  stuck: boolean;
 } {
   const [feed, setFeed] = useState<FeedState>({ status: "connecting", retryAt: null });
+  const [stuck, setStuck] = useState(false);
   const [revision, setRevision] = useState(0);
   const live = useRef<ReturnType<typeof browserFeed> | null>(null);
   useEffect(() => {
     // A page left open across an engine update reloads itself (§4.6).
-    const version = browserVersionWatch();
+    const version = browserVersionWatch(() => setStuck(true));
     const client = browserFeed({
       onChange: () => setRevision((r) => r + 1),
       onState: setFeed,
-      onConnected: (first) => void version.connected(first),
+      onConnected: () => void version.connected(),
       onContractMismatch: () => version.mismatch(),
     });
     live.current = client;
@@ -282,7 +285,7 @@ function useFeed(): {
   }, []);
   const retry = useCallback(() => live.current?.retry(), []);
   const restart = useCallback(() => live.current?.restart(), []);
-  return { feed, revision, retry, restart };
+  return { feed, revision, retry, restart, stuck };
 }
 
 /** A clock for ages and next runs. */
@@ -381,7 +384,7 @@ function Board({
   signOut: () => Promise<void>;
 }) {
   const [route, navigate] = useRoute();
-  const { feed, revision, retry, restart } = useFeed();
+  const { feed, revision, retry, restart, stuck } = useFeed();
   const now = useNow();
   const [toasts, setToasts] = useState<Notice[]>([]);
   const newItems = useRef(new NewItems());
@@ -454,7 +457,7 @@ function Board({
         switchTo={(slug) => switchTo(route, slug)}
         navigate={navigate}
       />
-      <ConnectionBar feed={feed} retry={retry} />
+      <ConnectionBar feed={feed} retry={retry} stuck={stuck} />
       {/* A page that fails to draw says so; the bar, toasts and other pages stay. */}
       <Boundary reset={route} fallback={() => <PageFailed />}>
         {route.page === "agent" ? (
@@ -558,7 +561,22 @@ function NotHere() {
 }
 
 /** The thin bar that says the connection dropped (§3.4); nothing while live. */
-function ConnectionBar({ feed, retry }: { feed: FeedState; retry: () => void }) {
+function ConnectionBar({
+  feed,
+  retry,
+  stuck,
+}: {
+  feed: FeedState;
+  retry: () => void;
+  stuck: boolean;
+}) {
+  if (stuck) {
+    return (
+      <div class="connection offline" role="alert" data-testid="connection">
+        <span>{STUCK_MESSAGE}</span>
+      </div>
+    );
+  }
   if (feed.status === "live" || feed.status === "ended" || feed.status === "connecting") {
     return null;
   }
