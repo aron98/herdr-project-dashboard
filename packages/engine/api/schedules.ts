@@ -5,7 +5,10 @@
  */
 import {
   DEFAULT_SCHEDULE_ENABLED,
+  type GlobalConfig,
+  isBuiltinPermissionSet,
   type Project,
+  requestableSets,
   type Schedule,
   ScheduleSchema,
   type ScheduleView,
@@ -47,7 +50,12 @@ export function scheduleRoutes(router: Router, context: ApiContext): void {
     const p = projectOr404(store, params.slug);
     const body = await readObject(request);
     const candidate = { body: "", ...withoutNulls(body) };
-    const schedule = checkSchedule(projectOr404(store, p.slug), candidate, timeZone());
+    const schedule = checkSchedule(
+      projectOr404(store, p.slug),
+      candidate,
+      timeZone(),
+      store.global,
+    );
     const created = await store.createSchedule(p.slug, schedule, "human");
     await settle();
     return json({ schedule: view(created) }, 201);
@@ -66,7 +74,13 @@ export function scheduleRoutes(router: Router, context: ApiContext): void {
       p.slug,
       id,
       (current) =>
-        checkSchedule(projectOr404(store, p.slug), mergePatch(current, patch), timeZone()),
+        checkSchedule(
+          projectOr404(store, p.slug),
+          mergePatch(current, patch),
+          timeZone(),
+          store.global,
+          current,
+        ),
       "human",
     );
     await settle();
@@ -85,9 +99,17 @@ export function scheduleRoutes(router: Router, context: ApiContext): void {
 /**
  * Validates a new or changed schedule (§5.5): its fields and template, its
  * cron in its time zone, and that `spawn_into` is a state of the project's
- * workflow.
+ * workflow. The template's `permissions` are asked for by the schedule
+ * (§7.12): a set it adds must be one `global` defines, never `default` or
+ * `readonly` (400 `unknown_permission_set`); one it already asked for stays.
  */
-export function checkSchedule(project: Project, candidate: unknown, hostZone: string): Schedule {
+export function checkSchedule(
+  project: Project,
+  candidate: unknown,
+  hostZone: string,
+  global: Pick<GlobalConfig, "permissions"> | undefined,
+  previous?: Schedule,
+): Schedule {
   const parsed = ScheduleSchema.safeParse(candidate);
   if (!parsed.success) {
     throw invalid(
@@ -109,6 +131,23 @@ export function checkSchedule(project: Project, candidate: unknown, hostZone: st
     });
   }
   if (problems.length > 0) throw invalid("the schedule is invalid", problems);
+  const before = new Set(previous?.template.permissions ?? []);
+  const defined = new Set(requestableSets(global));
+  const unknown = (schedule.template.permissions ?? []).filter(
+    (set) => !before.has(set) && !defined.has(set),
+  );
+  if (unknown.length > 0) {
+    const builtin = unknown.filter(isBuiltinPermissionSet);
+    throw badRequest(
+      "unknown_permission_set",
+      `unknown permission set${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}: a schedule can only ask for sets config.toml defines (spec §7.12)${
+        builtin.length > 0
+          ? `; ${builtin.join(", ")} ${builtin.length === 1 ? "is" : "are"} built in, and every run gets what it needs of them`
+          : ""
+      }`,
+      { sets: unknown, defined: [...defined] },
+    );
+  }
   return schedule;
 }
 

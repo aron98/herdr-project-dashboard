@@ -106,7 +106,7 @@ describe("built-in templates", () => {
     );
   });
 
-  test("the planner's draft example parses as a draft submission and uses every field", () => {
+  test("the planner's draft example parses as a draft submission and uses every field but permissions", () => {
     const example = jsonExample(BUILTIN_TEMPLATES.plan);
     const parsed = DraftSubmissionSchema.safeParse(example);
     expect(parsed.error).toBeUndefined();
@@ -118,7 +118,10 @@ describe("built-in templates", () => {
       }
     };
     walk((example as { tickets: Record<string, unknown>[] }).tickets);
-    expect([...used].sort()).toEqual(draftTicketFields());
+    // A set the example asked for might not be defined on the board, and a
+    // planner that copied it would be refused: the field list gives its shape.
+    expect(used.has("permissions")).toBe(false);
+    expect([...used, "permissions"].sort()).toEqual(draftTicketFields());
   });
 
   test("the planner's field list names exactly the schema's fields", () => {

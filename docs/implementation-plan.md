@@ -631,13 +631,15 @@ confirmation of spec §12.5 and the parity table), so it starts after both.
   (`POST /v1/tickets/:key/permissions/approve` and `refuse`, `board
   permissions approve | refuse`), grants kept in `runtime/grants.json` until
   their run starts, cancelled only by an added request (removing a set keeps
-  the grant for the rest); requests from discovered tickets, drafts and
-  `board permissions request` through `board-bridge` (its sixth operation),
+  the grant for the rest); `board permissions request` through
+  `board-bridge` (its sixth operation; discovered tickets' and drafts' sets
+  are asked for in M16.2, D130),
   which ends the run and continues it after approval with `{{elevation}}`,
   added with `{{permissions}}` to the template placeholders and the
   built-in templates;
-  the inbox, ticket dialog, Runs tab and settings in the mods and the web
-  board; the parity test's rows (M16.3).
+  the inbox, ticket dialog, Runs tab, settings and the draft view (the sets
+  a proposed ticket asks for, which the person may drop) in the mods and the
+  web board; the parity test's rows (M16.3).
 - Enforcement: the run's omac sandbox profile written from its granted sets
   and passed with `omac-herdr start --sandbox-profile` (contributed to
   omac-herdr, spec Q8), opening only `objects/`, the ticket branch's ref,

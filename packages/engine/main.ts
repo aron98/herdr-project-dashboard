@@ -102,7 +102,7 @@ export interface EngineOptions {
   /** Milliseconds between node checks (§4.3); 30 s by default. */
   nodeCheckInterval?: number;
   /** Options for the store, for tests (commit interval, watching). */
-  store?: Pick<StoreOptions, "commitInterval" | "watch" | "watchDebounce">;
+  store?: Pick<StoreOptions, "commitInterval" | "watch" | "watchDebounce" | "dataFormat">;
   /** The clock; the real one by default. */
   now?: () => Date;
   /** Tracker timings, for tests (stop grace, reconnect delay). */
@@ -253,6 +253,9 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     url = server.url;
     // Only once the server is up: a refused bind starts no checks.
     nodes.start(options.nodeCheckInterval);
+    // Projects that run unsandboxed while sets are configured (§7.12).
+    const warn = options.onWarning ?? ((message: string) => console.warn(message));
+    for (const warning of store.permissionWarnings()) warn(`warning: ${warning.message}`);
     const started = nodes;
     const watched = settings;
     // Runs left from before are reconciled before new ones start (§7.8).

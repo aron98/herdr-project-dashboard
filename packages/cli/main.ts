@@ -30,6 +30,7 @@ import { NODES_USAGE, nodesCommand } from "./commands/nodes.ts";
 import { ADD_USAGE } from "./commands/nodes-add.ts";
 import { CHECK_USAGE } from "./commands/nodes-check.ts";
 import { SETUP_USAGE } from "./commands/nodes-setup.ts";
+import { PERMISSIONS_USAGE, permissionsCommand } from "./commands/permissions.ts";
 import { REVIEW_USAGE, reviewCommand } from "./commands/review.ts";
 import { RUN_USAGE, runCommand } from "./commands/run.ts";
 import { SCHEDULE_USAGE, scheduleCommand } from "./commands/schedule.ts";
@@ -64,6 +65,7 @@ Commands:
   nodes setup --on <host>    Put board on a worker; check what its runs need
   review submit <KEY> --file …  Submit a review (a review run's agent)
   mods install | uninstall   Put the board's mods into the Herdr app; take them out
+  permissions                The permission sets: what each adds, who pre-approves it
   token rotate               Replace the human token; end every web session
 
 Every command takes --json to print the engine's answer as JSON.
@@ -94,6 +96,7 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   mods: modsCommand,
   token: tokenCommand,
   setup: setupCommand,
+  permissions: permissionsCommand,
 };
 
 /**
@@ -153,6 +156,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   review: { usage: REVIEW_USAGE, subcommands: subs(["submit"], REVIEW_USAGE) },
   mods: { usage: MODS_USAGE, subcommands: subs(["install", "uninstall"], MODS_USAGE) },
   token: { usage: TOKEN_USAGE, subcommands: subs(["rotate"], TOKEN_USAGE) },
+  permissions: { usage: PERMISSIONS_USAGE, bare: true },
 };
 
 /** The usage of `board <name> [sub]`: the subcommand's if it has one, else the command's. */

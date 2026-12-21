@@ -29,6 +29,7 @@ import {
   type Project,
   type ProjectConfig,
   ProjectConfigSchema,
+  projectPermissionProblems,
   type Review,
   ReviewSchema,
   type Run,
@@ -52,6 +53,7 @@ import { type Author, History } from "./commits.ts";
 import { enteredTimes, type StatusChange, statusHistory } from "./history.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
 import {
+  DATA_FORMAT_FILE,
   DataFolder,
   DRAFTS_DIR,
   GITIGNORE_LINES,
@@ -73,6 +75,12 @@ import {
   type StoreProblem,
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
+import {
+  DATA_FORMAT,
+  type DataFormatOptions,
+  type MigrationResult,
+  migrateDataFolder,
+} from "./migrate.ts";
 import { PrRecords } from "./prs.ts";
 import {
   byTicketAndNumber,
@@ -124,6 +132,8 @@ export interface StoreOptions extends LoadOptions {
   onRemapped?: ((store: Store, now: Date) => void | Promise<void>) | undefined;
   /** The clock for moves the store makes by itself (after hand edits); the real one by default. */
   now?: (() => Date) | undefined;
+  /** The data format's migrations (§4.6); the engine's own by default. Tests pass their own. */
+  dataFormat?: DataFormatOptions | undefined;
 }
 
 const DEFAULT_COMMIT_INTERVAL = "30s";
@@ -336,6 +346,8 @@ export class Store {
     const lock = acquireEngineLock(folder.lock);
     let store: Store | undefined;
     let historyOpened: History | undefined;
+    // Hand edits committed before the store exists (§4.6), looked at once it does.
+    const manualBeforeOpen: string[] = [];
     try {
       await mkdir(folder.projects, { recursive: true });
       await removeTempFiles(folder.root);
@@ -346,13 +358,26 @@ export class Store {
         root: folder.root,
         interval,
         // Changes git found that nobody recorded: hand edits the watcher missed.
-        onManual: (paths) =>
-          store?.processEdits(paths.map((p) => resolve(folder.root, p))).catch(() => {}),
+        onManual: (paths) => {
+          if (!store) {
+            manualBeforeOpen.push(...paths);
+            return;
+          }
+          return store.processEdits(paths.map((p) => resolve(folder.root, p))).catch(() => {});
+        },
       });
       historyOpened = history;
       if (await ensureGitignore(folder)) {
         history.record({ path: ".gitignore", author: "system" });
       }
+      // Before anything is read: the files may change format (§4.6). What
+      // changed while the engine was stopped is committed first, as `manual`.
+      const migration = await migrateDataFolder(folder, options.dataFormat, {
+        commitPending: async () => {
+          await history.flush();
+        },
+      });
+      if (migration.created) history.record({ path: DATA_FORMAT_FILE, author: "system" });
       const { projects, problems } = await loadProjects(folder, options);
       const report = (p: StoreProblem) => problems.push(p);
       const entered = await loadEnteredFile(folder, report);
@@ -368,6 +393,7 @@ export class Store {
       });
       const inbox = await loadInboxFile(folder, report);
       store = new Store(folder, lock, history, projects, records, runs, inbox, options, entered);
+      store.migration = migration;
       const opened = store;
       // A change of a ticket's pull request is a change of its project's ticket (§8.5).
       store.prs = await PrRecords.load(folder.prs, (project, key) =>
@@ -375,6 +401,11 @@ export class Store {
       );
       for (const p of problems) store.addProblem(p);
       for (const loaded of projects.values()) store.learn(loaded.texts);
+      if (manualBeforeOpen.length > 0) {
+        await store
+          .processEdits(manualBeforeOpen.map((p) => resolve(folder.root, p)))
+          .catch(() => {});
+      }
       // Commit whatever changed while the engine wasn't running, as `manual`.
       history.schedule();
       if (options.watch ?? true) {
@@ -413,6 +444,12 @@ export class Store {
     return this.folder.root;
   }
 
+  /**
+   * What the start-up check of the data format did (§4.6): the format the
+   * folder was at and is at now, and the commit before the first step if one ran.
+   */
+  migration: MigrationResult = { from: DATA_FORMAT, to: DATA_FORMAT, kept: [] };
+
   /** The global config (§12.1) in use: the one the store was opened with, or the last applied. */
   get global(): GlobalConfig | undefined {
     return this.loadOptions.global;
@@ -450,6 +487,30 @@ export class Store {
       }
     }
     return problems;
+  }
+
+  /**
+   * The problems the projects' permission sets would have with `global`
+   * (§7.12): a pre-approved set removed or given keys the project can't
+   * pre-approve, a profile left without a sandbox, a `read` or `write`
+   * entry that opens a project's clone. Empty when every project stays valid.
+   */
+  permissionProblemsWith(global: GlobalConfig): WriteProblem[] {
+    const problems: WriteProblem[] = [];
+    for (const loaded of this.loaded.values()) {
+      const { slug } = loaded.project;
+      for (const p of projectPermissionProblems(slug, loaded.project, global).errors) {
+        problems.push({ message: `project ${slug}: ${p.field ? `${p.field}: ` : ""}${p.message}` });
+      }
+    }
+    return problems;
+  }
+
+  /** The warnings of the projects' permission sets (§7.12): those that run unsandboxed. */
+  permissionWarnings(global: GlobalConfig | undefined = this.loadOptions.global): WriteProblem[] {
+    return this.projects().flatMap(
+      (project) => projectPermissionProblems(project.slug, project, global).warnings,
+    );
   }
 
   /** The text of a project's `project.toml` and `workflow.toml` as last read or written. */
@@ -1193,6 +1254,20 @@ export class Store {
       const { slug: _, workflow: __, ...settings } = this.get(slug).project;
       const text = serialiseWorkflowFile(file);
       const workflow = this.checkWorkflow(settings, text);
+      // A workflow's effects decide which profiles run the project's code, so a
+      // write can leave it unsandboxed and break a pre-approval (§7.12, D130).
+      const permissions = projectPermissionProblems(
+        slug,
+        { ...settings, workflow },
+        this.loadOptions.global,
+      );
+      if (permissions.errors.length > 0) {
+        throw new StoreValidationError(
+          "invalid_workflow",
+          "the project's permission sets can't be used with this workflow",
+          permissions.errors,
+        );
+      }
       // The workflow names the profiles that implement and review (§7.11).
       this.checkPoolProfiles(settings, workflow);
       const wrong = checkChosenMoves(picked, workflow);
@@ -1597,6 +1672,18 @@ export class Store {
       );
     }
     const workflow = this.checkWorkflow(parsed.data, workflowText ?? null);
+    const permissions = projectPermissionProblems(
+      slug,
+      { ...parsed.data, workflow },
+      this.loadOptions.global,
+    );
+    if (permissions.errors.length > 0) {
+      throw new StoreValidationError(
+        "invalid_settings",
+        "the project's permission sets are invalid",
+        permissions.errors,
+      );
+    }
     this.checkPoolProfiles(parsed.data, workflow);
     return parsed.data;
   }

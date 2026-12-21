@@ -31,6 +31,7 @@ export const TICKET_FRONT_MATTER_ORDER: FieldOrder = {
     ...TICKET_FIELD_ORDER.slice(2),
     "schedule",
     "discovered_from",
+    "permissions",
     "external",
     "created",
     "updated",

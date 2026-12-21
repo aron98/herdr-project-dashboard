@@ -403,3 +403,8 @@ test("the tracker tells when the runs left from before are reconciled", async ()
   await never.stop();
   await never.reconciled();
 });
+
+// M16.3: restartRun doesn't ask permissionWait yet, so a restart of a ticket
+// that asks for a set needing sign-off starts without it. §7.12 says the set
+// is approved first (the `elevation` item's restart), never dropped silently.
+test.todo("a restart waits for the sign-off of a set its ticket asks for (§7.12, M16.3)");
