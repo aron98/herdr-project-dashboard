@@ -26,6 +26,7 @@ import {
   UnknownScheduleError,
   UnknownTicketError,
 } from "../store/store.ts";
+import { accountRoutes } from "./accounts.ts";
 import {
   type AttachLogger,
   type AttachSocket,
@@ -224,6 +225,7 @@ export function apiRouter(context: ApiContext): Router {
   writeRoutes(router, context);
   scheduleRoutes(router, context);
   nodesRoutes(router, context);
+  accountRoutes(router, context);
   forgeRoutes(router, context);
   settingsRoutes(router, context);
   runRoutes(router, context);
