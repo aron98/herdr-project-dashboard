@@ -102,6 +102,12 @@ export const SyncRecordSchema = z.strictObject({
     import: z.enum(SYNC_IMPORTS),
     into: IdSchema,
     done: z.boolean(),
+    /**
+     * The issues its first import made tickets of so far, so a link that
+     * goes on after a failure or a restart still gives them their
+     * relationships (§14.6).
+     */
+    imported: z.array(z.int().positive()).optional(),
   }),
   /** The poll's cursor: the newest `updated_at` read, less a minute (§14.6). */
   cursor: DateTimeSchema.nullable(),

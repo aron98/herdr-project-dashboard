@@ -39,8 +39,11 @@ export interface FakeRepo {
    * Administration (read).
    */
   protection: Record<string, Record<string, unknown>>;
-  /** Whether it is private; a public one's issues are public (§14.1). */
-  private: boolean;
+  /**
+   * Whether it is private; a public one's issues are public (§14.1).
+   * `undefined` answers without the field.
+   */
+  private: boolean | undefined;
   /** Its owner's kind: a person (`User`) or an `Organization`. */
   ownerType: "User" | "Organization";
   /** Its organization's issue types, by name (§14.3); none for a person's. */
@@ -468,8 +471,9 @@ export class FakeGitHub {
           full_name: fullName,
           default_branch: repo.default_branch,
           allow_auto_merge: repo.allow_auto_merge,
-          private: repo.private,
-          visibility: repo.private ? "private" : "public",
+          ...(repo.private !== undefined
+            ? { private: repo.private, visibility: repo.private ? "private" : "public" }
+            : {}),
           owner: { login: repo.owner, type: repo.ownerType },
         });
       }

@@ -135,7 +135,9 @@ export class GitHubIssues {
       issueTypes = (data.repository?.issueTypes?.nodes ?? []).map((n) => n.name);
     }
     return {
-      private: repo.private !== false,
+      // Only a repository GitHub says is private counts as one: the public one's
+      // confirmation (§14.1) never fails open.
+      private: repo.private === true,
       owner: repo.owner?.login ?? this.repo.owner,
       ownerType,
       issueTypes,

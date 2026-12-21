@@ -6,8 +6,10 @@
  * ticket that has none and then sets their relationships.
  *
  * Every step is safe to run again: a ticket made from an issue gets its
- * `external` at once, and an exported issue carries the App's hidden line,
- * so a link cut short (an error, a restart) matches what it already did.
+ * `external` at once and the record lists its issue as imported, and an
+ * exported issue carries the App's hidden line, so a link cut short (an
+ * error, a restart) matches what it already did, and still gives the
+ * tickets it imported their relationships.
  */
 import {
   type BoardBase,
@@ -79,6 +81,11 @@ export interface LinkPlan {
   matched: Map<string, number>;
   /** Issues that become tickets, in number order. */
   imports: number[];
+  /**
+   * Issues this link imported before it was cut short (matched now by
+   * `external`), in number order: they get their relationships as `imports` do.
+   */
+  resumed: number[];
   /** Tickets that become issues, in key order. */
   exports: string[];
   refused: RefusedMatch[];
@@ -145,13 +152,17 @@ export class LinkCancelled extends Error {
 
 // ── The plan ─────────────────────────────────────────────────────────────────
 
-/** Works out what linking does, reading the repository's issues (§14.6). */
+/**
+ * Works out what linking does, reading the repository's issues (§14.6).
+ * `resumed` are the issues the link imported before it was cut short.
+ */
 export async function planLink(
   store: Store,
   project: Project,
   issues: GitHubIssues,
   settings: LinkSettings,
   target: LinkTarget,
+  resumed: ReadonlySet<number> = new Set(),
 ): Promise<LinkPlan> {
   const ours = oursMatcher(settings.sync.people, target.appSlug);
   const listed = await issues.list("all");
@@ -210,6 +221,10 @@ export async function planLink(
     }
   }
 
+  // Every matched issue's relationships, to list what it has that its ticket lacks.
+  await fetchDetails(matchedIssues);
+  const resumedList = [...matchedIssues].filter((n) => resumed.has(n)).sort((a, b) => a - b);
+
   // The issues to import: open ones (or all), and closed ones their relationships reach.
   const free = (n: number) => byNumber.has(n) && !matchedIssues.has(n) && !refusedIssues.has(n);
   const imports = new Set<number>();
@@ -219,7 +234,7 @@ export async function planLink(
         imports.add(issue.number);
       }
     }
-    let added = [...imports];
+    let added = [...imports, ...resumedList];
     while (added.length > 0) {
       await fetchDetails(added);
       const next: number[] = [];
@@ -240,10 +255,13 @@ export async function planLink(
     }
   }
   const importList = [...imports].sort((a, b) => a - b);
+  // The issues whose tickets are this link's: GitHub's relationships are theirs.
+  const fromLink = [...importList, ...resumedList];
+  const ofLink = new Set(fromLink);
 
   // What each issue gives its ticket, and the relationships (§14.3).
   const taken = new Map<number, TakenFields>();
-  for (const n of importList) {
+  for (const n of fromLink) {
     const d = details.get(n);
     taken.set(
       n,
@@ -254,7 +272,7 @@ export async function planLink(
       ),
     );
   }
-  const nodes: RelationNode[] = importList.map((n) => {
+  const nodes: RelationNode[] = fromLink.map((n) => {
     const d = details.get(n);
     const inSet = (r: { repo: string; number: number } | null | undefined) =>
       r != null &&
@@ -268,13 +286,14 @@ export async function planLink(
     };
   });
   for (const [key, n] of matched) {
+    if (ofLink.has(n)) continue;
     const ticket = tickets.find((t) => t.key === key) as Ticket;
     nodes.push({ number: n, type: ticket.type, parent: null, blockedBy: [] });
   }
   const relations = resolveRelations(nodes);
 
   const outside = new Map<number, string[]>();
-  for (const n of importList) {
+  for (const n of fromLink) {
     const d = details.get(n);
     const urls = [d?.parent, ...(d?.blockedBy ?? []), ...(d?.subIssues ?? [])]
       .filter((r) => r != null && !sameRepoName(r.repo, target.repo))
@@ -306,6 +325,7 @@ export async function planLink(
     details,
     matched,
     imports: importList,
+    resumed: resumedList,
     exports,
     refused,
     relations,
@@ -408,12 +428,19 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
   const check = () => {
     if (options.cancelled?.()) throw new LinkCancelled();
   };
-  const plan = await planLink(store, project, issues, settings, target);
+  const plan = await planLink(
+    store,
+    project,
+    issues,
+    settings,
+    target,
+    new Set(record.link.imported ?? []),
+  );
   check();
   const progress: LinkProgress = {
-    imported: 0,
+    imported: plan.resumed.length,
     exported: 0,
-    total: plan.imports.length + plan.exports.length,
+    total: plan.resumed.length + plan.imports.length + plan.exports.length,
   };
   options.progress?.({ ...progress });
   record.refused = plan.refused;
@@ -424,7 +451,9 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     [...plan.issues.values()].map((i) => [i.number, i.node_id]),
   );
 
-  // Matched tickets: their `external`, and a base as after a lost one (§14.5).
+  // Matched tickets: their `external`, and a base as after a lost one (§14.5);
+  // one this link imported before it was cut short keeps an imported one's.
+  const resumed = new Set(plan.resumed);
   for (const [key, n] of plan.matched) {
     check();
     let issue = plan.issues.get(n) as RestIssue;
@@ -433,7 +462,9 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     if (splitHiddenLine(issue.body).key !== key) {
       issue = await issues.update(n, { body: withHiddenLine(issue.body ?? "", key) });
     }
-    record.tickets[key] = matchedBase(project, settings, target, plan, ticket, issue, keyOf, now);
+    record.tickets[key] = resumed.has(n)
+      ? (record.tickets[key] ?? importedBase(project, target, plan, ticket, issue, now))
+      : matchedBase(project, settings, target, plan, ticket, issue, keyOf, now);
   }
   await options.save(record);
 
@@ -464,6 +495,9 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
       author,
     );
     keyOf.set(n, ticket.key);
+    // Recorded before anything else, so a link that goes on still gives it its relationships.
+    record.link.imported = [...(record.link.imported ?? []), n];
+    await options.save(record);
     // The only change the import makes on GitHub: the issue's hidden line.
     const written = await issues.update(n, { body: withHiddenLine(issue.body ?? "", ticket.key) });
     record.tickets[ticket.key] = importedBase(project, target, plan, ticket, written, now);
@@ -472,8 +506,10 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     options.progress?.({ ...progress });
   }
 
-  // The relationships GitHub gave, once every issue is in (§14.6).
-  for (const n of plan.imports) {
+  // The relationships GitHub gave, once every issue is in (§14.6), those of
+  // issues imported before the link was cut short included.
+  const fromLink = [...plan.resumed, ...plan.imports];
+  for (const n of fromLink) {
     const key = keyOf.get(n) as string;
     const parentIssue = plan.relations.parent.get(n);
     const parent = parentIssue !== undefined ? keyOf.get(parentIssue) : undefined;
@@ -500,7 +536,7 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
       base.board.depends_on = [...(updated.depends_on ?? [])];
     }
   }
-  if (plan.imports.length > 0) await options.save(record);
+  if (fromLink.length > 0) await options.save(record);
 
   // The first export (§14.6), in key order, creates at least a second apart.
   const created: string[] = [];
@@ -739,6 +775,17 @@ function matchedBase(
         base.github.parent = d.parent.number;
         base.left.push("parent");
       } else base.outside.push(`https://github.com/${d.parent.repo}/issues/${d.parent.number}`);
+    }
+    const blockers = d.blockedBy.filter((r) => sameRepoName(r.repo, target.repo));
+    const has = new Set(ticket.depends_on ?? []);
+    if (blockers.some((r) => !has.has(keyOf.get(r.number) ?? ""))) {
+      base.github.depends_on = blockers.map((r) => r.number);
+      base.left.push("depends_on");
+    }
+    for (const r of d.blockedBy) {
+      if (!sameRepoName(r.repo, target.repo)) {
+        base.outside.push(`https://github.com/${r.repo}/issues/${r.number}`);
+      }
     }
   }
   return base;

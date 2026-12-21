@@ -144,7 +144,15 @@ export class SyncService {
   async start(): Promise<void> {
     this.unsubscribe ??= this.options.store.changes.subscribe((change) => {
       if (change.kind === "project" && "project" in change) {
-        this.reconcile(String(change.project));
+        const slug = String(change.project);
+        this.reconcile(slug);
+        // A link that waits on another project (its repository taken) may go on now.
+        for (const p of this.options.store.projects()) {
+          if (p.slug !== slug && p.sync && !this.cache.has(p.slug)) {
+            const job = this.jobs.get(p.slug);
+            if (job?.state === "failing" && !job.running) this.reconcile(p.slug);
+          }
+        }
       }
     });
     for (const project of this.options.store.projects()) {
@@ -276,56 +284,12 @@ export class SyncService {
         `${slug} is already linked to ${fullSync(project).repo}: unlink it first`,
       );
     }
-    const repo = request.settings.repo ?? defaultRepo(project);
-    if (repo === undefined) {
-      throw invalidSettings(
-        "repo",
-        "name the repository, owner/name on github.com: the project's repo isn't on github.com",
-      );
-    }
-    const parsed = SyncConfigSchema.safeParse({ ...request.settings, repo });
-    if (!parsed.success) {
-      throw badRequest("invalid_settings", "the sync settings are invalid", {
-        problems: parsed.error.issues.map((i) => ({
-          field: ["sync", ...i.path.map(String)].join("."),
-          message: i.message,
-        })),
-      });
-    }
-    const other = this.options.store
-      .projects()
-      .find(
-        (p) => p.slug !== slug && p.sync && fullSync(p).repo.toLowerCase() === repo.toLowerCase(),
-      );
-    if (other) {
-      throw new ApiError(
-        409,
-        "sync_repo_taken",
-        `${repo} is linked to ${other.slug}: a repository is linked to one project at most`,
-        { project: other.slug },
-      );
-    }
-    const into = request.into ?? discoveryState(project.workflow);
-    const todo = project.workflow.states.filter((s) => s.category === "todo").map((s) => s.id);
-    if (into === undefined || !todo.includes(into)) {
-      throw invalidSettings(
-        "into",
-        `must be one of the workflow's todo states: ${todo.join(", ")}`,
-      );
-    }
-
-    const { issues, target, owner, ownerType, isPrivate } = await this.reach(parsed.data, project);
-    let people = parsed.data.people;
-    if (people === undefined) {
-      if (ownerType === "Organization") {
-        throw invalidSettings(
-          "people",
-          `${repo} belongs to the organization ${owner}: name your own GitHub logins in people`,
-        );
-      }
-      people = [owner];
-    }
-    const sync = withDefaults(parsed.data, repo, people);
+    const { repo, into, issues, target, isPrivate, people, written } = await this.checkLink(
+      project,
+      request.settings,
+      request.into,
+    );
+    const sync = withDefaults(written, repo, people);
     const settings: LinkSettings = { sync, import: request.import, into };
     if (request.dryRun) {
       const plan = await planLink(this.options.store, project, issues, settings, target).catch(
@@ -354,8 +318,6 @@ export class SyncService {
         { settings: unconfirmed },
       );
     }
-    const written: SyncConfig = { ...parsed.data, repo };
-    if (request.settings.people === undefined) written.people = people;
     await this.options.store.writeProjectSettings(
       slug,
       (current) => {
@@ -384,6 +346,91 @@ export class SyncService {
     delete job.retryAt;
     this.launch(slug);
     return { sync: this.status(slug) };
+  }
+
+  /**
+   * The checks of every way of linking (§14.1, §12.5), `board sync link`,
+   * a settings `PATCH` that adds `[sync]` and a hand edit alike: the
+   * settings, the one-repository rule, the state imports go into, the App's
+   * access, and `people`, which is the owner's login by default and must be
+   * named for an organization's repository. `written` is the `[sync]` to
+   * write, with `repo` and `people` filled in.
+   */
+  private async checkLink(
+    project: Project,
+    given: SyncConfig,
+    into: string | undefined,
+  ): Promise<{
+    repo: string;
+    into: string;
+    issues: GitHubIssues;
+    target: LinkTarget;
+    isPrivate: boolean;
+    people: string[];
+    written: SyncConfig;
+  }> {
+    const slug = project.slug;
+    const repo = given.repo ?? defaultRepo(project);
+    if (repo === undefined) {
+      throw invalidSettings(
+        "repo",
+        "name the repository, owner/name on github.com: the project's repo isn't on github.com",
+      );
+    }
+    const parsed = SyncConfigSchema.safeParse({ ...given, repo });
+    if (!parsed.success) {
+      throw badRequest("invalid_settings", "the sync settings are invalid", {
+        problems: parsed.error.issues.map((i) => ({
+          field: ["sync", ...i.path.map(String)].join("."),
+          message: i.message,
+        })),
+      });
+    }
+    const other = this.options.store
+      .projects()
+      .find(
+        (p) => p.slug !== slug && p.sync && fullSync(p).repo.toLowerCase() === repo.toLowerCase(),
+      );
+    if (other) {
+      throw new ApiError(
+        409,
+        "sync_repo_taken",
+        `${repo} is linked to ${other.slug}: a repository is linked to one project at most`,
+        { project: other.slug },
+      );
+    }
+    const state = into ?? discoveryState(project.workflow);
+    const todo = project.workflow.states.filter((s) => s.category === "todo").map((s) => s.id);
+    if (state === undefined || !todo.includes(state)) {
+      throw invalidSettings(
+        "into",
+        `must be one of the workflow's todo states: ${todo.join(", ")}`,
+      );
+    }
+    const { issues, target, owner, ownerType, isPrivate } = await this.reach(parsed.data, project);
+    let people = parsed.data.people;
+    if (people === undefined) {
+      if (ownerType === "Organization") {
+        throw invalidSettings(
+          "people",
+          `${repo} belongs to the organization ${owner}: name your own GitHub logins in people`,
+        );
+      }
+      people = [owner];
+    }
+    const written: SyncConfig = { ...parsed.data, repo, people };
+    return { repo, into: state, issues, target, isPrivate, people, written };
+  }
+
+  /**
+   * A settings `PATCH` that adds `[sync]` links as `board sync link` does
+   * (§12.5): the same checks, refused with the same errors, before anything
+   * is written. Answers the `[sync]` to write, `people` filled in. Its
+   * confirmation is the `PATCH`'s own (`sync.repo`, `sync.people`).
+   */
+  async checkSettingsLink(slug: string, sync: SyncConfig): Promise<SyncConfig> {
+    const project = this.projectOr404(slug);
+    return (await this.checkLink(project, sync, undefined)).written;
   }
 
   /**
@@ -431,7 +478,12 @@ export class SyncService {
       .catch((error) => {
         const job = this.jobFor(slug);
         job.state = "failing";
-        job.error = error instanceof Error ? error.message : String(error);
+        job.error =
+          error instanceof ApiError
+            ? `${error.message} (${error.code})`
+            : error instanceof Error
+              ? error.message
+              : String(error);
       })
       .finally(() => {
         if (this.reconciling.get(slug) === next) this.reconciling.delete(slug);
@@ -465,12 +517,39 @@ export class SyncService {
       return;
     }
     if (job?.running) return;
-    // [sync] added: linked, as `board sync link` does, with its defaults (§12.5).
+    // [sync] added: linked, as `board sync link` does, with its defaults and
+    // its checks (§12.5). One that fails them (a repository another project
+    // uses, an organization's without people, the App's access) waits,
+    // failing with why, and imports nothing.
     let record = await this.records.read(slug);
     if (!record) {
-      const into = discoveryState(project.workflow);
-      if (into === undefined)
-        throw new Error(`${slug}'s workflow has no todo state to import into`);
+      const checked = await this.checkLink(project, project.sync, undefined);
+      if (project.sync.people === undefined) {
+        // The owner's login, written as `board sync link` writes it.
+        this.busy.add(slug);
+        try {
+          await this.options.store.writeProjectSettings(
+            slug,
+            (current) =>
+              current.sync && current.sync.people === undefined
+                ? ({
+                    ...current,
+                    sync: { ...current.sync, people: checked.people },
+                  } as ProjectConfig)
+                : current,
+            "human",
+          );
+        } finally {
+          this.busy.delete(slug);
+        }
+      }
+      const into = checked.into;
+      const waiting = this.jobs.get(slug);
+      if (waiting && !waiting.running) {
+        waiting.failures = 0;
+        delete waiting.error;
+        delete waiting.retryAt;
+      }
       record = {
         version: 1,
         repo,
