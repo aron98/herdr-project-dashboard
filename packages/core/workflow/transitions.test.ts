@@ -580,6 +580,64 @@ describe("canTransition: guards", () => {
     expect(viaTransition("pr_closed", {}, {}).allowed).toBe(false);
   });
 
+  test("pr_fix_needed: a fix request made after the ticket entered its state", () => {
+    const facts = (fixAt: string | null) => ({
+      integration: {
+        pr: true,
+        mergedAt: null,
+        closedAt: null,
+        enteredAt: "2026-12-05T08:00:00Z",
+        fixAt,
+      },
+    });
+    expect(viaTransition("pr_fix_needed", {}, facts("2026-12-05T09:00:00Z")).allowed).toBe(true);
+    expect(reasons(viaTransition("pr_fix_needed", {}, facts("2026-12-05T07:00:00Z")))).toEqual([
+      {
+        code: "guard_failed",
+        guard: "pr_fix_needed",
+        message: "its pull request's latest fix request came before the ticket entered its state",
+      },
+    ]);
+    expect(reasons(viaTransition("pr_fix_needed", {}, facts(null)))).toEqual([
+      {
+        code: "guard_failed",
+        guard: "pr_fix_needed",
+        message: "its pull request asked for no fix",
+      },
+    ]);
+    expect(viaTransition("pr_fix_needed", {}, {}).allowed).toBe(false);
+  });
+
+  test("pr_fix_exhausted: can't merge, with max_fix_runs fix requests since the decision", () => {
+    const facts = (unmergeable: boolean, fixesSinceDecision: number) => ({
+      integration: {
+        pr: true,
+        mergedAt: null,
+        closedAt: null,
+        enteredAt: "2026-12-05T08:00:00Z",
+        unmergeable,
+        fixesSinceDecision,
+        maxFixRuns: 2,
+      },
+    });
+    expect(viaTransition("pr_fix_exhausted", {}, facts(true, 2)).allowed).toBe(true);
+    expect(reasons(viaTransition("pr_fix_exhausted", {}, facts(true, 1)))).toEqual([
+      {
+        code: "guard_failed",
+        guard: "pr_fix_exhausted",
+        message: "fix runs are left (1 of 2 used)",
+      },
+    ]);
+    expect(reasons(viaTransition("pr_fix_exhausted", {}, facts(false, 2)))).toEqual([
+      {
+        code: "guard_failed",
+        guard: "pr_fix_exhausted",
+        message: "its pull request has no failing required checks or conflict at its head",
+      },
+    ]);
+    expect(viaTransition("pr_fix_exhausted", {}, {}).allowed).toBe(false);
+  });
+
   test("every guard has a test above", () => {
     // Keeps this file in step with the list of guards in the model.
     expect([...GUARDS].sort() as string[]).toEqual(
@@ -595,6 +653,8 @@ describe("canTransition: guards", () => {
         "not_low_risk",
         "not_auto_done_allowed",
         "pr_closed",
+        "pr_fix_exhausted",
+        "pr_fix_needed",
         "pr_merged",
         "review_exhausted",
         "review_failed",

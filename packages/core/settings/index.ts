@@ -134,6 +134,13 @@ export const SETTINGS: readonly SettingInfo[] = [
     "now",
     { values: MERGE_METHODS },
   ),
+  entry(
+    "integrate.max_fix_runs",
+    "project",
+    "integer",
+    CONFIG_DEFAULTS.integrate.max_fix_runs,
+    "now",
+  ),
   entry("cleanup.terminals", "project", "enum", CONFIG_DEFAULTS.cleanup.terminals, "now", {
     values: CLEANUP_TERMINALS,
   }),

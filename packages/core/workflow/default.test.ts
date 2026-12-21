@@ -73,6 +73,8 @@ describe("default workflow", () => {
       "merging>done system integrated",
       "merging>in_progress human",
       "merging>human_review system pr_closed",
+      "merging>in_progress system pr_fix_needed",
+      "merging>human_review system pr_fix_exhausted",
       "done>in_progress human",
       "triage>cancelled human",
       "todo>cancelled human",

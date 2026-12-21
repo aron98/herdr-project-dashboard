@@ -8,6 +8,7 @@ import {
   type Decision,
   type DecisionKind,
   enforceVerdict,
+  type FixRequest,
   type Review,
   type ReviewSubmission,
   ReviewSubmissionSchema,
@@ -199,7 +200,52 @@ export function latestDecision<T extends Pick<Decision, "ticket" | "number">>(
   );
 }
 
+/** A ticket's latest fix request of `fixes` (any tickets), if it has one (§8.5). */
+export function latestFixRequest<T extends Pick<FixRequest, "ticket" | "number">>(
+  fixes: readonly T[],
+  key: string,
+): T | undefined {
+  return fixes.reduce<T | undefined>(
+    (best, f) => (f.ticket === key && (best === undefined || f.number > best.number) ? f : best),
+    undefined,
+  );
+}
+
+/**
+ * The ticket's fix request (§8.5) that its next implementation run works on
+ * (`{{pr.fix}}`, §12.3): its latest one (`fix`), while it is newer than its
+ * latest review and its latest decision. `undefined` otherwise.
+ */
+export function pendingFix<T extends Pick<FixRequest, "ticket" | "at">>(
+  key: string,
+  review: Pick<Review, "ticket" | "submitted"> | null | undefined,
+  decision: Pick<Decision, "ticket" | "at"> | null | undefined,
+  fix: T | null | undefined,
+): T | undefined {
+  if (!fix || fix.ticket !== key) return undefined;
+  const at = Date.parse(fix.at);
+  if (review && review.ticket === key && !(Date.parse(review.submitted) < at)) return undefined;
+  if (decision && decision.ticket === key && !(Date.parse(decision.at) < at)) return undefined;
+  return fix;
+}
+
+/**
+ * How many of the ticket's fix requests (`fixes`, any tickets) came after
+ * the person's latest decision (`decision`), or since the start without one:
+ * what `[integrate] max_fix_runs` limits (§8.5).
+ */
+export function fixesSinceDecision(
+  fixes: readonly Pick<FixRequest, "ticket" | "at">[],
+  key: string,
+  decision: Pick<Decision, "ticket" | "at"> | null | undefined,
+): number {
+  const since = decision && decision.ticket === key ? Date.parse(decision.at) : undefined;
+  return fixes.filter((f) => f.ticket === key && (since === undefined || Date.parse(f.at) > since))
+    .length;
+}
+
 type TriggerReview = Pick<Review, "ticket" | "round" | "verdict" | "submitted">;
+type TriggerFix = Pick<FixRequest, "ticket" | "at">;
 type TriggerDecision = Pick<Decision, "ticket" | "decision" | "at"> &
   Partial<Pick<Decision, "comment">>;
 
@@ -234,17 +280,21 @@ export function requestedChanges(
 }
 
 /**
- * What a rework run (§8.3, §8.4) would answer, and since when: the person's
- * "Request changes" (`comment`) when it is newer than the latest review,
- * else a rejected review with rounds left (`maxRounds`). `undefined` when
- * neither asks for one.
+ * What a rework run (§8.3, §8.4, §8.5) would answer, and since when: the
+ * pull request's fix request (`fix`) when it is newer than the latest
+ * review and decision; else the person's "Request changes" (`comment`) when
+ * it is newer than the latest review; else a rejected review with rounds
+ * left (`maxRounds`). `undefined` when none asks for one.
  */
 export function reworkReason(
   key: string,
   review: TriggerReview | null | undefined,
   maxRounds: number,
   decision?: TriggerDecision | null,
-): { since: string; comment?: string } | undefined {
+  fix?: TriggerFix | null,
+): { since: string; comment?: string; fix?: true } | undefined {
+  const pending = pendingFix(key, review, decision, fix);
+  if (pending) return { since: pending.at, fix: true };
   const comment = requestedChanges(key, review, decision);
   if (comment !== undefined && decision) return { since: decision.at, comment };
   if (!review || review.ticket !== key || review.verdict !== "reject") return undefined;
@@ -253,12 +303,14 @@ export function reworkReason(
 }
 
 /**
- * Whether `ticket` needs a rework run now (§8.3, §8.4): it is in an `active`
- * state, isn't `agent: never`, and either the person requested changes
- * (its latest decision, `decision`, is `changes` and newer than its latest
- * review) or its latest review (`latest`) is a `reject` with rounds left
- * (`maxRounds`); and none of its implementation runs started since then, so
- * each rejected round and each request gets one rework run. One that fails
+ * Whether `ticket` needs a rework run now (§8.3, §8.4, §8.5): it is in an
+ * `active` state, isn't `agent: never`, and either its pull request asked
+ * for a fix (its latest fix request, `fix`, is newer than its latest review
+ * and decision), or the person requested changes (its latest decision,
+ * `decision`, is `changes` and newer than its latest review), or its latest
+ * review (`latest`) is a `reject` with rounds left (`maxRounds`); and none
+ * of its implementation runs started since then, so each rejected round,
+ * each request and each fix request gets one rework run. One that fails
  * or stops isn't started again by itself (§7.8).
  */
 export function reworkNeeded(
@@ -268,10 +320,11 @@ export function reworkNeeded(
   latest: TriggerReview | null | undefined,
   maxRounds: number,
   decision?: TriggerDecision | null,
+  fix?: TriggerFix | null,
 ): boolean {
   if (workflow.states.find((s) => s.id === ticket.status)?.category !== "active") return false;
   if (ticket.agent === "never") return false;
-  const reason = reworkReason(ticket.key, latest, maxRounds, decision);
+  const reason = reworkReason(ticket.key, latest, maxRounds, decision, fix);
   if (!reason) return false;
   const since = Date.parse(reason.since);
   return !runs.some(

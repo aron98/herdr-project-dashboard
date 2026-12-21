@@ -18,16 +18,29 @@
  *   engine reads the followed pull requests, one request per repository,
  *   and takes the system transitions their state allows (`integrated`,
  *   `pr_merged`, `pr_closed`), with the `pr_closed` and `pr_merged` items.
+ * - **Rework from the forge:** a pull request in a state that integrates
+ *   with failing required checks or a conflict gets a fix request
+ *   (`reviews/<KEY>/fix-<n>.json`), its auto-merge off and the ticket moved
+ *   back to its `active` state (`pr_fix_needed`), where the dispatcher
+ *   starts a rework run; once `max_fix_runs` are used up, the ticket goes to
+ *   human review with a `pr_blocked` item (`pr_fix_exhausted`). One that
+ *   waits for something the board can't do stays, with a `pr_blocked` item.
  */
 import {
   type Decision,
   durationMs,
   extractAcceptanceCriteria,
   type Finding,
+  type FixCheck,
+  fixesSinceDecision,
   type InboxNotice,
   isRunInProgress,
+  latestDecision,
+  latestFixRequest,
+  latestReview,
   type Project,
   type PrRecord,
+  pendingFix,
   type Review,
   type Run,
   systemTransition,
@@ -41,10 +54,15 @@ import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
 import { type GitHubApp, GitHubError } from "./github/app.ts";
 import type { GitHubAppService } from "./github/credentials.ts";
-import { GitHubPulls, type PullRequest, type ReviewComment } from "./github/pulls.ts";
+import {
+  GitHubPulls,
+  type PullCheck,
+  type PullRequest,
+  type ReviewComment,
+} from "./github/pulls.ts";
 import { pushWithAppToken } from "./github/push.ts";
 import { type GitHubRepo, parseGitHubRepo, repoName, sameRepo } from "./github/remote.ts";
-import { currentRecord, latestSubmission, mergeMethod, prRepo } from "./integration.ts";
+import { currentRecord, latestSubmission, maxFixRuns, mergeMethod, prRepo } from "./integration.ts";
 
 /** How often the follower looks at every ticket besides after changes. */
 export const FOLLOW_INTERVAL_MS = 30_000;
@@ -173,7 +191,7 @@ export function decisionText(decision: Pick<Decision, "decision" | "comment">): 
 /** Raises a notice, replacing the ticket's earlier one of the same kind (§11). */
 export async function raisePrNotice(
   store: Store,
-  kind: "pr_failed" | "pr_closed" | "pr_merged",
+  kind: "pr_failed" | "pr_closed" | "pr_merged" | "pr_blocked",
   project: string,
   ticket: string,
   status: string,
@@ -205,7 +223,7 @@ export async function raisePrNotice(
 /** Drops the ticket's notices of `kind`: their cause is resolved. */
 export async function dropPrNotice(
   store: Store,
-  kind: "pr_failed" | "pr_closed",
+  kind: "pr_failed" | "pr_closed" | "pr_blocked",
   project: string,
   ticket: string,
 ): Promise<void> {
@@ -227,7 +245,13 @@ export async function dropPrNotice(
 
 // ── The forge's state reaches the ticket ─────────────────────────────────────
 
-const INTEGRATION_GUARDS = new Set(["integrated", "pr_merged", "pr_closed"]);
+const INTEGRATION_GUARDS = new Set([
+  "integrated",
+  "pr_merged",
+  "pr_closed",
+  "pr_fix_needed",
+  "pr_fix_exhausted",
+]);
 
 /** Whether a transition is one the ticket's integration decides. */
 function followsIntegration(transition: Transition): boolean {
@@ -238,7 +262,8 @@ function followsIntegration(transition: Transition): boolean {
  * Takes the system transitions the ticket's integration allows now (§6.4,
  * §8.5): `merging → done` once integrated, `* → done` for a pull request
  * merged by hand (ending the ticket's runs still under way as `cancelled`),
- * `merging → human_review` for one closed without merging. Under `merge`
+ * `merging → human_review` for one closed without merging or whose fix runs
+ * are used up, `merging → in_progress` for a fix request. Under `merge`
  * and `none` a ticket passes through `merging` at once. Returns the ticket
  * as it is afterwards.
  *
@@ -518,7 +543,8 @@ type Step =
   | "decision"
   | "close"
   | "merge"
-  | "merged";
+  | "merged"
+  | "fix";
 
 /** Steps that write nothing to the forge's API, so don't wait for its rate limit (§8.5). */
 const UNLIMITED: ReadonlySet<Step> = new Set(["push", "merged"]);
@@ -534,7 +560,15 @@ const STEP_TEXT: Record<Step, string> = {
   close: "closing the pull request",
   merge: "merging the pull request",
   merged: "moving the ticket after its pull request merged",
+  fix: "taking a fix request from the pull request",
 };
+
+/** Why a pull request can't merge as it is (§8.5): failing required checks, or a conflict. */
+interface Blocked {
+  reason: "checks" | "conflict";
+  /** The failing required checks, for `checks`. */
+  checks: PullCheck[];
+}
 
 /** How long a run cancelled while starting is watched for its terminal, to end its agent. */
 const END_ON_START_MS = 15 * 60_000;
@@ -557,6 +591,8 @@ export class PullRequestFollower {
   private readonly retries = new CleanupRetries();
   /** Failing steps by ticket (`project/key`). */
   private readonly failing = new Map<string, Set<Step>>();
+  /** The checks last read per pull request (id), by the head and rollup they were read at. */
+  private readonly checksRead = new Map<string, { at: string; failing: PullCheck[] }>();
   /** Runs cancelled while still starting (a merge by hand): run id to when, to end their agent. */
   private readonly endOnStart = new Map<string, number>();
   /** Per repository: until when it waits (rate limit), and since when its polls fail. */
@@ -1333,9 +1369,11 @@ export class PullRequestFollower {
       }
       return;
     }
-    // A repository that doesn't allow auto-merge: merge once it can (§8.5).
     const state = project.workflow.states.find((s) => s.id === ticket.status);
     const integrates = (state?.on_enter ?? []).some((e) => e.effect === "integrate");
+    // Rework from the forge (§8.5).
+    if (pull.state === "open" && (await this.followBlocked(entry, pull, integrates))) return;
+    // A repository that doesn't allow auto-merge: merge once it can (§8.5).
     const current = store.prs.get(slug, key);
     if (
       integrates &&
@@ -1365,6 +1403,202 @@ export class PullRequestFollower {
           this.settleMerge(project, key, pull.url),
         );
       }
+    }
+  }
+
+  /**
+   * Why the pull request can't merge as it is (§8.5): a conflict, or
+   * required checks that failed at its head (read again only when its head
+   * or its checks' rollup changed). `null` when neither; `undefined` when
+   * its checks can't be read now.
+   */
+  private async blockedBy(
+    repo: GitHubRepo,
+    pull: PullRequest,
+  ): Promise<Blocked | null | undefined> {
+    if (pull.mergeable === "CONFLICTING") return { reason: "conflict", checks: [] };
+    if (pull.checks !== "FAILURE" && pull.checks !== "ERROR") {
+      this.checksRead.delete(pull.id);
+      return null;
+    }
+    const at = `${pull.head}:${pull.checks}`;
+    let read = this.checksRead.get(pull.id);
+    if (read?.at !== at) {
+      try {
+        const pulls = new GitHubPulls(await this.app(), repo);
+        const { head, checks } = await pulls.checks(pull.id);
+        if (head !== "" && pull.head !== "" && head !== pull.head) return undefined;
+        read = { at, failing: checks.filter((c) => c.required && c.state === "failing") };
+        this.checksRead.set(pull.id, read);
+      } catch (error) {
+        if (error instanceof GitHubError && error.waitUntil !== undefined) {
+          this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
+        } else {
+          this.onError(error);
+        }
+        return undefined;
+      }
+    }
+    return read.failing.length > 0 ? { reason: "checks", checks: read.failing } : null;
+  }
+
+  /**
+   * Follows a pull request that can't merge as it is (§8.5 "Rework from the
+   * forge"): records why, and, for a ticket in a state that integrates,
+   * takes a fix request or sends the ticket to the person once its fix runs
+   * are used up; a pull request that waits for something the board can't
+   * do raises a `pr_blocked` item. A `pr_blocked` item goes once the pull
+   * request no longer can't merge for its reason. Returns whether the
+   * ticket was handled (nothing else to do for it in this poll).
+   */
+  private async followBlocked(
+    entry: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo },
+    pull: PullRequest,
+    integrates: boolean,
+  ): Promise<boolean> {
+    const { store } = this.options;
+    const { project, ticket, repo } = entry;
+    const slug = project.slug;
+    const key = ticket.key;
+    const blocked = await this.blockedBy(repo, pull);
+    if (blocked === undefined) return false;
+    await store.prs.update(slug, key, (r) =>
+      r === undefined
+        ? r
+        : {
+            ...r,
+            blocked:
+              blocked === null
+                ? null
+                : {
+                    reason: blocked.reason,
+                    ...(blocked.reason === "checks"
+                      ? { checks: blocked.checks.map((c) => c.name) }
+                      : {}),
+                    head: pull.head,
+                  },
+          },
+    );
+    if (blocked !== null) {
+      if (!integrates) return false;
+      await this.step(project, ticket, "fix", repo, () =>
+        this.takeFix(project, key, repo, pull, blocked),
+      );
+      return true;
+    }
+    // Blocked for another reason: something the board can't do (§8.5).
+    const waits =
+      integrates &&
+      pull.merge_state === "BLOCKED" &&
+      (pull.checks == null || pull.checks === "SUCCESS");
+    if (waits) {
+      await raisePrNotice(
+        store,
+        "pr_blocked",
+        slug,
+        key,
+        ticket.status,
+        `its pull request waits for something the board can't do, such as an approval or another rule of ${pull.base ?? "the base branch"}: ${pull.url}`,
+        this.now(),
+      );
+    } else {
+      await dropPrNotice(store, "pr_blocked", slug, key);
+    }
+    return false;
+  }
+
+  /**
+   * A fix request from the pull request (§8.5): auto-merge off, the request
+   * stored as `reviews/<KEY>/fix-<n>.json`, and the ticket moved back to
+   * its `active` state (`pr_fix_needed`). With `max_fix_runs` fix requests
+   * made since the person's latest decision, none is made: the ticket goes
+   * to human review (`pr_fix_exhausted`) with a `pr_blocked` item. A fix
+   * request already made since the ticket entered its state (its move
+   * failed) isn't made again: the move is tried again.
+   */
+  private async takeFix(
+    project: Project,
+    key: string,
+    repo: GitHubRepo,
+    pull: PullRequest,
+    blocked: Blocked,
+  ): Promise<void> {
+    const { store, runtime } = this.options;
+    const slug = project.slug;
+    const now = this.now();
+    const fixes = store.fixRequests(slug);
+    const entered = store.enteredAt(slug, key);
+    const decision = latestDecision(store.decisions(slug), key);
+    const latest = pendingFix(
+      key,
+      latestReview(store.reviews(slug), key),
+      decision,
+      latestFixRequest(fixes, key),
+    );
+    const made =
+      latest !== undefined &&
+      (entered === undefined || !(Date.parse(latest.at) < Date.parse(entered)));
+    const base = pull.base ?? project.base_branch ?? "main";
+    if (!made) {
+      const max = maxFixRuns(project);
+      if (fixesSinceDecision(fixes, key, decision) >= max) {
+        const after = await followIntegration(store, slug, key, now, runtime, this.onStarting);
+        const why =
+          blocked.reason === "conflict"
+            ? `has conflicts with ${base}`
+            : `has failing required checks (${blocked.checks.map((c) => c.name).join(", ")})`;
+        await raisePrNotice(
+          store,
+          "pr_blocked",
+          slug,
+          key,
+          (after ?? store.ticket(slug, key))?.status ?? "",
+          `its pull request ${why}, and the ${max} fix run${max === 1 ? "" : "s"} since the person's latest decision are used up: ${pull.url}`,
+          now,
+        );
+        return;
+      }
+      const pulls = new GitHubPulls(await this.app(), repo);
+      const record = store.prs.get(slug, key);
+      if (pull.auto_merge || record?.auto_merge) await pulls.disableAutoMerge(pull.id);
+      await store.prs.update(slug, key, (r) =>
+        r === undefined ? r : { ...r, auto_merge: false, merge_when_ready: false },
+      );
+      const checks: FixCheck[] = [];
+      for (const check of blocked.checks) {
+        const log = check.job !== undefined ? await pulls.jobLog(check.job) : undefined;
+        checks.push({
+          name: check.name,
+          conclusion: check.conclusion,
+          ...(check.url !== undefined ? { url: check.url } : {}),
+          ...(check.output !== undefined ? { output: check.output } : {}),
+          ...(log !== undefined && log !== "" ? { log } : {}),
+        });
+      }
+      await store.addFixRequest(
+        slug,
+        key,
+        (number) => ({
+          ticket: key,
+          number,
+          reason: blocked.reason,
+          pr: pull.url,
+          head: `${branchOf(key)}@${pull.head}`,
+          base: pull.base_sha ? `${base}@${pull.base_sha}` : base,
+          checks,
+          at: now.toISOString(),
+        }),
+        "system",
+      );
+      this.changed();
+    }
+    const after = await followIntegration(store, slug, key, now, runtime, this.onStarting);
+    const state = project.workflow.states.find((s) => s.id === after?.status);
+    if (state !== undefined && (state.on_enter ?? []).some((e) => e.effect === "integrate")) {
+      // The workflow has no way out for it: the move is the person's (§8.5).
+      throw new Error(
+        `${key} can't leave ${state.name} for its fix: the workflow has no system transition with pr_fix_needed from it`,
+      );
     }
   }
 

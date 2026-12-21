@@ -16,8 +16,10 @@ import type { GlobalConfig, Project, Run, Ticket } from "@herdr-board/core";
 import { appKeyPair, FakeGitHub, type FakePull } from "../../../test/fake-github/github.ts";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { type EngineServer, startServer } from "../api/server.ts";
+import { briefFor } from "../dispatch/brief.ts";
 import { prepareCheckout } from "../dispatch/checkout.ts";
 import { submitReview } from "../dispatch/review.ts";
+import { planRework } from "../dispatch/rework.ts";
 import { submitRun } from "../dispatch/submit.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
@@ -340,7 +342,10 @@ beforeEach(async () => {
   await must(["git", "-C", seed, "add", "README.md"]);
   await must(["git", "-C", seed, "commit", "-q", "-m", "Initial commit"]);
   await must(["git", "clone", "-q", "--bare", seed, bare]);
-  await writeFile(join(home, ".gitconfig"), `[url "${bare}"]\n\tinsteadOf = ${REMOTE}\n`);
+  await writeFile(
+    join(home, ".gitconfig"),
+    `[url "${bare}"]\n\tinsteadOf = ${REMOTE}\n[user]\n\tname = Test\n\temail = test@example.com\n`,
+  );
 
   const keys = appKeyPair();
   keyFile = join(root, "github-app.pem");
@@ -871,6 +876,216 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     // Approve closes the ticket at once, through merging.
     const approved = await decide("approve");
     expect((approved.body.ticket as Ticket).status).toBe("done");
+  });
+});
+
+describe("rework from the forge (§8.5)", () => {
+  /** A ticket approved into merging, its pull request waiting for its checks. */
+  async function toMerging(): Promise<void> {
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    const approved = await decide("approve");
+    expect((approved.body.ticket as Ticket).status).toBe("merging");
+  }
+
+  const fixes = () => store.fixRequests("dash").filter((f) => f.ticket === "DASH-1");
+
+  async function reworkPlanned(): Promise<string | undefined> {
+    const topology = Topology.fromConfig(store.global ?? GLOBAL());
+    const reachability = await new NodesService(topology, runtime, { now: () => clock }).check();
+    return planRework(store, project(), { topology, reachability, now: clock })?.ticket.key;
+  }
+
+  const FAILING = [
+    {
+      name: "test",
+      required: true,
+      conclusion: "FAILURE",
+      url: "https://github.com/example/dash/actions/runs/7/job/77",
+      title: "2 tests failed",
+      summary: "greet.test.ts: expected hello",
+      job: 77,
+    },
+    { name: "lint", required: true, conclusion: "SUCCESS" },
+    { name: "coverage", required: false, conclusion: "FAILURE" },
+  ];
+
+  test("failing required checks: one fix request with their output and log, and a rework run", async () => {
+    github.installations[0] = {
+      ...github.installations[0],
+      permissions: { ...PERMISSIONS, actions: "read" },
+    } as (typeof github.installations)[0];
+    github.jobLogs.set(77, Array.from({ length: 250 }, (_, i) => `line ${i + 1}`).join("\n"));
+    await openStore("refined");
+    await toMerging();
+    expect(pull().auto_merge).not.toBeNull();
+    github.setCheckRuns(REPO, 1, FAILING);
+    tick();
+    await follower.pollNow();
+
+    expect(ticket().status).toBe("in_progress");
+    expect(pull().auto_merge).toBeNull();
+    expect(fixes()).toHaveLength(1);
+    const fix = fixes()[0];
+    expect(fix).toMatchObject({
+      ticket: "DASH-1",
+      number: 1,
+      reason: "checks",
+      pr: "https://github.com/example/dash/pull/1",
+      head: `board/DASH-1@${pull().head_sha}`,
+      base: `main@${git("rev-parse", "main")}`,
+      at: clock.toISOString(),
+    });
+    // Only the failing required check, with its output and the last 200 lines of its log.
+    expect(fix?.checks).toHaveLength(1);
+    expect(fix?.checks[0]).toMatchObject({
+      name: "test",
+      conclusion: "failure",
+      url: "https://github.com/example/dash/actions/runs/7/job/77",
+      output: "2 tests failed\n\ngreet.test.ts: expected hello",
+    });
+    const log = fix?.checks[0]?.log?.split("\n") ?? [];
+    expect(log).toHaveLength(200);
+    expect(log[0]).toBe("line 51");
+    expect(log.at(-1)).toBe("line 250");
+    expect(record()?.blocked).toEqual({
+      reason: "checks",
+      checks: ["test"],
+      head: pull().head_sha,
+    });
+
+    // Committed as system, in the data folder.
+    const file = JSON.parse(
+      await Bun.file(join(dataDir, "projects/dash/reviews/DASH-1/fix-1.json")).text(),
+    );
+    expect(file).toEqual(fix);
+
+    // The dispatcher starts one rework run, whose brief carries the checks.
+    expect(await reworkPlanned()).toBe("DASH-1");
+    const brief = briefFor(store, project(), ticket());
+    expect(brief).toContain("## Fix requested by the pull request");
+    expect(brief).toContain("### test (failure)");
+    expect(brief).toContain("greet.test.ts: expected hello");
+    expect(brief).toContain("line 250");
+    expect(brief).not.toContain("coverage");
+
+    // Polling again makes no second fix request.
+    tick();
+    await follower.pollNow();
+    expect(fixes()).toHaveLength(1);
+
+    // The fix run submits: its push updates the pull request, and the fix
+    // goes through agent review again; the request is answered.
+    await implement("feature.txt", "hello, fixed\n");
+    expect(await reworkPlanned()).toBeUndefined();
+    await follower.pass();
+    expect(pull().head_sha).toBe(git("rev-parse", "refs/heads/board/DASH-1"));
+    expect(ticket().status).toBe("agent_review");
+    // The review that follows answers it: later runs no longer quote it.
+    await review("reject");
+    expect(ticket().status).toBe("in_progress");
+    expect(briefFor(store, project(), ticket())).not.toContain("Fix requested");
+  });
+
+  test("a conflict asks for a rebase onto origin/<base_branch>", async () => {
+    await openStore("refined");
+    await toMerging();
+    github.setMergeable(REPO, 1, "CONFLICTING");
+    tick();
+    await follower.pollNow();
+
+    expect(ticket().status).toBe("in_progress");
+    expect(fixes()).toEqual([
+      expect.objectContaining({
+        number: 1,
+        reason: "conflict",
+        checks: [],
+        base: `main@${git("rev-parse", "main")}`,
+      }),
+    ]);
+    expect(await reworkPlanned()).toBe("DASH-1");
+    expect(briefFor(store, project(), ticket())).toContain(
+      "Rebase `board/DASH-1` onto `origin/main`, resolve the conflicts, run the tests, then submit.",
+    );
+  });
+
+  test("a failing check that isn't required starts no fix run", async () => {
+    await openStore("refined");
+    await toMerging();
+    github.setCheckRuns(REPO, 1, [
+      { name: "test", required: true, conclusion: null },
+      { name: "coverage", required: false, conclusion: "FAILURE" },
+    ]);
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("merging");
+    expect(fixes()).toEqual([]);
+    expect(pull().auto_merge).not.toBeNull();
+  });
+
+  test("max_fix_runs stops the loop: human review with pr_blocked, and Approve counts afresh", async () => {
+    await openStore("refined", '[review]\nhuman = "never"\n\n[integrate]\nmax_fix_runs = 1\n');
+    await implement();
+    await follower.pass();
+    // The passing review closes the ticket by itself: it waits in merging.
+    await review("pass");
+    expect(ticket().status).toBe("merging");
+    github.setCheckRuns(REPO, 1, FAILING);
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("in_progress");
+    expect(fixes()).toHaveLength(1);
+
+    // The fix run, its review, back in merging: the checks fail again.
+    await implement("feature.txt", "hello, fixed\n");
+    await follower.pass();
+    await review("pass");
+    expect(ticket().status).toBe("merging");
+    tick();
+    await follower.pollNow();
+    // The limit: no further fix request, the person is asked.
+    expect(fixes()).toHaveLength(1);
+    expect(ticket().status).toBe("human_review");
+    expect(await reworkPlanned()).toBeUndefined();
+    expect(items()).toEqual(["pr_blocked"]);
+    const blocked = inboxItems(store, clock).find((i) => i.kind === "pr_blocked");
+    expect(blocked?.reason).toContain("failing required checks (test)");
+    expect(blocked?.reason).toContain("the 1 fix run since the person's latest decision");
+    // Polling again changes nothing.
+    tick();
+    await follower.pollNow();
+    expect(fixes()).toHaveLength(1);
+    expect(ticket().status).toBe("human_review");
+
+    // Approve again counts afresh: the next failure is a fix request.
+    const approved = await decide("approve");
+    expect((approved.body.ticket as Ticket).status).toBe("merging");
+    tick();
+    await follower.pollNow();
+    expect(fixes()).toHaveLength(2);
+    expect(ticket().status).toBe("in_progress");
+    expect(items()).toEqual([]);
+  });
+
+  test("a pull request that waits for an approval stays in merging with pr_blocked", async () => {
+    await openStore("refined");
+    await toMerging();
+    pull().needs_approval = true;
+    github.setChecks(REPO, 1, "SUCCESS");
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("merging");
+    expect(items()).toEqual(["pr_blocked"]);
+    expect(fixes()).toEqual([]);
+
+    // Approved on GitHub: it merges, and the item goes with the ticket's move.
+    github.approveByHand(REPO, 1);
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("done");
+    expect(items()).toEqual([]);
   });
 });
 

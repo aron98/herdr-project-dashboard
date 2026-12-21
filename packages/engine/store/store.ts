@@ -18,6 +18,8 @@ import {
   type EnteredFile,
   editTomlReport,
   type FileIssue,
+  type FixRequest,
+  FixRequestSchema,
   type GlobalConfig,
   ID_PATTERN,
   type InboxFile,
@@ -75,9 +77,11 @@ import { PrRecords } from "./prs.ts";
 import {
   byTicketAndNumber,
   DECISION_FILE,
+  FIX_FILE,
   loadDecisions,
   loadDrafts,
   loadEnteredFile,
+  loadFixRequests,
   loadInboxFile,
   loadReviews,
   loadRuns,
@@ -90,6 +94,8 @@ interface ProjectRecords {
   reviews: Review[];
   /** Human decisions (§8.4), by ticket and number. */
   decisions: Decision[];
+  /** Fix requests from the pull request (§8.5), by ticket and number. */
+  fixes: FixRequest[];
   drafts: Draft[];
   /** When each ticket entered its current state, where known (§11). */
   entered: Map<string, string>;
@@ -696,6 +702,54 @@ export class Store {
       records.decisions = [...records.decisions, decision].sort(byTicketAndNumber);
       await this.putTicket(slug, next, author);
       return { ticket: next, decision };
+    });
+  }
+
+  /** The project's fix requests from pull requests (§5.4, §8.5), by ticket and number. */
+  fixRequests(slug: string): FixRequest[] {
+    this.get(slug);
+    return [...(this.records.get(slug)?.fixes ?? [])];
+  }
+
+  /**
+   * Stores a fix request from the ticket's pull request as
+   * `reviews/<KEY>/fix-<n>.json` (§5.4, §8.5), committed as `author`:
+   * `build` makes it from its number, one after the highest the ticket has,
+   * counting files on disk that aren't valid, so none is written over.
+   */
+  async addFixRequest(
+    slug: string,
+    key: string,
+    build: (number: number) => FixRequest,
+    author: Author,
+  ): Promise<FixRequest> {
+    this.check();
+    this.get(slug);
+    return this.serial(async () => {
+      const records = this.records.get(slug);
+      if (!records) throw new UnknownProjectError(slug);
+      const dir = this.folder.ticketReviews(slug, key);
+      let number = 0;
+      for (const f of records.fixes) if (f.ticket === key && f.number > number) number = f.number;
+      for (const name of await readdir(dir).catch(() => [] as string[])) {
+        const n = Number(FIX_FILE.exec(name)?.[1] ?? 0);
+        if (n > number) number = n;
+      }
+      const fix = FixRequestSchema.parse(build(number + 1));
+      if (fix.ticket !== key || fix.number !== number + 1) {
+        throw new Error(
+          `fix request ${number + 1} of ${key} can't be ${fix.ticket}'s fix request ${fix.number}`,
+        );
+      }
+      await mkdir(dir, { recursive: true });
+      await this.putFile(
+        this.folder.fix(slug, key, fix.number),
+        `${JSON.stringify(fix, null, 2)}\n`,
+        author,
+      );
+      records.fixes = [...records.fixes, fix].sort(byTicketAndNumber);
+      this.changes.record({ kind: "ticket", project: slug, key });
+      return fix;
     });
   }
 
@@ -1973,6 +2027,7 @@ export class Store {
     const report = (p: StoreProblem) => problems.push(p);
     const reviews = await loadReviews(this.folder, slug, report);
     const decisions = await loadDecisions(this.folder, slug, report);
+    const fixes = await loadFixRequests(this.folder, slug, report);
     this.clearProblems(`${PROJECTS_DIR}/${slug}/${REVIEWS_DIR}/`);
     for (const p of problems) this.addProblem(p);
     const byTicket = (list: readonly { ticket: string }[]) => {
@@ -1980,10 +2035,11 @@ export class Store {
       for (const r of list) map.set(r.ticket, `${map.get(r.ticket) ?? ""}${JSON.stringify(r)}`);
       return map;
     };
-    const before = byTicket([...records.reviews, ...records.decisions]);
+    const before = byTicket([...records.reviews, ...records.decisions, ...records.fixes]);
     records.reviews = reviews;
     records.decisions = decisions;
-    const after = byTicket([...records.reviews, ...records.decisions]);
+    records.fixes = fixes;
+    const after = byTicket([...records.reviews, ...records.decisions, ...records.fixes]);
     const keys = new Set([...before.keys(), ...after.keys()]);
     for (const key of [...keys].sort()) {
       if (before.get(key) !== after.get(key)) {
@@ -2445,6 +2501,7 @@ async function loadRecords(
   return {
     reviews: await loadReviews(folder, slug, report),
     decisions: await loadDecisions(folder, slug, report),
+    fixes: await loadFixRequests(folder, slug, report),
     drafts: await loadDrafts(folder, slug, report),
     entered,
   };

@@ -1,15 +1,16 @@
 /**
- * Rework runs (§8.3, §8.4): after a rejected review with rounds left, the
- * system moves the ticket back to its `active` state (`in_progress` in the
- * default workflow); after "Request changes" in human review, the person
- * does. The dispatcher then starts a rework run there with the profile of
+ * Rework runs (§8.3, §8.4, §8.5): after a rejected review with rounds left,
+ * or a fix request from the pull request, the system moves the ticket back
+ * to its `active` state (`in_progress` in the default workflow); after
+ * "Request changes" in human review, the person does. The dispatcher then starts a rework run there with the profile of
  * the ticket's latest implementation run, on its node and in the same
- * worktree. Its `.board/ticket.md` and task include the review's findings
- * and the person's comment (§7.5, §7.7).
+ * worktree. Its `.board/ticket.md` and task include the review's findings,
+ * the person's comment and the fix request (§7.5, §7.7).
  */
 import {
   isRunInProgress,
   latestDecision,
+  latestFixRequest,
   latestReview,
   type Project,
   type Run,
@@ -52,10 +53,12 @@ export function planRework(
   const runs = store.runs().filter((r) => r.project === project.slug);
   const reviews = store.reviews(project.slug);
   const decisions = store.decisions(project.slug);
+  const fixes = store.fixRequests(project.slug);
   for (const ticket of store.tickets(project.slug)) {
     const latest = latestReview(reviews, ticket.key);
     const decision = latestDecision(decisions, ticket.key);
-    if (!reworkNeeded(ticket, project.workflow, runs, latest, settings.maxRounds, decision)) {
+    const fix = latestFixRequest(fixes, ticket.key);
+    if (!reworkNeeded(ticket, project.workflow, runs, latest, settings.maxRounds, decision, fix)) {
       continue;
     }
     const own = runs.filter((r) => r.ticket === ticket.key && isRunInProgress(r));

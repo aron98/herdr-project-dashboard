@@ -13,6 +13,8 @@ import {
   DraftSchema,
   type EnteredFile,
   EnteredFileSchema,
+  type FixRequest,
+  FixRequestSchema,
   type InboxFile,
   InboxFileSchema,
   type Review,
@@ -75,36 +77,63 @@ export async function loadReviews(
 export const DECISION_FILE = /^decision-([1-9][0-9]*)\.json$/;
 
 /** A project's human decisions (§5.4, §8.4), from `reviews/<KEY>/decision-<n>.json`. */
-export async function loadDecisions(
+export function loadDecisions(
   folder: DataFolder,
   slug: string,
   report: Report,
 ): Promise<Decision[]> {
-  const decisions: Decision[] = [];
+  return loadNumbered(folder, slug, DECISION_FILE, DecisionSchema, "decision", report);
+}
+
+/** `fix-<n>.json`, a fix request's file name (§5.4, §8.5). */
+export const FIX_FILE = /^fix-([1-9][0-9]*)\.json$/;
+
+/** A project's fix requests (§5.4, §8.5), from `reviews/<KEY>/fix-<n>.json`. */
+export function loadFixRequests(
+  folder: DataFolder,
+  slug: string,
+  report: Report,
+): Promise<FixRequest[]> {
+  return loadNumbered(folder, slug, FIX_FILE, FixRequestSchema, "fix", report);
+}
+
+/** Records numbered per ticket, `reviews/<KEY>/<name>-<n>.json`, by ticket and number. */
+async function loadNumbered<T extends { ticket: string; number: number }>(
+  folder: DataFolder,
+  slug: string,
+  pattern: RegExp,
+  schema: Schema<T>,
+  name: string,
+  report: Report,
+): Promise<T[]> {
+  const records: T[] = [];
   const keys = (await entries(folder.reviews(slug))).filter((e) => e.isDirectory());
   for (const key of keys.map((e) => e.name).sort()) {
     const dir = folder.ticketReviews(slug, key);
-    for (const name of (await entries(dir)).filter((e) => e.isFile()).map((e) => e.name)) {
-      const number = DECISION_FILE.exec(name);
+    for (const file of (await entries(dir)).filter((e) => e.isFile()).map((e) => e.name)) {
+      const number = pattern.exec(file);
       if (!number) continue;
-      const path = join(dir, name);
-      const decision = await readJsonFile(folder, path, DecisionSchema, report);
-      if (!decision) continue;
-      if (decision.ticket !== key || decision.number !== Number(number[1])) {
+      const path = join(dir, file);
+      const record = await readJsonFile(folder, path, schema, report);
+      if (!record) continue;
+      if (record.ticket !== key || record.number !== Number(number[1])) {
         report({
           path: relative(folder.root, path),
-          message: `a decision file is reviews/<KEY>/decision-<n>.json for its ticket and number (${decision.ticket}, ${decision.number})`,
+          message: `a ${name} file is reviews/<KEY>/${name}-<n>.json for its ticket and number (${record.ticket}, ${record.number})`,
         });
         continue;
       }
-      decisions.push(decision);
+      records.push(record);
     }
   }
-  return decisions.sort(byTicketAndNumber);
+  return records.sort(byTicketAndNumber);
 }
 
-/** Decisions by ticket, then number. */
-export function byTicketAndNumber(a: Decision, b: Decision): number {
+/** Decisions (or fix requests) by ticket, then number. */
+export function byTicketAndNumber(
+  a: { ticket: string; number: number },
+  b: { ticket: string; number: number },
+): number {
   return a.ticket < b.ticket ? -1 : a.ticket > b.ticket ? 1 : a.number - b.number;
 }
 

@@ -1,8 +1,10 @@
 /** `.board/ticket.md` from the store (§7.5). */
 import {
   latestDecision,
+  latestFixRequest,
   latestReview,
   type Project,
+  pendingFix,
   requestedChanges,
   type Ticket,
   ticketBrief,
@@ -12,16 +14,20 @@ import { ticketBranch } from "./checkout.ts";
 
 /**
  * The brief for a ticket: the ticket, its dependencies' titles, its latest
- * review and the person's comment from "Request changes" (§8.4) when no
- * review came after it and no implementation run has submitted since.
+ * review, the person's comment from "Request changes" (§8.4) when no
+ * review came after it and no implementation run has submitted since, and
+ * the pull request's fix request (§8.5) while it is newer than the latest
+ * review and decision.
  */
 export function briefFor(store: Store, project: Project, ticket: Ticket): string {
   const review = latestReview(store.reviews(project.slug), ticket.key) ?? null;
-  const comment = requestedChanges(
+  const decision = latestDecision(store.decisions(project.slug), ticket.key);
+  const comment = requestedChanges(ticket.key, review, decision, store.runs());
+  const fix = pendingFix(
     ticket.key,
     review,
-    latestDecision(store.decisions(project.slug), ticket.key),
-    store.runs(),
+    decision,
+    latestFixRequest(store.fixRequests(project.slug), ticket.key),
   );
   return ticketBrief({
     ticket,
@@ -33,5 +39,6 @@ export function briefFor(store: Store, project: Project, ticket: Ticket): string
     }),
     review,
     ...(comment ? { comment } : {}),
+    ...(fix ? { fix } : {}),
   });
 }
