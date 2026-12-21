@@ -99,6 +99,17 @@ export const RefusedMatchSchema = z.strictObject({
 });
 export type RefusedMatch = z.infer<typeof RefusedMatchSchema>;
 
+/**
+ * A ticket whose `external` names an issue of the linked repository that
+ * the repository's issues don't include, for example a deleted or
+ * transferred one: the link neither matches nor exports it (§14.6).
+ */
+export const MissingIssueSchema = z.strictObject({
+  ticket: TicketKeySchema,
+  issue: z.int().positive(),
+});
+export type MissingIssue = z.infer<typeof MissingIssueSchema>;
+
 export const SyncRecordSchema = z.strictObject({
   version: z.literal(1),
   /** The linked repository, `owner/name`. */
@@ -129,5 +140,7 @@ export const SyncRecordSchema = z.strictObject({
   tickets: z.record(TicketKeySchema, TicketBaseSchema),
   /** Issues matched to no ticket because their hidden lines clash (§14.3). */
   refused: z.array(RefusedMatchSchema),
+  /** Tickets linked to issues the repository doesn't list (§14.6). */
+  missing: z.array(MissingIssueSchema).optional(),
 });
 export type SyncRecord = z.infer<typeof SyncRecordSchema>;

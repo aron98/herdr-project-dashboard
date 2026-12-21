@@ -31,6 +31,7 @@ import {
   issueTypeOf,
   issueValues,
   issueValuesOf,
+  type MissingIssue,
   mirroredBody,
   oursMatcher,
   type Project,
@@ -95,6 +96,8 @@ export interface LinkPlan {
   /** Tickets that become issues, in key order. */
   exports: string[];
   refused: RefusedMatch[];
+  /** Tickets whose `external` names an issue the repository doesn't list, in key order. */
+  missing: MissingIssue[];
   relations: ResolvedRelations;
   /** What each imported issue gives its ticket. */
   taken: Map<number, TakenFields>;
@@ -108,6 +111,7 @@ export interface LinkWould {
   export: number;
   match: number;
   refused: RefusedMatch[];
+  missing: MissingIssue[];
   left: LeftValue[];
   github_only: {
     issue: number;
@@ -185,9 +189,12 @@ export async function planLink(
   // Matching: `external`, then trusted hidden lines (§14.3).
   const matched = new Map<string, number>();
   const matchedIssues = new Set<number>();
+  const missing: MissingIssue[] = [];
   for (const ticket of tickets) {
     const number = linkedNumber(ticket, target.repo);
-    if (number !== undefined && byNumber.has(number) && !matchedIssues.has(number)) {
+    if (number !== undefined && !byNumber.has(number)) {
+      missing.push({ ticket: ticket.key, issue: number });
+    } else if (number !== undefined && !matchedIssues.has(number)) {
       matched.set(ticket.key, number);
       matchedIssues.add(number);
     }
@@ -334,6 +341,7 @@ export async function planLink(
     resumed: resumedList,
     exports,
     refused,
+    missing: missing.sort((a, b) => compareKeys(a.ticket, b.ticket)),
     relations,
     taken,
     left,
@@ -348,6 +356,7 @@ export function wouldOf(plan: LinkPlan): LinkWould {
     export: plan.exports.length,
     match: plan.matched.size,
     refused: plan.refused,
+    missing: plan.missing,
     left: plan.left,
     github_only: plan.relations.left.map((l) => ({
       issue: l.issue,
@@ -450,6 +459,7 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
   };
   options.progress?.({ ...progress });
   record.refused = plan.refused;
+  record.missing = plan.missing;
   const keyOf = new Map<number, string>();
   for (const [key, n] of plan.matched) keyOf.set(n, key);
   const idOf = new Map<number, number>([...plan.issues.values()].map((i) => [i.number, i.id]));

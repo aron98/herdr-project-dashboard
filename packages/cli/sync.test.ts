@@ -136,3 +136,19 @@ test("sync link --yes confirms without asking", async () => {
   expect(store.tickets("dash")).toHaveLength(1);
   expect(github.knownRepo("octo/dash").issues).toHaveLength(2);
 });
+
+test("a ticket linked to an issue the repository doesn't list is said in the dry run and the status", async () => {
+  const ticket = store.ticket("dash", "DASH-1");
+  if (!ticket) throw new Error("no DASH-1");
+  await store.writeTicket(
+    "dash",
+    { ...ticket, external: { adapter: "github", repo: "octo/dash", number: 9 } },
+    "human",
+  );
+  const said = "DASH-1 is linked to #9, which the repository doesn't list";
+  const dry = await board(["sync", "link", "dash", "--dry-run"]);
+  expect(dry.out).toContain(said);
+  expect((await board(["sync", "link", "dash", "--yes"])).code).toBe(0);
+  await idle();
+  expect((await board(["sync", "status", "dash"])).out).toContain(`dash: ${said}`);
+});

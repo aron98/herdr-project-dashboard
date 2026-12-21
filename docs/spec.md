@@ -5809,13 +5809,15 @@ with the author `human`:
   `last_poll`, `next_poll`, and the counts of linked tickets, waiting
   conflicts and tickets waiting on an invalid file, with the `error` and
   `retry_at` of a link that failed and will be tried again, and the
-  `refused` hidden lines (duplicates, §14.6). `POST
+  `refused` hidden lines (duplicates, §14.6) and the `missing` issues
+  (tickets whose `external` names an issue the repository doesn't list,
+  §14.6). `POST
   /v1/projects/:slug/sync/link` takes the `[sync]` settings (all optional,
   §12.2) with `import` (`open`, `all` or `none`), `into` (a `todo` state),
   `dry_run` and `confirm`, writes `[sync]` and answers `202 { sync }` with
   the link under way, or, with `dry_run`, `{ would }` with the counts to
-  import, export and match, and the values and relationships it would
-  leave on GitHub (§14.6). A project already linked is a 409
+  import, export and match, the `refused` and `missing` matches, and the
+  values and relationships it would leave on GitHub (§14.6). A project already linked is a 409
   `already_linked`; a repository another project links a 409
   `sync_repo_taken`; a missing App, installation or permission, or an
   organization's project the App can't read, a 409 `sync_unavailable` with
@@ -6624,7 +6626,11 @@ who wrote each (§14.4), and the project's poll cursor, in
   new issue's are (§14.5), so labels an outsider set aren't. An issue is
   matched to a ticket only by the ticket's `external` or the issue's
   hidden line when that is trusted, never by title; duplicates match
-  nothing and are refused (§14.3).
+  nothing and are refused (§14.3). A ticket whose `external` names an
+  issue of the repository that its issues don't include (deleted, or
+  transferred to another repository) is neither matched nor exported: the
+  dry run and the sync status list it as `missing`, with the issue's
+  number, and it keeps its `external`.
   Relationships are applied once every issue is in, and the types of untyped
   parents are worked out from them (§14.3); one the board can't hold is left
   alone on GitHub and listed (§14.3). The sync record lists each issue the
@@ -6632,17 +6638,23 @@ who wrote each (§14.4), and the project's poll cursor, in
   or a restart gives those tickets their relationships too. A matched
   ticket keeps its own relationships, and its issue its own: a parent or
   in-repository blocker its issue has and it lacks, or it has and its
-  issue lacks, is left on GitHub (§14.5) and listed. The base records only
+  issue lacks, is left on GitHub (§14.5) and listed, except one to a
+  ticket the link exports, which the first export writes (below). The base records only
   what GitHub has. **The first import changes nothing on
   GitHub but the hidden line of each imported issue, and of a matched one
   that lacks it** (added to its body by the App): it doesn't remove a label, issue type, sub-issue or blocker, write a
   type, priority, risk or state, or move a project item. The values it
   doesn't take are left on GitHub (§14.5) until the board changes that
-  field, so linking leaves the repository's issues, their hierarchy and its
-  project as they were. A dry run lists what it would leave on GitHub.
+  field, so the first import leaves the repository's issues, their
+  hierarchy and its project as they were; only the first export adds to
+  them (below). A dry run lists what it would leave on GitHub.
 - **The first export** then makes an issue for each ticket that has none,
   in key order, by §14.5's rules, and sets each one's relationships once
-  they all exist. The sync record lists each such ticket before its issue
+  they all exist. That includes those to matched tickets: **a matched
+  issue gets the relationships its ticket has to tickets the link
+  exports** (its new parent, sub-issue, blocker or blocked issue), so the
+  repository's hierarchy gains the exported tickets' links; nothing on it
+  is removed. The sync record lists each such ticket before its issue
   is made, so a link that goes on after a failure or a restart finishes
   it. A relationship to a ticket that has no issue (held in triage, or
   closed and not exported) is **pending**: it is written once that ticket

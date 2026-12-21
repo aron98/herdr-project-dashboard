@@ -451,6 +451,12 @@
  */
 
 /**
+ * @typedef {object} MissingIssue
+ * @property {TicketKey} ticket
+ * @property {number} issue
+ */
+
+/**
  * @typedef {"any" | "different"} ModelFamilyPolicy
  */
 
@@ -859,6 +865,7 @@
  * @property {DateTime | null} cursor
  * @property {Partial<Record<TicketKey, TicketBase>>} tickets
  * @property {Array<RefusedMatch>} refused
+ * @property {Array<MissingIssue>} [missing]
  */
 
 /**

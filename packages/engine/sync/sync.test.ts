@@ -534,6 +534,37 @@ describe("linking (§14.1)", () => {
     expect((await status()).linked).toBe(false);
   });
 
+  test("a ticket linked to an issue the repository doesn't list is listed, in the dry run and the status", async () => {
+    await setUp({
+      "DASH-1": [
+        {
+          type: "task",
+          title: "Gone",
+          status: "todo",
+          external: { adapter: "github", repo: "octo/dash", number: 9 },
+        },
+      ],
+      "DASH-2": [{ type: "task", title: "Local", status: "todo" }],
+    });
+    github.issue("octo/dash", { title: "One", author: "octo" });
+    const dry = (await (await link({ dry_run: true })).json()) as {
+      would: Record<string, unknown>;
+    };
+    expect(dry.would).toMatchObject({
+      import: 1,
+      export: 1,
+      match: 0,
+      missing: [{ ticket: "DASH-1", issue: 9 }],
+    });
+    expect((await link()).status).toBe(202);
+    const done = await linked();
+    expect(done.missing).toEqual([{ ticket: "DASH-1", issue: 9 }]);
+    expect((await record()).missing).toEqual([{ ticket: "DASH-1", issue: 9 }]);
+    // Neither matched nor exported: it keeps its `external`, and no issue is made of it.
+    expect(store.ticket("dash", "DASH-1")?.external).toMatchObject({ number: 9 });
+    expect(issues().map((i) => i.title)).toEqual(["One", "Local"]);
+  });
+
   test("refuses what can't be linked", async () => {
     await setUp();
     const code = async (r: Response) =>

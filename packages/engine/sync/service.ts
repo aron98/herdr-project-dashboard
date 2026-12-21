@@ -8,6 +8,7 @@
 import {
   discoveryState,
   GITHUB_ORG_PROJECT,
+  type MissingIssue,
   type Project,
   type ProjectConfig,
   type RefusedMatch,
@@ -73,6 +74,8 @@ export interface SyncStatus {
   invalid: number;
   /** Issues matched to no ticket because they carry one ticket's hidden line (§14.3). */
   refused: RefusedMatch[];
+  /** Tickets whose `external` names an issue the repository doesn't list (§14.6). */
+  missing: MissingIssue[];
 }
 
 /** A linked ticket's `sync` in `GET /v1/tickets/:key` (§13.3). */
@@ -218,6 +221,7 @@ export class SyncService {
       conflicts: tickets.reduce((n, t) => n + t.conflicts.length, 0),
       invalid: 0,
       refused: record?.refused ?? [],
+      missing: record?.missing ?? [],
     };
   }
 

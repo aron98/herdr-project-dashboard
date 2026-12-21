@@ -51,6 +51,7 @@ interface SyncStatusView {
   tickets: number;
   conflicts: number;
   refused: { ticket: string; issues: number[]; reason: string }[];
+  missing?: { ticket: string; issue: number }[];
 }
 
 interface LinkWouldView {
@@ -58,6 +59,7 @@ interface LinkWouldView {
   export: number;
   match: number;
   refused: { ticket: string; issues: number[]; reason: string }[];
+  missing?: { ticket: string; issue: number }[];
   left: { issue: number; field: string; github: unknown }[];
   github_only: { issue: number; relation: string; other: number; reason: string }[];
   outside: { issue: number; urls: string[] }[];
@@ -114,6 +116,10 @@ async function syncStatus(argv: readonly string[], context: CliContext): Promise
             ...sync.refused.map(
               (r) =>
                 `${project}: issues ${r.issues.map((n) => `#${n}`).join(", ")} match nothing: ${r.reason}`,
+            ),
+            ...(sync.missing ?? []).map(
+              (m) =>
+                `${project}: ${m.ticket} is linked to #${m.issue}, which the repository doesn't list (deleted or transferred?)`,
             ),
           ]),
         ];
@@ -180,6 +186,11 @@ function wouldLines(would: LinkWouldView): string[] {
   for (const r of would.refused) {
     lines.push(
       `Issues ${r.issues.map((n) => `#${n}`).join(", ")} would match nothing: ${r.reason}`,
+    );
+  }
+  for (const m of would.missing ?? []) {
+    lines.push(
+      `${m.ticket} is linked to #${m.issue}, which the repository doesn't list (deleted or transferred?): it would be neither matched nor exported`,
     );
   }
   if (would.left.length > 0) {
