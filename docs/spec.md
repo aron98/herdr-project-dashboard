@@ -3562,7 +3562,14 @@ later outside the sandbox, in the node user's own builds and shells. So
 packages are checked against their lock file, say), the views,
 `board permissions` and the `elevation` item list each `write` folder as
 "shared with the node", and validation also refuses `~/.config`,
-`~/.local/bin` and the shell's startup files.
+`~/.local/bin` and the shell's startup files. An entry inside `~/.ssh`,
+the board's folders (its config folder, `~/.herdr-board` with its clones
+and the worktree root, the data folder) or a clone's git folder is refused
+as well, and a `write` entry inside a project's clone. Entries are paths on
+whichever node runs the set, so they are compared as written, `~` for the
+node's home: an absolute path under `/home/<user>`, `/Users/<user>` or
+`/root` counts as under `~`, and `/`, `/home` and `/Users` hold the home
+folder.
 
 Example:
 
@@ -4968,7 +4975,10 @@ it runs unsandboxed (any profile that runs its code, review, planning and
 chat included, has `sandbox = "none"`, §7.12) is rejected, as is a `git_push`
 set a project with an HTTPS `repo` pre-approves, and a `read` or `write`
 entry that opens what §7.12 keeps closed (§7.12). A project that runs
-unsandboxed gets a warning naming each unsandboxed profile and its role.
+unsandboxed gets a warning naming each unsandboxed profile and its role,
+once `config.toml` defines a permission set (before that no set can be
+pre-approved or asked for, and every built-in profile has no sandbox, so
+the warning would only repeat the defaults; D?).
 An unsandboxed agent of any project voids the sandbox's guarantees for
 every project on its node (§7.12), since nodes (`[nodes.*]`) are shared:
 a project that shares a node with another project that runs unsandboxed
