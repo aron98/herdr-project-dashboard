@@ -15,9 +15,13 @@ import {
   type DraftProblem,
   DraftSubmissionSchema,
   type DraftTicket,
+  draftPermissionSets,
   draftTickets,
+  isBuiltinPermissionSet,
   newDraftId,
   type Run,
+  requestableSets,
+  withDraftPermissions,
 } from "@herdr-board/core";
 import { removePlanWorktree } from "../dispatch/checkout.ts";
 import { PlanError } from "../dispatch/plan.ts";
@@ -89,6 +93,7 @@ export function draftRoutes(router: Router, context: ApiContext): void {
         if (!project) throw notFound(`unknown project: ${run.project}`, { project: run.project });
         const problems = checkDraft(tickets, store.tickets(project.slug));
         if (problems.length > 0) throw invalidDraft(problems);
+        checkPermissionSets(store, tickets);
         const at = now();
         const prompt = run.prompt ?? "";
         const draft: Draft = {
@@ -138,7 +143,14 @@ export function draftRoutes(router: Router, context: ApiContext): void {
       draft.project,
       id,
       (current) => {
-        const accepted = acceptedDraftTickets(edited ?? current.tickets);
+        let chosen = current.tickets;
+        if (edited) {
+          // The person's edit can drop a set the run asked for, not add one.
+          const kept = withDraftPermissions(current.tickets, edited);
+          if (!kept.ok) throw invalidDraft(kept.problems);
+          chosen = kept.value;
+        }
+        const accepted = acceptedDraftTickets(chosen);
         if (!accepted.ok) throw invalidDraft(accepted.problems);
         refs = accepted.value.map((t) => t.ref);
         return {
@@ -151,6 +163,8 @@ export function draftRoutes(router: Router, context: ApiContext): void {
               status: createStatus(project, undefined),
               at,
               existing: store.tickets(project.slug),
+              // Asked by the run that drafted them; accepting grants none (§7.12).
+              askedBy: `agent:${current.run}`,
             });
             if (!made.ok) throw invalidDraft(made.problems);
             return made.value;
@@ -206,6 +220,27 @@ function parseTickets(body: unknown): DraftTicket[] {
     );
   }
   return parsed.data.tickets;
+}
+
+/**
+ * Refuses a draft asking for a set `config.toml` doesn't define (400
+ * `unknown_permission_set`, §7.12): a planning run only asks for sets the
+ * person defined, never `default` or `readonly`.
+ */
+function checkPermissionSets(store: Store, tickets: readonly DraftTicket[]): void {
+  const defined = new Set(requestableSets(store.global));
+  const unknown = draftPermissionSets(tickets).filter((set) => !defined.has(set));
+  if (unknown.length === 0) return;
+  const builtin = unknown.filter(isBuiltinPermissionSet);
+  throw badRequest(
+    "unknown_permission_set",
+    `unknown permission set${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}: a draft can only ask for sets config.toml defines (spec §7.12)${
+      builtin.length > 0
+        ? `; ${builtin.join(", ")} ${builtin.length === 1 ? "is" : "are"} built in, and every run gets what it needs of them`
+        : ""
+    }`,
+    { sets: unknown, defined: [...defined] },
+  );
 }
 
 function invalidDraft(problems: readonly DraftProblem[]): ApiError {

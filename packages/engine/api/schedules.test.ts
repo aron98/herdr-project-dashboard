@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Health, Pulse, ScheduleView } from "@herdr-board/core";
+import type { GlobalConfig, Health, Pulse, ScheduleView } from "@herdr-board/core";
 import { Scheduler } from "../schedule/scheduler.ts";
 import { git } from "../store/git.ts";
 import { Store } from "../store/store.ts";
@@ -34,8 +34,13 @@ afterEach(async () => {
   await removeDir(dir);
 });
 
-async function start(): Promise<Store> {
-  store = await Store.open({ dataDir: dir, commitInterval: 3_600_000, watch: false });
+async function start(global?: GlobalConfig): Promise<Store> {
+  store = await Store.open({
+    dataDir: dir,
+    commitInterval: 3_600_000,
+    watch: false,
+    ...(global ? { global } : {}),
+  });
   await store.commit();
   scheduler = new Scheduler({ store, now: () => clock, timeZone: "UTC" });
   server = startServer({
@@ -172,6 +177,65 @@ describe("schedule endpoints", () => {
     expect(renamed.error.code).toBe("invalid_schedule");
     await call("PATCH", "/v1/projects/dash/schedules/weekly-deps", { cron: "0 6 * * 9" }, 400);
     await call("PATCH", "/v1/projects/dash/schedules/nope", { enabled: true }, 404);
+  });
+
+  test("a template asks only for sets config.toml defines, never default or readonly", async () => {
+    await start({ permissions: { registries: { network: ["registry.npmjs.org"] } } });
+    const asking = (permissions: string[]) => ({
+      ...DAILY,
+      template: { ...DAILY.template, permissions },
+    });
+    const unknown = await call<ErrorBody>(
+      "POST",
+      "/v1/projects/dash/schedules",
+      asking(["gpu"]),
+      400,
+    );
+    expect(unknown.error).toMatchObject({
+      code: "unknown_permission_set",
+      details: { sets: ["gpu"], defined: ["registries"] },
+    });
+    for (const builtin of ["default", "readonly"]) {
+      const refused = await call<ErrorBody>(
+        "POST",
+        "/v1/projects/dash/schedules",
+        asking([builtin]),
+        400,
+      );
+      expect(refused.error.code).toBe("unknown_permission_set");
+      expect(refused.error.message).toContain(`${builtin} is built in`);
+    }
+    const { schedule } = await call<{ schedule: ScheduleView }>(
+      "POST",
+      "/v1/projects/dash/schedules",
+      asking(["registries"]),
+      201,
+    );
+    expect(schedule.template.permissions).toEqual(["registries"]);
+    const patched = await call<ErrorBody>(
+      "PATCH",
+      "/v1/projects/dash/schedules/daily-report",
+      { template: { permissions: ["registries", "gpu"] } },
+      400,
+    );
+    expect(patched.error.code).toBe("unknown_permission_set");
+  });
+
+  test("a set a schedule already asks for stays when config.toml drops it", async () => {
+    await start({ permissions: { registries: { network: ["registry.npmjs.org"] } } });
+    await call(
+      "POST",
+      "/v1/projects/dash/schedules",
+      { ...DAILY, template: { ...DAILY.template, permissions: ["registries"] } },
+      201,
+    );
+    store?.setGlobal({});
+    const { schedule } = await call<{ schedule: ScheduleView }>(
+      "PATCH",
+      "/v1/projects/dash/schedules/daily-report",
+      { enabled: false },
+    );
+    expect(schedule.template.permissions).toEqual(["registries"]);
   });
 
   test("PATCH records the write time: a changed cron starts from the write", async () => {

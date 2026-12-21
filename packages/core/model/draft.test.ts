@@ -92,4 +92,23 @@ describe("draft", () => {
     ];
     expect(DraftSubmissionSchema.safeParse({ tickets: bad }).success).toBe(false);
   });
+
+  test("a ticket asks for sets with a reason each, each set once (§9.1, §7.12)", () => {
+    const ask = (permissions: unknown) => [
+      { ref: "a", type: "task", title: "A", body: "", permissions },
+    ];
+    expect(messages({ tickets: ask([{ set: "mail", reason: "send the report" }]) })).toEqual([]);
+    expect(messages({ tickets: ask([{ set: "mail" }]) })).not.toEqual([]);
+    expect(messages({ tickets: ask(["mail"]) })).not.toEqual([]);
+    // Who asked is the run: a draft can't say otherwise.
+    expect(messages({ tickets: ask([{ set: "mail", reason: "x", by: "human" }]) })).not.toEqual([]);
+    expect(
+      messages({
+        tickets: ask([
+          { set: "mail", reason: "x" },
+          { set: "mail", reason: "y" },
+        ]),
+      }),
+    ).not.toEqual([]);
+  });
 });

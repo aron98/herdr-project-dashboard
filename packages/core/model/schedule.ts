@@ -1,6 +1,7 @@
 /** Schedule files (§5.5, §10): `schedules/<id>.md`. */
 import { z } from "zod";
-import { DateTimeSchema, IdSchema } from "./common.ts";
+import { DateTimeSchema, IdSchema, uniqueItems } from "./common.ts";
+import { PermissionSetNameSchema } from "./permissions.ts";
 import { checkTicketFields, ticketFieldShape } from "./ticket.ts";
 
 /** Ticket fields a template can't set: the engine assigns them when it creates the ticket. */
@@ -15,7 +16,14 @@ export const TEMPLATE_FORBIDDEN_FIELDS = [
 
 /** The ticket template: a ticket's fields without `key` or `status` (§5.5). */
 export const ScheduleTemplateSchema = z
-  .looseObject(ticketFieldShape)
+  .looseObject({
+    ...ticketFieldShape,
+    /** The permission sets its tickets ask for, asked by `schedule:<id>` (§7.12). */
+    permissions: z
+      .array(PermissionSetNameSchema)
+      .superRefine((sets, ctx) => uniqueItems(sets, ctx))
+      .optional(),
+  })
   .superRefine((template, ctx) => {
     checkTicketFields(template, ctx);
     for (const field of TEMPLATE_FORBIDDEN_FIELDS) {

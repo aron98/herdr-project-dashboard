@@ -4,7 +4,14 @@
  * the prompt in `.board/request.md`. The planner submits a draft with
  * `board draft submit`.
  */
-import { combineRequirements, type Project, type Run, resolveProfile } from "@herdr-board/core";
+import {
+  combineRequirements,
+  grantedPermissions,
+  type Project,
+  type Run,
+  resolveProfile,
+  setsEnforced,
+} from "@herdr-board/core";
 import type { NodesResponse } from "../nodes/service.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
 import { runCommand } from "../sandbox/omac.ts";
@@ -128,6 +135,7 @@ export async function startPlanRun(
     });
   }
   const credential = newCredential(resolved?.sandbox);
+  const sandbox = resolved?.sandbox;
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -144,6 +152,8 @@ export async function startPlanRun(
       ...routingRecord(routing),
       started_at: now().toISOString(),
       ended_at: null,
+      // Planning runs are read-only (§7.12).
+      permissions: grantedPermissions("plan", undefined, project, setsEnforced(sandbox)),
     },
     storedCredential(credential),
   );

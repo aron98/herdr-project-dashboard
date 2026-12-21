@@ -53,6 +53,7 @@ const PROJECT_TITLES: Record<string, string> = {
   integrate: "Integrate",
   cleanup: "Cleanup",
   placement: "Placement",
+  permissions: "Permissions",
 };
 
 /** Whether a schema entry is a setting of `file`. */

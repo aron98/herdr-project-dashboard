@@ -18,6 +18,13 @@ import {
 } from "./common.ts";
 import { profileProblems } from "./harness.ts";
 import { InboxKindSchema } from "./inbox.ts";
+import { closedPathReason, closedPaths, closedToWrite } from "./permission-paths.ts";
+import {
+  DEFAULT_PERMISSION_SET,
+  PermissionSetsSchema,
+  ProjectPermissionsSchema,
+  READONLY_PERMISSION_SET,
+} from "./permissions.ts";
 import { WorkflowSchema } from "./workflow.ts";
 
 // ── Agent profiles (§7.6, §7.9, §12.1) ────────────────────────────────────────
@@ -276,12 +283,15 @@ export const GlobalConfigSchema = z
     inbox: z
       .strictObject({ weights: z.partialRecord(InboxKindSchema, z.number()).optional() })
       .optional(),
+    /** Permission sets (§7.12): what a run may do beyond the default. */
+    permissions: PermissionSetsSchema.optional(),
     /** The account pool (§7.11). */
     accounts: z.record(IdSchema, AccountSchema).optional(),
     pool: PoolSchema.optional(),
     tiers: TiersSchema.optional(),
   })
   .superRefine((config, ctx) => {
+    checkPermissionSets(config, ctx);
     const builtins = Object.keys(BUILTIN_AGENT_PROFILES).filter(
       (name) => !Object.hasOwn(config.agents ?? {}, name),
     );
@@ -346,6 +356,58 @@ export const GlobalConfigSchema = z
 export type GlobalConfig = z.infer<typeof GlobalConfigSchema>;
 
 /**
+ * The rules of `[permissions.<name>]` that need no project (§7.12, §12.1):
+ * `readonly` can't be configured, `default` can't push, and no `read` or
+ * `write` entry opens the home folder, `~/.ssh` or the board's folders (nor,
+ * for `write`, `~/.config`, `~/.local/bin` or a shell startup file). The
+ * projects' clones are checked with the projects (`permissions/index.ts`).
+ */
+function checkPermissionSets(
+  config: {
+    data_dir?: string | undefined;
+    worktree_root?: string | undefined;
+    permissions?: z.infer<typeof PermissionSetsSchema> | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  const sets = config.permissions;
+  if (!sets) return;
+  if (Object.hasOwn(sets, READONLY_PERMISSION_SET)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "readonly is built in and can't be configured (§7.12)",
+      path: ["permissions", READONLY_PERMISSION_SET],
+    });
+  }
+  const defaultSet = Object.hasOwn(sets, DEFAULT_PERMISSION_SET)
+    ? sets[DEFAULT_PERMISSION_SET]
+    : undefined;
+  if (defaultSet?.git_push !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      message: "git_push can't be set on default: every implementation run gets default (§7.12)",
+      path: ["permissions", DEFAULT_PERMISSION_SET, "git_push"],
+    });
+  }
+  const closed = closedPaths({
+    data_dir: config.data_dir,
+    worktree_root: config.worktree_root,
+    defaults: CONFIG_DEFAULTS,
+  });
+  const closedWrite = [...closed, ...closedToWrite()];
+  for (const [name, set] of Object.entries(sets)) {
+    for (const kind of ["read", "write"] as const) {
+      for (const [i, entry] of (set[kind] ?? []).entries()) {
+        const reason = closedPathReason(entry, kind === "read" ? closed : closedWrite);
+        if (reason) {
+          ctx.addIssue({ code: "custom", message: reason, path: ["permissions", name, kind, i] });
+        }
+      }
+    }
+  }
+}
+
+/**
  * The profiles the global config's runs may use, checked against the pool
  * (§7.11): its own, and the built-in ones it doesn't replace.
  */
@@ -380,6 +442,8 @@ export const ProjectConfigSchema = z.strictObject({
   cleanup: z.strictObject({ terminals: CleanupTerminalsSchema.optional() }).optional(),
   /** Capabilities every run of the project needs on its node (§7.3). */
   placement: z.strictObject({ requires: CapabilitiesSchema.optional() }).optional(),
+  /** The permission sets its tickets get without sign-off (§7.12). */
+  permissions: ProjectPermissionsSchema.optional(),
   ...overridableShape,
 });
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;

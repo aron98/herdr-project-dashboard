@@ -58,6 +58,8 @@ export function planRework(
     if (!reworkNeeded(ticket, project.workflow, runs, latest, settings.maxRounds, decision)) {
       continue;
     }
+    // TODO(M16.3): wait while permissionWait(ticket, …) holds, as a new run
+    // does: a rework run never drops a set that needs sign-off (§7.12).
     const own = runs.filter((r) => r.ticket === ticket.key && isRunInProgress(r));
     const replaced = own.filter((r) => r.kind === "implement" && r.submitted_at !== undefined);
     // Another run under way (one not yet submitted, or one still starting) waits.

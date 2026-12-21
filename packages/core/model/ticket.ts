@@ -13,6 +13,7 @@ import {
   TicketTypeSchema,
   uniqueItems,
 } from "./common.ts";
+import { PermissionRequestsSchema } from "./permissions.ts";
 import { AGENT_POLICIES } from "./values.ts";
 
 export { AGENT_POLICIES };
@@ -109,6 +110,8 @@ const ticketFrontMatterObject = z.looseObject({
   ...ticketFieldShape,
   schedule: IdSchema.nullish(),
   discovered_from: TicketKeySchema.nullish(),
+  /** The permission sets its runs ask for, with who asked (§5.2, §7.12). */
+  permissions: PermissionRequestsSchema.optional(),
   created: DateTimeSchema,
   updated: DateTimeSchema,
 });
