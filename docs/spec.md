@@ -4202,8 +4202,21 @@ changes (§8.4), the review that follows counts as a further round.
   failing check or a conflict that comes with none left sends the ticket
   to human review instead (system transition `merging → human_review`,
   guard `pr_fix_exhausted`) with a `pr_blocked` notice naming the checks
-  or the conflict. The person can Approve again (which counts afresh),
-  Request changes or Cancel.
+  or the conflict. Auto-merge is turned off here too: the person is being
+  asked, so checks that pass on a re-run don't merge the pull request
+  before they decide. While the pull request still can't merge, the
+  notice follows its reason (failing checks that become a conflict, say).
+  The person can Approve again (which counts afresh, and turns auto-merge
+  on again), Request changes or Cancel.
+- **No way out in the workflow:** a workflow with no system transition out
+  of the integrating state with the guard the fix needs (`pr_fix_needed`,
+  or `pr_fix_exhausted` once the fix runs are used up) stores no fix
+  request and leaves auto-merge as it is; the ticket stays where it is with
+  a `pr_blocked` notice that names the missing transition, and the move is
+  the person's.
+- **Many checks:** the engine reads all of the head's checks, page by page
+  (GitHub gives 100 at a time), so a failing required check is found
+  however many checks the head has.
 - **Blocked for another reason:** a pull request that waits for something
   the engine can't do (an approval a rule asks for, a rule the board's
   identity can't meet; GitHub's merge state `BLOCKED` with no check failing

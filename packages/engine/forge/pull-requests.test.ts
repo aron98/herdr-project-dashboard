@@ -12,7 +12,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { GlobalConfig, Project, Run, Ticket } from "@herdr-board/core";
+import {
+  DEFAULT_WORKFLOW,
+  type GlobalConfig,
+  type Project,
+  type Run,
+  serialiseWorkflowFile,
+  type Ticket,
+} from "@herdr-board/core";
 import { appKeyPair, FakeGitHub, type FakePull } from "../../../test/fake-github/github.ts";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { type EngineServer, startServer } from "../api/server.ts";
@@ -1053,11 +1060,32 @@ describe("rework from the forge (§8.5)", () => {
     const blocked = inboxItems(store, clock).find((i) => i.kind === "pr_blocked");
     expect(blocked?.reason).toContain("failing required checks (test)");
     expect(blocked?.reason).toContain("the 1 fix run since the person's latest decision");
+    expect(pull().auto_merge).toBeNull();
+    expect(record()?.auto_merge).toBe(false);
     // Polling again changes nothing.
     tick();
     await follower.pollNow();
     expect(fixes()).toHaveLength(1);
     expect(ticket().status).toBe("human_review");
+    // The item follows why it can't merge now: a conflict instead of checks.
+    github.setMergeable(REPO, 1, "CONFLICTING");
+    tick();
+    await follower.pollNow();
+    const conflict = inboxItems(store, clock).filter((i) => i.kind === "pr_blocked");
+    expect(conflict).toHaveLength(1);
+    expect(conflict[0]?.reason).toContain("has conflicts with main");
+    expect(conflict[0]?.reason).toContain("the 1 fix run since the person's latest decision");
+    expect(fixes()).toHaveLength(1);
+    // The person is asked: auto-merge is off, so checks that pass on a
+    // re-run don't merge it meanwhile.
+    github.setMergeable(REPO, 1, "MERGEABLE");
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "SUCCESS" }]);
+    tick();
+    await follower.pollNow();
+    expect(pull().state).toBe("open");
+    expect(ticket().status).toBe("human_review");
+    expect(items()).not.toContain("pr_blocked");
+    github.setCheckRuns(REPO, 1, FAILING);
 
     // Approve again counts afresh: the next failure is a fix request.
     const approved = await decide("approve");
@@ -1067,6 +1095,63 @@ describe("rework from the forge (§8.5)", () => {
     expect(fixes()).toHaveLength(2);
     expect(ticket().status).toBe("in_progress");
     expect(items()).toEqual([]);
+  });
+
+  test("a workflow without pr_fix_needed out of merging: pr_blocked names it, nothing stored", async () => {
+    await mkdir(join(dataDir, "projects/dash"), { recursive: true });
+    await writeFile(
+      join(dataDir, "projects/dash/workflow.toml"),
+      serialiseWorkflowFile({
+        transitions: DEFAULT_WORKFLOW.transitions.filter(
+          (t) => !(t.guards ?? []).includes("pr_fix_needed"),
+        ),
+      }),
+    );
+    await openStore("refined");
+    await toMerging();
+    expect(pull().auto_merge).not.toBeNull();
+    github.setCheckRuns(REPO, 1, FAILING);
+    tick();
+    await follower.pollNow();
+
+    // No fix request, auto-merge as it was, and the person is told why.
+    expect(ticket().status).toBe("merging");
+    expect(fixes()).toEqual([]);
+    expect(pull().auto_merge).not.toBeNull();
+    expect(items()).toEqual(["pr_blocked"]);
+    const blocked = inboxItems(store, clock).find((i) => i.kind === "pr_blocked");
+    expect(blocked?.reason).toContain("no system transition with pr_fix_needed out of Merging");
+    // Polling again is no failure, and makes nothing more.
+    tick();
+    await follower.pollNow();
+    tick();
+    await follower.pollNow();
+    expect(items()).toEqual(["pr_blocked"]);
+    expect(fixes()).toEqual([]);
+    expect(ticket().status).toBe("merging");
+  });
+
+  test("checks past the first 100 contexts: a failing required one on page 2", async () => {
+    await openStore("refined");
+    await toMerging();
+    const passing = Array.from({ length: 130 }, (_, i) => ({
+      name: `check-${i + 1}`,
+      required: i % 2 === 0,
+      conclusion: "SUCCESS",
+    }));
+    github.setCheckRuns(REPO, 1, [
+      ...passing,
+      { name: "late", required: true, conclusion: "FAILURE", summary: "it broke" },
+    ]);
+    github.checkPages = 0;
+    tick();
+    await follower.pollNow();
+
+    expect(github.checkPages).toBe(2);
+    expect(ticket().status).toBe("in_progress");
+    expect(fixes()).toHaveLength(1);
+    expect(fixes()[0]?.checks.map((c) => c.name)).toEqual(["late"]);
+    expect(record()?.blocked).toMatchObject({ reason: "checks", checks: ["late"] });
   });
 
   test("a pull request that waits for an approval stays in merging with pr_blocked", async () => {

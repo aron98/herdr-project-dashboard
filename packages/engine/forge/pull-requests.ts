@@ -27,12 +27,14 @@
  *   waits for something the board can't do stays, with a `pr_blocked` item.
  */
 import {
+  ANY_STATE,
   type Decision,
   durationMs,
   extractAcceptanceCriteria,
   type Finding,
   type FixCheck,
   fixesSinceDecision,
+  type Guard,
   type InboxNotice,
   isRunInProgress,
   latestDecision,
@@ -184,6 +186,33 @@ export function decisionText(decision: Pick<Decision, "decision" | "comment">): 
         : "Cancelled";
   const comment = decision.comment?.trim() ? `\n\n${decision.comment.trim()}` : "";
   return `**${what}** by the person in the board.${comment}`;
+}
+
+/** The `pr_blocked` item's text once the fix runs are used up (§8.5, §11). */
+function exhaustedText(blocked: Blocked, base: string, max: number, url: string): string {
+  const why =
+    blocked.reason === "conflict"
+      ? `has conflicts with ${base}`
+      : `has failing required checks (${blocked.checks.map((c) => c.name).join(", ")})`;
+  return `its pull request ${why}, and the ${max} fix run${max === 1 ? "" : "s"} since the person's latest decision are used up: ${url}`;
+}
+
+/**
+ * Why the ticket can't follow its pull request's fix out of `status`: the
+ * workflow has no system transition with `guard` from it (§6.4, §8.5).
+ * `null` when it has one.
+ */
+function fixWay(project: Project, status: string, guard: Guard): string | null {
+  const has = project.workflow.transitions.some(
+    (t) =>
+      (t.from === status || t.from === ANY_STATE) &&
+      t.to !== status &&
+      t.actor.includes("system") &&
+      (t.guards ?? []).includes(guard),
+  );
+  if (has) return null;
+  const name = project.workflow.states.find((s) => s.id === status)?.name ?? status;
+  return `its pull request can't merge as it is, and the workflow has no system transition with ${guard} out of ${name} to take: the move is the person's`;
 }
 
 // ── Notices ──────────────────────────────────────────────────────────────────
@@ -1480,7 +1509,10 @@ export class PullRequestFollower {
           },
     );
     if (blocked !== null) {
-      if (!integrates) return false;
+      if (!integrates) {
+        await this.refreshExhausted(project, ticket, pull, blocked);
+        return false;
+      }
       await this.step(project, ticket, "fix", repo, () =>
         this.takeFix(project, key, repo, pull, blocked),
       );
@@ -1541,29 +1573,34 @@ export class PullRequestFollower {
     const base = pull.base ?? project.base_branch ?? "main";
     if (!made) {
       const max = maxFixRuns(project);
-      if (fixesSinceDecision(fixes, key, decision) >= max) {
+      const exhausted = fixesSinceDecision(fixes, key, decision) >= max;
+      const guard = exhausted ? "pr_fix_exhausted" : "pr_fix_needed";
+      const status = store.ticket(slug, key)?.status ?? "";
+      const way = fixWay(project, status, guard);
+      if (way !== null) {
+        // The workflow has no way out for it: nothing is stored and
+        // auto-merge stays as it is; the person is asked (§8.5).
+        await raisePrNotice(store, "pr_blocked", slug, key, status, `${way}: ${pull.url}`, now);
+        return;
+      }
+      // The person is asked either way: no merge before they are (§8.5).
+      await this.autoMergeOff(slug, key, repo, pull);
+      if (exhausted) {
         const after = await followIntegration(store, slug, key, now, runtime, this.onStarting);
-        const why =
-          blocked.reason === "conflict"
-            ? `has conflicts with ${base}`
-            : `has failing required checks (${blocked.checks.map((c) => c.name).join(", ")})`;
         await raisePrNotice(
           store,
           "pr_blocked",
           slug,
           key,
           (after ?? store.ticket(slug, key))?.status ?? "",
-          `its pull request ${why}, and the ${max} fix run${max === 1 ? "" : "s"} since the person's latest decision are used up: ${pull.url}`,
+          exhaustedText(blocked, base, max, pull.url),
           now,
         );
         return;
       }
       const pulls = new GitHubPulls(await this.app(), repo);
-      const record = store.prs.get(slug, key);
-      if (pull.auto_merge || record?.auto_merge) await pulls.disableAutoMerge(pull.id);
-      await store.prs.update(slug, key, (r) =>
-        r === undefined ? r : { ...r, auto_merge: false, merge_when_ready: false },
-      );
+      // A fix run takes it up: an earlier item's reason is being dealt with.
+      await dropPrNotice(store, "pr_blocked", slug, key);
       const checks: FixCheck[] = [];
       for (const check of blocked.checks) {
         const log = check.job !== undefined ? await pulls.jobLog(check.job) : undefined;
@@ -1600,6 +1637,58 @@ export class PullRequestFollower {
         `${key} can't leave ${state.name} for its fix: the workflow has no system transition with pr_fix_needed from it`,
       );
     }
+  }
+
+  /** Turns the pull request's auto-merge off, and the board's merge once ready. */
+  private async autoMergeOff(
+    slug: string,
+    key: string,
+    repo: GitHubRepo,
+    pull: PullRequest,
+  ): Promise<void> {
+    const { store } = this.options;
+    const record = store.prs.get(slug, key);
+    if (pull.auto_merge || record?.auto_merge) {
+      await new GitHubPulls(await this.app(), repo).disableAutoMerge(pull.id);
+    }
+    if (record?.auto_merge || record?.merge_when_ready) {
+      await store.prs.update(slug, key, (r) =>
+        r === undefined ? r : { ...r, auto_merge: false, merge_when_ready: false },
+      );
+    }
+  }
+
+  /**
+   * Keeps the `pr_blocked` item of a ticket whose fix runs are used up in
+   * step with why its pull request can't merge now (§11): failing checks
+   * that become a conflict, say.
+   */
+  private async refreshExhausted(
+    project: Project,
+    ticket: Ticket,
+    pull: PullRequest,
+    blocked: Blocked,
+  ): Promise<void> {
+    const { store } = this.options;
+    const slug = project.slug;
+    const key = ticket.key;
+    const has = (store.inbox().notices ?? []).some(
+      (n) => n.kind === "pr_blocked" && n.project === slug && n.ticket === key,
+    );
+    if (!has) return;
+    const decision = latestDecision(store.decisions(slug), key);
+    const max = maxFixRuns(project);
+    if (fixesSinceDecision(store.fixRequests(slug), key, decision) < max) return;
+    const base = pull.base ?? project.base_branch ?? "main";
+    await raisePrNotice(
+      store,
+      "pr_blocked",
+      slug,
+      key,
+      ticket.status,
+      exhaustedText(blocked, base, max, pull.url),
+      this.now(),
+    );
   }
 
   /**
