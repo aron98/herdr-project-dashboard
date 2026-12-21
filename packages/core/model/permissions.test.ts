@@ -114,6 +114,11 @@ describe("[permissions.<name>] (§7.12, §12.1)", () => {
       "/System/Volumes/Data/Users/bob/.ssh",
       "/System/Volumes/Data/Users",
       "/System",
+      // Look-alikes outside ASCII a file system may fold to a closed name.
+      "~/.\u017Fsh",
+      "~/.s\u0301sh/id_ed25519",
+      "/home/alice/.\uFF53\uFF53h",
+      "~/.config/herdr-boar\u1E0D",
     ]) {
       expect(refused("read", entry), entry).toHaveLength(1);
       expect(refused("write", entry), entry).toHaveLength(1);
@@ -121,6 +126,9 @@ describe("[permissions.<name>] (§7.12, §12.1)", () => {
     expect(refused("read", "~/.cache/bun")).toEqual([]);
     expect(refused("read", "/opt/data")).toEqual([]);
     expect(refused("read", "/var/cache/apt")).toEqual([]);
+    // Outside ASCII, but no closed name's look-alike.
+    expect(refused("read", "~/.cache/caf\u00E9")).toEqual([]);
+    expect(refused("read", "~/\u6587\u66F8")).toEqual([]);
     // /Users/Shared is no one's home folder.
     expect(refused("write", "/Users/Shared/cache")).toEqual([]);
     expect(refused("read", "/Users/Shared")).toEqual([]);

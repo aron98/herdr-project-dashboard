@@ -171,8 +171,33 @@ export function closedClone(clone: string, project: string, kind: "read" | "writ
  * (`/`, `/home`, `/Users`, `/var`, `/var/home`, `/private`, `/private/var`,
  * `/System`, `/System/Volumes`, `/System/Volumes/Data` and its `Users`)
  * holds the home folder.
+ *
+ * Case folding here is `toLowerCase`, not Unicode's, and a file system may
+ * fold or normalise more (`~/.ſsh` may be `~/.ssh` on macOS). So an entry
+ * with characters outside ASCII is also checked as it reads with them
+ * folded to their ASCII look-alikes, and refused when that opens a closed
+ * path: such an entry can be written in ASCII.
  */
 export function closedPathReason(entry: string, closed: readonly ClosedPath[]): string | undefined {
+  const reason = asWritten(entry, closed);
+  if (reason !== undefined || !NON_ASCII.test(entry)) return reason;
+  const folded = foldLookalikes(entry);
+  const loose = folded === entry ? undefined : asWritten(folded, closed);
+  return loose && `${entry} may name ${folded} on a node's file system, and ${loose}`;
+}
+
+const NON_ASCII = /[^ -~\t\n\r]/;
+
+/**
+ * `path` with compatibility forms decomposed (`ſ` is `s`), accents dropped
+ * and upper and lower case folded as Unicode's full mapping does (`ß` is
+ * `ss`), so look-alikes of a closed name compare as it.
+ */
+function foldLookalikes(path: string): string {
+  return path.normalize("NFKD").replace(/\p{M}/gu, "").toUpperCase().toLowerCase();
+}
+
+function asWritten(entry: string, closed: readonly ClosedPath[]): string | undefined {
   const segments = pathSegments(entry);
   if (!segments) return undefined;
   if (segments[0] === "" && HOME_HOLDERS.has(segments.slice(1).join("/"))) {
