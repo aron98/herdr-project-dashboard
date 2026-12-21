@@ -13,6 +13,7 @@ import {
   type GlobalConfig,
   GlobalConfigSchema,
   type Project,
+  type Run,
 } from "@herdr-board/core";
 import { type ExecHandler, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { NodesService } from "../nodes/service.ts";
@@ -25,6 +26,7 @@ import { RunActionError, restartRun } from "./actions.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import { planDispatch } from "./placement.ts";
 import { PlanError } from "./plan.ts";
+import { startReworkRun } from "./rework.ts";
 import { startRun } from "./start.ts";
 
 const NOW = new Date("2026-12-18T12:00:00Z");
@@ -204,9 +206,10 @@ describe("implementation runs on the pool (§7.11)", () => {
     );
   });
 
-  test("a rejected review raises the rework run's tier", async () => {
+  /** DASH-1 in progress, implemented by `r_impl` and rejected by a review. */
+  async function rejected(run: Partial<Run> = {}): Promise<Run> {
     await open({ "DASH-1": ["risk: low", "status: in_progress"] });
-    await store.writeRun({
+    const written = await store.writeRun({
       id: "r_impl",
       kind: "implement",
       project: "dash",
@@ -220,6 +223,7 @@ describe("implementation runs on the pool (§7.11)", () => {
       submitted_at: "2026-12-18T10:00:00Z",
       started_at: "2026-12-18T09:00:00Z",
       ended_at: "2026-12-18T10:01:00Z",
+      ...run,
     });
     await store.addReview(
       "dash",
@@ -239,6 +243,11 @@ describe("implementation runs on the pool (§7.11)", () => {
       }),
       "agent:r_rev",
     );
+    return written;
+  }
+
+  test("a rejected review raises the rework run's tier", async () => {
+    await rejected();
     const runtime = fakeRuntime();
     const [result] = await dispatcher(runtime).pass();
     expect(result?.run).toMatchObject({ kind: "implement", tier: "standard" });
@@ -303,6 +312,38 @@ describe("implementation runs on the pool (§7.11)", () => {
     expect(results).toEqual([]);
     expect(store.runs()).toEqual([]);
     expect(store.ticket("dash", "DASH-1")?.status).toBe("refined");
+  });
+
+  test("a rework run routes before it ends the runs it replaces", async () => {
+    // The implementation agent still rests in the worktree after submitting.
+    const resting = await rejected({ state: "working", ended_at: null });
+    const runtime = fakeRuntime();
+    const ticket = store.ticket("dash", "DASH-1");
+    if (!ticket) throw new Error("not loaded");
+    // Every account that fits was marked since the rework was planned.
+    const error = await startReworkRun(
+      {
+        store,
+        runtime,
+        topology,
+        configDir,
+        engineUrl: URL,
+        now: () => NOW,
+        accountMarks: () => marked("company", "personal"),
+      },
+      loaded(),
+      {
+        ticket,
+        to: "in_progress",
+        node: topology.control,
+        profile: "implementer",
+        replaced: [resting],
+      },
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AccountsExhaustedError);
+    expect(store.run("r_impl")).toMatchObject({ state: "working", ended_at: null });
+    expect(store.runs().map((r) => r.id)).toEqual(["r_impl"]);
+    expect(runtime.callsOf("kill")).toEqual([]);
   });
 
   test("startRun throws accounts_exhausted and records nothing when no account fits", async () => {

@@ -348,7 +348,9 @@ export class Dispatcher {
    * (§7.11). The marks and the time are read again at the start, so an
    * account marked since the plan leaves the ticket ready (or the review or
    * rework waiting), as if the plan had passed over it, rather than being an
-   * engine error. Nothing is recorded for it.
+   * engine error. Nothing is recorded or ended for it: the start routes
+   * before it records the run, and a rework run before it ends the runs it
+   * replaces.
    */
   private async startPlanned(
     start: () => Promise<StartRunResult>,

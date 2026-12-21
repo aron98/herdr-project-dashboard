@@ -234,6 +234,11 @@ export async function startRun(
   candidate: DispatchCandidate & {
     /** The profile, for a rework run (§8.3); the `dispatch` effect's of `to` by default. */
     profile?: string;
+    /**
+     * The account, already chosen by {@link requireAccount} (a rework run
+     * routes before it ends the runs it replaces); routed here by default.
+     */
+    routing?: AccountRouting;
   },
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
@@ -241,14 +246,15 @@ export async function startRun(
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
   const resolved = resolveProfile(profileName, store.global, project);
   const routing =
-    resolved &&
-    requireAccount(store, project, {
-      kind: "implement",
-      ticket,
-      profile: resolved,
-      now: now(),
-      marks: options.accountMarks?.(),
-    });
+    candidate.routing ??
+    (resolved &&
+      requireAccount(store, project, {
+        kind: "implement",
+        ticket,
+        profile: resolved,
+        now: now(),
+        marks: options.accountMarks?.(),
+      }));
   const credential = newCredential(resolved?.sandbox);
   let run: Run = await store.writeRun(
     {
