@@ -689,15 +689,17 @@ account when a usage limit is reached (spec §7.11).
   tier; a pure router (kind, tier, profile, marks and review family in; an
   account, model and effort out, or the earliest reset).
 - Engine: runs started with the chosen account's credential reference (its
-  `env`, which omac follows for the harness's config home) and model; the run's `account`, `model`, `effort` and
-  `tier`.
+  `env`, which omac follows for the harness's config home) and model; the
+  run's `account`, `model`, `effort` and `tier`.
 - Engine: limit detection from the run's terminal, marks in
   `runtime/accounts.json`, the hand-off in the same worktree with the
   `{{handoff}}` note, waiting when every account is out, the
   `accounts_exhausted` inbox item, `GET /v1/accounts`,
-  `POST /v1/accounts/:name/clear` and `board accounts`.
+  `POST /v1/accounts/:name/clear` and `board accounts`; the node check's
+  warning for an account `env` value that is a path missing on a worker
+  (M17.3).
 - Views: each run's account, model and tier and a waiting hand-off in the
-    Runs tab, with Cancel run on a review run whose hand-off waits; the
+  Runs tab, with Cancel run on a review run whose hand-off waits; the
   pulse's Accounts row with marked accounts and their reset
   times; the `accounts_exhausted` item's list; the Accounts page of the
   settings view and the web board's Settings page (marks with Clear, and
