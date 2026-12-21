@@ -1,19 +1,17 @@
-/**
- * What a permission set's `read` and `write` may not open (§7.12): a
- * project's clone, its git folder or a worktree root, the board's own
- * config and data folders, `~/.ssh`, `~/.git-credentials` and the home
- * folder itself; for `write` also `~/.config`, `~/.local/bin`,
- * `~/.gitconfig` and the shell's startup files, which run later outside the
- * sandbox.
- *
- * Paths are on whichever node runs the set, so they are compared by form,
- * with `~` for the node's home: an absolute path under `/home/<user>`,
- * `/var/home/<user>`, `/Users/<user>` or `/System/Volumes/Data/Users/<user>`
- * (but not their `Shared`), `/root` or macOS's `/var/root`
- * (`/private/var/root`) is read as under `~`, since it is some node user's
- * home folder. Case is ignored, since macOS's file systems ignore it:
- * `~/.SSH` is `~/.ssh` there.
- */
+// What a permission set's `read` and `write` may not open (§7.12): a
+// project's clone, its git folder or a worktree root, the board's own
+// config and data folders, `~/.ssh`, `~/.git-credentials` and the home
+// folder itself; for `write` also `~/.config`, `~/.local/bin`,
+// `~/.gitconfig` and the shell's startup files, which run later outside the
+// sandbox.
+//
+// Paths are on whichever node runs the set, so they are compared by form,
+// with `~` for the node's home: an absolute path under `/home/<user>`,
+// `/var/home/<user>`, `/Users/<user>` or `/System/Volumes/Data/Users/<user>`
+// (but not their `Shared`), `/root` or macOS's `/var/root`
+// (`/private/var/root`) is read as under `~`, since it is some node user's
+// home folder. Case is ignored, since macOS's file systems ignore it:
+// `~/.SSH` is `~/.ssh` there.
 
 /** The board's own folders under the home folder (§12, D52): config, default clones and worktrees. */
 export const BOARD_CONFIG_DIR = "~/.config/herdr-board";
