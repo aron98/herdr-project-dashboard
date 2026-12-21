@@ -27,6 +27,8 @@ export function health(context: ApiContext): Health {
     ...context.store.problems(),
     ...(context.scheduler?.problems() ?? []),
     ...(context.settings?.problems() ?? []),
+    // Invalid sync records: their projects' sync waits (§14.5).
+    ...(context.sync?.problems() ?? []),
     // A project's clone for a node config.toml no longer declares (§12.5).
     ...unusedNodeProblems(context.store.global, context.store.projects(), (slug) =>
       slashPath(relative(context.store.dataDir, context.store.folder.projectFile(slug))),
