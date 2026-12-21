@@ -891,6 +891,59 @@ describe("board nodes add --tunnel", () => {
     expect((await add(["gpu-box", "--tunnel", "--tunnel-proxy", "a\nb"])).code).toBe(2);
   });
 
+  test("a hand-made autossh tunnel for the same ports is replaced only after a yes", async () => {
+    const units = join(worker, ".config", "systemd", "user");
+    await mkdir(units, { recursive: true });
+    const handMade = join(units, "homelab-tunnel.service");
+    const text =
+      "[Service]\nExecStart=/usr/bin/autossh -M 0 -N -L 127.0.0.1:7317:127.0.0.1:7317 -R 127.0.0.1:2222:127.0.0.1:22 homelab\n";
+    await writeFile(handMade, text);
+    const replace = "Replace homelab-tunnel with the board's tunnel?";
+
+    // A no: kept, the board's unit isn't written, and the control node isn't changed.
+    const no = await add(["laptop", "--tunnel", "--bin", boardBin], (q) => q !== replace);
+    expect(no.code).toBe(0);
+    expect(no.asked).toContain(replace);
+    expect(no.out.join("\n")).toContain(
+      "it forwards the ports this tunnel needs (-L 7317), and autossh waits longer and longer between tries",
+    );
+    expect(no.out.join("\n")).toContain("couldn't listen while that one runs, so it isn't written");
+    expect(await read(handMade)).toBe(text);
+    expect(await Bun.file(join(units, "board-tunnel-engine.service")).exists()).toBe(false);
+    expect(await read(join(control, ".hc-log"))).toBe("");
+
+    // A yes: stopped and moved aside, then the board's unit is written and started.
+    const yes = await add(["laptop", "--tunnel", "--bin", boardBin]);
+    expect(yes.code).toBe(0);
+    expect(yes.asked).toContain(replace);
+    expect(await Bun.file(handMade).exists()).toBe(false);
+    expect(
+      await read(join(worker, ".config", "herdr-board", "replaced", "homelab-tunnel.service")),
+    ).toBe(text);
+    const log = await read(join(worker, ".systemctl-log"));
+    expect(log).toContain("--user disable --now homelab-tunnel.service");
+    expect(log.indexOf("disable --now homelab-tunnel")).toBeLessThan(
+      log.indexOf("restart board-tunnel-engine.service"),
+    );
+    expect(await read(join(units, "board-tunnel-engine.service"))).toContain("-L 127.0.0.1:7317:");
+    expect(await read(join(control, ".hc-log"))).toContain("machine add --name laptop");
+  });
+
+  test("a hand-made tunnel next to the board's own unchanged one: replaced, then the board's restarted", async () => {
+    expect((await add(["laptop", "--tunnel", "--bin", boardBin])).code).toBe(0);
+    const units = join(worker, ".config", "systemd", "user");
+    await writeFile(
+      join(units, "old-tunnel.service"),
+      "[Service]\nExecStart=/usr/bin/ssh -N -L 7317:localhost:7317 homelab\n",
+    );
+    await writeFile(join(worker, ".systemctl-log"), "");
+    const t = await add(["laptop", "--tunnel", "--bin", boardBin]);
+    expect(t.asked).toEqual(["Replace old-tunnel with the board's tunnel?"]);
+    const log = await read(join(worker, ".systemctl-log"));
+    expect(log).toContain("--user disable --now old-tunnel.service");
+    expect(log).toContain("--user restart board-tunnel-engine.service");
+  });
+
   test("a machine whose herdr-core hc knows already: forgotten, then added at the new target", async () => {
     await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
     await writeFile(join(control, ".hc-same-core"), "gpu-box");
