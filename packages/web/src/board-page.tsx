@@ -23,6 +23,7 @@ import {
   NO_PARENT,
   parseFilter,
   parseTargets,
+  prBadge,
   progressFill,
   progressText,
   readCollapsed,
@@ -700,6 +701,31 @@ function CardFace({ card, now }: { card: Card; now: Date }) {
   );
 }
 
+/**
+ * The card's pull request badge (§3.1 Level 2): a link that opens the pull
+ * request in a new tab, outside the card's own link, and that starts no drag.
+ */
+function PrLink({ card }: { card: Card }) {
+  const pr = prBadge(card);
+  if (pr === null) return null;
+  return (
+    <span class="card-pr">
+      <a
+        class={`badge card-pr-link tone-${pr.tone}`}
+        href={pr.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={pr.tip}
+        draggable={false}
+        data-testid={`pr-${card.key}`}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        {pr.text}
+      </a>
+    </span>
+  );
+}
+
 function CardItem({
   card,
   columns,
@@ -743,6 +769,7 @@ function CardItem({
       <a class="card-link" href={ticketPath(card.key)} draggable={false}>
         <CardFace card={card} now={now} />
       </a>
+      <PrLink card={card} />
       <button
         type="button"
         class="card-menu-button"

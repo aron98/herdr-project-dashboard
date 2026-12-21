@@ -42,7 +42,8 @@ Mods can't import from outside their folder at run time, so every mod folder
 - `lib/ticket-dialog.js` (only `board-ticket`): the ticket dialog's and the
   draft view's rules from `packages/core/ticket-dialog` (the form and the
   change an edit makes, the engine's problems, the dependency graph, review
-  rounds and decisions, runs and their actions, history, the draft tree and Accept), which the
+  rounds and decisions, the pull request and its fix requests, runs and their
+  actions, history, the draft tree and Accept), which the
   web board's Ticket and Draft pages share. `ticket.js` and `draft.js`
   re-export them next to what is about the app only (props, Esc, the Diff
   command, the live reload's filters).

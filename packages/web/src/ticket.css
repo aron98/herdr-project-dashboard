@@ -145,6 +145,29 @@
   font-size: 0.8rem;
 }
 
+.pull-request .tone-ok {
+  color: var(--done);
+}
+
+.pull-request .tone-bad {
+  color: var(--blocked);
+}
+
+.pull-request .tone-muted {
+  color: var(--muted);
+}
+
+.pr-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.9rem;
+}
+
+.pr-checks a {
+  color: inherit;
+}
+
 .body-field {
   margin-top: 1rem;
 }

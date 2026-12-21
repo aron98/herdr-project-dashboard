@@ -82,6 +82,7 @@ import {
   layout,
   NO_PARENT,
   parseFilter,
+  prBadge,
   progressFill,
   progressText,
   projectFromProps,
@@ -1137,7 +1138,38 @@ function card(t, c, lit, now, lifted = false) {
           .text_color(t[b.colour] ?? t.muted)
           .child(b.text),
       ),
-    );
+    )
+    .children(prBadgeElement(t, c, lifted));
+}
+
+/**
+ * The card's pull request badge (§3.1 Level 2): a click opens the pull
+ * request in the browser, and neither opens the dialog nor starts a drag.
+ */
+function prBadgeElement(t, c, lifted) {
+  const pr = prBadge(c);
+  if (pr === null) return [];
+  const badge = div()
+    .id(`pr-${c.key}`)
+    .flex_none()
+    .px(4)
+    .rounded(3)
+    .border(1)
+    .border_color(t.border)
+    .text_size(SMALL - 1)
+    .text_color(t[pr.colour] ?? t.muted)
+    .child(pr.text);
+  if (lifted) return [badge];
+  return [
+    badge
+      .cursor_pointer()
+      .hover((el) => el.bg(t.hover))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => {
+        cx.stop_propagation();
+        cx.open_url(pr.url);
+      }),
+  ];
 }
 
 /**

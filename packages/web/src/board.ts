@@ -5,7 +5,15 @@
  * lanes as the page shows them; the collapsed lanes the browser keeps; the
  * targets of a move; and the swipe between columns on phones.
  */
-import type { Board, Card, CardState, Column, Lane, Progress } from "@herdr-board/core";
+import type {
+  Board,
+  Card,
+  CardState,
+  Column,
+  Lane,
+  PrCheckState,
+  Progress,
+} from "@herdr-board/core";
 
 // ── Glyphs and badges ─────────────────────────────────────────────────────────
 
@@ -86,6 +94,49 @@ export function badges(card: Card, now: Date): Badge[] {
     result.push({ text: "⚠", tone: "blocked", tip: "no acceptance criteria" });
   }
   return result;
+}
+
+/** A check rollup's glyph (§3.1 Level 2): `✓` passing, `✕` failing, `…` pending. */
+export const CHECK_GLYPHS: Readonly<Record<PrCheckState, string>> = {
+  passing: "✓",
+  failing: "✕",
+  pending: "…",
+};
+
+export interface PrBadge extends Badge {
+  /** The pull request's address: the badge is a link to it. */
+  url: string;
+}
+
+/**
+ * A card's pull request badge (§3.1 Level 2, under `pr`): its number,
+ * `draft`, `ready` or `merged` (or `closed`), its checks while open, and
+ * `conflict` or `blocked` when it can't merge. Worded as the board mod's.
+ */
+export function prBadge(card: Card): PrBadge | null {
+  const pr = card.pr;
+  if (pr == null) return null;
+  const open = pr.state === "draft" || pr.state === "ready";
+  const parts: string[] = [`#${pr.number}`, pr.state];
+  const tips: string[] = [`pull request #${pr.number}: ${pr.state}`];
+  if (open && pr.checks !== null) {
+    parts.push(CHECK_GLYPHS[pr.checks]);
+    tips.push(`checks ${pr.checks}`);
+  }
+  const stuck = open && (pr.merge === "conflict" || pr.merge === "blocked");
+  if (stuck) {
+    parts.push(pr.merge);
+    tips.push(pr.merge === "conflict" ? "a conflict with its base branch" : "blocked");
+  }
+  const tone: BadgeTone =
+    pr.state === "merged"
+      ? "accent"
+      : pr.state === "closed"
+        ? "dim"
+        : stuck || pr.checks === "failing"
+          ? "blocked"
+          : "muted";
+  return { text: parts.join(" "), tone, tip: `${tips.join(", ")} (click to open)`, url: pr.url };
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

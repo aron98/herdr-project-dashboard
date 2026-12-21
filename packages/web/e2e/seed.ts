@@ -15,10 +15,15 @@
  *   the fake runtime doesn't have (so ending its agent finds it gone), or
  *   none with `terminal: null` (a run still starting, or whose start
  *   failed). Answers with the run.
+ * - `POST /pr` `{ project, key, record, fixes? }`: stores the ticket's pull
+ *   request as the engine last saw it (`runtime/prs.json`, §8.5) and
+ *   `fixes` fix requests from it (failing checks named by `fixes`).
  */
 import {
   type DraftTicket,
   extractAcceptanceCriteria,
+  type FixRequest,
+  type PrRecord,
   type Review,
   type Run,
   type RunKind,
@@ -37,6 +42,9 @@ export function seedHandler(store: Store): (request: Request) => Promise<Respons
       if (request.method === "POST" && url.pathname === "/run") {
         return Response.json(await seedRun(store, body as unknown as RunSeed));
       }
+      if (request.method === "POST" && url.pathname === "/pr") {
+        return Response.json(await seedPr(store, body as unknown as PrSeed));
+      }
       if (request.method === "POST" && url.pathname === "/draft") {
         return Response.json(await seedDraft(store, body as unknown as DraftSeed));
       }
@@ -45,6 +53,43 @@ export function seedHandler(store: Store): (request: Request) => Promise<Respons
       return new Response(String(error), { status: 500 });
     }
   };
+}
+
+interface PrSeed {
+  project: string;
+  key: string;
+  record: PrRecord;
+  /** Fix requests to store, each the failing checks' names (none: a conflict). */
+  fixes?: string[][];
+}
+
+async function seedPr(store: Store, seed: PrSeed): Promise<{ fixes: FixRequest[] }> {
+  await store.prs.update(seed.project, seed.key, () => seed.record);
+  const fixes: FixRequest[] = [];
+  for (const checks of seed.fixes ?? []) {
+    fixes.push(
+      await store.addFixRequest(
+        seed.project,
+        seed.key,
+        (number) => ({
+          ticket: seed.key,
+          number,
+          reason: checks.length > 0 ? "checks" : "conflict",
+          pr: seed.record.url ?? "https://github.com/example/dash/pull/1",
+          head: `board/${seed.key}@9e8d7b6${number}`,
+          base: "main@3f2c1a0",
+          checks: checks.map((name) => ({
+            name,
+            conclusion: "failure",
+            url: `https://ci.example/${name}`,
+          })),
+          at: new Date().toISOString(),
+        }),
+        "system",
+      ),
+    );
+  }
+  return { fixes };
 }
 
 interface ReviewSeed {

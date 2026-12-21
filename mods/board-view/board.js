@@ -103,6 +103,53 @@ export function badges(card, now) {
   return result;
 }
 
+/** A check rollup's glyph (§3.1 Level 2): `✓` passing, `✕` failing, `…` pending. */
+export const CHECK_GLYPHS = /** @type {const} */ ({ passing: "✓", failing: "✕", pending: "…" });
+
+/**
+ * @typedef {Badge & { url: string }} PrBadge
+ */
+
+/**
+ * A card's pull request badge (§3.1 Level 2, under `pr`): its number,
+ * `draft`, `ready` or `merged` (or `closed`), its checks (`✓`, `✕`, `…`)
+ * while open, and `conflict` or `blocked` when it can't merge. Clicking it
+ * opens the pull request. `null` without one.
+ *
+ * @param {Card} card
+ * @returns {PrBadge | null}
+ */
+export function prBadge(card) {
+  const pr = card.pr;
+  if (pr == null) return null;
+  const open = pr.state === "draft" || pr.state === "ready";
+  const parts = [`#${pr.number}`, pr.state];
+  const tips = [`pull request #${pr.number}: ${pr.state}`];
+  if (open && pr.checks !== null) {
+    parts.push(CHECK_GLYPHS[pr.checks]);
+    tips.push(`checks ${pr.checks}`);
+  }
+  const stuck = open && (pr.merge === "conflict" || pr.merge === "blocked");
+  if (stuck) {
+    parts.push(pr.merge);
+    tips.push(pr.merge === "conflict" ? "a conflict with its base branch" : "blocked");
+  }
+  const colour =
+    pr.state === "merged"
+      ? "accent"
+      : pr.state === "closed"
+        ? "dim"
+        : stuck || pr.checks === "failing"
+          ? "blocked"
+          : "muted";
+  return {
+    text: parts.join(" "),
+    colour,
+    tip: `${tips.join(", ")} (click to open)`,
+    url: pr.url,
+  };
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
@@ -510,6 +557,8 @@ export function describeCard(model, key, now) {
   const dependents = model.dependents.get(key) ?? [];
   if (dependents.length > 0) parts.push(`needed by ${dependents.join(", ")}`);
   for (const badge of badges(card, now)) parts.push(badge.tip);
+  const pr = prBadge(card);
+  if (pr !== null) parts.push(pr.tip);
   return parts.join("  ·  ");
 }
 
