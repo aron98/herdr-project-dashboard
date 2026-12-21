@@ -19,6 +19,7 @@ import {
   resolveProfile,
   type Sandbox,
   SELF_NODE,
+  setsEnforced,
   type Ticket,
   type Workflow,
 } from "@herdr-board/core";
@@ -238,7 +239,7 @@ export async function startRun(
         "implement",
         store.ticket(project.slug, ticket.key) ?? ticket,
         project,
-        sandbox === "omac",
+        setsEnforced(sandbox),
       ),
     },
     storedCredential(credential),

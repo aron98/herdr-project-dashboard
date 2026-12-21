@@ -52,6 +52,17 @@ export function approvedSets(project: Pick<ProjectConfig, "permissions">): strin
 }
 
 /**
+ * Whether a run with this sandbox is held to its sets (§7.12). Only omac
+ * will enforce a set, and it doesn't yet: the engine passes omac no
+ * sandbox profile until M16.4 (`--sandbox-profile`), so every run records
+ * `enforced: false` until then rather than claim a hold it doesn't have.
+ */
+export function setsEnforced(_sandbox: string | undefined): boolean {
+  // M16.4: return sandbox === "omac" once the run's sets reach omac's profile.
+  return false;
+}
+
+/**
  * What a run is granted (§7.12): `readonly` for a review or planning run,
  * whatever the ticket asks for; for an implementation run `default` and each
  * set its ticket asks for that the project pre-approves, in the ticket's

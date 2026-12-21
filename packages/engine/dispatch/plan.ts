@@ -10,6 +10,7 @@ import {
   type Project,
   type Run,
   resolveProfile,
+  setsEnforced,
 } from "@herdr-board/core";
 import type { NodesResponse } from "../nodes/service.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
@@ -127,7 +128,7 @@ export async function startPlanRun(
       started_at: now().toISOString(),
       ended_at: null,
       // Planning runs are read-only (§7.12).
-      permissions: grantedPermissions("plan", undefined, project, sandbox === "omac"),
+      permissions: grantedPermissions("plan", undefined, project, setsEnforced(sandbox)),
     },
     storedCredential(credential),
   );

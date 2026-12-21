@@ -21,6 +21,7 @@ import {
   resolveProfile,
   reviewNeeded,
   reviewProfile,
+  setsEnforced,
   systemTransition,
   type Ticket,
   ticketBrief,
@@ -306,7 +307,7 @@ export async function startReviewRun(
       started_at: now().toISOString(),
       ended_at: null,
       // Review runs are always read-only, whatever the ticket asks for (§7.12).
-      permissions: grantedPermissions("review", ticket, project, sandbox === "omac"),
+      permissions: grantedPermissions("review", ticket, project, setsEnforced(sandbox)),
     },
     storedCredential(credential),
   );

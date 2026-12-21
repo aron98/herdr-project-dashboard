@@ -10,6 +10,7 @@ import {
   permissionSetViews,
   permissionWait,
   projectPermissionProblems,
+  setsEnforced,
   unknownRequestedSets,
   unsandboxedProfiles,
 } from "./index.ts";
@@ -67,6 +68,13 @@ describe("granted sets (§7.12)", () => {
       pre_approved: [],
       enforced: false,
     });
+  });
+
+  test("no sandbox enforces a set until M16.4 passes omac the run's sandbox profile", () => {
+    // M16.4: omac runs record enforced: true once `--sandbox-profile` carries the sets.
+    expect(setsEnforced("omac")).toBe(false);
+    expect(setsEnforced("none")).toBe(false);
+    expect(setsEnforced(undefined)).toBe(false);
   });
 
   test("review and planning runs get readonly, whatever the ticket asks for", () => {
