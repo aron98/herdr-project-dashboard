@@ -18,10 +18,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BOARD_CONTRACT } from "@herdr-board/core";
 import { type CliOptions, main } from "../main.ts";
 import { addPulse, formatLayout } from "../mods/layout.ts";
 import { DEFAULT_WINDOW } from "../mods/testing.ts";
-import { DEFAULT_MODS_DIR } from "./mods.ts";
+import { DEFAULT_MODS_DIR, modsContract } from "./mods.ts";
 
 let root: string;
 let appHome: string;
@@ -768,6 +769,67 @@ describe("board mods uninstall", () => {
     expect(run.out[0]).toStartWith("nothing to uninstall");
     expect(await snapshot(other)).toEqual(before);
     expect(existsSync(join(configDir, "mods-install.json"))).toBe(true);
+  });
+});
+
+describe("the engine's contract (§4.6)", () => {
+  /** `board` reaches an engine whose `/v1/health` says this. */
+  const engine = (health: Record<string, unknown>): CliOptions => ({
+    env: { HERDR_APP_HOME: appHome, BOARD_URL: "http://127.0.0.1:7317", BOARD_TOKEN: "t" },
+    fetch: (async (url: string) => {
+      expect(url).toBe("http://127.0.0.1:7317/v1/health");
+      return Response.json({ status: "ok", ...health });
+    }) as unknown as typeof fetch,
+  });
+  const contractOf = async (contract: number) => {
+    for (const name of ["board-pulse", "board-inbox"]) {
+      await writeFile(
+        join(modsDir, name, "lib", "contract.js"),
+        `// Generated\nexport const BOARD_CONTRACT = ${contract};\n`,
+      );
+    }
+  };
+
+  test("mods older than the engine serves are refused, saying how to get the engine's", async () => {
+    await contractOf(1);
+    const run = await board(
+      ["install", "--from", modsDir],
+      [true],
+      engine({ version: "0.20.0", contract: 3, min_contract: 2 }),
+    );
+    expect(run.code).toBe(1);
+    expect(run.err[0]).toContain(
+      `the mods in ${modsDir} (contract 1) are older than the engine at http://127.0.0.1:7317 (version 0.20.0, contract 2–3) serves`,
+    );
+    expect(run.err[0]).toContain("releases/tag/v0.20.0");
+    expect(run.err[0]).toContain("board mods install --from");
+    // Nothing was installed.
+    expect(existsSync(join(appHome, "mods", "board-pulse"))).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  test("an engine older than the mods: says to update it", async () => {
+    await contractOf(4);
+    const run = await board(
+      ["--json", "install", "--from", modsDir],
+      [true],
+      engine({ version: "0.13.0", contract: 1, min_contract: 1 }),
+    );
+    expect(run.code).toBe(1);
+    const out = JSON.parse(run.out[0] as string);
+    expect(out.problems[0]).toContain("is older than the mods");
+    expect(out.problems[0]).toContain("board engine update");
+  });
+
+  test("this checkout's mods speak this source's contract", async () => {
+    expect(await modsContract(DEFAULT_MODS_DIR)).toBe(BOARD_CONTRACT);
+  });
+
+  test("mods of a contract the engine serves are installed; mods from before the contract speak 1", async () => {
+    // writeSourceMods writes no lib/contract.js: contract 1, which an engine from before serves.
+    const run = await board(["install", "--from", modsDir], [true], engine({ version: "0.12.0" }));
+    expect(run.code).toBe(0);
+    expect(existsSync(join(appHome, "mods", "board-pulse"))).toBe(true);
   });
 });
 
