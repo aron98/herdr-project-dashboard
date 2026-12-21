@@ -67,7 +67,15 @@ import {
   writeFileScript,
 } from "../setup/hosts.ts";
 import { type ClearWay, loginWorked, replaceHandMade } from "../setup/services.ts";
-import { CONFIG, checkNodeName, clientNode, START_SCRIPT, shQuote, why } from "./engine-install.ts";
+import {
+  CONFIG,
+  checkNodeName,
+  clientNode,
+  type RunOptions,
+  START_SCRIPT,
+  shQuote,
+  why,
+} from "./engine-install.ts";
 import { BOARD_BIN, nodesSetup, runningCompiled, selfPath } from "./nodes-setup.ts";
 
 export const ADD_USAGE = `Usage: board nodes add <name> (--ssh <target> | --tunnel) [--control <host>]
@@ -323,7 +331,8 @@ async function clientToml(context: CliContext): Promise<string | undefined> {
 const CONFIG_MARK = "----board-config----";
 
 async function probeControl(control: Host): Promise<ControlFacts> {
-  const result = await control.run(`PATH="$HOME/.local/bin:$PATH"
+  const result = await control.run(
+    `PATH="$HOME/.local/bin:$PATH"
 echo "home=$HOME"
 echo "user=$(id -un)"
 echo "hc_version=$(hc --version 2>/dev/null | head -n 1)"
@@ -333,7 +342,9 @@ done
 echo "machines=$(hc machine ls --json 2>/dev/null | tr -d '\\n')"
 echo ${CONFIG_MARK}
 cat "$HOME/${CONFIG}" 2>/dev/null || true
-`);
+`,
+    { step: `Looking at the control node ${control.name}` },
+  );
   if (result.code !== 0) {
     throw new CliError(`can't run commands on the control node (${control.name}): ${why(result)}`);
   }
@@ -405,7 +416,8 @@ env -i HOME="$HOME" USER="$USER" PATH=/usr/local/bin:/usr/bin:/bin "$s" -c "$rc"
 `
     : `${runProbe()}
 `;
-  const result = await worker.run(`${nonInteractive}case "$(basename "\${SHELL:-sh}")" in
+  const result = await worker.run(
+    `${nonInteractive}case "$(basename "\${SHELL:-sh}")" in
   bash) echo "rc=.bashrc" ;;
   zsh) echo "rc=.zshenv" ;;
   *) echo "rc=" ;;
@@ -424,7 +436,13 @@ echo "git_email=$(git config --global --get user.email 2>/dev/null || true)"
 if [ "$(uname -s)" = Linux ]; then
   echo "linger=$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null || true)"
 fi
-`);
+`,
+    {
+      step: worker.local
+        ? "Looking at this machine (the worker)"
+        : `Looking at the worker ${worker.name}`,
+    },
+  );
   if (result.code !== 0) {
     throw new CliError(
       `can't run commands on ${worker.name}: ${why(result)}` +
@@ -562,7 +580,7 @@ async function installBoard(
   const copied = await asker.attempt(`copying board to ~/${BOARD_BIN}`, byHand, async () => {
     await worker.sh(
       `mkdir -p "$HOME/.local/bin"\ncp ${shQuote(self)} "$HOME/${BOARD_BIN}.new"\nchmod 755 "$HOME/${BOARD_BIN}.new"\nmv -f "$HOME/${BOARD_BIN}.new" "$HOME/${BOARD_BIN}"\n`,
-      "copying board",
+      `copying board to ~/${BOARD_BIN}`,
     );
     asker.say(`Copied board to ~/${BOARD_BIN}.`);
     return true as const;
@@ -685,7 +703,11 @@ async function runCheck(
   worker: Host,
   script: string,
 ): Promise<{ check: string; ok: boolean; message: string }[] | undefined> {
-  const result = await worker.run(`${script}\n`);
+  const result = await worker.run(`${script}\n`, {
+    step: `Checking what agent runs need on ${worker.name}`,
+    // `board nodes check` exits with an error when a check isn't met: an answer.
+    mayFail: true,
+  });
   const line = result.stdout.trim().split("\n").at(-1) ?? "";
   try {
     return (JSON.parse(line) as { findings: { check: string; ok: boolean; message: string }[] })
@@ -772,7 +794,10 @@ async function setUpTunnel(options: {
 
   // The worker's key.
   const keyPath = tunnelKeyPath(TUNNEL_ID);
-  const existing = await worker.run(`cat "$HOME/${keyPath}.pub" 2>/dev/null\n`);
+  const existing = await worker.run(`cat "$HOME/${keyPath}.pub" 2>/dev/null\n`, {
+    step: `Looking for the tunnel's key on ${worker.name}`,
+    mayFail: true,
+  });
   let publicKey = existing.code === 0 ? existing.stdout.trim() : "";
   if (publicKey) {
     say(`The tunnel's key on ${worker.name}: ~/${keyPath}`);
@@ -902,7 +927,10 @@ cat "$k.pub"
   // which checks that route and accepts the control node's host key, so
   // the service never has to ask; the service is written only once it works.
   const path = tunnelServicePath(TUNNEL_ID, w.os);
-  const current = await worker.run(`cat "$HOME/${path}" 2>/dev/null\n`);
+  const current = await worker.run(`cat "$HOME/${path}" 2>/dev/null\n`, {
+    step: `Reading the tunnel's service on ${worker.name}`,
+    mayFail: true,
+  });
   const written = current.code === 0 ? parseTunnelService(current.stdout) : undefined;
   let route: Route | undefined =
     givenRoute ??
@@ -945,7 +973,10 @@ cat "$k.pub"
   if (current.code === 0 && current.stdout === unitFor(route)) {
     // A rerun asks nothing, but the route is checked again: a unit written
     // before routes were checked may name a host the worker can't reach.
-    const tried = await worker.run(`${routeLogin(w, keyPath, route)}\n`, { timeoutMs: 60_000 });
+    const tried = await worker.run(`${routeLogin(w, keyPath, route)}\n`, {
+      timeoutMs: 60_000,
+      ...routeStep(worker, route),
+    });
     if (!loginWorked(tried)) {
       const rest = `on ${worker.name}: make ssh reach the control node as ${route.host}, or run board nodes add again with --tunnel-host and --tunnel-proxy`;
       say(
@@ -1012,7 +1043,13 @@ const CLIENT_ALIVE_FILE = "/etc/ssh/sshd_config.d/10-board-tunnels.conf";
  * sshd's config (§4.7): it is checked, and left to do when it is off.
  */
 async function checkClientAlive(control: Host, asker: Asker): Promise<void> {
-  const found = facts((await control.run(clientAliveScript())).stdout);
+  const found = facts(
+    (
+      await control.run(clientAliveScript(), {
+        step: "Checking that sshd on the control node drops dead sessions",
+      })
+    ).stdout,
+  );
   const interval = found.get("interval");
   const fix = `on the control node: printf '${CLIENT_ALIVE.replace("\n", "\\n")}\\n' | sudo tee ${CLIENT_ALIVE_FILE} && sudo systemctl reload ssh`;
   if (interval !== undefined && interval !== "" && Number.parseInt(interval, 10) > 0) {
@@ -1039,6 +1076,19 @@ async function checkClientAlive(control: Host, asker: Asker): Promise<void> {
 interface Route {
   host: string;
   proxy?: string;
+}
+
+/** The progress step of a login from the worker to the control node along `route`. */
+function routeStep(worker: Host, route: Route): RunOptions {
+  return {
+    step: `Logging in from ${worker.name} to the control node as ${route.host}`,
+    usualMs: 15_000,
+    waitingFor: route.proxy
+      ? `${route.host} to answer through its ProxyCommand`
+      : `${route.host} to answer over SSH`,
+    // The key's line runs /bin/false: a login that works ends with 1.
+    mayFail: true,
+  };
 }
 
 /**
@@ -1126,7 +1176,10 @@ async function startTunnel(
     ) {
       return false;
     }
-    const tried = await worker.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
+    const tried = await worker.run(`${firstLogin}\n`, {
+      timeoutMs: 60_000,
+      ...routeStep(worker, route),
+    });
     if (!loginWorked(tried)) {
       say(
         `${worker.name} can't log in to the control node as ${route.host} (${why(tried)}), so the tunnel's service isn't written.`,
@@ -1190,6 +1243,7 @@ async function acceptWorkerHostKey(
 ): Promise<"known" | "ok" | "declined" | "failed"> {
   const known = await control.run(
     `ssh-keygen -F ${shQuote(`[127.0.0.1]:${port}`)} -f "$HOME/.ssh/known_hosts" >/dev/null 2>&1\n`,
+    { step: `Looking for ${worker.name}'s host key on the control node`, mayFail: true },
   );
   if (known.code === 0) {
     asker.say(`The control node knows ${worker.name}'s host key (as [127.0.0.1]:${port}) already.`);
@@ -1225,7 +1279,12 @@ while [ "$i" -lt 15 ]; do
 done
 ${login}
 `,
-    { timeoutMs: 120_000 },
+    {
+      timeoutMs: 120_000,
+      step: `Logging in to ${worker.name} through the tunnel from the control node`,
+      usualMs: 30_000,
+      waitingFor: `the tunnel from ${worker.name} to come up`,
+    },
   );
   if (through.code === 0) {
     asker.say(`The control node logs in to ${worker.name} through the tunnel.`);
@@ -1282,6 +1341,9 @@ async function addToControl(
       async () => {
         const result = await control.run(`PATH="$HOME/.local/bin:$PATH"\n${add} </dev/null\n`, {
           timeoutMs: 180_000,
+          step: `Adding ${name} to herdr-core on the control node`,
+          usualMs: 30_000,
+          waitingFor: `herdr-core to reach ${target}`,
         });
         if (result.code !== 0) {
           throw new CliError(`hc machine add on ${control.name} failed: ${hcWhy(result)}`);
@@ -1411,7 +1473,12 @@ ${stale}${steps[0]} </dev/null || exit 10
 ${steps[1]} </dev/null || exit 11
 ${steps[2]} </dev/null || exit 12
 `,
-    { timeoutMs: 180_000 },
+    {
+      timeoutMs: 180_000,
+      step: `Replacing ${name}'s machine in herdr-core on the control node`,
+      usualMs: 30_000,
+      waitingFor: `herdr-core to reach ${target}`,
+    },
   );
   if (result.code === 0) {
     asker.say(`herdr-core on the control node reaches ${name} as ${target}.`);
@@ -1433,7 +1500,12 @@ ${add} </dev/null && exit 0
 ${back} </dev/null || exit 15
 exit 14
 `,
-      { timeoutMs: 360_000 },
+      {
+        timeoutMs: 360_000,
+        step: `Adding ${name} to herdr-core on the control node again`,
+        usualMs: 30_000,
+        waitingFor: `herdr-core to reach ${target}`,
+      },
     );
     if (swap.code === 0) {
       asker.say(`herdr-core on the control node reaches ${name} as ${target}.`);

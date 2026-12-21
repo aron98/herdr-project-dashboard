@@ -29,6 +29,7 @@ import { expandHome, loadGlobalConfig, resolveBind } from "@herdr-board/engine/m
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, engineToken } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { execFor, progressFor } from "../progress.ts";
 import { type Asker, askerFor } from "../setup/ask.ts";
 import {
   DEFAULT_PORT,
@@ -54,7 +55,14 @@ import {
 } from "../setup/hosts.ts";
 import { type ClearWay, loginWorked, replaceHandMade } from "../setup/services.ts";
 import { engineCommand, initCommand } from "./engine.ts";
-import { checkNodeName, clientNode, engineInstall, shQuote, why } from "./engine-install.ts";
+import {
+  checkNodeName,
+  clientNode,
+  engineInstall,
+  HEALTH_TIMEOUT_MS,
+  shQuote,
+  why,
+} from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
 
 export const SETUP_GUIDE_USAGE = `Usage: board setup [--engine here|<ssh-host>] [--reach network|tailscale|tunnel]
@@ -113,8 +121,8 @@ export async function setupCommand(argv: readonly string[], context: CliContext)
   const reach = REACHES.find((r) => r === reachAnswer);
   if (!reach) throw new UsageError(`--reach is network, tailscale or tunnel, not ${reachAnswer}`);
   const host: Host = here
-    ? new LocalHost(context.exec ?? spawnExec)
-    : new SshHost(where, context.exec ?? spawnExec);
+    ? new LocalHost(execFor(context, spawnExec))
+    : new SshHost(where, execFor(context, spawnExec));
   const bind = await chooseBind(args.strings.get("bind"), reach, host, here, asker, context);
   say(`The engine: ${here ? "this machine" : where}, listening on ${bind} (${reach})`);
 
@@ -161,7 +169,9 @@ async function chooseBind(
     } catch {}
   }
   if (reach === "tailscale") {
-    const found = await host.run("tailscale ip -4 2>/dev/null | head -n 1\n");
+    const found = await host.run("tailscale ip -4 2>/dev/null | head -n 1\n", {
+      step: `Asking ${host.name} for its Tailscale address`,
+    });
     const ip = found.stdout.trim();
     if (found.code === 0 && isIP(ip) === 4) return `${ip}:${DEFAULT_PORT}`;
     const answer = await asker.text(
@@ -217,7 +227,12 @@ async function setUpHere(
 
   let code = await initCommand([], { ...context, json: false, out: say });
   if (code !== 0) return code;
-  code = await engineCommand(["start"], { ...context, json: false, out: say });
+  code = await progressFor(context).step(
+    "Starting board-engine on this machine",
+    () => engineCommand(["start"], { ...context, json: false, out: say }),
+    // It throws when the engine ends at start-up; a non-zero exit is a failure too.
+    { usualMs: 20_000, waitingFor: "board-engine to answer", failed: (exit) => exit !== 0 },
+  );
   if (code !== 0) return code;
 
   // client.toml: only when the engine isn't at the default address.
@@ -330,7 +345,7 @@ async function clientTunnel(
   const { say } = asker;
   // Every step that is declined or fails leaves something to do by hand.
   const todoBefore = asker.todo.length;
-  const local = new LocalHost(context.exec ?? spawnExec);
+  const local = new LocalHost(execFor(context, spawnExec));
   const os = (context.platform ?? process.platform) === "darwin" ? "Darwin" : "Linux";
   const id = "engine";
   const keyPath = tunnelKeyPath(id);
@@ -342,7 +357,9 @@ echo "ssh=$(command -v ssh || true)"
       "looking for the tunnel's key",
     ),
   );
-  const authorized = await host.run('cat "$HOME/.ssh/authorized_keys" 2>/dev/null || true\n');
+  const authorized = await host.run('cat "$HOME/.ssh/authorized_keys" 2>/dev/null || true\n', {
+    step: `Reading authorized_keys on ${node}`,
+  });
   if (authorized.code !== 0) {
     const rest = `make this machine log in to ${node} with a key (for example: ssh-copy-id ${node}), then run board setup again`;
     asker.fail(rest);
@@ -423,7 +440,7 @@ cat "$k.pub"
       lineThere = false;
     }
   }
-  const home = (await local.sh('echo "$HOME"\n', "asking the home folder")).trim();
+  const home = (await local.sh('echo "$HOME"\n', "looking up the home folder")).trim();
   const tunnel: Tunnel = {
     id,
     host: node,
@@ -444,7 +461,14 @@ cat "$k.pub"
   // Whether the board's route works; when it doesn't, says so and leaves it to do.
   let noRoute = false;
   const routeWorks = async (to: string, proxy?: string) => {
-    const tried = await local.run(`${loginTo(to, proxy)}\n`, { timeoutMs: 60_000 });
+    const tried = await local.run(`${loginTo(to, proxy)}\n`, {
+      timeoutMs: 60_000,
+      step: `Logging in to ${to} with the tunnel's key`,
+      usualMs: 15_000,
+      waitingFor: proxy ? `${to} to answer through its ProxyCommand` : `${to} to answer over SSH`,
+      // The key's line runs /bin/false: a login that works ends with 1.
+      mayFail: true,
+    });
     if (loginWorked(tried)) return true;
     noRoute = true;
     const rest = `make ssh here reach ${to} with ~/${keyPath}, then run board setup again`;
@@ -592,10 +616,16 @@ async function installedThere(
   if (!at || (url !== undefined && at !== url)) return false;
   try {
     const token = await engineToken(context);
-    const response = await (context.fetch ?? fetch)(`${at}/v1/health`, {
-      headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(10_000),
-    });
+    // An engine that doesn't answer is an answer too (not installed there), not a failed step.
+    const response = await progressFor(context).step(
+      `Asking the engine at ${at} whether it runs`,
+      () =>
+        (context.fetch ?? fetch)(`${at}/v1/health`, {
+          headers: { authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+        }),
+      { usualMs: 2_000, waitingFor: `the engine at ${at} to answer` },
+    );
     return response.ok;
   } catch {
     return false;

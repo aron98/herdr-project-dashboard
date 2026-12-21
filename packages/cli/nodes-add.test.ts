@@ -275,7 +275,11 @@ async function board(
     ...(extra.compiled !== undefined ? { compiled: extra.compiled } : {}),
     ...(extra.execPath ? { execPath: extra.execPath, arch: process.arch } : {}),
   });
-  return { code, out, asked, prompted };
+  // The progress lines: plain lines on stderr, each a step named before it starts.
+  const steps = out
+    .filter((l) => l.startsWith("err: ") && l.endsWith("…"))
+    .map((l) => l.slice("err: ".length));
+  return { code, out, asked, prompted, steps };
 }
 
 const read = (path: string) => readFile(path, "utf8").catch(() => "");
@@ -390,6 +394,33 @@ describe("board nodes add --tunnel", () => {
       expect.stringContaining("Restart the engine on homelab"),
     ]);
     expect(t.out.at(-1)).toBe("\nDone. Check it with: board doctor");
+    // Each step names itself and its machine on stderr before it starts.
+    expect(t.steps).toEqual([
+      "Looking at the control node homelab…",
+      "Looking at this machine (the worker)…",
+      "Changing ~/.bashrc on this machine…",
+      "Copying board to ~/.local/bin/board on this machine…",
+      "Looking at this machine (the worker)…",
+      "Setting git's identity on this machine…",
+      "Checking what agent runs need on this machine…",
+      "Checking what agent runs need on this machine…",
+      "Reading authorized_keys on homelab…",
+      "Looking for the tunnel's key on this machine…",
+      "Making the tunnel's key on this machine…",
+      "Changing authorized_keys on homelab…",
+      "Reading authorized_keys on this machine…",
+      "Changing authorized_keys on this machine…",
+      "Reading the tunnel's service on this machine…",
+      "Logging in from this machine to the control node as homelab…",
+      "Looking for tunnel services made by hand on this machine…",
+      "Starting the tunnel on this machine…",
+      "Looking for this machine's host key on the control node…",
+      "Logging in to this machine through the tunnel from the control node…",
+      "Checking that sshd on the control node drops dead sessions…",
+      "Adding gpu-box to herdr-core on the control node…",
+      "Changing the engine's config on homelab…",
+      "Restarting the engine on homelab…",
+    ]);
     // The logins that accept host keys: the worker's to the control node, the
     // control node's to the worker through the tunnel.
     expect(await read(join(worker, ".ssh-log"))).toContain(
@@ -616,6 +647,25 @@ describe("board nodes add --tunnel", () => {
       runtime: "gpu-box",
     });
     expect(await Bun.file(join(worker, ".ssh", "board-tunnel-engine")).exists()).toBe(false);
+    // Over SSH: the login, the copy and the try of board are steps on gpu-box.
+    expect(t.steps).toEqual([
+      "Looking at the control node homelab…",
+      "Looking at the worker gpu-box…",
+      "Changing ~/.bashrc on gpu-box…",
+      "Logging in to gpu-box…",
+      "Making ~/.local/bin on gpu-box…",
+      "Copying board to gpu-box…",
+      "Trying the new board on gpu-box…",
+      "Replacing board on gpu-box…",
+      "Checking the PATH and git on gpu-box…",
+      "Looking at the worker gpu-box…",
+      "Setting git's identity on gpu-box…",
+      "Checking what agent runs need on gpu-box…",
+      "Checking what agent runs need on gpu-box…",
+      "Adding gpu-box to herdr-core on the control node…",
+      "Changing the engine's config on homelab…",
+      "Restarting the engine on homelab…",
+    ]);
     // Again: board is on the PATH there now (the .bashrc line), nothing is asked.
     const again = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
     expect(again.asked).toEqual([]);
@@ -790,6 +840,11 @@ describe("board nodes add --tunnel", () => {
     );
     expect(await read(join(control, ".hc-log"))).toContain("machine add --name gpu-box");
     expect(text).toContain("\nDone. Check it with: board doctor");
+    // Each login names its machines on stderr before it starts.
+    expect(t.out).toContain(
+      "err: Logging in from gpu-box to the control node as ubuntu@i-0123456789abcdef0…",
+    );
+    expect(t.out).toContain("err: Logging in to gpu-box through the tunnel from the control node…");
 
     // Again: the route is the unit's; nothing is asked.
     const before = await snapshot();
@@ -959,6 +1014,13 @@ describe("board nodes add --tunnel", () => {
     expect(t.out.join("\n")).toContain(
       `herdr-core on the control node reaches gpu-box as ${target}.`,
     );
+    // Forgetting and adding the machine again are steps of their own.
+    expect(t.steps.slice(-4)).toEqual([
+      "Replacing gpu-box's machine in herdr-core on the control node…",
+      "Adding gpu-box to herdr-core on the control node again…",
+      "Changing the engine's config on homelab…",
+      "Restarting the engine on homelab…",
+    ]);
     // Again: hc's ssh:// spelling of the same target is no change.
     const again = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
     expect(again.asked).toEqual([]);

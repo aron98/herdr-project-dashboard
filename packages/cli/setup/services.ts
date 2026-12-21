@@ -10,6 +10,7 @@
  */
 import { shQuote } from "../commands/engine-install.ts";
 import type { ExecResult } from "../context.ts";
+import { labelOf } from "../progress.ts";
 import type { Asker } from "./ask.ts";
 import type { Forward, Tunnel } from "./files.ts";
 import { serviceArgv } from "./files.ts";
@@ -422,7 +423,9 @@ export async function replaceHandMade(options: {
 }): Promise<ClearWay> {
   const { host, os, ours, command, restart, routeWorks, asker } = options;
   const on = host.local ? "" : ` on ${host.name}`;
-  const scan = await host.run(scanServicesScript(os));
+  const scan = await host.run(scanServicesScript(os), {
+    step: labelOf("looking for tunnel services made by hand", host.name),
+  });
   if (scan.code !== 0) {
     const why = scan.stderr.trim().split("\n").at(-1) || `exit ${scan.code}`;
     const rest = `${on ? `${on.trim()}: ` : ""}make the scan of tunnel services work (${why}), then run ${command} again`;
