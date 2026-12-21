@@ -820,6 +820,7 @@ describe("the engine's contract (§4.6)", () => {
     const out = JSON.parse(run.out[0] as string);
     expect(out.problems[0]).toContain("is older than the mods");
     expect(out.problems[0]).toContain("board engine update");
+    expect(out.problems[0]).toContain("until then, start a newer board-engine");
     expect(out.problems[0]).toContain("from a checkout of v0.13.0");
   });
 

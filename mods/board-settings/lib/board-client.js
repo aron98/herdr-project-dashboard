@@ -685,7 +685,7 @@ export function mismatchSkew(error) {
 export function skewMessage(skew) {
   return skew.side === "mods_old"
     ? `the board mods are too old for the engine (${skew.version}); run board mods install from a checkout of v${skew.version}`
-    : `the engine (${skew.version}) is older than the board mods; run: board engine update`;
+    : `the engine (${skew.version}) is older than the board mods; update it: board engine update (from M13.3; until then, start a newer board-engine)`;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

@@ -131,7 +131,7 @@ test("the Inbox row says when the mods or the engine are too old, and what to ru
     "Board mods too old for engine 0.14.0: run board mods install from a checkout of v0.14.0",
   );
   expect(engineNote(mismatched("engine_old"), true)).toBe(
-    "Board engine 0.14.0 older than the mods: run board engine update",
+    "Board engine 0.14.0 older than the mods: run board engine update (from M13.3; until then, start a newer board-engine)",
   );
   expect(engineNote({ ...mismatched("mods_old"), skew: null }, true)).toMatch(/don't match/);
   expect(engineColour("mismatched")).toBe("blocked");

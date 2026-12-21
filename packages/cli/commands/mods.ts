@@ -177,5 +177,5 @@ async function contractRefusal(modsDir: string, context: CliContext): Promise<st
   const matching = `run board mods install from a checkout of v${health.version}`;
   return skew === "client_old"
     ? `the mods in ${modsDir} (contract ${mods}) are older than ${engine} serves; update the checkout: ${matching}`
-    : `${engine} is older than the mods in ${modsDir} (contract ${mods}); update the engine with board engine update, or ${matching}`;
+    : `${engine} is older than the mods in ${modsDir} (contract ${mods}); update the engine (board engine update, from M13.3; until then, start a newer board-engine), or ${matching}`;
 }

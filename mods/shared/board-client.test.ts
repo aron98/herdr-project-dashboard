@@ -608,6 +608,8 @@ describe("BoardClient and the version contract (§4.6)", () => {
         min_contract: 0,
         mods_contract: BOARD_CONTRACT,
       }),
-    ).toBe("the engine (0.1.0) is older than the board mods; run: board engine update");
+    ).toBe(
+      "the engine (0.1.0) is older than the board mods; update it: board engine update (from M13.3; until then, start a newer board-engine)",
+    );
   });
 });

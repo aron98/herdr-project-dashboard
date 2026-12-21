@@ -87,7 +87,8 @@ Install remembers a no and doesn't ask it again; `--ask-again` asks again.
 `board mods uninstall` takes it all out again. Install first asks the
 engine this machine uses for its contract (spec §4.6) and refuses mods of
 a contract the engine doesn't serve, saying which side is older and to
-update the engine (`board engine update`) or the checkout to the engine's
+update the engine (`board engine update` from M13.3; until then, start a
+newer `board-engine`) or the checkout to the engine's
 version and install from it (D132: the verified download of a release's
 mods comes with M13.3). The mods themselves send their contract
 (`BOARD_CONTRACT` in `lib/contract.js`) with every request; against an

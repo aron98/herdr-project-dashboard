@@ -106,6 +106,7 @@ describe("an engine of another contract", () => {
     expect(result.code).toBe(1);
     expect(result.err).toContain(`the engine at ${url} (version 0.0.1, contract 0) is older than`);
     expect(result.err).toContain("Update the engine: board engine update");
+    expect(result.err).toContain("until then, start a newer board-engine");
   });
 
   test("board engine status still works and shows both versions and what to do", async () => {
