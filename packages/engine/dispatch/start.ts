@@ -13,6 +13,7 @@ import {
   latestReview,
   type Project,
   type PromptContext,
+  permissionWait,
   type ResolvedProfile,
   type Run,
   requestedChanges,
@@ -270,6 +271,11 @@ export async function startRun(
               transitionContext(store, p, current, true, now()),
             );
             if (!check.allowed) throw new TransitionRefused(check.reasons.map((r) => r.message));
+            // Readiness saw the ticket as it was planned: a set asked for since
+            // that needs sign-off (or is unknown) makes the run wait, never start
+            // without it (§7.1 rule 5, §7.12).
+            const wait = permissionWait(current, store.global, p);
+            if (wait !== undefined) throw new TransitionRefused([wait]);
             return { ...current, status: to, updated: now().toISOString() };
           },
           `agent:${run.id}`,
@@ -278,6 +284,16 @@ export async function startRun(
     const reason = error instanceof Error ? error.message : String(error);
     run = await end("cancelled");
     return { started: false, run, reason };
+  }
+  // The sets as the ticket asks for them when it moved, which may have changed since the run was recorded.
+  const granted = grantedPermissions(
+    "implement",
+    moved,
+    store.project(project.slug) ?? project,
+    setsEnforced(sandbox),
+  );
+  if (JSON.stringify(granted) !== JSON.stringify(run.permissions)) {
+    run = await store.updateRun(run.id, (current) => ({ ...current, permissions: granted }));
   }
 
   try {

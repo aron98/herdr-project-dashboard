@@ -384,6 +384,79 @@ describe("a ticket that changes after it was planned", () => {
   });
 });
 
+describe("a set asked for after the ticket was planned", () => {
+  test("one that needs sign-off cancels the start, and the ticket waits; never runs without it (§7.12)", async () => {
+    await open({ "DASH-1": [] }, { permissions: { mail: { network: ["smtp.example.com:587"] } } });
+    const runtime = fakeRuntime(single);
+    const nodes = new NodesService(single, runtime, { now: () => NOW });
+    const project = () => store.project("dash") as NonNullable<ReturnType<Store["project"]>>;
+    const plan = await planDispatch(store, project(), {
+      topology: single,
+      reachability: await nodes.check(),
+      now: NOW,
+    });
+    expect(plan.next?.ticket.key).toBe("DASH-1");
+    // The person asks for an elevated set between the plan and the start.
+    await store.updateTicket(
+      "dash",
+      "DASH-1",
+      (t) => ({ ...t, permissions: [{ set: "mail", by: "human" }] }),
+      "human",
+    );
+    const result = await startRun(
+      { store, runtime, topology: single, configDir, engineUrl: URL, now: () => NOW },
+      project(),
+      plan.next as NonNullable<typeof plan.next>,
+    );
+    expect(result).toMatchObject({ started: false, run: { state: "cancelled" } });
+    expect((result as { reason: string }).reason).toContain(
+      "permission set mail needs the person's sign-off",
+    );
+    expect(store.ticket("dash", "DASH-1")?.status).toBe("refined");
+    expect(runtime.callsOf("start")).toEqual([]);
+    // The next plan sees why it waits.
+    const again = await planDispatch(store, project(), {
+      topology: single,
+      reachability: await nodes.check(),
+      now: NOW,
+    });
+    expect(again.next).toBeUndefined();
+  });
+
+  test("one the project pre-approves is in the run's record", async () => {
+    await open(
+      { "DASH-1": [] },
+      { permissions: { mail: { network: ["smtp.example.com:587"] } } },
+      '[permissions]\napproved = ["mail"]\n',
+    );
+    const runtime = fakeRuntime(single);
+    const nodes = new NodesService(single, runtime, { now: () => NOW });
+    const project = () => store.project("dash") as NonNullable<ReturnType<Store["project"]>>;
+    const plan = await planDispatch(store, project(), {
+      topology: single,
+      reachability: await nodes.check(),
+      now: NOW,
+    });
+    await store.updateTicket(
+      "dash",
+      "DASH-1",
+      (t) => ({ ...t, permissions: [{ set: "mail", by: "human" }] }),
+      "human",
+    );
+    const result = await startRun(
+      { store, runtime, topology: single, configDir, engineUrl: URL, now: () => NOW },
+      project(),
+      plan.next as NonNullable<typeof plan.next>,
+    );
+    expect(result.started).toBe(true);
+    expect(store.run(result.run.id)?.permissions).toEqual({
+      sets: ["default", "mail"],
+      pre_approved: ["mail"],
+      enforced: false,
+    });
+  });
+});
+
 describe("dispatchProfile", () => {
   test("the dispatch effect's profile, else implementer", () => {
     expect(dispatchProfile(DEFAULT_WORKFLOW, "in_progress")).toBe("implementer");
