@@ -28,7 +28,7 @@ import {
   PROJECTS_PERMISSION,
 } from "../forge/github/app.ts";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
-import { GitHubIssues, type OrgProject } from "../forge/github/issues.ts";
+import { GitHubIssues, type OrgProject, stateField } from "../forge/github/issues.ts";
 import { projectGitHubRepo, repoName } from "../forge/github/remote.ts";
 import type { Store } from "../store/store.ts";
 import {
@@ -606,20 +606,22 @@ export class SyncService {
       const found: OrgProject = await issues
         .orgProject(match[1] as string, Number(match[2]))
         .catch(unavailable);
-      if (!found.field) {
-        throw syncUnavailable(`the project ${sync.project} has no single-select field Status`);
-      }
-      const options = new Set(found.field.options.map((o) => o.name.toLowerCase()));
-      const lacking = project.workflow.states
-        .map((s) => stateOptionName(project.workflow, s.id))
-        .filter((n) => !options.has(n.toLowerCase()));
-      if (lacking.length > 0) {
+      const states = project.workflow.states.map((s) => stateOptionName(project.workflow, s.id));
+      const field = stateField(found.fields, states);
+      if (!field) {
+        // Say what the Status field (or the first single-select one) lacks.
+        const nearest =
+          found.fields.find((f) => f.name.toLowerCase() === "status") ?? found.fields[0];
+        const options = new Set((nearest?.options ?? []).map((o) => o.name.toLowerCase()));
+        const lacking = states.filter((n) => !options.has(n.toLowerCase()));
         throw syncUnavailable(
-          `the project's Status field has no option for ${lacking.join(", ")}: add one for each state`,
+          nearest
+            ? `the project's ${nearest.name} field has no option for ${lacking.join(", ")}: add one for each state`
+            : `the project ${sync.project} has no single-select field to show the states in`,
           { missing_options: lacking },
         );
       }
-      target.project = found;
+      target.project = { ...found, field };
     }
     return {
       issues,

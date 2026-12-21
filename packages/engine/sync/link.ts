@@ -17,6 +17,7 @@ import {
   type ExternalRef,
   type GitHubOnly,
   hiddenLineTrusted,
+  type IssueSnapshot,
   type IssueValues,
   issueStateOf,
   issueTypeOf,
@@ -159,7 +160,9 @@ export async function planLink(
   const details = new Map<number, IssueDetails>();
   const fetchDetails = async (numbers: Iterable<number>) => {
     const missing = [...new Set(numbers)].filter((n) => byNumber.has(n) && !details.has(n));
-    for (const [n, d] of await issues.details(missing)) details.set(n, d);
+    for (const [n, d] of await issues.details(missing, target.project?.field?.name)) {
+      details.set(n, d);
+    }
   };
 
   // Matching: `external`, then trusted hidden lines (§14.3).
@@ -245,7 +248,7 @@ export async function planLink(
     taken.set(
       n,
       takenFields(
-        snapshotOf(byNumber.get(n) as RestIssue),
+        snapshotFor(byNumber.get(n) as RestIssue, details.get(n), target),
         d ?? { labelActors: {}, issueTypeActor: null },
         ours,
       ),
@@ -649,7 +652,7 @@ function importedBase(
   now: () => Date,
 ): TicketBase {
   const base = emptyBase(issue, ticket, now);
-  const theirs = issueValues(snapshotOf(issue), target);
+  const theirs = issueValues(snapshotFor(issue, plan.details.get(issue.number), target), target);
   const mine = issueValuesOf(ticket, project.workflow, target);
   for (const field of SYNCED_FIELDS) {
     if (!sameValue(theirs[field], mine[field])) {
@@ -702,7 +705,7 @@ function matchedBase(
 ): TicketBase {
   const base = emptyBase(issue, ticket, now);
   const ours = oursMatcher(settings.sync.people, target.appSlug);
-  const snapshot = snapshotOf(issue);
+  const snapshot = snapshotFor(issue, plan.details.get(issue.number), target);
   const theirs = issueValues(snapshot, target);
   const mine = issueValuesOf(ticket, project.workflow, target);
   const d = plan.details.get(issue.number);
@@ -730,6 +733,17 @@ function matchedBase(
     }
   }
   return base;
+}
+
+/** What the sync reads of an issue, with its project field under `status = "project"`. */
+function snapshotFor(
+  issue: RestIssue,
+  details: IssueDetails | undefined,
+  target: LinkTarget,
+): IssueSnapshot {
+  const snapshot = snapshotOf(issue);
+  if (target.status !== "project" || !target.project) return snapshot;
+  return { ...snapshot, status_field: details?.projectStatus[target.project.id] ?? null };
 }
 
 function sleep(ms: number): Promise<void> {

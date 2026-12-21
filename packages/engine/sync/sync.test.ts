@@ -300,16 +300,25 @@ describe("the first export (§14.6)", () => {
       missing_options: ["In progress", "Agent review", "Human review", "Done", "Cancelled"],
     });
 
-    for (const name of ["In progress", "Agent review", "Human review", "Done", "Cancelled"]) {
-      (board.fields[0] as { options: { id: string; name: string }[] }).options.push({
-        id: `O_${name}`,
-        name,
-      });
-    }
+    // A field with another name that has every state's option is the one used (§14.3).
+    const states = ["Triage", "To do", "Refined", "In progress", "Agent review"];
+    github.issues.addField(board, "Stage", [...states, "Human review", "Done", "Cancelled"]);
+    const theirs = github.issue("acme/dash", { title: "Theirs", author: "octocat" });
+    github.issues.setItem(board, theirs, "Stage", "To do");
     expect((await link(settings)).status).toBe(202);
     await linked();
-    const issue = github.knownRepo("acme/dash").issues[0] as FakeIssue;
-    expect(github.issues.projectValue(board, issue)).toBe("Refined");
+    const issue = github.knownRepo("acme/dash").issues[1] as FakeIssue;
+    expect(issue.title).toBe("One");
+    expect(github.issues.projectValue(board, issue, "Stage")).toBe("Refined");
+    expect(github.issues.projectValue(board, issue, "Status")).toBeUndefined();
+    // The imported issue's own value stays on GitHub: it went into triage.
+    const imported = store.tickets("dash").find((t) => t.title === "Theirs");
+    expect(imported?.status).toBe("triage");
+    expect(github.issues.projectValue(board, theirs, "Stage")).toBe("To do");
+    expect((await record()).tickets[imported?.key as string]?.github.status).toEqual([
+      "open",
+      "project:To do",
+    ]);
     expect(issue.labels).toEqual(["type:task"]);
   });
 });

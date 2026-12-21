@@ -59,10 +59,35 @@ export interface IssueRepoInfo {
   issueTypes: string[];
 }
 
-/** An organization's project and its `Status` field (§14.3). */
+/** A project's single-select field and its options. */
+export interface ProjectField {
+  id: string;
+  name: string;
+  options: { id: string; name: string }[];
+}
+
+/** An organization's project and the field that shows the tickets' states (§14.3). */
 export interface OrgProject {
   id: string;
-  field: { id: string; name: string; options: { id: string; name: string }[] } | undefined;
+  /** Every single-select field. */
+  fields: ProjectField[];
+  /** The one the sync uses, once chosen. */
+  field: ProjectField | undefined;
+}
+
+/**
+ * The field whose options are the states' names (§14.3): `Status` when it
+ * has an option for each, else the first single-select field that does.
+ * `undefined` when none does.
+ */
+export function stateField(fields: readonly ProjectField[], states: readonly string[]) {
+  const covers = (f: ProjectField) => {
+    const options = new Set(f.options.map((o) => o.name.toLowerCase()));
+    return states.every((s) => options.has(s.toLowerCase()));
+  };
+  const status = fields.find((f) => f.name.toLowerCase() === "status");
+  if (status && covers(status)) return status;
+  return fields.find(covers);
 }
 
 /** What an issue is created or changed with. */
@@ -168,8 +193,11 @@ export class GitHubIssues {
     );
   }
 
-  /** Who set what on these issues, their relationships and project fields (§14.5), 50 to a request. */
-  async details(numbers: readonly number[]): Promise<Map<number, IssueDetails>> {
+  /**
+   * Who set what on these issues, their relationships and the value of the
+   * project field `field` (§14.5), 50 to a request.
+   */
+  async details(numbers: readonly number[], field = "Status"): Promise<Map<number, IssueDetails>> {
     const found = new Map<number, IssueDetails>();
     for (let i = 0; i < numbers.length; i += DETAILS_PER_REQUEST) {
       const chunk = numbers.slice(i, i + DETAILS_PER_REQUEST);
@@ -204,7 +232,7 @@ fragment BoardIssue on Issue {
   projectItems(first: 20) {
     nodes {
       project { id }
-      fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+      fieldValueByName(name: ${JSON.stringify(field)}) { ... on ProjectV2ItemFieldSingleSelectValue { name } }
     }
   }
 }`,
@@ -218,8 +246,8 @@ fragment BoardIssue on Issue {
     return found;
   }
 
-  /** An organization's project by number, with its `Status` field (§14.3). */
-  async orgProject(org: string, number: number, fieldName = "Status"): Promise<OrgProject> {
+  /** An organization's project by number, with its single-select fields (§14.3). */
+  async orgProject(org: string, number: number): Promise<OrgProject> {
     const data = await this.app.graphql<{
       organization: {
         projectV2: {
@@ -252,15 +280,10 @@ fragment BoardIssue on Issue {
     if (!project) {
       throw new GitHubError(`the board's App can't read project ${number} of ${org}`, 404);
     }
-    const field = project.fields.nodes.find(
-      (f) => f.name?.toLowerCase() === fieldName.toLowerCase() && Array.isArray(f.options),
-    );
-    return {
-      id: project.id,
-      field: field
-        ? { id: field.id as string, name: field.name as string, options: field.options ?? [] }
-        : undefined,
-    };
+    const fields = project.fields.nodes
+      .filter((f) => typeof f.id === "string" && typeof f.name === "string" && f.options)
+      .map((f) => ({ id: f.id as string, name: f.name as string, options: f.options ?? [] }));
+    return { id: project.id, fields, field: undefined };
   }
 
   /** Puts an issue (its node id) into a project and sets its field to an option (§14.3). */
@@ -269,7 +292,7 @@ fragment BoardIssue on Issue {
     issueNodeId: string,
     optionId: string,
   ): Promise<void> {
-    if (!project.field) throw new Error("the project has no Status field");
+    if (!project.field) throw new Error("the project has no field for the states");
     const added = await this.app.graphql<{ addProjectV2ItemById: { item: { id: string } } }>(
       this.repo,
       `mutation BoardAddProjectItem($project: ID!, $content: ID!) {

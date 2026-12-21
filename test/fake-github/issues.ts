@@ -183,6 +183,28 @@ export class FakeIssues {
     return project;
   }
 
+  /** Adds a single-select field to a project. */
+  addField(project: FakeProject, name: string, options: string[]): void {
+    project.fields.push({
+      id: `F_${++this.seq}`,
+      name,
+      options: options.map((option) => ({ id: `O_${++this.seq}`, name: option })),
+    });
+  }
+
+  /** Puts an issue into a project with a field's option, as someone did on GitHub. */
+  setItem(project: FakeProject, issue: FakeIssue, field: string, option: string): void {
+    const f = project.fields.find((x) => x.name === field);
+    const o = f?.options.find((x) => x.name === option);
+    if (!f || !o) throw new Error(`the project has no ${field} option ${option}`);
+    let item = project.items.find((i) => i.content === issue.node_id);
+    if (!item) {
+      item = { id: `PVTI_${++this.seq}`, content: issue.node_id, values: {} };
+      project.items.push(item);
+    }
+    item.values[f.id] = o.id;
+  }
+
   /** The option an issue's item has in a project's field, by name. */
   projectValue(project: FakeProject, issue: FakeIssue, field = "Status"): string | undefined {
     const f = project.fields.find((x) => x.name === field);
@@ -376,7 +398,8 @@ export class FakeIssues {
       const out: Record<string, unknown> = {};
       for (const m of query.matchAll(/(i\d+): issue\(number: (\d+)\)/g)) {
         const issue = repo.issues.find((i) => i.number === Number(m[2]));
-        out[m[1] as string] = issue ? this.details(repo, issue) : null;
+        const field = /fieldValueByName\(name: "([^"]+)"\)/.exec(query)?.[1] ?? "Status";
+        out[m[1] as string] = issue ? this.details(repo, issue, field) : null;
       }
       return { repository: out };
     }
@@ -423,7 +446,11 @@ export class FakeIssues {
     throw new FakeError(200, `the fake doesn't know the operation ${op}`);
   }
 
-  private details(repo: FakeIssueRepo, issue: FakeIssue): Record<string, unknown> {
+  private details(
+    repo: FakeIssueRepo,
+    issue: FakeIssue,
+    fieldName: string,
+  ): Record<string, unknown> {
     const ref = (full: string) => {
       const [name, number] = full.split("#") as [string, string];
       return { number: Number(number), repository: { nameWithOwner: name } };
@@ -476,7 +503,7 @@ export class FakeIssues {
             p.items.filter((i) => i.content === issue.node_id).map((item) => ({ p, item })),
           )
           .map(({ p, item }) => {
-            const field = p.fields.find((f) => f.name === "Status");
+            const field = p.fields.find((f) => f.name === fieldName);
             const option = field?.options.find((o) => o.id === item.values[field.id]);
             return {
               project: { id: p.id },
