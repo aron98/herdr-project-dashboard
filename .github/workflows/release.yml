@@ -40,9 +40,15 @@ jobs:
       - name: Smoke test
         run: |
           for bin in dist/board-engine-linux-x64 dist/board-linux-x64; do
-            version="$("$bin" --version)"
+            # `<version> contract <n>` (the engine adds `data-format <n>`, spec §4.6).
+            version="$("$bin" --version | cut -d' ' -f1)"
             test "v$version" = "$GITHUB_REF_NAME" || { echo "$bin reports $version"; exit 1; }
           done
+      # The mods' folders, for `board mods install` (spec §4.6, version contract).
+      - name: Mods archive
+        run: |
+          names=$(cd mods && ls -d board-*)
+          tar -czf dist/board-mods.tar.gz --owner=0 --group=0 --numeric-owner -C mods keys.json $names
       - name: Checksums
         working-directory: dist
         run: sha256sum board-* > SHA256SUMS
@@ -128,7 +134,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
-          files=(dist/board-engine-linux-x64 dist/board-engine-linux-arm64 dist/board-engine-darwin-arm64 dist/board-linux-x64 dist/board-linux-arm64 dist/board-darwin-arm64 dist/SHA256SUMS dist/SHA256SUMS*.minisig)
+          files=(dist/board-engine-linux-x64 dist/board-engine-linux-arm64 dist/board-engine-darwin-arm64 dist/board-linux-x64 dist/board-linux-arm64 dist/board-darwin-arm64 dist/board-mods.tar.gz dist/SHA256SUMS dist/SHA256SUMS*.minisig)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
           else

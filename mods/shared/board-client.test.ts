@@ -566,7 +566,7 @@ describe("BoardClient and the version contract (§4.6)", () => {
       mods_contract: BOARD_CONTRACT,
     });
     expect(c.state.error).toBe(
-      "the board mods are too old for the engine (99.0.0); run board mods install from a checkout of v99.0.0",
+      "the board mods are too old for the engine (99.0.0); run board mods install",
     );
     expect(tickets.data).toBeUndefined();
     // From then on it only reads /v1/health.
@@ -608,8 +608,6 @@ describe("BoardClient and the version contract (§4.6)", () => {
         min_contract: 0,
         mods_contract: BOARD_CONTRACT,
       }),
-    ).toBe(
-      "the engine (0.1.0) is older than the board mods; update it: board engine update (from M13.3; until then, start a newer board-engine)",
-    );
+    ).toBe("the engine (0.1.0) is older than the board mods; update it: board engine update");
   });
 });

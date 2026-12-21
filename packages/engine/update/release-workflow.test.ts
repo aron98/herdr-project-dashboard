@@ -60,6 +60,17 @@ describe("release workflow: signing", () => {
     expect(publish).toContain("dist/SHA256SUMS*.minisig");
   });
 
+  test("builds board-mods.tar.gz into SHA256SUMS and publishes it (spec §4.6)", () => {
+    const archive = build.indexOf("tar -czf dist/board-mods.tar.gz");
+    expect(archive).toBeGreaterThan(0);
+    expect(archive).toBeLessThan(build.indexOf("sha256sum board-* > SHA256SUMS"));
+    expect(publish).toContain("dist/board-mods.tar.gz");
+  });
+
+  test("the smoke test reads the version from the first word of --version", () => {
+    expect(build).toContain(`version="$("$bin" --version | cut -d' ' -f1)"`);
+  });
+
   describe("a release in the workflow's format verifies", () => {
     let folder: string;
     beforeEach(async () => {
