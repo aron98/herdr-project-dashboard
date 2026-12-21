@@ -55,6 +55,7 @@ herdr-project-dashboard/
 │   │   ├── review/           review runs and policy
 │   │   ├── schedule/         recurring, deferred, due
 │   │   ├── forge/            forges (§8.6): the board's GitHub App, its tokens and pushes
+│   │   ├── update/           self-update (§4.6): release signatures, pinned keys, `verify-release`
 │   │   └── sandbox/          none, omac
 │   ├── cli/                  the `board` command
 │   └── web/                  the web board (Preact), built into the engine binary
