@@ -1,6 +1,14 @@
 /** Global and project configuration, agent profiles and nodes (§4.3, §12). */
 import { z } from "zod";
 import {
+  AccountSchema,
+  ModelFamilyPolicySchema,
+  type PoolProfile,
+  PoolSchema,
+  poolProblems,
+  TiersSchema,
+} from "./accounts.ts";
+import {
   CapabilitiesSchema,
   DurationSchema,
   IdSchema,
@@ -82,6 +90,17 @@ export const AgentProfileSchema = z
   });
 export type AgentProfile = z.infer<typeof AgentProfileSchema>;
 
+/**
+ * The built-in profiles, the lowest layer of the precedence (§12.2). The
+ * global config's examples (§12.1) pick models; the built-in ones leave the
+ * model to the agent's own default.
+ */
+export const BUILTIN_AGENT_PROFILES: Readonly<Record<string, AgentProfile>> = {
+  implementer: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:implement" },
+  reviewer: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:review" },
+  planner: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:plan" },
+};
+
 export function effectiveTaskDelivery(profile: AgentProfile): TaskDelivery {
   return profile.task ?? (profile.sandbox === "omac" ? "send" : "argv");
 }
@@ -142,12 +161,24 @@ export type HumanReviewPolicy = z.infer<typeof HumanReviewPolicySchema>;
 export const ReviewConfigSchema = z.strictObject({
   human: HumanReviewPolicySchema.optional(),
   max_rounds: z.int().positive().optional(),
+  /** Whether a review must use another model family than the code's (§7.11, §8.1). */
+  model_family: ModelFamilyPolicySchema.optional(),
 });
 export type ReviewConfig = z.infer<typeof ReviewConfigSchema>;
 
-export const INTEGRATE_MODES = ["none", "merge", "push"] as const;
+/**
+ * `[integrate] mode` (§8.5): `pr` (the default) follows a pull request on
+ * the project's forge, `merge` squash-merges into the base branch in the
+ * clone, `none` leaves the branch as it is.
+ */
+export const INTEGRATE_MODES = ["pr", "merge", "none"] as const;
 export const IntegrateModeSchema = z.enum(INTEGRATE_MODES);
 export type IntegrateMode = z.infer<typeof IntegrateModeSchema>;
+
+/** `[integrate] merge_method` (§8.5): how a pull request's auto-merge merges it. */
+export const MERGE_METHODS = ["squash", "merge", "rebase"] as const;
+export const MergeMethodSchema = z.enum(MERGE_METHODS);
+export type MergeMethod = z.infer<typeof MergeMethodSchema>;
 
 /**
  * When a closed ticket's finished terminals go (`cleanup`, §6.3): as it
@@ -170,7 +201,7 @@ export const CONFIG_DEFAULTS = {
   due_warning: "2d",
   max_discovered_per_run: 5,
   review: { human: "risk", max_rounds: 3 },
-  integrate: { mode: "merge" },
+  integrate: { mode: "pr", merge_method: "squash" },
   /** How long a done or cancelled ticket keeps its worktree (`cleanup`, §6.3). */
   keep_worktrees: "7d",
   /** When a done or cancelled ticket's finished terminals go (`cleanup`, §6.3). */
@@ -245,8 +276,22 @@ export const GlobalConfigSchema = z
     inbox: z
       .strictObject({ weights: z.partialRecord(InboxKindSchema, z.number()).optional() })
       .optional(),
+    /** The account pool (§7.11). */
+    accounts: z.record(IdSchema, AccountSchema).optional(),
+    pool: PoolSchema.optional(),
+    tiers: TiersSchema.optional(),
   })
   .superRefine((config, ctx) => {
+    const builtins = Object.keys(BUILTIN_AGENT_PROFILES).filter(
+      (name) => !Object.hasOwn(config.agents ?? {}, name),
+    );
+    for (const problem of poolProblems({
+      ...config,
+      profiles: poolProfiles(config.agents),
+      builtins,
+    })) {
+      ctx.addIssue({ code: "custom", message: problem.message, path: problem.path });
+    }
     if (Boolean(config.tls_cert) !== Boolean(config.tls_key)) {
       ctx.addIssue({
         code: "custom",
@@ -300,6 +345,16 @@ export const GlobalConfigSchema = z
   });
 export type GlobalConfig = z.infer<typeof GlobalConfigSchema>;
 
+/**
+ * The profiles the global config's runs may use, checked against the pool
+ * (§7.11): its own, and the built-in ones it doesn't replace.
+ */
+export function poolProfiles(
+  agents: Record<string, AgentProfile> | undefined,
+): Record<string, PoolProfile> {
+  return { ...BUILTIN_AGENT_PROFILES, ...agents };
+}
+
 // ── Project config: projects/<slug>/project.toml (§12.2) ──────────────────────
 
 export const ProjectNodeSchema = z.strictObject({
@@ -316,7 +371,12 @@ export const ProjectConfigSchema = z.strictObject({
   default_node: IdSchema.optional(),
   keep_worktrees: DurationSchema.optional(),
   nodes: z.record(IdSchema, ProjectNodeSchema).optional(),
-  integrate: z.strictObject({ mode: IntegrateModeSchema.optional() }).optional(),
+  integrate: z
+    .strictObject({
+      mode: IntegrateModeSchema.optional(),
+      merge_method: MergeMethodSchema.optional(),
+    })
+    .optional(),
   cleanup: z.strictObject({ terminals: CleanupTerminalsSchema.optional() }).optional(),
   /** Capabilities every run of the project needs on its node (§7.3). */
   placement: z.strictObject({ requires: CapabilitiesSchema.optional() }).optional(),

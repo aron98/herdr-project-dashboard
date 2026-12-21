@@ -162,8 +162,10 @@ the CLI (`packages/cli/main.ts`) with `bun build --compile` into
 linux-x64` builds one platform, `--program board` one program, `--tag
 v0.10.0` sets the version they report. Pushing a `v*` tag runs the
 [release workflow](.github/workflows/release.yml), which checks, builds and
-attaches the six binaries and a `SHA256SUMS` file to the tag's GitHub
-release. The workflow never creates tags.
+attaches the six binaries, a `SHA256SUMS` file and its minisign signature
+`SHA256SUMS.minisig` to the tag's GitHub release. The workflow never creates
+tags. `bun run verify-release <folder>` checks a release downloaded by hand
+against the pinned key ([release signing](docs/release-signing.md)).
 
 The layout follows the [implementation plan, §2](docs/implementation-plan.md#2-repository-layout).
 

@@ -13,6 +13,7 @@ import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts
 import { ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
+import { Progress } from "./progress.ts";
 import { tunnelServiceFile } from "./setup/files.ts";
 
 /**
@@ -98,7 +99,12 @@ function runIn(at: string, input: string | undefined): ExecResult {
 
 async function setup(
   args: string[],
-  answers: { ask?: (q: string) => boolean; prompts?: string[]; fetch?: typeof fetch } = {},
+  answers: {
+    ask?: (q: string) => boolean;
+    prompts?: string[];
+    fetch?: typeof fetch;
+    progress?: Progress;
+  } = {},
 ) {
   const out: string[] = [];
   const asked: string[] = [];
@@ -109,6 +115,7 @@ async function setup(
     env: {},
     out: (t) => out.push(t),
     err: (t) => out.push(`err: ${t}`),
+    progress: answers.progress ?? new Progress((t) => out.push(`step: ${t}`)),
     runtime: () => runtime,
     startTimeoutMs: 5_000,
     startPollMs: 20,
@@ -125,7 +132,8 @@ async function setup(
     prompt: async () => prompts.shift(),
     ...(answers.fetch ? { fetch: answers.fetch } : {}),
   });
-  return { code, out: out.join("\n"), asked };
+  const steps = out.filter((l) => l.startsWith("step: ")).map((l) => l.slice("step: ".length));
+  return { code, out: out.join("\n"), asked, steps };
 }
 
 const read = (path: string) => readFile(path, "utf8").catch(() => "");
@@ -156,6 +164,23 @@ describe("board setup, the engine here", () => {
       `Write ${join(configDir, "client.toml")} so this machine's board and the mods use http://127.0.0.1:${port}?`,
     ]);
     expect(t.out).toContain("Next, add each worker: board nodes add <name> --ssh <worker>");
+    // Starting the engine is the one long step here, announced before it runs.
+    expect(t.steps).toEqual(["Starting board-engine on this machine…"]);
+  });
+
+  test("an engine that doesn't start ends its step as failed", async () => {
+    runtime.program(ENGINE_TERMINAL_NAME, {
+      start: async (terminal) => {
+        terminal.print("board-engine: the address is in use").exit(1);
+      },
+    });
+    const writes: string[] = [];
+    const t = await setup(
+      ["--engine", "here", "--reach", "network", "--bind", `127.0.0.1:${freePort()}`],
+      { progress: new Progress(() => {}, { write: (w) => writes.push(w) }) },
+    );
+    expect(t.code).not.toBe(0);
+    expect(writes.join("")).toMatch(/Starting board-engine on this machine… failed \(\d+ s\)\n/);
   });
 
   test("asks where and how, and asks Tailscale for the address; a no creates nothing", async () => {
@@ -167,6 +192,8 @@ describe("board setup, the engine here", () => {
     expect(t.code).toBe(1);
     expect(await read(join(configDir, "config.toml"))).toBe("");
     expect(runtime.callsOf("start")).toHaveLength(0);
+    // Asking Tailscale is a step of its own; nothing is started after a no.
+    expect(t.steps).toEqual(["Asking this machine for its Tailscale address…"]);
   });
 
   test("a config with another address, a LAN address without TLS and an unknown --reach are refused", async () => {
@@ -231,6 +258,17 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(t.out).toContain(
       "board engine install --on homelab --bind 127.0.0.1:7317 --url http://127.0.0.1:7317",
     );
+    // Each step names itself and its machine before it starts, the first login included.
+    expect(t.steps).toEqual([
+      "Looking for the tunnel's key on this machine…",
+      "Reading authorized_keys on homelab…",
+      "Making the tunnel's key on this machine…",
+      "Changing authorized_keys on homelab…",
+      "Looking up the home folder on this machine…",
+      "Logging in to homelab with the tunnel's key…",
+      "Looking for tunnel services made by hand on this machine…",
+      "Starting the tunnel on this machine…",
+    ]);
 
     // Again, the install declined: the key and unit are there; only the install is asked.
     const again = await setup(["--engine", "homelab", "--reach", "tunnel"], {
@@ -257,12 +295,21 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(installed.code).toBe(0);
     expect(installed.asked).toEqual([]);
     expect(installed.out).toContain("The engine runs on homelab already");
+    // Asking it is a step, with a time limit, as each SSH run is.
+    expect(installed.steps).toContain(
+      "Asking the engine at http://127.0.0.1:7317 whether it runs…",
+    );
   });
 
   test("a no makes no key, no ~/.ssh and no login", async () => {
     const t = await setup(["--engine", "homelab", "--reach", "tunnel"], { ask: () => false });
     expect(t.code).toBe(0);
     expect(t.asked).toEqual(["Make it (~/.ssh/board-tunnel-engine)?"]);
+    // Only the looks were made: no key, no change there, no login.
+    expect(t.steps).toEqual([
+      "Looking for the tunnel's key on this machine…",
+      "Reading authorized_keys on homelab…",
+    ]);
     expect(await readdir(join(home, ".ssh")).catch(() => "none")).toBe("none");
     expect(await read(join(home, ".ssh-log"))).toBe("");
     expect(await read(join(node, ".ssh", "authorized_keys"))).toBe("");

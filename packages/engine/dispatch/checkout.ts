@@ -29,6 +29,12 @@ export interface CheckoutRequest {
   worktreeRoot?: string | undefined;
   /** The text of `.board/ticket.md`. */
   brief: string;
+  /**
+   * Start `board/<KEY>` afresh from the base, replacing the ticket's branch
+   * and worktree: its pull request merged, so its work is in the base
+   * already (§7.5, §8.5).
+   */
+  fresh?: boolean | undefined;
 }
 
 export interface Checkout {
@@ -43,6 +49,14 @@ export interface Checkout {
   cloned: boolean;
   /** Whether the ticket's worktree or branch already existed (a rework run). */
   reused: boolean;
+  /**
+   * The run's expected head (§7.5, §8.5): the head of `board/<KEY>` on the
+   * remote that the preparation took in, which the run's push may replace;
+   * `""` when the remote has no such branch. Left out when the remote
+   * branch has diverged from the run's (`diverged`).
+   */
+  expectedHead?: string;
+  diverged?: boolean;
 }
 
 export type CheckoutStep =
@@ -148,6 +162,7 @@ export async function prepareCheckout(
   const branch = ticketBranch(ticket);
 
   // 2. The worktree.
+  if (request.fresh) await dropBranch({ exec, must }, clone, branch);
   const listed = await must("worktree", ["git", "-C", clone, "worktree", "list", "--porcelain"]);
   const existing = worktreeOfBranch(listed.stdout, branch);
   let worktree: string;
@@ -189,10 +204,80 @@ export async function prepareCheckout(
     }
   }
 
+  // The remote branch's head: taken in when it is ahead, the run's expected head.
+  const remote = await takeInRemote(
+    { exec, must },
+    clone,
+    worktree,
+    branch,
+    request.fresh === true,
+  );
+
   // 3. `.board/ticket.md`, never committed.
   await writeTaskFile(must, worktree, TICKET_FILE, request.brief);
 
-  return { node, clone, worktree, branch, base, cloned, reused };
+  return { node, clone, worktree, branch, base, cloned, reused, ...remote };
+}
+
+/**
+ * Removes the ticket's worktree and branch, so it starts afresh from the
+ * base (§7.5): its pull request merged, so its work is in the base.
+ */
+async function dropBranch(
+  { exec, must }: { exec: Exec; must: Exec },
+  clone: string,
+  branch: string,
+): Promise<void> {
+  const listed = await must("worktree", ["git", "-C", clone, "worktree", "list", "--porcelain"]);
+  const existing = worktreeOfBranch(listed.stdout, branch);
+  if (existing !== undefined) {
+    await must("worktree", ["git", "-C", clone, "worktree", "remove", "--force", existing]);
+  }
+  await exec("worktree", ["git", "-C", clone, "branch", "-D", branch]);
+}
+
+/**
+ * Takes in the head of `origin/board/<KEY>` (§7.5, §8.5): the branch is
+ * fast-forwarded to it when it is ahead, whoever made its commits, and it
+ * becomes the run's expected head, which its push may replace. A remote
+ * branch behind the run's is the expected head too; one that has diverged
+ * from it isn't taken in, and the run's push is refused. A branch started
+ * afresh (`fresh`) takes the remote's head as its expected head without
+ * taking it in.
+ */
+async function takeInRemote(
+  { exec, must }: { exec: Exec; must: Exec },
+  clone: string,
+  worktree: string,
+  branch: string,
+  fresh: boolean,
+): Promise<{ expectedHead?: string; diverged?: boolean }> {
+  const rev = async (ref: string) => {
+    const found = await exec("worktree", [
+      "git",
+      "-C",
+      clone,
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `${ref}^{commit}`,
+    ]);
+    const sha = found.stdout.trim();
+    return found.code === 0 && /^[0-9a-f]{4,64}$/.test(sha) ? sha : undefined;
+  };
+  const remote = await rev(`refs/remotes/origin/${branch}`);
+  if (remote === undefined) return { expectedHead: "" };
+  if (fresh) return { expectedHead: remote };
+  const local = await rev(`refs/heads/${branch}`);
+  if (local === undefined || local === remote) return { expectedHead: remote };
+  const ancestor = async (a: string, b: string) =>
+    (await exec("worktree", ["git", "-C", clone, "merge-base", "--is-ancestor", a, b])).code === 0;
+  if (await ancestor(local, remote)) {
+    await must("worktree", ["git", "-C", worktree, "merge", "--ff-only", "-q", remote]);
+    return { expectedHead: remote };
+  }
+  if (await ancestor(remote, local)) return { expectedHead: remote };
+  return { diverged: true };
 }
 
 export interface PlanCheckoutRequest {

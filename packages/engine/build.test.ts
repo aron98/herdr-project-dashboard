@@ -48,7 +48,9 @@ describe("build targets", () => {
 });
 
 describe("build", () => {
-  async function progressOf(progress?: "stdout" | "stderr"): Promise<SpawnOptions["stdout"]> {
+  async function progressOf(
+    progress?: "stdout" | "stderr" | "capture",
+  ): Promise<SpawnOptions["stdout"]> {
     const spawned: SpawnOptions[] = [];
     const outdir = await mkdtemp(join(tmpdir(), "board-engine-build-"));
     try {
@@ -102,6 +104,38 @@ describe("build", () => {
     expect(await progressOf()).toBe("inherit");
     expect(await progressOf("stdout")).toBe("inherit");
     expect(await progressOf("stderr")).toBe(2);
+    expect(await progressOf("capture")).toBe("pipe");
+  });
+
+  test("a captured build prints nothing, and shows its output only when it fails", async () => {
+    const outdir = await mkdtemp(join(tmpdir(), "board-engine-build-"));
+    const piped = (text: string) => new Response(text).body as ReadableStream<Uint8Array>;
+    const spawned: SpawnOptions[] = [];
+    const run = (code: number) =>
+      build({
+        version: "0.10.1",
+        targets: ["linux-x64"],
+        outdir,
+        progress: "capture",
+        spawn: (_argv, options) => {
+          spawned.push(options);
+          return {
+            exited: Promise.resolve(code),
+            stdout: piped("[12ms] bundle 1 modules\n"),
+            stderr: piped(code === 0 ? "" : 'error: Could not resolve: "x"\n'),
+          };
+        },
+      });
+    try {
+      expect(await run(0)).toEqual([join(outdir, "board-engine-linux-x64")]);
+      expect(spawned[0]).toMatchObject({ stdout: "pipe", stderr: "pipe" });
+      const failed = await run(1).catch((error: Error) => error.message);
+      expect(failed).toBe(
+        'bun build failed for board-engine linux-x64:\n[12ms] bundle 1 modules\nerror: Could not resolve: "x"',
+      );
+    } finally {
+      await rm(outdir, { recursive: true, force: true });
+    }
   });
 });
 

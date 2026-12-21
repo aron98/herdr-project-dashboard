@@ -7,9 +7,10 @@ You create the App once, give its private key to the engine on the control
 node, and install it on the repositories of your projects. This guide
 walks through it; nothing here is done for you.
 
-Until the `pr` integrate mode arrives (M6.11), the App pushes the branches
-of projects in `push` mode, but their pull requests are still opened by
-`gh` on the run's node, as that node's GitHub user.
+In `pr` mode (the default, spec §8.5), the App pushes each ticket's
+branch, opens its pull request as a draft, posts the agent's reviews on it,
+marks it ready, turns on auto-merge when the ticket is approved, and
+follows it until it is merged or closed.
 
 The values below (`123456`, `example/dash`, `homelab`) are examples: use
 your own.
@@ -187,8 +188,8 @@ App's page.
 
 ## Your own token (optional)
 
-The engine uses this token from M6.11 on (#188), when the board opens and
-reviews pull requests (`pr` mode); until then it only checks the file.
+The engine uses this token for your decisions on pull requests (`pr`
+mode); without it, they are posted as the App's comments.
 
 GitHub lets no author approve its own pull request, and the App is the
 author. To have your Approve and Request changes in the board posted as

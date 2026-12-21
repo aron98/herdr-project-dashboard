@@ -237,6 +237,39 @@ describe("Store: the global workflow", () => {
     expect(store.problems().map((p) => p.path)).toContain(GLOBAL_WORKFLOW_FILE);
   });
 
+  test("under pr (the default), a done state can't integrate; under merge it can (§6.4)", async () => {
+    // done integrates, and nothing waits in a merging state.
+    const integratingDone = [
+      "[[states]]",
+      'id = "todo"',
+      'name = "To do"',
+      'category = "todo"',
+      "[[states]]",
+      'id = "done"',
+      'name = "Done"',
+      'category = "done"',
+      'on_enter = [{ effect = "integrate" }]',
+      "[[transitions]]",
+      'from = "todo"',
+      'to = "done"',
+      'actor = ["human"]',
+      "",
+    ].join("\n");
+    await put("projects/dash/project.toml", PROJECT);
+    await put("projects/dash/workflow.toml", integratingDone);
+    await put(
+      "projects/ops/project.toml",
+      `${PROJECT.replace("DASH", "OPS")}[integrate]\nmode = "merge"\n`,
+    );
+    await put("projects/ops/workflow.toml", integratingDone);
+    const s = await open();
+    expect(s.projects().map((p) => p.slug)).toEqual(["ops"]);
+    const problem = s.problems().find((p) => p.path === "projects/dash/workflow.toml");
+    expect(problem?.message).toContain(
+      'done is a done state with the integrate effect, but the project is in [integrate] mode = "pr"',
+    );
+  });
+
   test("a valid global workflow loads the projects", async () => {
     await put("projects/dash/project.toml", PROJECT);
     const s = await openWith("");

@@ -15,6 +15,7 @@ import {
   type TicketType,
   type TransitionContext,
 } from "@herdr-board/core";
+import { integrationFacts } from "../forge/integration.ts";
 import type { Store } from "../store/store.ts";
 import { compareTicketKeys, nodeWarningsOf } from "./board.ts";
 import { effectiveSettings } from "./settings.ts";
@@ -185,5 +186,6 @@ export function transitionContext(
     review: review ?? null,
     maxRounds: settings.maxRounds,
     humanReview: settings.humanReview,
+    integration: integrationFacts(store, project, ticket),
   };
 }

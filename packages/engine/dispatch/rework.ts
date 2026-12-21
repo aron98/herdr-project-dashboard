@@ -13,13 +13,15 @@ import {
   latestReview,
   type Project,
   type Run,
+  resolveProfile,
   reworkNeeded,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
 import { effectiveSettings } from "../views/settings.ts";
+import { requireAccount } from "./accounts.ts";
 import { killAgent } from "./actions.ts";
 import { capacityFor, type DispatchCandidate } from "./placement.ts";
-import { type ReviewPlanOptions, runNode } from "./review.ts";
+import { type ReviewPlanOptions, runNode, waitsForAccount } from "./review.ts";
 import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 /** A ticket whose rework run can start now, where and with which profile. */
@@ -72,11 +74,13 @@ export function planRework(
     if (!node) continue;
     if (capacityFor(store, topology, project, "implement", undefined, ids) !== true) continue;
     if (capacityFor(store, topology, project, "implement", node.name, ids) !== true) continue;
+    const profile = implementation?.profile ?? dispatchProfile(project.workflow, ticket.status);
+    if (waitsForAccount(store, project, ticket, "implement", profile, options)) continue;
     return {
       ticket,
       to: ticket.status,
       node,
-      profile: implementation?.profile ?? dispatchProfile(project.workflow, ticket.status),
+      profile,
       replaced,
     };
   }
@@ -84,9 +88,12 @@ export function planRework(
 }
 
 /**
- * Starts a rework run (§8.3): ends the implementation agents still resting
- * in the worktree (as `submitted`), then starts a run as for a restart
- * (§7.8): the ticket is already in its `active` state and doesn't move.
+ * Starts a rework run (§8.3): routes it to an account (§7.11), ends the
+ * implementation agents still resting in the worktree (as `submitted`), then
+ * starts a run as for a restart (§7.8): the ticket is already in its
+ * `active` state and doesn't move. When no account fits any more (one was
+ * marked since the plan), {@link requireAccount} throws before anything is
+ * ended, so the replaced runs stay as they were.
  */
 export async function startReworkRun(
   options: StartRunOptions,
@@ -94,6 +101,16 @@ export async function startReworkRun(
   candidate: ReworkCandidate,
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
+  const resolved = resolveProfile(candidate.profile, store.global, project);
+  const routing =
+    resolved &&
+    requireAccount(store, project, {
+      kind: "implement",
+      ticket: candidate.ticket,
+      profile: resolved,
+      now: now(),
+      marks: options.accountMarks?.(),
+    });
   for (const run of candidate.replaced) {
     await killAgent(runtime, run);
     await store.updateRun(run.id, (latest) =>
@@ -102,5 +119,8 @@ export async function startReworkRun(
         : undefined,
     );
   }
-  return startRun({ ...options, restart: true }, project, candidate);
+  return startRun({ ...options, restart: true }, project, {
+    ...candidate,
+    ...(routing !== undefined ? { routing } : {}),
+  });
 }

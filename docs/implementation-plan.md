@@ -55,6 +55,7 @@ herdr-project-dashboard/
 │   │   ├── review/           review runs and policy
 │   │   ├── schedule/         recurring, deferred, due
 │   │   ├── forge/            forges (§8.6): the board's GitHub App, its tokens and pushes
+│   │   ├── update/           self-update (§4.6): release signatures, pinned keys, `verify-release`
 │   │   └── sandbox/          none, omac
 │   ├── cli/                  the `board` command
 │   └── web/                  the web board (Preact), built into the engine binary
@@ -607,7 +608,7 @@ linking again finds them.
 **Goal:** agents run with as little as they need. Profiles say who runs,
 named permission sets say what a run may do, and anything beyond what a
 project pre-approves needs the person's sign-off, for one run (spec §7.12).
-It builds on M17 (hand-offs, `omac_profile` and the run's `account` and
+It builds on M17 (hand-offs, an account's `env` and the run's `account` and
 `tier`, spec §7.11) and M14 (the settings views, the elevated-settings
 confirmation of spec §12.5 and the parity table), so it starts after both.
 
@@ -688,16 +689,18 @@ account when a usage limit is reached (spec §7.11).
 - Core: the account, pool and tier config and their validation; the ticket's
   tier; a pure router (kind, tier, profile, marks and review family in; an
   account, model and effort out, or the earliest reset).
-- Engine: runs started with the chosen account's credential reference (`env`
-  or `omac_profile`) and model; the run's `account`, `model`, `effort` and
-  `tier`.
+- Engine: runs started with the chosen account's credential reference (its
+  `env`, which omac follows for the harness's config home) and model; the
+  run's `account`, `model`, `effort` and `tier`.
 - Engine: limit detection from the run's terminal, marks in
   `runtime/accounts.json`, the hand-off in the same worktree with the
   `{{handoff}}` note, waiting when every account is out, the
   `accounts_exhausted` inbox item, `GET /v1/accounts`,
-  `POST /v1/accounts/:name/clear` and `board accounts`.
+  `POST /v1/accounts/:name/clear` and `board accounts`; the node check's
+  warning for an account `env` value that is a path missing on a worker
+  (M17.3).
 - Views: each run's account, model and tier and a waiting hand-off in the
-    Runs tab, with Cancel run on a review run whose hand-off waits; the
+  Runs tab, with Cancel run on a review run whose hand-off waits; the
   pulse's Accounts row with marked accounts and their reset
   times; the `accounts_exhausted` item's list; the Accounts page of the
   settings view and the web board's Settings page (marks with Clear, and

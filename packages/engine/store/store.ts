@@ -9,6 +9,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import {
   BUILTIN_PROFILES,
   type ChosenMoves,
+  CONFIG_DEFAULTS,
   checkChosenMoves,
   type Decision,
   DecisionSchema,
@@ -67,9 +68,11 @@ import {
   loadScheduleFile,
   loadTicketFile,
   problem,
+  projectPoolIssues,
   type StoreProblem,
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
+import { PrRecords } from "./prs.ts";
 import {
   DATA_FORMAT,
   type DataFormatOptions,
@@ -234,6 +237,11 @@ export class Store {
   private closed = false;
   /** Every change made through the store (§13.1), for the change feed. */
   readonly changes = new ChangeLog();
+  /**
+   * Each ticket's pull request as the engine last saw it (`runtime/prs.json`,
+   * §8.5). Replaced by the file's records as the store opens.
+   */
+  prs!: PrRecords;
   private watcher: FolderWatcher | undefined;
   /** Watches `runtime/` for a hand fix of an invalid `inbox.json`. */
   private runtimeWatcher: FolderWatcher | undefined;
@@ -379,6 +387,11 @@ export class Store {
       const inbox = await loadInboxFile(folder, report);
       store = new Store(folder, lock, history, projects, records, runs, inbox, options, entered);
       store.migration = migration;
+      const opened = store;
+      // A change of a ticket's pull request is a change of its project's ticket (§8.5).
+      store.prs = await PrRecords.load(folder.prs, (project, key) =>
+        opened.changes.record({ kind: "ticket", project, key }),
+      );
       for (const p of problems) store.addProblem(p);
       for (const loaded of projects.values()) store.learn(loaded.texts);
       if (manualBeforeOpen.length > 0) {
@@ -457,7 +470,8 @@ export class Store {
     for (const loaded of this.loaded.values()) {
       const { slug, workflow: _, ...settings } = loaded.project;
       try {
-        this.checkWorkflow(settings, this.texts(slug).workflow, global);
+        const workflow = this.checkWorkflow(settings, this.texts(slug).workflow, global);
+        this.checkPoolProfiles(settings, workflow, global);
       } catch (error) {
         if (!(error instanceof StoreValidationError)) throw error;
         for (const p of error.problems) {
@@ -528,6 +542,8 @@ export class Store {
         message: `watching for hand edits failed: ${messageOf(this.watchError)}`,
       });
     }
+    const prs = this.prs?.problem();
+    if (prs !== undefined) all.push({ path: this.rel(this.folder.prs), message: prs });
     if (this.enteredError !== undefined) {
       all.push({
         path: this.rel(this.folder.entered),
@@ -1159,6 +1175,8 @@ export class Store {
       const { slug: _, workflow: __, ...settings } = this.get(slug).project;
       const text = serialiseWorkflowFile(file);
       const workflow = this.checkWorkflow(settings, text);
+      // The workflow names the profiles that implement and review (§7.11).
+      this.checkPoolProfiles(settings, workflow);
       const wrong = checkChosenMoves(picked, workflow);
       if (wrong.length > 0) {
         throw new StoreValidationError(
@@ -1560,8 +1578,35 @@ export class Store {
         { key_prefix: parsed.data.key_prefix, project: other.project.slug },
       );
     }
-    this.checkWorkflow(parsed.data, workflowText ?? null);
+    const workflow = this.checkWorkflow(parsed.data, workflowText ?? null);
+    this.checkPoolProfiles(parsed.data, workflow);
     return parsed.data;
+  }
+
+  /**
+   * Checks the project's settings against the global account pool (§7.11),
+   * as the global config's are: its own profiles (a routed profile with
+   * `--model` or `--effort` in `argv`, one no account fits, or an `effort`
+   * an account it could be routed to refuses), and its effective `[review]
+   * model_family`, which the pool must be able to meet for every review of
+   * `workflow`'s profiles. Throws a {@link StoreValidationError}.
+   */
+  private checkPoolProfiles(
+    settings: ProjectConfig,
+    workflow: Workflow,
+    global: GlobalConfig | undefined = this.loadOptions.global,
+  ): void {
+    const problems = projectPoolIssues(settings, global, workflow).map((p) => ({
+      field: p.path,
+      message: p.message,
+    }));
+    if (problems.length > 0) {
+      throw new StoreValidationError(
+        "invalid_settings",
+        "the project settings are invalid",
+        problems,
+      );
+    }
   }
 
   /**
@@ -1582,6 +1627,7 @@ export class Store {
       global: this.loadOptions.globalWorkflow ?? null,
       project: projectWorkflow,
       profiles: [...profiles],
+      prMode: (settings.integrate?.mode ?? CONFIG_DEFAULTS.integrate.mode) === "pr",
     });
     if (result.ok) return result.value;
     throw new StoreValidationError(

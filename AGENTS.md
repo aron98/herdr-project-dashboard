@@ -32,6 +32,7 @@ request.
 | [`docs/implementation-plan.md`](docs/implementation-plan.md) | Technology (§1), repository layout (§2), milestones (§3), testing strategy (§4), risks (§5), process (§6) |
 | [`docs/decisions.md`](docs/decisions.md) | Decision log: what was decided, and why |
 | [`docs/github-app.md`](docs/github-app.md) | Setting up the board's GitHub App: permissions, key, installation |
+| [`docs/release-signing.md`](docs/release-signing.md) | Release signing: the minisign key, checking a release by hand, key rotation |
 | [`docs/spikes/`](docs/spikes/README.md) | Results of the M0 spikes (mod HTTP, labels, `hc events`, omac, pulse drawer, relay) |
 | [`.github/rulesets/`](.github/rulesets/README.md) | Branch and tag protection, as applied on GitHub |
 | [`README.md`](README.md) | Overview and development setup |
@@ -86,6 +87,7 @@ bun test <path>      # one test file
 bun run bench        # performance budget, N1 and N5 (heavy: use load-lock, below)
 bun run test:web     # web board in Chromium, Firefox and WebKit, desktop and phone (heavy: use load-lock)
 bun run build:binaries  # compile board-engine into dist/ (heavy: use load-lock, below)
+bun run verify-release <folder>  # check a downloaded release against the pinned signing key
 ```
 
 All three of `bun run lint`, `bun run typecheck` and `bun test` must pass

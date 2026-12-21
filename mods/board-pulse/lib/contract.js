@@ -4,6 +4,22 @@
 // Use a type with: /** @typedef {import("./contract.js").Ticket} Ticket */
 
 /**
+ * @typedef {object} Account
+ * @property {Id} provider
+ * @property {AccountKind} kind
+ * @property {"claude" | "opencode"} harness
+ * @property {Id} [family]
+ * @property {Array<string>} [models]
+ * @property {Array<Duration>} [limits]
+ * @property {boolean} [use_extra_usage]
+ * @property {Record<string, string>} [env]
+ */
+
+/**
+ * @typedef {"subscription" | "api"} AccountKind
+ */
+
+/**
  * @typedef {"human" | "agent" | "system"} Actor
  */
 
@@ -265,10 +281,13 @@
  * @property {Partial<Record<Id, Node>>} [nodes]
  * @property {GitHubConfig} [github]
  * @property {{ weights?: Partial<Record<InboxKind, number>> }} [inbox]
+ * @property {Partial<Record<Id, Account>>} [accounts]
+ * @property {Pool} [pool]
+ * @property {Tiers} [tiers]
  */
 
 /**
- * @typedef {"deps_done" | "not_before_passed" | "capacity" | "has_submission" | "review_passed" | "review_failed" | "review_exhausted" | "low_risk" | "not_low_risk" | "auto_done_allowed" | "not_auto_done_allowed" | "agent_allowed"} Guard
+ * @typedef {"deps_done" | "not_before_passed" | "capacity" | "has_submission" | "review_passed" | "review_failed" | "review_exhausted" | "low_risk" | "not_low_risk" | "auto_done_allowed" | "not_auto_done_allowed" | "agent_allowed" | "integrated" | "pr_merged" | "pr_closed"} Guard
  */
 
 /**
@@ -319,7 +338,7 @@
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done"} InboxKind
  */
 
 /**
@@ -334,11 +353,11 @@
  */
 
 /**
- * @typedef {"state_removed" | "integration_failed" | "schedule_skipped" | "auto_done" | "agent_stopped"} InboxNoticeKind
+ * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped"} InboxNoticeKind
  */
 
 /**
- * @typedef {"none" | "merge" | "push"} IntegrateMode
+ * @typedef {"pr" | "merge" | "none"} IntegrateMode
  */
 
 /**
@@ -372,6 +391,14 @@
  */
 
 /**
+ * @typedef {"squash" | "merge" | "rebase"} MergeMethod
+ */
+
+/**
+ * @typedef {"any" | "different"} ModelFamilyPolicy
+ */
+
+/**
  * @typedef {object} NextRun
  * @property {string} schedule
  * @property {DateTime} at
@@ -396,6 +423,39 @@
  */
 
 /**
+ * @typedef {object} Pool
+ * @property {Array<Id>} order
+ */
+
+/**
+ * @typedef {object} PrRecord
+ * @property {string} repo
+ * @property {number} [number]
+ * @property {string} [url]
+ * @property {string} [id]
+ * @property {"open" | "closed" | "merged"} [state]
+ * @property {boolean} [draft]
+ * @property {string | null} [merged_at]
+ * @property {string | null} [closed_at]
+ * @property {string} [pushed]
+ * @property {string} [pushed_run]
+ * @property {string} [opened_run]
+ * @property {string} [refused_run]
+ * @property {number} reviews_posted
+ * @property {number} decisions_posted
+ * @property {boolean} [approval_posted]
+ * @property {boolean} [auto_merge]
+ * @property {boolean} [merge_when_ready]
+ * @property {boolean} [move_pending]
+ * @property {boolean} [closed_by_board]
+ * @property {string} [head]
+ * @property {string} [mergeable]
+ * @property {string} [merge_state]
+ * @property {string | null} [checks]
+ * @property {string} [polled_at]
+ */
+
+/**
  * @typedef {number} Priority
  */
 
@@ -415,7 +475,7 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
  * @property {number} [max_agents]
@@ -438,7 +498,7 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
  * @property {number} [max_agents]
@@ -457,6 +517,10 @@
 
 /**
  * @typedef {string} PromptRef
+ */
+
+/**
+ * @typedef {Record<string, Record<string, PrRecord>>} PrsFile
  */
 
 /**
@@ -507,6 +571,7 @@
  * @typedef {object} ReviewConfig
  * @property {HumanReviewPolicy} [human]
  * @property {number} [max_rounds]
+ * @property {ModelFamilyPolicy} [model_family]
  */
 
 /**
@@ -539,6 +604,12 @@
  * @property {string} [prompt]
  * @property {string} [base]
  * @property {string} [head]
+ * @property {Id} [account]
+ * @property {string} [model]
+ * @property {string} [effort]
+ * @property {Tier} [tier]
+ * @property {"" | string} [expected_head]
+ * @property {true} [diverged]
  * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at
@@ -689,6 +760,23 @@
  */
 
 /**
+ * @typedef {"light" | "standard" | "strong"} Tier
+ */
+
+/**
+ * @typedef {object} TierEntry
+ * @property {string} model
+ * @property {string} [effort]
+ */
+
+/**
+ * @typedef {object} Tiers
+ * @property {Partial<Record<Id, TierEntry>>} [light]
+ * @property {Partial<Record<Id, TierEntry>>} [standard]
+ * @property {Partial<Record<Id, TierEntry>>} [strong]
+ */
+
+/**
  * @typedef {string} TimeZone
  */
 
@@ -734,6 +822,10 @@ function deepFreeze(value) {
 }
 
 export const ACCEPTANCE_CRITERIA_HEADING = "## Acceptance criteria";
+export const ACCOUNT_KINDS = deepFreeze([
+  "subscription",
+  "api"
+]);
 export const ACTORS = deepFreeze([
   "human",
   "agent",
@@ -827,7 +919,8 @@ export const CONFIG_DEFAULTS = deepFreeze({
     "max_rounds": 3
   },
   "integrate": {
-    "mode": "merge"
+    "mode": "pr",
+    "merge_method": "squash"
   },
   "keep_worktrees": "7d",
   "cleanup": {
@@ -850,6 +943,9 @@ export const DECISION_CATEGORIES = deepFreeze({
   "changes": "active",
   "cancel": "cancelled"
 });
+export const DEFAULT_ACCOUNT_LIMITS = deepFreeze([
+  "5h"
+]);
 export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "agent_blocked": 100,
   "human_review": 80,
@@ -857,6 +953,9 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "agent_stopped": 70,
   "state_removed": 70,
   "integration_failed": 70,
+  "pr_closed": 80,
+  "pr_failed": 70,
+  "pr_merged": 70,
   "due": 60,
   "draft": 50,
   "triage": 40,
@@ -864,6 +963,14 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "auto_done": 5
 });
 export const DEFAULT_PRIORITY = 3;
+export const DEFAULT_ROLES = deepFreeze({
+  "implementers": [
+    "implementer"
+  ],
+  "reviewers": [
+    "reviewer"
+  ]
+});
 export const DEFAULT_SCHEDULE_ENABLED = true;
 export const DEFAULT_SKIP_IF_OPEN = true;
 export const DEFAULT_WORKFLOW = deepFreeze({
@@ -922,13 +1029,20 @@ export const DEFAULT_WORKFLOW = deepFreeze({
       ]
     },
     {
+      "id": "merging",
+      "name": "Merging",
+      "category": "review",
+      "on_enter": [
+        {
+          "effect": "integrate"
+        }
+      ]
+    },
+    {
       "id": "done",
       "name": "Done",
       "category": "done",
       "on_enter": [
-        {
-          "effect": "integrate"
-        },
         {
           "effect": "cleanup"
         }
@@ -1017,7 +1131,7 @@ export const DEFAULT_WORKFLOW = deepFreeze({
     },
     {
       "from": "agent_review",
-      "to": "done",
+      "to": "merging",
       "actor": [
         "system"
       ],
@@ -1028,7 +1142,7 @@ export const DEFAULT_WORKFLOW = deepFreeze({
     },
     {
       "from": "human_review",
-      "to": "done",
+      "to": "merging",
       "actor": [
         "human"
       ]
@@ -1038,6 +1152,33 @@ export const DEFAULT_WORKFLOW = deepFreeze({
       "to": "in_progress",
       "actor": [
         "human"
+      ]
+    },
+    {
+      "from": "merging",
+      "to": "done",
+      "actor": [
+        "system"
+      ],
+      "guards": [
+        "integrated"
+      ]
+    },
+    {
+      "from": "merging",
+      "to": "in_progress",
+      "actor": [
+        "human"
+      ]
+    },
+    {
+      "from": "merging",
+      "to": "human_review",
+      "actor": [
+        "system"
+      ],
+      "guards": [
+        "pr_closed"
       ]
     },
     {
@@ -1074,6 +1215,23 @@ export const DEFAULT_WORKFLOW = deepFreeze({
       "actor": [
         "human"
       ]
+    },
+    {
+      "from": "merging",
+      "to": "cancelled",
+      "actor": [
+        "human"
+      ]
+    },
+    {
+      "from": "*",
+      "to": "done",
+      "actor": [
+        "system"
+      ],
+      "guards": [
+        "pr_merged"
+      ]
     }
   ]
 });
@@ -1109,7 +1267,10 @@ export const GUARDS = deepFreeze([
   "not_low_risk",
   "auto_done_allowed",
   "not_auto_done_allowed",
-  "agent_allowed"
+  "agent_allowed",
+  "integrated",
+  "pr_merged",
+  "pr_closed"
 ]);
 export const HARNESSES = deepFreeze([
   "claude",
@@ -1150,6 +1311,9 @@ export const INBOX_KINDS = deepFreeze([
   "agent_stopped",
   "state_removed",
   "integration_failed",
+  "pr_closed",
+  "pr_failed",
+  "pr_merged",
   "due",
   "draft",
   "triage",
@@ -1157,11 +1321,20 @@ export const INBOX_KINDS = deepFreeze([
   "auto_done"
 ]);
 export const INTEGRATE_MODES = deepFreeze([
-  "none",
+  "pr",
   "merge",
-  "push"
+  "none"
 ]);
 export const KEY_PREFIX_PATTERN = /^[A-Z][A-Z0-9]*$/;
+export const MERGE_METHODS = deepFreeze([
+  "squash",
+  "merge",
+  "rebase"
+]);
+export const MODEL_FAMILY_POLICIES = deepFreeze([
+  "any",
+  "different"
+]);
 export const NEEDS_LABEL_PREFIX = "needs:";
 export const NODE_LABEL_PREFIX = "node:";
 export const NODE_REACHABILITIES = deepFreeze([
@@ -1176,6 +1349,9 @@ export const NODE_ROLES = deepFreeze([
 export const NOTICE_INBOX_KINDS = deepFreeze([
   "state_removed",
   "integration_failed",
+  "pr_closed",
+  "pr_failed",
+  "pr_merged",
   "schedule_skipped",
   "auto_done",
   "agent_stopped"
@@ -1183,6 +1359,10 @@ export const NOTICE_INBOX_KINDS = deepFreeze([
 export const OMAC_HARNESS_NAMES = deepFreeze({
   "claude": "claude-code",
   "opencode": "opencode"
+});
+export const OMAC_HOME_ENV = deepFreeze({
+  "claude": "CLAUDE_CONFIG_DIR",
+  "opencode": null
 });
 export const PACKAGE_NAME = "@herdr-board/core";
 export const PARENT_TYPES = deepFreeze({
@@ -1199,6 +1379,7 @@ export const PARENT_TYPES = deepFreeze({
     "epic"
   ]
 });
+export const PLAN_TIER = "strong";
 export const PROMPT_PLACEHOLDERS = deepFreeze([
   "ticket.key",
   "ticket.title",
@@ -1207,6 +1388,11 @@ export const PROMPT_PLACEHOLDERS = deepFreeze([
   "review.findings",
   "human.comment",
   "board.submit"
+]);
+export const PR_STATES = deepFreeze([
+  "open",
+  "closed",
+  "merged"
 ]);
 export const PULSE_STATES = deepFreeze([
   "blocked",
@@ -1631,6 +1817,33 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.pr_closed",
+    "file": "global",
+    "type": "number",
+    "default": 80,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.pr_failed",
+    "file": "global",
+    "type": "number",
+    "default": 70,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.pr_merged",
+    "file": "global",
+    "type": "number",
+    "default": 70,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "inbox.weights.due",
     "file": "global",
     "type": "number",
@@ -1745,11 +1958,25 @@ export const SETTINGS = deepFreeze([
     "file": "project",
     "type": "enum",
     "values": [
-      "none",
+      "pr",
       "merge",
-      "push"
+      "none"
     ],
-    "default": "merge",
+    "default": "pr",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "integrate.merge_method",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "squash",
+      "merge",
+      "rebase"
+    ],
+    "default": "squash",
     "takes_effect": "now",
     "editable": true,
     "elevated": false
@@ -1783,6 +2010,8 @@ export const SEVERITIES = deepFreeze([
   "minor",
   "nit"
 ]);
+export const SIZE_LARGE_LABEL = "size:large";
+export const SIZE_SMALL_LABEL = "size:small";
 export const STATE_CATEGORIES = deepFreeze([
   "todo",
   "active",
@@ -1850,12 +2079,19 @@ export const TICKET_TYPES = deepFreeze([
   "task",
   "bug"
 ]);
+export const TIERS = deepFreeze([
+  "light",
+  "standard",
+  "strong"
+]);
+export const TIER_LABEL_PREFIX = "tier:";
 export const TOAST_INBOX_KINDS = deepFreeze([
   "human_review",
   "agent_blocked",
   "agent_stopped",
   "review_exhausted",
-  "due"
+  "due",
+  "pr_closed"
 ]);
 export const VERDICTS = deepFreeze([
   "pass",

@@ -7,27 +7,20 @@
  * - `merge`: squash-merge the branch into `base_branch` in the project's
  *   clone on the node of the ticket's latest implementation run, with
  *   "<KEY>: <title>" as the commit message;
- * - `push`: push the branch to the clone's remote, and open a pull request
- *   when the remote is GitHub and `gh` is there. With the board's GitHub
- *   App (`[github]`, §8.6), a push to GitHub carries a token for that push
- *   only, through a one-shot credential helper (`forge/github/push.ts`).
+ * - `pr` (the default): the ticket's pull request is marked ready, the
+ *   person's approval posted and auto-merge turned on
+ *   (`forge/pull-requests.ts`); the ticket waits in that state until it
+ *   merges. A `pr` project without a supported forge or its credentials
+ *   works as `none` (§8.5).
  *
  * The engine integrates **before** the ticket moves, so a branch that
  * doesn't integrate leaves the ticket in human review with an inbox item
  * `integration_failed` instead of closing it (§8.5).
  */
-import {
-  CONFIG_DEFAULTS,
-  type InboxNotice,
-  type IntegrateMode,
-  type Project,
-  type Run,
-  type Ticket,
-  type Workflow,
-} from "@herdr-board/core";
+import type { InboxNotice, IntegrateMode, Project, Run, Ticket, Workflow } from "@herdr-board/core";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
-import { pushWithAppToken } from "../forge/github/push.ts";
-import { parseGitHubRepo, projectGitHubRepo, sameRepo } from "../forge/github/remote.ts";
+import { integrationOf } from "../forge/integration.ts";
+import { integratePullRequest } from "../forge/pull-requests.ts";
 import { gitAuthorEnv, Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
@@ -57,10 +50,7 @@ export function hasEffect(
   return (found?.on_enter ?? []).some((e) => e.effect === effect);
 }
 
-/** The project's `[integrate] mode` (§8.5, §12.2), `merge` by default. */
-export function integrateMode(project: Pick<Project, "integrate">): IntegrateMode {
-  return project.integrate?.mode ?? CONFIG_DEFAULTS.integrate.mode;
-}
+export { integrateMode } from "../forge/integration.ts";
 
 /** What integrating a ticket's branch did. */
 export type IntegrationOutcome =
@@ -69,13 +59,14 @@ export type IntegrationOutcome =
       /**
        * `skipped`: nothing to integrate (mode `none`, or no run checked out
        * the branch);
-       * `merged`: a squash commit on the base; `unchanged`: the base already
-       * had the branch's changes; `pushed`: the branch is on the remote.
+       * `merged`: a squash commit on the base (`merge`), or the pull request
+       * merged (`pr`); `unchanged`: the base already had the branch's
+       * changes; `auto_merge`: the pull request merges once it can (`pr`).
        */
-      result: "skipped" | "merged" | "unchanged" | "pushed";
-      /** The squash commit (`merged`). */
+      result: "skipped" | "merged" | "unchanged" | "auto_merge";
+      /** The squash commit (`merged` under `merge`). */
       commit?: string;
-      /** The pull request's URL, when one was opened or already open (`pushed`). */
+      /** The pull request's URL (`pr`). */
       pullRequest?: string;
     }
   | { ok: false; reason: string };
@@ -99,7 +90,7 @@ export function integrationPlan(
   project: Project,
   ticket: Pick<Ticket, "key">,
 ): IntegrationPlan | undefined {
-  const mode = integrateMode(project);
+  const mode = integrationOf(project, store.global).effective;
   if (mode === "none") return undefined;
   const latest = store
     .runs()
@@ -123,8 +114,15 @@ export interface IntegrateOptions {
   topology: Topology;
   /** `worktree_root` (§12.1); the default when left out. */
   worktreeRoot?: string | undefined;
-  /** The board's GitHub App (§8.6); without it, pushes use the node's own git credentials. */
+  /** The board's GitHub App (§8.6), for pull requests. */
   github?: GitHubAppService | undefined;
+}
+
+/** What the integration is for. */
+export interface IntegrateRequest {
+  /** The person's Approve: under `pr`, their approval is posted (§8.5). */
+  approval?: boolean;
+  now?: Date;
 }
 
 /**
@@ -182,15 +180,26 @@ export async function integrateTicket(
   store: Store,
   project: Project,
   ticket: Pick<Ticket, "key" | "title">,
+  request: IntegrateRequest = {},
 ): Promise<IntegrationOutcome> {
   const plan = integrationPlan(store, project, ticket);
   if (plan === undefined) return { ok: true, result: "skipped" };
   return oneAtATime(`${project.slug}/${ticket.key}`, async () => {
     try {
+      if (plan.mode === "pr") {
+        const outcome = await integratePullRequest(options.github, store, project, ticket, {
+          approval: request.approval === true,
+          now: request.now ?? new Date(),
+        });
+        if (!outcome.ok) return outcome;
+        return {
+          ok: true,
+          result: outcome.result === "merged" ? "merged" : "auto_merge",
+          pullRequest: outcome.pullRequest,
+        };
+      }
       const target = await integrationTarget(options, project, ticket, plan.node);
-      return plan.mode === "merge"
-        ? await squashMerge(options, project, ticket, target)
-        : await pushBranch(options, project, ticket, target);
+      return await squashMerge(options, project, ticket, target);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return { ok: false, reason: message };
@@ -394,99 +403,6 @@ async function squashMerge(
   } finally {
     await exec("worktree", git("worktree", "remove", "--force", worktree)).catch(() => {});
   }
-}
-
-/** Whether a remote URL is on GitHub (`git@github.com:…`, `https://github.com/…`). */
-export function isGitHubRemote(url: string): boolean {
-  return /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?github\.com[:/]/i.test(url.trim());
-}
-
-/**
- * `push` (§8.5): pushes `board/<KEY>` to the clone's `origin`, then, when
- * that remote is GitHub and `gh` is on the node, opens a pull request into
- * the base branch, titled "<KEY>: <title>". A pull request that is already
- * open for the branch is kept. When the project's `repo` is on GitHub and
- * the board's App is set up (§8.6), the push goes to that repository's
- * HTTPS address with a token for that push only, as `board doctor` checks
- * it (the project's `repo`, not the clone's `origin`, decides both); an App
- * that is set up but can't be used fails the push rather than falling back
- * to the node's credentials.
- */
-async function pushBranch(
-  options: IntegrateOptions,
-  project: Project,
-  ticket: Pick<Ticket, "key" | "title">,
-  target: Target,
-): Promise<IntegrationOutcome> {
-  const { exec, clone, branch, base } = target;
-  const url = (await exec("push", ["git", "-C", clone, "remote", "get-url", "origin"])).stdout;
-  const repo = projectGitHubRepo(project);
-  const app =
-    repo && options.github ? await options.github.state() : { configured: false as const };
-  if (repo && app.configured) {
-    if (!app.ok) return { ok: false, reason: `pushing ${branch} failed: ${app.problem}` };
-    const pushed = await pushWithAppToken(
-      app.app,
-      (argv, execOptions) => exec("push", argv, execOptions),
-      { repo, clone, refspec: `refs/heads/${branch}:refs/heads/${branch}` },
-    );
-    if (!pushed.ok) return { ok: false, reason: `pushing ${branch} failed: ${pushed.reason}` };
-    // The push went to the HTTPS address, not to `origin`, so git didn't
-    // move the clone's `origin/<branch>`: move it, when `origin` is that
-    // repository, so that whatever reads it later as what was pushed (a
-    // lease, for one) sees this push. A failure here doesn't undo the push.
-    const origin = parseGitHubRepo(url);
-    if (origin !== undefined && sameRepo(origin, repo))
-      await exec("push", [
-        "git",
-        "-C",
-        clone,
-        "update-ref",
-        `refs/remotes/origin/${branch}`,
-        `refs/heads/${branch}`,
-      ]).catch(() => undefined);
-  } else {
-    const pushed = await exec(
-      "push",
-      ["git", "-C", clone, "push", "origin", `${branch}:${branch}`],
-      { timeoutSeconds: NETWORK_TIMEOUT },
-    );
-    if (pushed.code !== 0 || pushed.timedOut) {
-      const why = pushed.timedOut
-        ? "timed out"
-        : (pushed.stderr.trim() || pushed.stdout.trim()).slice(0, 2000);
-      return { ok: false, reason: `pushing ${branch} failed: ${why}` };
-    }
-  }
-  if (!isGitHubRemote(url)) return { ok: true, result: "pushed" };
-  if ((await exec("pull_request", ["sh", "-c", "command -v gh"])).code !== 0) {
-    return { ok: true, result: "pushed" };
-  }
-  const body = `${ticket.key} (${project.name}), integrated by the Herdr board.`;
-  const created = await exec(
-    "pull_request",
-    [
-      "gh",
-      "pr",
-      "create",
-      "--head",
-      branch,
-      "--base",
-      base,
-      "--title",
-      `${ticket.key}: ${ticket.title}`,
-      "--body",
-      body,
-    ],
-    { cwd: clone, timeoutSeconds: NETWORK_TIMEOUT },
-  );
-  const output = `${created.stdout}\n${created.stderr}`;
-  const link = /https:\/\/\S+\/pull\/\d+/.exec(output)?.[0];
-  if (created.code === 0 || /already exists/i.test(output)) {
-    return { ok: true, result: "pushed", ...(link ? { pullRequest: link } : {}) };
-  }
-  const why = (created.stderr.trim() || created.stdout.trim()).slice(0, 2000);
-  return { ok: false, reason: `${branch} is pushed, but opening a pull request failed: ${why}` };
 }
 
 /**
