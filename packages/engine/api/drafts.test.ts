@@ -6,7 +6,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Draft, DraftTicket, GlobalConfig, Run, Ticket } from "@herdr-board/core";
+import {
+  type Draft,
+  type DraftTicket,
+  type GlobalConfig,
+  permissionWait,
+  type Run,
+  type Ticket,
+} from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
 import { agentEngineUrl } from "../dispatch/engine-url.ts";
@@ -650,5 +657,117 @@ describe("accepting and discarding drafts", () => {
     expect(store.drafts("dash")).toEqual([]);
     expect(store.tickets("dash").map((t) => t.key)).toEqual(["DASH-7"]);
     await call("DELETE", `/v1/drafts/${draft.id}`, undefined, 404);
+  });
+});
+
+describe("a draft's permission sets (§9.1, §7.12)", () => {
+  const SETS: GlobalConfig = {
+    permissions: {
+      registries: { network: ["registry.npmjs.org"] },
+      mail: { skills: ["mail"] },
+    },
+  };
+  const ASKING: { tickets: DraftTicket[] } = {
+    tickets: [
+      {
+        ref: "report",
+        type: "task",
+        title: "Send the report",
+        body: "",
+        permissions: [{ set: "mail", reason: "it mails the team" }],
+      },
+      {
+        ref: "client",
+        type: "task",
+        title: "Add the client",
+        body: "",
+        permissions: [{ set: "registries", reason: "install the client" }],
+      },
+    ],
+  };
+
+  test("submit keeps them; accept writes them asked by the run, granting nothing", async () => {
+    await open(SETS);
+    const { run, token } = await plan();
+    const { draft } = await call<{ draft: Draft }>("POST", "/v1/drafts", ASKING, 201, token);
+    expect(draft.tickets.map((t) => t.permissions)).toEqual([
+      [{ set: "mail", reason: "it mails the team" }],
+      [{ set: "registries", reason: "install the client" }],
+    ]);
+    expect(store.draft(draft.id)?.tickets[0]?.permissions).toEqual([
+      { set: "mail", reason: "it mails the team" },
+    ]);
+    const { tickets } = await call<{ tickets: Ticket[] }>("POST", `/v1/drafts/${draft.id}/accept`);
+    expect(tickets.map((t) => [t.key, t.permissions])).toEqual([
+      ["DASH-8", [{ set: "mail", by: `agent:${run.id}`, reason: "it mails the team" }]],
+      ["DASH-9", [{ set: "registries", by: `agent:${run.id}`, reason: "install the client" }]],
+    ]);
+    // Accepting grants nothing: each ticket waits for the person's sign-off.
+    const project = store.project("dash");
+    if (!project) throw new Error("no project");
+    for (const key of ["DASH-8", "DASH-9"]) {
+      const ticket = store.ticket("dash", key);
+      expect(ticket?.permissions).toBeDefined();
+      expect(permissionWait(ticket ?? {}, store.global, project)).toMatch(/sign-off/);
+    }
+  });
+
+  test("an accepting edit may drop a set, not add one or reword who asked", async () => {
+    await open(SETS);
+    const { run, token } = await plan();
+    const { draft } = await call<{ draft: Draft }>("POST", "/v1/drafts", ASKING, 201, token);
+    const added = structuredClone(ASKING.tickets);
+    (added[0] as DraftTicket).permissions = [
+      { set: "mail", reason: "it mails the team" },
+      { set: "registries", reason: "the person's" },
+    ];
+    const refused = await call<{ error: { code: string; details: { problems: unknown[] } } }>(
+      "POST",
+      `/v1/drafts/${draft.id}/accept`,
+      { tickets: added },
+      400,
+    );
+    expect(refused.error.code).toBe("invalid_draft");
+    expect(refused.error.details.problems).toEqual([
+      {
+        field: "report.permissions",
+        message:
+          "the draft doesn't ask for registries here: ask for it on the ticket once it exists",
+      },
+    ]);
+    const edited = structuredClone(ASKING.tickets);
+    delete (edited[0] as DraftTicket).permissions;
+    (edited[1] as DraftTicket).permissions = [{ set: "registries", reason: "reworded" }];
+    const { tickets } = await call<{ tickets: Ticket[] }>("POST", `/v1/drafts/${draft.id}/accept`, {
+      tickets: edited,
+    });
+    expect(tickets.map((t) => t.permissions ?? null)).toEqual([
+      null,
+      [{ set: "registries", by: `agent:${run.id}`, reason: "install the client" }],
+    ]);
+  });
+
+  test("a set config.toml doesn't define, or a built-in one, is refused at submit", async () => {
+    await open(SETS);
+    const { token } = await plan();
+    for (const set of ["ghost", "default", "readonly"]) {
+      const ask = {
+        tickets: [
+          { ref: "a", type: "task", title: "A", body: "", permissions: [{ set, reason: "x" }] },
+        ],
+      };
+      const refused = await call<{ error: { code: string; details: { sets: string[] } } }>(
+        "POST",
+        "/v1/drafts",
+        ask,
+        400,
+        token,
+      );
+      expect(refused.error.code).toBe("unknown_permission_set");
+      expect(refused.error.details.sets).toEqual([set]);
+    }
+    // Nothing was stored; the run may still submit.
+    expect(store.drafts("dash")).toEqual([]);
+    await call("POST", "/v1/drafts", ASKING, 201, token);
   });
 });

@@ -7,7 +7,8 @@
 
 import { findCycle, findCycleThrough, type GraphTicket } from "../graph/index.ts";
 import { TICKET_KEY_PATTERN, type TicketType } from "../model/common.ts";
-import type { DraftTicket } from "../model/draft.ts";
+import type { DraftPermission, DraftTicket } from "../model/draft.ts";
+import type { PermissionRequester } from "../model/permissions.ts";
 import { type Ticket, TicketSchema } from "../model/ticket.ts";
 
 /** What is wrong with a draft, as a write's problems (§13.3). */
@@ -26,6 +27,8 @@ export interface AcceptedDraftTicket {
   body: string;
   labels?: string[] | undefined;
   priority?: number | undefined;
+  /** The sets it asks for, asked by the run that drafted it (§7.12). */
+  permissions?: DraftPermission[] | undefined;
   /** The ref of its nearest checked ancestor, or `null`. */
   parent: string | null;
   /** Refs of other checked tickets and keys of existing tickets, without repeats. */
@@ -93,6 +96,9 @@ export function acceptedDraftTickets(
       body: ticket.body,
       ...(ticket.labels !== undefined ? { labels: ticket.labels } : {}),
       ...(ticket.priority !== undefined ? { priority: ticket.priority } : {}),
+      ...(ticket.permissions !== undefined && ticket.permissions.length > 0
+        ? { permissions: ticket.permissions }
+        : {}),
       parent: parent?.ref ?? null,
       depends_on: [...new Set(deps)].filter((d) => d !== ticket.ref),
     });
@@ -145,6 +151,8 @@ export interface DraftTicketsOptions {
   at: string;
   /** The project's tickets as they are now. */
   existing: Iterable<GraphTicket>;
+  /** Who asked for the tickets' sets: the run that drafted them (§7.12). */
+  askedBy: PermissionRequester;
 }
 
 /**
@@ -183,6 +191,15 @@ export function draftTickets(
       ...(depends.length > 0 ? { depends_on: depends } : {}),
       ...(t.labels !== undefined && t.labels.length > 0 ? { labels: t.labels } : {}),
       ...(t.priority !== undefined ? { priority: t.priority } : {}),
+      ...(t.permissions !== undefined && t.permissions.length > 0
+        ? {
+            permissions: t.permissions.map((p) => ({
+              set: p.set,
+              by: options.askedBy,
+              reason: p.reason,
+            })),
+          }
+        : {}),
       created: options.at,
       updated: options.at,
       body: t.body,
@@ -219,6 +236,61 @@ export function draftTickets(
     };
   }
   return { ok: true, value: tickets };
+}
+
+/**
+ * The person's edited tickets with the sets the draft asked for (§9.1,
+ * §7.12): an edit may drop a set a ticket asks for, but not add one or
+ * change its reason, since the tickets' sets are recorded as asked by the
+ * run. A kept set keeps the draft's reason; a set the stored ticket of that
+ * ref doesn't ask for is a problem. The person asks for more on the ticket
+ * once it exists.
+ */
+export function withDraftPermissions(
+  stored: readonly DraftTicket[],
+  edited: readonly DraftTicket[],
+): DraftResult<DraftTicket[]> {
+  const asked = new Map(
+    draftTicketsInOrder(stored).map(({ ticket }) => [
+      ticket.ref,
+      new Map((ticket.permissions ?? []).map((p) => [p.set, p])),
+    ]),
+  );
+  const problems: DraftProblem[] = [];
+  const keep = (list: readonly DraftTicket[]): DraftTicket[] =>
+    list.map((ticket) => {
+      const { permissions, children, ...rest } = ticket;
+      const before = asked.get(ticket.ref);
+      const kept: DraftPermission[] = [];
+      for (const p of permissions ?? []) {
+        const entry = before?.get(p.set);
+        if (entry) kept.push(entry);
+        else {
+          problems.push({
+            field: `${ticket.ref}.permissions`,
+            message: `the draft doesn't ask for ${p.set} here: ask for it on the ticket once it exists`,
+          });
+        }
+      }
+      return {
+        ...rest,
+        ...(kept.length > 0 ? { permissions: kept } : {}),
+        ...(children !== undefined ? { children: keep(children) } : {}),
+      };
+    });
+  const value = keep(edited);
+  return problems.length > 0 ? { ok: false, problems } : { ok: true, value };
+}
+
+/** The sets a draft's tickets ask for, each once (§9.1). */
+export function draftPermissionSets(roots: readonly DraftTicket[]): string[] {
+  return [
+    ...new Set(
+      draftTicketsInOrder(roots).flatMap(({ ticket }) =>
+        (ticket.permissions ?? []).map((p) => p.set),
+      ),
+    ),
+  ];
 }
 
 /**

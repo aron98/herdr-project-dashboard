@@ -5,9 +5,11 @@ import type { DraftTicket } from "../model/draft.ts";
 import {
   acceptedDraftTickets,
   checkDraft,
+  draftPermissionSets,
   draftTickets,
   draftTicketsInOrder,
   newDraftId,
+  withDraftPermissions,
 } from "./index.ts";
 
 const AT = "2026-12-01T12:00:00Z";
@@ -118,6 +120,7 @@ describe("draftTickets", () => {
       keys: ["DASH-8", "DASH-9", "DASH-10", "DASH-11"],
       status: "todo",
       at: AT,
+      askedBy: "agent:run-1",
       existing: [{ key: "DASH-7" }],
     });
     if (!result.ok) throw new Error(JSON.stringify(result.problems));
@@ -143,6 +146,7 @@ describe("draftTickets", () => {
       keys: ["DASH-8", "DASH-9", "DASH-10", "DASH-11"],
       status: "todo",
       at: AT,
+      askedBy: "agent:run-1",
       existing: [],
     });
     expect(result).toMatchObject({
@@ -158,6 +162,7 @@ describe("draftTickets", () => {
       keys: ["DASH-8", "DASH-9", "DASH-10", "DASH-11"],
       status: "todo",
       at: AT,
+      askedBy: "agent:run-1",
       existing: [{ key: "DASH-7", depends_on: ["DASH-10"] }],
     });
     expect(result).toEqual({
@@ -180,13 +185,20 @@ describe("draftTickets", () => {
       { key: "DASH-7" },
     ];
     const keys = ["DASH-8", "DASH-9", "DASH-10", "DASH-11"];
-    const result = draftTickets(accepted(tree), { keys, status: "todo", at: AT, existing });
+    const result = draftTickets(accepted(tree), {
+      keys,
+      status: "todo",
+      at: AT,
+      askedBy: "agent:run-1",
+      existing,
+    });
     expect(result.ok).toBe(true);
     // A cycle the draft closes is still refused, and named from the new key.
     const closing = draftTickets(accepted(tree), {
       keys,
       status: "todo",
       at: AT,
+      askedBy: "agent:run-1",
       existing: [...existing.slice(0, 2), { key: "DASH-7", depends_on: ["DASH-10"] }],
     });
     expect(closing).toMatchObject({
@@ -204,6 +216,7 @@ describe("draftTickets", () => {
       keys: ["X-1", "X-2"],
       status: "todo",
       at: AT,
+      askedBy: "agent:run-1",
       existing: [],
     });
     expect(result.ok).toBe(false);
@@ -217,6 +230,7 @@ describe("draftTickets", () => {
       keys: ["X-1"],
       status: "todo",
       at: AT,
+      askedBy: "agent:run-1",
       existing: [],
     });
     expect(result.ok).toBe(false);
@@ -280,7 +294,13 @@ describe("accepting a draft never creates a dependency cycle", () => {
         const chosen = acceptedDraftTickets(roots);
         if (!chosen.ok) return;
         const keys = chosen.value.map((_, i) => `X-${existing.length + i + 1}`);
-        const result = draftTickets(chosen.value, { keys, status: "todo", at: AT, existing });
+        const result = draftTickets(chosen.value, {
+          keys,
+          status: "todo",
+          at: AT,
+          askedBy: "agent:run-1",
+          existing,
+        });
         const before = findCycle(existing);
         if (result.ok) {
           // Whatever cycle there is was there before; none goes through a new ticket.
@@ -323,7 +343,13 @@ describe("accepting a draft never creates a dependency cycle", () => {
         const chosen = acceptedDraftTickets(roots);
         if (!chosen.ok) return;
         const keys = chosen.value.map((_, i) => `X-${i + 1}`);
-        const result = draftTickets(chosen.value, { keys, status: "todo", at: AT, existing: [] });
+        const result = draftTickets(chosen.value, {
+          keys,
+          status: "todo",
+          at: AT,
+          askedBy: "agent:run-1",
+          existing: [],
+        });
         expect(result.ok).toBe(true);
         // The chain holds through unchecked tickets.
         if (result.ok) {
@@ -334,6 +360,76 @@ describe("accepting a draft never creates a dependency cycle", () => {
       }),
       { numRuns: 200 },
     );
+  });
+});
+
+describe("a draft's permission sets (§9.1, §7.12)", () => {
+  const asking: DraftTicket[] = [
+    {
+      ref: "report",
+      type: "story",
+      title: "Report",
+      body: "",
+      permissions: [{ set: "mail", reason: "send the report" }],
+      children: [
+        {
+          ref: "fetch",
+          type: "task",
+          title: "Fetch",
+          body: "",
+          permissions: [
+            { set: "registries", reason: "install the client" },
+            { set: "mail", reason: "test the sending" },
+          ],
+        },
+      ],
+    },
+  ];
+
+  test("the tickets Accept creates ask for them, as the run that drafted them", () => {
+    const result = draftTickets(accepted(asking), {
+      keys: ["DASH-8", "DASH-9"],
+      status: "todo",
+      at: AT,
+      askedBy: "agent:run-1",
+      existing: [],
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result.problems));
+    expect(result.value.map((t) => t.permissions)).toEqual([
+      [{ set: "mail", by: "agent:run-1", reason: "send the report" }],
+      [
+        { set: "registries", by: "agent:run-1", reason: "install the client" },
+        { set: "mail", by: "agent:run-1", reason: "test the sending" },
+      ],
+    ]);
+    expect(draftPermissionSets(asking)).toEqual(["mail", "registries"]);
+  });
+
+  test("an edit may drop a set, keeps the draft's reason, and can't add one", () => {
+    const edited = structuredClone(asking);
+    const story = edited[0] as DraftTicket;
+    const task = story.children?.[0] as DraftTicket;
+    story.permissions = [{ set: "mail", reason: "changed by the person" }];
+    task.permissions = [{ set: "mail", reason: "test the sending" }];
+    const kept = withDraftPermissions(asking, edited);
+    if (!kept.ok) throw new Error(JSON.stringify(kept.problems));
+    expect(draftTicketsInOrder(kept.value).map(({ ticket }) => ticket.permissions)).toEqual([
+      [{ set: "mail", reason: "send the report" }],
+      [{ set: "mail", reason: "test the sending" }],
+    ]);
+    task.permissions = [{ set: "secrets", reason: "x" }];
+    story.permissions = [];
+    const added = withDraftPermissions(asking, edited);
+    expect(added.ok).toBe(false);
+    if (!added.ok) {
+      expect(added.problems).toEqual([
+        {
+          field: "fetch.permissions",
+          message:
+            "the draft doesn't ask for secrets here: ask for it on the ticket once it exists",
+        },
+      ]);
+    }
   });
 });
 

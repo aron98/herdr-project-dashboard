@@ -190,6 +190,16 @@
  */
 
 /**
+ * @typedef {object} DraftPermission
+ * @property {PermissionSetName} set
+ * @property {NonBlankString} reason
+ */
+
+/**
+ * @typedef {Array<DraftPermission>} DraftPermissions
+ */
+
+/**
  * @typedef {string} DraftRef
  */
 
@@ -208,6 +218,7 @@
  * @property {Array<string>} [labels]
  * @property {Priority} [priority]
  * @property {boolean} [checked]
+ * @property {DraftPermissions} [permissions]
  * @property {Array<DraftTicket>} [children]
  */
 
