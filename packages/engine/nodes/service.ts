@@ -579,7 +579,7 @@ export async function checkReadiness(
   }
   if (options.omac) {
     // Missing omac pieces don't hold back unsandboxed runs (§7.9).
-    const omac = omacFacts(spec.name, facts);
+    const omac = omacFacts(spec.name, facts, engine);
     if (omac === undefined) {
       warnings.push(
         `couldn't check ${spec.name} for the omac sandbox; its omac runs may fail (§7.9)`,

@@ -9,10 +9,14 @@
  */
 import {
   compareVersions,
+  contractSkew,
+  describeContractRange,
   type Harness,
   OMAC_HARNESS_NAMES,
+  parseVersionLine,
   type ResolvedProfile,
 } from "@herdr-board/core";
+import { ENGINE_CONTRACT, type EngineContract } from "../api/contract.ts";
 
 export { compareVersions };
 
@@ -95,10 +99,15 @@ else
 fi
 store="\${XDG_CONFIG_HOME:-$HOME/.config}/omac/skills-v2/board-bridge"
 found=no
+bv=""
 for b in "$store"/*/bin/board-bridge; do
-  if [ -x "$b" ]; then found=yes; fi
+  if [ -x "$b" ]; then
+    found=yes
+    bv=$("$b" --version 2>/dev/null </dev/null | head -n 1)
+  fi
 done
 printf 'board_bridge=%s\\n' "$found"
+if [ "$found" = yes ]; then printf 'board_bridge_version=%s\\n' "$bv"; fi
 `;
 
 /** What the omac check found on a node. */
@@ -114,7 +123,11 @@ export interface OmacFacts {
  * or as part of the node check) into what omac runs lack on `node`.
  * `undefined` when the output holds no omac finding at all.
  */
-export function omacFacts(node: string, facts: ReadonlyMap<string, string>): OmacFacts | undefined {
+export function omacFacts(
+  node: string,
+  facts: ReadonlyMap<string, string>,
+  engine: EngineContract = ENGINE_CONTRACT,
+): OmacFacts | undefined {
   if (!facts.has("board_bridge")) return undefined;
   const problems: string[] = [];
   const version = facts.get("omac_herdr_version") || null;
@@ -135,6 +148,17 @@ export function omacFacts(node: string, facts: ReadonlyMap<string, string>): Oma
     problems.push(
       `the board-bridge omac skill isn't installed on ${node}; build it there with omac/board-bridge/install/install.sh and run omac register board-bridge (§7.9)`,
     );
+  } else {
+    // A bridge from before the contract prints no version: it speaks 1 (§4.6).
+    const line = facts.get("board_bridge_version") ?? "";
+    const bridge = parseVersionLine(line) ?? { version: "", contract: 1, min_contract: 1 };
+    const skew = contractSkew(bridge.contract, engine);
+    if (skew !== undefined) {
+      const named = /\scontract\s/.test(` ${line} `) ? ` ${bridge.version}` : "";
+      problems.push(
+        `board-bridge${named} on ${node} speaks contract ${bridge.contract}, ${skew === "client_old" ? "older" : "newer"} than the engine ${engine.version} serves (contract ${describeContractRange(engine)}); rebuild it there from a checkout that matches the engine (omac/board-bridge/install/install.sh) (§4.6)`,
+      );
+    }
   }
   return { problems, omacHerdrVersion: version };
 }
