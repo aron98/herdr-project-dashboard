@@ -405,11 +405,10 @@ describe("a draft's permission sets (§9.1, §7.12)", () => {
     expect(draftPermissionSets(asking)).toEqual(["mail", "registries"]);
   });
 
-  test("an edit may drop a set, keeps the draft's reason, and can't add one", () => {
+  test("an edit may drop a set, can't reword its reason, and can't add one", () => {
     const edited = structuredClone(asking);
     const story = edited[0] as DraftTicket;
     const task = story.children?.[0] as DraftTicket;
-    story.permissions = [{ set: "mail", reason: "changed by the person" }];
     task.permissions = [{ set: "mail", reason: "test the sending" }];
     const kept = withDraftPermissions(asking, edited);
     if (!kept.ok) throw new Error(JSON.stringify(kept.problems));
@@ -417,6 +416,18 @@ describe("a draft's permission sets (§9.1, §7.12)", () => {
       [{ set: "mail", reason: "send the report" }],
       [{ set: "mail", reason: "test the sending" }],
     ]);
+    story.permissions = [{ set: "mail", reason: "changed by the person" }];
+    const reworded = withDraftPermissions(asking, edited);
+    expect(reworded.ok).toBe(false);
+    if (!reworded.ok) {
+      expect(reworded.problems).toEqual([
+        {
+          field: `${story.ref}.permissions`,
+          message:
+            'the draft asks for mail because "send the report": an edit may drop it but not reword its reason',
+        },
+      ]);
+    }
     task.permissions = [{ set: "secrets", reason: "x" }];
     story.permissions = [];
     const added = withDraftPermissions(asking, edited);

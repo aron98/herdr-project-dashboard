@@ -712,7 +712,7 @@ describe("a draft's permission sets (§9.1, §7.12)", () => {
     }
   });
 
-  test("an accepting edit may drop a set, not add one or reword who asked", async () => {
+  test("an accepting edit may drop a set, not add one or reword its reason", async () => {
     await open(SETS);
     const { run, token } = await plan();
     const { draft } = await call<{ draft: Draft }>("POST", "/v1/drafts", ASKING, 201, token);
@@ -738,6 +738,21 @@ describe("a draft's permission sets (§9.1, §7.12)", () => {
     const edited = structuredClone(ASKING.tickets);
     delete (edited[0] as DraftTicket).permissions;
     (edited[1] as DraftTicket).permissions = [{ set: "registries", reason: "reworded" }];
+    const reworded = await call<{ error: { code: string; details: { problems: unknown[] } } }>(
+      "POST",
+      `/v1/drafts/${draft.id}/accept`,
+      { tickets: edited },
+      400,
+    );
+    expect(reworded.error.code).toBe("invalid_draft");
+    expect(reworded.error.details.problems).toEqual([
+      {
+        field: `${(edited[1] as DraftTicket).ref}.permissions`,
+        message:
+          'the draft asks for registries because "install the client": an edit may drop it but not reword its reason',
+      },
+    ]);
+    (edited[1] as DraftTicket).permissions = [{ set: "registries", reason: "install the client" }];
     const { tickets } = await call<{ tickets: Ticket[] }>("POST", `/v1/drafts/${draft.id}/accept`, {
       tickets: edited,
     });

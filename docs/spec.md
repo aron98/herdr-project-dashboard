@@ -4406,10 +4406,10 @@ Details:
   with its `id`, `project`, `run`, `prompt` and `created`.
 - **Accept** may carry the person's edited `tickets`; otherwise the stored
   ones are used. An edit may drop a set a ticket asks for, but not add one
-  (400 `invalid_draft`; the person asks for it on the ticket once it
-  exists) or change its reason: the created tickets' `permissions` are the
-  draft's, asked by `agent:<run>` (the run that submitted the draft), and
-  nothing is granted. The checked tickets are created in the first `todo` state
+  (the person asks for it on the ticket once it exists) or change its
+  reason; either is refused with 400 `invalid_draft`. The created tickets'
+  `permissions` are the draft's, asked by `agent:<run>` (the run that
+  submitted the draft), and nothing is granted. The checked tickets are created in the first `todo` state
   that doesn't notify (as `POST /v1/projects/:slug/tickets` does without a
   `status`), parents before children, as the person. A ticket whose parent
   is unchecked goes under its nearest checked ancestor (the type rule

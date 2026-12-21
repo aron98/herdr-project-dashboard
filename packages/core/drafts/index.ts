@@ -242,8 +242,8 @@ export function draftTickets(
  * The person's edited tickets with the sets the draft asked for (§9.1,
  * §7.12): an edit may drop a set a ticket asks for, but not add one or
  * change its reason, since the tickets' sets are recorded as asked by the
- * run. A kept set keeps the draft's reason; a set the stored ticket of that
- * ref doesn't ask for is a problem. The person asks for more on the ticket
+ * run. A set the stored ticket of that ref doesn't ask for, or one with
+ * another reason, is a problem. The person asks for more on the ticket
  * once it exists.
  */
 export function withDraftPermissions(
@@ -264,8 +264,13 @@ export function withDraftPermissions(
       const kept: DraftPermission[] = [];
       for (const p of permissions ?? []) {
         const entry = before?.get(p.set);
-        if (entry) kept.push(entry);
-        else {
+        if (entry && entry.reason === p.reason) kept.push(entry);
+        else if (entry) {
+          problems.push({
+            field: `${ticket.ref}.permissions`,
+            message: `the draft asks for ${p.set} because ${JSON.stringify(entry.reason)}: an edit may drop it but not reword its reason`,
+          });
+        } else {
           problems.push({
             field: `${ticket.ref}.permissions`,
             message: `the draft doesn't ask for ${p.set} here: ask for it on the ticket once it exists`,
