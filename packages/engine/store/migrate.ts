@@ -10,7 +10,7 @@ import { join, relative, sep } from "node:path";
 import { writeFileAtomic } from "./atomic.ts";
 import { commitStaged, git, stageAll } from "./git.ts";
 import { isNotFound } from "./keys.ts";
-import { DATA_FORMAT_FILE, type DataFolder, LOCK_FILE } from "./layout.ts";
+import { DATA_FORMAT_FILE, type DataFolder, LOCK_FILE, RUNTIME_DIR } from "./layout.ts";
 
 /** A data folder without `data-format` is format 1: every one made before §4.6. */
 export const FIRST_DATA_FORMAT = 1;
@@ -21,7 +21,9 @@ export interface MigrationContext {
   /**
    * Copies `runtime/<path>` (relative to `runtime/`, `/` separators) to
    * `runtime/<path>.before-format-<from>` before the step changes it, since
-   * git doesn't keep `runtime/` (§4.6). A file that doesn't exist is skipped.
+   * git doesn't keep `runtime/` (§4.6). A file that doesn't exist is skipped,
+   * and so is a second call for the same file: the copy keeps what it was
+   * before the step.
    */
   keepRuntimeFile(path: string): Promise<void>;
 }
@@ -57,6 +59,16 @@ export const ENGINE_DATA_FORMAT: DataFormatOptions = {
   migrations: MIGRATIONS,
   newest: DATA_FORMAT,
 };
+
+/** What the caller does around the steps. */
+export interface MigrationHooks {
+  /**
+   * Called once before the first step runs, so that what changed while the
+   * engine was stopped is committed as usual (§5.6), with its authors, and
+   * the commit before the step only marks the point.
+   */
+  commitPending?: () => Promise<void>;
+}
 
 /** What the start-up check did. */
 export interface MigrationResult {
@@ -130,6 +142,7 @@ export async function writeDataFormat(folder: DataFolder, format: number): Promi
 export async function migrateDataFolder(
   folder: DataFolder,
   options: DataFormatOptions = ENGINE_DATA_FORMAT,
+  hooks: MigrationHooks = {},
 ): Promise<MigrationResult> {
   const recorded = await readDataFormat(folder);
   if (recorded === undefined && (await isNewFolder(folder))) {
@@ -147,9 +160,11 @@ export async function migrateDataFolder(
         `the engine has no migration from data format ${format} to ${format + 1}`,
       );
     }
+    if (format === from) await hooks.commitPending?.();
     const before = await commitAll(folder, stepCommitMessage(step, true));
     result.before ??= before;
     const runtimeBefore = new Set(await runtimeFiles(folder));
+    const ignoredBefore = new Set(await untrackedFiles(folder));
     const kept: string[] = [];
     try {
       await step.run({
@@ -157,13 +172,15 @@ export async function migrateDataFolder(
         keepRuntimeFile: async (path) => {
           const source = join(folder.runtime, ...path.split("/"));
           const copy = `${source}.before-format-${step.from}`;
+          const name = relative(folder.root, copy).split(sep).join("/");
+          if (kept.includes(name)) return;
           try {
             await copyFile(source, copy);
           } catch (error) {
             if (isNotFound(error)) return;
             throw error;
           }
-          kept.push(relative(folder.root, copy).split(sep).join("/"));
+          kept.push(name);
         },
       });
       await writeDataFormat(folder, step.from + 1);
@@ -171,7 +188,7 @@ export async function migrateDataFolder(
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       try {
-        await restore(folder, before, runtimeBefore, kept);
+        await restore(folder, before, { runtime: runtimeBefore, ignored: ignoredBefore }, kept);
       } catch (restoreError) {
         const why = restoreError instanceof Error ? restoreError.message : String(restoreError);
         throw new DataFormatError(
@@ -213,28 +230,45 @@ async function commitAll(folder: DataFolder, message: string): Promise<string> {
 }
 
 /**
+ * Untracked files outside `runtime/`, ignored ones included (relative, `/`
+ * separators). Right after the commit before a step these are only ignored
+ * files, such as an editor's swap file, that were there before the step.
+ */
+async function untrackedFiles(folder: DataFolder): Promise<string[]> {
+  const out = await git(folder.root, [
+    "ls-files",
+    "-z",
+    "--others",
+    "--",
+    ".",
+    `:(exclude)${RUNTIME_DIR}/`,
+  ]);
+  return out.split("\0").filter((p) => p !== "");
+}
+
+/**
  * Puts the folder back at `commit` after a failed step: tracked files as
- * committed, files the step created removed, `runtime/` files the step
- * changed back from their copies and the ones it created removed.
+ * committed, files the step created removed (ignored ones too), `runtime/`
+ * files the step changed back from their copies and the ones it created
+ * removed. `before` lists the untracked files there were before the step.
  */
 async function restore(
   folder: DataFolder,
   commit: string,
-  runtimeBefore: ReadonlySet<string>,
+  before: { runtime: ReadonlySet<string>; ignored: ReadonlySet<string> },
   kept: readonly string[],
 ): Promise<void> {
   await git(folder.root, ["reset", "--quiet", "--hard", commit]);
-  // Everything was committed before the step, so untracked files are its own.
-  const created = await git(folder.root, ["ls-files", "-z", "--others", "--exclude-standard"]);
-  for (const path of created.split("\0").filter((p) => p !== "")) {
-    await rm(join(folder.root, ...path.split("/")), { force: true });
+  // Everything else was committed before the step, so the rest is its own.
+  for (const path of await untrackedFiles(folder)) {
+    if (!before.ignored.has(path)) await rm(join(folder.root, ...path.split("/")), { force: true });
   }
   for (const copy of kept) {
     const path = join(folder.root, ...copy.split("/"));
     await rename(path, path.replace(/\.before-format-\d+$/, ""));
   }
   for (const path of await runtimeFiles(folder)) {
-    if (!runtimeBefore.has(path)) await rm(path, { force: true });
+    if (!before.runtime.has(path)) await rm(path, { force: true });
   }
 }
 

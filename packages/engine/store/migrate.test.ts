@@ -14,6 +14,18 @@ import {
 import { Store } from "./store.ts";
 import { removeDir, tempDir } from "./test-support.test-helpers.ts";
 
+const TICKET = `---
+key: DASH-1
+type: task
+title: Do DASH-1
+status: backlog
+created: 2026-11-29T16:40:00Z
+updated: 2026-11-29T16:40:00Z
+---
+
+Body.
+`;
+
 const PROJECT = 'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:a/b.git"\n';
 
 let dir: string;
@@ -130,6 +142,8 @@ describe("the engine's own data format", () => {
     expect(await read("data-format")).toBe(`${DATA_FORMAT}\n`);
     expect(await subjects()).toEqual([
       "Old engine",
+      // The engine's .gitignore lines, added before migrating.
+      "Update .gitignore",
       "Before data format step 1 to 2: record the data format",
       "Data format step 1 to 2: record the data format",
     ]);
@@ -137,15 +151,13 @@ describe("the engine's own data format", () => {
     // Opened again, nothing more to do.
     const again = await open();
     expect(again.migration).toEqual({ from: DATA_FORMAT, to: DATA_FORMAT, kept: [] });
-    expect((await subjects()).length).toBe(3);
+    expect((await subjects()).length).toBe(4);
   });
 });
 
 describe("migrations", () => {
   test("an older data folder is migrated in order, with a commit before each step", async () => {
     await oldFolder();
-    // Uncommitted hand edits go into the commit before the first step.
-    await put("projects/dash/key-counter", "7\n");
     const seen: { from: number; format: number | undefined; status: string }[] = [];
     const record = (from: number): Migration["run"] => {
       return async ({ folder }) => {
@@ -169,6 +181,7 @@ describe("migrations", () => {
     expect(await read("data-format")).toBe("4\n");
     expect(await subjects()).toEqual([
       "Old engine",
+      "Update .gitignore",
       "Before data format step 1 to 2: step 1",
       "Data format step 1 to 2: step 1",
       "Before data format step 2 to 3: step 2",
@@ -176,13 +189,42 @@ describe("migrations", () => {
       "Before data format step 3 to 4: step 3",
       "Data format step 3 to 4: step 3",
     ]);
-    const before = (await git(dir, ["rev-list", "--reverse", "HEAD"])).split("\n")[1] ?? "";
+    const before = (await git(dir, ["rev-list", "--reverse", "HEAD"])).split("\n")[2] ?? "";
     expect(opened.migration).toEqual({ from: 1, to: 4, before, kept: [] });
-    expect(await git(dir, ["show", "--name-only", "--format=", before])).toBe(
-      // The engine's .gitignore lines, added before migrating, and the hand edit.
-      ".gitignore\nprojects/dash/key-counter\n",
+    // It only marks the point: what was pending was committed before it.
+    expect(await git(dir, ["show", "--name-only", "--format=", before])).toBe("");
+    expect(await git(dir, ["log", "-1", "--format=%B", `${before}~1`])).toBe(
+      "Update .gitignore\n\n.gitignore: system\n\n",
     );
     expect(await git(dir, ["status", "--porcelain"])).toBe("");
+  });
+
+  test("a hand edit made while the engine was stopped is committed as manual before the steps", async () => {
+    await oldFolder();
+    // An engine of format 1 ran on it, and stopped.
+    await open(steps(1));
+    await store?.close();
+    store = undefined;
+    // Edited by hand while no engine ran.
+    await put("projects/dash/tickets/DASH-1.md", TICKET);
+    await put("projects/dash/project.toml", PROJECT.replace("Dashboard", "Board"));
+
+    const opened = await open(steps(2));
+    const commits = await subjects();
+    expect(commits.slice(-3)).toEqual([
+      "Update DASH-1",
+      "Before data format step 1 to 2: step 1",
+      "Data format step 1 to 2: step 1",
+    ]);
+    expect(await git(dir, ["log", "-1", "--format=%B", `${opened.migration.before}~1`])).toBe(
+      "Update DASH-1\n\nDASH-1: manual\nprojects/dash/project.toml: manual\n\n",
+    );
+    expect(
+      await git(dir, ["show", "--name-only", "--format=", opened.migration.before ?? ""]),
+    ).toBe("");
+    // The edits are read as usual.
+    expect(opened.projects().map((p) => p.name)).toEqual(["Board"]);
+    expect(opened.ticket("dash", "DASH-1")?.title).toBe("Do DASH-1");
   });
 
   test("a data folder at a middle format runs only the steps after it", async () => {
@@ -203,6 +245,8 @@ describe("migrations", () => {
           await keepRuntimeFile("runs.jsonl");
           await keepRuntimeFile("missing.json");
           await writeFile(folder.runs, "new\n");
+          // A second call keeps the copy from before the step.
+          await keepRuntimeFile("runs.jsonl");
         },
       }),
     );
@@ -215,10 +259,14 @@ describe("migrations", () => {
     await oldFolder();
     await put("runtime/runs.jsonl", "old\n");
     await put("runtime/inbox.json", "{}\n");
+    // An ignored file there before the step stays.
+    await put("projects/dash/.project.toml.swp", "mine");
     const failing = steps(4, {
       2: async ({ folder, keepRuntimeFile }) => {
         await writeFile(join(folder.root, "projects/dash/project.toml"), "broken");
         await writeFile(join(folder.root, "projects/dash/created.txt"), "new");
+        // Created files that .gitignore ignores are removed too.
+        await writeFile(join(folder.root, "projects/dash/.created.md.swp"), "new");
         await keepRuntimeFile("runs.jsonl");
         await writeFile(folder.runs, "half migrated\n");
         await writeFile(join(folder.runtime, "created.json"), "{}");
@@ -237,6 +285,7 @@ describe("migrations", () => {
     expect(message).toContain(commit);
     expect(await subjects()).toEqual([
       "Old engine",
+      "Update .gitignore",
       "Before data format step 1 to 2: step 1",
       "Data format step 1 to 2: step 1",
       "Before data format step 2 to 3: step 2",
@@ -245,6 +294,8 @@ describe("migrations", () => {
     expect(await read("steps.log")).toBe("1\n");
     expect(await read("projects/dash/project.toml")).toBe(PROJECT);
     expect(await read("projects/dash/created.txt")).toBeUndefined();
+    expect(await read("projects/dash/.created.md.swp")).toBeUndefined();
+    expect(await read("projects/dash/.project.toml.swp")).toBe("mine");
     expect(await read("runtime/runs.jsonl")).toBe("old\n");
     expect(await read("runtime/runs.jsonl.before-format-2")).toBeUndefined();
     expect(await read("runtime/created.json")).toBeUndefined();
@@ -270,7 +321,7 @@ describe("a newer data folder", () => {
     await oldFolder();
     // A newer engine migrated it from 2 to 4.
     await open(steps(4));
-    const before = (await git(dir, ["rev-list", "--reverse", "HEAD"])).split("\n")[3];
+    const before = (await git(dir, ["rev-list", "--reverse", "HEAD"])).split("\n")[4];
     await store?.close();
     store = undefined;
     const commits = await subjects();

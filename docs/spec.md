@@ -1423,12 +1423,16 @@ newest format written. Each engine knows the newest format it understands; at
 start-up, before it serves requests:
 
 - A data folder of an older format is migrated step by step, one format at
-  a time. Each step runs only after a git commit of the data folder (the
-  commit message names the step), rewrites what it needs, writes the new
+  a time. What changed while the engine was stopped is first committed as
+  usual, with its authors (§5.6: hand edits as `manual`). Each step then
+  runs only after a git commit of the data folder (the commit message names
+  the step; it marks the point, and is empty when nothing else changed),
+  rewrites what it needs, writes the new
   `data-format` and is committed itself. A step that changes a file under
   `runtime/`, which git doesn't keep, first copies it to
   `<name>.before-format-<n>`. A step that fails puts the data folder back at
-  the last commit (tracked files restored, files the step created removed);
+  the last commit (tracked files restored, files the step created removed,
+  ignored ones included);
   the engine then doesn't start and prints the step and the reason. The
   migrations finished before it stay.
 - A data folder of a newer format than the engine understands is refused:
@@ -5777,7 +5781,7 @@ the cause.
   "version": "0.13.1",
   "contract": 1,
   "min_contract": 1,
-  "data_format": 1,
+  "data_format": 2,
   "update": {
     "channel": "stable",
     "can_switch": true,

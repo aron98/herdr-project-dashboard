@@ -331,6 +331,8 @@ export class Store {
     const lock = acquireEngineLock(folder.lock);
     let store: Store | undefined;
     let historyOpened: History | undefined;
+    // Hand edits committed before the store exists (§4.6), looked at once it does.
+    const manualBeforeOpen: string[] = [];
     try {
       await mkdir(folder.projects, { recursive: true });
       await removeTempFiles(folder.root);
@@ -341,15 +343,25 @@ export class Store {
         root: folder.root,
         interval,
         // Changes git found that nobody recorded: hand edits the watcher missed.
-        onManual: (paths) =>
-          store?.processEdits(paths.map((p) => resolve(folder.root, p))).catch(() => {}),
+        onManual: (paths) => {
+          if (!store) {
+            manualBeforeOpen.push(...paths);
+            return;
+          }
+          return store.processEdits(paths.map((p) => resolve(folder.root, p))).catch(() => {});
+        },
       });
       historyOpened = history;
       if (await ensureGitignore(folder)) {
         history.record({ path: ".gitignore", author: "system" });
       }
-      // Before anything is read: the files may change format (§4.6).
-      const migration = await migrateDataFolder(folder, options.dataFormat);
+      // Before anything is read: the files may change format (§4.6). What
+      // changed while the engine was stopped is committed first, as `manual`.
+      const migration = await migrateDataFolder(folder, options.dataFormat, {
+        commitPending: async () => {
+          await history.flush();
+        },
+      });
       if (migration.created) history.record({ path: DATA_FORMAT_FILE, author: "system" });
       const { projects, problems } = await loadProjects(folder, options);
       const report = (p: StoreProblem) => problems.push(p);
@@ -369,6 +381,11 @@ export class Store {
       store.migration = migration;
       for (const p of problems) store.addProblem(p);
       for (const loaded of projects.values()) store.learn(loaded.texts);
+      if (manualBeforeOpen.length > 0) {
+        await store
+          .processEdits(manualBeforeOpen.map((p) => resolve(folder.root, p)))
+          .catch(() => {});
+      }
       // Commit whatever changed while the engine wasn't running, as `manual`.
       history.schedule();
       if (options.watch ?? true) {
