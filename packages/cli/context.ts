@@ -1,5 +1,5 @@
 /** What a `board` command runs with: where it is, how it prints, and its fakes in tests. */
-import type { NodeRuntime, Topology } from "@herdr-board/engine";
+import type { MinisignPublicKey, NodeRuntime, Topology } from "@herdr-board/engine";
 import type { BuildOptions } from "@herdr-board/engine/build";
 import type { HerdrApp } from "./mods/install.ts";
 import type { Progress } from "./progress.ts";
@@ -52,6 +52,8 @@ export interface CliContext {
   arch?: string;
   /** `process.execPath`, this board's own binary when it is compiled; tests may pretend another. */
   execPath?: string;
+  /** The release keys `board mods install` verifies a release's mods with; the pinned ones by default (tests pass test keys). */
+  releaseKeys?: readonly MinisignPublicKey[];
   /** How long `board mods install` waits for `layout.clone`, in ms (default 5 s). */
   cloneWaitMs?: number;
   /** Runs a program on this machine (`ssh`, `scp`); tests pass a fake. */

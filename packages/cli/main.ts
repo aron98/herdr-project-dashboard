@@ -26,6 +26,7 @@ import { DRAFT_USAGE, draftCommand, PLAN_USAGE, planCommand } from "./commands/d
 import { ENGINE_USAGE, engineCommand, INIT_USAGE, initCommand } from "./commands/engine.ts";
 import { INSTALL_USAGE } from "./commands/engine-install.ts";
 import { MOVE_USAGE } from "./commands/engine-move.ts";
+import { UPDATE_USAGE } from "./commands/engine-update.ts";
 import { MODS_USAGE, modsCommand } from "./commands/mods.ts";
 import { NODES_USAGE, nodesCommand } from "./commands/nodes.ts";
 import { ADD_USAGE } from "./commands/nodes-add.ts";
@@ -50,6 +51,7 @@ Commands:
   engine start | status      Run the engine as a herdr-core terminal; report on it
   engine install --on <node> Put the engine on an always-on node; connect to it
   engine move --to <node>    Move the engine and its data to an always-on node
+  engine update [--check]    Install the newest engine release now, or check
   project add <slug> …       Create a project
   ticket new | show | list | edit | move
   inbox [dismiss <id>]       The ranked inbox
@@ -124,6 +126,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
       ...subs(["start", "status"], ENGINE_USAGE),
       install: INSTALL_USAGE,
       move: MOVE_USAGE,
+      update: UPDATE_USAGE,
     },
   },
   project: { usage: PROJECT_USAGE, subcommands: subs(["add"], PROJECT_USAGE) },
@@ -206,6 +209,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.arch !== undefined ? { arch: options.arch } : {}),
     ...(options.execPath !== undefined ? { execPath: options.execPath } : {}),
     ...(options.cloneWaitMs !== undefined ? { cloneWaitMs: options.cloneWaitMs } : {}),
+    ...(options.releaseKeys !== undefined ? { releaseKeys: options.releaseKeys } : {}),
     ...(options.exec ? { exec: options.exec } : {}),
     ...(options.spawnBuild ? { spawnBuild: options.spawnBuild } : {}),
     ...(options.compiled !== undefined ? { compiled: options.compiled } : {}),
@@ -269,6 +273,7 @@ export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set([
   "--no-check",
   "--tunnel",
   "--trust",
+  "--check",
 ]);
 
 /**
