@@ -5245,7 +5245,7 @@ the views are another way to write them (D102).
 | `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `[chat]`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
 | Agent profiles, the permission sets and a project's pre-approved sets (§7.12; an approved grant waiting for its run is kept), the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
-| A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1); a changed `repo` is refused (`sync_relink`), and after a hand edit of it the sync waits (`failing`, with `sync_relink`) until it is set back or `[sync]` removed. |
+| A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1), with the same checks: a `PATCH` that fails one is refused with its error, and after a hand edit that fails one the sync waits (`failing`) and imports nothing; a changed `repo` is refused (`sync_relink`), and after a hand edit of it the sync waits (`failing`, with `sync_relink`) until it is set back or `[sync]` removed. |
 | `allow_public_bind` | At the next start of the engine. |
 | `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
 | A project's `slug` and `key_prefix` | Never: they can't change (below). |
@@ -6163,6 +6163,17 @@ table (§12.2):
   live in another repository than the code. One repository is linked to at
   most one project: linking one that another project uses is a 409
   `sync_repo_taken`.
+- **Every way of linking checks the same:** `board sync link`, a settings
+  `PATCH` that adds `[sync]` and a hand edit of `project.toml` that adds it
+  (§12.5) go through the same checks (the repository taken, the App's
+  access, `people`) before anything is imported. `people` defaults to the
+  repository owner's login, which is written to `[sync]`; an
+  organization's repository needs `people` named (400 `invalid_settings`).
+  A `PATCH` that fails a check is refused with the same error and writes
+  nothing (its dry run, a view's preview, checks the settings only, without
+  asking GitHub); after a hand edit that fails one the sync waits (`failing`,
+  with the error's code) and imports nothing, until the file or the other
+  project changes.
 - **What it needs:** the board's GitHub App (§8.6), installed on the
   repository with **Issues (read and write)** (and, for `status =
   "project"`, below, the organization's **Projects (read and write)**).
@@ -6170,7 +6181,8 @@ table (§12.2):
   missing; `board doctor` checks it for every linked project.
 - **A public repository** makes the tickets' titles, bodies and comments
   public. Linking one is an elevated setting (§12.5): the view asks, and
-  the engine refuses without `confirm`.
+  the engine refuses without `confirm`. A repository GitHub doesn't say is
+  private counts as public.
 - **Steps:** linking checks the access, then makes the **first import**
   and the **first export** (§14.6), and from then on the project is
   synced. Its progress is the project's sync status (§13.3). A dry run
@@ -6206,7 +6218,7 @@ least to the state. The first import of a repository's existing issues
 |---|---|---|
 | `key` | The issue's number in the ticket's `external` (§5.2), and a hidden last line `<!-- herdr-board: DASH-42 -->` in the issue body | Keys and issue numbers are independent: a ticket keeps its key, an imported issue gets the project's next key. The hidden line finds the issue again when `external` is lost, but only when it is trusted (below); it is never part of the ticket's body |
 | `title` | Title | As it is, without the key |
-| `body` | Body | The ticket's body without its `## Comments` section (§9.2), and the issue body without the hidden line |
+| `body` | Body | The ticket's body without its `## Comments` section (§9.2), and the issue body without the hidden line. A `## Comments` heading in an issue body (outside a fenced code block) comes in escaped, `\## Comments`, and a fence left open is closed, so an issue's body never starts the ticket's comments or adds entries to them (§14.4); it reads the same, and the two count as equal |
 | `type` | The issue type `Epic`, `Story`, `Task` or `Bug` (by name, any case), where the repository's owner is an organization that has it; otherwise a label `type:<type>` | An issue with neither is **untyped**: a `task`, or the type its sub-issues need (below) |
 | `labels` | Labels | Except `node:` labels, which stay local: they name the person's machines (§7.3). A GitHub label `node:…` isn't imported |
 | `priority` | Label `priority:<n>` (`1` … `4`) | Priority 3, the default, is exported as no label; an issue with no `priority:` label, or with `priority:3`, has priority 3, so removing `priority:3` on GitHub changes nothing |
@@ -6552,7 +6564,11 @@ who wrote each (§14.4), and the project's poll cursor, in
   nothing and are refused (§14.3).
   Relationships are applied once every issue is in, and the types of untyped
   parents are worked out from them (§14.3); one the board can't hold is left
-  alone on GitHub and listed (§14.3). **The first import changes nothing on
+  alone on GitHub and listed (§14.3). The sync record lists the issues the
+  import made tickets of as it goes, so a link that goes on after a failure
+  or a restart gives those tickets their relationships too. A matched
+  ticket keeps its own relationships: a parent or in-repository blocker
+  its issue has and it lacks is left alone on GitHub and listed. **The first import changes nothing on
   GitHub but the hidden line of each imported issue, and of a matched one
   that lacks it** (added to its body by the App): it doesn't remove a label, issue type, sub-issue or blocker, write a
   type, priority, risk or state, or move a project item. The values it
