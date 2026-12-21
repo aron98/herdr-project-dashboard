@@ -466,6 +466,27 @@ describe("the first import (§14.6)", () => {
     expect(store.ticket("dash", "DASH-2")?.external).toMatchObject({ number: 5 });
   });
 
+  test("a matched ticket gets its hidden line, and its relationship to an exported ticket", async () => {
+    await setUp({
+      "DASH-1": [
+        {
+          type: "task",
+          title: "Mine",
+          status: "todo",
+          parent: "DASH-2",
+          external: { adapter: "github", repo: "octo/dash", number: 1 },
+        },
+      ],
+      "DASH-2": [{ type: "story", title: "New story", status: "todo" }],
+    });
+    github.issue("octo/dash", { title: "Mine", author: "octo", body: "Text." });
+    expect((await link()).status).toBe(202);
+    await linked();
+    expect(issues()[0]?.body).toBe("Text.\n\n<!-- herdr-board: DASH-1 -->");
+    expect(issues()[1]?.title).toBe("New story");
+    expect(issues()[0]?.parent).toBe(2);
+  });
+
   test("a matched ticket whose fields differ keeps the board's, with a conflict or a value left", async () => {
     await setUp({ "DASH-1": [{ type: "task", title: "Board title", status: "todo" }] });
     github.issue("octo/dash", {

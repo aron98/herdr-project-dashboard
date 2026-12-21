@@ -287,7 +287,7 @@ export async function planLink(
   for (const n of importList) {
     const issue = byNumber.get(n) as RestIssue;
     const ticket = importedTicket(project, settings, issue, taken.get(n) as TakenFields, relations);
-    const theirs = issueValues(snapshotOf(issue), target);
+    const theirs = issueValues(snapshotFor(issue, details.get(n), target), target);
     const mine = issueValuesOf(ticket, project.workflow, target);
     for (const field of SYNCED_FIELDS) {
       if (!sameValue(theirs[field], mine[field]))
@@ -427,8 +427,12 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
   // Matched tickets: their `external`, and a base as after a lost one (§14.5).
   for (const [key, n] of plan.matched) {
     check();
-    const issue = plan.issues.get(n) as RestIssue;
+    let issue = plan.issues.get(n) as RestIssue;
     const ticket = await setExternal(store, slug, key, externalOf(target.repo, issue), now);
+    // Its hidden line, if it lacks it (an import cut short before writing it).
+    if (splitHiddenLine(issue.body).key !== key) {
+      issue = await issues.update(n, { body: withHiddenLine(issue.body ?? "", key) });
+    }
     record.tickets[key] = matchedBase(project, settings, target, plan, ticket, issue, keyOf, now);
   }
   await options.save(record);
@@ -519,24 +523,29 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     options.progress?.({ ...progress });
   }
 
-  // The exported tickets' relationships, once their issues all exist.
+  // The relationships of the exported tickets, once their issues all exist:
+  // theirs, and a matched ticket's to one of them, which GitHub can't have had.
+  // Imported tickets' relationships are GitHub's own. One to a ticket that
+  // has no issue yet goes once it has one.
   const numberOf = new Map([...keyOf.entries()].map(([n, k]) => [k, n]));
-  for (const key of created) {
+  const fresh = new Set(created);
+  for (const key of [...created, ...plan.matched.keys()]) {
     check();
     const ticket = store.ticket(slug, key);
     const n = numberOf.get(key);
     if (!ticket || n === undefined) continue;
-    const parentNumber = ticket.parent ? numberOf.get(ticket.parent) : undefined;
+    const isNew = (other: string) => fresh.has(key) || fresh.has(other);
+    const parentNumber =
+      ticket.parent && isNew(ticket.parent) ? numberOf.get(ticket.parent) : undefined;
     if (parentNumber !== undefined) {
       await issues.addSubIssue(parentNumber, idOf.get(n) as number);
     }
     const blockers = (ticket.depends_on ?? [])
+      .filter(isNew)
       .map((d) => numberOf.get(d))
       .filter((b): b is number => b !== undefined);
     for (const b of blockers) await issues.addBlockedBy(n, idOf.get(b) as number);
-    // Relationships to tickets that have no issue yet go once they do (M15.3's sync).
   }
-  // Exported tickets that are the parents or blockers of imported or matched ones are set already.
 
   record.link.done = true;
   await options.save(record);
