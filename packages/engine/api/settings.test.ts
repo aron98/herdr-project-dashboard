@@ -896,7 +896,16 @@ describe("permission sets (§7.12, §12.5)", () => {
 
   test("a project's pre-approval needs confirmation, and only defined sets", async () => {
     await start();
-    await addSets();
+    const { version } = await get<GlobalSettingsWrite>("/v1/settings");
+    const defined = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: { permissions: { registries, mail } },
+      version,
+      confirm: ["permissions.registries", "permissions.mail"],
+    });
+    // The default profiles have no sandbox: once a set exists, the write says the project runs unsandboxed.
+    expect(defined.warnings.map((w) => w.message)).toContainEqual(
+      expect.stringContaining("project dash runs unsandboxed: implementer (implementation)"),
+    );
     const bare = await patch<ErrorBody>(
       "/v1/projects/dash",
       { permissions: { approved: ["registries"] } },
@@ -911,9 +920,15 @@ describe("permission sets (§7.12, §12.5)", () => {
       confirm: ["permissions.approved"],
     });
     expect(approved.project.permissions).toEqual({ approved: ["registries"] });
-    // The default profiles have no sandbox: the write says the project runs unsandboxed.
-    expect(approved.warnings.map((w) => w.message)).toContainEqual(
-      expect.stringContaining("project dash runs unsandboxed: implementer (implementation)"),
+    // A project write says only what it introduces, not that warning again.
+    expect(approved.warnings.map((w) => w.message)).not.toContainEqual(
+      expect.stringContaining("runs unsandboxed"),
+    );
+    const later = await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { name: "Dash board" },
+    });
+    expect(later.warnings.map((w) => w.message)).not.toContainEqual(
+      expect.stringContaining("runs unsandboxed"),
     );
     const unknown = await patch<ErrorBody>(
       "/v1/projects/dash",

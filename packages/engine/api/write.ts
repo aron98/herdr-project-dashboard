@@ -56,6 +56,7 @@ import {
   checkConfirmed,
   checkEditable,
   mergePatch,
+  newProblems,
   readSettingsRequest,
   rewrittenWarning,
   settingsVersion,
@@ -154,6 +155,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       config,
       write.dryRun ? result.before : result.text,
     );
+    const workflow = projectOr404(store, slug).workflow;
     const changes = settingChanges(
       "project",
       result.previous as Record<string, unknown>,
@@ -165,11 +167,15 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       checking: [],
       warnings: [
         ...undeclaredNodeWarnings(store.global, patch, config),
-        ...projectPermissionProblems(
-          slug,
-          { ...config, workflow: projectOr404(store, slug).workflow },
-          store.global,
-        ).warnings,
+        // Only what this write introduces, as for the global settings (§12.5).
+        ...newProblems(
+          projectPermissionProblems(
+            slug,
+            { ...(result.previous as ProjectConfig), workflow },
+            store.global,
+          ).warnings,
+          projectPermissionProblems(slug, { ...config, workflow }, store.global).warnings,
+        ),
         ...(result.rewritten ? [rewrittenWarning("project.toml")] : []),
       ],
       ...(write.dryRun ? { diff: unifiedDiff(result.before, result.text, "project.toml") } : {}),
