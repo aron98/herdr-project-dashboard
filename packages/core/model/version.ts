@@ -84,9 +84,17 @@ export function versionLine(version: string, contract: number = BOARD_CONTRACT):
   return `${version} contract ${contract}`;
 }
 
-/** What the engine's `--version` prints: `<version> contract <min>-<contract>`. */
-export function engineVersionLine(version: string, range: ContractRange): string {
-  return `${version} contract ${range.min_contract}-${range.contract}`;
+/**
+ * What the engine's `--version` prints: `<version> contract <min>-<contract>`,
+ * then `data-format <n>` when given (§4.6, Trust step 4).
+ */
+export function engineVersionLine(
+  version: string,
+  range: ContractRange,
+  dataFormat?: number,
+): string {
+  const line = `${version} contract ${range.min_contract}-${range.contract}`;
+  return dataFormat === undefined ? line : `${line} data-format ${dataFormat}`;
 }
 
 /**

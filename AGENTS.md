@@ -64,6 +64,7 @@ The full layout is in the
 | `test/fixtures/` | Sample data folders |
 | `test/fake-runtime/` | A fake node runtime (and `hc` binary) for integration tests |
 | `test/fake-github/` | A fake of GitHub's API for the board's GitHub App |
+| `test/fake-release/` | A fake release server for the self-update and `board mods install` |
 | `test/docs/` | Tests of the repository's documents (links, commands, paths) |
 | `docs/` | Spec, plan, decisions, spike notes |
 | `.github/` | CI workflow and rulesets |
@@ -158,7 +159,8 @@ The strategy is in the
 - `packages/core`: unit tests for every rule; property tests for file
   round-trips and dependency-order invariants.
 - `packages/engine`: integration tests with a temporary data folder and
-  `test/fake-runtime` (and `test/fake-github` for GitHub). Tests never
+  `test/fake-runtime` (and `test/fake-github` for GitHub,
+  `test/fake-release` for releases). Tests never
   call the real `hc` or GitHub, or touch
   `~/.config/herdr-app`, `~/.config/herdr-board` or
   `~/.local/share/herdr-board`.

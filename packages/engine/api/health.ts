@@ -39,6 +39,8 @@ export function health(context: ApiContext): Health {
     version: engine.version,
     contract: engine.contract,
     min_contract: engine.min_contract,
+    data_format: context.store.migration.to,
+    ...(context.updater ? { update: context.updater.health() } : {}),
     started_at: context.startedAt.toISOString(),
     node_reachability: checkedAt === null ? "unknown" : "checked",
     nodes_checked_at: checkedAt,

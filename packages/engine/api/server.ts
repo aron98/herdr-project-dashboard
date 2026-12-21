@@ -26,6 +26,7 @@ import {
   UnknownScheduleError,
   UnknownTicketError,
 } from "../store/store.ts";
+import type { UpdateService } from "../update/service.ts";
 import {
   type AttachLogger,
   type AttachSocket,
@@ -82,6 +83,7 @@ import {
 import { settingsRoutes } from "./settings.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken } from "./token.ts";
+import { engineUpdateRoutes } from "./update.ts";
 import { type WebHandler, webHandler, withSecurityHeaders } from "./web.ts";
 import { writeRoutes } from "./write.ts";
 
@@ -132,6 +134,8 @@ export interface ServerOptions {
   github?: GitHubAppService;
   /** See {@link ApiContext}. */
   pullRequests?: ForgeProblems;
+  /** The update check (§4.6). */
+  updater?: UpdateService | undefined;
   /**
    * Where attach sessions are logged (§7.10); by default
    * `runtime/attach.jsonl` in the data folder, and standard error.
@@ -218,6 +222,8 @@ export interface ApiContext {
   contract?: EngineContract | undefined;
   /** The pull requests' follower (§8.5): a forge that waits or fails, for `/v1/health`. */
   pullRequests?: ForgeProblems | undefined;
+  /** The update check (§4.6): `/v1/engine/update`, `/v1/health` and the update items. */
+  updater?: UpdateService | undefined;
 }
 
 /** Forges that wait or fail (§8.5), as `/v1/health` lists them. */
@@ -240,6 +246,7 @@ export function apiRouter(context: ApiContext): Router {
   attachRoutes(router);
   draftRoutes(router, context);
   permissionRoutes(router, context);
+  engineUpdateRoutes(router, context);
   return router;
 }
 
@@ -494,6 +501,7 @@ export function startServer(options: ServerOptions): EngineServer {
     github: options.github,
     contract: options.contract,
     pullRequests: options.pullRequests,
+    updater: options.updater,
   });
   const handle = createHandler(
     router,

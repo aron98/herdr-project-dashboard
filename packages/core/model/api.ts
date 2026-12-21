@@ -212,6 +212,31 @@ export const HEALTH_STATUSES = ["ok", "degraded"] as const;
 export const NODE_REACHABILITIES = ["unknown", "checked"] as const;
 
 /** `GET /v1/health`. `ok` with no problems, `degraded` otherwise; the engine runs either way. */
+/** `GET /v1/health`'s `update` (§4.6, §13.3). */
+export const UpdateHealthSchema = z.strictObject({
+  channel: z.enum(["stable", "off"]),
+  /** Whether this engine switches its binary by itself (§4.6). */
+  can_switch: z.boolean(),
+  state: z.enum(["idle", "checking", "downloading", "ready", "blocked", "switching"]),
+  /** The newest verified release, when it is newer and not installed. */
+  available: z.string().nullable(),
+  /** The version kept as `board-engine.previous`. */
+  previous: z.string().nullable(),
+  /** The versions marked failed. */
+  failed: z.array(z.string()),
+  /** The latest switch's result; `null` before the first. */
+  last: z
+    .strictObject({
+      result: z.enum(["updated", "rolled_back", "refused"]),
+      from: z.string(),
+      to: z.string(),
+      at: DateTimeSchema,
+      reason: z.string().nullable(),
+    })
+    .nullable(),
+});
+export type UpdateHealth = z.infer<typeof UpdateHealthSchema>;
+
 export const HealthSchema = z.strictObject({
   status: z.enum(HEALTH_STATUSES),
   version: z.string().min(1),
@@ -221,6 +246,10 @@ export const HealthSchema = z.strictObject({
    */
   contract: z.int().positive().optional(),
   min_contract: z.int().positive().optional(),
+  /** The data folder's format (§4.6); older engines leave it out. */
+  data_format: z.int().positive().optional(),
+  /** The self-update (§4.6); older engines, and engines that don't check, leave it out. */
+  update: UpdateHealthSchema.optional(),
   started_at: DateTimeSchema,
   /**
    * Whether nodes have been checked: `unknown` until the first check (and

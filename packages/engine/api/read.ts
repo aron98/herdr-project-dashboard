@@ -31,13 +31,16 @@ export function readRoutes(router: Router, context: ApiContext): void {
   router.get("/v1/pulse", () => {
     const at = now();
     const nextRunOf = context.nextRunOf ?? context.scheduler?.nextRunOf ?? (() => null);
-    return json(pulse(store, inboxItems(store, at), nextRunOf, at));
+    return json(pulse(store, inboxItems(store, at, context.updater?.items()), nextRunOf, at));
   });
 
   router.get("/v1/inbox", ({ url }) => {
     const slug = url.searchParams.get("project");
     if (slug !== null) project(slug);
-    const items = inboxItems(store, now()).filter((i) => slug === null || i.project === slug);
+    // The engine's update items have no project: the unfiltered inbox only (§11).
+    const items = inboxItems(store, now(), context.updater?.items()).filter(
+      (i) => slug === null || i.project === slug,
+    );
     return json({ items: inboxEntries(items, store) });
   });
 

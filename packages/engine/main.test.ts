@@ -270,7 +270,9 @@ describe("main", () => {
     } finally {
       console.log = log;
     }
-    expect(logged).toEqual([`${ENGINE_VERSION} contract ${BOARD_MIN_CONTRACT}-${BOARD_CONTRACT}`]);
+    expect(logged).toEqual([
+      `${ENGINE_VERSION} contract ${BOARD_MIN_CONTRACT}-${BOARD_CONTRACT} data-format ${DATA_FORMAT}`,
+    ]);
   });
 
   test("a hang-up (SIGHUP, as hc kill sends) stops the engine and commits what is pending", async () => {

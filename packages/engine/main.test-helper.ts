@@ -13,5 +13,7 @@ process.exit(
     home,
     bind: "127.0.0.1:0",
     runtime: (topology) => new FakeRuntime({ topology }),
+    // Tests never call the real GitHub (AGENTS.md).
+    update: false,
   }),
 );

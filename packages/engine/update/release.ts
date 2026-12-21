@@ -37,7 +37,8 @@ export type ReleaseCheck =
   | "version"
   | "sums"
   | "missing_asset"
-  | "checksum";
+  | "checksum"
+  | "version_try";
 
 /** A refused release: `check` names the step, the message says why. */
 export class ReleaseError extends Error {
