@@ -275,7 +275,7 @@ export function createHandler(
       }
       // Sign-in carries the token in its body (§13.2).
       if (request.method === "POST" && url.pathname === SESSION_PATH) {
-        return await signIn(request, url, auth);
+        return await signIn(request, url, auth, contract);
       }
       // An omac run's sidecar carries the run's one-time code in its body (§7.9, §13.2).
       const bridgeRun = bridge ? bridgeRunId(request.method, url.pathname) : undefined;
@@ -370,15 +370,23 @@ function authRoutes(auth: HumanAuth): Router {
 /**
  * `POST /v1/session` (§13.2): `{ "token": "…" }` with the human token starts
  * a session and sets its cookie. It must come from the engine's own origin,
- * so no other page can sign a browser in.
+ * so no other page can sign a browser in. The page's contract is checked
+ * once the token is (§4.6).
  */
-async function signIn(request: Request, url: URL, auth: HumanAuth): Promise<Response> {
+async function signIn(
+  request: Request,
+  url: URL,
+  auth: HumanAuth,
+  contract: EngineContract,
+): Promise<Response> {
   requireOwnOrigin(request, url);
   const body = await readJson(request);
   const token = (body as { token?: unknown } | null)?.token;
   if (typeof token !== "string" || token === "") {
     throw badRequest("invalid_body", 'the body must be {"token": "…"}');
   }
+  if (!auth.isHumanToken(token)) throw unauthorized("the token is not the human token");
+  checkRequestContract(request, contract);
   const session = await auth.signIn(token);
   if (!session) throw unauthorized("the token is not the human token");
   return json({ expires_at: session.expiresAt.toISOString() }, 200, {

@@ -84,7 +84,14 @@ macOS) into the person's, adds the pulse drawer to their layout and runs
 app doesn't reload a symlinked mod when its files change: after changing a
 mod, run `board mods install` again and the app reloads what changed.
 Install remembers a no and doesn't ask it again; `--ask-again` asks again.
-`board mods uninstall` takes it all out again. From a checkout:
+`board mods uninstall` takes it all out again. Install first asks the
+engine this machine uses for its contract (spec §4.6) and refuses mods of
+a contract the engine doesn't serve, saying which side is older and where
+the engine's release's mods are. The mods themselves send their contract
+(`BOARD_CONTRACT` in `lib/contract.js`) with every request; against an
+engine of another contract the client stops calling it, reads only
+`/v1/health` now and then, and the pulse's Inbox row says what to run.
+From a checkout:
 `bun packages/cli/main.ts mods install`.
 
 To try it without touching your own setup, point it at a scratch app home:

@@ -201,6 +201,25 @@ describe("a client outside the engine's range", () => {
     expect(await readdir(join(dir, "projects/dash/tickets"))).toEqual(before);
   });
 
+  test("web sign-in checks the token first, then the page's contract", async () => {
+    start(ENGINE);
+    const signIn = (token: string, contract: string) =>
+      fetch(new URL("/v1/session", server?.url), {
+        method: "POST",
+        headers: {
+          Origin: (server as EngineServer).url.origin,
+          "Content-Type": "application/json",
+          "Board-Contract": contract,
+        },
+        body: JSON.stringify({ token }),
+      });
+    expect((await signIn("nope", "1")).status).toBe(401);
+    const refused = await signIn(TOKEN, "1");
+    expect(refused.status).toBe(409);
+    expect(refused.headers.get("set-cookie")).toBeNull();
+    expect((await signIn(TOKEN, "2")).status).toBe(200);
+  });
+
   test("an agent's `board` with a run token is refused too", async () => {
     await store.writeRun(run("r_1"), { token: RUN_TOKEN });
     start(ENGINE);

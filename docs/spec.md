@@ -1388,6 +1388,11 @@ agent's `board` or a sidecar with a run token included, never changes
 anything: a contract outside `min_contract`…`contract` is a 409
 `contract_mismatch` whose details are `{ client_contract, contract,
 min_contract, version }` (a WebSocket closes with 4426 and the same text).
+A `Board-Contract` that isn't a whole number of 1 or more is a 400
+`invalid_request` naming the header, and a first message whose
+`"contract"` isn't a whole number closes the WebSocket with 1008, so a
+garbled header is never read as contract 1. Web sign-in
+(`POST /v1/session`) is checked once its token is.
 `GET /v1/health` and the `/v1/engine/update` endpoints are exempt, so any
 client can still report and update. The bridge's routes are not exempt:
 they are the ones that change tickets, where a client that means something
