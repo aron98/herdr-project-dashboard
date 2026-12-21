@@ -17,6 +17,7 @@ import {
   permissionWait,
   type ResolvedProfile,
   type Run,
+  type RunPermissions,
   requestedChanges,
   resolveProfile,
   type Sandbox,
@@ -295,6 +296,10 @@ export async function startRun(
 
   // 2. The ticket moves first, so nothing else starts a run for it.
   let moved: Ticket;
+  // The sets as the ticket asks for them when it moves, worked out with the
+  // same project as the wait check, so a pre-approval removed in between
+  // can't drop a set from the grant unnoticed (§7.12).
+  let granted: RunPermissions | undefined;
   try {
     moved = options.restart
       ? stillIn(store, project, ticket.key, to)
@@ -316,6 +321,7 @@ export async function startRun(
             // without it (§7.1 rule 5, §7.12).
             const wait = permissionWait(current, store.global, p);
             if (wait !== undefined) throw new TransitionRefused([wait]);
+            granted = grantedPermissions("implement", current, p, setsEnforced(sandbox));
             return { ...current, status: to, updated: now().toISOString() };
           },
           `agent:${run.id}`,
@@ -325,13 +331,14 @@ export async function startRun(
     run = await end("cancelled");
     return { started: false, run, reason };
   }
-  // The sets as the ticket asks for them when it moved, which may have changed since the run was recorded.
-  const granted = grantedPermissions(
+  // A restart doesn't move the ticket: its sets as it asks for them now.
+  granted ??= grantedPermissions(
     "implement",
     moved,
     store.project(project.slug) ?? project,
     setsEnforced(sandbox),
   );
+  // They may have changed since the run was recorded.
   if (JSON.stringify(granted) !== JSON.stringify(run.permissions)) {
     run = await store.updateRun(run.id, (current) => ({ ...current, permissions: granted }));
   }
