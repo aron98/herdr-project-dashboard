@@ -1417,7 +1417,9 @@ that says the bridge is too old or too new and how to rebuild it.
 **Data folder migrations.** The data folder records its **data format**, an
 integer, in `data-format` at its root (§5.1), committed with the rest. A
 data folder without the file is format 1 (every data folder made before
-this section). Each engine knows the newest format it understands; at
+this section), unless it has no commit yet: an engine commits what it
+finds (§5.6), so such a folder is new (or filled by hand) and gets the
+newest format written. Each engine knows the newest format it understands; at
 start-up, before it serves requests:
 
 - A data folder of an older format is migrated step by step, one format at
