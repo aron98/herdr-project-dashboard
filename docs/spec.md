@@ -1134,7 +1134,8 @@ when a release needs it.
 script `install` writes (§4.5), from the binary `install` put there
 (`~/.local/bin/board-engine`), with a release version (one built from a `v*`
 tag, §6 of the plan). The start script names the version of the update rules
-it follows; an engine whose script is older (written before this section)
+it follows (it starts the engine with `BOARD_ENGINE_UPDATE_RULES=<n>` in its
+environment; a script without it predates them); an engine whose script is older (written before this section)
 doesn't update itself, and its `update_available` item says to run
 `board engine install --on <node>` once. An engine started with
 `board engine start` on the person's own computer, or a build that isn't a
@@ -1156,7 +1157,8 @@ option, the node gets `off` and install says so) and keeps the channel of a
 node config that has one. The engine first checks one minute after it starts
 to listen (not at once, so an engine that keeps restarting doesn't check in
 a loop) and then every `[update] interval` (default `6h`, at least `1h`). A
-check that fails (network, a server error) is retried at the next check,
+check that fails (network, a server error, a source that has no latest
+`SHA256SUMS` yet) is retried at the next check,
 without an item; three failed checks in a row raise `update_failed` with the
 reason.
 
@@ -1402,20 +1404,20 @@ else by a request would do harm, so the switch waits for the bridge instead
 | Client's contract | CLI | Mods | Web board |
 |---|---|---|---|
 | Within `min_contract`…`contract` | Works; `board engine status` shows both versions | Work | Served by the engine, so always matching |
-| Below `min_contract` (client too old) | Every command but `board engine status`, `board engine update` and `--version` is refused (`contract_mismatch`); it says its version, the engine's, and how to update it (a release's `board`, or a build from the checkout) | Stop calling the engine; the pulse's Inbox row says the mods are too old and to run `board mods install` from a checkout of the engine's version | n/a |
-| Above `contract` (engine too old) | Refused the same way; it says the engine is older and to run `board engine update` (until M13.3, which adds that command, to start a newer `board-engine`) | The pulse says the engine is older than the mods, and says the same | n/a |
+| Below `min_contract` (client too old) | Every command but `board engine status`, `board engine update` and `--version` is refused (`contract_mismatch`); it says its version, the engine's, and how to update it (a release's `board`, or a build from the checkout) | Stop calling the engine; the pulse's Inbox row says the mods are too old and to run `board mods install` | n/a |
+| Above `contract` (engine too old) | Refused the same way; it says the engine is older and to run `board engine update` | The pulse says the engine is older than the mods, and says the same | n/a |
 
 A client of a matching contract that uses something a newer engine added
 gets that endpoint's 404 and says the engine is older than it (by
 version). `board mods install` installs the mods of the engine's version
 from that release's `board-mods.tar.gz`, verified as above, when the
-checkout's mods (or `--from`) don't match the engine's contract. That
-download comes with M13.3 (D132); until then `board mods install` refuses
-mods of a contract the engine doesn't serve, installs nothing, says which
-side is older, and says to update the engine (`board engine update`, which
-also comes with M13.3, so until then to start a newer `board-engine`; when
-the engine is the older side) or the checkout to the engine's version and
-run `board mods install` from it. A web page
+checkout's mods (or `--from`) don't match the engine's contract; it takes
+the release from `[update] source` in this machine's `config.toml` when
+set. When that release's mods can't be had (no such release, a refused
+signature or checksum, mods of yet another contract), it installs nothing,
+says which side is older and why, and says to update the engine
+(`board engine update`, when the engine is the older side) or to run
+`board mods install` from a checkout of the engine's version. A web page
 left open across an update reloads itself when its WebSocket reconnects to
 an engine of another version than the one that served it (named in the
 page's HTML, `<meta name="board-version">`), or when the engine refuses its
@@ -4839,7 +4841,12 @@ Updates of the engine raise `update_available`, `update_failed` and
 `update_done` (§4.6). They are notices too, but without a ticket or
 project, so the rule above doesn't apply to them: each is open as §4.6's
 table says (until dismissed, a newer engine running, a later update
-succeeding, or 24 h), and is shown in the unfiltered inbox only.
+succeeding, or 24 h), and is shown in the unfiltered inbox only. Such an
+item has `project` and `ticket` `null` and names its release in `version`
+(`null` for a failure before a version is known: a refused signature, three
+failed checks). The engine keeps them, and their dismissals, with its
+update state (`update.json`, §4.6), not in the data folder: they are the
+node's, as its binary is.
 
 Toasts (§3.2) go only to new items of the kinds listed there (D32).
 
@@ -5868,14 +5875,18 @@ with the author `human`:
   An unknown draft is a 404.
 - `GET /v1/engine/update` answers the result of the last check, without
   checking or downloading anything: `{ current, latest, verified,
-  would_install, reason, checked_at }`, the running version, the newest
+  would_install, reason, message, checked_at }`, the running version, the newest
   release (`null` when the check failed or none ran yet), whether it
   verified, whether the engine would install it by itself, why not
   (`channel_off`, `marked_failed`, `cannot_switch`, `contract_blocked` with
   `workers`, the workers whose `board` or `board-bridge` must be updated
   first, and `runs`, the `omac` runs whose bridge it waits for,
-  `up_to_date`, `stale_release`, or the failed check or verification step)
-  and when the check ran (`null` before the first).
+  `up_to_date`, `stale_release`, `check_failed` for a check that failed
+  (network, a server error), or the verification step that refused the
+  release: `signature`, `unknown_key`, `checksum`, `missing_asset`,
+  `version_try` and the others of §4.6's Trust), the reason in words
+  (`message`, `null` when there is none) and when the check ran (`null`
+  before the first).
   `POST /v1/engine/update/check` checks now, downloading and verifying the
   release as the scheduled check does, and answers the same body; a check
   already under way is joined, not repeated.
