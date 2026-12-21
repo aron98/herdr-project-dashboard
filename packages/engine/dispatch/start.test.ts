@@ -122,6 +122,26 @@ describe("the dispatcher (§7.1–§7.6)", () => {
     expect(await dispatcher(runtime, single).pass()).toEqual([]);
   });
 
+  test("each run records its granted sets: default and the pre-approved ones, unenforced without a sandbox (§5.3, §7.12)", async () => {
+    await open(
+      { "DASH-1": ["permissions: [registries, { set: mail, by: human }]"] },
+      {
+        permissions: {
+          registries: { network: ["registry.npmjs.org"] },
+          mail: { network: ["smtp.example.com:587"] },
+        },
+      },
+      '[permissions]\napproved = ["registries", "mail"]\n',
+    );
+    const [result] = await dispatcher(fakeRuntime(single), single).pass();
+    expect(result?.started).toBe(true);
+    expect(store.runs()[0]?.permissions).toEqual({
+      sets: ["default", "registries", "mail"],
+      pre_approved: ["registries", "mail"],
+      enforced: false,
+    });
+  });
+
   test("starts on the control node by its configured name, with `[nodes.self] clone`", async () => {
     const topology = Topology.fromConfig({ nodes: { homelab: { roles: ["control", "worker"] } } });
     await open(

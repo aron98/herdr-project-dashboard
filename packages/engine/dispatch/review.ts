@@ -11,6 +11,7 @@ import {
   chooseNode,
   completeReview,
   extractAcceptanceCriteria,
+  grantedPermissions,
   isRunInProgress,
   latestReview,
   type Project,
@@ -288,7 +289,8 @@ export async function startReviewRun(
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
   const { ticket, node, profile: profileName } = candidate;
-  const credential = newCredential(resolveProfile(profileName, store.global, project)?.sandbox);
+  const sandbox = resolveProfile(profileName, store.global, project)?.sandbox;
+  const credential = newCredential(sandbox);
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -303,6 +305,8 @@ export async function startReviewRun(
       state: "starting",
       started_at: now().toISOString(),
       ended_at: null,
+      // Review runs are always read-only, whatever the ticket asks for (§7.12).
+      permissions: grantedPermissions("review", ticket, project, sandbox === "omac"),
     },
     storedCredential(credential),
   );

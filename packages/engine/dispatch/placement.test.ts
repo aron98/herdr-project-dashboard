@@ -21,6 +21,7 @@ import {
   planDispatch,
   resolveNodeNotices,
   ticketCapacity,
+  ticketRequirements,
 } from "./placement.ts";
 
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -487,5 +488,48 @@ describe("planDispatch (§7.1–§7.4)", () => {
     const plan = await planDispatch(store, project(), options);
     expect(plan.next?.ticket.key).toBe("DASH-3");
     expect(plan.skipped).toEqual([]);
+  });
+});
+
+describe("permission sets in dispatch (§7.1, §7.3, §7.12)", () => {
+  const withSets: GlobalConfig = {
+    ...GLOBAL,
+    nodes: { ...GLOBAL.nodes, homelab: { roles: ["worker"], capabilities: ["mail"] } },
+    permissions: {
+      registries: { network: ["registry.npmjs.org"] },
+      mail: { skills: ["mail"], requires: ["mail"] },
+    },
+  };
+  const homelabTopology = Topology.fromConfig(withSets);
+
+  test("a ticket asking only for pre-approved sets dispatches; others wait for sign-off or an unknown set", async () => {
+    await open({
+      global: withSets,
+      project: '[permissions]\napproved = ["registries"]\n',
+      tickets: {
+        "DASH-1": ["priority: 1", "permissions: [mail]"],
+        "DASH-2": ["priority: 1", "permissions: [gpu]"],
+        "DASH-3": ["priority: 2", "permissions: [registries]"],
+      },
+    });
+    const { options } = await nodes();
+    const plan = await planDispatch(store, project(), options);
+    expect(plan.skipped).toEqual([]);
+    expect(plan.next).toMatchObject({ ticket: { key: "DASH-3" }, node: { name: "self" } });
+  });
+
+  test("a set's requires adds to the ticket's requirements, approved or not", async () => {
+    await open({ global: withSets, tickets: { "DASH-1": ["permissions: [mail]"] } });
+    expect(ticketRequirements(store, project(), ticket("DASH-1"))).toEqual(["mail"]);
+    const runtime = new FakeRuntime({ topology: homelabTopology, now: () => NOW.getTime() });
+    const service = new NodesService(homelabTopology, runtime, { now: () => NOW });
+    const placed = placeTicket(
+      homelabTopology,
+      store,
+      project(),
+      ticket("DASH-1"),
+      await service.check(),
+    );
+    expect(placed).toMatchObject({ ok: true, node: { name: "homelab" } });
   });
 });

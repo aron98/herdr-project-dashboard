@@ -17,6 +17,7 @@ import {
   parseProjectConfig,
   parseSchedule,
   parseTicket,
+  projectPermissionProblems,
   type Schedule,
   type Ticket,
 } from "@herdr-board/core";
@@ -170,6 +171,18 @@ export async function loadProject(
   }
 
   const project: Project = { ...settings.value, slug, workflow: workflow.value };
+  // Its pre-approved sets and clones against config.toml's sets (§7.12).
+  const permissions = projectPermissionProblems(slug, project, options.global);
+  if (permissions.errors.length > 0) {
+    report(
+      settingsPath,
+      permissions.errors.map((p) => ({
+        path: p.field ?? "",
+        message: `${p.message}; the project is not loaded`,
+      })),
+    );
+    return undefined;
+  }
   const prefix = project.key_prefix;
   const ticketFiles = await markdownFiles(folder.tickets(slug));
   // A key_prefix changed while the engine was stopped (§12.5): the tickets'

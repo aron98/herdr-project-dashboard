@@ -809,3 +809,197 @@ describe("project settings", () => {
     expect(store?.project("dash")?.key_prefix).toBe("DASH");
   });
 });
+
+describe("permission sets (§7.12, §12.5)", () => {
+  const registries = {
+    description: "Install dependencies",
+    network: ["registry.npmjs.org"],
+    write: ["~/.bun/install/cache"],
+  };
+  const mail = { description: "Send mail", skills: ["mail"], secrets: ["team-mail"] };
+
+  /** Adds `registries` and `mail` to config.toml, confirmed; answers the new version. */
+  async function addSets(): Promise<string | null> {
+    const { version } = await get<GlobalSettingsWrite>("/v1/settings");
+    const written = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: { permissions: { registries, mail } },
+      version,
+      confirm: ["permissions.registries", "permissions.mail"],
+    });
+    return written.version;
+  }
+
+  test("any change to a set needs confirmation, and is written to config.toml", async () => {
+    await start();
+    const { version } = await get<GlobalSettingsWrite>("/v1/settings");
+    const refused = await patch<ErrorBody>(
+      "/v1/settings",
+      { patch: { permissions: { registries } }, version },
+      409,
+    );
+    expect(refused.error).toMatchObject({
+      code: "confirmation_required",
+      details: { settings: ["permissions.registries"] },
+    });
+    const written = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: { permissions: { registries } },
+      version,
+      confirm: ["permissions.registries"],
+    });
+    expect(written.settings.permissions).toEqual({ registries });
+    expect(written.changes.map((c) => [c.setting, c.takes_effect])).toEqual([
+      ["permissions.registries", "new_runs"],
+    ]);
+    expect(await configText()).toContain("[permissions.registries]");
+    // A set merges like any table: what the patch leaves out stays, null removes it.
+    const replaced = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: { permissions: { registries: { network: ["crates.io"], write: null } } },
+      version: written.version,
+      confirm: ["permissions.registries"],
+    });
+    expect(replaced.settings.permissions).toEqual({
+      registries: { description: "Install dependencies", network: ["crates.io"] },
+    });
+    // Changing default is elevated too.
+    const changedDefault = await patch<ErrorBody>(
+      "/v1/settings",
+      {
+        patch: { permissions: { default: { network: ["a.example"] } } },
+        version: replaced.version,
+      },
+      409,
+    );
+    expect(changedDefault.error.details?.settings).toEqual(["permissions.default"]);
+  });
+
+  test("a set that opens what §7.12 keeps closed, or readonly, is refused", async () => {
+    await start();
+    const { version } = await get<GlobalSettingsWrite>("/v1/settings");
+    const ssh = await patch<ErrorBody>(
+      "/v1/settings",
+      {
+        patch: { permissions: { keys: { read: ["~/.ssh"] } } },
+        version,
+        confirm: ["permissions.keys"],
+      },
+      400,
+    );
+    expect(ssh.error.code).toBe("invalid_settings");
+    expect(JSON.stringify(ssh.error.details)).toContain("~/.ssh is ~/.ssh");
+    const readonly = await patch<ErrorBody>(
+      "/v1/settings",
+      { patch: { permissions: { readonly: {} } }, version, confirm: ["permissions.readonly"] },
+      400,
+    );
+    expect(JSON.stringify(readonly.error.details)).toContain("readonly is built in");
+  });
+
+  test("a project's pre-approval needs confirmation, and only defined sets", async () => {
+    await start();
+    await addSets();
+    const bare = await patch<ErrorBody>(
+      "/v1/projects/dash",
+      { permissions: { approved: ["registries"] } },
+      409,
+    );
+    expect(bare.error).toMatchObject({
+      code: "confirmation_required",
+      details: { settings: ["permissions.approved"] },
+    });
+    const approved = await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { permissions: { approved: ["registries"] } },
+      confirm: ["permissions.approved"],
+    });
+    expect(approved.project.permissions).toEqual({ approved: ["registries"] });
+    // The default profiles have no sandbox: the write says the project runs unsandboxed.
+    expect(approved.warnings.map((w) => w.message)).toContainEqual(
+      expect.stringContaining("project dash runs unsandboxed: implementer (implementation)"),
+    );
+    const unknown = await patch<ErrorBody>(
+      "/v1/projects/dash",
+      { patch: { permissions: { approved: ["gpu"] } }, confirm: ["permissions.approved"] },
+      400,
+    );
+    expect(unknown.error.code).toBe("invalid_settings");
+    expect(JSON.stringify(unknown.error.details)).toContain("unknown permission set gpu");
+  });
+
+  test("an unsandboxed project can't pre-approve a set with skills or secrets; a sandboxed one can", async () => {
+    await start();
+    let version = await addSets();
+    const refused = await patch<ErrorBody>(
+      "/v1/projects/dash",
+      { patch: { permissions: { approved: ["mail"] } }, confirm: ["permissions.approved"] },
+      400,
+    );
+    expect(JSON.stringify(refused.error.details)).toContain(
+      "mail has skills, secrets, which mean nothing without a sandbox",
+    );
+    const omac = { argv: ["claude"], sandbox: "omac", task: "send" };
+    ({ version } = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: { agents: { implementer: omac, reviewer: omac, planner: omac } },
+      version,
+      confirm: ["agents.implementer.sandbox"],
+    }));
+    const approved = await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { permissions: { approved: ["mail"] } },
+      confirm: ["permissions.approved"],
+    });
+    expect(approved.project.permissions?.approved).toEqual(["mail"]);
+    expect(approved.warnings).toEqual([]);
+    // Taking a profile's sandbox away now would make the pre-approval invalid.
+    const unsandbox = await patch<ErrorBody>(
+      "/v1/settings",
+      {
+        patch: { agents: { reviewer: { argv: ["claude"] } } },
+        version,
+        confirm: ["agents.reviewer.sandbox"],
+      },
+      400,
+    );
+    expect(unsandbox.error.code).toBe("invalid_settings");
+    expect(JSON.stringify(unsandbox.error.details)).toContain("reviewer (review)");
+  });
+
+  test("a set a project pre-approves can't be removed from config.toml", async () => {
+    await start();
+    const version = await addSets();
+    await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { permissions: { approved: ["registries"] } },
+      confirm: ["permissions.approved"],
+    });
+    const refused = await patch<ErrorBody>(
+      "/v1/settings",
+      {
+        patch: { permissions: { registries: null } },
+        version,
+        confirm: ["permissions.registries"],
+      },
+      400,
+    );
+    expect(refused.error.code).toBe("invalid_settings");
+    expect(JSON.stringify(refused.error.details)).toContain(
+      "project dash: permissions.approved.0: unknown permission set registries",
+    );
+  });
+
+  test("GET /v1/permissions lists the sets with the projects that pre-approve them; not for run tokens", async () => {
+    await start();
+    await addSets();
+    await patch<ProjectSettingsWriteView>("/v1/projects/dash", {
+      patch: { permissions: { approved: ["registries"] } },
+      confirm: ["permissions.approved"],
+    });
+    const { sets } = await get<{ sets: { name: string; approved_by: string[] }[] }>(
+      "/v1/permissions",
+    );
+    expect(sets.map((s) => [s.name, s.approved_by])).toEqual([
+      ["default", []],
+      ["readonly", []],
+      ["mail", []],
+      ["registries", ["dash"]],
+    ]);
+    const refused = await call<ErrorBody>("GET", "/v1/permissions", undefined, 403, RUN_TOKEN);
+    expect(refused.error.code).toBe("run_token_refused");
+  });
+});

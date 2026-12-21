@@ -142,6 +142,12 @@ describe("review runs (§8.2)", () => {
     });
     expect(runtime.callsOf("start")[0]?.node).toBe("big-box");
     expect(store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
+    // Review runs are read-only, whatever the ticket asks for (§7.12).
+    expect(reviewRuns()[0]?.permissions).toEqual({
+      sets: ["readonly"],
+      pre_approved: [],
+      enforced: false,
+    });
 
     // Later passes start no second one, even once it has ended.
     await d.pass();

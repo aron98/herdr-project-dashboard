@@ -184,6 +184,8 @@ describe("POST /v1/projects/:slug/plan", () => {
       worktree: `/work/dash/plan-${run.id}`,
       branch: null,
       prompt: "Add a health check\n\nWith docs.",
+      // Planning runs are read-only (§7.12).
+      permissions: { sets: ["readonly"], pre_approved: [], enforced: false },
     });
     expect(token).toMatch(/.{20,}/);
     const execs = runtime.callsOf("exec").map((c) => c.argv);

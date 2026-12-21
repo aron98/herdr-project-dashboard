@@ -5,7 +5,7 @@
  */
 
 import { relative } from "node:path";
-import type { Health } from "@herdr-board/core";
+import { type Health, type InvalidFile, unknownRequestedSets } from "@herdr-board/core";
 import packageJson from "../package.json" with { type: "json" };
 import { unusedNodeProblems } from "../settings/patch.ts";
 import { slashPath } from "../store/watch.ts";
@@ -31,6 +31,7 @@ export function health(context: ApiContext): Health {
     ...unusedNodeProblems(context.store.global, context.store.projects(), (slug) =>
       slashPath(relative(context.store.dataDir, context.store.folder.projectFile(slug))),
     ),
+    ...unknownSetProblems(context),
   ];
   const unreachableNodes = context.nodes?.unreachable() ?? [];
   const forges = [
@@ -51,6 +52,27 @@ export function health(context: ApiContext): Health {
     },
     restart_pending: context.settings?.restartPending() ?? [],
   };
+}
+
+/**
+ * The tickets that ask for a permission set the config doesn't define
+ * (§5.2): their runs wait, and the engine's status names them.
+ */
+function unknownSetProblems(context: ApiContext): InvalidFile[] {
+  const { store } = context;
+  const problems: InvalidFile[] = [];
+  for (const project of store.projects()) {
+    for (const ticket of store.tickets(project.slug)) {
+      const unknown = unknownRequestedSets(ticket, store.global);
+      if (unknown.length === 0) continue;
+      problems.push({
+        path: slashPath(relative(store.dataDir, store.folder.ticket(project.slug, ticket.key))),
+        field: "permissions",
+        message: `${ticket.key} asks for unknown permission set${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}: its runs wait until config.toml defines ${unknown.length === 1 ? "it" : "them"} or the ticket stops asking`,
+      });
+    }
+  }
+  return problems;
 }
 
 export function healthRoutes(router: Router, context: ApiContext): void {

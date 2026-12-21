@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import {
   canTransition,
   chooseNode,
+  grantedPermissions,
   isRunInProgress,
   latestDecision,
   latestReview,
@@ -216,7 +217,8 @@ export async function startRun(
   const { store, runtime, now } = options;
   const { ticket, to, node } = candidate;
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
-  const credential = newCredential(resolveProfile(profileName, store.global, project)?.sandbox);
+  const sandbox = resolveProfile(profileName, store.global, project)?.sandbox;
+  const credential = newCredential(sandbox);
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -231,6 +233,13 @@ export async function startRun(
       state: "starting",
       started_at: now().toISOString(),
       ended_at: null,
+      // Its sets as the ticket asks for them now; they never change while it runs (§7.12).
+      permissions: grantedPermissions(
+        "implement",
+        store.ticket(project.slug, ticket.key) ?? ticket,
+        project,
+        sandbox === "omac",
+      ),
     },
     storedCredential(credential),
   );

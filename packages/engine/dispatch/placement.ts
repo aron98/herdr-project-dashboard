@@ -12,6 +12,9 @@ import {
   type NodeChoice,
   noticeItemId,
   type Project,
+  permissionRequests,
+  permissionSet,
+  permissionWait,
   type ReadyTicket,
   type Run,
   type RunKind,
@@ -112,14 +115,17 @@ export function workflowProfiles(project: Pick<Project, "workflow">): string[] {
 
 /**
  * What a ticket's runs need on their node (§7.3), added up: the project's
- * `[placement] requires`, the ticket's `needs:<capability>` labels, and the
+ * `[placement] requires`, the ticket's `needs:<capability>` labels, the
  * `requires` of every profile its runs may use ({@link workflowProfiles}),
- * since its implementation, review and rework runs share one worktree.
+ * since its implementation, review and rework runs share one worktree, and
+ * the `requires` of each permission set the ticket asks for, approved or
+ * not (§7.12), so it waits for a node that can take it before the person
+ * is asked.
  */
 export function ticketRequirements(
   store: Store,
   project: Project,
-  ticket: Pick<Ticket, "labels">,
+  ticket: Pick<Ticket, "labels" | "permissions">,
 ): string[] {
   return combineRequirements(
     project.placement?.requires,
@@ -127,6 +133,7 @@ export function ticketRequirements(
     ...workflowProfiles(project).map(
       (name) => resolveProfile(name, store.global, project)?.requires,
     ),
+    ...permissionRequests(ticket).map((r) => permissionSet(store.global, r.set)?.requires),
   );
 }
 
@@ -147,7 +154,7 @@ function candidates(
   topology: Topology,
   store: Store,
   project: Project,
-  ticket: Pick<Ticket, "labels">,
+  ticket: Pick<Ticket, "labels" | "permissions">,
   required: readonly string[],
 ): { choice: NodeChoice; nodes: NodeSpec[]; pinned: NodeSpec | undefined } {
   const choice = chooseNode(ticket, project, store.global);
@@ -181,7 +188,7 @@ export function placeTicket(
   topology: Topology,
   store: Store,
   project: Project,
-  ticket: Pick<Ticket, "labels">,
+  ticket: Pick<Ticket, "labels" | "permissions">,
   reachability: NodesResponse | undefined,
   options: PlaceOptions = {},
 ): Placement {
@@ -265,7 +272,7 @@ export function placeTicket(
 export function worktreeNodeLacks(
   store: Store,
   project: Project,
-  ticket: Pick<Ticket, "labels">,
+  ticket: Pick<Ticket, "labels" | "permissions">,
   node: NodeSpec,
 ): string | undefined {
   const missing = missingCapabilities(
@@ -370,7 +377,7 @@ export function ticketCapacity(
   store: Store,
   topology: Topology,
   project: Project,
-  ticket: Pick<Ticket, "labels">,
+  ticket: Pick<Ticket, "labels" | "permissions">,
 ): true | string {
   const required = ticketRequirements(store, project, ticket);
   const { choice, nodes, pinned } = candidates(topology, store, project, ticket, required);
@@ -446,6 +453,7 @@ export async function planDispatch(
       now,
       maxRounds: settings.maxRounds,
       humanReview: settings.humanReview,
+      permissionWait: (ticket) => permissionWait(ticket, store.global, project),
       reviewOf: (key) =>
         reviews
           .filter((r) => r.ticket === key)

@@ -65,8 +65,13 @@ export function scheduledTicket(
   now: Date,
 ): Record<string, unknown> {
   const at = now.toISOString();
+  const { permissions, ...template } = schedule.template;
   return {
-    ...fillDate(schedule.template, date),
+    ...fillDate(template, date),
+    // The schedule asks for its template's sets (§7.12).
+    ...(permissions && permissions.length > 0
+      ? { permissions: permissions.map((set) => ({ set, by: `schedule:${schedule.id}` })) }
+      : {}),
     key,
     status: schedule.spawn_into,
     schedule: schedule.id,
