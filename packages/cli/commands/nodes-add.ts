@@ -66,6 +66,7 @@ import {
   replaceKeyScript,
   writeFileScript,
 } from "../setup/hosts.ts";
+import { type ClearWay, loginWorked, replaceHandMade } from "../setup/services.ts";
 import { CONFIG, checkNodeName, clientNode, START_SCRIPT, shQuote, why } from "./engine-install.ts";
 import { BOARD_BIN, nodesSetup, runningCompiled, selfPath } from "./nodes-setup.ts";
 
@@ -926,11 +927,26 @@ cat "$k.pub"
       w.home,
       COMMAND,
     );
+  // A tunnel service made by hand (autossh, say) that forwards the same
+  // ports would keep the board's from listening: replaced with a yes, once
+  // the board's route is known to work.
+  const clearWay = (restart?: string) =>
+    replaceHandMade({
+      host: worker,
+      os: w.os,
+      ours: {
+        local: [{ listen: `127.0.0.1:${apiPort}`, to: engineAt }],
+        remote: [{ listen: `127.0.0.1:${port}`, to: "127.0.0.1:22" }],
+      },
+      command: `board nodes add ${name}`,
+      ...(restart ? { restart } : {}),
+      asker,
+    });
   if (current.code === 0 && current.stdout === unitFor(route)) {
     // A rerun asks nothing, but the route is checked again: a unit written
     // before routes were checked may name a host the worker can't reach.
     const tried = await worker.run(`${routeLogin(w, keyPath, route)}\n`, { timeoutMs: 60_000 });
-    if (tried.code === 255) {
+    if (!loginWorked(tried)) {
       const rest = `on ${worker.name}: make ssh reach the control node as ${route.host}, or run board nodes add again with --tunnel-host and --tunnel-proxy`;
       say(
         `~/${path} on ${worker.name} is this tunnel already, but ${worker.name} can't log in to the control node as ${route.host} (${why(tried)}). To fix it:\n    ${rest}`,
@@ -939,6 +955,7 @@ cat "$k.pub"
       complete = false;
     } else {
       say(`~/${path} on ${worker.name} is this tunnel already.`);
+      if ((await clearWay(startTunnelScript(TUNNEL_ID, w.os))) !== "clear") complete = false;
     }
   } else if (!lineThere) {
     say(
@@ -946,7 +963,8 @@ cat "$k.pub"
     );
     complete = false;
   } else {
-    complete = (await startTunnel(worker, w, keyPath, path, route, unitFor, asker)) && complete;
+    complete =
+      (await startTunnel(worker, w, keyPath, path, route, unitFor, clearWay, asker)) && complete;
   }
   // The control node accepts the worker's host key through the tunnel; a
   // login that failed leaves the tunnel incomplete, as one declined does.
@@ -1027,7 +1045,8 @@ interface Route {
  * A login from the worker to the control node with the tunnel's key, the
  * way its service connects: it checks the route and accepts the control
  * node's host key. The key's line runs /bin/false: a login that works ends
- * with 1; ssh's own failures with 255.
+ * with 1 ({@link loginWorked}); ssh's own failures with 255, one that took
+ * too long with a signal.
  */
 function routeLogin(w: WorkerFacts, keyPath: string, route: Route): string {
   const proxy = route.proxy ? `-o ${shQuote(`ProxyCommand=${route.proxy}`)} ` : "";
@@ -1087,6 +1106,7 @@ async function startTunnel(
   path: string,
   first: Route,
   unitFor: (route: Route) => string,
+  clearWay: () => Promise<ClearWay>,
   asker: Asker,
 ): Promise<boolean> {
   const { say } = asker;
@@ -1107,12 +1127,21 @@ async function startTunnel(
       return false;
     }
     const tried = await worker.run(`${firstLogin}\n`, { timeoutMs: 60_000 });
-    if (tried.code === 255) {
+    if (!loginWorked(tried)) {
       say(
         `${worker.name} can't log in to the control node as ${route.host} (${why(tried)}), so the tunnel's service isn't written.`,
       );
       route = tries < 2 ? await askRoute(worker, undefined, asker) : undefined;
       continue;
+    }
+    const result = await clearWay();
+    if (result !== "clear") {
+      if (result === "in the way") {
+        say(
+          `The board's tunnel service on ${worker.name} couldn't listen while that one runs, so it isn't written; run board nodes add again once it is replaced.`,
+        );
+      }
+      return false;
     }
     await worker.sh(
       `${writeFileScript(path, file, "644")}${startTunnelScript(TUNNEL_ID, w.os)}`,

@@ -26,7 +26,23 @@ import {
 import { parseArgs, positionals } from "../args.ts";
 import { EngineClient, engineToken, engineUrl } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { type Forward, parseTunnelService } from "../setup/files.ts";
 import { LocalHost } from "../setup/hosts.ts";
+import {
+  ageOf,
+  describeState,
+  handMadeTunnels,
+  healthOf,
+  isOurs,
+  isRunning,
+  logCommand,
+  parseServiceScan,
+  REPLACED_DIR,
+  removeCommand,
+  restartCommand,
+  type ServiceFile,
+  scanServicesScript,
+} from "../setup/services.ts";
 import { clientNode } from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
 
@@ -103,7 +119,7 @@ async function doctor(
       `the engine's URL ${url} names localhost; an SSH tunnel's key allows only 127.0.0.1 (its permitopen), so use http://127.0.0.1:${new URL(url).port || "80"} in ${join(context.configDir, "client.toml")}`,
     );
   }
-  await checkTunnels(context, add);
+  await checkTunnels(context, url, add);
 
   let token: string;
   try {
@@ -228,44 +244,124 @@ async function doctor(
   return forges === undefined ? { nodes } : { nodes, forges };
 }
 
-/** The tunnel services guided setup wrote on this machine, each running or not. */
+/**
+ * This machine's tunnel services: the ones guided setup wrote, each up, just
+ * started (it may still be connecting), not running or failing (ended with
+ * an error and restarted every 10 s, or given up on), and ones made by hand
+ * (`autossh`, say) that forward the board's own ports. The board's ports are
+ * its tunnel services' forwards and the engine's URL here when it is on this
+ * machine (a tunnel's end); hand-made tunnels on other ports aren't the
+ * board's business.
+ */
 async function checkTunnels(
   context: CliContext,
+  url: string,
   add: (level: Level, message: string) => void,
 ): Promise<void> {
   const os = (context.platform ?? process.platform) === "darwin" ? "Darwin" : "Linux";
-  const script =
-    os === "Darwin"
-      ? `for f in "$HOME"/Library/LaunchAgents/dev.herdr.board-tunnel.*.plist; do
-  [ -f "$f" ] || continue
-  l=$(basename "$f" .plist)
-  if launchctl list "$l" 2>/dev/null | grep -q '"PID"'; then echo "$l=active"; else echo "$l=inactive"; fi
-done
-`
-      : `for f in "$HOME"/.config/systemd/user/board-tunnel-*.service; do
-  [ -f "$f" ] || continue
-  u=$(basename "$f" .service)
-  echo "$u=$(systemctl --user is-active "$u" 2>/dev/null || true)"
-done
-`;
-  const result = await new LocalHost(context.exec ?? spawnExec).run(script);
-  if (result.code !== 0) return;
-  for (const line of result.stdout.split("\n")) {
-    const at = line.indexOf("=");
-    if (at <= 0) continue;
-    const service = line.slice(0, at);
-    const state = line.slice(at + 1).trim() || "unknown";
-    if (state === "active") {
-      add("ok", `tunnel ${service} is up`);
+  const result = await new LocalHost(context.exec ?? spawnExec).run(scanServicesScript(os));
+  if (result.code !== 0) {
+    const why = result.stderr.trim().split("\n").at(-1) || `exit ${result.code}`;
+    add("warning", `couldn't look at the tunnel services here (${why})`);
+    return;
+  }
+  const files = parseServiceScan(result.stdout);
+  const boards = files.filter(isOurs);
+  for (const file of boards) {
+    const health = healthOf(file, os);
+    const state = describeState(file, os);
+    const restart = restartCommand(file, os);
+    if (health === "up") {
+      add("ok", `tunnel ${file.name} is up`);
+    } else if (health === "starting") {
+      // A tunnel's ssh runs while it connects, so a running one that started
+      // just now isn't known to be up: it may be one more failing try.
+      add(
+        "warning",
+        `tunnel ${file.name} started ${ageOf(file)} s ago (${state}): it may still be connecting, or keep failing and be started again every 10 s; run board doctor again in a minute; see why: ${logCommand(file, os)}`,
+      );
+    } else if (health === "failing") {
+      add(
+        "problem",
+        `tunnel ${file.name} keeps failing (${state}); see why: ${logCommand(file, os)}; restart it: ${restart}`,
+      );
     } else {
-      const look =
-        os === "Darwin"
-          ? `launchctl print gui/$(id -u)/${service}`
-          : `journalctl --user -u ${service} -n 20`;
-      add("problem", `tunnel ${service} isn't running (${state}); see why: ${look}`);
+      add(
+        "problem",
+        `tunnel ${file.name} isn't running (${state}); see why: ${logCommand(file, os)}; start it: ${restart}`,
+      );
+    }
+  }
+  // The ports each of the board's tunnel services forwards, as `-L <port>`
+  // and `-R <port>`, like a hand-made one's clashes.
+  const portsOf = (file: ServiceFile) => {
+    const forwards = parseTunnelService(file.text);
+    const port = (f: Forward) => f.listen.split(":").at(-1);
+    return [
+      ...(forwards?.local ?? []).map((f) => `-L ${port(f)}`),
+      ...(forwards?.remote ?? []).map((f) => `-R ${port(f)}`),
+    ];
+  };
+  const ours: { local: Forward[]; remote: Forward[] } = { local: [], remote: [] };
+  for (const file of boards) {
+    const forwards = parseTunnelService(file.text);
+    ours.local.push(...(forwards?.local ?? []));
+    ours.remote.push(...(forwards?.remote ?? []));
+  }
+  const engine = new URL(url);
+  if (["127.0.0.1", "localhost"].includes(engine.hostname) && engine.port) {
+    ours.local.push({ listen: `127.0.0.1:${engine.port}`, to: "" });
+  }
+  const clashing = handMadeTunnels(files, ours).filter((h) => h.clashes.length > 0);
+  for (const { file, tunnel, clashes } of clashing) {
+    const health = healthOf(file, os);
+    const state = describeState(file, os);
+    const what = `~/${file.path} is a tunnel service the board didn't write (${file.name}, ${tunnel.program}, ${state}) on the board's ports (${clashes.join(", ")})`;
+    const remove = `remove it (this stops it and moves its file to ~/${REPLACED_DIR}/): ${removeCommand(file, os)}`;
+    // The board's own tunnel services that forward these ports: then the
+    // hand-made one is in the way, or a leftover, never one to restart.
+    const board = boards.filter((b) => portsOf(b).some((p) => clashes.includes(p)));
+    if (board.length > 0) {
+      const names = board.map((b) => b.name).join(", ");
+      if (isRunning(health)) {
+        add(
+          "warning",
+          `${what}, which the board's tunnel ${names} forwards too: while both run, one of them can't listen; ${remove}; or let board setup (board nodes add for a worker) replace it`,
+        );
+      } else {
+        add(
+          "warning",
+          `${what}: a leftover file, not needed, as the board's tunnel ${names} forwards these ports now; don't start it again (it would take the port from the board's), ${remove}`,
+        );
+      }
+    } else if (isRunning(health)) {
+      add(
+        "warning",
+        `${what}${
+          tunnel.program === "autossh"
+            ? "; autossh waits longer and longer between tries after a failure, so after sleep or a network outage it can stay down for long"
+            : ""
+        }; if it is stuck, restart it: ${restartCommand(file, os)}; ${REPLACE}`,
+      );
+    } else if (health === "failing") {
+      add(
+        "problem",
+        `${what}, keeps failing; see why: ${logCommand(file, os)}; restart it: ${restartCommand(file, os)}; ${REPLACE}`,
+      );
+    } else {
+      // Stopped by hand, or never loaded: most likely a leftover, unless it
+      // is how this machine reaches the engine (the checks below say).
+      add(
+        "warning",
+        `${what}, isn't running; if the engine doesn't answer below and this is how this machine reaches it, start it: ${restartCommand(file, os)}, or let ${REPLACE_BY}; otherwise it is a leftover file: ${remove}`,
+      );
     }
   }
 }
+
+const REPLACE_BY = "board setup (or board nodes add for a worker) replace it";
+const REPLACE =
+  "board setup (or board nodes add for a worker) replaces it with a tunnel service that comes back by itself 10 s after it ends";
 
 async function readOptional(path: string): Promise<string | undefined> {
   try {
