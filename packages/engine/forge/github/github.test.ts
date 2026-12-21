@@ -681,6 +681,49 @@ describe("board doctor's check of the App (§8.6)", () => {
     ]);
   });
 
+  test("a linked project needs Issues on its sync repository, and Projects for status = project (§14.1)", async () => {
+    github.install({ id: 7, account: "example", permissions: { ...ALL, issues: "read" } });
+    github.repo("example/dash", { rules: { main: [{ type: "pull_request" }] } });
+    const linked = project("dash", "git@github.com:example/dash.git", {
+      sync: { status: "project", project: "https://github.com/orgs/example/projects/1" },
+    });
+    const sync = (await check([linked])).filter((c) => c.message.includes("issue sync"));
+    expect(sync).toEqual([
+      {
+        level: "problem",
+        message:
+          "example/dash (dash, issue sync): the board's GitHub App lacks Issues (read and write), Projects (read and write): give them in the App's settings (Permissions and events), then accept the new permissions on the installation (example)",
+        projects: ["dash"],
+      },
+    ]);
+    github.uninstall(7);
+    github.install({ id: 8, account: "example", permissions: { ...ALL, issues: "write" } });
+    const fine = project("dash", "git@github.com:example/dash.git", { sync: {} });
+    expect((await check([fine])).filter((c) => c.message.includes("issue sync"))).toEqual([
+      {
+        level: "ok",
+        message:
+          "example/dash (dash, issue sync): the board's GitHub App has what the issue sync needs",
+        projects: ["dash"],
+      },
+    ]);
+    configured = false;
+    expect(await check([fine])).toEqual([
+      {
+        level: "warning",
+        message:
+          "[github] isn't set, so dash close tickets without a pull request: set up the board's GitHub App (docs/github-app.md)",
+        projects: ["dash"],
+      },
+      {
+        level: "problem",
+        message:
+          "[github] isn't set, so the issue sync of dash can't work: set up the board's GitHub App (docs/github-app.md)",
+        projects: ["dash"],
+      },
+    ]);
+  });
+
   test("a missing permission is a problem naming it; optional ones are warnings saying what is lost", async () => {
     github.install({
       id: 7,

@@ -21,7 +21,12 @@ import {
   type TicketBase,
 } from "@herdr-board/core";
 import { ApiError, badRequest } from "../api/errors.ts";
-import { describePermission, grants, type Permission } from "../forge/github/app.ts";
+import {
+  describePermission,
+  grants,
+  ISSUES_PERMISSION,
+  PROJECTS_PERMISSION,
+} from "../forge/github/app.ts";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import { GitHubIssues, type OrgProject } from "../forge/github/issues.ts";
 import { projectGitHubRepo, repoName } from "../forge/github/remote.ts";
@@ -43,21 +48,6 @@ import { InvalidSyncRecordError, SyncRecords } from "./records.ts";
 /** The first wait before a failed step is tried again, and the longest (§14.6, §8.5). */
 export const RETRY_FIRST_MS = 60_000;
 export const RETRY_MAX_MS = 6 * 3_600_000;
-
-/** What the sync needs on the repository (§14.1). */
-export const ISSUES_PERMISSION: Permission = {
-  name: "issues",
-  label: "Issues",
-  level: "write",
-  why: "the issue sync",
-};
-/** And on the organization, under `status = "project"`. */
-export const PROJECTS_PERMISSION: Permission = {
-  name: "organization_projects",
-  label: "Projects",
-  level: "write",
-  why: 'the issue sync\'s status = "project"',
-};
 
 export type SyncState = "off" | "linking" | "idle" | "syncing" | "waiting" | "failing";
 

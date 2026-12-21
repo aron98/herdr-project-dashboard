@@ -61,6 +61,22 @@ export const OPTIONAL_PERMISSIONS: readonly Permission[] = [
   },
 ];
 
+/** What the issue sync needs on a linked repository (§14.1). */
+export const ISSUES_PERMISSION: Permission = {
+  name: "issues",
+  label: "Issues",
+  level: "write",
+  why: "the issue sync",
+};
+
+/** And on the organization, under `[sync] status = "project"` (§14.3). */
+export const PROJECTS_PERMISSION: Permission = {
+  name: "organization_projects",
+  label: "Projects",
+  level: "write",
+  why: 'the issue sync\'s status = "project"',
+};
+
 export interface Permission {
   /** GitHub's name, as in an installation's `permissions`. */
   name: string;
