@@ -1,0 +1,292 @@
+/**
+ * Data folder migrations (§4.6): the data folder records its data format in
+ * `data-format` at its root (§5.1). At start-up, before the store loads
+ * anything, the engine brings an older data folder to the newest format it
+ * understands, one step at a time, with a commit before and after each step,
+ * and refuses a data folder of a newer format than it understands.
+ */
+import { copyFile, readdir, readFile, rename, rm } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
+import { writeFileAtomic } from "./atomic.ts";
+import { commitStaged, git, stageAll } from "./git.ts";
+import { isNotFound } from "./keys.ts";
+import { DATA_FORMAT_FILE, type DataFolder, LOCK_FILE } from "./layout.ts";
+
+/** A data folder without `data-format` is format 1: every one made before §4.6. */
+export const FIRST_DATA_FORMAT = 1;
+
+/** What a migration step can do besides rewriting the folder's files. */
+export interface MigrationContext {
+  folder: DataFolder;
+  /**
+   * Copies `runtime/<path>` (relative to `runtime/`, `/` separators) to
+   * `runtime/<path>.before-format-<from>` before the step changes it, since
+   * git doesn't keep `runtime/` (§4.6). A file that doesn't exist is skipped.
+   */
+  keepRuntimeFile(path: string): Promise<void>;
+}
+
+/** One step: from format `from` to `from + 1`. */
+export interface Migration {
+  from: number;
+  /** What the step does, for its commit messages and errors. */
+  name: string;
+  run(context: MigrationContext): Promise<void>;
+}
+
+/**
+ * The engine's migrations, in order. Format 2 only starts recording the
+ * format: its step changes nothing else, and so exercises the path on every
+ * data folder made before it.
+ */
+export const MIGRATIONS: readonly Migration[] = [
+  { from: 1, name: "record the data format", run: async () => {} },
+];
+
+/** The newest data format this engine understands. */
+export const DATA_FORMAT: number = FIRST_DATA_FORMAT + MIGRATIONS.length;
+
+/** The steps and the newest format they reach; tests pass their own. */
+export interface DataFormatOptions {
+  migrations: readonly Migration[];
+  /** The newest format understood: the last step's `from + 1`, or 1 without steps. */
+  newest: number;
+}
+
+export const ENGINE_DATA_FORMAT: DataFormatOptions = {
+  migrations: MIGRATIONS,
+  newest: DATA_FORMAT,
+};
+
+/** What the start-up check did. */
+export interface MigrationResult {
+  /** The format the data folder was at. */
+  from: number;
+  /** The format it is at now. */
+  to: number;
+  /** The commit made before the first step, when a step ran (to roll back to, §4.6). */
+  before?: string;
+  /** The `runtime/` copies the steps made, relative to the data folder. */
+  kept: string[];
+  /** A new data folder got `data-format` written, for the caller to commit. */
+  created?: true;
+}
+
+/** The engine can't start on this data folder; the message says why and what to do. */
+export class DataFormatError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DataFormatError";
+  }
+}
+
+/** The subject of the commit made before a step; {@link newerFormatError} looks for it. */
+export function beforeStepSubject(from: number): string {
+  return `Before data format step ${from} to ${from + 1}`;
+}
+
+function stepCommitMessage(step: Migration, before: boolean): string {
+  const subject = before
+    ? `${beforeStepSubject(step.from)}: ${step.name}`
+    : `Data format step ${step.from} to ${step.from + 1}: ${step.name}`;
+  return `${subject}\n\n${DATA_FORMAT_FILE}: system\n`;
+}
+
+/** Reads `data-format`: its format, or `undefined` when the file is missing. */
+export async function readDataFormat(folder: DataFolder): Promise<number | undefined> {
+  let text: string;
+  try {
+    text = await readFile(folder.dataFormat, "utf8");
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
+  }
+  const trimmed = text.trim();
+  if (!/^[1-9][0-9]*$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
+    throw new DataFormatError(
+      `${folder.dataFormat}: not a data format (a positive integer): ${JSON.stringify(trimmed)}`,
+    );
+  }
+  return Number(trimmed);
+}
+
+export async function writeDataFormat(folder: DataFolder, format: number): Promise<void> {
+  await writeFileAtomic(folder.dataFormat, `${format}\n`);
+}
+
+/**
+ * Brings the data folder to `options.newest` (§4.6). The folder must be a
+ * git repository whose `.gitignore` keeps `runtime/` out, and the caller
+ * holds the engine lock.
+ *
+ * - A new data folder (no `data-format`, no commit) gets the
+ *   newest format written; the caller commits it with the rest.
+ * - An older one is migrated step by step, each after a commit that names
+ *   it, each committed itself. A step that fails puts the folder back at the
+ *   commit before it and throws {@link DataFormatError}; the steps before it
+ *   stay.
+ * - A newer one is refused with {@link DataFormatError}.
+ */
+export async function migrateDataFolder(
+  folder: DataFolder,
+  options: DataFormatOptions = ENGINE_DATA_FORMAT,
+): Promise<MigrationResult> {
+  const recorded = await readDataFormat(folder);
+  if (recorded === undefined && (await isNewFolder(folder))) {
+    await writeDataFormat(folder, options.newest);
+    return { from: options.newest, to: options.newest, kept: [], created: true };
+  }
+  const from = recorded ?? FIRST_DATA_FORMAT;
+  if (from > options.newest) throw await newerFormatError(folder, from, options.newest);
+
+  const result: MigrationResult = { from, to: from, kept: [] };
+  for (let format = from; format < options.newest; format++) {
+    const step = options.migrations.find((m) => m.from === format);
+    if (!step) {
+      throw new DataFormatError(
+        `the engine has no migration from data format ${format} to ${format + 1}`,
+      );
+    }
+    const before = await commitAll(folder, stepCommitMessage(step, true));
+    result.before ??= before;
+    const runtimeBefore = new Set(await runtimeFiles(folder));
+    const kept: string[] = [];
+    try {
+      await step.run({
+        folder,
+        keepRuntimeFile: async (path) => {
+          const source = join(folder.runtime, ...path.split("/"));
+          const copy = `${source}.before-format-${step.from}`;
+          try {
+            await copyFile(source, copy);
+          } catch (error) {
+            if (isNotFound(error)) return;
+            throw error;
+          }
+          kept.push(relative(folder.root, copy).split(sep).join("/"));
+        },
+      });
+      await writeDataFormat(folder, step.from + 1);
+      await commitAll(folder, stepCommitMessage(step, false));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      try {
+        await restore(folder, before, runtimeBefore, kept);
+      } catch (restoreError) {
+        const why = restoreError instanceof Error ? restoreError.message : String(restoreError);
+        throw new DataFormatError(
+          `data format step ${step.from} to ${step.from + 1} (${step.name}) failed: ${reason}; ` +
+            `putting the data folder back at commit ${before} failed too: ${why}`,
+        );
+      }
+      throw new DataFormatError(
+        `data format step ${step.from} to ${step.from + 1} (${step.name}) failed: ${reason}; ` +
+          `the data folder ${folder.root} is back at commit ${before}, at data format ${step.from}`,
+      );
+    }
+    result.kept.push(...kept);
+    result.to = step.from + 1;
+  }
+  return result;
+}
+
+/**
+ * No `data-format` and no commit: a folder the engine just made, or files
+ * put there by hand or by a tool before any engine ran on them. An engine
+ * that ran commits what it found (§5.6), so a folder of an older format has
+ * history.
+ */
+async function isNewFolder(folder: DataFolder): Promise<boolean> {
+  try {
+    await git(folder.root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** Stages everything and commits it, even when nothing changed; returns the commit. */
+async function commitAll(folder: DataFolder, message: string): Promise<string> {
+  await stageAll(folder.root);
+  await commitStaged(folder.root, message, { allowEmpty: true });
+  return (await git(folder.root, ["rev-parse", "HEAD"])).trim();
+}
+
+/**
+ * Puts the folder back at `commit` after a failed step: tracked files as
+ * committed, files the step created removed, `runtime/` files the step
+ * changed back from their copies and the ones it created removed.
+ */
+async function restore(
+  folder: DataFolder,
+  commit: string,
+  runtimeBefore: ReadonlySet<string>,
+  kept: readonly string[],
+): Promise<void> {
+  await git(folder.root, ["reset", "--quiet", "--hard", commit]);
+  // Everything was committed before the step, so untracked files are its own.
+  const created = await git(folder.root, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  for (const path of created.split("\0").filter((p) => p !== "")) {
+    await rm(join(folder.root, ...path.split("/")), { force: true });
+  }
+  for (const copy of kept) {
+    const path = join(folder.root, ...copy.split("/"));
+    await rename(path, path.replace(/\.before-format-\d+$/, ""));
+  }
+  for (const path of await runtimeFiles(folder)) {
+    if (!runtimeBefore.has(path)) await rm(path, { force: true });
+  }
+}
+
+/** Every file under `runtime/` (absolute paths) but the engine lock. */
+async function runtimeFiles(folder: DataFolder, dir: string = folder.runtime): Promise<string[]> {
+  let entries: { name: string; isDirectory(): boolean }[];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (isNotFound(error)) return [];
+    throw error;
+  }
+  const files: string[] = [];
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...(await runtimeFiles(folder, path)));
+    else if (path !== join(folder.runtime, LOCK_FILE)) files.push(path);
+  }
+  return files;
+}
+
+/**
+ * The refusal of a newer data folder (§4.6): its format, the newest this
+ * engine understands, and the two ways on, naming the commit made before
+ * the first step this engine doesn't know when the history has it.
+ */
+async function newerFormatError(
+  folder: DataFolder,
+  format: number,
+  newest: number,
+): Promise<DataFormatError> {
+  let commit = "";
+  try {
+    commit = (
+      await git(folder.root, [
+        "log",
+        "-1",
+        "--format=%H",
+        "--fixed-strings",
+        `--grep=${beforeStepSubject(newest)}:`,
+      ])
+    ).trim();
+  } catch {
+    // No history to name a commit from.
+  }
+  const restoreHint = commit
+    ? `restore the data folder to the commit before the migration, ${commit} ` +
+      `(git -C ${folder.root} reset --hard ${commit}; changes made since are lost)`
+    : `restore the data folder to a commit made before its migration to data format ${newest + 1}`;
+  return new DataFormatError(
+    `the data folder ${folder.root} is at data format ${format}, but this engine understands ` +
+      `data formats up to ${newest}; it doesn't downgrade a data folder. Run a newer engine, ` +
+      `or ${restoreHint}`,
+  );
+}

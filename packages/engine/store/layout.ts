@@ -6,6 +6,8 @@ export const RUNTIME_DIR = "runtime";
 export const PROJECTS_DIR = "projects";
 export const LOCK_FILE = "engine.lock";
 export const GITIGNORE = ".gitignore";
+/** The data format's version, an integer (§4.6). */
+export const DATA_FORMAT_FILE = "data-format";
 /** Run records (§7), one JSON object per line. */
 export const RUNS_FILE = "runs.jsonl";
 /** Inbox notices and dismissals (§11). */
@@ -72,6 +74,9 @@ export class DataFolder {
   }
   get scheduleRuns(): string {
     return join(this.root, RUNTIME_DIR, SCHEDULE_RUNS_FILE);
+  }
+  get dataFormat(): string {
+    return join(this.root, DATA_FORMAT_FILE);
   }
   get gitignore(): string {
     return join(this.root, GITIGNORE);

@@ -49,6 +49,7 @@ import { type Author, History } from "./commits.ts";
 import { enteredTimes, type StatusChange, statusHistory } from "./history.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
 import {
+  DATA_FORMAT_FILE,
   DataFolder,
   DRAFTS_DIR,
   GITIGNORE_LINES,
@@ -69,6 +70,12 @@ import {
   type StoreProblem,
 } from "./load.ts";
 import { acquireEngineLock, type EngineLock } from "./lock.ts";
+import {
+  DATA_FORMAT,
+  type DataFormatOptions,
+  type MigrationResult,
+  migrateDataFolder,
+} from "./migrate.ts";
 import {
   byTicketAndNumber,
   DECISION_FILE,
@@ -115,6 +122,8 @@ export interface StoreOptions extends LoadOptions {
   onRemapped?: ((store: Store, now: Date) => void | Promise<void>) | undefined;
   /** The clock for moves the store makes by itself (after hand edits); the real one by default. */
   now?: (() => Date) | undefined;
+  /** The data format's migrations (§4.6); the engine's own by default. Tests pass their own. */
+  dataFormat?: DataFormatOptions | undefined;
 }
 
 const DEFAULT_COMMIT_INTERVAL = "30s";
@@ -339,6 +348,9 @@ export class Store {
       if (await ensureGitignore(folder)) {
         history.record({ path: ".gitignore", author: "system" });
       }
+      // Before anything is read: the files may change format (§4.6).
+      const migration = await migrateDataFolder(folder, options.dataFormat);
+      if (migration.created) history.record({ path: DATA_FORMAT_FILE, author: "system" });
       const { projects, problems } = await loadProjects(folder, options);
       const report = (p: StoreProblem) => problems.push(p);
       const entered = await loadEnteredFile(folder, report);
@@ -354,6 +366,7 @@ export class Store {
       });
       const inbox = await loadInboxFile(folder, report);
       store = new Store(folder, lock, history, projects, records, runs, inbox, options, entered);
+      store.migration = migration;
       for (const p of problems) store.addProblem(p);
       for (const loaded of projects.values()) store.learn(loaded.texts);
       // Commit whatever changed while the engine wasn't running, as `manual`.
@@ -393,6 +406,12 @@ export class Store {
   get dataDir(): string {
     return this.folder.root;
   }
+
+  /**
+   * What the start-up check of the data format did (§4.6): the format the
+   * folder was at and is at now, and the commit before the first step if one ran.
+   */
+  migration: MigrationResult = { from: DATA_FORMAT, to: DATA_FORMAT, kept: [] };
 
   /** The global config (§12.1) in use: the one the store was opened with, or the last applied. */
   get global(): GlobalConfig | undefined {
