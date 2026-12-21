@@ -28,7 +28,7 @@ import { prepareCheckout } from "../dispatch/checkout.ts";
 import { submitReview } from "../dispatch/review.ts";
 import { planRework } from "../dispatch/rework.ts";
 import { submitRun } from "../dispatch/submit.ts";
-import { NodesService } from "../nodes/service.ts";
+import { NodesService, READINESS_CHECK } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { ExecResult } from "../runtime/types.ts";
 import { Store } from "../store/store.ts";
@@ -165,6 +165,9 @@ async function openStore(
   store = await Store.open({ dataDir, ...(global ? { global } : {}), watch: false });
   const topology = Topology.fromConfig(global ?? GLOBAL());
   runtime = new FakeRuntime({ topology }).onExec(async (_node, argv, options) => {
+    // The node readiness check (§4.3) isn't run on this machine, whose PATH
+    // may lack `board`: the fake runtime answers it as a ready worker.
+    if (argv[3] === READINESS_CHECK) return {};
     // The App's push goes to GitHub's HTTPS address: here, to the bare repository.
     if (
       argv[0] === "git" &&
