@@ -312,6 +312,7 @@
  * @property {Partial<Record<Id, Account>>} [accounts]
  * @property {Pool} [pool]
  * @property {Tiers} [tiers]
+ * @property {UpdateConfig} [update]
  */
 
 /**
@@ -324,6 +325,8 @@
  * @property {string} version
  * @property {number} [contract]
  * @property {number} [min_contract]
+ * @property {number} [data_format]
+ * @property {UpdateHealth} [update]
  * @property {DateTime} started_at
  * @property {"unknown" | "checked"} node_reachability
  * @property {DateTime | null} nodes_checked_at
@@ -355,20 +358,21 @@
  * @typedef {object} InboxItem
  * @property {string} id
  * @property {InboxKind} kind
- * @property {Id} project
+ * @property {Id | null} project
  * @property {TicketKey | null} ticket
  * @property {string | null} [run]
  * @property {RunKind | null} [run_kind]
  * @property {StateCategory | null} [state_category]
  * @property {string | null} [draft]
  * @property {Id | null} [schedule]
+ * @property {string | null} [version]
  * @property {string} [reason]
  * @property {DateTime} since
  * @property {number} rank
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "update_available" | "update_failed" | "update_done"} InboxKind
  */
 
 /**
@@ -893,6 +897,24 @@
  */
 
 /**
+ * @typedef {object} UpdateConfig
+ * @property {"stable" | "off"} [channel]
+ * @property {Duration} [interval]
+ * @property {string} [source]
+ */
+
+/**
+ * @typedef {object} UpdateHealth
+ * @property {"stable" | "off"} channel
+ * @property {boolean} can_switch
+ * @property {"idle" | "checking" | "downloading" | "ready" | "blocked" | "switching"} state
+ * @property {string | null} available
+ * @property {string | null} previous
+ * @property {Array<string>} failed
+ * @property {{ result: "updated" | "rolled_back" | "refused"; from: string; to: string; at: DateTime; reason: string | null } | null} last
+ */
+
+/**
  * @typedef {"pass" | "reject"} Verdict
  */
 
@@ -1031,6 +1053,10 @@ export const CONFIG_DEFAULTS = deepFreeze({
   "keep_worktrees": "7d",
   "cleanup": {
     "terminals": "at_close"
+  },
+  "update": {
+    "channel": "off",
+    "interval": "6h"
   }
 });
 export const CONTRACT_HEADER = "Board-Contract";
@@ -1069,7 +1095,10 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "draft": 50,
   "triage": 40,
   "schedule_skipped": 10,
-  "auto_done": 5
+  "auto_done": 5,
+  "update_failed": 30,
+  "update_available": 10,
+  "update_done": 1
 });
 export const DEFAULT_PERMISSION_SET = "default";
 export const DEFAULT_PRIORITY = 3;
@@ -1348,7 +1377,10 @@ export const DEFAULT_WORKFLOW = deepFreeze({
 export const DISMISSIBLE_INBOX_KINDS = deepFreeze([
   "auto_done",
   "schedule_skipped",
-  "state_removed"
+  "state_removed",
+  "update_available",
+  "update_failed",
+  "update_done"
 ]);
 export const DURATION_PATTERN = /^[1-9][0-9]*(ms|s|m|h|d|w)$/;
 export const EFFECTS = deepFreeze([
@@ -1430,7 +1462,10 @@ export const INBOX_KINDS = deepFreeze([
   "draft",
   "triage",
   "schedule_skipped",
-  "auto_done"
+  "auto_done",
+  "update_available",
+  "update_failed",
+  "update_done"
 ]);
 export const INTEGRATE_MODES = deepFreeze([
   "pr",
@@ -1443,6 +1478,7 @@ export const MERGE_METHODS = deepFreeze([
   "merge",
   "rebase"
 ]);
+export const MIN_UPDATE_INTERVAL = "1h";
 export const MODEL_FAMILY_POLICIES = deepFreeze([
   "any",
   "different"
@@ -2003,6 +2039,33 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.update_available",
+    "file": "global",
+    "type": "number",
+    "default": 10,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.update_failed",
+    "file": "global",
+    "type": "number",
+    "default": 30,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.update_done",
+    "file": "global",
+    "type": "number",
+    "default": 1,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "slug",
     "file": "project",
     "type": "id",
@@ -2308,9 +2371,19 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "agent_stopped",
   "review_exhausted",
   "due",
-  "pr_closed"
+  "pr_closed",
+  "update_failed"
 ]);
 export const UNKNOWN_PERMISSION_SET = "unknown permission set";
+export const UPDATE_CHANNELS = deepFreeze([
+  "stable",
+  "off"
+]);
+export const UPDATE_INBOX_KINDS = deepFreeze([
+  "update_available",
+  "update_failed",
+  "update_done"
+]);
 export const VERDICTS = deepFreeze([
   "pass",
   "reject"

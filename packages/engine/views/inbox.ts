@@ -8,13 +8,18 @@ import {
   type InboxInput,
   type InboxItem,
   type InboxProject,
+  type InboxUpdate,
   pruneInbox,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
 import { effectiveSettings, inboxWeightSettings } from "./settings.ts";
 
 /** The core's inbox input for every loaded project. */
-export function inboxInput(store: Store, now: Date): InboxInput {
+export function inboxInput(
+  store: Store,
+  now: Date,
+  updates: readonly InboxUpdate[] = [],
+): InboxInput {
   const runs = store.runs();
   const projects: InboxProject[] = store.projects().map((project) => {
     const settings = effectiveSettings(store, project);
@@ -37,6 +42,7 @@ export function inboxInput(store: Store, now: Date): InboxInput {
     projects,
     notices,
     dismissed,
+    updates,
     weights: inboxWeightSettings(store),
     now,
   };
@@ -48,9 +54,16 @@ export type InboxEntry = InboxItem & {
   title: string | null;
 };
 
-/** The open inbox items across projects, ranked (§11). */
-export function inboxItems(store: Store, now: Date): InboxItem[] {
-  return deriveInbox(inboxInput(store, now));
+/**
+ * The open inbox items across projects, ranked (§11), with the engine's
+ * open update items (§4.6) when given.
+ */
+export function inboxItems(
+  store: Store,
+  now: Date,
+  updates: readonly InboxUpdate[] = [],
+): InboxItem[] {
+  return deriveInbox(inboxInput(store, now, updates));
 }
 
 /** {@link inboxItems} with titles, for the API. */
@@ -59,6 +72,7 @@ export function inboxEntries(items: readonly InboxItem[], store: Store): InboxEn
 }
 
 function titleOf(item: InboxItem, store: Store): string | null {
+  if (item.project === null) return null;
   if (item.ticket !== null) return store.ticket(item.project, item.ticket)?.title ?? null;
   if (item.draft != null) {
     const draft = store.drafts(item.project).find((d) => d.id === item.draft);

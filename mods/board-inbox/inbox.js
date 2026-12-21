@@ -32,6 +32,9 @@ export const GLYPHS = Object.freeze(
     due: "⏰",
     schedule_skipped: "⏲",
     auto_done: "✓",
+    update_available: "⬆",
+    update_failed: "⚠",
+    update_done: "✓",
   }),
 );
 
@@ -52,6 +55,9 @@ const WHY = Object.freeze(
     due: "due soon",
     schedule_skipped: "a scheduled run was skipped",
     auto_done: "closed without human review",
+    update_available: "a newer release is available",
+    update_failed: "an update failed",
+    update_done: "updated",
   }),
 );
 
@@ -123,7 +129,8 @@ export function tone(kind) {
     kind === "agent_blocked" ||
     kind === "agent_stopped" ||
     kind === "integration_failed" ||
-    kind === "pr_failed"
+    kind === "pr_failed" ||
+    kind === "update_failed"
   ) {
     return "blocked";
   }

@@ -95,7 +95,24 @@ describe("toastFor", () => {
       "DASH-41: the review rounds ran out",
       "DASH-41: due soon",
       "DASH-41: its pull request was closed without merging",
+      "DASH-41: an update check failed",
     ]);
+  });
+
+  test("says which update failed, for the engine's own items (§4.6)", () => {
+    const update = {
+      ...item("update_failed", { reason: "v0.14.0 was refused (checksum): …" }),
+      project: null,
+      ticket: null,
+      version: "0.14.0",
+      title: null,
+    };
+    expect(toastFor(update)).toMatchObject({
+      title: "board-engine: the update to v0.14.0 failed",
+      body: "v0.14.0 was refused (checksum): …",
+      level: "warning",
+      action: { name: "tab.new", args: { name: "Inbox", mod: "board-inbox", props: {} } },
+    });
   });
 
   test("uses the engine's reason where it says more", () => {

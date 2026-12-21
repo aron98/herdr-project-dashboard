@@ -40,6 +40,7 @@ import {
   type InboxKind,
   type InboxNotice,
   TOAST_INBOX_KINDS,
+  type UpdateInboxKind,
 } from "../model/inbox.ts";
 import { isLaterRun } from "../model/latest-run.ts";
 import type { Review } from "../model/review.ts";
@@ -96,9 +97,23 @@ export interface InboxInput {
   notices?: readonly InboxNotice[] | undefined;
   /** Dismissals from `runtime/inbox.json`. */
   dismissed?: readonly InboxDismissal[] | undefined;
+  /**
+   * The engine's open update items (§4.6), which have no project; the engine
+   * keeps them and their dismissals itself, so these are already open.
+   */
+  updates?: readonly InboxUpdate[] | undefined;
   /** `[inbox.weights]` (§11); kinds left out keep their default weight. */
   weights?: Partial<Record<InboxKind, number | undefined>> | undefined;
   now: Date;
+}
+
+/** An open update item (§4.6), as the engine keeps it. */
+export interface InboxUpdate {
+  id: string;
+  kind: UpdateInboxKind;
+  version: string | null;
+  reason?: string | undefined;
+  since: string;
 }
 
 /** An item before ranking, with what ranking needs. */
@@ -155,6 +170,22 @@ function candidates(input: InboxInput): Candidate[] {
     for (const c of projectCandidates(project, notices, input.now)) {
       if (!byId.has(c.item.id)) byId.set(c.item.id, c);
     }
+  }
+  for (const update of input.updates ?? []) {
+    if (byId.has(update.id)) continue;
+    byId.set(update.id, {
+      item: {
+        id: update.id,
+        kind: update.kind,
+        project: null,
+        ticket: null,
+        version: update.version,
+        ...(update.reason !== undefined && { reason: update.reason }),
+        since: update.since,
+      },
+      unblock: 0,
+      since: Date.parse(update.since),
+    });
   }
   return [...byId.values()];
 }

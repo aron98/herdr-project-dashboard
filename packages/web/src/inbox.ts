@@ -26,6 +26,9 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   due: "⏰",
   schedule_skipped: "⏲",
   auto_done: "✓",
+  update_available: "⬆",
+  update_failed: "⚠",
+  update_done: "✓",
 };
 
 /** Why an item is here, when the engine gives no reason of its own. */
@@ -44,6 +47,9 @@ const WHY: Readonly<Record<InboxKind, string>> = {
   due: "due soon",
   schedule_skipped: "a scheduled run was skipped",
   auto_done: "closed without human review",
+  update_available: "a newer release is available",
+  update_failed: "an update failed",
+  update_done: "updated",
 };
 
 /** Only informational kinds can be dismissed (§3.1); as the core's `DISMISSIBLE_INBOX_KINDS`. */
@@ -51,6 +57,9 @@ export const DISMISSIBLE_KINDS: readonly InboxKind[] = [
   "auto_done",
   "schedule_skipped",
   "state_removed",
+  "update_available",
+  "update_failed",
+  "update_done",
 ];
 
 /** New items of these kinds are announced (§3.2); as the core's `TOAST_INBOX_KINDS`. */
@@ -61,6 +70,7 @@ export const NOTIFY_KINDS: readonly InboxKind[] = [
   "review_exhausted",
   "due",
   "pr_closed",
+  "update_failed",
 ];
 
 export function isDismissible(kind: InboxKind): boolean {
@@ -73,7 +83,8 @@ export function tone(kind: InboxKind): "blocked" | "needs" | "info" {
     kind === "agent_blocked" ||
     kind === "agent_stopped" ||
     kind === "integration_failed" ||
-    kind === "pr_failed"
+    kind === "pr_failed" ||
+    kind === "update_failed"
   ) {
     return "blocked";
   }
@@ -99,9 +110,16 @@ export function age(since: string, now: Date): string {
   return `${Math.floor(days / 7)}w`;
 }
 
-/** What an item is about: the ticket's key, else the project's draft or planning run. */
+/** What the engine's own update items (§4.6) are about: they have no project. */
+export const ENGINE_SUBJECT = "board-engine";
+
+/**
+ * What an item is about: the ticket's key, else the project's draft or
+ * planning run, else the engine (its update items).
+ */
 export function subject(item: InboxItem): string {
   if (item.ticket !== null) return item.ticket;
+  if (item.project === null) return ENGINE_SUBJECT;
   if (item.draft != null) return `${item.project} draft`;
   if (item.run != null) return `${item.project} planning`;
   return item.project;
@@ -160,11 +178,15 @@ export function noticeFor(item: InboxEntry): Notice {
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
+    update_failed:
+      item.version != null
+        ? `${who}: the update to v${item.version} failed`
+        : `${who}: an update check failed`,
   };
   return {
     id: item.id,
     title: titles[item.kind] ?? `${who}: ${why(item)}`,
-    body: item.title,
+    body: item.title ?? (item.project === null ? (item.reason ?? null) : null),
     level: item.kind === "human_review" || item.kind === "due" ? "info" : "warning",
     href: openPath(item),
   };
