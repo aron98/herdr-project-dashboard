@@ -16,7 +16,13 @@
  * the app. Copied into each mod's `lib/` by `mods/build.ts`.
  */
 
-import { CLIENT_CONFIG_KEYS, ENGINE_URL_PATTERN } from "./contract.js";
+import {
+  BOARD_CONTRACT,
+  CLIENT_CONFIG_KEYS,
+  CONTRACT_HEADER,
+  CONTRACT_MISMATCH,
+  ENGINE_URL_PATTERN,
+} from "./contract.js";
 
 /**
  * @typedef {object} ClientIo
@@ -54,10 +60,11 @@ import { CLIENT_CONFIG_KEYS, ENGINE_URL_PATTERN } from "./contract.js";
  * @property {number} [wsRetryAfterPolls] Long polls between attempts to go back to the WebSocket.
  * @property {number[]} [backoffMs] Waits after successive failures; the last one repeats.
  * @property {number} [reconnectMs] Wait before reconnecting after a WebSocket that worked closes.
+ * @property {number} [mismatchCheckMs] How often a mismatched client checks the engine again.
  */
 
 /**
- * @typedef {"starting" | "live" | "disconnected" | "offline" | "unauthorized" | "unconfigured" | "stopped"} ClientStatus
+ * @typedef {"starting" | "live" | "disconnected" | "offline" | "unauthorized" | "unconfigured" | "mismatched" | "stopped"} ClientStatus
  *
  * - `starting`: no answer from the engine yet.
  * - `live`: following the change feed.
@@ -65,7 +72,19 @@ import { CLIENT_CONFIG_KEYS, ENGINE_URL_PATTERN } from "./contract.js";
  * - `offline`: the engine can't be reached (or answered with an error); retrying.
  * - `unauthorized`: the engine refused the token; reading it again and retrying.
  * - `unconfigured`: `client.toml` or the token file is missing or wrong; retrying.
+ * - `mismatched`: the engine speaks another contract than the mods (§4.6,
+ *   {@link ClientState.skew}); the client stops calling it and only reads
+ *   `/v1/health` now and then, to go on once the engine or the mods are updated.
  * - `stopped`: {@link BoardClient.stop} was called.
+ */
+
+/**
+ * @typedef {object} ContractSkew Which side is older when the engine and the mods don't share a contract (§4.6).
+ * @property {"mods_old" | "engine_old"} side
+ * @property {string} version The engine's version.
+ * @property {number} contract The newest contract the engine serves.
+ * @property {number} min_contract The oldest.
+ * @property {number} mods_contract The mods' own: {@link BOARD_CONTRACT}.
  */
 
 /**
@@ -76,6 +95,7 @@ import { CLIENT_CONFIG_KEYS, ENGINE_URL_PATTERN } from "./contract.js";
  * @property {string | null} url The engine's base URL, once known.
  * @property {string | null} cursor The change feed's cursor.
  * @property {import("./contract.js").Change[]} recentChanges The latest changes, oldest first (at most 20).
+ * @property {ContractSkew | null} skew Set while `mismatched`.
  */
 
 /**
@@ -87,6 +107,8 @@ import { CLIENT_CONFIG_KEYS, ENGINE_URL_PATTERN } from "./contract.js";
 const DEFAULT_BACKOFF_MS = [1000, 2000, 5000, 10_000, 30_000];
 const DEFAULT_WS_RETRY_AFTER_POLLS = 10;
 const DEFAULT_RECONNECT_MS = 1000;
+/** How often a mismatched client asks `/v1/health` whether the engine changed. */
+const DEFAULT_MISMATCH_CHECK_MS = 60_000;
 const RECENT = 20;
 
 /** An error answer from the API (§13.3), or a failure to reach it. */
@@ -319,6 +341,7 @@ export class BoardClient {
       url: null,
       cursor: null,
       recentChanges: [],
+      skew: null,
     };
     /** @type {{ url: string; token: string } | null} */
     this.config = null;
@@ -357,7 +380,11 @@ export class BoardClient {
   async request(method, path, body) {
     const config = this.config ?? (await this.configure());
     /** @type {Record<string, string>} */
-    const headers = { Authorization: `Bearer ${config.token}`, Accept: "application/json" };
+    const headers = {
+      Authorization: `Bearer ${config.token}`,
+      Accept: "application/json",
+      [CONTRACT_HEADER]: String(BOARD_CONTRACT),
+    };
     /** @type {{ method: string; headers: Record<string, string>; body?: string }} */
     const init = { method, headers };
     if (body !== undefined) {
@@ -410,11 +437,25 @@ export class BoardClient {
     const backoff = this.options.backoffMs ?? DEFAULT_BACKOFF_MS;
     const wsRetry = this.options.wsRetryAfterPolls ?? DEFAULT_WS_RETRY_AFTER_POLLS;
     const reconnect = this.options.reconnectMs ?? DEFAULT_RECONNECT_MS;
+    const mismatchCheck = this.options.mismatchCheckMs ?? DEFAULT_MISMATCH_CHECK_MS;
     let failures = 0;
     let pollsUntilWs = 0;
     while (!this.stopped) {
       try {
         await this.configure();
+        if (this.state.status === "mismatched") {
+          // Only /v1/health, which every contract may read (§4.6).
+          const skew = contractSkewOf(await this.get("/v1/health"));
+          if (skew !== null) {
+            this.mismatched(skew);
+            runner.notify();
+            await runner.sleep(mismatchCheck);
+            continue;
+          }
+          this.state.skew = null;
+          this.state.status = "starting";
+          pollsUntilWs = 0;
+        }
         if (pollsUntilWs === 0) {
           const followed = await this.followWebSocket(runner, () => {
             failures = 0;
@@ -434,6 +475,14 @@ export class BoardClient {
         pollsUntilWs -= 1;
       } catch (error) {
         if (this.stopped) break;
+        const skew = mismatchSkew(error);
+        if (skew !== null) {
+          this.mismatched(skew);
+          runner.notify();
+          failures = 0;
+          await runner.sleep(mismatchCheck);
+          continue;
+        }
         this.fail(error);
         pollsUntilWs = 0; // after a failure, try the WebSocket first again
         runner.notify();
@@ -473,7 +522,7 @@ export class BoardClient {
     let delivered = false;
     try {
       /** @type {import("./contract.js").FeedHello} */
-      const hello = { token: config.token };
+      const hello = { token: config.token, contract: BOARD_CONTRACT };
       if (this.state.cursor) hello.since = this.state.cursor;
       await socket.write(JSON.stringify(hello));
       while (!this.stopped) {
@@ -536,6 +585,7 @@ export class BoardClient {
     this.state.status = "live";
     this.state.transport = transport;
     this.state.error = null;
+    this.state.skew = null;
     this.state.cursor = batch.cursor;
     if (batch.changes.length > 0) {
       this.state.recentChanges = [...this.state.recentChanges, ...batch.changes].slice(-RECENT);
@@ -550,6 +600,18 @@ export class BoardClient {
     }
   }
 
+  /**
+   * The engine speaks another contract: stop following it (§4.6).
+   *
+   * @param {ContractSkew} skew
+   */
+  mismatched(skew) {
+    this.state.status = "mismatched";
+    this.state.transport = null;
+    this.state.skew = skew;
+    this.state.error = skewMessage(skew);
+  }
+
   /** @param {unknown} error */
   fail(error) {
     this.state.transport = null;
@@ -559,6 +621,65 @@ export class BoardClient {
       this.state.status = "unauthorized";
     } else this.state.status = "offline";
   }
+}
+
+// ── The version contract (§4.6) ───────────────────────────────────────────────
+
+/**
+ * The skew between the mods and an engine of contracts `min`…`max`, or null
+ * when the engine serves the mods' contract.
+ *
+ * @param {string} version
+ * @param {number} max
+ * @param {number} min
+ * @returns {ContractSkew | null}
+ */
+function skewAgainst(version, max, min) {
+  const base = { version, contract: max, min_contract: min, mods_contract: BOARD_CONTRACT };
+  if (BOARD_CONTRACT < min) return { side: "mods_old", ...base };
+  if (BOARD_CONTRACT > max) return { side: "engine_old", ...base };
+  return null;
+}
+
+/**
+ * The skew an engine's `/v1/health` shows, or null. An engine from before
+ * the contract reports none: it speaks contract 1.
+ *
+ * @param {unknown} health
+ * @returns {ContractSkew | null}
+ */
+export function contractSkewOf(health) {
+  const h =
+    /** @type {{ version?: unknown; contract?: unknown; min_contract?: unknown } | null} */ (
+      health
+    );
+  const max = typeof h?.contract === "number" ? h.contract : 1;
+  const min = typeof h?.min_contract === "number" ? h.min_contract : max;
+  return skewAgainst(typeof h?.version === "string" ? h.version : "?", max, min);
+}
+
+/**
+ * The skew a `contract_mismatch` refusal names, or null for any other error.
+ *
+ * @param {unknown} error
+ * @returns {ContractSkew | null}
+ */
+export function mismatchSkew(error) {
+  if (!(error instanceof BoardApiError) || error.code !== CONTRACT_MISMATCH) return null;
+  const d = error.details ?? {};
+  if (typeof d.contract !== "number" || typeof d.min_contract !== "number") return null;
+  return skewAgainst(typeof d.version === "string" ? d.version : "?", d.contract, d.min_contract);
+}
+
+/**
+ * What the mods say about a skew: which side is older and what to run.
+ *
+ * @param {ContractSkew} skew
+ */
+export function skewMessage(skew) {
+  return skew.side === "mods_old"
+    ? `the board mods are too old for the engine (${skew.version}); run: board mods install`
+    : `the engine (${skew.version}) is older than the board mods; run: board engine update`;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

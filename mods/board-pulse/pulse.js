@@ -102,8 +102,9 @@ export const BADGE_UNKNOWN = "?";
 
 /**
  * The Dock badge (§3.1): the open inbox items, or null to clear it. While
- * the engine is unreachable, refuses the token or isn't set up, a count seen
- * earlier may be stale, so the badge shows `?` instead. During a short
+ * the engine is unreachable, refuses the token, isn't set up or speaks
+ * another contract, a count seen earlier may be stale, so the badge shows
+ * `?` instead. During a short
  * reconnect (`disconnected`) the last count stays.
  *
  * @param {Pulse | undefined} pulse
@@ -111,7 +112,12 @@ export const BADGE_UNKNOWN = "?";
  * @returns {string | null}
  */
 export function badgeText(pulse, status) {
-  if (status === "offline" || status === "unauthorized" || status === "unconfigured") {
+  if (
+    status === "offline" ||
+    status === "unauthorized" ||
+    status === "unconfigured" ||
+    status === "mismatched"
+  ) {
     return BADGE_UNKNOWN;
   }
   if (status === "stopped") return null;
@@ -158,7 +164,8 @@ export function inboxOverlay(project) {
 
 /**
  * The header's line about the engine (§12.4: the mods say when it can't be
- * reached), or null when all is well.
+ * reached; §4.6: when it or the mods are too old for the other, and what to
+ * run), or null when all is well.
  *
  * @param {import("./lib/board-client.js").ClientState} state
  * @param {boolean} loaded Whether the pulse has loaded at least once.
@@ -181,6 +188,11 @@ export function engineNote(state, loaded) {
       return "Board engine refused the token";
     case "unconfigured":
       return "Board engine not set up";
+    case "mismatched":
+      if (state.skew === null) return "Board engine and mods don't match";
+      return state.skew.side === "mods_old"
+        ? `Board mods too old for engine ${state.skew.version}: run board mods install`
+        : `Board engine ${state.skew.version} older than the mods: run board engine update`;
     case "stopped":
       return "Stopped";
   }
