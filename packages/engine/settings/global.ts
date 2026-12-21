@@ -12,7 +12,9 @@
  * - Every change, through the API (`human`) or by hand (`manual`), is
  *   committed as a copy at `config/config.toml` in the data folder.
  * - A hand edit that makes the file invalid, or that takes away a profile a
- *   project's workflow needs, is reported, and the settings in use stay.
+ *   project's workflow needs or a permission set a project pre-approves
+ *   (or makes one unusable for it, §7.12), is reported, and the settings in
+ *   use stay.
  * - When `config.toml` is a symbolic link, the file it names is looked at
  *   every second too: an edit there raises no event in the config folder.
  */
@@ -245,12 +247,26 @@ export class GlobalSettings {
           workflow,
         );
       }
+      const permissions = newProblems(
+        store.permissionProblemsWith(this.config),
+        store.permissionProblemsWith(next),
+      );
+      if (permissions.length > 0) {
+        throw new StoreValidationError(
+          "invalid_settings",
+          "a project's permission sets can't be used with this change",
+          permissions,
+        );
+      }
       this.checkNodesInUse(next);
       checkConfirmed("global", this.config, next, request.confirm);
       const before = this.text ?? "";
       const { text, rewritten } = editTomlReport(before, next as Record<string, unknown>);
       const changes = settingChanges("global", current, next as Record<string, unknown>);
-      const warnings = rewritten ? [rewrittenWarning(CONFIG_FILE)] : [];
+      const warnings = [
+        ...newProblems(store.permissionWarnings(this.config), store.permissionWarnings(next)),
+        ...(rewritten ? [rewrittenWarning(CONFIG_FILE)] : []),
+      ];
       if (request.dryRun) {
         // The version stays the file's: nothing was written.
         return {
@@ -310,10 +326,16 @@ export class GlobalSettings {
     // A field here would be the workflow's, not this file's: the message names
     // the project and the profile.
     const { store } = this.options;
-    const workflow = newProblems(
-      store.workflowProblemsWith(this.config),
-      store.workflowProblemsWith(parsed.value),
-    );
+    const workflow = [
+      ...newProblems(
+        store.workflowProblemsWith(this.config),
+        store.workflowProblemsWith(parsed.value),
+      ),
+      ...newProblems(
+        store.permissionProblemsWith(this.config),
+        store.permissionProblemsWith(parsed.value),
+      ),
+    ];
     if (workflow.length > 0) {
       this.invalid = workflow.map((p) => ({ path: this.file, message: p.message }));
       store.changes.record({ kind: "settings" });

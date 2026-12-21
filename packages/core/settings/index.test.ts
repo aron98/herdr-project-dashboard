@@ -20,6 +20,16 @@ describe("SETTINGS", () => {
     expect(SETTINGS.filter((s) => s.elevated).map((s) => s.setting)).toEqual([
       "allow_public_bind",
       "agents.<name>.sandbox",
+      "permissions.<name>",
+      "permissions.<name>.description",
+      "permissions.<name>.read",
+      "permissions.<name>.write",
+      "permissions.<name>.network",
+      "permissions.<name>.skills",
+      "permissions.<name>.secrets",
+      "permissions.<name>.git_push",
+      "permissions.<name>.requires",
+      "permissions.approved",
     ]);
   });
 
@@ -85,6 +95,31 @@ describe("settingChanges", () => {
   });
 });
 
+describe("settingChanges of permission sets", () => {
+  test("a set is one setting, for runs that start after the change", () => {
+    expect(
+      settingChanges(
+        "global",
+        { permissions: { mail: { skills: ["mail"] } } },
+        { permissions: { mail: { skills: ["mail"], secrets: ["team-mail"] } } },
+      ),
+    ).toEqual([
+      {
+        setting: "permissions.mail",
+        from: { skills: ["mail"] },
+        to: { skills: ["mail"], secrets: ["team-mail"] },
+        takes_effect: "new_runs",
+      },
+    ]);
+    expect(
+      settingChanges("project", {}, { permissions: { approved: ["mail"] } }).map((c) => [
+        c.setting,
+        c.takes_effect,
+      ]),
+    ).toEqual([["permissions.approved", "new_runs"]]);
+  });
+});
+
 describe("elevatedChanges", () => {
   const none = { argv: ["claude"] };
   const omac = { argv: ["claude"], sandbox: "omac" as const, task: "send" as const };
@@ -108,6 +143,37 @@ describe("elevatedChanges", () => {
         { agents: { implementer: { argv: ["other"] } } },
       ),
     ).toEqual([]);
+  });
+
+  test("any change to a permission set, default included, needs confirmation (§12.5)", () => {
+    const registries = { network: ["registry.npmjs.org"] };
+    expect(elevatedChanges("global", {}, { permissions: { registries } })).toEqual([
+      "permissions.registries",
+    ]);
+    expect(
+      elevatedChanges(
+        "global",
+        { permissions: { registries, default: { network: ["a.example"] } } },
+        { permissions: { registries: { ...registries, description: "Install" } } },
+      ),
+    ).toEqual(["permissions.registries", "permissions.default"]);
+    expect(
+      elevatedChanges("global", { permissions: { registries } }, { permissions: { registries } }),
+    ).toEqual([]);
+  });
+
+  test("a project's pre-approved sets need confirmation when they change", () => {
+    expect(elevatedChanges("project", {}, { permissions: { approved: ["registries"] } })).toEqual([
+      "permissions.approved",
+    ]);
+    expect(
+      elevatedChanges(
+        "project",
+        { permissions: { approved: ["registries"] } },
+        { permissions: { approved: ["registries"] } },
+      ),
+    ).toEqual([]);
+    expect(elevatedChanges("project", {}, { permissions: { approved: [] } })).toEqual([]);
   });
 
   test("adding a profile counts when its sandbox is none", () => {

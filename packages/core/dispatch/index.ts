@@ -25,6 +25,13 @@ export type ReadinessContext = Omit<
 > & {
   /** A ticket's latest review round, for review guards; none when left out. */
   reviewOf?: ((key: string) => TransitionContext["review"]) | undefined;
+  /**
+   * Why a ticket's sets keep it from running (§7.1 rule 5, §7.12): a set
+   * the config doesn't define, or one that needs the person's sign-off;
+   * `undefined` when its sets allow it. Every ticket's sets allow it when
+   * left out.
+   */
+  permissionWait?: ((ticket: Ticket) => string | undefined) | undefined;
 };
 
 export type Readiness =
@@ -34,8 +41,8 @@ export type Readiness =
 /**
  * Whether `ticket` is ready for an implementation run (§7.1): a leaf ticket,
  * with a transition to an `active` state that allows the `agent` actor and
- * whose guards hold (except `capacity`), not `agent: never`, and without an
- * unfinished run. `tickets` are all of the project's tickets, `runs` at least
+ * whose guards hold (except `capacity`), not `agent: never`, without an
+ * unfinished run, and with every set it asks for pre-approved or granted. `tickets` are all of the project's tickets, `runs` at least
  * the ticket's.
  */
 export function readiness(
@@ -70,6 +77,8 @@ function readinessIn(ticket: Ticket, index: TicketIndex, context: ReadinessConte
   if (index.parents.has(ticket.key)) return { ready: false, reason: "it has child tickets" };
   if (ticket.agent === "never") return { ready: false, reason: "it is set to agent: never" };
   if (index.busy.has(ticket.key)) return { ready: false, reason: "it has an unfinished run" };
+  const sets = context.permissionWait?.(ticket);
+  if (sets !== undefined) return { ready: false, reason: sets };
   const statusOf = (key: string) => index.byKey.get(key)?.status;
   const review = context.reviewOf?.(ticket.key);
   const reasons: string[] = [];

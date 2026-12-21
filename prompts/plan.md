@@ -66,6 +66,12 @@ so here in the terminal at once, and wait, instead of starting.
    - `priority`: 1 (highest) to 4; 3 when left out.
    - `checked`: `false` to propose a ticket the person must tick before it is
      created; `true` when left out.
+   - `permissions`: permission sets the ticket's work needs beyond what every
+     run gets, such as network access or a skill, each
+     `{ "set": "<name>", "reason": "<why>" }`. Leave it out unless the
+     request names a set: only sets the board's configuration defines are
+     accepted. You ask for them; the person signs them off before the
+     ticket's run starts.
    - `children`: tickets under this one. A story sits under an epic; a task
      or a bug under a story or an epic; an epic under nothing.
 

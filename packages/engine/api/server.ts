@@ -67,6 +67,7 @@ import {
 import { forgeRoutes } from "./forges.ts";
 import { healthRoutes } from "./health.ts";
 import { nodesRoutes } from "./nodes.ts";
+import { permissionRoutes } from "./permissions.ts";
 import { readRoutes } from "./read.ts";
 import { type Caller, type Match, Router } from "./router.ts";
 import { runRoutes } from "./runs.ts";
@@ -238,6 +239,7 @@ export function apiRouter(context: ApiContext): Router {
   runRoutes(router, context);
   attachRoutes(router);
   draftRoutes(router, context);
+  permissionRoutes(router, context);
   return router;
 }
 

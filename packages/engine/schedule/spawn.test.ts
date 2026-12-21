@@ -61,4 +61,18 @@ describe("scheduledTicket", () => {
       updated: "2026-12-07T05:00:03.000Z",
     });
   });
+
+  test("the template's permission sets are asked for by the schedule (§7.12)", () => {
+    const schedule: Schedule = {
+      id: "weekly-deps",
+      cron: "0 6 * * 1",
+      spawn_into: "refined",
+      template: { type: "task", title: "Deps", permissions: ["registries"] },
+      body: "",
+    };
+    const made = scheduledTicket(schedule, "D-9", "2026-12-07", new Date("2026-12-07T05:00:03Z"));
+    expect(TicketSchema.parse(made).permissions).toEqual([
+      { set: "registries", by: "schedule:weekly-deps" },
+    ]);
+  });
 });

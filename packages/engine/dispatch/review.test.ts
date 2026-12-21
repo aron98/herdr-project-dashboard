@@ -142,6 +142,12 @@ describe("review runs (§8.2)", () => {
     });
     expect(runtime.callsOf("start")[0]?.node).toBe("big-box");
     expect(store.ticket("dash", "DASH-1")?.status).toBe("agent_review");
+    // Review runs are read-only, whatever the ticket asks for (§7.12).
+    expect(reviewRuns()[0]?.permissions).toEqual({
+      sets: ["readonly"],
+      pre_approved: [],
+      enforced: false,
+    });
 
     // Later passes start no second one, even once it has ended.
     await d.pass();
@@ -542,6 +548,11 @@ describe("rework runs (§8.3)", () => {
     await store.updateTicket("dash", "DASH-2", (t) => ({ ...t, agent: "never" }), "human");
     expect(await dispatcher(fakeRuntime()).pass()).toEqual([]);
   });
+
+  // M16.3: planRework doesn't ask permissionWait yet, so a ticket that asks
+  // for a set needing sign-off gets its rework run without it. §7.12 says it
+  // waits for the person's sign-off, as a new run does (§7.1 rule 5).
+  test.todo("a rework run waits for the sign-off of a set its ticket asks for (§7.12, M16.3)");
 });
 
 describe("the review loop end to end (plan M6 flowchart)", () => {

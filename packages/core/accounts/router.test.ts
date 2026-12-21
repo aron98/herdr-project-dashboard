@@ -765,8 +765,11 @@ describe("validation and the router (property)", () => {
       }),
       { numRuns: 4000 },
     );
-    // The property says something: enough generated configs are valid.
-    expect(valid).toBeGreaterThan(400);
-    expect(different).toBeGreaterThan(100);
+    // The property says something: enough generated configs are valid. Over
+    // 300 seeds, valid averaged 526 (fewest 451) and different 116 (fewest
+    // 80), so the bounds sit well below what any seed gives: 100 for
+    // different failed about one run in thirty.
+    expect(valid).toBeGreaterThan(350);
+    expect(different).toBeGreaterThan(50);
   });
 });
