@@ -4779,7 +4779,7 @@ cause is resolved:
 | `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
-| `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a ticket, giving the earliest reset and how many wait | Something waits for an account |
+| `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a project or ticket (`project: null`), giving the earliest reset (`until`) and what waits (`waiting`: each one's project, ticket and title, run kind, whether it waits for a hand-off and of which run, its reset and since when) | Something waits for an account |
 | `elevation` | A ticket that would be ready, or whose rework run would start, but for permission sets that need sign-off; or a run that ended asking for more (§7.12) | The ticket still asks for a set that needs sign-off and isn't approved for its next run, and it isn't `agent: never` |
 | `sync_conflict` | A field of a linked ticket changed on both sides, waiting (§14.5) | A field of the ticket still waits |
 
@@ -5419,7 +5419,9 @@ them as the person would (§14).
     dismissed, a notice raised or pruned), `{ seq, at, kind: "settings" }`
     when `config.toml` changes (§12.5) and `{ seq, at, kind: "nodes" }` when
     a node check starts or ends (§4.3), so every open view shows
-    `check_pending`; `{ seq, at, kind: "chat", project, id }` when a chat
+    `check_pending`; `{ seq, at, kind: "accounts" }` when an account's
+    usage-limit mark is set or cleared (§7.11); `{ seq, at, kind: "chat",
+    project, id }` when a chat
     or its messages change (§9.3); more kinds come with later
     milestones) and the view reloads it. Edits
     made by hand (§5.6) reach the feed like the engine's own changes.
