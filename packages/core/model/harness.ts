@@ -105,8 +105,8 @@ export function profileProblems(profile: HarnessProfile): ProfileProblem[] {
   return [...problems, ...valueProblems(harness, model, effort)];
 }
 
-/** omac-herdr's rules for the values (its SPEC §4.1 step 5a). */
-function valueProblems(
+/** omac-herdr's rules for a harness's `model` and `effort` (its SPEC §4.1 step 5a). */
+export function valueProblems(
   harness: Harness,
   model: string | undefined,
   effort: string | undefined,

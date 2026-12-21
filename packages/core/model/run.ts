@@ -1,5 +1,6 @@
 /** Agent runs (§5.3, §7.6, §7.8), recorded in `runtime/runs.jsonl`. */
 import { z } from "zod";
+import { TierSchema } from "./accounts.ts";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
 
 /** Implementation (§7), review (§8) and planning (§9.1) runs. */
@@ -61,6 +62,14 @@ export const RunSchema = z
      */
     base: z.string().min(1).optional(),
     head: z.string().min(1).optional(),
+    /**
+     * With an account pool (§7.11): the account the run uses, the model and
+     * effort it runs, and its tier.
+     */
+    account: IdSchema.optional(),
+    model: z.string().min(1).optional(),
+    effort: z.string().min(1).optional(),
+    tier: TierSchema.optional(),
     /**
      * An implementation run's expected head (§7.5, §8.5): the head of
      * `board/<KEY>` on the remote that its preparation fetched and took in,

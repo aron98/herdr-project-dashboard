@@ -9,6 +9,7 @@ import type { NodesResponse } from "../nodes/service.ts";
 import type { TerminalInfo } from "../runtime/types.ts";
 import { runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
+import { AccountsExhaustedError, requireAccount, routingRecord } from "./accounts.ts";
 import { preparePlanCheckout } from "./checkout.ts";
 import { capacityFor, placeTicket } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
@@ -19,6 +20,7 @@ import {
   newCredential,
   newRunId,
   nodeAliases,
+  routedEnv,
   runEnv,
   runLabels,
   type StartRunOptions,
@@ -33,8 +35,8 @@ export const PLANNER_PROFILE = "planner";
 export class PlanError extends Error {
   override readonly name = "PlanError";
   constructor(
-    /** `node_unavailable` (503) or `at_capacity` (409). */
-    readonly code: "node_unavailable" | "at_capacity",
+    /** `node_unavailable` (503), `at_capacity` (409) or `accounts_exhausted` (409, §7.11). */
+    readonly code: "node_unavailable" | "at_capacity" | "accounts_exhausted",
     message: string,
     readonly details: Record<string, unknown> = {},
   ) {
@@ -68,7 +70,10 @@ export function planRequirements(store: Store, project: Project): string[] {
  *    `node_unavailable`;
  * 2. checks the project's `max_agents`, which planning runs count against,
  *    and the node's (§7.4), else a {@link PlanError} `at_capacity`;
- * 3. records the run (`starting`) with its prompt and a new run token;
+ * 3. routes it to an account of the pool (§7.11), if there is one, at the
+ *    tier `strong`, else a {@link PlanError} `accounts_exhausted`; records
+ *    the run (`starting`) with its prompt, a new run token, and its
+ *    account, model, effort and tier;
  * 4. prepares its worktree with `.board/request.md` and renders the task;
  * 5. starts the profile's command there, with the run's labels and
  *    environment, and delivers the task (§7.6).
@@ -103,7 +108,26 @@ export async function startPlanRun(
       node: node.name,
     });
   }
-  const credential = newCredential(resolveProfile(PLANNER_PROFILE, store.global, project)?.sandbox);
+  const resolved = resolveProfile(PLANNER_PROFILE, store.global, project);
+  let routing: ReturnType<typeof requireAccount>;
+  try {
+    routing =
+      resolved &&
+      requireAccount(store, project, {
+        kind: "plan",
+        ticket: null,
+        profile: resolved,
+        now: now(),
+        marks: options.accountMarks?.(),
+      });
+  } catch (error) {
+    if (!(error instanceof AccountsExhaustedError)) throw error;
+    throw new PlanError("accounts_exhausted", `can't start a planning run: ${error.message}`, {
+      project: project.slug,
+      ...(error.until !== undefined ? { until: error.until } : {}),
+    });
+  }
+  const credential = newCredential(resolved?.sandbox);
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -117,6 +141,7 @@ export async function startPlanRun(
       branch: null,
       state: "starting",
       prompt,
+      ...routingRecord(routing),
       started_at: now().toISOString(),
       ended_at: null,
     },
@@ -126,7 +151,7 @@ export async function startPlanRun(
     // A loopback engine URL fails a run on a worker (§7.6), as for implementation runs.
     const engineUrl =
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
-    const profile = resolveProfile(PLANNER_PROFILE, store.global, project);
+    const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${PLANNER_PROFILE}`);
     const task = await renderTask(
       profile,
@@ -150,7 +175,7 @@ export async function startPlanRun(
       {
         cwd: checkout.worktree,
         labels: runLabels(run),
-        env: runEnv(run, credential, engineUrl, node),
+        env: await routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
       },
     );
     run = await store.updateRun(run.id, (current) => ({
