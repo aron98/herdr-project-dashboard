@@ -211,7 +211,6 @@ export type ForgeProblem = z.infer<typeof ForgeProblemSchema>;
 export const HEALTH_STATUSES = ["ok", "degraded"] as const;
 export const NODE_REACHABILITIES = ["unknown", "checked"] as const;
 
-/** `GET /v1/health`. `ok` with no problems, `degraded` otherwise; the engine runs either way. */
 /** `GET /v1/health`'s `update` (§4.6, §13.3). */
 export const UpdateHealthSchema = z.strictObject({
   channel: z.enum(["stable", "off"]),
@@ -237,6 +236,7 @@ export const UpdateHealthSchema = z.strictObject({
 });
 export type UpdateHealth = z.infer<typeof UpdateHealthSchema>;
 
+/** `GET /v1/health`. `ok` with no problems, `degraded` otherwise; the engine runs either way. */
 export const HealthSchema = z.strictObject({
   status: z.enum(HEALTH_STATUSES),
   version: z.string().min(1),

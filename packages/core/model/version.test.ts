@@ -6,6 +6,7 @@ import {
   engineVersionLine,
   healthContract,
   parseContractHeader,
+  parseEngineVersionLine,
   parseVersionLine,
   versionLine,
   versionOfOutput,
@@ -63,6 +64,25 @@ describe("the version contract (§4.6)", () => {
     expect(parseVersionLine("")).toBeUndefined();
     expect(parseVersionLine("0.13.1 contract x")).toBeUndefined();
     expect(parseVersionLine("0.13.1 contract 3-2")).toBeUndefined();
+  });
+
+  test("an update's --version line needs every part (Trust step 4)", () => {
+    const line = engineVersionLine("0.14.0", { contract: 3, min_contract: 2 }, 4);
+    const parsed = { version: "0.14.0", contract: 3, min_contract: 2, data_format: 4 };
+    expect(parseEngineVersionLine(line)).toEqual(parsed);
+    expect(parseEngineVersionLine(`${line} more 1`)).toEqual(parsed);
+    for (const bad of [
+      "",
+      "0.14.0",
+      "0.14.0 contract 2-3",
+      "0.14.0 data-format 4",
+      "0.14.0 contract 2 data-format 4",
+      "0.14.0 contract 3-2 data-format 4",
+      "0.14.0 contract 2-3 data-format 0",
+      "0.14.0 contract 2-3 data-format 4x",
+    ]) {
+      expect(parseEngineVersionLine(bad)).toBeUndefined();
+    }
   });
 
   test("the version of a binary's output", () => {

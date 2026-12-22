@@ -1,19 +1,23 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { UpdateConfig } from "@herdr-board/core";
 import { FakeReleaseServer, fakeEngineBinary } from "../../../test/fake-release/release-server.ts";
+import type { ReleaseFetch } from "./fetch.ts";
 import { makeTestKey, signMinisign } from "./minisign.test-helpers.ts";
 import {
   downloadPath,
   FAILED_CHECKS_FOR_ITEM,
+  runVersion,
   type SwitchAbility,
   switchAbility,
   UPDATE_RULES_ENV,
+  UpdateCheckFailedError,
   UpdateRefusedError,
   UpdateService,
   type UpdateServiceOptions,
+  UpdateStoppedError,
 } from "./service.ts";
 
 const PLATFORM = "linux-x64";
@@ -176,6 +180,21 @@ describe("the update check (spec §4.6)", () => {
     expect(service.health().failed).toEqual(["0.14.0"]);
   });
 
+  test.each([
+    ["no contract range or data format", "0.14.0"],
+    ["no data format", "0.14.0 contract 1-1"],
+    ["no contract range", "0.14.0 data-format 1"],
+    ["one contract, not a range", "0.14.0 contract 1 data-format 1"],
+    ["a range that ends before it begins", "0.14.0 contract 2-1 data-format 1"],
+  ])("refuses a binary that prints %s (Trust step 4)", async (_what, line) => {
+    server.release("0.14.0", { [ASSET]: fakeEngineBinary("0.14.0", line) });
+    const service = await open();
+    expect(await service.check()).toMatchObject({ reason: "version_try", would_install: false });
+    expect(service.readyBinary()).toBeUndefined();
+    expect(service.health().failed).toEqual(["0.14.0"]);
+    expect(service.items()[0]?.kind).toBe("update_failed");
+  });
+
   test("refuses a SHA256SUMS larger than 64 KB", async () => {
     publish();
     server.replace("0.14.0", "SHA256SUMS", "x".repeat(64 * 1024 + 1));
@@ -221,6 +240,19 @@ describe("the update check (spec §4.6)", () => {
     const service = await open({ config: () => ({ source: server.source }) });
     expect((await service.check()).reason).toBe("channel_off");
     expect(binaryDownloads()).toEqual([]);
+  });
+
+  test("channel off on an engine that can't switch doesn't promise board engine update", async () => {
+    publish();
+    const service = await open({
+      channel: "off",
+      canSwitch: { ok: false, reason: "do it by hand" },
+    });
+    const result = await service.check();
+    expect(result.reason).toBe("channel_off");
+    expect(result.message).toContain("do it by hand");
+    expect(service.items()[0]?.reason).toContain("do it by hand");
+    expect(service.items()[0]?.reason).not.toContain("board engine update");
   });
 
   test("an engine that can't switch says so and doesn't download", async () => {
@@ -337,7 +369,215 @@ describe("the update check (spec §4.6)", () => {
   });
 });
 
+/** A server that begins to answer a file and then sends nothing more, whatever the signal says. */
+function stallOn(name: string): { fetch: ReleaseFetch; stalled: Promise<void> } {
+  let reached = () => {};
+  const stalled = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  return {
+    stalled,
+    fetch: async (url, init) => {
+      if (!url.endsWith(`/${name}`)) return server.fetch(url, init);
+      reached();
+      return new Response(
+        new ReadableStream({ start: (controller) => controller.enqueue(new Uint8Array(10)) }),
+      );
+    },
+  };
+}
+
+describe("timers and deadlines", () => {
+  test("an interval longer than a timer takes (30d) doesn't check in a loop", async () => {
+    publish();
+    const service = await open({
+      config: () => ({ channel: "off", source: server.source, interval: "30d" }),
+      firstCheckMs: 1,
+    });
+    service.start();
+    await Bun.sleep(200);
+    await service.stop();
+    // One check: SHA256SUMS and its signature.
+    expect(server.requests).toHaveLength(2);
+  });
+
+  test("stop() gives up a stalled download at once, and says nothing about the release", async () => {
+    publish();
+    const { fetch, stalled } = stallOn(ASSET);
+    const service = await open({ fetch });
+    const check = service.check();
+    check.catch(() => {});
+    await stalled;
+    const before = performance.now();
+    await service.stop();
+    expect(performance.now() - before).toBeLessThan(1000);
+    await expect(check).rejects.toBeInstanceOf(UpdateStoppedError);
+    expect(service.items()).toEqual([]);
+    expect(service.health().failed).toEqual([]);
+    expect(await Bun.file(downloadPath(binDir(), "0.14.0")).exists()).toBe(false);
+    await expect(service.check()).rejects.toBeInstanceOf(UpdateStoppedError);
+  });
+
+  test("stop() doesn't wait for a binary that won't print its version, nor marks it failed", async () => {
+    publish();
+    let tried = () => {};
+    const trying = new Promise<void>((resolve) => {
+      tried = resolve;
+    });
+    const service = await open({
+      runVersion: () => {
+        tried();
+        return new Promise(() => {});
+      },
+    });
+    service.check().catch(() => {});
+    await trying;
+    await service.stop();
+    expect(service.health().failed).toEqual([]);
+  });
+
+  test("the version try is killed with its signal", async () => {
+    const path = join(home, "slow");
+    await writeFile(path, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    const abort = new AbortController();
+    const run = runVersion(path, abort.signal);
+    abort.abort();
+    await expect(run).rejects.toThrow();
+  });
+
+  test("a check past its deadline is a failed check, and the next one runs", async () => {
+    publish();
+    const { fetch } = stallOn(ASSET);
+    let slow = true;
+    const service = await open({
+      checkDeadlineMs: 50,
+      fetch: (url, init) => (slow ? fetch : server.fetch)(url, init),
+    });
+    const result = await service.check();
+    expect(result.reason).toBe("check_failed");
+    expect(result.message).toContain("took longer than");
+    expect(service.health()).toMatchObject({ state: "idle", failed: [] });
+    slow = false;
+    expect((await service.check()).would_install).toBe(true);
+  });
+});
+
+describe("errors on this machine", () => {
+  test("an unwritable bin folder is a failed check: the status shows it, three raise the item", async () => {
+    publish();
+    await mkdir(join(home, ".local"), { recursive: true });
+    await writeFile(binDir(), "a file, not a folder");
+    const service = await open();
+    const result = await service.check();
+    expect(result).toMatchObject({ reason: "check_failed", would_install: false });
+    expect(result.message).toMatch(/ENOTDIR|EEXIST/);
+    expect(service.result()).toEqual(result);
+    expect(service.health().failed).toEqual([]);
+    await service.check();
+    await service.check();
+    expect(service.items()).toEqual([
+      expect.objectContaining({ kind: "update_failed", version: null }),
+    ]);
+  });
+
+  test("an unwritable update.json loses neither the item nor the result", async () => {
+    publish();
+    await writeFile(join(home, "file"), "");
+    const log: string[] = [];
+    const service = await open({
+      channel: "off",
+      stateFile: join(home, "file", "update.json"),
+      log: (message) => log.push(message),
+    });
+    expect((await service.check()).reason).toBe("channel_off");
+    expect(service.items()).toHaveLength(1);
+    expect(log.join("\n")).toContain("can't write");
+    const id = service.items()[0]?.id as string;
+    await expect(service.dismiss(id, NOW)).rejects.toThrow();
+    expect(service.items()).toHaveLength(1);
+  });
+});
+
+describe("a later update succeeds: update_failed goes (spec §4.6)", () => {
+  async function failedThen(version: string) {
+    const service = await open();
+    for (let i = 0; i < FAILED_CHECKS_FOR_ITEM; i++) await service.check();
+    expect(service.items().map((i) => i.kind)).toEqual(["update_failed"]);
+    await service.stop();
+    return open({ version });
+  }
+
+  test("a refused release, once an engine of that version or newer runs", async () => {
+    publish();
+    server.replace("0.14.0", ASSET, "tampered");
+    expect((await failedThen("0.13.0")).items()).toHaveLength(1);
+    expect((await open({ version: "0.15.0" })).items()).toEqual([]);
+  });
+
+  test("failed checks and a refused SHA256SUMS, once a newer engine runs", async () => {
+    server.fail(FAILED_CHECKS_FOR_ITEM);
+    expect((await failedThen("0.13.0")).items()).toHaveLength(1);
+    expect((await open({ version: "0.13.1" })).items()).toEqual([]);
+    await rm(stateFile());
+    publish();
+    server.replace("0.14.0", "SHA256SUMS", "tampered");
+    expect((await failedThen("0.13.1")).items()).toEqual([]);
+  });
+
+  test("stale_release, without raising the same one again", async () => {
+    publish("0.12.0");
+    const newer = await failedThen("0.15.0");
+    expect(newer.items()).toEqual([]);
+    await newer.check();
+    expect(newer.items()).toEqual([]);
+  });
+});
+
+describe("downloads across a restart", () => {
+  test("a verified binary is verified again and kept, not downloaded again", async () => {
+    publish();
+    const first = await open();
+    await first.check();
+    await first.stop();
+    const second = await open();
+    expect(second.readyBinary()).toBeUndefined();
+    expect((await second.check()).would_install).toBe(true);
+    expect(second.readyBinary()?.version).toBe("0.14.0");
+    expect(binaryDownloads()).toHaveLength(1);
+  });
+
+  test("a leftover that isn't the release's binary is never run, and is downloaded again", async () => {
+    publish();
+    await mkdir(binDir(), { recursive: true });
+    const path = downloadPath(binDir(), "0.14.0");
+    await writeFile(path, `#!/bin/sh\ntouch ${join(home, "ran")}\n`, { mode: 0o755 });
+    const service = await open();
+    expect((await service.check()).would_install).toBe(true);
+    expect(await Bun.file(join(home, "ran")).exists()).toBe(false);
+    expect(await readFile(path, "utf8")).toBe(fakeEngineBinary("0.14.0"));
+  });
+
+  test("downloads of superseded and reached versions are deleted; other files stay", async () => {
+    await mkdir(binDir(), { recursive: true });
+    for (const v of ["0.12.0", "0.13.0", "0.13.5"]) await writeFile(downloadPath(binDir(), v), v);
+    await writeFile(join(binDir(), "board-engine"), "running");
+    publish();
+    const service = await open({ channel: "off" });
+    await service.check();
+    for (const v of ["0.12.0", "0.13.0", "0.13.5"]) {
+      expect(await Bun.file(downloadPath(binDir(), v)).exists()).toBe(false);
+    }
+    expect(await readFile(join(binDir(), "board-engine"), "utf8")).toBe("running");
+  });
+});
+
 describe("installing on request", () => {
+  test("a failed check is that, not a refused release", async () => {
+    server.fail(1);
+    const service = await open();
+    await expect(service.prepareInstall()).rejects.toBeInstanceOf(UpdateCheckFailedError);
+  });
+
   test("ignores the channel and a failed mark", async () => {
     publish();
     server.replace("0.14.0", ASSET, "bad");
@@ -388,7 +628,9 @@ describe("which engines switch by themselves", () => {
       binDir: bin,
     });
     expect(old).toMatchObject({ ok: false });
-    expect(old.ok ? "" : old.reason).toContain("board engine install --on");
+    // Nothing sets the rules until M13.4: the message says what works today.
+    expect(old.ok ? "" : old.reason).toContain("To update by hand: download board-engine-");
+    expect(old.ok ? "" : old.reason).toContain("board engine install --on <node> --bin <file>");
     expect(
       switchAbility({ version: "0.13.0", env, execPath: "/opt/board-engine", binDir: bin }).ok,
     ).toBe(false);

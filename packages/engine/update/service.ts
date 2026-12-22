@@ -13,20 +13,21 @@
  * not the data folder: it is the node's, as the binary is. Keys it doesn't
  * know are kept, for the switch's records.
  */
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   CONFIG_DEFAULTS,
   compareVersions,
   durationMs,
   type InboxUpdate,
-  parseVersionLine,
+  parseEngineVersionLine,
   type UpdateChannel,
   type UpdateConfig,
   type UpdateHealth,
   type UpdateInboxKind,
 } from "@herdr-board/core";
 import {
+  abortable,
   DEFAULT_RELEASE_SOURCE,
   fetchSmall,
   fetchToFile,
@@ -55,6 +56,10 @@ export const FAILED_CHECKS_FOR_ITEM = 3;
 export const STALE_RELEASE_MS = 90 * 86_400_000;
 /** How long the new binary has to print its version (spec §4.6, Trust step 4). */
 export const VERSION_TRY_MS = 10_000;
+/** A check, its download included, is given up after this long (spec §4.6). */
+export const CHECK_DEADLINE_MS = 30 * 60_000;
+/** The longest delay one timer takes; a longer one overflows and fires at once. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** `<os>-<arch>` as release assets name it (`linux-x64`, `darwin-arm64`). */
 export function enginePlatform(
@@ -72,6 +77,11 @@ export function engineAsset(platform: string): string {
 /** The temporary file a verified binary waits in (spec §4.6, Switching step 1). */
 export function downloadPath(binDir: string, version: string): string {
   return join(binDir, `.board-engine-${version}.download`);
+}
+
+/** The version a {@link downloadPath} file name is for, if it is one. */
+function downloadVersion(name: string): string | undefined {
+  return /^\.board-engine-(.+)\.download$/.exec(name)?.[1];
 }
 
 /** `~/.local/state/herdr-board/update.json`. */
@@ -122,6 +132,22 @@ export class UpdateRefusedError extends Error {
   }
 }
 
+/**
+ * An install on request whose check failed for a reason that says nothing
+ * about the release (the network, a full disk): a 503 `check_failed` (§13.3).
+ */
+export class UpdateCheckFailedError extends Error {
+  override name = "UpdateCheckFailedError";
+}
+
+/** A check given up, or not begun, because the engine is stopping: a 503 `unavailable`. */
+export class UpdateStoppedError extends Error {
+  override name = "UpdateStoppedError";
+  constructor() {
+    super("the engine is stopping");
+  }
+}
+
 /** A binary verified and waiting for the switch. */
 export interface ReadyBinary {
   version: string;
@@ -134,6 +160,8 @@ interface StoredItem {
   version: string | null;
   reason: string;
   since: string;
+  /** The version that ran when it was raised: a later one means an update succeeded. */
+  running?: string;
   dismissed_at?: string;
 }
 
@@ -168,11 +196,16 @@ export interface UpdateServiceOptions {
   fetch?: ReleaseFetch;
   now?: () => Date;
   /** Runs `<path> --version` and resolves with what it printed; tests replace it. */
-  runVersion?: (path: string) => Promise<string>;
-  /** Called when the update items changed (a new one, a dismissal), for the change feed. */
+  runVersion?: (path: string, signal: AbortSignal) => Promise<string>;
+  /**
+   * Called when the update items changed (a new one, a dismissal), or the
+   * newest release known, for the change feed.
+   */
   onItemsChanged?: () => void;
   /** Milliseconds before the first check; {@link FIRST_CHECK_MS} by default. */
   firstCheckMs?: number;
+  /** Milliseconds a check may take; {@link CHECK_DEADLINE_MS} by default. */
+  checkDeadlineMs?: number;
   /** Logs what goes wrong; stderr by default. */
   log?: (message: string) => void;
   /**
@@ -182,6 +215,11 @@ export interface UpdateServiceOptions {
    */
   switchTo?: (ready: ReadyBinary) => Promise<void>;
 }
+
+/** The ids of `stale_release` items begin with this, then the signed version. */
+const STALE_ID = "update_failed:stale:";
+/** The ids of items for a refused `SHA256SUMS` begin with this, then its hash and the step. */
+const SUMS_ID = "update_failed:sums:";
 
 /** The release names this engine uses from `SHA256SUMS`. */
 const SIGNED_LIMIT = MAX_SUMS_BYTES;
@@ -195,8 +233,10 @@ export class UpdateService {
   private available: string | null = null;
   private running: Promise<UpdateCheckResult> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
-  private firstTimer: ReturnType<typeof setTimeout> | undefined;
-  private intervalTimer: ReturnType<typeof setInterval> | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private stopped = false;
+  /** Ends the check under way: its deadline passed, or the engine stops. */
+  private checking: AbortController | undefined;
   private readonly platform: string;
   private readonly fetcher: ReleaseFetch;
   private readonly now: () => Date;
@@ -227,27 +267,42 @@ export class UpdateService {
 
   /** Starts the checks: the first after a minute, then every interval (spec §4.6). */
   start(): void {
-    if (this.firstTimer || this.intervalTimer) return;
-    this.firstTimer = setTimeout(() => {
-      this.firstTimer = undefined;
-      void this.check().catch((error) => this.log(`update check: ${String(error)}`));
-      this.intervalTimer = setInterval(() => {
-        void this.check().catch((error) => this.log(`update check: ${String(error)}`));
-      }, this.intervalMs());
-    }, this.options.firstCheckMs ?? FIRST_CHECK_MS);
+    if (this.timer || this.stopped) return;
+    this.checkIn(this.options.firstCheckMs ?? FIRST_CHECK_MS);
   }
 
-  /** Stops the checks and waits for one under way. */
+  /**
+   * Checks after `ms`, then every interval, with one timer at a time. A
+   * delay longer than a timer takes (24.8 days) is waited in parts.
+   */
+  private checkIn(ms: number): void {
+    const part = Math.min(ms, MAX_TIMER_MS);
+    this.timer = setTimeout(() => {
+      if (ms > part) {
+        this.checkIn(ms - part);
+        return;
+      }
+      this.checkIn(this.intervalMs());
+      this.check().catch((error) => {
+        if (!(error instanceof UpdateStoppedError)) this.log(`update check: ${String(error)}`);
+      });
+    }, part);
+  }
+
+  /**
+   * Stops the checks for good. A check under way is given up, its download
+   * with it, so the engine's stop never waits for a release server.
+   */
   async stop(): Promise<void> {
-    if (this.firstTimer) clearTimeout(this.firstTimer);
-    if (this.intervalTimer) clearInterval(this.intervalTimer);
-    this.firstTimer = undefined;
-    this.intervalTimer = undefined;
+    this.stopped = true;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.checking?.abort(new UpdateStoppedError());
     await this.running?.catch(() => {});
     await this.queue.catch(() => {});
   }
 
-  /** `[update] interval` in milliseconds, as it was when the checks started. */
+  /** `[update] interval` in milliseconds, as config.toml has it now. */
   intervalMs(): number {
     return durationMs(this.options.config()?.interval ?? CONFIG_DEFAULTS.update.interval);
   }
@@ -311,7 +366,12 @@ export class UpdateService {
       if (!item) return undefined;
       if (item.dismissed_at === undefined) {
         item.dismissed_at = at.toISOString();
-        await this.save();
+        try {
+          await this.save();
+        } catch (error) {
+          delete item.dismissed_at;
+          throw error;
+        }
         this.options.onItemsChanged?.();
       }
       return item.dismissed_at;
@@ -336,7 +396,7 @@ export class UpdateService {
    * Prepares an install on request (`POST /v1/engine/update`): checks,
    * ignoring the channel and a failed mark, and resolves with the verified
    * binary. Throws an {@link UpdateRefusedError} for what §13.3 answers
-   * with a 409.
+   * with a 409, and an {@link UpdateCheckFailedError} when the check failed.
    */
   async prepareInstall(): Promise<ReadyBinary> {
     if (!this.options.canSwitch.ok) {
@@ -358,6 +418,9 @@ export class UpdateService {
         },
       );
     }
+    if (result.reason === "check_failed") {
+      throw new UpdateCheckFailedError(`the update check failed: ${result.message}`);
+    }
     throw new UpdateRefusedError("update_refused", result.message ?? "the release doesn't verify", {
       step: result.reason,
       latest: result.latest,
@@ -374,7 +437,8 @@ export class UpdateService {
     if (!this.options.switchTo) {
       throw new UpdateRefusedError(
         "cannot_switch",
-        `v${ready.version} is verified and waits at ${ready.path}, but this engine doesn't switch binaries yet`,
+        `v${ready.version} is verified and waits at ${ready.path}, but this engine can't switch binaries by itself yet: ` +
+          `copy that file and run board engine install --on <node> --bin <the copy>`,
         { ready: ready.version },
       );
     }
@@ -395,26 +459,53 @@ export class UpdateService {
   }
 
   private async runCheck(force: boolean): Promise<UpdateCheckResult> {
+    if (this.stopped) throw new UpdateStoppedError();
+    const checking = new AbortController();
+    this.checking = checking;
+    const limit = this.options.checkDeadlineMs ?? CHECK_DEADLINE_MS;
+    const deadline = setTimeout(
+      () =>
+        checking.abort(
+          new TransientUpdateError(`the check took longer than ${Math.round(limit / 1000)} s`),
+        ),
+      limit,
+    );
     const before = this.stateValue;
     if (before !== "ready" && before !== "blocked") this.stateValue = "checking";
     const at = this.now();
+    const known = this.known();
     let result: UpdateCheckResult;
     try {
-      result = await this.checkRelease(force, at);
+      result = await this.checkRelease(force, at, checking.signal);
       this.failedChecks = 0;
     } catch (error) {
-      if (!(error instanceof TransientUpdateError)) throw error;
+      if (this.stopped) throw new UpdateStoppedError();
+      // The network, or this machine: a full disk, an unwritable folder.
+      // Either says nothing about the release, and is tried again.
       result = await this.checkFailed(error, at);
     } finally {
+      clearTimeout(deadline);
+      this.checking = undefined;
       if (this.stateValue === "checking" || this.stateValue === "downloading") {
         this.stateValue = this.ready ? "ready" : "idle";
       }
     }
     this.lastResult = result;
+    // The views name the update state even when no item changed (§4.6).
+    if (this.known() !== known) this.options.onItemsChanged?.();
     return result;
   }
 
-  private async checkRelease(force: boolean, at: Date): Promise<UpdateCheckResult> {
+  /** What the views show of the update besides its items: the newest release and the failed ones. */
+  private known(): string {
+    return JSON.stringify([this.available, this.file.failed.map((f) => f.version)]);
+  }
+
+  private async checkRelease(
+    force: boolean,
+    at: Date,
+    signal: AbortSignal,
+  ): Promise<UpdateCheckResult> {
     const source = this.source();
     const current = this.options.version;
     const base = { current, checked_at: at.toISOString() };
@@ -426,6 +517,7 @@ export class UpdateService {
         latestUrl(source, SUMS_NAME),
         SUMS_NAME,
         SIGNED_LIMIT,
+        signal,
       );
       if (!sumsBytes) {
         // No release to read yet, or a source that serves none: a failed check.
@@ -437,7 +529,7 @@ export class UpdateService {
         load: async (name) =>
           name === SUMS_NAME
             ? sums
-            : fetchSmall(this.fetcher, latestUrl(source, name), name, SIGNED_LIMIT),
+            : fetchSmall(this.fetcher, latestUrl(source, name), name, SIGNED_LIMIT, signal),
       });
     } catch (error) {
       if (!(error instanceof ReleaseError)) throw error;
@@ -446,7 +538,7 @@ export class UpdateService {
       const key = sumsBytes ? sha256Hex(sumsBytes).slice(0, 16) : "none";
       await this.raise(
         "update_failed",
-        `update_failed:sums:${key}:${error.check}`,
+        `${SUMS_ID}${key}:${error.check}`,
         null,
         `the latest release at ${source} was refused (${error.check}): ${error.message}`,
         at,
@@ -463,6 +555,7 @@ export class UpdateService {
     const latest = release.version;
     const verified = { ...base, latest, verified: true };
     await this.clearStaleBefore(latest);
+    await this.removeOldDownloads(latest);
     const stale = await this.staleSigns(release, source, at);
     const order = compareVersions(latest, current);
     if (order <= 0) {
@@ -498,14 +591,14 @@ export class UpdateService {
         "update_available",
         `update_available:v${latest}`,
         latest,
-        `v${latest} is available; the channel is off, so board engine update installs it`,
+        `v${latest} is available; ${this.offMessage(latest)}`,
         at,
       );
       return {
         ...verified,
         would_install: false,
         reason: "channel_off",
-        message: `the channel is off: board engine update installs v${latest}`,
+        message: this.offMessage(latest),
       };
     }
     if (!this.options.canSwitch.ok) {
@@ -523,11 +616,10 @@ export class UpdateService {
         message: this.options.canSwitch.reason,
       };
     }
-    if (this.ready?.version === latest) {
-      return { ...verified, would_install: true, reason: null, message: null };
-    }
     try {
-      await this.download(release, asset, source);
+      if (!(await this.keepDownloaded(release, asset, signal))) {
+        await this.download(release, asset, source, signal);
+      }
     } catch (error) {
       if (!(error instanceof ReleaseError)) throw error;
       await this.markFailed(latest, error, at);
@@ -536,16 +628,93 @@ export class UpdateService {
     return { ...verified, would_install: true, reason: null, message: null };
   }
 
+  /** What the `off` channel leaves to the person. */
+  private offMessage(latest: string): string {
+    return this.options.canSwitch.ok
+      ? `the channel is off: board engine update installs v${latest}`
+      : `the channel is off, and ${this.options.canSwitch.reason}`;
+  }
+
+  /**
+   * Whether this release's binary is already in its temporary file, from an
+   * earlier check or before a restart. It is verified again, against the
+   * `SHA256SUMS` just verified; a file that isn't it is deleted.
+   */
+  private async keepDownloaded(
+    release: VerifiedRelease,
+    asset: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const path = downloadPath(this.options.binDir, release.version);
+    const known = this.ready?.version === release.version;
+    let size: number;
+    try {
+      size = (await stat(path)).size;
+    } catch {
+      this.ready = undefined;
+      return false; // none there (or a folder the download will say it can't use)
+    }
+    try {
+      if (size > MAX_ASSET_BYTES) throw new Error(`${path} is too large`);
+      checkAsset(release, asset, new Uint8Array(await readFile(path)));
+      if (!known) {
+        await chmod(path, 0o755);
+        await this.tryVersion(path, release.version, signal);
+      }
+    } catch {
+      signal.throwIfAborted();
+      this.ready = undefined;
+      await rm(path, { force: true });
+      return false;
+    }
+    this.ready = { version: release.version, path };
+    this.stateValue = "ready";
+    return true;
+  }
+
+  /**
+   * Deletes the downloads nothing waits for: of versions this engine has
+   * reached, and of ones a newer release supersedes.
+   */
+  private async removeOldDownloads(latest: string): Promise<void> {
+    let names: string[];
+    try {
+      names = await readdir(this.options.binDir);
+    } catch {
+      return; // no such folder: nothing was downloaded
+    }
+    for (const name of names) {
+      const version = downloadVersion(name);
+      if (version === undefined) continue;
+      if (
+        compareVersions(version, this.options.version) > 0 &&
+        compareVersions(version, latest) >= 0
+      ) {
+        continue;
+      }
+      try {
+        await rm(join(this.options.binDir, name), { force: true });
+        if (this.ready?.version === version) {
+          this.ready = undefined;
+          if (this.stateValue === "ready") this.stateValue = "checking";
+        }
+      } catch (error) {
+        this.log(`board-engine: can't delete the old download ${name}: ${String(error)}`);
+      }
+    }
+  }
+
   /**
    * Downloads the release's binary to its temporary file and verifies it
    * (spec §4.6, Trust steps 3 and 4). On any failure the file is deleted.
    */
-  private async download(release: VerifiedRelease, asset: string, source: string): Promise<void> {
+  private async download(
+    release: VerifiedRelease,
+    asset: string,
+    source: string,
+    signal: AbortSignal,
+  ): Promise<void> {
     const path = downloadPath(this.options.binDir, release.version);
-    if (this.ready) {
-      await rm(this.ready.path, { force: true });
-      this.ready = undefined;
-    }
     this.stateValue = "downloading";
     await mkdir(this.options.binDir, { recursive: true });
     try {
@@ -556,6 +725,7 @@ export class UpdateService {
         MAX_ASSET_BYTES,
         path,
         0o755,
+        signal,
       );
       if (!found) {
         throw new ReleaseError(
@@ -565,7 +735,7 @@ export class UpdateService {
       }
       await chmod(path, 0o755);
       checkAsset(release, asset, new Uint8Array(await readFile(path)));
-      await this.tryVersion(path, release.version);
+      await this.tryVersion(path, release.version, signal);
     } catch (error) {
       await rm(path, { force: true });
       throw error;
@@ -575,34 +745,39 @@ export class UpdateService {
   }
 
   /** Runs the downloaded binary with `--version` (spec §4.6, Trust step 4). */
-  private async tryVersion(path: string, version: string): Promise<void> {
+  private async tryVersion(path: string, version: string, signal: AbortSignal): Promise<void> {
     let printed: string;
     try {
-      printed = await (this.options.runVersion ?? runVersion)(path);
+      printed = await abortable((this.options.runVersion ?? runVersion)(path, signal), signal);
     } catch (error) {
+      // Given up, not refused: it says nothing about the binary.
+      signal.throwIfAborted();
       throw new ReleaseError(
         "version_try",
         `${path} --version didn't run: ${error instanceof Error ? error.message : error}`,
       );
     }
     const line = printed.split("\n")[0] ?? "";
-    const parsed = parseVersionLine(line);
+    const parsed = parseEngineVersionLine(line);
     if (!parsed || parsed.version !== version) {
       throw new ReleaseError(
         "version_try",
-        `${path} --version printed ${JSON.stringify(line.trim())}, not v${version}`,
+        `${path} --version printed ${JSON.stringify(line.trim())}, ` +
+          `not "${version} contract <min>-<contract> data-format <n>"`,
       );
     }
   }
 
-  private async checkFailed(error: TransientUpdateError, at: Date): Promise<UpdateCheckResult> {
+  private async checkFailed(error: unknown, at: Date): Promise<UpdateCheckResult> {
+    const message = error instanceof Error ? error.message : String(error);
     this.failedChecks += 1;
+    this.log(`board-engine: the update check failed: ${message}`);
     if (this.failedChecks === FAILED_CHECKS_FOR_ITEM) {
       await this.raise(
         "update_failed",
         `update_failed:checks@${at.toISOString()}`,
         null,
-        `${FAILED_CHECKS_FOR_ITEM} update checks in a row failed: ${error.message}`,
+        `${FAILED_CHECKS_FOR_ITEM} update checks in a row failed: ${message}`,
         at,
       );
     }
@@ -612,7 +787,7 @@ export class UpdateService {
       verified: false,
       would_install: false,
       reason: "check_failed",
-      message: error.message,
+      message,
       checked_at: at.toISOString(),
     };
   }
@@ -640,7 +815,7 @@ export class UpdateService {
       "the source or the network is serving an old one.";
     await this.raise(
       "update_failed",
-      `update_failed:stale:v${release.version}`,
+      `${STALE_ID}v${release.version}`,
       release.version,
       message,
       at,
@@ -654,13 +829,13 @@ export class UpdateService {
     this.file.items = this.file.items.filter(
       (item) =>
         !(
-          item.id.startsWith("update_failed:stale:") &&
+          item.id.startsWith(STALE_ID) &&
           item.version !== null &&
           compareVersions(item.version, version) < 0
         ),
     );
     if (this.file.items.length !== before) {
-      await this.save();
+      await this.keep();
       this.options.onItemsChanged?.();
     }
   }
@@ -671,6 +846,7 @@ export class UpdateService {
       ...this.file.failed.filter((f) => f.version !== version),
       { version, reason, at: at.toISOString() },
     ];
+    await this.keep();
     await this.raise(
       "update_failed",
       `update_failed:v${version}:${error.check}`,
@@ -692,25 +868,50 @@ export class UpdateService {
     at: Date,
   ): Promise<void> {
     if (this.file.items.some((item) => item.id === id)) return;
-    this.file.items.push({ id, kind, version, reason, since: at.toISOString() });
-    await this.save();
+    this.file.items.push({
+      id,
+      kind,
+      version,
+      reason,
+      since: at.toISOString(),
+      running: this.options.version,
+    });
+    await this.keep();
     if (kind === "update_failed") this.log(`board-engine: ${reason}`);
     this.options.onItemsChanged?.();
   }
 
-  /** Whether an item still holds: `update_available` until an engine of that version or newer runs. */
+  /**
+   * Whether an item still holds (spec §4.6). One about a newer release goes
+   * once an engine of that version or newer runs; an `update_failed` without
+   * a version, or for a frozen source, once a later update succeeded, so a
+   * newer engine runs than the one that raised it.
+   */
   private holds(item: StoredItem): boolean {
-    if (item.kind === "update_available" && item.version !== null) {
-      return compareVersions(item.version, this.options.version) > 0;
+    const current = this.options.version;
+    if (item.version !== null && !item.id.startsWith(STALE_ID)) {
+      return item.kind === "update_done" || compareVersions(item.version, current) > 0;
     }
-    return true;
+    return item.running === undefined || compareVersions(current, item.running) <= 0;
+  }
+
+  /**
+   * Whether a resolved item's record can go: not one whose cause may be seen
+   * again unchanged (a frozen source, a refused `SHA256SUMS`), which would
+   * raise it anew.
+   */
+  private spent(item: StoredItem): boolean {
+    return !this.holds(item) && !item.id.startsWith(STALE_ID) && !item.id.startsWith(SUMS_ID);
   }
 
   private async load(): Promise<void> {
     let text: string;
     try {
       text = await readFile(this.options.stateFile, "utf8");
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.log(`board-engine: can't read ${this.options.stateFile}: ${String(error)}`);
+      }
       return;
     }
     try {
@@ -727,8 +928,20 @@ export class UpdateService {
       return;
     }
     const before = this.file.items.length;
-    this.file.items = this.file.items.filter((item) => this.holds(item));
-    if (this.file.items.length !== before) await this.save();
+    this.file.items = this.file.items.filter((item) => !this.spent(item));
+    if (this.file.items.length !== before) await this.keep();
+  }
+
+  /**
+   * Saves what a check found. A disk that can't take it mustn't lose the
+   * item with it: it stays open in memory, and the next save writes it.
+   */
+  private async keep(): Promise<void> {
+    try {
+      await this.save();
+    } catch (error) {
+      this.log(`board-engine: can't write ${this.options.stateFile}: ${String(error)}`);
+    }
   }
 
   private async save(): Promise<void> {
@@ -778,19 +991,32 @@ function isStoredItem(value: unknown): value is StoredItem {
   );
 }
 
-/** Runs `<path> --version`, with a time limit; resolves with its standard output. */
-export async function runVersion(path: string): Promise<string> {
+/**
+ * Runs `<path> --version`, with a time limit; resolves with its standard
+ * output. Killed when `signal` aborts.
+ */
+export async function runVersion(path: string, signal?: AbortSignal): Promise<string> {
   const child = Bun.spawn([path, "--version"], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    timeout: VERSION_TRY_MS,
+    killSignal: "SIGKILL",
+    ...(signal ? { signal } : {}),
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
+  // The limit covers the output too: a process it started may hold the pipes.
+  const limit = new AbortController();
+  const timer = setTimeout(() => {
+    child.kill();
+    limit.abort(new Error(`it didn't end within ${VERSION_TRY_MS / 1000} s`));
+  }, VERSION_TRY_MS);
+  const [stdout, stderr, code] = await abortable(
+    Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]),
+    limit.signal,
+  ).finally(() => clearTimeout(timer));
   if (code !== 0) {
     throw new Error(`exit code ${code}${stderr.trim() ? `: ${stderr.trim().split("\n")[0]}` : ""}`);
   }
@@ -826,7 +1052,9 @@ export function switchAbility(options: {
     return {
       ok: false,
       reason:
-        "this engine wasn't started by a start script that updates it: run board engine install --on <node> once",
+        "this engine can't switch binaries by itself yet. To update by hand: download " +
+        `${engineAsset(enginePlatform())} from the release, check it (docs/release-signing.md) and run ` +
+        "board engine install --on <node> --bin <file>",
     };
   }
   const installed = join(options.binDir, "board-engine");

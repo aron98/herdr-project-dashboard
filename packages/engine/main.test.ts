@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BOARD_CONTRACT, BOARD_MIN_CONTRACT, type Health, type InboxFile } from "@herdr-board/core";
+import { FakeReleaseServer } from "../../test/fake-release/release-server.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { CONTENT_SECURITY_POLICY } from "./api/web.ts";
@@ -314,6 +315,47 @@ describe("main", () => {
     expect(Number(await commits())).toBeGreaterThan(Number(before));
     expect(await git(dataDir, ["status", "--porcelain"])).toBe("");
     expect(await git(dataDir, ["ls-files", "projects/dash/tickets"])).toContain(`${id}.md`);
+  });
+
+  test("a stalled update download doesn't keep a stop from committing what is pending", async () => {
+    const { home: h, configDir } = await home();
+    const releases = new FakeReleaseServer();
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"\ncommit_interval = "1h"\n[update]\nchannel = "stable"\nsource = "${releases.source}"\n`,
+    );
+    await cp(FIXTURE, join(h, "data"), { recursive: true });
+    releases.release("99.0.0", { "board-engine-linux-x64": "never sent" });
+    let reached = () => {};
+    const stalled = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const engine = await startEngine(
+      withFake({
+        home: h,
+        configDir,
+        bind: "127.0.0.1:0",
+        update: {
+          canSwitch: { ok: true },
+          platform: "linux-x64",
+          keys: [releases.key.publicKey],
+          firstCheckMs: 1,
+          fetch: async (url, init) => {
+            if (!url.includes("/download/v99.0.0/")) return releases.fetch(url, init);
+            reached();
+            return new Response(new ReadableStream({}));
+          },
+        },
+      }).options,
+    );
+    await stalled;
+    const dataDir = join(h, "data");
+    await writeFile(join(dataDir, "projects/dash/notes.md"), "pending\n");
+    const stopped = engine.stop().then(() => "stopped");
+    expect(await Promise.race([stopped, Bun.sleep(3000).then(() => "still waiting")])).toBe(
+      "stopped",
+    );
+    expect(await git(dataDir, ["status", "--porcelain"])).toBe("");
   });
 
   test("an unknown argument exits with 2", async () => {

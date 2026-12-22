@@ -126,6 +126,24 @@ export function parseVersionLine(
 }
 
 /**
+ * Reads what an engine's `--version` must print for an update to it (§4.6,
+ * Trust step 4): `<version> contract <min>-<contract> data-format <n>`,
+ * every part of it. Unlike {@link parseVersionLine} it assumes nothing for a
+ * part that is missing. Words after these are a later engine's additions.
+ */
+export function parseEngineVersionLine(
+  line: string,
+): { version: string; contract: number; min_contract: number; data_format: number } | undefined {
+  const match = /^(\S+) contract ([1-9]\d*)-([1-9]\d*) data-format ([1-9]\d*)(?:\s.*)?$/.exec(
+    line.trim(),
+  );
+  if (!match) return undefined;
+  const range = { min_contract: Number(match[2]), contract: Number(match[3]) };
+  if (range.contract < range.min_contract) return undefined;
+  return { version: match[1] as string, ...range, data_format: Number(match[4]) };
+}
+
+/**
  * Compares versions by semver precedence: the dotted core numerically
  * (`0.10.0` > `0.5.0`), then a pre-release (`0.5.0-rc1`) before its release,
  * pre-releases by their dot-separated identifiers; build metadata (`+…`) is

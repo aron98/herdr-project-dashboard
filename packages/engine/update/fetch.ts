@@ -37,24 +37,56 @@ function trimSource(source: string): string {
   return source.replace(/\/+$/, "");
 }
 
-async function get(fetcher: ReleaseFetch, url: string): Promise<Response | undefined> {
+/**
+ * `work`, or a rejection with the signal's reason as soon as it aborts, even
+ * when `work` doesn't heed the signal itself (a stalled body, a child that
+ * won't end).
+ */
+export async function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  let onAbort = () => {};
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([aborted, work]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function get(
+  fetcher: ReleaseFetch,
+  url: string,
+  signal: AbortSignal | undefined,
+): Promise<Response | undefined> {
   let response: Response;
   try {
     // No headers beyond fetch's own: the human token, a run token or any
     // other credential never goes to a release server (spec §4.6).
-    response = await fetcher(url, { redirect: "follow", credentials: "omit" });
+    response = await abortable(
+      fetcher(url, { redirect: "follow", credentials: "omit", ...(signal ? { signal } : {}) }),
+      signal,
+    );
   } catch (error) {
     throw new TransientUpdateError(`${url}: ${error instanceof Error ? error.message : error}`);
   }
   if (response.status === 404) {
-    await response.body?.cancel();
+    drop(response.body);
     return undefined;
   }
   if (!response.ok) {
-    await response.body?.cancel();
+    drop(response.body);
     throw new TransientUpdateError(`${url}: the server answered ${response.status}`);
   }
   return response;
+}
+
+/** Ends a body nobody reads on, without waiting for the server. */
+function drop(body: { cancel(): Promise<void> } | null): void {
+  body?.cancel().catch(() => {});
 }
 
 /**
@@ -67,11 +99,12 @@ async function readLimited(
   url: string,
   name: string,
   limit: number,
+  signal: AbortSignal | undefined,
   write: (chunk: Uint8Array) => Promise<void> | void,
 ): Promise<number> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) {
-    await response.body?.cancel();
+    drop(response.body);
     throw new ReleaseError("too_large", `${name} is larger than ${limit} bytes`);
   }
   if (!response.body) return 0;
@@ -80,8 +113,9 @@ async function readLimited(
   for (;;) {
     let chunk: Awaited<ReturnType<typeof reader.read>>;
     try {
-      chunk = await reader.read();
+      chunk = await abortable(reader.read(), signal);
     } catch (error) {
+      drop(reader);
       throw new TransientUpdateError(
         `${url}: the download broke off (${error instanceof Error ? error.message : error})`,
       );
@@ -89,7 +123,7 @@ async function readLimited(
     if (chunk.done) return total;
     total += chunk.value.length;
     if (total > limit) {
-      await reader.cancel().catch(() => {});
+      drop(reader);
       throw new ReleaseError("too_large", `${name} is larger than ${limit} bytes`);
     }
     await write(chunk.value);
@@ -98,18 +132,19 @@ async function readLimited(
 
 /**
  * A small release file in memory, or `undefined` when the server has none
- * (404). Refused past `limit` bytes.
+ * (404). Refused past `limit` bytes; given up when `signal` aborts.
  */
 export async function fetchSmall(
   fetcher: ReleaseFetch,
   url: string,
   name: string,
   limit: number,
+  signal?: AbortSignal,
 ): Promise<Uint8Array | undefined> {
-  const response = await get(fetcher, url);
+  const response = await get(fetcher, url, signal);
   if (!response) return undefined;
   const chunks: Uint8Array[] = [];
-  await readLimited(response, url, name, limit, (chunk) => {
+  await readLimited(response, url, name, limit, signal, (chunk) => {
     chunks.push(chunk);
   });
   return new Uint8Array(Buffer.concat(chunks));
@@ -117,8 +152,8 @@ export async function fetchSmall(
 
 /**
  * Downloads a release asset to `path` (created with `mode`, replacing what
- * was there), stopping at `limit` bytes. Resolves with `false` when the
- * server has no such file (404). On any failure the file is deleted.
+ * was there), stopping at `limit` bytes or when `signal` aborts. Resolves
+ * with `false` when the server has no such file (404). On any failure the file is deleted.
  */
 export async function fetchToFile(
   fetcher: ReleaseFetch,
@@ -127,13 +162,20 @@ export async function fetchToFile(
   limit: number,
   path: string,
   mode: number,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  const response = await get(fetcher, url);
+  const response = await get(fetcher, url, signal);
   if (!response) return false;
-  await rm(path, { force: true });
-  const file = await open(path, "wx", mode);
+  let file: Awaited<ReturnType<typeof open>>;
   try {
-    await readLimited(response, url, name, limit, async (chunk) => {
+    await rm(path, { force: true });
+    file = await open(path, "wx", mode);
+  } catch (error) {
+    drop(response.body);
+    throw error;
+  }
+  try {
+    await readLimited(response, url, name, limit, signal, async (chunk) => {
       await file.write(chunk);
     });
     await file.close();

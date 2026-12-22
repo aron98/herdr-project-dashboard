@@ -138,6 +138,8 @@ export interface ServerOptions {
   pullRequests?: ForgeProblems;
   /** The issue sync (§14); without it, the sync endpoints answer 503. */
   sync?: SyncService;
+  /** Seconds a silent connection stays open, for tests; by default longer than a long poll. */
+  idleTimeoutS?: number;
   /** The update check (§4.6). */
   updater?: UpdateService | undefined;
   /**
@@ -286,10 +288,10 @@ export function createHandler(
   web?: WebHandler,
   bridge?: BridgeExchange,
   contract: EngineContract = ENGINE_CONTRACT,
-): (request: Request) => Promise<Response> {
+): (request: Request, keepOpen?: () => void) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
-  return async (request) => {
+  return async (request, keepOpen) => {
     let isWeb = false;
     try {
       const url = new URL(request.url);
@@ -313,7 +315,7 @@ export function createHandler(
       if (!isContractExempt(request.method, url.pathname)) checkRequestContract(request, contract);
       const { handler, params, runToken } = matchRoute(own, router, request.method, url.pathname);
       if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
-      return await handler({ request, url, params, caller });
+      return await handler({ request, url, params, caller, keepOpen });
     } catch (error) {
       const known = storeError(error);
       if (known) return errorResponse(known);
@@ -539,7 +541,7 @@ export function startServer(options: ServerOptions): EngineServer {
     port: address.port,
     ...(tls ? { tls } : {}),
     // Long enough for a long poll; Bun's default of 10 s would cut it off.
-    idleTimeout: Math.max(10, Math.ceil(feed.pollTimeoutMs / 1000) + 10),
+    idleTimeout: options.idleTimeoutS ?? Math.max(10, Math.ceil(feed.pollTimeoutMs / 1000) + 10),
     fetch: (request, server) => {
       // WebSockets authenticate with their first message, not a header, or
       // with the web board's session cookie (§13.2).
@@ -561,7 +563,7 @@ export function startServer(options: ServerOptions): EngineServer {
           if (server.upgrade(request, { data })) return undefined;
         }
       }
-      return handle(request);
+      return handle(request, () => server.timeout(request, 0));
     },
     websocket: sockets,
     error: serverErrorHook(options.onError),

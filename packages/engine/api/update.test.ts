@@ -11,7 +11,7 @@ import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { type SwitchAbility, UpdateService } from "../update/service.ts";
 import { DEFAULT_FEED_OPTIONS } from "./events.ts";
-import { apiRouter, createHandler } from "./server.ts";
+import { apiRouter, createHandler, startServer } from "./server.ts";
 
 const TOKEN = "test-token-0123456789";
 const auth = { Authorization: `Bearer ${TOKEN}` };
@@ -163,6 +163,57 @@ test("POST /v1/engine/update answers 409s for what it can't install", async () =
   const health = HealthSchema.parse(await body(await call(current, "GET", "/v1/health")));
   expect(health.update?.state).toBe("ready");
 });
+
+test("a failed check on install is a 503 check_failed, not a refused release", async () => {
+  server.fail(1);
+  const answer = await call(await handler(), "POST", "/v1/engine/update");
+  expect(answer.status).toBe(503);
+  expect(((await body(answer)).error as { code: string }).code).toBe("check_failed");
+});
+
+test("both POSTs outlast the server's idle timeout (a slow download)", async () => {
+  // Bun closes a silent connection about 4 s after an idle timeout of 1 s.
+  const SLOW_MS = 6000;
+  server.release("0.14.0", { [ASSET]: fakeEngineBinary("0.14.0") });
+  config = { channel: "stable", source: server.source };
+  const outcome = async (path: string) => {
+    const updater = await UpdateService.open({
+      version: "0.13.0",
+      config: () => config,
+      canSwitch: { ok: true },
+      platform: "linux-x64",
+      binDir: join(dir, path, "bin"),
+      stateFile: join(dir, path, "update.json"),
+      keys: [server.key.publicKey],
+      fetch: async (url, init) => {
+        if (url.endsWith(ASSET)) await Bun.sleep(SLOW_MS);
+        return server.fetch(url, init);
+      },
+      log: () => {},
+      switchTo: async () => {},
+    });
+    const engine = startServer({
+      store,
+      humanToken: TOKEN,
+      bind: "127.0.0.1:0",
+      updater,
+      idleTimeoutS: 1,
+    });
+    try {
+      const answer = await fetch(new URL(path, engine.url), { method: "POST", headers: auth });
+      return { status: answer.status, body: await body(answer) };
+    } finally {
+      await updater.stop();
+      await engine.stop();
+    }
+  };
+  const [checked, installed] = await Promise.all([
+    outcome("/v1/engine/update/check"),
+    outcome("/v1/engine/update"),
+  ]);
+  expect(checked).toMatchObject({ status: 200, body: { would_install: true } });
+  expect(installed).toEqual({ status: 202, body: { from: "0.13.0", to: "0.14.0" } });
+}, 20_000);
 
 test("the update endpoints are for the human token only, and skip the contract check", async () => {
   const handle = await handler({ ok: true }, "run-token");
