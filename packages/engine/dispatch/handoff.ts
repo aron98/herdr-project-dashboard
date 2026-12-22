@@ -279,14 +279,13 @@ export async function startHandoff(
   } catch {
     return { held: `its node ${from.node} is no longer in the config` };
   }
-  const seen = options.reachability?.nodes.find((n) => n.node === node.name);
-  if (!seen || !canTakeRuns(seen)) return { held: `node ${node.name} can't take runs now` };
-  const room = capacityFor(store, topology, project, from.kind, node.name, from.id);
-  if (room !== true) return { held: room };
+  // The account before the node and the limits: while none fits, the hand-off
+  // stays in the inbox with its reset, also when it couldn't start anyway.
   const ticket = from.ticket === null ? null : (store.ticket(project.slug, from.ticket) ?? null);
   if (from.kind !== "plan" && ticket === null) return { held: `${from.ticket} no longer exists` };
   const resolved = resolveProfile(from.profile, store.global, project);
   let routing: AccountRouting | undefined;
+  let unroutable: string | undefined;
   if (resolved !== undefined) {
     const routed = routeRun(store, project, {
       kind: from.kind,
@@ -297,10 +296,14 @@ export async function startHandoff(
     });
     if (routed.pooled && !routed.ok) {
       if (routed.route.waiting) return { waits: routed.route.until, ticket };
-      return { held: routed.route.message };
-    }
-    if (routed.pooled) routing = routed;
+      unroutable = routed.route.message;
+    } else if (routed.pooled) routing = routed;
   }
+  const seen = options.reachability?.nodes.find((n) => n.node === node.name);
+  if (!seen || !canTakeRuns(seen)) return { held: `node ${node.name} can't take runs now` };
+  const room = capacityFor(store, topology, project, from.kind, node.name, from.id);
+  if (room !== true) return { held: room };
+  if (unroutable !== undefined) return { held: unroutable };
   const routed = routing !== undefined ? { routing } : {};
   switch (from.kind) {
     case "implement":

@@ -553,6 +553,42 @@ describe("when every account is out (§7.11)", () => {
     expect(inboxItems(store, clock).filter((i) => i.kind === "accounts_exhausted")).toEqual([]);
   });
 
+  test("a hand-off that waits stays in the inbox while the agent limit is full too", async () => {
+    await open({ "DASH-1": [] }, POOL, "max_agents = 1\n");
+    const errors: string[] = [];
+    const e = await engine(errors);
+    const [first] = await e.dispatcher.pass();
+    await rests(e, first?.run as Run, LIMIT);
+    // Another run takes the freed slot on the personal account, which then runs out too.
+    const plan = await e.dispatcher.plan(store.project("dash") as never, "Add a health page");
+    expect(plan.run).toMatchObject({ account: "personal", state: "working" });
+    await store.accounts.mark(
+      {
+        account: "personal",
+        until: "2026-12-18T17:00:00.000Z",
+        reason: "session",
+        at: clock.toISOString(),
+      },
+      clock,
+    );
+
+    expect(await e.dispatcher.pass()).toEqual([]);
+    expect(inboxItems(store, clock)).toMatchObject([
+      {
+        kind: "accounts_exhausted",
+        until: "2026-12-18T15:00:00.000Z",
+        waiting: [{ ticket: "DASH-1", run: first?.run.id as string, handoff: true }],
+      },
+    ]);
+    expect(errors).toEqual([]);
+
+    // The company account is back, but the slot isn't: held by the limit, not waiting.
+    clock = new Date("2026-12-18T15:00:01Z");
+    expect(await e.dispatcher.pass()).toEqual([]);
+    expect(inboxItems(store, clock)).toEqual([]);
+    expect(errors).toEqual([expect.stringContaining("limit of 1 agent")]);
+  });
+
   test("clearing a mark lets the hand-off start; cancelling drops it", async () => {
     const { personal: _, ...company } = POOL.accounts ?? {};
     await open(
