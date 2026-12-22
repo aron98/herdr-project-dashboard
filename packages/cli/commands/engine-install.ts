@@ -67,8 +67,9 @@ with a newer binary to upgrade: the engine restarts, agent runs keep going.
         config, only the bind it already has is taken.
 --url   The engine's address from this machine; default: the config's
         public_url, else its bind address.
---update  Whether the engine installs newer releases by itself (stable) or
-        only says there is one (off; spec §4.6). Asked for a node without a
+--update  Whether the engine may install newer releases by itself (stable)
+        or only says there is one (off; spec §4.6). No engine installs them
+        by itself yet: until one can, stable only says so too. Asked for a node without a
         config; without a terminal it gets off. A config's channel is kept:
         change [update] channel there.`;
 
@@ -270,7 +271,8 @@ async function newNodeChannel(
   if (given !== undefined) return given;
   const ask = context.ask ?? (process.stdin.isTTY ? terminalAsk(context) : undefined);
   const answer = await ask?.(
-    `Let the engine on ${name} install newer releases by itself (update channel stable)?`,
+    `No engine installs newer releases by itself yet. Let the one on ${name} do so once it can ` +
+      "(update channel stable)?",
   );
   if (answer === undefined) {
     // Said with --json too, on standard error.

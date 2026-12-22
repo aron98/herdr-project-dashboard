@@ -597,6 +597,8 @@ describe("board engine install --on <node>", () => {
       expect(await t.run()).toBe(0);
       expect(t.asked).toHaveLength(1);
       expect(t.asked[0]).toContain("homelab");
+      // Not a promise: no engine switches by itself until M13.4.
+      expect(t.asked[0]).toContain("No engine installs newer releases by itself yet");
       expect(await channelOf()).toBe(channel);
     });
 
