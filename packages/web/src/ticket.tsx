@@ -66,6 +66,7 @@ import { type ApiFailure, send } from "./api.ts";
 import { useCrumbFacts } from "./breadcrumb.tsx";
 import { CANCEL_QUESTION, type DecidedTicket } from "./decision.ts";
 import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
+import { safeHref } from "./markdown.ts";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
 import { agentPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
@@ -505,6 +506,20 @@ function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
 }
 
 /**
+ * A check's name, linked to its details when the forge gave an address the
+ * page may link to: whichever app reports the check sets it.
+ */
+function CheckName({ check }: { check: { name: string; url: string | null } }) {
+  const href = check.url === null ? null : safeHref(check.url);
+  if (href === null) return <>{check.name}</>;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {check.name}
+    </a>
+  );
+}
+
+/**
  * The Pull request line (§3.1, under `pr`): its link, draft or ready and
  * auto-merge, its merge state (and why it is blocked), each required check
  * with its state and link, when it was last polled, and a step that fails.
@@ -525,19 +540,12 @@ function PullRequestField({ detail }: { detail: TicketDetail }) {
         {pr.merge !== "" && <span class={`pr-merge tone-${pr.mergeTone}`}>{pr.merge}</span>}
         {pr.checks.length > 0 && (
           <ul class="pr-checks">
-            {pr.checks.map((c) => (
-              <li key={c.name} class={`tone-${c.tone}`}>
+            {pr.checks.map((c, i) => (
+              <li key={i} class={`tone-${c.tone}`}>
                 <span class="glyph" aria-hidden="true">
                   {c.glyph}
                 </span>{" "}
-                {c.url === null ? (
-                  c.name
-                ) : (
-                  <a href={c.url} target="_blank" rel="noopener noreferrer">
-                    {c.name}
-                  </a>
-                )}{" "}
-                <span class="hint">{c.state}</span>
+                <CheckName check={c} /> <span class="hint">{c.state}</span>
               </li>
             ))}
           </ul>
@@ -704,16 +712,9 @@ function ReviewTab({
                 {f.checks.length > 0 && (
                   <span class="comment">
                     {f.checks.map((c, i) => (
-                      <span key={c.name}>
+                      <span key={i}>
                         {i > 0 && ", "}
-                        {c.url === null ? (
-                          c.name
-                        ) : (
-                          <a href={c.url} target="_blank" rel="noopener noreferrer">
-                            {c.name}
-                          </a>
-                        )}{" "}
-                        ({c.conclusion})
+                        <CheckName check={c} /> ({c.conclusion})
                       </span>
                     ))}
                   </span>

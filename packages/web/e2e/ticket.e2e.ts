@@ -667,6 +667,7 @@ test("the pull request on the card, the Details tab and its fix requests, live (
     decisions_posted: 0,
     auto_merge: true,
     head: "9e8d7b6",
+    polled_head: "9e8d7b6",
     mergeable: "MERGEABLE",
     merge_state: "BLOCKED",
     checks: "FAILURE",
@@ -674,6 +675,8 @@ test("the pull request on the card, the Details tab and its fix requests, live (
     check_runs: [
       { name: "test", required: true, state: "failing", url: "https://ci.example/test" },
       { name: "lint", required: true, state: "passing" },
+      { name: "lint", required: true, state: "failing" },
+      { name: "scan", required: true, state: "passing", url: "javascript:alert(1)" },
       { name: "coverage", required: false, state: "pending" },
     ],
     polled_at: new Date().toISOString(),
@@ -694,12 +697,19 @@ test("the pull request on the card, the Details tab and its fix requests, live (
   const line = page.getByTestId("pull-request");
   await expect(line.getByRole("link", { name: "#42" })).toHaveAttribute("href", url);
   await expect(line).toContainText("ready, auto-merge on");
-  await expect(line).toContainText("blocked: required checks failing: test");
+  await expect(line).toContainText("blocked: required checks failing: test, lint");
   await expect(line.getByRole("link", { name: "test" })).toHaveAttribute(
     "href",
     "https://ci.example/test",
   );
-  await expect(line).toContainText("lint");
+  // Two checks of the same name (from two apps) both show, each with its state.
+  await expect(line.getByRole("listitem").filter({ hasText: "lint" })).toHaveText([
+    /lint\s*passing/,
+    /lint\s*failing/,
+  ]);
+  // An address the page may not link to is shown without a link.
+  await expect(line).toContainText("scan");
+  await expect(line.getByRole("link", { name: "scan" })).toHaveCount(0);
   await expect(line).toContainText("1 other check, 1 pending");
 
   // Live from the change feed: merged.
