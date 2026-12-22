@@ -1,6 +1,6 @@
 /**
- * Usage limits (§7.11): the engine doesn't count tokens; it reads the last
- * lines of a resting, blocked or ended agent's terminal and looks for the
+ * Usage limits (§7.11): the engine doesn't count tokens; it reads the screen
+ * of a resting, blocked or ended agent's terminal and looks for the
  * harness's own limit messages. Pure: the engine hands in the text, the time
  * the message was seen and the node's time zone.
  */
@@ -12,7 +12,7 @@ import {
   type LimitReason,
 } from "../model/index.ts";
 
-/** How many lines of the terminal the engine reads for a limit message (§7.11). */
+/** How many lines of history above the screen the engine reads for a limit message (§7.11). */
 export const LIMIT_READ_LINES = 50;
 
 /** How long a rate limit (429) without a reset time marks its account (§7.11). */
@@ -143,42 +143,79 @@ const RETRYING = /\bretry(?:ing)?\s+in\b/i;
 
 // ── Where the harness's message stands on the screen (§7.11, D133) ────────────
 
-/** A message found on the screen: its text, joined when it wrapped, and the line after it. */
-interface Placed {
-  text: string;
-  end: number;
-}
+/**
+ * What may be a message on the screen: its line joined with the indented ones
+ * below it, most first. The message may end before the last of them: a tight
+ * screen has no blank line between it and a hint.
+ */
+type Placed = readonly string[];
 
 /**
- * Claude Code's marks at the start of a block, at most two columns in: `●`/`⏺`
- * (the agent's text, or a tool call), `❯`/`>` (a prompt), `⎿` (a result, or
- * the harness's message), `∷` (the harness's status or error), `✻` (a turn's end).
+ * Claude Code's screen, told apart by its own marks. In its transcript only
+ * its marks stand in the first column: `●`/`⏺` (the agent's text or a tool
+ * call), `❯` (a prompt), `∷` (its own status or error), `✻` (a turn's end or
+ * a wait). Whatever the agent or a tool prints is indented under one of them.
+ * Below the transcript, from a rule across the first column, stand its input
+ * box and footer, or a menu.
  */
-const BLOCK = /^ {0,2}([●⏺❯>⎿∷✻])(?:\s|$)/;
-
-/** What Claude Code draws below its transcript: the input box or a menu, or its farewell. */
-const CLAUDE_CHROME =
-  /^\s*(?:[─━▔]{3,}|[╭╰]─)|^ {0,2}[❯>]\s*$|^(?:Resume this session|claude --resume)\b/;
-
-/** Its status lines between the transcript and the input box. */
-const CLAUDE_STATUS = /^\s*[∷✻✽✶✳✢※]\s/;
-
-/** Its own word below the transcript that a usage limit was reached. */
-const CLAUDE_CONFIRMS =
-  /^\s*(?:[∷⚠]\s*)?Usage limit reached · |\bStop and wait for limit to reset\b/;
+const RULE = /^(?:[─━▔]{3,}|[╭╰]─)/;
+/** Where the transcript ends without a rule: an older input box, or the farewell. */
+const TRANSCRIPT_END = /^[❯>]$|^(?:Resume this session|claude --resume)\b/;
+/** Its marks at the start of a block; `⎿` (a result, or its own message) is two columns in. */
+const MARK = /^(?:([●⏺❯>∷✻])(?:\s|$)| {0,2}(⎿)\s)/;
+/** What only follows a limit message once the session went on: text, a call, a prompt, a result. */
+const WENT_ON = /^[●⏺❯>] |^ {0,2}⎿\s|^∷ (?:API Error|Usage limit reset)\b/;
+/** The end of a turn that wasn't cut off: "✻ Worked for 1m 3s · done 12:17 PM". */
+const TURN_DONE = /^✻ \S+ for \d+[hms]\b/;
+/** Its status in the transcript at a limit; "… reached again · …" after another try. */
+const LIMIT_STATUS = /^∷ Usage limit reached\b/;
+/** The footer's warning while the account is out, below the input box. */
+const LIMIT_FOOTER = /^ {2}⚠ Usage limit reached\b/;
+/** The first choice of the limit menu. */
+const LIMIT_MENU = /^ {2}(?:❯ | {2})1\. Stop and wait for limit to reset$/;
 
 /** The line that stands for collapsed tool calls: "  Ran 1 shell command", "  Read 3 files". */
 const TOOL_SUMMARY = /^ {2}[A-Z][a-z]+ .*\b\d+ [a-z]/;
+/** The first line of a tool call shown in full: "● Bash(ls)". */
+const TOOL_CALL = /^[●⏺] [A-Z]\w*\(/;
 
 /**
- * The message that starts at line `i` of Claude Code's screen, if that is
- * where the harness puts its own: the last thing in the transcript, either
- * - after `⎿` (a usage limit), but not a tool's output or an agent's quote:
- *   the first `⎿` under a `●` line is that call's output, so the message
- *   stands under a prompt, another `⎿`, or the summary of collapsed calls; or
- * - after `∷` (an API error); or
- * - from the first column, as outside the interactive screen, where all of
- *   the agent's and its tools' text is indented.
+ * Where Claude Code says below its transcript that the account is out now:
+ * the line of the footer's warning under the input box, or of the limit menu
+ * under its `▔` rule. A permission question stands there too, and shows what
+ * the agent wants to run or write, so nothing else below a rule counts.
+ */
+function limitStands(lines: readonly string[]): number | undefined {
+  const rule = lines.findLastIndex((l) => RULE.test(l));
+  if (rule < 0) return undefined;
+  const above = lines.slice(0, rule).findLastIndex((l) => RULE.test(l));
+  const says = lines[rule]?.startsWith("▔")
+    ? LIMIT_MENU
+    : above >= 0 && lines[above + 1]?.startsWith("❯")
+      ? LIMIT_FOOTER
+      : undefined;
+  const at = says === undefined ? -1 : lines.findIndex((l, j) => j > rule && says.test(l));
+  return at < 0 ? undefined : at;
+}
+
+/** The first line below the transcript, from line `from` on. */
+function transcriptEnd(lines: readonly string[], from: number): number {
+  const end = lines.findIndex((l, j) => j >= from && (RULE.test(l) || TRANSCRIPT_END.test(l)));
+  return end < 0 ? lines.length : end;
+}
+
+/**
+ * The message that starts at line `i` of Claude Code's screen, if it is the
+ * harness's own and still stands. It is recognised by the harness's marks,
+ * never by what else is drawn near it (a task list, a hint, a counter):
+ *
+ * - it stands after `∷` in the first column, after `⎿`, or, outside the
+ *   interactive screen, from the first column;
+ * - nothing of the transcript follows it that shows the session went on,
+ *   unless the footer or the menu says that the account is out now;
+ * - after `⎿`, which a tool's output and an agent's quote may show too, either
+ *   Claude Code confirms it (its `∷ Usage limit reached`, the footer, the
+ *   menu), or it stands where only the harness writes ({@link harnessResult}).
  */
 function placedByClaude(lines: readonly string[], i: number): Placed | undefined {
   const match = /^(∷ | {0,2}⎿\s+)?(\S.*)$/.exec(lines[i] ?? "");
@@ -190,26 +227,36 @@ function placedByClaude(lines: readonly string[], i: number): Placed | undefined
   const parts = [match[2] as string];
   for (; end < lines.length; end++) {
     const line = lines[end] as string;
-    if (!indent.test(line) || BLOCK.test(line) || CLAUDE_CHROME.test(line)) break;
+    if (!indent.test(line) || MARK.test(line)) break;
     parts.push(line.trim());
   }
-  for (let j = end; j < lines.length; j++) {
-    const line = lines[j] as string;
-    if (CLAUDE_CHROME.test(line)) break;
-    if (line !== "" && !CLAUDE_STATUS.test(line)) return undefined;
+  const placed = parts.map((_, n) => parts.slice(0, parts.length - n).join(" "));
+  const below = lines.slice(end, transcriptEnd(lines, end));
+  // Without marks, any text after it may be the agent's.
+  if (lead === undefined) return below.every((l) => l === "") ? placed.slice(0, 1) : undefined;
+  if (limitStands(lines) !== undefined) return placed;
+  if (below.some((l) => WENT_ON.test(l) || TURN_DONE.test(l))) return undefined;
+  if (lead === "∷") return placed;
+  return below.some((l) => LIMIT_STATUS.test(l)) || harnessResult(lines, i) ? placed : undefined;
+}
+
+/**
+ * Whether the `⎿` at line `i` stands where only the harness writes one: under
+ * a prompt or a `∷` line, directly under the summary of collapsed tool calls,
+ * or as a further `⎿` of a tool call (its first is the call's output).
+ */
+function harnessResult(lines: readonly string[], i: number): boolean {
+  if (TOOL_SUMMARY.test(lines[i - 1] ?? "")) return true;
+  let owner = i - 1;
+  let results = 0;
+  for (; owner >= 0; owner--) {
+    const mark = MARK.exec(lines[owner] as string);
+    if (mark?.[1] !== undefined) break;
+    if (mark?.[2] !== undefined) results++;
   }
-  if (lead === "⎿") {
-    let owner = i - 1;
-    while (owner >= 0 && !BLOCK.test(lines[owner] as string)) owner--;
-    const mark = BLOCK.exec(lines[owner] ?? "")?.[1];
-    if (mark === "●" || mark === "⏺") {
-      const above = lines.slice(owner + 1, i).findLastIndex((l) => l !== "");
-      if (above < 0) return undefined;
-      const summary = TOOL_SUMMARY.test(lines[i - 1] ?? "");
-      if (!summary && !lines.slice(end).some((l) => CLAUDE_CONFIRMS.test(l))) return undefined;
-    }
-  }
-  return { text: parts.join(" "), end };
+  const line = lines[owner];
+  if (line === undefined || !/^[●⏺]/.test(line)) return true;
+  return TOOL_CALL.test(line) && results > 0;
 }
 
 /**
@@ -224,14 +271,14 @@ function placedByOpenCode(lines: readonly string[], i: number): Placed | undefin
     if (/^\s*╹▀/.test(line)) break;
     if (!/^\s*(?:┃(?:\s+\S+ · .*)?|▣ .*)?$/.test(line)) return undefined;
   }
-  return { text: match[1] as string, end: i + 1 };
+  return [match[1] as string];
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
-/** "resets 3pm", "resets Dec 12, 9am", "reset at 3:30pm (Europe/Berlin)", "resets 15:00". */
+/** "resets 3pm", "resets Dec 12, 9am", "reset at 3:30pm (Europe/Berlin)", "continue automatically at 15:00". */
 const RESET =
-  /\breset(?:s)?(?:\s+at)?\s+(?:([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?/i;
+  /\b(?:resets?(?:\s+at)?|continue\s+automatically\s+at)\s+(?:([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?/i;
 
 /** Reads the reset a limit message gives; `undefined` when it gives none. */
 export function parseResetText(line: string): ResetText | undefined {
@@ -261,24 +308,22 @@ export function parseResetText(line: string): ResetText | undefined {
 }
 
 /**
- * The limit message a terminal's text ends with (§7.11), by the harness's own
- * patterns and only where the harness puts its messages; `undefined` when
- * there is none, or when the agent went on after it. An offer of paid usage
- * with it, or below it, is noted; Claude Code's offer alone counts as a
- * session limit.
+ * The limit message that stands on a terminal's screen (§7.11), by the
+ * harness's own patterns and only where the harness puts its messages;
+ * `undefined` when there is none, or when the agent went on after it. An
+ * offer of paid usage with it, or below it, is noted; Claude Code's offer
+ * alone counts as a session limit. When a small terminal no longer shows
+ * Claude Code's message, its status or footer counts as one.
  */
 export function findLimit(harness: Harness, text: string): LimitMessage | undefined {
-  const lines = text
-    .split(/\r?\n/)
-    .slice(-LIMIT_READ_LINES)
-    .map((line) => line.trimEnd());
+  const lines = text.split(/\r?\n/).map((line) => line.trimEnd());
   const placed = harness === "claude" ? placedByClaude : placedByOpenCode;
   for (let i = lines.length - 1; i >= 0; i--) {
     const message = placed(lines, i);
-    if (message === undefined || RETRYING.test(message.text)) continue;
-    const line = message.text;
-    const found = LIMIT_PATTERNS[harness].find((p) => p.pattern.test(line));
-    if (!found) continue;
+    if (message === undefined || RETRYING.test(message[0] as string)) continue;
+    const line = message.find((text) => LIMIT_PATTERNS[harness].some((p) => p.pattern.test(text)));
+    const found = LIMIT_PATTERNS[harness].find((p) => line !== undefined && p.pattern.test(line));
+    if (line === undefined || found === undefined) continue;
     const reason: LimitReason = found.rate
       ? "rate"
       : /\bweekly\b/i.test(line)
@@ -286,10 +331,42 @@ export function findLimit(harness: Harness, text: string): LimitMessage | undefi
         : "session";
     const reset = parseResetText(line);
     // Nothing below the message is the agent's, so an offer there is the harness's.
-    const extraUsage = [line, ...lines.slice(message.end)].some((l) => PAID_USAGE_OFFER.test(l));
+    const extraUsage = [line, ...lines.slice(i + 1)].some((l) => PAID_USAGE_OFFER.test(l));
     return { reason, line, ...(reset ? { reset } : {}), extraUsage };
   }
-  return undefined;
+  return harness === "claude" ? findStatus(lines) : undefined;
+}
+
+/** The footer's warning, whole: "Usage limit reached · limit resets 3:18pm". */
+const FOOTER_TEXT = new RegExp(`Usage limit reached · limit resets ${TIME}`, "i");
+/** The transcript's status, whole: "Usage limit reached · set to continue automatically at 3:18pm". */
+const STATUS_TEXT = whole(
+  `Usage limit reached(?: again)? · set to continue automatically at ${TIME}`,
+);
+
+/**
+ * The limit by Claude Code's status or footer alone, when its message is out
+ * of sight: a small terminal keeps no history of it.
+ */
+function findStatus(lines: readonly string[]): LimitMessage | undefined {
+  const found = (line: string): LimitMessage => {
+    const reset = parseResetText(line);
+    return { reason: "session", line, ...(reset ? { reset } : {}), extraUsage: false };
+  };
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!LIMIT_STATUS.test(lines[i] as string)) continue;
+    const status = placedByClaude(lines, i)?.find((text) => STATUS_TEXT.test(text));
+    if (status !== undefined) return found(status);
+  }
+  const footer = limitStands(lines);
+  if (footer === undefined) return undefined;
+  // Its time may stand on the next line in a narrow terminal.
+  const text = lines
+    .slice(footer, footer + 2)
+    .join(" ")
+    .replace(/\s+/g, " ");
+  const warning = FOOTER_TEXT.exec(text)?.[0];
+  return warning === undefined ? undefined : found(warning);
 }
 
 /** A limit as the engine records it: why, until when, and the message. */
@@ -310,12 +387,13 @@ export interface DetectLimitOptions {
   offsetMinutes: number;
   /**
    * How the message was seen: `live`, as the agent came to rest, so its reset
-   * is still ahead; or `late`, at reconciliation, when it may have been there
-   * for long and a time it names may have passed.
+   * is still ahead; or `late`, at reconciliation or as the stop grace ends,
+   * when it may have been there for a while and a time it names may have
+   * passed.
    */
   seen: "live" | "late";
-  /** When the run started: a message read late is no older. */
-  startedAt?: Date;
+  /** The earliest the message can have appeared (the run's start): one read late is no older. */
+  notBefore?: Date;
 }
 
 /**
@@ -354,14 +432,14 @@ export function detectLimit(
 /**
  * The time after which a message's reset is looked for (§7.11). A time alone
  * read live: now, always. Read late: the account's shortest window (less than
- * a day) before now, but not before the run started, so "resets 9am" read at
+ * a day) before now, but not before `notBefore`, so "resets 9am" read at
  * 10am is this morning's. A date says itself whether it has passed: its
  * longest window before now, so it isn't taken for next year's.
  */
 function resetSince(
   reset: ResetText,
   limits: readonly string[] | undefined,
-  { now, seen, startedAt }: DetectLimitOptions,
+  { now, seen, notBefore }: DetectLimitOptions,
 ): Date {
   if (reset.month !== undefined) {
     const windows = (limits && limits.length > 0 ? limits : DEFAULT_ACCOUNT_LIMITS).map(durationMs);
@@ -369,7 +447,7 @@ function resetSince(
   }
   if (seen === "live") return now;
   const since = now.getTime() - Math.min(shortestWindow(limits), 12 * 3_600_000);
-  return new Date(Math.min(now.getTime(), Math.max(since, startedAt?.getTime() ?? since)));
+  return new Date(Math.min(now.getTime(), Math.max(since, notBefore?.getTime() ?? since)));
 }
 
 /** The shortest of an account's usage windows (§7.11), in ms. */

@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Sonnet 5.6 · Claude subscription
+ ▝▝   ▝▝   ~/work
+
+
+❯ Do the task.
+
+                                                                                   12:20 PM claude-sonnet-5-6
+● I'll plan it.
+
+● Bash(echo hi)
+  ⎿  hi
+
+                                                                                         12:20 PM <synthetic>
+  ⎿  You've hit your 5-hour limit · resets 3:20pm (Europe/Berlin)
+
+∷ Usage limit reached · set to continue automatically at 3:20pm
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Showing detailed transcript · ctrl+o to toggle · ? for shortcuts                                    verbose

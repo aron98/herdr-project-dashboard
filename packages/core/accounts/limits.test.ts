@@ -1,5 +1,7 @@
 /** Usage-limit detection (§7.11): the harnesses' own messages, and their reset times. */
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   detectLimit,
   findLimit,
@@ -255,6 +257,19 @@ const NEGATIVE: Screen[] = [
     "claude",
     `● Here:\n\n  ┌──────┬─────┐\n  │ Weekly limit reached ∙ resets 3pm │ x │\n  └──────┴─────┘\n\n✻ Brewed for 0s${INPUT}`,
   ],
+  // The same with an open task list, which must not count as the harness's confirmation.
+  ...[`⏺ Bash(cat log)\n  ⎿  ${REAL}`, `● Two notes.\n\n  ⎿  a\n\n  ⎿  ${REAL}`].map(
+    (text): Screen => [
+      `with a task list: ${text}`,
+      "claude",
+      `${text}\n\n  0/2 tasks done\n  ◻ Usage limit reached\n  ◻ Add the tests${INPUT}`,
+    ],
+  ),
+  [
+    "a permission question that shows the harness's lines",
+    "claude",
+    `❯ Go\n\n● Writing the fixture.\n\n  Running it\n  ⎿  $ cat > f\n\n${"─".repeat(60)}\n Bash command\n\n cat > f <<E\n  ⎿  ${REAL}\n  ⚠ Usage limit reached · limit resets 3pm\n  ❯ 1. Stop and wait for limit to reset\n E\n\n Do you want to proceed?\n ❯ 1. Yes`,
+  ],
   [
     "a limit the agent went on after",
     "claude",
@@ -293,15 +308,86 @@ describe("findLimit", () => {
     expect(findLimit(harness, text)).toBe(undefined);
   });
 
-  test("only the last 50 lines are read, and the latest message wins", () => {
-    const old = ["5-hour limit reached ∙ resets 3pm", ...Array(50).fill("")].join("\n");
-    expect(findLimit("claude", old)).toBe(undefined);
+  test("the latest message wins", () => {
     expect(
       findLimit(
         "claude",
         "❯ Go\n  ⎿  5-hour limit reached ∙ resets 3pm\n  ⎿  Weekly limit reached ∙ resets Dec 20, 9am",
       ),
     ).toMatchObject({ reason: "weekly" });
+  });
+});
+
+/** Claude Code 2.1.355's real screens (test/fixtures/claude-screens/README.md). */
+const SCREENS = join(import.meta.dir, "../../../test/fixtures/claude-screens");
+const names = (kind: "limit" | "none") =>
+  readdirSync(join(SCREENS, kind))
+    .map((file) => file.replace(/\.txt$/, ""))
+    .sort();
+const screen = (kind: "limit" | "none", name: string) =>
+  readFileSync(join(SCREENS, kind, `${name}.txt`), "utf8");
+
+const RATE =
+  "API Error: Server is temporarily limiting requests (not your usage limit) · Number of requests has exceeded your rate limit. Please try again later.";
+
+/** Small terminals where the message is out of sight: only Claude Code's status or footer, without a zone. */
+const STATUS_ONLY: Record<string, { hour: number; minute: number }> = {
+  "short-status-only": { hour: 15, minute: 18 },
+  "tiny-footer-only": { hour: 15, minute: 20 },
+  "tiny-with-history": { hour: 15, minute: 21 },
+};
+
+describe("Claude Code's screens as captured", () => {
+  test.each(names("limit"))("a limit: %s", (name) => {
+    const text = screen("limit", name);
+    const found = findLimit("claude", text);
+    const seen = STATUS_ONLY[name];
+    if (seen !== undefined) {
+      expect(found).toMatchObject({ reason: "session", reset: seen });
+    } else if (name.endsWith("rate")) {
+      expect(found).toEqual({ reason: "rate", line: RATE, extraUsage: false });
+    } else if (/weekly|opus/.test(name)) {
+      expect(found?.reason).toBe(name.startsWith("opus") ? "session" : "weekly");
+      expect(found?.reset).toMatchObject({ month: 11, day: 28, hour: 12, zone: "Europe/Berlin" });
+    } else {
+      expect(found?.reason).toBe("session");
+      expect(found?.line).toMatch(
+        /^You've hit your 5-hour limit · resets \d+:\d\dpm \(Europe\/Berlin\)/,
+      );
+      expect(found?.reset).toMatchObject({ zone: "Europe/Berlin" });
+    }
+  });
+
+  test.each(names("none"))("no limit: %s", (name) => {
+    expect(findLimit("claude", screen("none", name))).toBe(undefined);
+  });
+
+  test("a hint directly below the message, without a blank line, hides no limit", () => {
+    const hint = `${" ".repeat(90)}◐ medium · /effort`;
+    for (const name of ["weekly-menu-answered", "tiny-weekly", "narrow-rate", "session"]) {
+      const text = screen("limit", name);
+      const found = findLimit("claude", text);
+      const lines = text.split("\n");
+      // Below the last line of the message, wrapped or not.
+      const last = lines.findIndex((l) => /\(Europe\/Berlin\)$|try again later\.$/.test(l));
+      expect(last).toBeGreaterThan(0);
+      lines.splice(last + 1, 0, hint);
+      const { reason, reset } = findLimit("claude", lines.join("\n")) ?? {};
+      expect({ reason, reset }).toEqual({ reason: found?.reason, reset: found?.reset });
+    }
+  });
+
+  test("a line Claude Code may draw above its input box hides no limit", () => {
+    // Whatever stands there: a list, a hint, a counter. None of it bears a mark of the transcript.
+    for (const extra of ["  ◐ medium · /effort", "  Tip: a new hint", "New notice", "  ☐ Item 3"]) {
+      for (const name of ["session", "tasks", "tasks-rate", "narrow", "again"]) {
+        const text = screen("limit", name);
+        const at = text.search(/\n─+\n❯/);
+        const changed = `${text.slice(0, at)}\n${extra}${text.slice(at)}`;
+        expect(changed).not.toBe(text);
+        expect(findLimit("claude", changed)).toEqual(findLimit("claude", text) as never);
+      }
+    }
   });
 });
 
@@ -342,7 +428,8 @@ describe("detectLimit", () => {
     // The run started after 9am, so its message can't mean this morning's.
     const startedAt = new Date("2026-12-18T08:30:00Z");
     expect(
-      detectLimit(claude, "5-hour limit reached ∙ resets 9am", { ...lateNow, startedAt })?.until,
+      detectLimit(claude, "5-hour limit reached ∙ resets 9am", { ...lateNow, notBefore: startedAt })
+        ?.until,
     ).toBe("2026-12-19T08:00:00.000Z");
     // The engine was down: "resets 11pm" read at 23:30 is the one half an hour ago.
     const late = {

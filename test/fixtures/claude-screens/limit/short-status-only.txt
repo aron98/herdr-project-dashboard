@@ -1,0 +1,20 @@
+
+❯ Do the task.
+
+  Ran 1 shell command
+  ⎿  You've hit your 5-hour limit · resets 3:18pm (Europe/Berlin)
+
+∷ Usage limit reached · set to continue automatically at 3:18pm
+
+  1/14 tasks done · 1 in progress
+  ◼ Step 2 of the work
+  ◻ Step 3 of the work
+  ◻ Step 4 of the work
+  ◻ Step 5 of the work
+  ◻ Step 6 of the work
+  … +9 tasks (8 open, 1 done)
+
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  ⚠ Usage limit reached · limit resets 3:18pm
