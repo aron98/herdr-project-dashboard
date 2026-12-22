@@ -39,6 +39,7 @@ import {
   inboxOverlay,
   openBoardCommand,
   rowViews,
+  updateNote,
 } from "./pulse.js";
 
 /** @typedef {import("./lib/contract.js").Pulse} Pulse */
@@ -58,6 +59,10 @@ export default class Pulse extends View {
     this.client = createBoardClient(typeof configPath === "string" ? { configPath } : {});
     /** @type {import("./lib/board-client.js").Resource<Pulse>} */
     this.pulse = this.client.resource("/v1/pulse");
+    /** The engine's update state, for the Inbox row's note (§4.6). */
+    this.health = this.client.resource("/v1/health", {
+      affects: (change) => change.kind === "inbox",
+    });
     /** Project names, for the spaces of run terminals. */
     this.projects = this.client.resource("/v1/projects", {
       affects: (change) => change.kind === "project",
@@ -89,8 +94,11 @@ export default class Pulse extends View {
     const t = theme();
     const side = edgeSide(placement());
     const rows = rowViews(this.pulse.data, new Date());
-    const note = engineNote(this.client.state, this.pulse.data !== undefined);
-    if (side === "none") return this.strip(t, rows, note);
+    const problem = engineNote(this.client.state, this.pulse.data !== undefined);
+    const update = problem === null ? updateNote(this.health.data, new Date()) : null;
+    const note = problem ?? update?.text ?? null;
+    const noteColour = problem !== null || update?.failed ? t.blocked : t.muted;
+    if (side === "none") return this.strip(t, rows, note, noteColour);
 
     const header = this.row(t, side, {
       id: "pulse-inbox",
@@ -108,7 +116,7 @@ export default class Pulse extends View {
         div()
           .flex_1()
           .truncate()
-          .text_color(note === null ? t.dim : t.blocked)
+          .text_color(note === null ? t.dim : noteColour)
           .child(note ?? countText(rows.length, "project")),
       ],
     });
@@ -198,7 +206,7 @@ export default class Pulse extends View {
   }
 
   /** Along the top or bottom edge: one compact cell per project, side by side. */
-  strip(t, rows, note) {
+  strip(t, rows, note, noteColour) {
     return h_flex()
       .id("pulse")
       .text_size(TEXT)
@@ -226,7 +234,7 @@ export default class Pulse extends View {
           .when(note !== null, (el) =>
             el.child(
               div()
-                .text_color(t.blocked)
+                .text_color(noteColour)
                 .child(note ?? ""),
             ),
           ),

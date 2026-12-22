@@ -198,6 +198,38 @@ export function engineNote(state, loaded) {
   }
 }
 
+const UPDATED_NOTE_MS = DAY_MS;
+
+/**
+ * The Inbox row's note about the engine's update (§4.6): the version an
+ * update failed for, one waiting for the workers' `board` or
+ * `board-bridge`, one available, or for 24 h the one just installed. Null
+ * when there is nothing to say, or an older engine doesn't report it.
+ *
+ * @param {import("./lib/contract.js").Health | undefined} health
+ * @param {Date} now
+ * @returns {{ text: string; failed: boolean } | null}
+ */
+export function updateNote(health, now) {
+  const update = health?.update;
+  if (!update) return null;
+  const { available, last } = update;
+  if (available !== null && update.failed.includes(available)) {
+    return { text: `Update to ${available} failed`, failed: true };
+  }
+  if (available !== null && update.state === "blocked") {
+    return { text: `Update ${available} waits for workers' board`, failed: false };
+  }
+  if (available !== null) return { text: `Update ${available} available`, failed: false };
+  if (last?.result === "rolled_back" && update.failed.includes(last.to)) {
+    return { text: `Update to ${last.to} failed`, failed: true };
+  }
+  if (last?.result === "updated" && now.getTime() - Date.parse(last.at) < UPDATED_NOTE_MS) {
+    return { text: `Updated to ${last.to}`, failed: false };
+  }
+  return null;
+}
+
 /**
  * `host:port` of an engine URL such as `http://homelab:7317`.
  *

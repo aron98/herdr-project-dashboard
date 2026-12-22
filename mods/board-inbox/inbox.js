@@ -33,9 +33,9 @@ export const GLYPHS = Object.freeze(
     due: "⏰",
     schedule_skipped: "⏲",
     auto_done: "✓",
-    update_available: "⬆",
-    update_failed: "⚠",
-    update_done: "✓",
+    update_available: "⇡",
+    update_failed: "↯",
+    update_done: "↥",
   }),
 );
 
@@ -116,6 +116,20 @@ export function openProps(item) {
   if (item.ticket !== null) return { ticket: item.ticket, tab: ticketTab(item.kind) };
   if (typeof item.draft === "string" && item.draft !== "") return { draft: item.draft };
   return null;
+}
+
+/**
+ * What an update item (§4.6) shows under its line when selected, as it has
+ * no ticket to open: its release and the whole reason, which names the
+ * command to run. Null for any other item.
+ *
+ * @param {{ kind: InboxKind; project: string | null; version?: string | null | undefined; reason?: string | undefined }} item
+ * @returns {string | null}
+ */
+export function updateDetails(item) {
+  if (item.project !== null) return null;
+  const text = item.reason ?? WHY[item.kind];
+  return item.version != null && !text.includes(item.version) ? `v${item.version}: ${text}` : text;
 }
 
 /**

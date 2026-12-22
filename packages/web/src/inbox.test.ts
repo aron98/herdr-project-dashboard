@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DISMISSIBLE_INBOX_KINDS, INBOX_KINDS, TOAST_INBOX_KINDS } from "@herdr-board/core";
+import { specInboxGlyphs } from "../../../test/docs/inbox-glyphs.test-helpers.ts";
 import {
   age,
   agentLink,
@@ -36,8 +37,9 @@ describe("kinds", () => {
     expect([...DISMISSIBLE_KINDS].sort()).toEqual([...DISMISSIBLE_INBOX_KINDS].sort());
   });
 
-  test("every kind has its glyph (§3.1)", () => {
-    for (const kind of INBOX_KINDS) expect(GLYPHS[kind]).toBeTruthy();
+  test("every kind has the glyph of the spec's table (§3.1)", async () => {
+    expect(Object.keys(GLYPHS).sort()).toEqual([...INBOX_KINDS].sort());
+    expect(await specInboxGlyphs()).toMatchObject(GLYPHS);
     expect(GLYPHS.human_review).toBe("◐");
     expect(GLYPHS.agent_blocked).toBe("⛔");
   });
@@ -81,6 +83,11 @@ describe("links", () => {
     expect(openPath(item({ kind: "agent_blocked", ticket: null, run: "r9" }))).toBe(
       "/?project=dash",
     );
+  });
+
+  test("an update item opens the Settings page, which shows the engine's update state", () => {
+    const update = item({ kind: "update_available", project: null, ticket: null });
+    expect(openPath(update)).toBe("/settings");
   });
 
   test("Go to agent only for a blocked agent that names its run", () => {

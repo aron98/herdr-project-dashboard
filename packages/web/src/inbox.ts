@@ -5,7 +5,14 @@
  * its schemas stay out of the page.
  */
 import type { InboxItem, InboxKind } from "@herdr-board/core";
-import { agentPath, draftPath, homePath, type TicketTab, ticketPath } from "./routes.ts";
+import {
+  agentPath,
+  draftPath,
+  homePath,
+  SETTINGS_PATH,
+  type TicketTab,
+  ticketPath,
+} from "./routes.ts";
 
 /** An inbox item as `GET /v1/inbox` sends it, with the ticket's (or draft's) title. */
 export type InboxEntry = InboxItem & { title: string | null };
@@ -27,9 +34,9 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   due: "⏰",
   schedule_skipped: "⏲",
   auto_done: "✓",
-  update_available: "⬆",
-  update_failed: "⚠",
-  update_done: "✓",
+  update_available: "⇡",
+  update_failed: "↯",
+  update_done: "↥",
 };
 
 /** Why an item is here, when the engine gives no reason of its own. */
@@ -145,11 +152,13 @@ export function ticketTab(kind: InboxKind): TicketTab {
 
 /**
  * Where **Open** goes (§3.1): the ticket on the right tab, a draft's page,
- * or, for a planning run, the project's inbox.
+ * for a planning run the project's inbox, or, for the engine's own update
+ * items, the Settings page, which shows its update state.
  */
 export function openPath(item: InboxItem): string {
   if (item.ticket !== null) return ticketPath(item.ticket, ticketTab(item.kind));
   if (item.draft != null) return draftPath(item.draft);
+  if (item.project === null) return SETTINGS_PATH;
   return homePath(item.project);
 }
 

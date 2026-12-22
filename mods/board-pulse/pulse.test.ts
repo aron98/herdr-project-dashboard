@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Pulse, PulseRow } from "@herdr-board/core";
+import type { Pulse, PulseRow, UpdateHealth } from "@herdr-board/core";
 import type { ClientState } from "../shared/board-client.js";
 import {
   BADGE_UNKNOWN,
@@ -14,6 +14,7 @@ import {
   openBoardCommand,
   rowView,
   rowViews,
+  updateNote,
 } from "./pulse.js";
 
 const NOW = new Date(2026, 11, 1, 12, 0); // Tue 1 Dec 2026, local time
@@ -135,6 +136,46 @@ test("the Inbox row says when the mods or the engine are too old, and what to ru
   );
   expect(engineNote({ ...mismatched("mods_old"), skew: null }, true)).toMatch(/don't match/);
   expect(engineColour("mismatched")).toBe("blocked");
+});
+
+test("the Inbox row names the engine's update state (§4.6)", () => {
+  const note = (update: Partial<UpdateHealth> | undefined) =>
+    updateNote(
+      {
+        update: update && {
+          channel: "stable",
+          can_switch: true,
+          state: "idle",
+          available: null,
+          previous: null,
+          failed: [],
+          last: null,
+          ...update,
+        },
+      } as unknown as Parameters<typeof updateNote>[0],
+      NOW,
+    )?.text ?? null;
+  const last = (result: "updated" | "rolled_back", hoursAgo: number) => ({
+    result,
+    from: "0.13.0",
+    to: "0.14.0",
+    at: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+    reason: null,
+  });
+  expect(updateNote(undefined, NOW)).toBeNull();
+  expect(note(undefined)).toBeNull();
+  expect(note({})).toBeNull();
+  expect(note({ available: "0.14.0" })).toBe("Update 0.14.0 available");
+  expect(note({ available: "0.14.0", state: "blocked" })).toBe(
+    "Update 0.14.0 waits for workers' board",
+  );
+  expect(note({ available: "0.14.0", failed: ["0.14.0"] })).toBe("Update to 0.14.0 failed");
+  expect(note({ available: "0.15.0", failed: ["0.14.0"] })).toBe("Update 0.15.0 available");
+  expect(note({ failed: ["0.14.0"], last: last("rolled_back", 1) })).toBe(
+    "Update to 0.14.0 failed",
+  );
+  expect(note({ last: last("updated", 23) })).toBe("Updated to 0.14.0");
+  expect(note({ last: last("updated", 25) })).toBeNull();
 });
 
 test("edgeSide mirrors rows on the right edge (spike S5)", () => {

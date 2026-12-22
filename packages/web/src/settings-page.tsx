@@ -164,6 +164,12 @@ function Engine({
             <dd>{view.since}</dd>
             <dt>Nodes</dt>
             <dd>{view.nodes}</dd>
+            {view.updates !== null && (
+              <>
+                <dt>Updates</dt>
+                <dd data-testid="engine-updates">{view.updates}</dd>
+              </>
+            )}
           </dl>
           {view.problems.length > 0 && (
             <>
