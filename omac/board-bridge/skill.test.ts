@@ -2,12 +2,23 @@
 import { expect, test } from "bun:test";
 import { access, constants, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  BOARD_CONTRACT,
+  CONTRACT_HEADER as CORE_CONTRACT_HEADER,
+} from "../../packages/core/index.ts";
 import { matchRoute } from "./src/routes.ts";
+import {
+  BRIDGE_CONTRACT,
+  BRIDGE_VERSION,
+  bridgeVersionLine,
+  CONTRACT_HEADER,
+} from "./src/version.ts";
 
 const DIR = import.meta.dir;
 
 interface Manifest {
   name: string;
+  version: string;
   sidecar: {
     command: string[];
     mount: string;
@@ -63,4 +74,11 @@ test("the install script and the board shim are executable", async () => {
   ]) {
     await access(join(DIR, script), constants.X_OK);
   }
+});
+
+test("the bridge's version is omac.yaml's, and its contract the core's (§4.6)", () => {
+  expect(BRIDGE_VERSION).toBe(manifest.version);
+  expect(BRIDGE_CONTRACT).toBe(BOARD_CONTRACT);
+  expect(CONTRACT_HEADER).toBe(CORE_CONTRACT_HEADER);
+  expect(bridgeVersionLine()).toBe(`${manifest.version} contract ${BOARD_CONTRACT}`);
 });

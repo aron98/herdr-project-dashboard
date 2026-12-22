@@ -1388,6 +1388,11 @@ agent's `board` or a sidecar with a run token included, never changes
 anything: a contract outside `min_contract`…`contract` is a 409
 `contract_mismatch` whose details are `{ client_contract, contract,
 min_contract, version }` (a WebSocket closes with 4426 and the same text).
+A `Board-Contract` that isn't a whole number of 1 or more is a 400
+`invalid_request` naming the header, and a first message whose
+`"contract"` isn't a whole number closes the WebSocket with 1008, so a
+garbled header is never read as contract 1. Web sign-in
+(`POST /v1/session`) is checked once its token is.
 `GET /v1/health` and the `/v1/engine/update` endpoints are exempt, so any
 client can still report and update. The bridge's routes are not exempt:
 they are the ones that change tickets, where a client that means something
@@ -1397,16 +1402,25 @@ else by a request would do harm, so the switch waits for the bridge instead
 | Client's contract | CLI | Mods | Web board |
 |---|---|---|---|
 | Within `min_contract`…`contract` | Works; `board engine status` shows both versions | Work | Served by the engine, so always matching |
-| Below `min_contract` (client too old) | Every command but `board engine status`, `board engine update` and `--version` is refused (`contract_mismatch`); it says its version, the engine's, and how to update it (a release's `board`, or a build from the checkout) | Stop calling the engine; the pulse's Inbox row says the mods are too old and to run `board mods install` | n/a |
-| Above `contract` (engine too old) | Refused the same way; it says the engine is older and to run `board engine update` | The pulse says the engine is older than the mods | n/a |
+| Below `min_contract` (client too old) | Every command but `board engine status`, `board engine update` and `--version` is refused (`contract_mismatch`); it says its version, the engine's, and how to update it (a release's `board`, or a build from the checkout) | Stop calling the engine; the pulse's Inbox row says the mods are too old and to run `board mods install` from a checkout of the engine's version | n/a |
+| Above `contract` (engine too old) | Refused the same way; it says the engine is older and to run `board engine update` (until M13.3, which adds that command, to start a newer `board-engine`) | The pulse says the engine is older than the mods, and says the same | n/a |
 
 A client of a matching contract that uses something a newer engine added
 gets that endpoint's 404 and says the engine is older than it (by
 version). `board mods install` installs the mods of the engine's version
 from that release's `board-mods.tar.gz`, verified as above, when the
-checkout's mods (or `--from`) don't match the engine's contract. A web page
+checkout's mods (or `--from`) don't match the engine's contract. That
+download comes with M13.3 (D132); until then `board mods install` refuses
+mods of a contract the engine doesn't serve, installs nothing, says which
+side is older, and says to update the engine (`board engine update`, which
+also comes with M13.3, so until then to start a newer `board-engine`; when
+the engine is the older side) or the checkout to the engine's version and
+run `board mods install` from it. A web page
 left open across an update reloads itself when its WebSocket reconnects to
-an engine of another version. A worker whose `board` speaks a contract
+an engine of another version than the one that served it (named in the
+page's HTML, `<meta name="board-version">`), or when the engine refuses its
+contract. It reloads at most once every 30 seconds, and after three reloads
+in a row that the engine still refuses it stops and says so (D132). A worker whose `board` speaks a contract
 outside the engine's range is not ready (§4.3), since its runs couldn't
 submit; one whose installed `board-bridge` does is not ready for `omac`
 runs (§7.9), which then start on no node where that is so; another version
@@ -4202,8 +4216,21 @@ changes (§8.4), the review that follows counts as a further round.
   failing check or a conflict that comes with none left sends the ticket
   to human review instead (system transition `merging → human_review`,
   guard `pr_fix_exhausted`) with a `pr_blocked` notice naming the checks
-  or the conflict. The person can Approve again (which counts afresh),
-  Request changes or Cancel.
+  or the conflict. Auto-merge is turned off here too: the person is being
+  asked, so checks that pass on a re-run don't merge the pull request
+  before they decide. While the pull request still can't merge, the
+  notice follows its reason (failing checks that become a conflict, say).
+  The person can Approve again (which counts afresh, and turns auto-merge
+  on again), Request changes or Cancel.
+- **No way out in the workflow:** a workflow with no system transition out
+  of the integrating state with the guard the fix needs (`pr_fix_needed`,
+  or `pr_fix_exhausted` once the fix runs are used up) stores no fix
+  request and leaves auto-merge as it is; the ticket stays where it is with
+  a `pr_blocked` notice that names the missing transition, and the move is
+  the person's.
+- **Many checks:** the engine reads all of the head's checks, page by page
+  (GitHub gives 100 at a time), so a failing required check is found
+  however many checks the head has.
 - **Blocked for another reason:** a pull request that waits for something
   the engine can't do (an approval a rule asks for, a rule the board's
   identity can't meet; GitHub's merge state `BLOCKED` with no check failing

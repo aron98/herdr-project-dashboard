@@ -20,6 +20,11 @@ export interface WebBundle {
 
 /** The page every path outside `assets/` answers with; the app routes in the browser. */
 export const INDEX = "index.html";
+/**
+ * The `<meta>` the engine stamps into the `index.html` it serves with its own
+ * version, so a page knows the version it was served by (§4.6).
+ */
+export const VERSION_META = "board-version";
 /** The folder of the hashed files, which never change once built. */
 export const ASSETS_DIR = "assets";
 

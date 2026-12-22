@@ -8,12 +8,20 @@ import { join } from "node:path";
 import {
   type ApiErrorBody,
   ApiErrorBodySchema,
+  BOARD_CONTRACT,
   CLIENT_CONFIG_DEFAULTS,
   type ClientConfig,
+  CONTRACT_HEADER,
+  CONTRACT_MISMATCH,
+  ContractMismatchDetailsSchema,
+  compareVersions,
+  contractSkew,
   parseClientConfig,
 } from "@herdr-board/core";
+import { ENGINE_VERSION } from "@herdr-board/engine";
 import { expandHome } from "@herdr-board/engine/main";
 import type { CliContext } from "./context.ts";
+import { skewMessage } from "./contract.ts";
 
 /** A command that failed; `board` prints the message and exits with `exitCode`. */
 export class CliError extends Error {
@@ -106,8 +114,11 @@ export class EngineClient {
   }
 
   /**
-   * Calls the API. An error answer is a {@link CliError} with the engine's
-   * message and body; an engine that can't be reached is one that says so.
+   * Calls the API, naming this `board`'s contract (§4.6). An error answer is
+   * a {@link CliError} with the engine's message and body; an engine that
+   * can't be reached is one that says so. An engine of another contract
+   * (`contract_mismatch`), or an older one without the endpoint, is one
+   * that says which side is older and how to update it.
    */
   async call<T>(method: string, path: string, body?: unknown): Promise<T> {
     let response: Response;
@@ -116,6 +127,7 @@ export class EngineClient {
         method,
         headers: {
           authorization: `Bearer ${this.token}`,
+          [CONTRACT_HEADER.toLowerCase()]: String(BOARD_CONTRACT),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -138,7 +150,52 @@ export class EngineClient {
     if (!parsed.success) {
       throw new CliError(`the engine at ${this.url} answered ${response.status}`);
     }
+    const skew = this.skewOf(parsed.data);
+    if (skew !== undefined) throw new CliError(skew, 1, parsed.data);
+    if (response.status === 404 && parsed.data.error.message.startsWith("no such endpoint")) {
+      const older = await this.olderEngine(path);
+      if (older !== undefined) throw new CliError(older, 1, parsed.data);
+    }
     throw new CliError(describeApiError(parsed.data), 1, parsed.data);
+  }
+
+  /** What to say for a `contract_mismatch`, if the error is one. */
+  private skewOf(body: ApiErrorBody): string | undefined {
+    if (body.error.code !== CONTRACT_MISMATCH) return undefined;
+    const details = ContractMismatchDetailsSchema.safeParse(body.error.details);
+    if (!details.success) return undefined;
+    const skew = contractSkew(details.data.client_contract, details.data);
+    return skew === undefined ? undefined : skewMessage(skew, details.data, this.url);
+  }
+
+  /**
+   * An endpoint the engine doesn't have: if it is older than this `board`,
+   * says so (§4.6). Asks `/v1/health`, which every contract may read.
+   */
+  private async olderEngine(path: string): Promise<string | undefined> {
+    let version: string;
+    try {
+      const response = await this.fetcher(`${this.url}/v1/health`, {
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          [CONTRACT_HEADER.toLowerCase()]: String(BOARD_CONTRACT),
+        },
+      });
+      if (!response.ok) return undefined;
+      // Only the version: a newer engine's health may hold more.
+      const health = (await response.json()) as { version?: unknown } | null;
+      if (typeof health?.version !== "string") return undefined;
+      version = health.version;
+    } catch {
+      return undefined;
+    }
+    if (compareVersions(version, ENGINE_VERSION) >= 0) return undefined;
+    const endpoint = path.split("?")[0];
+    return (
+      `the engine at ${this.url} (version ${version}) is older than this board (${ENGINE_VERSION}) ` +
+      `and doesn't have ${endpoint} yet.
+Update the engine: board engine update`
+    );
   }
 }
 

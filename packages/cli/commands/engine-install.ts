@@ -31,6 +31,7 @@ import {
   type Health,
   parseGlobalConfig,
   SELF_NODE,
+  versionOfOutput,
 } from "@herdr-board/core";
 import { ENGINE_VERSION } from "@herdr-board/engine";
 import type { BuildOptions } from "@herdr-board/engine/build";
@@ -513,12 +514,12 @@ async function installBinary(
       await node.run(`rm -f "$HOME/${BIN}.new"\n`);
       throw new CliError(`${bin} doesn't run on ${name} (${target}): ${why(tried)}`);
     }
-    version = tried.stdout.trim();
+    version = versionOfOutput(tried.stdout);
     // A running engine keeps the file it started from.
     await node.sh(`mv -f "$HOME/${BIN}.new" "$HOME/${BIN}"\n`, "replacing the engine binary");
     say(`${facts.engineSha256 ? "Replaced" : "Copied"} ~/${BIN} on ${name} (version ${version})`);
   } else {
-    version = (await node.sh(`"$HOME/${BIN}" --version\n`, "running board-engine")).trim();
+    version = versionOfOutput(await node.sh(`"$HOME/${BIN}" --version\n`, "running board-engine"));
     say(`~/${BIN} on ${name} is this binary already (version ${version})`);
   }
   return { version, binaryChanged };

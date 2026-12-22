@@ -38,6 +38,12 @@ import {
 } from "./attach.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
 import { answerBridge, type BridgeExchange, bridgeExchange, bridgeRunId } from "./bridge.ts";
+import {
+  checkRequestContract,
+  ENGINE_CONTRACT,
+  type EngineContract,
+  isContractExempt,
+} from "./contract.ts";
 import { draftRoutes } from "./drafts.ts";
 import {
   ApiError,
@@ -142,6 +148,8 @@ export interface ServerOptions {
    * expired while they were open (ms); {@link SESSION_CHECK_MS} by default.
    */
   sessionCheckMs?: number;
+  /** The engine's version and contract range (§4.6); this build's by default. Tests change it. */
+  contract?: EngineContract;
 }
 
 /** How often open sockets are checked for an expired web session: every minute. */
@@ -210,6 +218,8 @@ export interface ApiContext {
   tracker?: SubmissionListener | undefined;
   /** The board's GitHub App (§8.6): pushes, `/v1/health` and `POST /v1/forges/check`. */
   github?: GitHubAppService | undefined;
+  /** The engine's version and contract range (§4.6); this build's when left out. */
+  contract?: EngineContract | undefined;
   /** The pull requests' follower (§8.5): a forge that waits or fails, for `/v1/health`. */
   pullRequests?: ForgeProblems | undefined;
   /** The issue sync (§14): linking, unlinking and its status. */
@@ -255,7 +265,11 @@ export function humanAuth(token: string | HumanAuth): HumanAuth {
  * (§13.2), which may only use the routes marked for it, for its own ticket
  * and project. A request with the cookie that changes something must come
  * from the engine's own origin. Paths outside `/v1` go to `web`, the web
- * board, which needs no token (§3.4); without it they are 404.
+ * board, which needs no token (§3.4); without it they are 404. After its
+ * credential, a request whose `Board-Contract` the engine doesn't serve is
+ * refused before anything else (§4.6), except `GET /v1/health` and
+ * `/v1/engine/update`; a bridge exchange, after its code is checked and
+ * before it is spent.
  */
 export function createHandler(
   router: Router,
@@ -264,6 +278,7 @@ export function createHandler(
   runOf?: RunTokenLookup,
   web?: WebHandler,
   bridge?: BridgeExchange,
+  contract: EngineContract = ENGINE_CONTRACT,
 ): (request: Request) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
@@ -278,12 +293,17 @@ export function createHandler(
       }
       // Sign-in carries the token in its body (§13.2).
       if (request.method === "POST" && url.pathname === SESSION_PATH) {
-        return await signIn(request, url, auth);
+        return await signIn(request, url, auth, contract);
       }
       // An omac run's sidecar carries the run's one-time code in its body (§7.9, §13.2).
       const bridgeRun = bridge ? bridgeRunId(request.method, url.pathname) : undefined;
-      if (bridge && bridgeRun !== undefined) return await answerBridge(request, bridgeRun, bridge);
+      if (bridge && bridgeRun !== undefined) {
+        return await answerBridge(request, bridgeRun, bridge, () =>
+          checkRequestContract(request, contract),
+        );
+      }
       const caller = authenticate(request, url, auth, runOf);
+      if (!isContractExempt(request.method, url.pathname)) checkRequestContract(request, contract);
       const { handler, params, runToken } = matchRoute(own, router, request.method, url.pathname);
       if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
       return await handler({ request, url, params, caller });
@@ -368,15 +388,23 @@ function authRoutes(auth: HumanAuth): Router {
 /**
  * `POST /v1/session` (§13.2): `{ "token": "…" }` with the human token starts
  * a session and sets its cookie. It must come from the engine's own origin,
- * so no other page can sign a browser in.
+ * so no other page can sign a browser in. The page's contract is checked
+ * once the token is (§4.6).
  */
-async function signIn(request: Request, url: URL, auth: HumanAuth): Promise<Response> {
+async function signIn(
+  request: Request,
+  url: URL,
+  auth: HumanAuth,
+  contract: EngineContract,
+): Promise<Response> {
   requireOwnOrigin(request, url);
   const body = await readJson(request);
   const token = (body as { token?: unknown } | null)?.token;
   if (typeof token !== "string" || token === "") {
     throw badRequest("invalid_body", 'the body must be {"token": "…"}');
   }
+  if (!auth.isHumanToken(token)) throw unauthorized("the token is not the human token");
+  checkRequestContract(request, contract);
   const session = await auth.signIn(token);
   if (!session) throw unauthorized("the token is not the human token");
   return json({ expires_at: session.expiresAt.toISOString() }, 200, {
@@ -471,6 +499,7 @@ export function startServer(options: ServerOptions): EngineServer {
     dispatcher: options.dispatcher,
     tracker: options.tracker,
     github: options.github,
+    contract: options.contract,
     pullRequests: options.pullRequests,
     sync: options.sync,
   });
@@ -479,18 +508,20 @@ export function startServer(options: ServerOptions): EngineServer {
     auth,
     options.onError,
     (token) => options.store.runOfToken(token),
-    options.web ? webHandler(options.web) : undefined,
+    options.web ? webHandler(options.web, options.contract?.version) : undefined,
     bridgeExchange(options.store, options.now ?? (() => new Date())),
+    options.contract,
   );
   const open = new Set<ServerWebSocket<SocketData>>();
   const sockets = webSockets(
     open,
-    feedWebSocket(options.store.changes, auth, feed),
+    feedWebSocket(options.store.changes, auth, feed, options.contract),
     attachWebSocket({
       store: options.store,
       humanToken: auth,
       runtime: options.runtime,
       authTimeoutMs: feed.wsAuthTimeoutMs,
+      ...(options.contract ? { contract: options.contract } : {}),
       log: options.attachLog ?? fileAttachLogger(options.store.dataDir),
       ...(options.now ? { now: options.now } : {}),
     }),

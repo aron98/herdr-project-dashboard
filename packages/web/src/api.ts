@@ -1,7 +1,9 @@
 /**
  * Requests to the engine's API (§13.3) from the page. The session cookie
  * goes with each one by itself (§13.2); a `401` means the session ended.
+ * Each names the page's contract (§4.6).
  */
+import { CONTRACT_HEADERS } from "./version.ts";
 
 /** A request the engine refused, or that didn't reach it (`status` 0). */
 export class ApiFailure extends Error {
@@ -25,7 +27,9 @@ export class ApiFailure extends Error {
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(path, { credentials: "same-origin", ...init });
+    const headers = new Headers(init.headers);
+    for (const [name, value] of Object.entries(CONTRACT_HEADERS)) headers.set(name, value);
+    response = await fetch(path, { credentials: "same-origin", ...init, headers });
   } catch {
     throw new ApiFailure(0, "unreachable", "The engine can't be reached.");
   }

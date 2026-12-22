@@ -5,8 +5,9 @@
  * the person has a session; everything they show comes from `/v1`, which
  * needs a token (§13.2).
  */
-import { ASSETS_DIR, INDEX, type WebBundle } from "@herdr-board/web/bundle";
+import { ASSETS_DIR, INDEX, VERSION_META, type WebBundle } from "@herdr-board/web/bundle";
 import { ApiError, errorResponse, notFound } from "./errors.ts";
+import { ENGINE_VERSION } from "./version.ts";
 
 /**
  * The board's own origin only; no inline scripts or styles, no plug-ins, no
@@ -52,12 +53,15 @@ export type WebHandler = (request: Request, url: URL) => Response;
  * The handler for a built bundle. `/` and app paths (no file extension) get
  * `index.html`, so a page's address can be reloaded or shared; `assets/…` get
  * the hashed files, cached for good. Files are compressed once, here, and sent
- * gzipped to browsers that accept it.
+ * gzipped to browsers that accept it. `index.html` carries the engine's
+ * `version` in a `<meta name="board-version">`, so a page left open across an
+ * update knows which version it came from (§4.6).
  */
-export function webHandler(bundle: WebBundle): WebHandler {
+export function webHandler(bundle: WebBundle, version: string = ENGINE_VERSION): WebHandler {
   const files = new Map<string, Prepared>();
   for (const [path, file] of Object.entries(bundle.files)) {
-    const body = new TextEncoder().encode(file.body);
+    const text = path === INDEX ? withVersion(file.body, version) : file.body;
+    const body = new TextEncoder().encode(text);
     const hash = new Bun.CryptoHasher("sha256").update(body).digest("hex").slice(0, 32);
     files.set(path, {
       type: file.type,
@@ -88,6 +92,17 @@ export function webHandler(bundle: WebBundle): WebHandler {
       return withSecurityHeaders(errorResponse(error));
     }
   };
+}
+
+/** `html` with a `<meta name="board-version">` naming `version`, in its head if it has one. */
+export function withVersion(html: string, version: string): string {
+  const meta = `<meta name="${VERSION_META}" content="${escapeAttribute(version)}">`;
+  const head = html.indexOf("</head>");
+  return head === -1 ? `${meta}${html}` : `${html.slice(0, head)}${meta}\n${html.slice(head)}`;
+}
+
+function escapeAttribute(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 }
 
 /** `response` with the web board's security headers: errors carry them as pages do. */

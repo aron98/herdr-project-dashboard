@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { versionOfOutput } from "@herdr-board/core";
 import { ENGINE_VERSION } from "@herdr-board/engine";
 import type { BuildOptions } from "@herdr-board/engine/build";
 import { expandHome } from "@herdr-board/engine/main";
@@ -218,7 +219,9 @@ async function installBoard(
     .update(await readFile(bin))
     .digest("hex");
   if (sha256 === installedSha256) {
-    const version = (await node.sh(`"$HOME/${BOARD_BIN}" --version\n`, "running board")).trim();
+    const version = versionOfOutput(
+      await node.sh(`"$HOME/${BOARD_BIN}" --version\n`, "running board"),
+    );
     say(`~/${BOARD_BIN} on ${node.name} is this binary already (version ${version})`);
     return { version, copied: false };
   }
@@ -236,7 +239,7 @@ async function installBoard(
     await node.run(`rm -f "$HOME/${BOARD_BIN}.new"\n`);
     throw new CliError(`${bin} doesn't run on ${node.name} (${target}): ${why(tried)}`);
   }
-  const version = tried.stdout.trim();
+  const version = versionOfOutput(tried.stdout);
   await node.sh(`mv -f "$HOME/${BOARD_BIN}.new" "$HOME/${BOARD_BIN}"\n`, "replacing board");
   say(
     `${installedSha256 ? "Replaced" : "Copied"} ~/${BOARD_BIN} on ${node.name} (version ${version})`,

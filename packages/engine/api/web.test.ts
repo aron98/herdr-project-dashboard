@@ -5,7 +5,8 @@ import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { type ErrorBody, errorResponse } from "./errors.ts";
 import { Router } from "./router.ts";
 import { createHandler, type EngineServer, startServer } from "./server.ts";
-import { CONTENT_SECURITY_POLICY, webHandler } from "./web.ts";
+import { ENGINE_VERSION } from "./version.ts";
+import { CONTENT_SECURITY_POLICY, webHandler, withVersion } from "./web.ts";
 
 const TOKEN = "test-token-0123456789";
 
@@ -33,10 +34,33 @@ describe("webHandler", () => {
     const response = request("/");
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    expect(await response.text()).toBe("<!doctype html><p>board</p>");
+    expect(await response.text()).toBe(
+      `<meta name="board-version" content="${ENGINE_VERSION}"><!doctype html><p>board</p>`,
+    );
     expect(response.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(response.headers.get("cache-control")).toBe("no-cache");
+  });
+
+  test("index.html names the version of the engine that serves it (§4.6)", async () => {
+    const html = "<!doctype html>\n<head>\n<title>x</title>\n</head>\n<body></body>";
+    const handler = webHandler(
+      { files: { "index.html": { type: "text/html", body: html } } },
+      "0.13.0",
+    );
+    const url = new URL("http://127.0.0.1:7317/board/dash");
+    const body = await handler(new Request(url.href), url).text();
+    expect(body).toBe(
+      '<!doctype html>\n<head>\n<title>x</title>\n<meta name="board-version" content="0.13.0">\n</head>\n<body></body>',
+    );
+    // Only the page: the scripts and styles stay as built.
+    expect(await request("/assets/main-abc.js").text()).toBe("console.log(1);");
+  });
+
+  test("a version is quoted safely in the meta element", () => {
+    expect(withVersion("<head></head>", '1"<x>&')).toBe(
+      '<head><meta name="board-version" content="1&quot;&lt;x>&amp;">\n</head>',
+    );
   });
 
   test("the policy allows only the board's own scripts and styles, nothing inline", () => {
@@ -100,9 +124,9 @@ describe("webHandler", () => {
   });
 
   test("HEAD answers the headers without a body", async () => {
-    const response = request("/", { method: "HEAD" });
+    const response = request("/assets/main-abc.js", { method: "HEAD" });
     expect(response.status).toBe(200);
-    expect(response.headers.get("content-length")).toBe("27");
+    expect(response.headers.get("content-length")).toBe("15");
     expect(await response.text()).toBe("");
   });
 
