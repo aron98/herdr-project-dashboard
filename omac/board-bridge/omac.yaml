@@ -1,7 +1,7 @@
 name: board-bridge
 type: skill
 version: 0.12.0
-description: Lets a sandboxed agent run of the Herdr Project Dashboard reach the board engine (submit, review submit, ticket new, draft submit, ticket show).
+description: Lets a sandboxed agent run of the Herdr Project Dashboard reach the board engine (submit, review submit, ticket new, draft submit, ticket show, permissions request).
 author: herdr-project-dashboard
 
 sidecar:
@@ -16,7 +16,7 @@ sidecar:
     timeout_ms: 10000
   limits:
     max_body_bytes: 1048576
-  # The five operations run without a prompt: the run token limits them to
+  # The six operations run without a prompt: the run token limits them to
   # the run's own ticket, and the sidecar refuses every other route.
   approvals:
     endpoints:
@@ -31,6 +31,8 @@ sidecar:
       - match: "POST /v1/projects/{slug}/tickets"
         approval: none
       - match: "POST /v1/drafts"
+        approval: none
+      - match: "POST /v1/tickets/{key}/permissions/request"
         approval: none
   install_scripts:
     macos: install/install.sh

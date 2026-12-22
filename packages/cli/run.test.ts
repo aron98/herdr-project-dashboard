@@ -58,6 +58,20 @@ test("a ticket's key stands for its latest implementation run", async () => {
   expect(t.out).toEqual(["Restarted DASH-4: a new run r_next started on gpu-box."]);
 });
 
+test("restart prints the permission sets it approved again (§7.12)", async () => {
+  const t = cli((method, path) =>
+    method === "GET"
+      ? engine(method, path)
+      : Response.json({
+          run: { id: "r_next", permissions: { elevation: { sets: ["mail", "push"] } } },
+        }),
+  );
+  expect(await main(["run", "restart", "DASH-4"], t.options)).toBe(0);
+  expect(t.out).toEqual([
+    "Restarted DASH-4: a new run r_next started. It has mail and push, approved by your restart.",
+  ]);
+});
+
 test("a run's id is used as it is", async () => {
   const t = cli(engine);
   expect(await main(["run", "cancel", "r_old"], t.options)).toBe(0);
