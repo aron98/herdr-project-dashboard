@@ -1,9 +1,9 @@
 /**
  * Fetching release files (spec §4.6, Where releases come from): plain HTTPS
  * from the control node, honouring `HTTPS_PROXY` (Bun's `fetch` does), with
- * no credential of any kind. Every download stops at its size limit, so a
- * hostile mirror or a man in the middle can't fill the disk before the
- * checks run.
+ * no credential of any kind and no redirect to anything but HTTPS. Every
+ * download stops at its size limit, so a hostile mirror or a man in the
+ * middle can't fill the disk before the checks run.
  */
 import { open, rm } from "node:fs/promises";
 import { ReleaseError } from "./release.ts";
@@ -57,21 +57,51 @@ export async function abortable<T>(work: Promise<T>, signal: AbortSignal | undef
   }
 }
 
+/** The most redirects one download follows (GitHub's take two). */
+const MAX_REDIRECTS = 10;
+
+/** One request, without following a redirect. */
+async function request(
+  fetcher: ReleaseFetch,
+  url: string,
+  signal: AbortSignal | undefined,
+): Promise<Response> {
+  try {
+    // No headers beyond fetch's own: the human token, a run token or any
+    // other credential never goes to a release server (spec §4.6).
+    return await abortable(
+      fetcher(url, { redirect: "manual", credentials: "omit", ...(signal ? { signal } : {}) }),
+      signal,
+    );
+  } catch (error) {
+    throw new TransientUpdateError(`${url}: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+/**
+ * Requests `url`, following redirects one by one so that each is checked
+ * before anything is asked of it: only HTTPS, never plain HTTP (spec §4.6).
+ */
 async function get(
   fetcher: ReleaseFetch,
   url: string,
   signal: AbortSignal | undefined,
 ): Promise<Response | undefined> {
-  let response: Response;
-  try {
-    // No headers beyond fetch's own: the human token, a run token or any
-    // other credential never goes to a release server (spec §4.6).
-    response = await abortable(
-      fetcher(url, { redirect: "follow", credentials: "omit", ...(signal ? { signal } : {}) }),
-      signal,
-    );
-  } catch (error) {
-    throw new TransientUpdateError(`${url}: ${error instanceof Error ? error.message : error}`);
+  let at = url;
+  let response = await request(fetcher, at, signal);
+  for (let hops = 0; [301, 302, 303, 307, 308].includes(response.status); hops++) {
+    const location = response.headers.get("location");
+    drop(response.body);
+    const next = location === null ? null : URL.parse(location, at);
+    if (!next) throw new TransientUpdateError(`${url}: a redirect without a usable address`);
+    if (next.protocol !== "https:") {
+      throw new TransientUpdateError(
+        `${url}: redirected to ${next.protocol}//${next.host}, which isn't HTTPS; not followed`,
+      );
+    }
+    if (hops >= MAX_REDIRECTS) throw new TransientUpdateError(`${url}: too many redirects`);
+    at = next.href;
+    response = await request(fetcher, at, signal);
   }
   if (response.status === 404) {
     drop(response.body);
