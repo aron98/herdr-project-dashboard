@@ -447,7 +447,10 @@ describe("push_base on GitHub", () => {
 
   test("a clone whose origin is another repository keeps its origin/<base>", async () => {
     const { clone } = await onGitHub();
-    await git(clone, "remote", "set-url", "origin", bare);
+    // Its own address: from Git 2.56 on, a push to a remote's address moves that remote's branches too.
+    const other = join(root, "other.git");
+    await git(root, "clone", "-q", "--bare", bare, other);
+    await git(clone, "remote", "set-url", "origin", other);
     expect(await integrate()).toMatchObject({ ok: true, result: "merged" });
     expect(await log(bare)).toEqual(["DASH-1: Say hello", "Initial commit"]);
     expect(await log(clone)).toEqual(["DASH-1: Say hello", "Initial commit"]);
