@@ -98,14 +98,20 @@ export class AccountMarks {
   }
 
   /**
-   * Marks an account unavailable until `record.until` (§7.11), replacing its
-   * earlier mark; marks whose time has passed are dropped as it is written.
+   * Marks an account unavailable until `record.until` (§7.11). An earlier mark
+   * that lasts longer stays instead: two runs on one account may hit its
+   * weekly limit and then a 429, and it is out until the later of the two.
+   * Marks whose time has passed are dropped as it is written.
    */
   mark(record: AccountMarkRecord, now: Date): Promise<void> {
-    return this.change((marks) => [
-      ...marks.filter((m) => m.account !== record.account && Date.parse(m.until) > now.getTime()),
-      record,
-    ]);
+    return this.change((all) => {
+      const marks = all.filter((m) => Date.parse(m.until) > now.getTime());
+      const until = Date.parse(record.until);
+      if (marks.some((m) => m.account === record.account && Date.parse(m.until) > until)) {
+        return marks;
+      }
+      return [...marks.filter((m) => m.account !== record.account), record];
+    });
   }
 
   /** Clears an account's mark (§7.11); returns whether it had one. */
