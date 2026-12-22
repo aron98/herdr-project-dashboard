@@ -4163,8 +4163,8 @@ instead of taking webhooks:
   wait (GitHub's secondary limits, `Retry-After`), it sends nothing until
   then. Writes (pushes aside, which don't count) wait the same way and go
   before reads; a push refused over a branch update the engine has yet to
-  look up waits too, and goes on after it. `/v1/health` lists a forge that is waiting, with until
-  when (`problems.forges`, §13.3).
+  look up waits too, and goes on after it. `/v1/health` lists a forge that
+  is waiting, with until when (`problems.forges`, §13.3).
 - A poll that fails (an unreachable forge, an error) is tried at the next
   interval, and a forge that has failed for 10 minutes is listed in
   `/v1/health` with the error. A failed poll moves nothing.
@@ -4191,9 +4191,10 @@ can't merge as it is:
   "update branch", which merges the base into it) and goes on waiting; one
   the forge accepted but that hasn't shown up after 5 minutes is asked for
   again (D136). While the engine can't tell yet whether a new head is its
-  update's (the forge didn't answer), it asks for no other. The next poll that sees the branch's head as a merge of the base whose
-  first parent is the head before the update records that head as the
-  engine's own (§8.5 "Whose commits the push may replace").
+  update's (the forge didn't answer), it asks for no other. The next poll
+  that sees the branch's head as a merge of the base whose first parent is
+  the head before the update records that head as the engine's own (§8.5
+  "Whose commits the push may replace").
 
 A fix request is stored as `reviews/<KEY>/fix-<n>.json` (§5.4, committed as
 `system`); auto-merge is turned off, and the ticket takes the system
