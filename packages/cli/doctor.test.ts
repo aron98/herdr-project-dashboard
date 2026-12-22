@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BOARD_CONTRACT, BOARD_MIN_CONTRACT } from "@herdr-board/core";
 import {
   ENGINE_VERSION,
   type EngineServer,
@@ -40,6 +41,8 @@ afterEach(async () => {
 const health = (version = ENGINE_VERSION) => ({
   status: "ok",
   version,
+  contract: BOARD_CONTRACT,
+  min_contract: BOARD_MIN_CONTRACT,
   started_at: "2026-12-10T08:00:00.000Z",
   node_reachability: "known",
   nodes_checked_at: "2026-12-10T08:00:00.000Z",

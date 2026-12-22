@@ -1087,7 +1087,7 @@ export const BLOCKING_SEVERITIES = deepFreeze([
   "major"
 ]);
 export const BOARD_CONFIG_DIR = "~/.config/herdr-board";
-export const BOARD_CONTRACT = 1;
+export const BOARD_CONTRACT = 2;
 export const BOARD_HOME_DIR = "~/.herdr-board";
 export const BOARD_MIN_CONTRACT = 1;
 export const BUILTIN_AGENT_PROFILES = deepFreeze({
@@ -2680,6 +2680,7 @@ export const UPDATE_INBOX_KINDS = deepFreeze([
   "update_failed",
   "update_done"
 ]);
+export const UPDATE_ITEMS_CONTRACT = 2;
 export const VERDICTS = deepFreeze([
   "pass",
   "reject"

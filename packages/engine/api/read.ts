@@ -4,7 +4,15 @@
  */
 
 import { relative } from "node:path";
-import { type Project, profileNames, type Ticket, type TicketType } from "@herdr-board/core";
+import {
+  CONTRACT_HEADER,
+  type Project,
+  parseContractHeader,
+  profileNames,
+  type Ticket,
+  type TicketType,
+  UPDATE_ITEMS_CONTRACT,
+} from "@herdr-board/core";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { type Integration, integrationOf } from "../forge/integration.ts";
 import { Topology } from "../nodes/topology.ts";
@@ -28,17 +36,23 @@ export function readRoutes(router: Router, context: ApiContext): void {
   const { store } = context;
   const now = () => context.now?.() ?? new Date();
 
-  router.get("/v1/pulse", () => {
+  /** The engine's update items, for a client that knows items without a project (§4.6). */
+  const updates = (request: Request) => {
+    const contract = parseContractHeader(request.headers.get(CONTRACT_HEADER));
+    return (contract ?? 0) >= UPDATE_ITEMS_CONTRACT ? context.updater?.items() : undefined;
+  };
+
+  router.get("/v1/pulse", ({ request }) => {
     const at = now();
     const nextRunOf = context.nextRunOf ?? context.scheduler?.nextRunOf ?? (() => null);
-    return json(pulse(store, inboxItems(store, at, context.updater?.items()), nextRunOf, at));
+    return json(pulse(store, inboxItems(store, at, updates(request)), nextRunOf, at));
   });
 
-  router.get("/v1/inbox", ({ url }) => {
+  router.get("/v1/inbox", ({ request, url }) => {
     const slug = url.searchParams.get("project");
     if (slug !== null) project(slug);
     // The engine's update items have no project: the unfiltered inbox only (§11).
-    const items = inboxItems(store, now(), context.updater?.items()).filter(
+    const items = inboxItems(store, now(), updates(request)).filter(
       (i) => slug === null || i.project === slug,
     );
     return json({ items: inboxEntries(items, store) });

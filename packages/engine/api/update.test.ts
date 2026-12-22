@@ -5,7 +5,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { HealthSchema, InboxItemSchema, type UpdateConfig } from "@herdr-board/core";
+import {
+  BOARD_CONTRACT,
+  CONTRACT_HEADER,
+  HealthSchema,
+  InboxItemSchema,
+  type UpdateConfig,
+} from "@herdr-board/core";
 import { FakeReleaseServer, fakeEngineBinary } from "../../../test/fake-release/release-server.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
@@ -14,7 +20,8 @@ import { DEFAULT_FEED_OPTIONS } from "./events.ts";
 import { apiRouter, createHandler, startServer } from "./server.ts";
 
 const TOKEN = "test-token-0123456789";
-const auth = { Authorization: `Bearer ${TOKEN}` };
+const bare = { Authorization: `Bearer ${TOKEN}` };
+const auth = { ...bare, [CONTRACT_HEADER]: String(BOARD_CONTRACT) };
 const ASSET = "board-engine-linux-x64";
 
 let dir: string;
@@ -115,6 +122,12 @@ test("a check reports the newest release; the off channel raises update_availabl
   expect(title).toBeNull();
   expect((await body(await call(handle, "GET", "/v1/inbox?project=dash"))).items).toEqual([]);
   expect((await body(await call(handle, "GET", "/v1/pulse"))).inbox).toBe(1);
+
+  // A client of contract 1 breaks on an item without a project: it gets none (§4.6).
+  for (const old of [bare, { ...bare, [CONTRACT_HEADER]: "1" }]) {
+    expect((await body(await call(handle, "GET", "/v1/inbox", old))).items).toEqual([]);
+    expect((await body(await call(handle, "GET", "/v1/pulse", old))).inbox).toBe(0);
+  }
 
   // Dismissed, it goes; dismissing again answers the same.
   const path = `/v1/inbox/${encodeURIComponent(item.id)}/dismiss`;

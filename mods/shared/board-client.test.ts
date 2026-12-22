@@ -588,7 +588,8 @@ describe("BoardClient and the version contract (§4.6)", () => {
   });
 
   test("which side is older, from /v1/health or a refusal", () => {
-    expect(contractSkewOf({ version: "0.12.0" })).toBeNull(); // before the contract: 1
+    // An engine from before the contract speaks 1.
+    expect(contractSkewOf({ version: "0.12.0" })).toMatchObject({ side: "engine_old" });
     expect(
       contractSkewOf({ version: "0.1.0", contract: BOARD_CONTRACT - 1, min_contract: 0 }),
     ).toMatchObject({ side: "engine_old", version: "0.1.0" });

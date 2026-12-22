@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BOARD_CONTRACT, BOARD_MIN_CONTRACT, type Health, type InboxFile } from "@herdr-board/core";
+import {
+  BOARD_CONTRACT,
+  BOARD_MIN_CONTRACT,
+  CONTRACT_HEADER,
+  type Health,
+  type InboxFile,
+} from "@herdr-board/core";
 import { FakeReleaseServer } from "../../test/fake-release/release-server.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
@@ -399,7 +405,11 @@ describe("main", () => {
     const call = async (method: string, path: string, body?: unknown) => {
       const response = await fetch(new URL(path, engine.server.url), {
         method,
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          [CONTRACT_HEADER]: String(BOARD_CONTRACT),
+        },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(3000),
       });

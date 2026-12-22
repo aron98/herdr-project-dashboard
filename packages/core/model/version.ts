@@ -12,8 +12,13 @@
 /**
  * The contract this source speaks: raised with every change of the API that
  * breaks a client. Changes that only add (a field, an endpoint) keep it.
+ *
+ * 2: inbox items may have no project (the engine's update items, §11).
  */
-export const BOARD_CONTRACT = 1;
+export const BOARD_CONTRACT = 2;
+
+/** The first contract whose clients take inbox items without a project. */
+export const UPDATE_ITEMS_CONTRACT = 2;
 
 /** The oldest contract an engine built from this source still serves. */
 export const BOARD_MIN_CONTRACT = 1;
