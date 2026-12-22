@@ -812,6 +812,7 @@ export class FakeIssues {
       number: issue.number,
       id: issue.node_id,
       author: issue.author ? { login: issue.author.replace(/\[bot\]$/, "") } : null,
+      updatedAt: issue.updated_at,
       lastEditedAt: lastEdit?.at ?? null,
       // `userContentEdits(first: 50)` and `otherEndEdits: userContentEdits(last: 1)`:
       // newest first, as GitHub lists them, unless `editsOldestFirst`.

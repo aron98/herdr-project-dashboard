@@ -69,6 +69,8 @@ export interface IssueDetails extends IssueProvenance {
   blockedBy: IssueRef[];
   /** Each project item's `Status` option, by project node id. */
   projectStatus: Record<string, string | null>;
+  /** Its `updated_at` when these were read, to tell a change made since the issue was. */
+  updatedAt: string | null;
   /** Who made each change the timeline tells of (§14.5). */
   history: IssueHistory;
 }
@@ -113,6 +115,8 @@ export interface IssueRepoInfo {
   issueTypes: string[];
   /** `owner/name` as GitHub has it now: an issue elsewhere was transferred. */
   fullName: string;
+  /** Whether it has issues at all: without them each one reads as gone. */
+  hasIssues: boolean;
 }
 
 /** A project's single-select field and its options. */
@@ -194,6 +198,7 @@ export class GitHubIssues {
     const repo = await this.app.request<{
       private?: boolean;
       full_name?: string;
+      has_issues?: boolean;
       owner?: { login?: string; type?: string };
     }>(this.repo, "GET", this.path());
     const ownerType = repo.owner?.type === "Organization" ? "Organization" : "User";
@@ -218,6 +223,7 @@ export class GitHubIssues {
       ownerType,
       issueTypes,
       fullName: repo.full_name ?? this.name,
+      hasIssues: repo.has_issues !== false,
     };
   }
 
@@ -486,6 +492,7 @@ fragment BoardIssue on Issue {
   id
   author { login }
   lastEditedAt
+  updatedAt
   userContentEdits(first: ${EDITS_READ}) { totalCount nodes { editedAt editor { login } } }
   otherEndEdits: userContentEdits(last: 1) { nodes { editedAt editor { login } } }
   parent { number repository { nameWithOwner } }
@@ -692,6 +699,7 @@ interface RawDetails {
   id: string;
   author: { login: string } | null;
   lastEditedAt: string | null;
+  updatedAt?: string | null;
   userContentEdits?: RawEdits | null;
   otherEndEdits?: RawEdits | null;
   parent: RawRef | null;
@@ -813,6 +821,7 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
     projectStatus: Object.fromEntries(
       items.map((n) => [n.project.id, n.fieldValueByName?.name ?? null]),
     ),
+    updatedAt: raw.updatedAt ?? null,
     history: {
       title,
       unlabeled,

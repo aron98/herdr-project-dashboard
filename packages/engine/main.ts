@@ -117,7 +117,7 @@ export interface EngineOptions {
   /** Milliseconds between the pull requests' follower's passes besides those after changes (§8.5). */
   pullRequestInterval?: number;
   /** Issue sync timings, for tests (the gap between creates, the first retry). */
-  sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs">;
+  sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs" | "settleMs">;
 }
 
 export interface Engine {
@@ -210,7 +210,13 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     });
     await github.state();
     // The issue sync (§14): links a project to a repository's issues.
-    const sync = new SyncService({ store, github, now, ...options.sync });
+    const sync = new SyncService({
+      store,
+      github,
+      now,
+      moves: { runtime, nodes },
+      ...options.sync,
+    });
     let url: URL | undefined;
     const dispatcher = new Dispatcher({
       github,

@@ -125,6 +125,8 @@ export interface LinkWould {
 /** The repository as the link found it. */
 export interface LinkTarget extends SyncTarget {
   repo: string;
+  /** The repository's name as GitHub has it now: another one after a rename. */
+  fullName?: string;
   appSlug: string | undefined;
   /** Under `status = "project"`: the project and its `Status` field. */
   project?: OrgProject;
@@ -147,8 +149,6 @@ export interface LinkJobOptions {
   /** Saves the record after each step. */
   save: (record: SyncRecord) => Promise<void>;
   record: SyncRecord;
-  /** How long to wait between writes that create content (§14.6); 1 s by default. */
-  createIntervalMs?: number;
   progress?: (progress: LinkProgress) => void;
   /** Whether the link was called off (unlinked): it stops at the next step. */
   cancelled?: () => boolean;
@@ -390,7 +390,7 @@ export function linkedNumber(ticket: Ticket, repo: string): number | undefined {
   return external.number;
 }
 
-function sameRepoName(a: string, b: string): boolean {
+export function sameRepoName(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
@@ -407,7 +407,11 @@ function splitKey(key: string): [string, number] {
 }
 
 /** The state an issue's ticket starts in (§14.6). */
-function importState(project: Project, settings: LinkSettings, issue: RestIssue): string {
+export function importState(
+  project: Project,
+  settings: Pick<LinkSettings, "into">,
+  issue: RestIssue,
+): string {
   if (issue.state === "open") return settings.into;
   const category = issue.state_reason === "not_planned" ? "cancelled" : "done";
   const state = project.workflow.states.find((s) => s.category === category);
@@ -458,6 +462,8 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     total: plan.resumed.length + plan.imports.length + plan.exports.length,
   };
   options.progress?.({ ...progress });
+  // An issue opened from now on is a new one (§14.5).
+  record.link.newest ??= Math.max(0, ...plan.issues.keys());
   record.refused = plan.refused;
   record.missing = plan.missing;
   const keyOf = new Map<number, string>();
@@ -585,7 +591,7 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
   }
   if (fromLink.length > 0) await options.save(record);
 
-  // The first export (§14.6), in key order, creates at least a second apart.
+  // The first export (§14.6), in key order; `issues` spaces the writes.
   const created: string[] = [];
   for (const key of plan.exports) {
     check();
@@ -598,7 +604,6 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
       record.link.exported = [...ownExports];
       await options.save(record);
     }
-    if (created.length > 0) await sleep(options.createIntervalMs ?? 1000);
     const issue = await exportTicket(issues, project, target, ticket);
     idOf.set(issue.number, issue.id);
     nodeIdOf.set(issue.number, issue.node_id);
@@ -654,7 +659,7 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
 }
 
 /** Creates a ticket's issue (§14.3): its fields, then its state and project field. */
-async function exportTicket(
+export async function exportTicket(
   issues: GitHubIssues,
   project: Project,
   target: LinkTarget,
@@ -713,7 +718,7 @@ async function settleIssue(
 }
 
 /** Sets a ticket's `external`, as `system` (§5.2); a ticket that has it already is left. */
-async function setExternal(
+export async function setExternal(
   store: Store,
   slug: string,
   key: string,
@@ -730,7 +735,7 @@ async function setExternal(
   );
 }
 
-function externalOf(repo: string, issue: RestIssue): ExternalRef {
+export function externalOf(repo: string, issue: RestIssue): ExternalRef {
   return { adapter: "github", repo, number: issue.number, url: issue.html_url };
 }
 
@@ -743,7 +748,7 @@ export function githubAuthor(login: string | null): Author {
 
 // ── Bases (§14.5) ────────────────────────────────────────────────────────────
 
-function boardBase(ticket: Ticket): BoardBase {
+export function boardBase(ticket: Ticket): BoardBase {
   return {
     title: ticket.title,
     body: mirroredBody(ticket.body),
@@ -757,7 +762,7 @@ function boardBase(ticket: Ticket): BoardBase {
   };
 }
 
-function emptyBase(issue: RestIssue, ticket: Ticket, now: () => Date): TicketBase {
+export function emptyBase(issue: RestIssue, ticket: Ticket, now: () => Date): TicketBase {
   return {
     issue: issue.number,
     updated_at: issue.updated_at ?? null,
@@ -808,11 +813,11 @@ function githubOnly(plan: LinkPlan, n: number): GitHubOnly[] {
  * a field that differs is left on GitHub when the issue's value is one the
  * first import wouldn't take, and otherwise waits as a conflict.
  */
-function matchedBase(
+export function matchedBase(
   project: Project,
   settings: LinkSettings,
   target: LinkTarget,
-  plan: LinkPlan,
+  plan: Pick<LinkPlan, "details">,
   ticket: Ticket,
   issue: RestIssue,
   now: () => Date,
@@ -873,7 +878,7 @@ interface RelationshipInput {
  * the issue's value as GitHub's side. One the issue has and the ticket
  * lacks is left on GitHub too.
  */
-async function relationshipBase(input: RelationshipInput): Promise<void> {
+export async function relationshipBase(input: RelationshipInput): Promise<void> {
   const { issues, target, ticket, details, numberOf, idOf, canWrite, base } = input;
   const n = input.issue;
   const inRepo = (r: { repo: string } | null | undefined) =>
@@ -934,7 +939,7 @@ async function relationshipBase(input: RelationshipInput): Promise<void> {
 }
 
 /** What the sync reads of an issue, with its project field under `status = "project"`. */
-function snapshotFor(
+export function snapshotFor(
   issue: RestIssue,
   details: IssueDetails | undefined,
   target: LinkTarget,
@@ -942,8 +947,4 @@ function snapshotFor(
   const snapshot = snapshotOf(issue);
   if (target.status !== "project" || !target.project) return snapshot;
   return { ...snapshot, status_field: details?.projectStatus[target.project.id] ?? null };
-}
-
-function sleep(ms: number): Promise<void> {
-  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
 }

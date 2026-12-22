@@ -1,0 +1,1178 @@
+/**
+ * One pass of a linked project's sync (§14.5, §14.6): what changed on GitHub
+ * since the cursor, new issues, new and deleted tickets, each changed
+ * ticket field by field, and the comments. A pass that finds nothing changed
+ * writes nothing, and one cut short is made again from the record.
+ */
+import {
+  commentEntries,
+  discoveryState,
+  entriesToPost,
+  hiddenLineTrusted,
+  isSyncedLabel,
+  issueValues,
+  issueValuesOf,
+  type Project,
+  postedComment,
+  postedId,
+  prefixedField,
+  readPostedComment,
+  SYNCED_FIELDS,
+  type SyncRecord,
+  sameField,
+  sameValue,
+  seeEntries,
+  splitHiddenLine,
+  type Ticket,
+  TicketSchema,
+  takenFields,
+  withGitHubComment,
+  withHiddenLine,
+  withPostedMark,
+} from "@herdr-board/core";
+import { ApiError } from "../api/errors.ts";
+import { GitHubError } from "../forge/github/app.ts";
+import {
+  commentIssue,
+  type GitHubIssues,
+  type IssueDetails,
+  type Login,
+  labelNames,
+  type RestComment,
+  type RestIssue,
+} from "../forge/github/issues.ts";
+import type { WritePacer } from "../forge/github/limits.ts";
+import type { Author } from "../store/commits.ts";
+import { DeletedTicketError, type Store, UnknownTicketError } from "../store/store.ts";
+import {
+  boardBase,
+  compareKeys,
+  emptyBase,
+  exportable,
+  exportTicket,
+  externalOf,
+  type FullSyncConfig,
+  githubAuthor,
+  importState,
+  type LinkTarget,
+  linkedNumber,
+  matchedBase,
+  relationshipBase,
+  sameRepoName,
+  setExternal,
+  snapshotFor,
+} from "./link.ts";
+import {
+  type Choice,
+  mappedRelations,
+  type SyncContext,
+  syncRelations,
+  syncTicket,
+} from "./ticket-sync.ts";
+
+/** The cursor is this much before the newest change read (§14.6). */
+const CURSOR_OVERLAP_MS = 60_000;
+/** Tickets exported in one pass: the rest go in the next, with a poll in between. */
+const EXPORTS_PER_PASS = 30;
+/** Issues whose details are read in one request (§14.6). */
+const BATCH = 50;
+
+/** GitHub asked for nothing until then, or the budget is the pull requests' (§14.6). */
+export class SyncWaits extends Error {
+  constructor(readonly until: Date) {
+    super(`waiting for GitHub's rate limit until ${until.toISOString()}`);
+    this.name = "SyncWaits";
+  }
+}
+
+/** A ticket whose sync GitHub or the ticket's file refused: tried again later. */
+export interface TicketFailure {
+  error: string;
+  failures: number;
+  retryAt: number;
+}
+
+/** What the passes of a project keep in memory between them. */
+export class PassMemory {
+  etags = new Map<string, string>();
+  ids = new Map<number, number>();
+  failures = new Map<string, TicketFailure>();
+  /** Tickets whose comments were looked through for ones posted before a stop. */
+  adopted = new Set<string>();
+  /** Tickets waiting on an invalid file (§14.5). */
+  invalid = new Set<string>();
+  /** What the last poll of the project's items cost (§14.6). */
+  projectCost: number | undefined;
+}
+
+export interface PassRequest {
+  /** Read what changed on GitHub. */
+  poll: boolean;
+  /** Look every linked issue up (§14.5). */
+  sweep: boolean;
+  /** Tickets whose issue is gone, to be exported again. */
+  exports: readonly string[];
+}
+
+export interface PassOptions {
+  store: Store;
+  project: Project;
+  sync: FullSyncConfig;
+  target: LinkTarget;
+  /** Its writes paced, and called off when the project is unlinked. */
+  issues: GitHubIssues;
+  pacer: WritePacer;
+  record: SyncRecord;
+  memory: PassMemory;
+  now: () => Date;
+  save: () => Promise<void>;
+  move: (key: string, to: string, author: Author) => Promise<Ticket>;
+  notice: (kind: "sync_refused" | "sync_unlinked", key: string, reason: string) => Promise<void>;
+  /** Throws when the pass is called off, or when the budget has no room for `kind`. */
+  gate: (kind: "read" | "write") => void;
+  /** How long a ticket that failed `failures` times waits. */
+  retryAfterMs: (failures: number) => number;
+}
+
+/** What a pass leaves to the next. */
+export interface PassResult {
+  /** More is to be done at once: the exports of a large batch. */
+  more: boolean;
+  /** The next issue or comment may be made only then (§14.6). */
+  createAt?: Date;
+  /** Reads wait until then; the writes were made. */
+  readAt?: Date;
+}
+
+export class SyncPass {
+  private readonly slug: string;
+  private readonly exportOnly: boolean;
+  private readonly numberOf = new Map<string, number>();
+  private readonly keyOf = new Map<number, string>();
+  private readonly queue = new Set<string>();
+  private readonly again = new Set<number>();
+  private readonly refusals = new Map<string, string[]>();
+  /** Something the poll read couldn't be taken yet: the next one reads it again. */
+  private readAgain = false;
+  /** Issues whose existing comments are to be read: linked just now. */
+  private readonly newlyLinked = new Set<number>();
+  private readonly context: SyncContext;
+  private readonly ours: (login: Login) => boolean;
+
+  constructor(private readonly o: PassOptions) {
+    this.slug = o.project.slug;
+    this.exportOnly = o.sync.direction === "export";
+    const app = o.target.appSlug?.toLowerCase();
+    const people = new Set(o.sync.people.map((p) => p.toLowerCase()));
+    const isApp = (login: Login) =>
+      login !== null &&
+      app !== undefined &&
+      (login.toLowerCase() === app || login.toLowerCase() === `${app}[bot]`);
+    const isPerson = (login: Login) => login !== null && people.has(login.toLowerCase());
+    this.ours = (login) => isApp(login) || isPerson(login);
+    for (const [key, base] of Object.entries(o.record.tickets)) this.know(key, base.issue);
+    this.context = {
+      store: o.store,
+      slug: this.slug,
+      project: o.project,
+      sync: o.sync,
+      target: o.target,
+      issues: o.issues,
+      record: o.record,
+      now: o.now,
+      save: o.save,
+      isApp,
+      isPerson,
+      numberOf: this.numberOf,
+      keyOf: this.keyOf,
+      idOf: (n) => this.idOf(n),
+      ticketFor: (n) => this.ticketFor(n),
+      move: o.move,
+      refused: (key, reason) => this.refused(key, reason),
+      also: (key) => {
+        this.queue.add(key);
+      },
+    };
+  }
+
+  async run(request: PassRequest): Promise<PassResult> {
+    const { record, memory } = this.o;
+    const result: PassResult = { more: false };
+    memory.invalid.clear();
+    await this.reconcile();
+    this.o.gate("write");
+    await this.finishExports();
+    await this.deletedTickets();
+
+    let poll: Awaited<ReturnType<SyncPass["poll"]>> | undefined;
+    if (request.poll) {
+      try {
+        this.o.gate("read");
+        poll = await this.poll();
+        if (request.sweep) await this.sweep();
+      } catch (error) {
+        // Reads go last under rate pressure: the board's writes still go out.
+        if (!(error instanceof SyncWaits)) throw error;
+        poll = undefined;
+        result.readAt = error.until;
+      }
+    }
+    const again = record.again ?? [];
+    if (poll) await this.unlinkedIssues(poll.issues.filter((i) => !this.keyOf.has(i.number)));
+    for (const n of again) {
+      const key = this.keyOf.get(n);
+      if (key !== undefined) this.queue.add(key);
+    }
+
+    await this.syncQueue();
+    const exported = await this.exportTickets(request.exports);
+    result.more = exported.more;
+    if (exported.createAt) result.createAt = exported.createAt;
+    // Again: new issues let pending relationships go, and a sync may ask for another.
+    await this.syncQueue();
+
+    if (this.o.sync.comments) {
+      if ((poll || this.newlyLinked.size > 0) && !this.exportOnly) {
+        await this.commentsIn(poll?.comments ?? []);
+      }
+      const createAt = await this.commentsOut();
+      if (createAt) result.createAt = createAt;
+    }
+
+    // Only now: a pass cut short reads the same changes again.
+    const left = [...this.again];
+    if (!sameValue(left, again)) {
+      if (left.length > 0) record.again = left;
+      else delete record.again;
+      await this.o.save();
+    }
+    if (poll && this.readAgain) memory.etags.clear();
+    else if (poll) {
+      if (poll.cursor !== record.cursor) {
+        record.cursor = poll.cursor;
+        await this.o.save();
+      }
+      memory.etags = poll.etags;
+    }
+    return result;
+  }
+
+  /** Settles one waiting field as the person chose (§14.5). */
+  async resolve(key: string, choice: Choice): Promise<void> {
+    await this.reconcile();
+    this.o.gate("write");
+    const number = this.numberOf.get(key);
+    if (number === undefined) return;
+    const read = await this.readIssues([number]);
+    const found = read.get(number);
+    if (!found) throw new ApiError(409, "no_conflict", `${key}'s issue is gone from GitHub`);
+    await syncTicket(this.context, key, found.issue, found.details, choice);
+  }
+
+  // ── The record and the tickets ─────────────────────────────────────────────
+
+  private know(key: string, number: number): void {
+    this.numberOf.set(key, number);
+    this.keyOf.set(number, key);
+  }
+
+  private forget(key: string): void {
+    const number = this.numberOf.get(key);
+    this.numberOf.delete(key);
+    if (number !== undefined) this.keyOf.delete(number);
+    delete this.o.record.tickets[key];
+  }
+
+  /**
+   * What changed outside the sync: `external` taken off or changed by hand,
+   * and another `[sync] status`, which reads and writes a state elsewhere.
+   */
+  private async reconcile(): Promise<void> {
+    const { store, record, target } = this.o;
+    let changed = false;
+    for (const [key, base] of Object.entries(record.tickets)) {
+      const ticket = store.ticket(this.slug, key);
+      if (!ticket || linkedNumber(ticket, target.repo) === base.issue) continue;
+      this.forget(key);
+      changed = true;
+      if (linkedNumber(ticket, target.repo) === undefined) {
+        record.unlinked = [...new Set([...(record.unlinked ?? []), key])];
+      }
+    }
+    if (record.status !== target.status) {
+      if (record.status !== undefined) {
+        for (const base of Object.values(record.tickets)) base.github.status = [];
+      }
+      record.status = target.status;
+      changed = true;
+    }
+    if (this.exportOnly) {
+      // Waiting since the project was `two_way`: the board's values go out (§12.5).
+      for (const [key, base] of Object.entries(record.tickets)) {
+        if (base.conflicts.length > 0) this.queue.add(key);
+      }
+    }
+    for (const ticket of store.tickets(this.slug)) {
+      if (record.entries?.[ticket.key]) continue;
+      record.entries ??= {};
+      // Seen for the first time: nobody knows who wrote these, so they stay local.
+      record.entries[ticket.key] = [...seeEntries([], ticket.body, "system")];
+      changed = true;
+    }
+    if (changed) await this.o.save();
+  }
+
+  private ticketPath(key: string): string {
+    return `projects/${this.slug}/tickets/${key}.md`;
+  }
+
+  /** Whether a ticket's file is invalid: its sync waits until it is fixed (§14.5). */
+  private isInvalid(key: string): boolean {
+    if (this.o.store.problemsWith(this.ticketPath(key)).length === 0) return false;
+    this.o.memory.invalid.add(key);
+    return true;
+  }
+
+  /** Whether the board changed a ticket since its base. */
+  private changed(ticket: Ticket): boolean {
+    const { record, project, target } = this.o;
+    const base = record.tickets[ticket.key];
+    if (!base) return false;
+    const { parent: _, depends_on: __, body, ...now } = boardBase(ticket);
+    const { parent, depends_on, body: was, ...then } = base.board;
+    if (!sameValue(now, { ...then }) || !sameField("body", body, was)) return true;
+    const mapped = mappedRelations(ticket, this.numberOf);
+    if (mapped.parent !== parent) return true;
+    if (!sameValue([...mapped.depends_on].sort(), [...depends_on].sort())) return true;
+    const status = base.github.status;
+    if (status === undefined) return false;
+    if (status.length === 0) return true;
+    const waits = base.left.includes("status") || base.conflicts.includes("status");
+    const shows = issueValuesOf(ticket, project.workflow, target).status;
+    return !waits && !sameField("status", shows, status);
+  }
+
+  private async refused(key: string, reason: string): Promise<void> {
+    const reasons = [...(this.refusals.get(key) ?? []), reason];
+    this.refusals.set(key, reasons);
+    await this.o.notice("sync_refused", key, reasons.join("\n"));
+  }
+
+  // ── Reading GitHub ─────────────────────────────────────────────────────────
+
+  private async idOf(number: number): Promise<number> {
+    const known = this.o.memory.ids.get(number);
+    if (known !== undefined) return known;
+    const issue = await this.o.issues.get(number);
+    this.o.memory.ids.set(number, issue.id);
+    return issue.id;
+  }
+
+  private async poll() {
+    const { issues, record, memory, sync, target } = this.o;
+    const since = record.cursor ?? before(record.link.at);
+    const etag = (list: string) => memory.etags.get(`${list} ${since}`);
+    const changed = await issues.changed(since, etag("issues"));
+    const wantsComments = sync.comments && !this.exportOnly;
+    const comments = wantsComments
+      ? await issues.changedComments(record.cursor === null ? undefined : since, etag("comments"))
+      : { items: [], etag: undefined };
+    let newest = record.cursor === null ? undefined : Date.parse(record.cursor);
+    for (const { updated_at } of [...(changed.items ?? []), ...(comments.items ?? [])]) {
+      const cursor = Date.parse(updated_at) - CURSOR_OVERLAP_MS;
+      if (newest === undefined || cursor > newest) newest = cursor;
+    }
+    const cursor = newest === undefined ? null : new Date(newest).toISOString();
+    // A cursor that moves asks another question, whose first answer is whole.
+    const etags = new Map<string, string>();
+    if (cursor === record.cursor) {
+      if (changed.etag) etags.set(`issues ${since}`, changed.etag);
+      if (comments.etag) etags.set(`comments ${since}`, comments.etag);
+    }
+
+    for (const issue of changed.items ?? []) {
+      memory.ids.set(issue.number, issue.id);
+      const key = this.keyOf.get(issue.number);
+      const base = key !== undefined ? record.tickets[key] : undefined;
+      if (key !== undefined && base && issue.updated_at !== base.updated_at) this.queue.add(key);
+    }
+    if (target.status === "project" && target.project) {
+      const { options, cost } = await issues.projectItems(target.project);
+      memory.projectCost = cost;
+      for (const [key, base] of Object.entries(record.tickets)) {
+        const known =
+          base.github.status ?? issueValuesOf(base.board, this.o.project.workflow, target).status;
+        const option = known.find((s) => s.startsWith("project:"))?.slice("project:".length);
+        const now = options.get(base.issue) ?? undefined;
+        if (now?.toLowerCase() !== option?.toLowerCase()) this.queue.add(key);
+      }
+    } else memory.projectCost = undefined;
+    return { issues: changed.items ?? [], comments: comments.items ?? [], cursor, etags };
+  }
+
+  /**
+   * Issues as they are now, with their details; one that is gone from the
+   * repository unlinks its ticket (§14.5) and is left out.
+   */
+  private async readIssues(
+    numbers: readonly number[],
+  ): Promise<Map<number, { issue: RestIssue; details: IssueDetails }>> {
+    const { issues, target, memory } = this.o;
+    const found = new Map<number, RestIssue>();
+    const read = async (n: number) => {
+      this.o.gate("write");
+      try {
+        const issue = await issues.get(n);
+        if (this.isHere(issue)) {
+          found.set(n, issue);
+          memory.ids.set(n, issue.id);
+          return;
+        }
+      } catch (error) {
+        if (!isGone(error)) throw error;
+      }
+      found.delete(n);
+      await this.gone(n);
+    };
+    for (const n of numbers) await read(n);
+    const details = await issues.details([...found.keys()], target.project?.field?.name);
+    // Changed between the two reads: what one says of the other may be wrong.
+    const moved = [...found.values()].filter((i) => {
+      const at = details.get(i.number)?.updatedAt;
+      return at != null && Date.parse(at) !== Date.parse(i.updated_at);
+    });
+    for (const { number } of moved) await read(number);
+    if (moved.length > 0) {
+      const numbers = moved.map((i) => i.number).filter((n) => found.has(n));
+      for (const [n, d] of await issues.details(numbers, target.project?.field?.name)) {
+        details.set(n, d);
+      }
+    }
+    const result = new Map<number, { issue: RestIssue; details: IssueDetails }>();
+    for (const [n, issue] of found) {
+      const d = details.get(n);
+      if (d) result.set(n, { issue, details: d });
+      else this.again.add(n);
+    }
+    return result;
+  }
+
+  /** Whether an issue read is the linked repository's: a transferred one redirects. */
+  private isHere(issue: RestIssue): boolean {
+    const match = /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/issues\/\d+$/.exec(issue.html_url);
+    if (!match) return true;
+    const { repo, fullName } = this.o.target;
+    const name = match[1] as string;
+    return sameRepoName(name, repo) || sameRepoName(name, fullName ?? repo);
+  }
+
+  // ── Issues that are gone (§14.5) ───────────────────────────────────────────
+
+  private async gone(number: number): Promise<void> {
+    const { issues, target } = this.o;
+    const info = await issues.info();
+    if (!info.hasIssues) throw new Error(`${target.repo} has its issues turned off`);
+    // One answer isn't enough to unlink: GitHub's other API must agree.
+    if ((await issues.present([number], info.fullName)).has(number)) {
+      this.again.add(number);
+      return;
+    }
+    await this.lose(number);
+  }
+
+  private async lose(number: number): Promise<void> {
+    const { store, record, now } = this.o;
+    const key =
+      this.keyOf.get(number) ?? (record.missing ?? []).find((m) => m.issue === number)?.ticket;
+    if (key === undefined) return;
+    this.queue.delete(key);
+    if (store.ticket(this.slug, key)) {
+      await store.updateTicket(
+        this.slug,
+        key,
+        ({ external: _, ...ticket }) =>
+          TicketSchema.parse({ ...ticket, updated: now().toISOString() }),
+        "system",
+      );
+    }
+    this.forget(key);
+    record.unlinked = [...new Set([...(record.unlinked ?? []), key])];
+    if (record.missing) record.missing = record.missing.filter((m) => m.ticket !== key);
+    await this.o.save();
+    await this.o.notice(
+      "sync_unlinked",
+      key,
+      `its issue #${number} was deleted or transferred to another repository; the ticket stays, unlinked (board sync now ${this.slug} --export ${key} makes it a new issue)`,
+    );
+  }
+
+  private async sweep(): Promise<void> {
+    const { issues, record, now, target } = this.o;
+    const missing = (record.missing ?? []).map((m) => m.issue);
+    const numbers = [...this.keyOf.keys(), ...missing];
+    if (numbers.length > 0) {
+      const info = await issues.info();
+      if (!info.hasIssues) throw new Error(`${target.repo} has its issues turned off`);
+      const present = await issues.present(numbers, info.fullName);
+      for (const n of numbers) if (!present.has(n)) await this.lose(n);
+    }
+    record.swept_at = now().toISOString();
+    await this.o.save();
+  }
+
+  // ── Deleted tickets (§14.5) ────────────────────────────────────────────────
+
+  private async deletedTickets(): Promise<void> {
+    const { store, record, issues } = this.o;
+    for (const key of Object.keys(record.tickets)) {
+      if (store.ticket(this.slug, key)) continue;
+      if (!(await store.isDeleted({ project: this.slug, ticket: key }))) {
+        // A file that can't be read isn't a deleted ticket: it waits.
+        this.o.memory.invalid.add(key);
+        continue;
+      }
+      const number = this.numberOf.get(key) as number;
+      this.o.gate("write");
+      try {
+        const issue = await issues.get(number);
+        if (this.isHere(issue)) {
+          await issues.postComment(number, `${key} was deleted on the board.`);
+          if (issue.state === "open") {
+            await issues.update(number, { state: "closed", state_reason: "not_planned" });
+          }
+        }
+      } catch (error) {
+        if (!isGone(error)) throw error;
+      }
+      // Relationships to it stay on GitHub: the board has nothing to say of them.
+      for (const base of Object.values(record.tickets)) {
+        if (base.board.parent === key && base.github.parent === undefined) {
+          base.github.parent = number;
+          if (!base.left.includes("parent")) base.left.push("parent");
+        }
+        if (base.board.depends_on.includes(key) && base.github.depends_on === undefined) {
+          base.github.depends_on = base.board.depends_on
+            .map((k) => this.numberOf.get(k))
+            .filter((n) => n !== undefined);
+          if (!base.left.includes("depends_on")) base.left.push("depends_on");
+        }
+      }
+      this.forget(key);
+      if (record.entries) delete record.entries[key];
+      await this.o.save();
+    }
+  }
+
+  // ── Issues without a ticket (§14.5, §14.3) ─────────────────────────────────
+
+  private async unlinkedIssues(changed: readonly RestIssue[]): Promise<void> {
+    const { record, store, issues, target } = this.o;
+    if (this.exportOnly || changed.length === 0) return;
+    const before = record.refused;
+    // A change of one of several issues with a ticket's line may free the others.
+    const lines = new Set(changed.map((i) => splitHiddenLine(i.body).key));
+    const touched = before.filter(
+      (r) => lines.has(r.ticket) || r.issues.some((n) => changed.some((i) => i.number === n)),
+    );
+    const found = new Map(changed.map((i) => [i.number, i]));
+    for (const n of touched.flatMap((r) => r.issues)) {
+      if (found.has(n) || this.keyOf.has(n)) continue;
+      try {
+        const issue = await issues.get(n);
+        if (this.isHere(issue)) found.set(n, issue);
+      } catch (error) {
+        if (!isGone(error)) throw error;
+      }
+    }
+    const wasRefused = new Set(touched.flatMap((r) => r.issues));
+    const newest = record.link.newest;
+    const isNew = (i: RestIssue) =>
+      newest !== undefined
+        ? i.number > newest
+        : Date.parse(i.created_at) >= Date.parse(record.link.at);
+    const candidates = [...found.values()]
+      .filter(
+        (i) => splitHiddenLine(i.body).key !== undefined || wasRefused.has(i.number) || isNew(i),
+      )
+      .sort((a, b) => a.number - b.number);
+    if (candidates.length === 0) return;
+    const details = await issues.details(
+      candidates.map((i) => i.number),
+      target.project?.field?.name,
+    );
+    const byLine = new Map<string, RestIssue[]>();
+    const fresh: RestIssue[] = [];
+    for (const issue of candidates) {
+      const d = details.get(issue.number);
+      if (!d) {
+        this.readAgain = true;
+        continue;
+      }
+      const key = splitHiddenLine(issue.body).key;
+      const trusted = key !== undefined && hiddenLineTrusted(d.author, d.lastEditor, this.ours);
+      if (trusted && store.ticket(this.slug, key)) {
+        byLine.set(key, [...(byLine.get(key) ?? []), issue]);
+      } else if (issue.state === "open" && (isNew(issue) || wasRefused.has(issue.number))) {
+        fresh.push(issue);
+      }
+    }
+    const refused = before.filter((r) => !touched.includes(r));
+    for (const [key, list] of byLine) {
+      const ticket = store.ticket(this.slug, key) as Ticket;
+      const linked = linkedNumber(ticket, target.repo);
+      const numbers = list.map((i) => i.number);
+      if (linked === undefined && record.unlinked?.includes(key)) continue;
+      if (linked === undefined && list.length === 1) {
+        const issue = list[0] as RestIssue;
+        await this.match(key, issue, details.get(issue.number) as IssueDetails);
+        continue;
+      }
+      const reason =
+        linked !== undefined
+          ? `they carry ${key}'s hidden line, but ${key} is linked to #${linked}`
+          : `they all carry ${key}'s hidden line`;
+      refused.push({ ticket: key, issues: numbers, reason });
+      if (!before.some((r) => r.ticket === key && sameValue(r.issues, numbers))) {
+        await this.refused(
+          key,
+          `issues ${numbers.map((n) => `#${n}`).join(", ")} match nothing: ${reason}; take the line out of the wrong one on GitHub`,
+        );
+      }
+    }
+    if (!sameValue(refused, before)) {
+      record.refused = refused;
+      await this.o.save();
+    }
+    for (const issue of fresh) {
+      this.o.gate("write");
+      await this.importIssue(issue, details.get(issue.number) as IssueDetails, false);
+    }
+  }
+
+  /** Links an issue to the ticket its trusted hidden line names, as after a lost base (§14.5). */
+  private async match(key: string, issue: RestIssue, details: IssueDetails): Promise<void> {
+    const { store, project, sync, target, record, now, issues } = this.o;
+    const ticket = await setExternal(store, this.slug, key, externalOf(target.repo, issue), now);
+    this.know(key, issue.number);
+    const base = matchedBase(
+      project,
+      { sync, import: "open", into: this.triage() },
+      target,
+      { details: new Map([[issue.number, details]]) },
+      ticket,
+      issue,
+      now,
+    );
+    if (base.conflicts.length > 0) base.conflicts_since = now().toISOString();
+    base.github.status ??= issueValues(snapshotFor(issue, details, target), target).status;
+    await relationshipBase({
+      issues,
+      target,
+      ticket,
+      issue: issue.number,
+      details,
+      numberOf: this.numberOf,
+      idOf: this.o.memory.ids,
+      canWrite: () => false,
+      base,
+    });
+    record.tickets[key] = base;
+    if (record.missing) record.missing = record.missing.filter((m) => m.ticket !== key);
+    await this.o.save();
+    this.newlyLinked.add(issue.number);
+    this.queue.add(key);
+  }
+
+  private triage(): string {
+    const { workflow } = this.o.project;
+    return discoveryState(workflow) ?? this.o.record.link.into;
+  }
+
+  /**
+   * Makes a ticket of an issue (§14.5). A new one starts in triage with the
+   * labels and type `people` gave it, and loses the others; an `old` one,
+   * there before the link, is taken as at the first import: what the board
+   * doesn't take is left on GitHub.
+   */
+  private async importIssue(
+    issue: RestIssue,
+    details: IssueDetails,
+    old: boolean,
+  ): Promise<string> {
+    const { store, project, target, record, now, issues } = this.o;
+    const snapshot = snapshotFor(issue, details, target);
+    const taken = takenFields(snapshot, details, this.ours);
+    const at = now().toISOString();
+    const status = importState(project, { into: this.triage() }, issue);
+    const ticket = await store.createTicket(
+      this.slug,
+      (key) =>
+        TicketSchema.parse({
+          key,
+          type: taken.type ?? "task",
+          title: taken.title.trim() || `Issue #${issue.number}`,
+          status,
+          ...(taken.labels.length > 0 ? { labels: taken.labels } : {}),
+          ...(taken.priority !== 3 ? { priority: taken.priority } : {}),
+          ...(taken.risk ? { risk: taken.risk } : {}),
+          external: externalOf(target.repo, issue),
+          created: at,
+          updated: at,
+          body: taken.body,
+        }),
+      githubAuthor(details.author ?? issue.user?.login ?? null),
+    );
+    const key = ticket.key;
+    this.know(key, issue.number);
+    this.newlyLinked.add(issue.number);
+    const theirs = issueValues(snapshot, target);
+    const base = emptyBase(issue, ticket, now);
+    base.board.parent = null;
+    base.board.depends_on = [];
+    let shown = theirs;
+    const mine = issueValuesOf(ticket, project.workflow, target);
+    if (!old) {
+      // The board's values, but for a type nobody gave it (§14.5).
+      shown = { ...mine, type: taken.type === null ? [] : theirs.type };
+      const kept = new Set(shown.labels);
+      const removed = snapshot.labels.filter((l) => {
+        const field = prefixedField(l);
+        if (field === undefined) return isSyncedLabel(l) && !kept.has(l);
+        if (field === "status") return false;
+        return !(shown[field] as readonly string[]).includes(l) && l !== "priority:3";
+      });
+      const type = shown.type.find((t) => !t.startsWith("type:")) ?? null;
+      if (issue.type?.name && type === null) removed.push(`issue type ${issue.type.name}`);
+      if (removed.length > 0) base.removed = removed;
+    }
+    for (const field of ["title", "body", "type", "labels", "priority", "risk"] as const) {
+      if (sameField(field, shown[field], mine[field])) continue;
+      (base.github as Record<string, unknown>)[field] = shown[field];
+      base.left.push(field);
+    }
+    base.github.status = shown.status;
+    if (!sameField("status", shown.status, mine.status)) base.left.push("status");
+    const edited = details.history.edits.at(-1)?.at;
+    if (edited !== undefined) base.body_edited_at = edited;
+    record.tickets[key] = base;
+    await this.o.save();
+
+    const names = labelNames(issue);
+    const write: Parameters<GitHubIssues["update"]>[1] = {
+      body: withHiddenLine(issue.body ?? "", key),
+    };
+    if (!old) {
+      const others = names.filter((l) => {
+        const field = prefixedField(l);
+        return field === undefined
+          ? !isSyncedLabel(l)
+          : field === "status" && target.status !== "label";
+      });
+      const labels = [
+        ...others,
+        ...shown.labels,
+        ...shown.type.filter((t) => t.startsWith("type:")),
+        ...shown.priority,
+        ...shown.risk,
+        ...shown.status.filter((s) => s.startsWith("status:")),
+      ];
+      if (!sameValue([...labels].sort(), [...names].sort())) write.labels = labels;
+      const type = shown.type.find((t) => !t.startsWith("type:")) ?? null;
+      if (type !== (issue.type?.name ?? null)) write.type = type;
+    }
+    const written = await issues.update(issue.number, write);
+    base.updated_at = written.updated_at;
+    if (!old && target.status === "project" && target.project?.field) {
+      const name = shown.status.find((s) => s.startsWith("project:"))?.slice("project:".length);
+      const option = target.project.field.options.find(
+        (o) => o.name.toLowerCase() === name?.toLowerCase(),
+      );
+      if (option && snapshot.status_field?.toLowerCase() !== name?.toLowerCase()) {
+        await issues.setProjectOption(target.project, issue.node_id, option.id);
+      }
+    }
+    await this.o.save();
+    await syncRelations(this.context, key, issue, details, { adopt: old });
+    return key;
+  }
+
+  private async ticketFor(number: number): Promise<{ key: string } | { reason: string }> {
+    const known = this.keyOf.get(number);
+    if (known !== undefined) return { key: known };
+    const { issues, target, record, store } = this.o;
+    if (record.refused.some((r) => r.issues.includes(number))) {
+      return { reason: `#${number} matches no ticket: its hidden line clashes` };
+    }
+    let issue: RestIssue;
+    try {
+      issue = await issues.get(number);
+    } catch (error) {
+      if (isGone(error)) return { reason: `#${number} is gone` };
+      throw error;
+    }
+    const details = (await issues.details([number], target.project?.field?.name)).get(number);
+    if (!details || !this.isHere(issue)) return { reason: `#${number} can't be read` };
+    this.o.memory.ids.set(number, issue.id);
+    const key = splitHiddenLine(issue.body).key;
+    const ticket = key !== undefined ? store.ticket(this.slug, key) : undefined;
+    if (
+      ticket &&
+      linkedNumber(ticket, target.repo) === undefined &&
+      !record.unlinked?.includes(ticket.key) &&
+      hiddenLineTrusted(details.author, details.lastEditor, this.ours)
+    ) {
+      await this.match(ticket.key, issue, details);
+      return { key: ticket.key };
+    }
+    const newest = record.link.newest;
+    const old = newest !== undefined && number <= newest;
+    return { key: await this.importIssue(issue, details, old) };
+  }
+
+  // ── New tickets (§14.5) ────────────────────────────────────────────────────
+
+  /** An export cut short after its issue was made: the issue is found by the App's line. */
+  private async finishExports(): Promise<void> {
+    const { record, store, issues, target } = this.o;
+    const cut = (record.exporting ?? []).filter((k) => !record.tickets[k]);
+    if (cut.length > 0) {
+      const listed = await issues.list("all");
+      for (const key of cut) {
+        const ticket = store.ticket(this.slug, key);
+        const issue = listed.find(
+          (i) =>
+            splitHiddenLine(i.body).key === key &&
+            !this.keyOf.has(i.number) &&
+            this.context.isApp(i.user?.login ?? null),
+        );
+        if (!ticket || !issue) continue;
+        const details = (await issues.details([issue.number], target.project?.field?.name)).get(
+          issue.number,
+        );
+        if (!details) continue;
+        await this.match(key, issue, details);
+        const base = record.tickets[key];
+        if (!base) continue;
+        // Made by the board: nothing on it is anyone's choice, so the ticket's
+        // values go to it, and its relationships are still to be written.
+        const fields = SYNCED_FIELDS.filter(
+          (f) => base.left.includes(f) || base.conflicts.includes(f),
+        );
+        base.left = [];
+        base.conflicts = [...fields];
+        base.board.parent = null;
+        base.board.depends_on = [];
+        delete base.github.parent;
+        delete base.github.depends_on;
+        for (const field of fields) {
+          await syncTicket(this.context, key, issue, details, { field, take: "board" });
+        }
+      }
+    }
+    if (record.exporting) {
+      delete record.exporting;
+      await this.o.save();
+    }
+  }
+
+  private async exportTickets(
+    asked: readonly string[],
+  ): Promise<{ more: boolean; createAt?: Date }> {
+    const { store, project, sync, target, record, issues, pacer, now } = this.o;
+    const refused = new Set(record.refused.map((r) => r.ticket));
+    const wanted = new Set(asked);
+    if (record.unlinked?.some((k) => wanted.has(k))) {
+      record.unlinked = record.unlinked.filter((k) => !wanted.has(k));
+      await this.o.save();
+    }
+    const unlinked = new Set(record.unlinked ?? []);
+    const keys: string[] = [];
+    for (const ticket of store.tickets(this.slug)) {
+      const { key } = ticket;
+      if (record.tickets[key] || unlinked.has(key) || refused.has(key)) continue;
+      const number = linkedNumber(ticket, target.repo);
+      if (number !== undefined) {
+        await this.lostBase(ticket, number);
+        continue;
+      }
+      const closedToo = { ...sync, export_closed: sync.export_closed || wanted.has(key) };
+      if (exportable(ticket, project, closedToo) && !this.isInvalid(key)) keys.push(key);
+    }
+    keys.sort(compareKeys);
+    let made = 0;
+    for (const key of keys) {
+      if (made >= EXPORTS_PER_PASS) return { more: true };
+      this.o.gate("write");
+      const wait = pacer.createWaitMs();
+      if (wait > 0) return { more: false, createAt: new Date(now().getTime() + wait) };
+      const failure = this.o.memory.failures.get(key);
+      if (failure && failure.retryAt > now().getTime()) continue;
+      await this.guarded(key, undefined, async () => {
+        const ticket = store.ticket(this.slug, key);
+        if (!ticket) return;
+        // Listed before the issue is made, so a stop in between makes no second one.
+        record.exporting = [key];
+        await this.o.save();
+        const issue = await exportTicket(issues, project, target, ticket);
+        this.o.memory.ids.set(issue.number, issue.id);
+        const linked = await setExternal(
+          store,
+          this.slug,
+          key,
+          externalOf(target.repo, issue),
+          now,
+        );
+        const base = emptyBase(issue, { ...ticket, external: linked.external }, now);
+        base.board.parent = null;
+        base.board.depends_on = [];
+        base.github.status = issueValuesOf(ticket, project.workflow, target).status;
+        record.tickets[key] = base;
+        delete record.exporting;
+        this.know(key, issue.number);
+        await this.o.save();
+        made++;
+      });
+    }
+    return { more: false };
+  }
+
+  /** A linked ticket without a base (§14.5): equal fields agree, the others wait or are left. */
+  private async lostBase(ticket: Ticket, number: number): Promise<void> {
+    const { record } = this.o;
+    if ((record.missing ?? []).some((m) => m.ticket === ticket.key)) return;
+    const other = this.keyOf.get(number);
+    if (other !== undefined) return;
+    this.know(ticket.key, number);
+    const found = (await this.readIssues([number])).get(number);
+    if (found) await this.match(ticket.key, found.issue, found.details);
+    else if (!record.tickets[ticket.key]) this.forget(ticket.key);
+  }
+
+  // ── Changed tickets ────────────────────────────────────────────────────────
+
+  private async syncQueue(): Promise<void> {
+    const { store, record, memory, now } = this.o;
+    const synced = new Map<string, number>();
+    for (;;) {
+      for (const ticket of store.tickets(this.slug)) {
+        if (!synced.has(ticket.key) && this.changed(ticket)) this.queue.add(ticket.key);
+      }
+      const keys = [...this.queue].sort(compareKeys).slice(0, BATCH);
+      if (keys.length === 0) return;
+      const ready: string[] = [];
+      for (const key of keys) {
+        this.queue.delete(key);
+        const base = record.tickets[key];
+        // Asked for by one ticket and then another: twice is enough for a pass.
+        const times = synced.get(key) ?? 0;
+        if (!base || times >= 2) continue;
+        synced.set(key, times + 1);
+        const failure = memory.failures.get(key);
+        if (this.isInvalid(key) || (failure && failure.retryAt > now().getTime())) {
+          this.again.add(base.issue);
+          continue;
+        }
+        ready.push(key);
+      }
+      const read = await this.readIssues(
+        ready.map((k) => (record.tickets[k] as { issue: number }).issue),
+      );
+      for (const key of ready) {
+        const base = record.tickets[key];
+        const found = base ? read.get(base.issue) : undefined;
+        if (!base || !found) continue;
+        // An answer older than what the board wrote: GitHub's copy lags behind.
+        if (
+          base.updated_at !== null &&
+          Date.parse(found.issue.updated_at) < Date.parse(base.updated_at)
+        ) {
+          this.again.add(base.issue);
+          continue;
+        }
+        this.o.gate("write");
+        await this.guarded(key, base.issue, () =>
+          syncTicket(this.context, key, found.issue, found.details),
+        );
+      }
+    }
+  }
+
+  /**
+   * Runs a ticket's step: what GitHub refuses of one ticket (a title too
+   * long, say) doesn't stop the others; it is tried again later.
+   */
+  private async guarded(
+    key: string,
+    issue: number | undefined,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const { memory, now, retryAfterMs } = this.o;
+    try {
+      await work();
+      memory.failures.delete(key);
+    } catch (error) {
+      if (error instanceof DeletedTicketError || error instanceof UnknownTicketError) return;
+      const ofTicket =
+        error instanceof ApiError ||
+        (error instanceof GitHubError &&
+          error.waitUntil === undefined &&
+          [404, 410, 422].includes(error.status));
+      if (!ofTicket) throw error;
+      const failures = (memory.failures.get(key)?.failures ?? 0) + 1;
+      memory.failures.set(key, {
+        error: error.message,
+        failures,
+        retryAt: now().getTime() + retryAfterMs(failures),
+      });
+      if (issue !== undefined) this.again.add(issue);
+    }
+  }
+
+  // ── Comments (§14.4) ───────────────────────────────────────────────────────
+
+  private async commentsIn(changed: readonly RestComment[]): Promise<void> {
+    const { store, record, issues } = this.o;
+    const all = new Map(changed.map((c) => [c.id, c]));
+    for (const n of this.newlyLinked) {
+      for (const comment of await issues.commentsOf(n)) all.set(comment.id, comment);
+    }
+    const linked = [...all.values()]
+      .filter((c) => this.keyOf.has(commentIssue(c)))
+      .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
+    if (linked.length === 0) return;
+    const editors = await issues.commentEditors(
+      linked.filter((c) => c.updated_at !== c.created_at).map((c) => c.node_id),
+    );
+    for (const comment of linked) {
+      const key = this.keyOf.get(commentIssue(comment)) as string;
+      const ticket = store.ticket(this.slug, key);
+      if (!ticket) continue;
+      if (this.isInvalid(key)) {
+        this.readAgain = true;
+        continue;
+      }
+      const author = comment.user?.login ?? null;
+      const edits = editors.get(comment.node_id) ?? [];
+      const byApp = this.context.isApp(author);
+      const edited = edits.some((e) => !this.context.isApp(e));
+      const seen = record.entries?.[key]?.find((s) => s.github === comment.id);
+      // The board's own words, unless someone changed them on GitHub since.
+      if (byApp && !(seen && edited)) continue;
+      const entry = commentEntries(ticket.body).find((e) => e.github === comment.id);
+      // Deleted from the ticket, or the board's text is on its way out.
+      if (seen && (!entry || seen.post)) continue;
+      const body = withGitHubComment(ticket.body, {
+        id: comment.id,
+        at: comment.created_at,
+        login: author ?? "ghost",
+        outside: !this.ours(author) || edits.some((e) => !this.ours(e)),
+        text: byApp ? readPostedComment(comment.body ?? "").text : (comment.body ?? ""),
+      });
+      if (body === ticket.body) continue;
+      await this.writeBody(key, ticket, body, githubAuthor(edits.at(-1) ?? author));
+    }
+  }
+
+  private async writeBody(
+    key: string,
+    from: Ticket,
+    body: string,
+    author: Author,
+  ): Promise<boolean> {
+    const { store, now } = this.o;
+    let written = false;
+    await store.updateTicket(
+      this.slug,
+      key,
+      (current) => {
+        written = current.body === from.body;
+        return written ? { ...current, body, updated: now().toISOString() } : current;
+      },
+      author,
+    );
+    if (!written) this.readAgain = true;
+    return written;
+  }
+
+  /** Posts the person's own entries, and their edits (§14.4). */
+  private async commentsOut(): Promise<Date | undefined> {
+    const { store, record, issues, memory, pacer, now, sync } = this.o;
+    const person = sync.people[0] ?? "the board's owner";
+    for (const [key, number] of this.numberOf) {
+      const ticket = store.ticket(this.slug, key);
+      const entries = record.entries?.[key];
+      if (!ticket || !entries || this.isInvalid(key)) continue;
+      const posts = entriesToPost(ticket.body, entries);
+      if (posts.length === 0) continue;
+      const failure = memory.failures.get(key);
+      if (failure && failure.retryAt > now().getTime()) continue;
+      // Posted before a stop, and not marked yet: found by its hidden id.
+      const posted = new Map<string, number>();
+      if (!memory.adopted.has(key)) {
+        for (const comment of await issues.commentsOf(number)) {
+          if (!this.context.isApp(comment.user?.login ?? null)) continue;
+          const id = readPostedComment(comment.body ?? "").posted;
+          if (id !== undefined) posted.set(id, comment.id);
+        }
+        memory.adopted.add(key);
+      }
+      for (const { entry, seen } of posts) {
+        this.o.gate("write");
+        const update = (change: Partial<typeof seen>) => {
+          const list = record.entries?.[key] ?? [];
+          const { post: _, ...rest } = seen;
+          (record.entries as Record<string, unknown>)[key] = list.map((s) =>
+            s.at === seen.at && s.hash === seen.hash ? { ...rest, ...change } : s,
+          );
+        };
+        let wait: number | undefined;
+        await this.guarded(key, undefined, async () => {
+          if (entry.github !== undefined) {
+            try {
+              await issues.updateComment(entry.github, postedComment(entry, person));
+            } catch (error) {
+              // Deleted on GitHub: it isn't posted again (§14.4).
+              if (!isGone(error)) throw error;
+            }
+            update({});
+            await this.o.save();
+            return;
+          }
+          let id = posted.get(postedId(entry));
+          if (id === undefined) {
+            wait = pacer.createWaitMs();
+            if (wait > 0) return;
+            id = (await issues.postComment(number, postedComment(entry, person))).id;
+          }
+          const comment = id;
+          // Recorded before the ticket is written, so its mark isn't a new entry.
+          update({ github: comment });
+          await this.o.save();
+          await store.updateTicket(
+            this.slug,
+            key,
+            (current) => {
+              const now = commentEntries(current.body).find(
+                (e) => e.github === undefined && e.at === entry.at && e.hash === entry.hash,
+              );
+              return now
+                ? { ...current, body: withPostedMark(current.body, now, comment) }
+                : current;
+            },
+            "system",
+          );
+        });
+        if (wait !== undefined && wait > 0) return new Date(now().getTime() + wait);
+      }
+    }
+    return undefined;
+  }
+}
+
+function isGone(error: unknown): boolean {
+  return error instanceof GitHubError && (error.status === 404 || error.status === 410);
+}
+
+function before(at: string): string {
+  return new Date(Date.parse(at) - CURSOR_OVERLAP_MS).toISOString();
+}
