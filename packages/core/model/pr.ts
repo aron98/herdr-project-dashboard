@@ -69,6 +69,21 @@ export const PrRecordSchema = z.looseObject({
     })
     .nullable()
     .optional(),
+  /**
+   * An update of the branch the engine asked the forge for (§8.5 "Only
+   * behind the base"), until a poll sees what became of it: the head it was
+   * asked for, the base's head then, and when.
+   */
+  update: z
+    .looseObject({ from: z.string(), base: z.string().optional(), asked_at: z.string() })
+    .nullable()
+    .optional(),
+  /**
+   * The heads the engine's own branch updates produced since its last push,
+   * oldest first, each with the head it was made from: its next push may
+   * replace them (§8.5 "Whose commits the push may replace").
+   */
+  own_heads: z.array(z.looseObject({ head: z.string(), from: z.string() })).optional(),
   /** When the last poll read it. */
   polled_at: z.string().optional(),
 });

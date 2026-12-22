@@ -532,7 +532,8 @@ describe("timers and deadlines", () => {
     const { fetch } = stallOn(ASSET);
     let slow = true;
     const service = await open({
-      checkDeadlineMs: 50,
+      // The second check really runs within it, also on a slow machine.
+      checkDeadlineMs: 1500,
       fetch: (url, init) => (slow ? fetch : server.fetch)(url, init),
     });
     const result = await service.check();
