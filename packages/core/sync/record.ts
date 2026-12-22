@@ -37,7 +37,8 @@ export type BoardBase = z.infer<typeof BoardBaseSchema>;
  * on GitHub, or a field waiting as a conflict. As `IssueValues` gives them;
  * `parent` and `depends_on` as issue numbers. `status` is kept once read
  * even when both sides agree: what it says of a state depends on the
- * workflow and `[sync] status`, which may change.
+ * workflow and `[sync] status`, which may change; it is empty after such a
+ * change, until the issue is read again.
  */
 export const GitHubSideSchema = z.strictObject({
   title: z.string().optional(),
@@ -180,6 +181,11 @@ export const SyncRecordSchema = z.strictObject({
   exporting: z.array(TicketKeySchema).optional(),
   /** Issues to read again at the next sync: what they changed isn't settled yet. */
   again: z.array(z.int().positive()).optional(),
+  /**
+   * The `[sync] status` the bases' states were read with: under another one
+   * the issue shows its state elsewhere, which isn't a change on GitHub.
+   */
+  status: z.enum(["label", "project", "none"]).optional(),
   /** When every linked issue was last looked up (§14.5). */
   swept_at: DateTimeSchema.optional(),
 });

@@ -153,6 +153,19 @@ export function withoutOutsideComments(body: string): string {
   return lines.join("\n");
 }
 
+/**
+ * A ticket's body with the text an issue mirrors replaced by `text`
+ * (§14.3), its `## Comments` section kept, at the end.
+ */
+export function withMirroredText(body: string, text: string): string {
+  const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const section = commentsSection(lines);
+  const own = text.replace(/\n+$/, "");
+  if (section.comments === undefined) return own === "" ? "" : `${own}\n`;
+  const comments = lines.slice(section.comments, section.end).join("\n").replace(/\n+$/, "");
+  return own === "" ? `${comments}\n` : `${own}\n\n${comments}\n`;
+}
+
 // ── A comment the board posts (§14.4) ────────────────────────────────────────
 
 const POSTED_MARK = /\n*<!-- herdr-board-comment: ([0-9a-f]{14}) -->\s*$/;

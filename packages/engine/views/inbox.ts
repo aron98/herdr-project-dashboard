@@ -23,7 +23,13 @@ export function inboxInput(store: Store, now: Date): InboxInput {
       workflow: project.workflow,
       tickets: store.tickets(project.slug).map((t) => {
         const entered = store.enteredAt(project.slug, t.key);
-        return entered === undefined ? t : { ...t, entered_at: entered };
+        const sync = store.ticketSync?.(project.slug, t.key);
+        if (entered === undefined && sync === undefined) return t;
+        return {
+          ...t,
+          ...(entered !== undefined ? { entered_at: entered } : {}),
+          ...(sync !== undefined ? { sync } : {}),
+        };
       }),
       runs: runs.filter((r) => r.project === project.slug),
       reviews: store.reviews(project.slug),

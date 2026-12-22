@@ -927,6 +927,7 @@
  * @property {Array<TicketKey>} [unlinked]
  * @property {Array<TicketKey>} [exporting]
  * @property {Array<number>} [again]
+ * @property {"label" | "project" | "none"} [status]
  * @property {DateTime} [swept_at]
  */
 
