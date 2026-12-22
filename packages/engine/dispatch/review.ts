@@ -30,7 +30,6 @@ import {
 import { followIntegration, raiseAutoDone } from "../forge/pull-requests.ts";
 import { canTakeRuns, type NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec, Topology } from "../nodes/topology.ts";
-import type { TerminalInfo } from "../runtime/types.ts";
 import { runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
@@ -67,16 +66,18 @@ import { renderTask } from "./prompts.ts";
 import {
   checkSandbox,
   deliver,
+  endStart,
   grantBridgeCode,
+  launch,
   newCredential,
   newRunId,
   nodeAliases,
   routedEnv,
   runEnv,
-  runLabels,
   type StartRunOptions,
   type StartRunResult,
   storedCredential,
+  whileDue,
 } from "./start.ts";
 import { SubmitError } from "./submit.ts";
 
@@ -376,22 +377,25 @@ export async function startReviewRun(
     storedCredential(credential),
   );
   if (handoff !== undefined) await linkHandoff(store, handoff, run);
+  const due = <T>(step: Promise<T>) => whileDue(options, run, step);
   try {
     const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
-    const task = await renderTask(
-      profile,
-      {
-        kind: "review",
-        ticket: { key: ticket.key, title: ticket.title },
-        project: { name: project.name },
-        ...(handoff !== undefined ? { handoff: handoffOf(handoff) } : {}),
-      },
-      options.configDir,
+    const task = await due(
+      renderTask(
+        profile,
+        {
+          kind: "review",
+          ticket: { key: ticket.key, title: ticket.title },
+          project: { name: project.name },
+          ...(handoff !== undefined ? { handoff: handoffOf(handoff) } : {}),
+        },
+        options.configDir,
+      ),
     );
-    await checkSandbox(runtime, profile, node.name);
+    await due(checkSandbox(runtime, profile, node.name));
 
-    await endEarlierReviews(options, run);
+    await due(endEarlierReviews(options, run));
     const checkout = await prepareReviewCheckout(runtime, {
       node: node.name,
       aliases: nodeAliases(options.topology, node, reviewNode(store, project, ticket)),
@@ -409,42 +413,17 @@ export async function startReviewRun(
       head: `${checkout.branch}@${checkout.head}`,
     }));
 
-    await grantBridgeCode(store, run, credential, now());
-    const terminal: TerminalInfo = await runtime.start(
-      node.name,
-      runCommand(profile, task, checkout.worktree),
-      {
-        cwd: checkout.worktree,
-        labels: runLabels(run),
-        env: await routedEnv(
-          runtime,
-          node.name,
-          routing,
-          runEnv(
-            run,
-            credential,
-            typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl,
-            node,
-          ),
-        ),
-      },
-    );
-    run = await store.updateRun(run.id, (current) => ({
-      ...current,
-      terminal: terminal.address,
-      state: current.state === "starting" ? "working" : current.state,
-    }));
-    const delivered = deliver(options, run, profile, task, terminal.address);
+    await due(grantBridgeCode(store, run, credential, now()));
+    const engineUrl =
+      typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
+    run = await launch(options, run, node.name, runCommand(profile, task, checkout.worktree), {
+      cwd: checkout.worktree,
+      env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
+    });
+    const delivered = deliver(options, run, profile, task, run.terminal as string);
     return { started: true, run, delivered };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    run = await store.updateRun(run.id, (current) => ({
-      ...current,
-      state: "failed",
-      ended_at: now().toISOString(),
-      error: message,
-    }));
-    return { started: false, run, error: message };
+    return endStart(options, run, error);
   }
 }
 

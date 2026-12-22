@@ -153,20 +153,28 @@ export async function checkLimit(
  * hand-off that keeps the old run's grant (§7.12), and a review run that
  * started before the ticket entered its review state again is not resumed
  * at its old commit.
+ *
+ * With `by`, the run taking over, whose start is under way: whether it may
+ * still go on, by the same rules, as if that run weren't there yet.
  */
-export function waitsForHandoff(store: Store, project: Project, run: Run): boolean {
-  if (run.state !== "stopped" || run.limit === undefined || run.handed_off_to !== undefined) {
-    return false;
-  }
+export function waitsForHandoff(
+  store: Store,
+  project: Project,
+  run: Run,
+  by?: Pick<Run, "id">,
+): boolean {
+  if (run.state !== "stopped" || run.limit === undefined) return false;
+  if (run.handed_off_to !== undefined && run.handed_off_to !== by?.id) return false;
+  const others = store.runs().filter((r) => r.id !== by?.id);
   // A run that took over is written before the link back to it: if the engine
   // stopped between the two, `handed_off_to` is missing, but it isn't due again.
-  if (store.runs().some((r) => r.handed_off_from === run.id)) return false;
+  if (others.some((r) => r.handed_off_from === run.id)) return false;
   if (run.kind === "plan") return true;
   const ticket = run.ticket === null ? undefined : store.ticket(project.slug, run.ticket);
   if (!ticket) return false;
-  const runs = store
-    .runs()
-    .filter((r) => r.project === project.slug && r.ticket === ticket.key && r.kind === run.kind);
+  const runs = others.filter(
+    (r) => r.project === project.slug && r.ticket === ticket.key && r.kind === run.kind,
+  );
   if (run.kind === "implement") {
     if (latestImplementationRun(runs)?.id !== run.id) return false;
     const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
@@ -213,7 +221,9 @@ export type HandoffOutcome =
   /** No account fits it now: it waits until `until` (§7.11). */
   | { waits: string; ticket: Ticket | null }
   /** It can't start now for another reason (its node, the limits), or ever: the dispatcher reports why. */
-  | { held: string };
+  | { held: string }
+  /** The person dropped it since it was listed (§7.11): nothing was recorded or started. */
+  | { dropped: true };
 
 /**
  * The marks a hand-off is routed with (§7.11): the accounts' own, and one for
@@ -236,13 +246,33 @@ function handoffMarks(from: Run, marks: readonly AccountMark[]): readonly Accoun
  * count. An implementation run continues in the same worktree and branch
  * (as a restart, the ticket doesn't move); a review run reviews the same
  * commit in the review worktree; a planning run plans the same request.
+ *
+ * The person may drop the hand-off at any moment, also while another one or
+ * this one starts: whether it still waits is checked here on the run as it is
+ * now, whatever list `listed` came from, and again after every step of the
+ * start until its agent runs (`StartRunOptions.dropped`). One dropped during
+ * its start ends as `cancelled`.
  */
 export async function startHandoff(
-  options: StartRunOptions & { reachability: NodesResponse | undefined },
+  base: StartRunOptions & { reachability: NodesResponse | undefined },
   project: Project,
-  from: Run,
+  listed: Run,
 ): Promise<HandoffOutcome> {
-  const { store, topology } = options;
+  const { store, topology } = base;
+  const from = store.run(listed.id) ?? listed;
+  if (!waitsForHandoff(store, project, from)) return { dropped: true };
+  const options = {
+    ...base,
+    dropped: (started: Run) =>
+      waitsForHandoff(
+        store,
+        store.project(project.slug) ?? project,
+        store.run(from.id) ?? from,
+        started,
+      )
+        ? undefined
+        : `the hand-off of run ${from.id} was dropped`,
+  };
   let node: NodeSpec;
   try {
     node = topology.node(from.node);

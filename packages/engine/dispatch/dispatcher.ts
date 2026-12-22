@@ -387,6 +387,8 @@ export class Dispatcher {
         this.onError(error);
         continue;
       }
+      // Cancelled, taken over or moved on while another hand-off started.
+      if ("dropped" in outcome) continue;
       if ("waits" in outcome) {
         waits.push({
           project: project.slug,

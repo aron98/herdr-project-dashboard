@@ -15,7 +15,7 @@ import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
-import { cancelRun, RunActionError, restartRun } from "./actions.ts";
+import { cancelRun, RunActionError, restartRun, takeOver } from "./actions.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import { checkLimit, pendingHandoffs } from "./handoff.ts";
 import { PLANNER_PROFILE } from "./plan.ts";
@@ -578,6 +578,151 @@ describe("when every account is out (§7.11)", () => {
     // Clearing the mark makes the account available again.
     expect(await store.accounts.clear("company", clock)).toBe(true);
     expect(store.accounts.marks(clock)).toEqual([]);
+  });
+});
+
+describe("a hand-off the person drops while the dispatcher starts hand-offs (§7.11)", () => {
+  const live = (e: Engine, ticket: string) =>
+    e.runtime
+      .allTerminals()
+      .filter((t) => t.live && t.record.labels["board.ticket"] === ticket)
+      .map((t) => t.record.labels["board.run"]);
+
+  /** DASH-1's and DASH-2's runs hit the limit; `act` runs once, while DASH-1's hand-off starts. */
+  async function whileFirstStarts(
+    act: (e: Engine, second: Run) => Promise<unknown>,
+  ): Promise<{ e: Engine; first: Run; second: Run; errors: string[] }> {
+    await open({ "DASH-1": [], "DASH-2": [] });
+    const errors: string[] = [];
+    const e = await engine(errors);
+    const [one, two] = await e.dispatcher.pass();
+    const [first, second] = [one?.run as Run, two?.run as Run];
+    await rests(e, first, LIMIT);
+    await rests(e, second, LIMIT);
+    expect(pendingHandoffs(store, store.project("dash") as never).map((r) => r.ticket)).toEqual([
+      "DASH-1",
+      "DASH-2",
+    ]);
+    let acted = false;
+    e.runtime.onExec(async (...call) => {
+      if (!acted) {
+        acted = true;
+        await act(e, store.run(second.id) as Run);
+      }
+      return answers(...call);
+    });
+    await e.dispatcher.pass();
+    expect(acted).toBe(true);
+    expect(store.run(first.id)?.handed_off_to).toBeDefined();
+    expect(live(e, "DASH-1")).toEqual([store.run(first.id)?.handed_off_to as string]);
+    return { e, first, second, errors };
+  }
+
+  const actions = (e: Engine) => ({ store, runtime: e.runtime, now: () => clock });
+
+  test("cancel run: no agent starts for it", async () => {
+    const { e, second, errors } = await whileFirstStarts((e, run) => cancelRun(actions(e), run));
+    expect(store.run(second.id)?.state).toBe("cancelled");
+    expect(store.runs().filter((r) => r.handed_off_from === second.id)).toEqual([]);
+    expect(live(e, "DASH-2")).toEqual([]);
+    await e.dispatcher.pass();
+    expect(live(e, "DASH-2")).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("take over: no agent starts on the ticket", async () => {
+    const { e, second, errors } = await whileFirstStarts((e, run) => takeOver(actions(e), run));
+    expect(store.ticket("dash", "DASH-2")).toMatchObject({ status: "refined", agent: "never" });
+    expect(store.runs().filter((r) => r.handed_off_from === second.id)).toEqual([]);
+    expect(live(e, "DASH-2")).toEqual([]);
+    await e.dispatcher.pass();
+    expect(live(e, "DASH-2")).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("the ticket moved out of its active state: no agent starts on it", async () => {
+    const { e, second } = await whileFirstStarts(() =>
+      store.updateTicket("dash", "DASH-2", (t) => ({ ...t, status: "human_review" }), "human"),
+    );
+    expect(store.runs().filter((r) => r.handed_off_from === second.id)).toEqual([]);
+    expect(live(e, "DASH-2")).toEqual([]);
+  });
+
+  /** Both accounts have an env folder under the node's home, read last before the launch. */
+  const ENV_POOL = GlobalConfigSchema.parse({
+    ...POOL,
+    accounts: {
+      ...POOL.accounts,
+      personal: { ...POOL.accounts?.personal, env: { CLAUDE_CONFIG_DIR: "~/.claude-personal" } },
+    },
+  });
+
+  /** A run of `kind` that hit the limit, its hand-off waiting. */
+  async function limited(kind: Run["kind"]): Promise<{ e: Engine; old: Run }> {
+    await open(
+      kind === "plan" ? {} : { "DASH-1": kind === "review" ? ["status: agent_review"] : [] },
+      ENV_POOL,
+    );
+    const e = await engine();
+    const started =
+      kind === "plan"
+        ? await e.dispatcher.plan(store.project("dash") as never, "Add a health page")
+        : (await e.dispatcher.pass())[0];
+    const old = started?.run as Run;
+    expect(old.kind).toBe(kind);
+    await rests(e, old, LIMIT);
+    return { e, old };
+  }
+
+  const expectDropped = (e: Engine, old: Run) => {
+    expect(store.run(old.id)?.state).toBe("cancelled");
+    const next = store.runs().filter((r) => r.handed_off_from === old.id);
+    expect(next.map((r) => r.state)).toEqual(["cancelled"]);
+    expect(next[0]?.error).toBe(undefined);
+    expect(e.runtime.allTerminals().filter((t) => t.live)).toEqual([]);
+    expect(inboxItems(store, clock)).toEqual([]);
+  };
+
+  test.each(["implement", "review", "plan"] as const)(
+    "a %s run cancelled at any command of its own hand-off's start: nothing is launched",
+    async (kind) => {
+      for (let at = 0; ; at++) {
+        const { e, old } = await limited(kind);
+        const before = e.runtime.callsOf("start").length;
+        let calls = 0;
+        e.runtime.onExec(async (...call) => {
+          if (calls++ === at) await cancelRun(actions(e), store.run(old.id) as Run);
+          return answers(...call);
+        });
+        await e.dispatcher.pass();
+        // Past the last command: this start went through.
+        if (calls <= at) {
+          expect(at).toBeGreaterThan(3);
+          expect(e.runtime.callsOf("start").length).toBe(before + 1);
+          break;
+        }
+        expect(e.runtime.callsOf("start").length).toBe(before);
+        expectDropped(e, old);
+        await tracker?.stop();
+        await store.close();
+        await removeDir(dir);
+        dir = await tempDir();
+      }
+    },
+  );
+
+  test("cancelled while its terminal is being started: the new agent is killed", async () => {
+    const { e, old } = await limited("implement");
+    const start = e.runtime.start.bind(e.runtime);
+    e.runtime.start = async (...call) => {
+      await cancelRun(actions(e), store.run(old.id) as Run);
+      return start(...call);
+    };
+    const [result] = await e.dispatcher.pass();
+    expect(result).toMatchObject({ started: false, run: { state: "cancelled" } });
+    await e.runtime.settle();
+    await e.tracker.idle();
+    expectDropped(e, old);
   });
 });
 

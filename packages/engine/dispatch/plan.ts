@@ -14,7 +14,6 @@ import {
 } from "@herdr-board/core";
 import type { NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec } from "../nodes/topology.ts";
-import type { TerminalInfo } from "../runtime/types.ts";
 import { runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import {
@@ -31,16 +30,18 @@ import { renderTask } from "./prompts.ts";
 import {
   checkSandbox,
   deliver,
+  endStart,
   grantBridgeCode,
+  launch,
   newCredential,
   newRunId,
   nodeAliases,
   routedEnv,
   runEnv,
-  runLabels,
   type StartRunOptions,
   type StartRunResult,
   storedCredential,
+  whileDue,
 } from "./start.ts";
 
 /** The profile planning runs use (§9.1, §12.1). */
@@ -184,23 +185,26 @@ export async function startPlanRun(
     storedCredential(credential),
   );
   if (handoff !== undefined) await linkHandoff(store, handoff.from, run);
+  const due = <T>(step: Promise<T>) => whileDue(options, run, step);
   try {
     // A loopback engine URL fails a run on a worker (§7.6), as for implementation runs.
     const engineUrl =
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
     const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
-    const task = await renderTask(
-      profile,
-      {
-        kind: "plan",
-        ticket: null,
-        project: { name: project.name },
-        ...(handoff !== undefined ? { handoff: handoffOf(handoff.from) } : {}),
-      },
-      options.configDir,
+    const task = await due(
+      renderTask(
+        profile,
+        {
+          kind: "plan",
+          ticket: null,
+          project: { name: project.name },
+          ...(handoff !== undefined ? { handoff: handoffOf(handoff.from) } : {}),
+        },
+        options.configDir,
+      ),
     );
-    await checkSandbox(runtime, profile, node.name);
+    await due(checkSandbox(runtime, profile, node.name));
     const checkout = await preparePlanCheckout(runtime, {
       node: node.name,
       aliases: nodeAliases(topology, node, chosen),
@@ -210,32 +214,15 @@ export async function startPlanRun(
       request: requestFile(prompt),
     });
     run = await store.updateRun(run.id, (current) => ({ ...current, worktree: checkout.worktree }));
-    await grantBridgeCode(store, run, credential, now());
-    const terminal: TerminalInfo = await runtime.start(
-      node.name,
-      runCommand(profile, task, checkout.worktree),
-      {
-        cwd: checkout.worktree,
-        labels: runLabels(run),
-        env: await routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
-      },
-    );
-    run = await store.updateRun(run.id, (current) => ({
-      ...current,
-      terminal: terminal.address,
-      state: current.state === "starting" ? "working" : current.state,
-    }));
-    const delivered = deliver(options, run, profile, task, terminal.address);
+    await due(grantBridgeCode(store, run, credential, now()));
+    run = await launch(options, run, node.name, runCommand(profile, task, checkout.worktree), {
+      cwd: checkout.worktree,
+      env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
+    });
+    const delivered = deliver(options, run, profile, task, run.terminal as string);
     return { started: true, run, delivered };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    run = await store.updateRun(run.id, (current) => ({
-      ...current,
-      state: "failed",
-      ended_at: now().toISOString(),
-      error: message,
-    }));
-    return { started: false, run, error: message };
+    return endStart(options, run, error);
   }
 }
 

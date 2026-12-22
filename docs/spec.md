@@ -3390,6 +3390,13 @@ once, without the stop grace:
    take it) is tried again by every pass, and the engine reports why, once
    for each reason, as for any run no account could ever take.
 
+   The person may drop a waiting hand-off at any moment, also while another
+   hand-off or this one is starting. The engine checks that it still waits
+   right before its start and after every step of it, up to the launch of its
+   agent: one dropped before its start leaves no new run, one dropped during
+   it ends the new run as `cancelled`, and no agent works on. A take over
+   during the start is refused, as for any run still starting (§13.3).
+
    A dropped hand-off stays dropped when its ticket comes back for new work:
    a rework or fix run asked for since the stopped run started (§8.3–§8.5)
    starts as a run of its own, not as the hand-off, and a ticket that enters
