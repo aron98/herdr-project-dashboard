@@ -4187,8 +4187,9 @@ can't merge as it is:
   `origin/<base_branch>`.
 - **Only behind the base,** where the rules ask for a branch that is up to
   date: no fix run. The engine updates the branch on the forge (GitHub's
-  "update branch", which merges the base into it) and goes on waiting.
-  The next poll that sees the branch's head as a merge of the base whose
+  "update branch", which merges the base into it) and goes on waiting; one
+  the forge accepted but that hasn't shown up after 5 minutes is asked for
+  again. The next poll that sees the branch's head as a merge of the base whose
   first parent is the head before the update records that head as the
   engine's own (§8.5 "Whose commits the push may replace").
 

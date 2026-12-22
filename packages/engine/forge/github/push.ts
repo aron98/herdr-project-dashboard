@@ -74,6 +74,8 @@ export type PushOutcome =
       reason: string;
       /** The remote refused it (a lease that no longer holds, a rule), rather than it not running. */
       refused: boolean;
+      /** Refused because the remote branch isn't at the lease's commit. */
+      stale?: boolean;
     };
 
 /** The `git push` command line: the token is only named, never in it. */
@@ -151,6 +153,7 @@ export async function pushWithAppToken(
       reason: said === "" ? `git push exited with ${result.code}` : said,
       // `--porcelain` marks a ref the remote refused with `!`.
       refused: /^!\t/m.test(result.stdout) || /\[(remote )?rejected\]/.test(said),
+      ...(/\(stale info\)/.test(`${result.stdout}\n${result.stderr}`) ? { stale: true } : {}),
     };
   } catch (error) {
     return { ok: false, reason: scrub((error as Error).message, token), refused: false };

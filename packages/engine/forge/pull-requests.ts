@@ -25,6 +25,9 @@
  *   starts a rework run; once `max_fix_runs` are used up, the ticket goes to
  *   human review with a `pr_blocked` item (`pr_fix_exhausted`). One that
  *   waits for something the board can't do stays, with a `pr_blocked` item.
+ *   One that is only behind a base whose rules ask for an up-to-date branch
+ *   gets no fix run: the forge merges the base into it, and the head that
+ *   gives is the engine's own, which a later push may replace.
  */
 import {
   ANY_STATE,
@@ -74,6 +77,8 @@ export const DEFAULT_POLL_INTERVAL_MS = 60_000;
 export const REPOLL_AFTER_CHANGE_MS = 10_000;
 /** A forge whose polls fail this long is listed in `/v1/health` (§8.5). */
 export const POLL_FAILING_MS = 10 * 60_000;
+/** A branch update the forge accepted but that hasn't shown up is asked for again this much later. */
+export const UPDATE_AGAIN_MS = 5 * 60_000;
 
 /** The ticket's branch. */
 function branchOf(key: string): string {
@@ -573,7 +578,8 @@ type Step =
   | "close"
   | "merge"
   | "merged"
-  | "fix";
+  | "fix"
+  | "update";
 
 /** Steps that write nothing to the forge's API, so don't wait for its rate limit (§8.5). */
 const UNLIMITED: ReadonlySet<Step> = new Set(["push", "merged"]);
@@ -590,6 +596,7 @@ const STEP_TEXT: Record<Step, string> = {
   merge: "merging the pull request",
   merged: "moving the ticket after its pull request merged",
   fix: "taking a fix request from the pull request",
+  update: "updating the pull request's branch from its base",
 };
 
 /** Why a pull request can't merge as it is (§8.5): failing required checks, or a conflict. */
@@ -800,6 +807,13 @@ export class PullRequestFollower {
       );
       return false;
     }
+    await this.succeeded(project, ticket, step);
+    return true;
+  }
+
+  /** The step worked, or is no longer needed: its `pr_failed` item goes unless another step fails. */
+  private async succeeded(project: Project, ticket: Ticket, step: Step): Promise<void> {
+    const id = `${project.slug}/${ticket.key}`;
     this.retries.succeed(`${id}:${step}`);
     const set = this.failing.get(id);
     set?.delete(step);
@@ -817,7 +831,6 @@ export class PullRequestFollower {
         await dropPrNotice(store, "pr_failed", project.slug, ticket.key);
       }
     }
-    return true;
   }
 
   /**
@@ -1085,7 +1098,9 @@ export class PullRequestFollower {
   /**
    * Pushes the submitted commit to `board/<KEY>` from the run's node
    * (§8.5), with `--force-with-lease` against the run's expected head. A
-   * push the remote refuses (commits the board didn't push) isn't tried
+   * push refused only for the engine's own branch updates, which landed
+   * while the run was under way, is made again against their head; any
+   * other the remote refuses (commits the board didn't push) isn't tried
    * again before the next submission.
    */
   private async push(
@@ -1124,16 +1139,24 @@ export class PullRequestFollower {
     if (run.worktree === null) throw new Error(`run ${run.id} has no worktree to push from`);
     const worktree = run.worktree;
     const expected = run.expected_head ?? record?.pushed ?? "";
-    const pushed = await pushWithAppToken(
-      await this.app(),
-      (argv, execOptions) => runtime.exec(run.node, argv, execOptions),
-      {
+    const app = await this.app();
+    const pushOver = (head: string) =>
+      pushWithAppToken(app, (argv, execOptions) => runtime.exec(run.node, argv, execOptions), {
         repo,
         clone: worktree,
         refspec: `${sha}:refs/heads/${branch}`,
-        lease: { ref: `refs/heads/${branch}`, expected },
-      },
-    );
+        lease: { ref: `refs/heads/${branch}`, expected: head },
+      });
+    let pushed = await pushOver(expected);
+    // One own update after the other: each is a head made from the last.
+    for (
+      let head: string | undefined = expected;
+      !pushed.ok && pushed.refused && record !== undefined;
+    ) {
+      head = await this.ownHeadAfter(slug, key, repo, head, pushed.stale === true);
+      if (head === undefined) break;
+      pushed = await pushOver(head);
+    }
     if (!pushed.ok && pushed.refused) {
       await refuse(pushed.reason);
       return;
@@ -1175,7 +1198,74 @@ export class PullRequestFollower {
             pushed: sha,
             pushed_run: run.id,
           }
-        : { ...r, pushed: sha, pushed_run: run.id },
+        : // It replaced the heads of the engine's own updates.
+          { ...r, pushed: sha, pushed_run: run.id, update: null, own_heads: [] },
+    );
+  }
+
+  /**
+   * The head the engine's own branch update made from `head` (§8.5), when
+   * a push over `head` was refused; `undefined` without one. An update no
+   * poll has seen the outcome of yet is looked up first; one that may be
+   * what the push met (`stale`: the branch isn't at `head`) but doesn't
+   * show yet throws, so the push is tried again rather than refused.
+   */
+  private async ownHeadAfter(
+    slug: string,
+    key: string,
+    repo: GitHubRepo,
+    head: string,
+    stale: boolean,
+  ): Promise<string | undefined> {
+    const { store } = this.options;
+    const asked = store.prs.get(slug, key);
+    if (asked?.update != null && asked.id !== undefined) {
+      const { pulls } = await new GitHubPulls(await this.app(), repo).poll([asked.id]);
+      const pull = pulls[0];
+      if (pull !== undefined) await this.settleUpdate(slug, key, repo, pull);
+    }
+    const record = store.prs.get(slug, key);
+    const own = record?.own_heads?.find((o) => o.from === head);
+    if (own === undefined && stale && record?.update?.from === head) {
+      throw new Error("the branch update the board asked the forge for hasn't settled yet");
+    }
+    return own?.head;
+  }
+
+  /**
+   * What became of the branch update the engine asked the forge for (§8.5):
+   * a head that is a merge of the base whose first parent is the head
+   * before the update is recorded as the engine's own; any other new head
+   * is someone's. Nothing changes while the head is still the one before.
+   */
+  private async settleUpdate(
+    slug: string,
+    key: string,
+    repo: GitHubRepo,
+    pull: PullRequest,
+  ): Promise<void> {
+    const { store } = this.options;
+    const update = store.prs.get(slug, key)?.update;
+    if (update == null || pull.head === "" || pull.head === update.from) return;
+    if (pull.parents === undefined) return;
+    const [first, second, ...more] = pull.parents;
+    let own = first === update.from && second !== undefined && more.length === 0;
+    if (own && second !== update.base && second !== pull.base_sha) {
+      // The base moved between the request and the merge, or since.
+      own =
+        pull.base !== undefined &&
+        (await new GitHubPulls(await this.app(), repo).contains(pull.base, second as string));
+    }
+    await store.prs.update(slug, key, (r) =>
+      r?.update?.from !== update.from
+        ? r
+        : {
+            ...r,
+            update: null,
+            ...(own
+              ? { own_heads: [...(r.own_heads ?? []), { head: pull.head, from: update.from }] }
+              : {}),
+          },
     );
   }
 
@@ -1376,7 +1466,30 @@ export class PullRequestFollower {
             polled_at: now.toISOString(),
           },
     );
-    const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+    if (pull.state === "open") {
+      try {
+        await this.settleUpdate(slug, key, repo, pull);
+      } catch (error) {
+        // Whether the new head is the engine's own can't be told now: the next poll looks again.
+        if (error instanceof GitHubError && error.waitUntil !== undefined) {
+          this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
+        } else {
+          this.onError(error);
+        }
+      }
+    }
+    const state = project.workflow.states.find((s) => s.id === ticket.status);
+    const category = state?.category;
+    const integrates = (state?.on_enter ?? []).some((e) => e.effect === "integrate");
+    // `UNKNOWN`: GitHub is still working it out.
+    const settled = pull.merge_state !== "BEHIND" && pull.merge_state !== "UNKNOWN";
+    if (
+      (pull.state !== "open" || settled || !integrates) &&
+      this.failing.get(`${slug}/${key}`)?.has("update")
+    ) {
+      // No longer needed: updated by hand, merged, or the ticket moved on.
+      await this.succeeded(project, ticket, "update");
+    }
     if (merged) {
       await this.step(project, ticket, "merged", repo, () =>
         this.settleMerge(project, key, pull.url),
@@ -1398,8 +1511,6 @@ export class PullRequestFollower {
       }
       return;
     }
-    const state = project.workflow.states.find((s) => s.id === ticket.status);
-    const integrates = (state?.on_enter ?? []).some((e) => e.effect === "integrate");
     // Rework from the forge (§8.5).
     if (pull.state === "open" && (await this.followBlocked(entry, pull, integrates))) return;
     // A repository that doesn't allow auto-merge: merge once it can (§8.5).
@@ -1476,7 +1587,8 @@ export class PullRequestFollower {
    * forge"): records why, and, for a ticket in a state that integrates,
    * takes a fix request or sends the ticket to the person once its fix runs
    * are used up; a pull request that waits for something the board can't
-   * do raises a `pr_blocked` item. A `pr_blocked` item goes once the pull
+   * do raises a `pr_blocked` item, and one that is only behind its base is
+   * updated on the forge. A `pr_blocked` item goes once the pull
    * request no longer can't merge for its reason. Returns whether the
    * ticket was handled (nothing else to do for it in this poll).
    */
@@ -1536,7 +1648,58 @@ export class PullRequestFollower {
     } else {
       await dropPrNotice(store, "pr_blocked", slug, key);
     }
+    // GitHub says `BEHIND` only where the rules ask for an up-to-date branch.
+    if (integrates && pull.merge_state === "BEHIND") {
+      const asked = store.prs.get(slug, key)?.update;
+      const landing =
+        asked?.from === pull.head &&
+        this.now().getTime() - Date.parse(asked.asked_at) < UPDATE_AGAIN_MS;
+      if (!landing) {
+        await this.step(project, ticket, "update", repo, () =>
+          this.updateBranch(slug, ticket, repo, pull),
+        );
+      }
+    }
     return false;
+  }
+
+  /**
+   * Asks the forge to merge the base into a pull request that is only
+   * behind it (§8.5), at the head the poll saw. The request is recorded
+   * before it is sent, so an engine that stops in between still knows the
+   * new head as its own.
+   */
+  private async updateBranch(
+    slug: string,
+    ticket: Ticket,
+    repo: GitHubRepo,
+    pull: PullRequest,
+  ): Promise<void> {
+    const { store } = this.options;
+    const key = ticket.key;
+    // The ticket left the state while the poll was under way.
+    if (store.ticket(slug, key)?.status !== ticket.status) return;
+    const pulls = new GitHubPulls(await this.app(), repo);
+    const before = store.prs.get(slug, key)?.update ?? null;
+    const update = {
+      from: pull.head,
+      ...(pull.base_sha !== undefined ? { base: pull.base_sha } : {}),
+      asked_at: this.now().toISOString(),
+    };
+    await store.prs.update(slug, key, (r) => (r === undefined ? r : { ...r, update }));
+    try {
+      await pulls.updateBranch(pull.number, pull.head);
+    } catch (error) {
+      // Without a clear refusal (no answer, a 5xx) it may still land: the record stays.
+      if (!(error instanceof GitHubError) || error.status < 400 || error.status >= 500) throw error;
+      await store.prs.update(slug, key, (r) =>
+        r?.update?.asked_at !== update.asked_at ? r : { ...r, update: before },
+      );
+      // The branch moved since the poll: the next one sees where it stands.
+      if (error.status === 422 && (await pulls.get(pull.number)).head !== pull.head) return;
+      throw error;
+    }
+    this.changed();
   }
 
   /**
