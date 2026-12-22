@@ -77,7 +77,7 @@ test("--check prints the running version, the newest release and why it wouldn't
     [
       "Running: v0.13.0",
       "Newest release: v0.14.0, verified",
-      "It wouldn't install it by itself: the channel is off (board engine update installs it): the channel is off: board engine update installs v0.14.0",
+      "It wouldn't install it by itself: the channel is off: board engine update installs v0.14.0",
     ].join("\n"),
   );
   const json = await board(["--json", "engine", "update", "--check"], url);
@@ -122,8 +122,9 @@ test("board engine update waits for the new engine and says which version runs",
     }
     if (path === "/v1/health") {
       healthCalls++;
-      if (healthCalls === 1) throw new Error("connection refused");
-      return Response.json({ version: healthCalls < 3 ? "0.13.0" : "0.14.0" });
+      // The first asks for the result of an earlier switch.
+      if (healthCalls === 2) throw new Error("connection refused");
+      return Response.json({ version: healthCalls < 4 ? "0.13.0" : "0.14.0" });
     }
     return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
   }) as typeof fetch;
@@ -136,12 +137,17 @@ test("board engine update waits for the new engine and says which version runs",
   expect(result.out).toContain("The engine runs v0.14.0.");
 });
 
-test("board engine update reports a rollback", async () => {
+test("board engine update reports this switch's rollback, not an earlier one's", async () => {
+  let posted = false;
+  let polls = 0;
   const fetcher = (async (input: string, init?: RequestInit) => {
     const path = new URL(input).pathname;
     if (path === "/v1/engine/update" && init?.method === "POST") {
+      posted = true;
       return Response.json({ from: "0.13.0", to: "0.14.0" }, { status: 202 });
     }
+    // The version was rolled back before; the new result comes at the third poll.
+    const done = posted && ++polls >= 3;
     return Response.json({
       version: "0.13.0",
       update: {
@@ -149,8 +155,8 @@ test("board engine update reports a rollback", async () => {
           result: "rolled_back",
           from: "0.13.0",
           to: "0.14.0",
-          at: "2026-12-10T08:00:00.000Z",
-          reason: "it didn't answer",
+          at: done ? "2026-12-10T08:00:00.000Z" : "2026-12-09T08:00:00.000Z",
+          reason: done ? "it didn't answer" : "an old reason",
         },
       },
     });

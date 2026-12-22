@@ -35,6 +35,9 @@ export interface ReleaseModsOptions {
   fetch: ReleaseFetch;
 }
 
+/** The downloads are given up after this long, so a stalled server doesn't hang the command. */
+const DOWNLOAD_DEADLINE_MS = 10 * 60_000;
+
 /** A release's mods, unpacked; `cleanup` removes them. */
 export interface ReleaseMods {
   /** The folder with the mods' folders and `keys.json`, as a checkout's `mods/`. */
@@ -52,8 +55,9 @@ export async function downloadReleaseMods(options: ReleaseModsOptions): Promise<
   const { version, source } = options;
   const folder = await mkdtemp(join(tmpdir(), "board-mods-"));
   const cleanup = () => rm(folder, { recursive: true, force: true });
+  const signal = AbortSignal.timeout(DOWNLOAD_DEADLINE_MS);
   const load = (name: string) =>
-    fetchSmall(options.fetch, releaseUrl(source, version, name), name, MAX_SUMS_BYTES);
+    fetchSmall(options.fetch, releaseUrl(source, version, name), name, MAX_SUMS_BYTES, signal);
   try {
     const sums = await load(SUMS_NAME);
     if (!sums) throw new ReleaseModsError(`there is no release v${version} at ${source}`);
@@ -71,6 +75,7 @@ export async function downloadReleaseMods(options: ReleaseModsOptions): Promise<
       MAX_ASSET_BYTES,
       archive,
       0o600,
+      signal,
     );
     if (!found) {
       throw new ReleaseError(

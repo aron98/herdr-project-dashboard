@@ -24,29 +24,29 @@ downloads the release and checks its signature first (§4.6).
 export const UPDATE_WAIT_MS = 10 * 60_000;
 const UPDATE_POLL_MS = 1_000;
 
-/** Why the engine doesn't install a release by itself, in words. */
-const WHY_NOT: Readonly<Record<string, string>> = {
-  channel_off: "the channel is off (board engine update installs it)",
-  marked_failed: "it is marked failed (board engine update installs it anyway)",
-  cannot_switch: "this engine doesn't switch by itself",
-  up_to_date: "nothing is newer",
-  stale_release: "the source serves an old release",
-  check_failed: "the check failed",
-};
-
 export async function engineUpdate(argv: readonly string[], context: CliContext): Promise<number> {
   const args = parseArgs(argv, { check: "boolean" });
   positionals(args, [], UPDATE_USAGE);
   const client = await EngineClient.connect(context);
   if (args.booleans.has("check")) {
-    const result = await client.post<UpdateCheckResult>("/v1/engine/update/check");
+    const result = await client.post<UpdateCheckResult>(
+      "/v1/engine/update/check",
+      {},
+      { slow: true },
+    );
     if (context.json) context.out(JSON.stringify(result));
     else for (const line of checkLines(result)) context.out(line);
     return 0;
   }
-  const { from, to } = await client.post<{ from: string; to: string }>("/v1/engine/update");
+  // An earlier switch's result, so it isn't taken for this one's.
+  const before = (await client.get<Health>("/v1/health")).update?.last?.at ?? null;
+  const { from, to } = await client.post<{ from: string; to: string }>(
+    "/v1/engine/update",
+    {},
+    { slow: true },
+  );
   if (!context.json) context.out(`Switching the engine at ${client.url} from v${from} to v${to}…`);
-  const outcome = await waitForSwitch(client, from, to, context);
+  const outcome = await waitForSwitch(client, from, to, before, context);
   if (context.json) context.out(JSON.stringify({ from, to, ...outcome }));
   else context.out(outcome.message);
   return outcome.result === "updated" ? 0 : 1;
@@ -66,10 +66,7 @@ export function checkLines(result: UpdateCheckResult): string[] {
   lines.push(`Newest release: v${result.latest}, ${result.verified ? "verified" : "not verified"}`);
   if (result.would_install) lines.push("It would install it by itself.");
   else {
-    const why = (result.reason && WHY_NOT[result.reason]) ?? result.reason ?? "unknown";
-    lines.push(
-      `It wouldn't install it by itself: ${why}${result.message && result.reason !== "up_to_date" ? `: ${result.message}` : ""}`,
-    );
+    lines.push(`It wouldn't install it by itself: ${result.message ?? result.reason ?? "unknown"}`);
   }
   return lines;
 }
@@ -82,13 +79,14 @@ interface SwitchOutcome {
 
 /**
  * Waits until the engine answers with the new version, or reports a rollback
- * (`update.last`), reading `/v1/health`; the engine doesn't answer for a
- * moment while it restarts.
+ * (an `update.last` other than the one of `before`), reading `/v1/health`;
+ * the engine doesn't answer for a moment while it restarts.
  */
 async function waitForSwitch(
   client: EngineClient,
   from: string,
   to: string,
+  before: string | null,
   context: CliContext,
 ): Promise<SwitchOutcome> {
   const poll = context.startPollMs ?? UPDATE_POLL_MS;
@@ -104,7 +102,7 @@ async function waitForSwitch(
       return { result: "updated", version: to, message: `The engine runs v${to}.` };
     }
     const last = health?.update?.last;
-    if (health && last?.result === "rolled_back" && last.to === to) {
+    if (health && last?.result === "rolled_back" && last.to === to && last.at !== before) {
       return {
         result: "rolled_back",
         version: health.version,

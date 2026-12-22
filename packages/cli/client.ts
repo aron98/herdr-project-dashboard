@@ -85,6 +85,11 @@ export async function engineToken(context: CliContext): Promise<string> {
   return token;
 }
 
+export interface CallOptions {
+  /** The engine may take many minutes to answer (it downloads a release first). */
+  slow?: boolean;
+}
+
 /** A client of the engine's API with the human (or run) token. */
 export class EngineClient {
   constructor(
@@ -105,8 +110,8 @@ export class EngineClient {
     return this.call<T>("GET", path);
   }
 
-  post<T>(path: string, body: unknown = {}): Promise<T> {
-    return this.call<T>("POST", path, body);
+  post<T>(path: string, body: unknown = {}, options: CallOptions = {}): Promise<T> {
+    return this.call<T>("POST", path, body, options);
   }
 
   patch<T>(path: string, body: unknown): Promise<T> {
@@ -120,7 +125,12 @@ export class EngineClient {
    * (`contract_mismatch`), or an older one without the endpoint, is one
    * that says which side is older and how to update it.
    */
-  async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    options: CallOptions = {},
+  ): Promise<T> {
     let response: Response;
     try {
       response = await this.fetcher(`${this.url}${path}`, {
@@ -131,7 +141,9 @@ export class EngineClient {
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
+        // Bun gives up on a silent answer after 5 minutes otherwise.
+        ...(options.slow ? { timeout: false } : {}),
+      } as RequestInit);
     } catch (error) {
       throw new CliError(
         `can't reach the engine at ${this.url}: ${error instanceof Error ? error.message : error}\n` +
