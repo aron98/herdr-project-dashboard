@@ -39,6 +39,7 @@ import { GlobalSettings } from "./settings/global.ts";
 import { isNotFound } from "./store/keys.ts";
 import { DATA_FORMAT } from "./store/migrate.ts";
 import { Store, type StoreOptions } from "./store/store.ts";
+import { SyncService, type SyncServiceOptions } from "./sync/service.ts";
 import { PINNED_KEYS } from "./update/keys.ts";
 import {
   defaultUpdateStateFile,
@@ -123,6 +124,8 @@ export interface EngineOptions {
   github?: Pick<GitHubAppServiceOptions, "apiUrl" | "fetch">;
   /** Milliseconds between the pull requests' follower's passes besides those after changes (§8.5). */
   pullRequestInterval?: number;
+  /** Issue sync timings, for tests (the gap between creates, the first retry). */
+  sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs">;
   /**
    * The update check (§4.6), for tests: a fake release server's `fetch`,
    * test keys, whether the engine may switch, the first check's delay.
@@ -157,6 +160,8 @@ export interface Engine {
   tracker: RunTracker;
   /** Moves pull requests along with their tickets, and follows the forge (§8.5). */
   pullRequests: PullRequestFollower;
+  /** The issue sync (§14). */
+  sync: SyncService;
   /** The update check (§4.6); absent when the options turned it off. */
   updater?: UpdateService | undefined;
   stop(): Promise<void>;
@@ -235,6 +240,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       ...options.github,
     });
     await github.state();
+    // The issue sync (§14): links a project to a repository's issues.
+    const sync = new SyncService({ store, github, now, ...options.sync });
     // The update check (§4.6): `[update]` as config.toml has it now.
     if (options.update !== false) {
       const binDir = options.update?.binDir ?? join(home, ".local", "bin");
@@ -307,6 +314,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       tracker,
       github,
       pullRequests,
+      sync,
       updater,
       web: WEB_BUNDLE,
       ...serveSettings(global, home, options.bind),
@@ -334,6 +342,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     pullRequests.start();
     // The first check makes the runs missed while the engine was stopped (§10).
     scheduler.start();
+    // Links cut short by a stop go on (§14.6).
+    await sync.start();
     return {
       store,
       server,
@@ -343,8 +353,10 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       tracker,
       pullRequests,
       updater,
+      sync,
       stop: async () => {
         await updater?.stop();
+        await sync.stop();
         await scheduler.stop();
         await dispatcher.stop();
         await pullRequests.stop();

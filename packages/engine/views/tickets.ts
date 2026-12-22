@@ -7,6 +7,7 @@ import {
   allowedTransitions,
   type Decision,
   extractAcceptanceCriteria,
+  type FixRequest,
   type Project,
   type Review,
   type TargetCheck,
@@ -87,6 +88,8 @@ export interface TicketDetail {
   reviews: Review[];
   /** The person's decisions in human review (§8.4), oldest first. */
   decisions: Decision[];
+  /** The fix requests from its pull request (§5.4, §8.5), oldest first. */
+  fixes: FixRequest[];
   /**
    * Why its run waits for a node (§7.3), as its open notice says ("node
    * unreachable", or the capability no node that can take it has); `null`
@@ -125,6 +128,7 @@ export function ticketDetail(store: Store, project: Project, ticket: Ticket): Ti
     children: byKeyOrder(tickets.filter((t) => t.parent === ticket.key)),
     reviews: store.reviews(project.slug).filter((r) => r.ticket === ticket.key),
     decisions: store.decisions(project.slug).filter((d) => d.ticket === ticket.key),
+    fixes: store.fixRequests(project.slug).filter((f) => f.ticket === ticket.key),
     node_warning: nodeWarningsOf(store, project.slug, byKey).get(ticket.key) ?? null,
   };
 }

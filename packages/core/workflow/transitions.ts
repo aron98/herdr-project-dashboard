@@ -53,8 +53,8 @@ export interface TransitionContext {
   /** `[review] human`, with defaults applied (§8.4). */
   humanReview: HumanReviewPolicy;
   /**
-   * The ticket's integration (§8.5) for `integrated`, `pr_merged` and
-   * `pr_closed`. Left out, the ticket follows no pull request: its
+   * The ticket's integration (§8.5) for `integrated`, `pr_merged`,
+   * `pr_closed`, `pr_fix_needed` and `pr_fix_exhausted`. Left out, the ticket follows no pull request: its
    * integration is done before it enters a state with `integrate`, so
    * `integrated` holds and the others don't.
    */
@@ -74,6 +74,17 @@ export interface IntegrationFacts {
   closedAt: string | null;
   /** When the ticket entered its current state (§11); `null` when unknown. */
   enteredAt: string | null;
+  /** When the ticket's latest fix request (§8.5) was made; `null` without one. */
+  fixAt?: string | null;
+  /**
+   * Whether its pull request has failing required checks or a conflict at
+   * its head, as the engine last saw it (§8.5).
+   */
+  unmergeable?: boolean;
+  /** Its fix requests since the person's latest decision (since the start without one). */
+  fixesSinceDecision?: number;
+  /** `[integrate] max_fix_runs`, with defaults applied (§8.5). */
+  maxFixRuns?: number;
 }
 
 export type TransitionProblemCode =
@@ -280,6 +291,27 @@ export function checkGuard(
       return (
         since(facts.closedAt, facts.enteredAt) ||
         "its pull request was closed before the ticket entered its state"
+      );
+    }
+    case "pr_fix_needed": {
+      const facts = context.integration;
+      if (!facts?.pr) return "the ticket follows no pull request";
+      if (facts.fixAt == null) return "its pull request asked for no fix";
+      return (
+        since(facts.fixAt, facts.enteredAt) ||
+        "its pull request's latest fix request came before the ticket entered its state"
+      );
+    }
+    case "pr_fix_exhausted": {
+      const facts = context.integration;
+      if (!facts?.pr) return "the ticket follows no pull request";
+      if (!facts.unmergeable) {
+        return "its pull request has no failing required checks or conflict at its head";
+      }
+      const max = facts.maxFixRuns ?? 0;
+      return (
+        (facts.fixesSinceDecision ?? 0) >= max ||
+        `fix runs are left (${facts.fixesSinceDecision ?? 0} of ${max} used)`
       );
     }
   }

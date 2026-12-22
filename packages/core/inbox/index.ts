@@ -14,7 +14,7 @@
  * | `agent_stopped` | a `stopped` or `failed` run, or a notice ("node unreachable", §7.3) | see below |
  * | `due` | a ticket with `due` within `due_warning` (§10) | it isn't done or cancelled |
  * | `draft` | a draft (§9.1) | it is accepted or discarded |
- * | `state_removed`, `integration_failed`, `auto_done`, `pr_closed`, `pr_failed`, `pr_merged` | a notice | the ticket has stayed in the notice's state since it was raised |
+ * | `state_removed`, `integration_failed`, `auto_done`, `pr_closed`, `pr_blocked`, `pr_failed`, `pr_merged` | a notice | the ticket has stayed in the notice's state since it was raised |
  * | `schedule_skipped` | a notice | the schedule's open ticket isn't done or cancelled |
  *
  * A stopped or failed run of a ticket stays in the inbox while it is the
@@ -226,11 +226,13 @@ function projectCandidates(
       n.since,
     );
   }
-  // An integration failure, or a pull request closed on the forge, is the
-  // more specific reason a ticket waits in human review (§11).
+  // An integration failure, or a pull request closed on the forge or that
+  // can't merge, is the more specific reason a ticket waits in human review (§11).
   const integrationFailed = new Set(
     notices
-      .filter((n) => n.kind === "integration_failed" || n.kind === "pr_closed")
+      .filter(
+        (n) => n.kind === "integration_failed" || n.kind === "pr_closed" || n.kind === "pr_blocked",
+      )
       .map((n) => n.ticket),
   );
 

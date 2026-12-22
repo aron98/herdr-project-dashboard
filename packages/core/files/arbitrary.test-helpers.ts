@@ -190,7 +190,12 @@ function ticketFields(r: Random, type: TicketType, self?: string): Record<string
   if (r.bool(0.2)) {
     fields.external = r.bool(0.5)
       ? null
-      : { adapter: "github", id: r.bool() ? r.int(1, 999) : "abc", url: "https://example.com/1" };
+      : {
+          adapter: "github",
+          repo: "octo/repo",
+          number: r.int(1, 999),
+          ...(r.bool() ? { url: "https://github.com/octo/repo/issues/1" } : {}),
+        };
   }
   return fields;
 }

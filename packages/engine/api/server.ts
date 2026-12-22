@@ -26,6 +26,7 @@ import {
   UnknownScheduleError,
   UnknownTicketError,
 } from "../store/store.ts";
+import type { SyncService } from "../sync/service.ts";
 import type { UpdateService } from "../update/service.ts";
 import {
   type AttachLogger,
@@ -81,6 +82,7 @@ import {
   setSessionCookie,
 } from "./session.ts";
 import { settingsRoutes } from "./settings.ts";
+import { syncRoutes } from "./sync.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken } from "./token.ts";
 import { engineUpdateRoutes } from "./update.ts";
@@ -134,6 +136,8 @@ export interface ServerOptions {
   github?: GitHubAppService;
   /** See {@link ApiContext}. */
   pullRequests?: ForgeProblems;
+  /** The issue sync (§14); without it, the sync endpoints answer 503. */
+  sync?: SyncService;
   /** The update check (§4.6). */
   updater?: UpdateService | undefined;
   /**
@@ -222,6 +226,8 @@ export interface ApiContext {
   contract?: EngineContract | undefined;
   /** The pull requests' follower (§8.5): a forge that waits or fails, for `/v1/health`. */
   pullRequests?: ForgeProblems | undefined;
+  /** The issue sync (§14): linking, unlinking and its status. */
+  sync?: SyncService | undefined;
   /** The update check (§4.6): `/v1/engine/update`, `/v1/health` and the update items. */
   updater?: UpdateService | undefined;
 }
@@ -241,6 +247,7 @@ export function apiRouter(context: ApiContext): Router {
   scheduleRoutes(router, context);
   nodesRoutes(router, context);
   forgeRoutes(router, context);
+  syncRoutes(router, context);
   settingsRoutes(router, context);
   runRoutes(router, context);
   attachRoutes(router);
@@ -501,6 +508,7 @@ export function startServer(options: ServerOptions): EngineServer {
     github: options.github,
     contract: options.contract,
     pullRequests: options.pullRequests,
+    sync: options.sync,
     updater: options.updater,
   });
   const handle = createHandler(

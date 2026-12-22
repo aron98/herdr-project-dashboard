@@ -63,7 +63,8 @@ export function ticketTab(kind) {
     kind === "human_review" ||
     kind === "review_exhausted" ||
     kind === "integration_failed" ||
-    kind === "pr_closed"
+    kind === "pr_closed" ||
+    kind === "pr_blocked"
   ) {
     return "review";
   }
@@ -113,6 +114,7 @@ export function toastFor(item) {
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
+    pr_blocked: `${who}: its pull request can't merge`,
     update_failed:
       item.version != null
         ? `${who}: the update to v${item.version} failed`
