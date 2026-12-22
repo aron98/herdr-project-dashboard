@@ -353,6 +353,39 @@ describe("a hand-off never goes straight back to the account that ran out (§7.1
   });
 });
 
+describe("a hand-off that can't start is reported (§7.11)", () => {
+  test("no account could ever take it: once, not every pass", async () => {
+    await open({ "DASH-1": [] });
+    const errors: string[] = [];
+    const e = await engine(errors);
+    const [first] = await e.dispatcher.pass();
+    await rests(e, first?.run as Run, LIMIT);
+    const { standard: _, ...tiers } = POOL.tiers ?? {};
+    store.setGlobal({ ...POOL, tiers });
+    expect(await e.dispatcher.pass()).toEqual([]);
+    await e.dispatcher.pass();
+    expect(errors).toEqual([
+      expect.stringContaining(
+        `DASH-1: the hand-off of its implement run ${first?.run.id} can't start: no account fits`,
+      ),
+    ]);
+  });
+
+  test("its node is gone from the config", async () => {
+    await open({ "DASH-1": [] });
+    const errors: string[] = [];
+    const e = await engine(errors);
+    const [first] = await e.dispatcher.pass();
+    await rests(e, first?.run as Run, LIMIT);
+    await store.updateRun(first?.run.id as string, (r) => ({ ...r, node: "gpu-box" }));
+    expect(await e.dispatcher.pass()).toEqual([]);
+    await e.dispatcher.pass();
+    expect(errors).toEqual([
+      `DASH-1: the hand-off of its implement run ${first?.run.id} can't start: its node gpu-box is no longer in the config`,
+    ]);
+  });
+});
+
 describe("when every account is out (§7.11)", () => {
   test("the hand-off waits with the earliest reset, before new tickets once an account is back", async () => {
     await open({ "DASH-1": [], "DASH-2": [] }, POOL, "max_agents = 1\n");

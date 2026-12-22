@@ -89,7 +89,7 @@ export class Dispatcher {
   private readonly cleanupRetries = new CleanupRetries();
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
-  /** The runs reported as unroutable, by project, ticket and kind, with the reason ({@link reportUnroutable}). */
+  /** The runs and hand-offs reported as unable to start, with the reason ({@link reportOnce}). */
   private readonly unroutable = new Map<string, string>();
 
   /** The accounts' marks for routing (§7.11). */
@@ -368,8 +368,8 @@ export class Dispatcher {
   /**
    * Starts the project's waiting hand-offs (§7.11), the longest-waiting
    * first. One for which no account fits waits, noted in `waits`; one that
-   * can't start for another reason (its node, the limits) is tried again
-   * by the next pass.
+   * can't start for another reason (its node, the limits, no account that
+   * could ever take it) is reported and tried again by the next pass.
    */
   private async startHandoffs(
     project: Project,
@@ -403,6 +403,13 @@ export class Dispatcher {
         if (result.started) this.track(result.delivered);
         else if ("error" in result)
           this.onError(new Error(`run ${result.run.id}: ${result.error}`));
+      } else {
+        // Its run raises no agent_stopped (§11), so this is the only word of it.
+        this.reportOnce(
+          `handoff/${run.id}`,
+          outcome.held,
+          `${run.ticket ?? project.slug}: the hand-off of its ${run.kind} run ${run.id} can't start: ${outcome.held}`,
+        );
       }
     }
   }
@@ -486,11 +493,19 @@ export class Dispatcher {
    */
   private reportUnroutable(project: string, unroutable: readonly Unroutable[]): void {
     for (const { ticket, kind, message } of unroutable) {
-      const key = `${project}/${ticket}/${kind}`;
-      if (this.unroutable.get(key) === message) continue;
-      this.unroutable.set(key, message);
-      this.onError(new Error(`${ticket}: its ${kind} run can't start: ${message}`));
+      this.reportOnce(
+        `${project}/${ticket}/${kind}`,
+        message,
+        `${ticket}: its ${kind} run can't start: ${message}`,
+      );
     }
+  }
+
+  /** Reports why the run of `key` can't start, unless `reason` was its last one reported. */
+  private reportOnce(key: string, reason: string, text: string): void {
+    if (this.unroutable.get(key) === reason) return;
+    this.unroutable.set(key, reason);
+    this.onError(new Error(text));
   }
 
   private startOptions(): StartRunOptions {
