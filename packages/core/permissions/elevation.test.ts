@@ -15,6 +15,7 @@ import {
   elevationSets,
   grantElevation,
   grantedPermissions,
+  handoffElevation,
   type RequestedSet,
   restartElevation,
   restartedSets,
@@ -95,6 +96,33 @@ describe("grants", () => {
       restartElevation(run, grant, asks("mail", "push"), global, approving, NOW)?.sets,
     ).toEqual(["mail", "push"]);
     expect(restartElevation(run, undefined, asks("push"), global, approving, NOW)).toBeUndefined();
+  });
+
+  test("a hand-off keeps the run's approval, and adds those approved since", () => {
+    const own = grantElevation(approvedGrant(undefined, asks("mail"), ["mail"], NOW));
+    const run = {
+      permissions: { sets: ["default", "mail"], pre_approved: [], enforced: false, elevation: own },
+    };
+    const plain = { permissions: { sets: ["default"], pre_approved: [], enforced: false } };
+    expect(handoffElevation(run, undefined, asks("mail"), global, approving)).toEqual(own);
+    // One asked for since isn't approved by it.
+    expect(handoffElevation(run, undefined, asks("mail", "push"), global, approving)?.sets).toEqual(
+      ["mail"],
+    );
+    expect(handoffElevation(run, undefined, asks("push"), global, approving)).toBeUndefined();
+    const since = approvedGrant(undefined, asks("mail", "push"), ["push"], NOW);
+    expect(handoffElevation(run, since, asks("mail", "push"), global, approving)?.sets).toEqual([
+      "mail",
+      "push",
+    ]);
+    expect(handoffElevation(plain, undefined, asks("mail"), global, approving)).toBeUndefined();
+    expect(handoffElevation(plain, since, asks("push"), global, approving)?.sets).toEqual(["push"]);
+    // Pre-approved by now: nothing left to elevate.
+    expect(
+      handoffElevation(run, undefined, asks("mail"), global, {
+        permissions: { approved: ["mail"] },
+      }),
+    ).toBeUndefined();
   });
 });
 

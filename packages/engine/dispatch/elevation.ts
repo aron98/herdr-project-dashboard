@@ -104,8 +104,8 @@ export interface TakenElevation {
 
 /**
  * Takes the ticket's grant for a run that starts now (§7.12): from here on
- * the next run asks again. A restart by the person brings its own elevation
- * (`restarted`), which the grant is part of. Throws a {@link SignOffError}
+ * the next run asks again. A restart by the person and a hand-off bring their
+ * own elevation (`continued`), which the grant is part of. Throws a {@link SignOffError}
  * when the ticket still waits for a set, or when the elevated sets can't be
  * granted any more; the grant then lapses.
  *
@@ -116,10 +116,10 @@ export function takeElevation(
   project: Project,
   ticket: Ticket,
   profile: string,
-  restarted?: RunElevation,
+  continued?: RunElevation,
 ): TakenElevation {
   const grant = store.grants.get(project.slug, ticket.key);
-  const elevation = restarted ?? (grant && grantElevation(grant));
+  const elevation = continued ?? (grant && grantElevation(grant));
   const wait = permissionWait(ticket, store.global, project, elevation?.sets);
   if (wait !== undefined) throw new SignOffError(wait);
   // Only sets that still need sign-off are elevated: one pre-approved since isn't.

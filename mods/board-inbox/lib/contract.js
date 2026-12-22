@@ -822,6 +822,7 @@
  * @property {RunLimit} [limit]
  * @property {string} [handed_off_from]
  * @property {string} [handed_off_to]
+ * @property {string} [handoff_refused]
  * @property {"" | string} [expected_head]
  * @property {true} [diverged]
  * @property {string} [error]

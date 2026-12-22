@@ -5,6 +5,8 @@
 import {
   awaitsElevation,
   type ElevationView,
+  elevatedRequests,
+  handoffElevation,
   type InboxElevation,
   isRunInProgress,
   latestDecision,
@@ -29,6 +31,7 @@ import {
   unsandboxedMark,
 } from "@herdr-board/core";
 import { refusalOf, unsandboxed, waitingRequests } from "../dispatch/elevation.ts";
+import { waitsForHandoff } from "../dispatch/handoff.ts";
 import { isCapabilityReason, placeTicket, worktreeNodeLacks } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { Store } from "../store/store.ts";
@@ -78,6 +81,18 @@ function waitsNow(
   const latest = latestRun(own);
   if (latest && awaitsElevation(latest, ticket, category, requestableSets(store.global))) {
     return { since: latest.ended_at ?? latest.started_at, subject: latest.id };
+  }
+  // A hand-off (§7.11) keeps its run's sets; it waits for one asked for since,
+  // and one refused for its sets has them signed off, or refused, again.
+  if (latest?.limit !== undefined && latest.kind === "implement" && category === "active") {
+    const since = latest.ended_at ?? latest.started_at;
+    if (latest.handoff_refused !== undefined) return { since, subject: latest.id };
+    if (waitsForHandoff(store, project, latest)) {
+      const grant = store.grants.get(project.slug, ticket.key);
+      const kept = handoffElevation(latest, grant, ticket, store.global, project)?.sets;
+      const missing = elevatedRequests(ticket, store.global, project, kept).length > 0;
+      return missing ? { since, subject: latest.id } : undefined;
+    }
   }
   const settings = effectiveSettings(store, project);
   const review = latestReview(store.reviews(project.slug), ticket.key);

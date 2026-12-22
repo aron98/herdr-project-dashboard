@@ -128,6 +128,28 @@ export function restartElevation(
   };
 }
 
+/**
+ * What a hand-off after a usage limit elevates the new run to (§7.11, §7.12):
+ * it continues `run`, so it keeps that run's elevated sets, and any approved
+ * since (`grant`), as far as the ticket still asks for them. `undefined`
+ * without any.
+ */
+export function handoffElevation(
+  run: Pick<Run, "permissions">,
+  grant: Grant | undefined,
+  ticket: Asking,
+  global: Sets,
+  project: Approving,
+): RunElevation | undefined {
+  const own = run.permissions?.elevation;
+  const signed = grant ? grantElevation(grant) : own;
+  if (signed === undefined) return undefined;
+  const sets = new Set([...(own?.sets ?? []), ...signed.sets]);
+  const asked = elevatedRequests(ticket, global, project).filter((r) => sets.has(r.set));
+  if (asked.length === 0) return undefined;
+  return { ...signed, sets: asked.map((r) => r.set), asked: asked.map((a) => ({ ...a })) };
+}
+
 // ── Refused elevations ────────────────────────────────────────────────────────
 
 /** Why sets can't be approved for a project (§7.12): the API's code, and the reason the views show. */

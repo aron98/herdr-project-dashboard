@@ -239,6 +239,21 @@ describe("inbox kinds", () => {
     expect(items).toEqual([]);
   });
 
+  test("agent_stopped: a run whose hand-off was refused is the person's (§7.12)", () => {
+    const ended = "2026-11-30T11:00:00Z";
+    const limit = { account: "company", reason: "session" as const, until: "2026-12-01T15:00:00Z" };
+    const handoff_refused = "needs sandboxed profiles: reviewer (review) runs without one";
+    const items = inbox([
+      project({
+        tickets: [ticket("DASH-1", "in_progress")],
+        runs: [run("r1", "DASH-1", { state: "stopped", ended_at: ended, limit, handoff_refused })],
+      }),
+    ]);
+    expect(items.map((i) => [i.kind, i.reason])).toEqual([
+      ["agent_stopped", `its hand-off can't start: ${handoff_refused}`],
+    ]);
+  });
+
   test("accounts_exhausted: one item for the pool, with the earliest reset and what waits (§11)", () => {
     const waits = [
       {

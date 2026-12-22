@@ -502,3 +502,75 @@ describe("the person's restart is a sign-off (§7.8, §7.12)", () => {
     expect(entry).toMatchObject({ kind: "agent_stopped", restart_sets: ["mail", "registries"] });
   });
 });
+
+describe("a hand-off after a usage limit keeps the grant (§7.11, §7.12)", () => {
+  /** DASH-1's run with `mail` approved, stopped at a usage limit, its hand-off due. */
+  async function limited(): Promise<Run> {
+    await open({ "DASH-1": MAIL });
+    await approve();
+    const [result] = await dispatcher().pass();
+    return store.updateRun(result?.run.id as string, (r) => ({
+      ...r,
+      state: "stopped",
+      ended_at: now().toISOString(),
+      limit: { account: "company", reason: "session", until: NOW.toISOString() },
+    }));
+  }
+  const setPermissions = (sets: string[]) =>
+    store.updateTicket("dash", "DASH-1", (t) => ({ ...t, permissions: sets }), "human");
+  const unsandbox = () =>
+    load({ ...GLOBAL, agents: { ...GLOBAL.agents, reviewer: { argv: ["x"] } } });
+
+  test("the new run starts without the person, with the same approval", async () => {
+    const run = await limited();
+    expect(items()).toEqual([]);
+    const [next] = await dispatcher().pass();
+    expect(errors).toEqual([]);
+    expect(next?.run.handed_off_from).toBe(run.id);
+    expect(next?.run.permissions?.elevation).toEqual(run.permissions?.elevation as never);
+  });
+
+  test("a set the ticket no longer asks for isn't kept", async () => {
+    await limited();
+    await setPermissions([]);
+    const [next] = await dispatcher().pass();
+    expect(next?.run.permissions?.sets).toEqual(["default"]);
+    expect(next?.run.permissions?.elevation).toBeUndefined();
+  });
+
+  test("one asked for since waits for the person, then goes on with both", async () => {
+    const run = await limited();
+    await setPermissions(["mail", "registries"]);
+    expect(await dispatcher().pass()).toEqual([]);
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for mail and registries"]]);
+    await approve(["registries"]);
+    expect(items()).toEqual([]);
+    const [next] = await dispatcher().pass();
+    expect(next?.run.handed_off_from).toBe(run.id);
+    expect(next?.run.permissions?.sets).toEqual(["default", "mail", "registries"]);
+    expect(grant()).toBeUndefined();
+  });
+
+  test("the sandbox gone: it doesn't start, and the stopped run is the person's", async () => {
+    const run = await limited();
+    await store.close();
+    await unsandbox();
+    expect(await dispatcher().pass()).toEqual([]);
+    expect(store.run(run.id)?.handoff_refused).toContain("needs sandboxed profiles");
+    expect(items().map(([kind]) => kind)).toEqual(["elevation", "agent_stopped"]);
+    const entries = inboxEntries(inboxItems(store, NOW), store);
+    expect(entries.find((i) => i.kind === "agent_stopped")?.reason).toStartWith(
+      "its hand-off can't start: needs sandboxed profiles",
+    );
+    expect(entries.find((i) => i.kind === "elevation")?.elevation?.refusal?.code).toBe(
+      "needs_sandbox",
+    );
+    // Refused, it runs again only when the person restarts it.
+    await refuse();
+    expect(items().map(([kind]) => kind)).toEqual(["agent_stopped"]);
+    expect(await dispatcher().pass()).toEqual([]);
+    await store.close();
+    await unsandbox();
+    expect(items().map(([kind]) => kind)).toEqual(["agent_stopped"]);
+  });
+});

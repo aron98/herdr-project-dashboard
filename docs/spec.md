@@ -2108,7 +2108,8 @@ and one whose terminal alone went as its ticket closed records when that was
 (`terminal_cleaned_at`). With an account pool (§7.11), a run records its
 `account`, `model`, `effort` and `tier`; one that hit a usage limit records
 the `limit` (account, reason, reset time), and a hand-off links the two runs
-with `handed_off_to` and `handed_off_from`.
+with `handed_off_to` and `handed_off_from`; one whose hand-off was refused
+records why (`handoff_refused`, §7.12).
 Every run records its `permissions` (§7.12): the granted `sets` (`default`
 or `readonly` first), which were `pre_approved`, the `elevation` the
 person approved (its sets, `approved_at`, how: the `elevation` item or a
@@ -3836,7 +3837,10 @@ any other, whoever asked. Any other set the ticket asks for is an
   starts without the person, and the person's own **restart** (§7.8),
   which counts as the sign-off (the views' confirmation names the sets it
   grants again; `board run restart` prints them). Both keep only the
-  elevated sets the ticket still asks for.
+  elevated sets the ticket still asks for. A set the ticket was given
+  since that needs sign-off isn't covered by either: a hand-off waits with
+  an `elevation` item until the person approved or refused it, and a
+  restart answers 409 `needs_sign_off`, naming the set, and ends nothing.
 - A grant never outlives the sandbox. If the project runs unsandboxed
   (above: the run's profile, or any other profile that runs the project's
   code, has an effective `sandbox` of `"none"`, §7.9, §7.11; changed since
@@ -3844,7 +3848,7 @@ any other, whoever asked. Any other set the ticket asks for is an
   would start, the engine refuses
   to start it and never drops the sets silently: a restart answers 409
   `needs_sandbox` and ends nothing; a hand-off doesn't start, its stopped
-  run gets its `agent_stopped` item (§7.8), the grant lapses, and the
+  run records why (`handoff_refused`) and gets its `agent_stopped` item (§7.8), the grant lapses, and the
   `elevation` item comes back offering only Refuse (below); the run after
   an Approve doesn't start either, its grant lapsing the same way. Refuse
   then removes the sets; after a refused hand-off the stopped run is still
@@ -3869,7 +3873,9 @@ run's work is in the worktree, to continue). Refuse leaves the stopped run
 to the person as any stopped run: its `agent_stopped` item appears, to
 restart (without the sets), take over or cancel (§7.8). A request for sets
 the run already has, or only pre-approved ones, is answered at once and
-doesn't end the run when all are granted to it; one for a pre-approved set
+doesn't end the run when all are granted to it; one from a run that has
+submitted, has ended or is still starting is a 409 (`already_submitted`,
+`run_over`, `run_starting`); one for a pre-approved set
 it lacks ends the run the same way and a new run starts with it without
 sign-off. A planning, review or chat run can't ask (403 `run_token_refused`).
 
@@ -4939,7 +4945,7 @@ cause is resolved:
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
-| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
+| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12); never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a project or ticket (`project: null`), giving the earliest reset (`until`) and what waits (`waiting`: each one's project, ticket and title, run kind, whether it waits for a hand-off and of which run, its reset and since when) | Something waits for an account |
@@ -5714,7 +5720,7 @@ them as the person would (§14).
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
-| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox` (§7.12) |
+| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox`, and one whose ticket asks for another set that needs sign-off a 409 `needs_sign_off` (§7.12) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
@@ -5725,7 +5731,7 @@ them as the person would (§14).
 | `POST /v1/accounts/:name/clear` | Human token only: clear an account's usage-limit mark (§7.11) |
 | `GET /v1/permissions` | Human token only: the permission sets, `default` and `readonly` included, each with what it adds and the projects that pre-approve it (§7.12) |
 | `POST /v1/tickets/:key/permissions/approve` / `refuse` | Human token only: sign off the ticket's elevation for its next run, or refuse it, `{ "sets": [...] }` (default: every set that needs sign-off); a set the ticket doesn't ask for is refused with 400 `not_requested`, an approval on a project that runs unsandboxed (§7.12) with 409 `needs_sandbox`, and one of a `git_push` set for a project with an HTTPS `repo` with 409 `needs_ssh_remote` (§7.12) |
-| `POST /v1/tickets/:key/permissions/request` | Run token of the ticket's implementation run: `{ "sets": [...], "reason": "…" }`; adds the sets to the ticket's requests (never grants or removes one; the only way a run token changes its own ticket's `permissions`, §5.2) and, unless every set is already granted to the run, ends it (§7.12) |
+| `POST /v1/tickets/:key/permissions/request` | Run token of the ticket's implementation run: `{ "sets": [...], "reason": "…" }`; adds the sets to the ticket's requests (never grants or removes one; the only way a run token changes its own ticket's `permissions`, §5.2) and, unless every set is already granted to the run, ends it (§7.12); 409 `already_submitted`, `run_over` or `run_starting` when the run can't ask any more, or yet |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `GET /v1/projects/:slug/sync` | Human token only: the project's issue sync status (§14) |
 | `POST /v1/projects/:slug/sync/link` / `unlink` / `now` | Human token only: link the project to a GitHub repository's issues, unlink it, sync it now (§14.1) |

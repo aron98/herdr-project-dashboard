@@ -21,7 +21,7 @@
  *
  * A run that stopped at a usage limit (it records its `limit`, §7.11)
  * raises no `agent_stopped`: its hand-off, or the `accounts_exhausted` item
- * while that waits, stands for it.
+ * while that waits, stands for it, unless the hand-off was refused (§7.12).
  *
  * A stopped or failed run of a ticket stays in the inbox while it is the
  * ticket's latest run and the ticket is still in an `active` or `review`
@@ -70,7 +70,7 @@ export type InboxTicket = Pick<Ticket, "key" | "status" | "created" | "updated">
 
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
-  Partial<Pick<Run, "error" | "limit" | "elevation_requested">>;
+  Partial<Pick<Run, "error" | "limit" | "handoff_refused" | "elevation_requested">>;
 
 /** A ticket whose next run waits for the person's sign-off (§7.12). */
 export interface InboxElevation {
@@ -399,7 +399,7 @@ function projectCandidates(
       );
     } else if (run.state === "stopped" || run.state === "failed") {
       // Its hand-off, or the accounts_exhausted item while that waits, stands for it (§7.11).
-      if (run.limit !== undefined) continue;
+      if (run.limit !== undefined && run.handoff_refused === undefined) continue;
       if (ticket) {
         if (latestRun.get(ticket.key) !== run) continue;
         const c = category(ticket);
@@ -424,7 +424,9 @@ function projectCandidates(
               ? run.error
                 ? `the run failed: ${run.error}`
                 : "the run failed"
-              : "the run stopped without submitting",
+              : run.handoff_refused !== undefined
+                ? `its hand-off can't start: ${run.handoff_refused}`
+                : "the run stopped without submitting",
         },
         run.ended_at ?? run.started_at,
       );

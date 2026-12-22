@@ -237,10 +237,10 @@ export class Dispatcher {
         }
         // A review stored without its move (the engine stopped between the two).
         this.settle(current);
-        // Hand-offs after a usage limit come before anything new (§7.11).
-        await this.startHandoffs(current, reachability, waits, results);
         // A grant never outlives the sandbox (§7.12).
         await dropRefusedGrants(store, current);
+        // Hand-offs after a usage limit come before anything new (§7.11).
+        await this.startHandoffs(current, reachability, waits, results);
       }
       // Rework runs (§8.3) come before new tickets: they finish work under way.
       let lastRework: PendingWait[] = [];
@@ -391,7 +391,8 @@ export class Dispatcher {
         continue;
       }
       // Cancelled, taken over or moved on while another hand-off started.
-      if ("dropped" in outcome) continue;
+      // One refused for its sets has its agent_stopped item (§7.12).
+      if ("dropped" in outcome || "refused" in outcome) continue;
       if ("waits" in outcome) {
         waits.push({
           project: project.slug,

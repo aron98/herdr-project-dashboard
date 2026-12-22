@@ -348,7 +348,7 @@ export async function startRun(
     handoff?: Run;
     /**
      * What the run is elevated to, when it continues another's work (the
-     * person's restart, §7.8); the ticket's grant by default (§7.12).
+     * person's restart, §7.8, or a hand-off, §7.11); the ticket's grant by default (§7.12).
      */
     elevation?: RunElevation;
   },

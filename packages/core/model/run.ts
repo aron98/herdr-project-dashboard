@@ -93,6 +93,12 @@ export const RunSchema = z
     /** The run that took over from this one after its usage limit (§7.11). */
     handed_off_to: z.string().min(1).optional(),
     /**
+     * Why its hand-off never starts: its elevated sets can't be granted any
+     * more, since the project now runs unsandboxed (§7.12). The run is the
+     * person's then, with an `agent_stopped` item.
+     */
+    handoff_refused: z.string().min(1).optional(),
+    /**
      * An implementation run's expected head (§7.5, §8.5): the head of
      * `board/<KEY>` on the remote that its preparation fetched and took in,
      * which its push may replace and nothing else; `""` when the remote had
