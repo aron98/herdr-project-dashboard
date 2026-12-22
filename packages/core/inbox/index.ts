@@ -123,6 +123,24 @@ interface Candidate {
   since: number;
 }
 
+/** What the engine's own update items (§4.6) are about: they have no project. */
+export const ENGINE_SUBJECT = "board-engine";
+
+/**
+ * What an item is about, as every client names it: the ticket's key, else
+ * the project's draft or planning run, else the engine (its update items).
+ * The web board and the mods, which can't import this module, have the same.
+ */
+export function inboxSubject(
+  item: Pick<InboxItem, "project" | "ticket" | "draft" | "run">,
+): string {
+  if (item.ticket !== null) return item.ticket;
+  if (item.project === null) return ENGINE_SUBJECT;
+  if (item.draft != null) return `${item.project} draft`;
+  if (item.run != null) return `${item.project} planning`;
+  return item.project;
+}
+
 /** The weight of each kind: the defaults with `[inbox.weights]` on top (§11). */
 export function inboxWeights(
   weights: Partial<Record<InboxKind, number | undefined>> = {},

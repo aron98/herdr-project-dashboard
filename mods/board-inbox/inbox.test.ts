@@ -13,7 +13,7 @@ import { type EngineServer, Store, startServer } from "@herdr-board/engine";
 import { specInboxGlyphs } from "../../test/docs/inbox-glyphs.test-helpers.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { BoardClient, type ClientIo } from "../shared/board-client.js";
-import { type InboxEntry, inboxToastHook, type Toast } from "../shared/board-toasts.js";
+import { type InboxEntry, inboxToastHook, subject, type Toast } from "../shared/board-toasts.js";
 import {
   age,
   agentRouteWithoutTicket,
@@ -24,6 +24,7 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
+  openProps,
   pendingQuestion,
   runActionForKey,
   runActionKey,
@@ -94,6 +95,17 @@ describe("a line", () => {
     expect(update("v0.14.0 was refused", "0.14.0")).toBe("v0.14.0 was refused");
     expect(update(undefined, "0.14.0")).toBe("v0.14.0: an update failed");
     expect(updateDetails(item("human_review"))).toBeNull();
+  });
+
+  test("an update item has no ticket, agent or run action, and the engine as its subject", () => {
+    for (const kind of ["update_available", "update_failed", "update_done"] as const) {
+      const update = item(kind, { project: null, ticket: null });
+      expect(subject(update as Parameters<typeof subject>[0])).toBe("board-engine");
+      expect(openProps(update)).toBeNull();
+      expect(canGoToAgent(update)).toBe(false);
+      expect(inboxRunActions(update)).toEqual([]);
+      for (const key of ["r", "t", "c"]) expect(runActionForKey(update, key)).toBeNull();
+    }
   });
 
   test("age is short", () => {

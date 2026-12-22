@@ -1533,6 +1533,7 @@ export const EFFECTS = deepFreeze([
   "integrate",
   "cleanup"
 ]);
+export const ENGINE_SUBJECT = "board-engine";
 export const ENGINE_URL_PATTERN = /^https?:\/\/[^/\s?#]+\/*$/;
 export const FINISHED_RUN_STATES = deepFreeze([
   "submitted",
