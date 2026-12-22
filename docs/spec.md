@@ -1137,7 +1137,14 @@ tag, §6 of the plan). The start script names the version of the update rules
 it follows (it starts the engine with `BOARD_ENGINE_UPDATE_RULES=<n>` in its
 environment; a script without it predates them); an engine whose script is older (written before this section)
 doesn't update itself, and its `update_available` item says to run
-`board engine install --on <node>` once. An engine started with
+`board engine install --on <node>` once. The switch and the start script
+that sets the variable come together in M13.4 (#161): until then no script
+sets it, so an installed engine checks and verifies the signed
+`SHA256SUMS`, but doesn't download by itself, and its item and the
+`cannot_switch` message say how to update by hand (download the platform's
+`board-engine`, check it as in
+[release signing](release-signing.md#checking-a-release-by-hand), and run
+`board engine install --on <node> --bin <file>`). An engine started with
 `board engine start` on the person's own computer, or a build that isn't a
 release (`bun run build:binaries` from a checkout), checks too but never
 switches; it raises `update_available` and nothing else.
@@ -1158,9 +1165,12 @@ node config that has one. The engine first checks one minute after it starts
 to listen (not at once, so an engine that keeps restarting doesn't check in
 a loop) and then every `[update] interval` (default `6h`, at least `1h`). A
 check that fails (network, a server error, a source that has no latest
-`SHA256SUMS` yet) is retried at the next check,
-without an item; three failed checks in a row raise `update_failed` with the
-reason.
+`SHA256SUMS` yet, or an error on the engine's own disk, such as a full one)
+is retried at the next check, without an item; `GET /v1/engine/update` and
+the engine's log give the reason, and three failed checks in a row raise
+`update_failed` with it. A check still running after **30 minutes**, its
+download included, is given up as a failed one; an engine that stops gives
+up its check at once, so stopping never waits for a release server.
 
 **Where releases come from.** The project's GitHub releases. A check
 downloads `SHA256SUMS` and `SHA256SUMS.minisig` of the latest release
@@ -1220,7 +1230,14 @@ or the release is refused:
 4. The binary, run from its temporary file, prints that version
    (`--version`), as `install` tries it (§4.5), with the contract range it
    serves and its data format (`board-engine --version` prints
-   `<version> contract <min_contract>-<contract> data-format <n>`).
+   `<version> contract <min_contract>-<contract> data-format <n>`). A line
+   without one of these parts is refused; words after them are a later
+   engine's additions.
+
+A verified binary that waits is verified again at each check, against the
+`SHA256SUMS` just fetched, so one downloaded before a restart isn't
+downloaded again; downloads of versions the engine has reached, or that a
+newer release supersedes, are deleted.
 
 A download that breaks off is a failed check, retried at the next one; a
 complete one that fails a step, or one cut off at the limit, is refused. A
@@ -1481,7 +1498,7 @@ in the unfiltered inbox only (§11):
 | Kind | When | Open while |
 |---|---|---|
 | `update_available` | A newer verified release that this engine doesn't install by itself (channel `off`, an engine `install` didn't set up, an old start script), or one that waits for workers' `board` or `board-bridge` (above); once per version | Until dismissed, or an engine of that version or newer runs |
-| `update_failed` | A refused release, three failed checks in a row, a rollback (with its reason and, after a migration, the branch), or a frozen source (`stale_release`, above; once per signed version) | Until dismissed or a later update succeeds; a `stale_release` one also until a newer release verifies |
+| `update_failed` | A refused release, three failed checks in a row, a rollback (with its reason and, after a migration, the branch), or a frozen source (`stale_release`, above; once per signed version) | Until dismissed or a later update succeeds (an engine of the refused version or newer runs; for one without a version, or `stale_release`, a newer engine than the one that raised it); a `stale_release` one also until a newer release verifies |
 | `update_done` | The engine runs a new version after a switch | Until dismissed, for at most 24 h |
 
 `update_failed` also posts a toast (§3.2). The pulse drawer's Inbox row
@@ -5903,14 +5920,16 @@ with the author `human`:
   `workers`, the workers whose `board` or `board-bridge` must be updated
   first, and `runs`, the `omac` runs whose bridge it waits for,
   `up_to_date`, `stale_release`, `check_failed` for a check that failed
-  (network, a server error), or the verification step that refused the
+  (network, a server error, the engine's own disk), or the verification step that refused the
   release: `signature`, `unknown_key`, `checksum`, `missing_asset`,
   `version_try` and the others of §4.6's Trust), the reason in words
   (`message`, `null` when there is none) and when the check ran (`null`
   before the first).
   `POST /v1/engine/update/check` checks now, downloading and verifying the
   release as the scheduled check does, and answers the same body; a check
-  already under way is joined, not repeated.
+  already under way is joined, not repeated. Both `POST`s answer only once
+  the release is verified, which can take minutes: the server keeps their
+  connection open past its idle timeout.
 - `POST /v1/engine/update` installs the newest release whatever the channel
   and a failed mark, and answers `202 { from, to }` once the binary is
   verified and the switch begins; the client then waits for the engine to
@@ -5919,8 +5938,9 @@ with the author `human`:
   `cannot_switch` with the reason, a release whose contract range leaves
   out a worker's `board` or `board-bridge` or a running `omac` run's bridge
   a 409 `contract_blocked` naming them, a release that doesn't verify a 409
-  `update_refused` with the step, a switch already under way a 409
-  `updating`. While the engine switches, and during a probation after a
+  `update_refused` with the step, a check that failed (network, a server
+  error, the engine's own disk) a 503 `check_failed`, a switch already under
+  way a 409 `updating`. While the engine switches, and during a probation after a
   migration (§4.6), changing requests are a 503 `updating`.
 - The changing endpoints that take the human token refuse a run token
   with a 403 `run_token_refused` unless §13.2 lists them for it; `GET
