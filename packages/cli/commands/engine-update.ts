@@ -9,6 +9,7 @@ import type { UpdateCheckResult } from "@herdr-board/engine";
 import { parseArgs, positionals } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { RELEASES_URL } from "../contract.ts";
 
 export const UPDATE_USAGE = `Usage: board engine update [--check]
 
@@ -29,27 +30,45 @@ export async function engineUpdate(argv: readonly string[], context: CliContext)
   positionals(args, [], UPDATE_USAGE);
   const client = await EngineClient.connect(context);
   if (args.booleans.has("check")) {
-    const result = await client.post<UpdateCheckResult>(
-      "/v1/engine/update/check",
-      {},
-      { slow: true },
-    );
+    const result = await ask<UpdateCheckResult>(client, "/v1/engine/update/check");
     if (context.json) context.out(JSON.stringify(result));
     else for (const line of checkLines(result)) context.out(line);
     return 0;
   }
   // An earlier switch's result, so it isn't taken for this one's.
   const before = (await client.get<Health>("/v1/health")).update?.last?.at ?? null;
-  const { from, to } = await client.post<{ from: string; to: string }>(
-    "/v1/engine/update",
-    {},
-    { slow: true },
-  );
+  const { from, to } = await ask<{ from: string; to: string }>(client, "/v1/engine/update");
   if (!context.json) context.out(`Switching the engine at ${client.url} from v${from} to v${to}…`);
   const outcome = await waitForSwitch(client, from, to, before, context);
   if (context.json) context.out(JSON.stringify({ from, to, ...outcome }));
   else context.out(outcome.message);
   return outcome.result === "updated" ? 0 : 1;
+}
+
+/**
+ * Posts to an update endpoint. An engine built before it has none, so it
+ * can't be told to update: says how to do it by hand instead (§4.6).
+ */
+async function ask<T>(client: EngineClient, path: string): Promise<T> {
+  try {
+    return await client.post<T>(path, {}, { slow: true });
+  } catch (error) {
+    if (!(error instanceof CliError)) throw error;
+    const answer = error.body?.error;
+    if (answer?.code !== "not_found" || !answer.message.startsWith("no such endpoint")) throw error;
+    throw new CliError(byHandMessage(client.url), 1, error.body);
+  }
+}
+
+/** How to update an engine that has no update endpoint. */
+export function byHandMessage(url: string): string {
+  return [
+    `the engine at ${url} is too old to update itself. Update it by hand:`,
+    `  1. Get a newer board-engine for its platform: from a release (${RELEASES_URL}; check it as`,
+    "     docs/release-signing.md says), or from a checkout (bun run build:binaries).",
+    "  2. On a node: board engine install --on <node> --bin <file>",
+    "     On this computer: stop the engine, then board engine start --bin <file>",
+  ].join("\n");
 }
 
 /** What `--check` prints. */

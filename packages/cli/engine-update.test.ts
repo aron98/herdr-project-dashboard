@@ -5,7 +5,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type EngineServer, Store, startServer, UpdateService } from "@herdr-board/engine";
+import {
+  ENGINE_VERSION,
+  type EngineServer,
+  Store,
+  startServer,
+  UpdateService,
+} from "@herdr-board/engine";
 import { FakeReleaseServer, fakeEngineBinary } from "../../test/fake-release/release-server.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import { type CliOptions, main } from "./main.ts";
@@ -210,3 +216,35 @@ test("board engine update reports this switch's rollback, not an earlier one's",
   expect(result.code).toBe(1);
   expect(result.out).toContain("was rolled back: the engine runs v0.13.0 again (it didn't answer)");
 });
+
+test.each([
+  ["the same version", undefined],
+  ["an older version", "0.0.0-old"],
+])(
+  "against an engine without the endpoint (%s), says how to update by hand",
+  async (_what, version) => {
+    const fetcher = (async (input: string) => {
+      const path = new URL(input).pathname;
+      if (path === "/v1/health") {
+        return Response.json({ status: "ok", version: version ?? ENGINE_VERSION });
+      }
+      return Response.json(
+        { error: { code: "not_found", message: `no such endpoint: ${path}` } },
+        { status: 404 },
+      );
+    }) as unknown as typeof fetch;
+    for (const argv of [
+      ["engine", "update"],
+      ["engine", "update", "--check"],
+    ]) {
+      const result = await board(argv, "http://127.0.0.1:1", { fetch: fetcher });
+      expect(result.code).toBe(1);
+      expect(result.err).toContain("the engine at http://127.0.0.1:1 is too old to update itself");
+      expect(result.err).toContain("board engine install --on <node> --bin <file>");
+      expect(result.err).toContain("board engine start --bin <file>");
+      // Not the command that just failed.
+      expect(result.err).not.toContain("board engine update");
+      expect(result.err).not.toContain("no such endpoint");
+    }
+  },
+);
