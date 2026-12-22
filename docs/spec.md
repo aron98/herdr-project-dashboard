@@ -5845,7 +5845,8 @@ with the author `human`:
   `retry_at` of a link that failed and will be tried again, and the
   `refused` hidden lines (duplicates, §14.6) and the `missing` issues
   (tickets whose `external` names an issue the repository doesn't list,
-  §14.6). `POST
+  §14.6); under `status = "project"` also `project_cost`, the points the
+  last poll of the project's items cost (§14.6). `POST
   /v1/projects/:slug/sync/link` takes the `[sync]` settings (all optional,
   §12.2) with `import` (`open`, `all` or `none`), `into` (a `todo` state),
   `dry_run` and `confirm`, writes `[sync]` and answers `202 { sync }` with
@@ -5863,19 +5864,22 @@ with the author `human`:
   400 `invalid_settings`. `POST /v1/projects/:slug/sync/unlink` removes
   `[sync]` and answers `{ sync }`. `POST /v1/projects/:slug/sync/now`
   takes an optional `{ export: [keys] }`, to export again tickets whose
-  issue is gone (§14.5), and answers `202 { sync }`; on a project that
+  issue is gone (§14.5), or a closed ticket that never had one, and answers `202 { sync }`; on a project that
   isn't linked it is a 409 `not_linked`. `POST /v1/tickets/:key/sync/resolve`
   answers `{ ticket }` once the chosen value is written; a field that
-  doesn't wait is a 409 `no_conflict`, and taking GitHub's state when the
-  workflow refuses that transition a 409 `transition_refused` with its
-  reasons. `GET /v1/tickets/:key` gives a linked ticket's `sync`: `{ issue:
+  doesn't wait is a 409 `no_conflict`, taking GitHub's state when the
+  workflow refuses that transition, or another value the ticket can't have,
+  a 409 `transition_refused` with its reasons, and a GitHub that can't be
+  reached a 503 `unavailable`; the field then goes on waiting. `GET /v1/tickets/:key` gives a linked ticket's `sync`: `{ issue:
   { number, url } (null before it is exported), last_synced, conflicts: [{ field, board, github }],
   outside: [urls], github_only: [{ relation, issue }], left: [{ field,
-  github }], pending: [field], held }`: `outside` the relationships to other repositories,
+  github }], pending: [field], held, local_comments }`: `outside` the relationships to other repositories,
   `github_only` those left alone on GitHub (§14.3), `left` the values left
   on GitHub (§14.5), `pending` the relationships (`parent`, `depends_on`)
-  not yet on GitHub because the other ticket has no issue (§14.5), and `held` saying that a discovered ticket waits in
-  triage before it is exported. A `PATCH` of `external` is a 400
+  not yet on GitHub because the other ticket has no issue (§14.5), `held` saying that a discovered ticket waits in
+  triage before it is exported, and `local_comments` counting its `## Comments`
+  entries that stay on the board (§14.4). A run token gets the ticket without
+  its `sync` and without the comments from outside `people` (§14.4). A `PATCH` of `external` is a 400
   `invalid_ticket`.
 - Planning runs and drafts (§9.1): `POST /v1/projects/:slug/plan` takes
   `{ prompt }` (not blank) and answers `201 { run }`, a run that failed to
@@ -6139,10 +6143,10 @@ two_way|export] [--status label|project|none] [--project <url>] [--people
 [--dry-run] [--yes]` links it (`--yes` confirms the elevated settings
 linking writes, the logins in `people` and a public repository; without
 it, the CLI asks on a terminal and refuses otherwise); `board sync
-unlink <project>` and `board sync now <project> [--export <KEY>…]` unlink
+unlink <project>` and `board sync now <project> [--export <KEY,…>]` unlink
 and sync now; `board sync resolve <KEY> <field> --take board|github`
-settles a conflict. These are the only `board` commands that write
-settings (`[sync]`).
+settles a conflict. `link` and `unlink` are the only `board` commands that
+write settings (`[sync]`).
 No other `board` command writes settings: they are edited in the views or
 in the files (§12.5). A client that writes a project's settings with the bare
 merge patch (§13.3) can't confirm an elevated setting; it sends `{ patch,
@@ -6340,7 +6344,8 @@ least to the state. The first import of a repository's existing issues
 - **States from GitHub:** an issue closed as *completed* takes the ticket
   to the workflow's first `done` state, one closed as *not planned* to the
   first `cancelled` state; a reopened issue goes to the state its
-  `status:` label or project field names, else to the first `todo` state.
+  `status:` label or project field names, else (none, or a closed state's,
+  as the board itself had left it) to the first `todo` state.
   A changed `status:` label or project field takes the ticket to that
   state. Each is taken only when its author is in `[sync] people` (§14.5:
   the `closed`, `reopened` and label events' actors, or the project
@@ -6430,7 +6435,8 @@ least to the state. The first import of a repository's existing issues
   line with the time, the author's `@login` and a hidden
   `<!-- github-comment: <id> -->`, then the text quoted with `> `, so
   nothing in it changes the ticket's own sections or acceptance criteria.
-  A comment edited on GitHub replaces its entry's text.
+  A comment edited on GitHub replaces its entry's text. The comments an
+  issue has when it is linked come in too.
 - **Comments from outside `people`** (§14.5): a comment written by an
   account not in `[sync] people`, or edited by one (the comment's
   `userContentEdits`, as for the body, §14.5), is kept on the ticket, but
@@ -6461,6 +6467,9 @@ least to the state. The first import of a repository's existing issues
 - **From the board:** an entry of the person's is posted as a comment by
   the board's App, whose first line names the person as its writer, and
   the entry gets the hidden id. An edit of the entry updates the comment.
+  The comment ends with a hidden `<!-- herdr-board-comment: <id> -->` made
+  from the entry, so one posted just before the engine stopped is found
+  and not posted again.
 - **Comments written by runs stay local**, by the rule above: agent text
   doesn't reach GitHub without the person. To publish what a run wrote,
   the person writes it in an entry of their own.
@@ -6480,7 +6489,9 @@ who wrote each (§14.4), and the project's poll cursor, in
   and the base. A field changed on one side only is written to the other;
   a field changed on both sides to the same value just moves the base.
 - **Labels** are a set: labels added or removed on either side are added
-  or removed on the other, so they never conflict. The prefixed labels
+  or removed on the other, so they never conflict. GitHub's labels ignore
+  case, so two spellings are one label. A ticket's blockers (`depends_on`)
+  are a set too; its `parent` is a single value. The prefixed labels
   (`type:`, `priority:`, `risk:`, `status:`, §14.3) aren't in the set: each
   prefix is compared as its field, a single value, and so can conflict.
 - **The body** is merged line by line against the base (as `git
@@ -6578,7 +6589,8 @@ who wrote each (§14.4), and the project's poll cursor, in
   removes those labels and that issue type from the new issue, which the
   `triage` item says. This applies to issues opened after the link; the
   issues already there when linking keep theirs (§14.6).
-  A matching hidden line is taken only when trusted (§14.3).
+  A matching hidden line is taken only when trusted (§14.3). An issue that
+  was opened and closed again before the engine read it isn't imported.
 - **New tickets on the board** become new issues, and the ticket gets its
   `external`, except while a ticket discovered by a run (§9.2) is in its
   triage state: **an agent's ticket doesn't become a public issue until the
@@ -6595,7 +6607,10 @@ who wrote each (§14.4), and the project's poll cursor, in
   reads every linked issue number of the project (100 to a GraphQL
   request). Then the ticket stays, its `external` is removed, and
   a `sync_unlinked` notice says so. The ticket is exported again only if
-  the person asks (`board sync now --export <KEY>`).
+  the person asks (`board sync now --export <KEY>`). The same holds for a
+  ticket whose `external` the person takes off by hand. A repository that
+  can't be read, or has its issues turned off, unlinks nothing: that is a
+  failure (§14.6).
 - **A lost base** (no file, an invalid one, a link made again): equal fields
   take their value as the base; a field that differs is left on GitHub when
   the issue's value is one the first import wouldn't take (by its author, or
@@ -6631,25 +6646,32 @@ who wrote each (§14.4), and the project's poll cursor, in
   lists returned, less a minute: it moves only when something changed, so
   an unchanged repository's REST requests stay the same and get `304 Not
   Modified`, and a change made during a poll isn't missed; reading one
-  twice does nothing, since it matches the base. The project's items have
-  a cursor of their own, the newest field value `updatedAt` read, less a
-  minute, so an item read once isn't taken as changed (and its issue read
-  again) on every later poll.
+  twice does nothing, since it matches the base. The project's items need
+  no cursor: each one's field value is compared with the base's, so an
+  item is taken as changed (and its issue read) only while the two differ,
+  which also finds one taken out of the project.
 - **The board's changes** go to GitHub within 10 s of being made, a
   ticket's burst of changes (an agent's moves) as one update of its issue.
   Each write updates the base, so the poll that reads it back finds
   nothing to do.
 - **Rate limits:** the forge's budget is shared with the pull requests and
   handled as §8.5 says. Pull request steps go first, then the sync's
-  writes, then its reads. Writes that create content (an issue, a comment)
-  are at least a second apart and stay under GitHub's secondary limits, so
-  a large first export takes a while (500 issues an hour); the sync status
-  shows its progress.
+  writes, then its reads: with less than 5 % of the budget left the sync
+  reads nothing, and with less than 2 % it writes nothing, until the reset.
+  All its writes, those of the first import and export included, are at
+  least a second apart, across every linked project, and it creates at most
+  500 issues and comments an hour, so it stays under GitHub's secondary
+  limits and a large first export takes a while; the sync status shows its
+  progress. When GitHub answers with a rate limit all the same, primary or
+  secondary, the sync waits as long as GitHub says (`waiting`, with until
+  when): that is no failure, and raises no notice.
 - **Failures:** a step that fails is tried again as §8.5's are (a minute,
   then doubling up to six hours). The first failure raises a `sync_failed`
   notice for the project with the reason; a later one replaces it, and it
   goes once the sync works. A forge that has failed for 10 minutes is
-  listed in `/v1/health`.
+  listed in `/v1/health`. What GitHub refuses of a single ticket (a title
+  it finds too long, say) is a failure that names the ticket: that ticket is
+  tried again, and the others go on syncing.
 - **The first import,** when linking: the repository's issues (not pull
   requests), in number order. `--import open` (the default) takes open
   issues, `all` closed ones too (*completed* into the first `done` state,
