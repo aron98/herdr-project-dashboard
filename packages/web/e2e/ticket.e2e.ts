@@ -712,7 +712,14 @@ test("the pull request on the card, the Details tab and its fix requests, live (
   await expect(line.getByRole("link", { name: "scan" })).toHaveCount(0);
   await expect(line).toContainText("1 other check, 1 pending");
 
-  // Live from the change feed: merged.
+  // Live from the change feed: a poll that didn't read the single checks.
+  const { check_runs: _, ...unread } = record;
+  await seed(request, "pr", { project: slug, key, record: unread });
+  await expect(line).toContainText("single checks not known right now");
+  await expect(line).toContainText("which ones hasn't been read yet");
+  await expect(line.getByRole("listitem")).toHaveCount(0);
+
+  // Merged.
   await seed(request, "pr", {
     project: slug,
     key,

@@ -1005,7 +1005,7 @@
  * @property {"draft" | "ready" | "merged" | "closed"} state
  * @property {boolean} auto_merge
  * @property {string | null} head
- * @property {Array<PrCheck>} checks
+ * @property {Array<PrCheck> | null} checks
  * @property {"mergeable" | "behind" | "conflict" | "draft" | "waiting" | "blocked" | "unknown"} merge
  * @property {string | null} blocked_reason
  * @property {string | null} polled_at

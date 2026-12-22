@@ -340,11 +340,12 @@ Tabs:
    Under `pr` (§8.5), a **Pull request** line shows its link, draft or
    ready, auto-merge, each required check with its state and link, and its
    merge state (mergeable, behind, conflict, draft, what it waits for,
-   blocked and why, merged or closed), with when the engine last polled it and a step that is failing
-   (`pr_failed`). In a linked project (§14), an **Issue** line shows the
-   issue's link, when it was last synced, waiting conflicts with Keep
-   board's and Take GitHub's, the relationships with issues outside the
-   repository, the relationships and values left on GitHub (§14.3,
+   blocked and why, merged or closed), with when the engine last polled
+   it, that the single checks aren't known right now if so, and a step
+   that is failing (`pr_failed`). In a linked project (§14), an **Issue** line
+   shows the issue's link, when it was last synced, waiting conflicts with
+   Keep board's and Take GitHub's, the relationships with issues outside
+   the repository, the relationships and values left on GitHub (§14.3,
    §14.5), and, for a discovered ticket in triage, that it becomes an
    issue once accepted; a label the sync keeps local is marked.
 2. **Dependencies**: a small graph of what this ticket depends on and what
@@ -4165,10 +4166,12 @@ instead of taking webhooks:
 - **The checks one by one** (name, whether the base branch's rules require
   it, conclusion, link) take further requests: one per open pull request
   with checks, and one more for every further 100 checks. They are read
-  when the pull request's head or the rollup changed, and at each poll
-  while the rollup is pending. What was read belongs to the head it was
-  read at: once the head moves, the views show no checks and no merge state
-  until they are read again.
+  at each poll, whatever the rollup says: it stays the same when a check
+  finishes beside a failed one, runs again or is added. What was read
+  belongs to the head and the poll it was read at: once the head moves, the
+  views show no checks and no merge state until they are read again, and
+  after a poll that couldn't read the single checks (the rate limit below,
+  an error), they say so instead of showing an earlier poll's.
 - **Rate limit:** each answer says how much of the forge's budget is left.
   Under 10 % of it, the engine spreads the rest evenly until the budget's
   reset, polling less often; when it is used up, or the forge asks it to
@@ -6041,16 +6044,18 @@ Read responses (D45), all JSON objects:
   without the body. `status` and `type` take one or more values (commas or
   repeated); `q` matches words in the key, title, labels and body, ignoring
   case. An unknown `type` is a 400 `invalid_query`.
-- `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria, dependencies,
-  dependents, children, reviews, decisions, fixes, pr }`; `reviews` are its review
-  rounds (§5.4), `decisions` the person's decisions and `fixes` the fix
-  requests (§5.4), oldest first. `pr` is the ticket's pull request as the
-  engine last saw it (§8.5), or `null`: `{ forge, repo, number, url, state
-  (draft, ready, merged or closed), auto_merge, head, checks: [{ name,
-  required, state (pending, passing or failing), url }], merge (mergeable,
-  behind, conflict, draft, waiting, blocked or unknown), blocked_reason
-  (why it is blocked, or what it waits for), polled_at, error
-  }`, `error` being the step that fails (`pr_failed`) or `null`. A key whose file can't be loaded is a 404 whose
+- `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria,
+  dependencies, dependents, children, reviews, decisions, fixes, pr }`;
+  `reviews` are its review rounds (§5.4), `decisions` the person's decisions
+  and `fixes` the fix requests (§5.4), oldest first. `pr` is the ticket's
+  pull request as the engine last saw it (§8.5), or `null`: `{ forge, repo,
+  number, url, state (draft, ready, merged or closed), auto_merge, head,
+  checks: [{ name, required, state (pending, passing or failing), url }],
+  merge (mergeable, behind, conflict, draft, waiting, blocked or unknown),
+  blocked_reason (why it is blocked, or what it waits for), polled_at, error
+  }`, `checks` being `null` when the last poll didn't read them, the head
+  has moved since, or it is no longer open, and `error` the step that fails
+  (`pr_failed`) or `null`. A key whose file can't be loaded is a 404 whose
   details list the file's problems.
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
   other state in workflow order, allowed or with the reasons of §6.2.

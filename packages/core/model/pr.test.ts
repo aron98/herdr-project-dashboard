@@ -131,7 +131,7 @@ describe("what the views show of a pull request (§3.1, §13.3)", () => {
       MERGING,
       null,
     );
-    expect(fresh).toMatchObject({ head: "aaa", checks: [], polled_at: null });
+    expect(fresh).toMatchObject({ head: "aaa", checks: null, polled_at: null });
   });
   test("a draft is a draft, whatever GitHub calls its merge state", () => {
     const draft: PrRecord = {
@@ -207,14 +207,22 @@ describe("what the views show of a pull request (§3.1, §13.3)", () => {
     expect(cardPr(moved, MERGING)).toMatchObject({ checks: null, merge: "unknown" });
     expect(ticketPr(moved, MERGING, null)).toMatchObject({
       head: "ccc",
-      checks: [],
+      checks: null,
       merge: "unknown",
       blocked_reason: null,
     });
     // At the new head, its checks not read yet: the old names aren't used.
     const unread: PrRecord = { ...moved, polled_head: "ccc", check_runs: undefined };
-    expect(ticketPr(unread, MERGING, null)?.blocked_reason).toBe(
-      "checks failing; which ones hasn't been read yet",
-    );
+    expect(ticketPr(unread, MERGING, null)).toMatchObject({
+      checks: null,
+      blocked_reason: "checks failing; which ones hasn't been read yet",
+    });
+  });
+
+  test("single checks show only while it is open; none at all is an empty list", () => {
+    expect(ticketPr({ ...RECORD, state: "merged" }, MERGING, null)?.checks).toBeNull();
+    expect(ticketPr({ ...RECORD, state: "closed" }, MERGING, null)?.checks).toBeNull();
+    const none = ticketPr({ ...RECORD, checks: null, check_runs: [] }, MERGING, null);
+    expect(none?.checks).toEqual([]);
   });
 });

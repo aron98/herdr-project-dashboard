@@ -40,7 +40,10 @@ export interface PullRequestView {
   mergeTone: PrTone;
   /** Its required checks. */
   checks: PrCheckLine[];
-  /** The checks that aren't required, in a few words ("2 other checks, 1 failing"); "" without any. */
+  /**
+   * The checks that aren't required, in a few words ("2 other checks, 1
+   * failing"), "" without any; or that the checks aren't known now.
+   */
   others: string;
   /** When the engine last polled it ("polled 14:30"), or that it hasn't yet. */
   polled: string;
@@ -122,7 +125,12 @@ export function pullRequestView(detail: unknown): PullRequestView | null {
       url: c.url ?? null,
       tone: TONES[c.state] ?? "muted",
     })),
-    others: others.length === 0 ? "" : otherParts.join(", "),
+    others:
+      open && pr.checks === null && pr.polled_at
+        ? "single checks not known right now"
+        : others.length === 0
+          ? ""
+          : otherParts.join(", "),
     polled: pr.polled_at ? `polled ${shortTime(pr.polled_at)}` : "not polled yet",
     error: pr.error ?? null,
   };

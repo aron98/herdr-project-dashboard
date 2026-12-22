@@ -79,7 +79,8 @@ export const PrRecordSchema = z.looseObject({
   /**
    * Its checks at `polled_head` as the last poll read them (§8.5), for the
    * views: each check run and commit status, whether it is required, its
-   * state and its link. Left out when they couldn't be read at that head.
+   * state and its link. Left out when that poll didn't read them (the rate
+   * budget, an error), so `polled_at` always holds for them.
    */
   check_runs: z
     .array(
@@ -201,8 +202,11 @@ export const TicketPrSchema = z.strictObject({
   auto_merge: z.boolean(),
   /** Its head commit as the last poll saw it, or the commit the engine pushed last. */
   head: z.string().nullable(),
-  /** The checks at its head, as the last poll read them. */
-  checks: z.array(PrCheckSchema),
+  /**
+   * The checks at its head, as the last poll read them; `null` when it didn't
+   * read them (the rate budget, an error, a new head), or once it isn't open.
+   */
+  checks: z.array(PrCheckSchema).nullable(),
   merge: z.enum(PR_MERGE_STATES),
   /** Why it is `blocked`, or what it is `waiting` for, in words; `null` otherwise. */
   blocked_reason: z.string().nullable(),
@@ -350,6 +354,7 @@ export function ticketPr(
   const state = viewState(record);
   if (state === null) return null;
   const read = atHead(record);
+  const runs = state === "draft" || state === "ready" ? read.check_runs : undefined;
   const { merge, reason } = mergeView(read, context);
   return {
     forge: "github",
@@ -359,12 +364,13 @@ export function ticketPr(
     state,
     auto_merge: record.auto_merge === true,
     head: record.head ?? record.pushed ?? null,
-    checks: (read.check_runs ?? []).map((c) => ({
-      name: c.name,
-      required: c.required,
-      state: c.state,
-      url: c.url ?? null,
-    })),
+    checks:
+      runs?.map((c) => ({
+        name: c.name,
+        required: c.required,
+        state: c.state,
+        url: c.url ?? null,
+      })) ?? null,
     merge,
     blocked_reason: reason,
     polled_at: record.polled_at ?? null,

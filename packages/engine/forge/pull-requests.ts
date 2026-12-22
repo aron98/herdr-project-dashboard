@@ -649,8 +649,6 @@ export class PullRequestFollower {
   private readonly failing = new Map<string, Set<Step>>();
   /** Steps the forge's rate limit cut short (`project/key:step`), until when they wait. */
   private readonly held = new Map<string, number>();
-  /** The checks last read per pull request (id), by the head and rollup they were read at. */
-  private readonly checksRead = new Map<string, { at: string; checks: PullCheck[] }>();
   /** Runs cancelled while still starting (a merge by hand): run id to when, to end their agent. */
   private readonly endOnStart = new Map<string, number>();
   /** Per repository: until when it waits (rate limit), and since when its polls fail. */
@@ -1549,13 +1547,8 @@ export class PullRequestFollower {
             mergeable: pull.mergeable,
             merge_state: pull.merge_state,
             checks: pull.checks ?? null,
-            // Checks that weren't read now stay only while the head and rollup do.
-            check_runs:
-              checks !== undefined
-                ? checks.map(checkRun)
-                : r.polled_head === pull.head && r.checks === (pull.checks ?? null)
-                  ? r.check_runs
-                  : undefined,
+            // Not read now: the ones of an earlier poll would pass for this one's.
+            check_runs: checks?.map(checkRun),
             polled_head: pull.head,
             // The time the engine saw it, when the forge gives none.
             merged_at: pull.state === "merged" ? (pull.merged_at ?? now.toISOString()) : null,
@@ -1645,20 +1638,15 @@ export class PullRequestFollower {
 
   /**
    * The checks at an open pull request's head (§8.5), for the views and the
-   * fix requests: read again when its head or its checks' rollup changed,
-   * and at each poll while they are pending. Nothing is sent while the forge
-   * asks for a wait, or once an earlier read of the poll used the budget up;
-   * with little of it left, only failing checks are read, which a fix
-   * request needs. `[]` without checks; `undefined` when they can't be read now.
+   * fix requests, read anew at each poll: neither the head nor the rollup
+   * says that a check finished beside a failed one, ran again or was added.
+   * Nothing is sent while the forge asks for a wait, or once an earlier read
+   * of the poll used the budget up; with little of it left, only failing
+   * checks are read, which a fix request needs. `[]` without checks;
+   * `undefined` when they can't be read now.
    */
   private async readChecks(repo: GitHubRepo, pull: PullRequest): Promise<PullCheck[] | undefined> {
-    if (pull.checks == null) {
-      this.checksRead.delete(pull.id);
-      return [];
-    }
-    const at = `${pull.head}:${pull.checks}`;
-    const read = this.checksRead.get(pull.id);
-    if (read?.at === at && checksRollup(pull.checks) !== "pending") return read.checks;
+    if (pull.checks == null) return [];
     if (this.waiting(repo)) return undefined;
     const status = this.repoStatus(repo);
     const low = status.nextAt !== undefined && this.now().getTime() < status.nextAt;
@@ -1668,9 +1656,8 @@ export class PullRequestFollower {
       const { head, checks, requests, rateLimit } = await pulls.checks(pull.id);
       status.requests = (status.requests ?? 1) + requests;
       this.budget(repo, rateLimit);
-      if (head !== "" && pull.head !== "" && head !== pull.head) return undefined;
-      this.checksRead.set(pull.id, { at, checks });
-      return checks;
+      // Another head, or no answer about the pull request.
+      return head === pull.head ? checks : undefined;
     } catch (error) {
       if (error instanceof GitHubError && error.waitUntil !== undefined) {
         status.waitUntil = error.waitUntil.getTime();
@@ -1719,7 +1706,15 @@ export class PullRequestFollower {
     const slug = project.slug;
     const key = ticket.key;
     const blocked = this.blockedBy(pull, checks);
-    if (blocked === undefined) return false;
+    if (blocked === undefined) {
+      // Which checks fail isn't known now, but a conflict is gone.
+      if (pull.mergeable === "MERGEABLE") {
+        await store.prs.update(slug, key, (r) =>
+          r?.blocked?.reason === "conflict" ? { ...r, blocked: null } : r,
+        );
+      }
+      return false;
+    }
     await store.prs.update(slug, key, (r) =>
       r === undefined
         ? r

@@ -81,6 +81,18 @@ describe("the Pull request line (§3.1 Details)", () => {
     });
   });
 
+  test("checks the last poll didn't read are said to be unknown, not left out", () => {
+    const unread = { ...PR, checks: null };
+    expect(pullRequestView({ pr: unread })).toMatchObject({
+      checks: [],
+      others: "single checks not known right now",
+    });
+    // Not polled yet says enough; merged or closed, they no longer matter; none is none.
+    expect(pullRequestView({ pr: { ...unread, polled_at: null } })?.others).toBe("");
+    expect(pullRequestView({ pr: { ...unread, state: "merged" } })?.others).toBe("");
+    expect(pullRequestView({ pr: { ...PR, checks: [] } })?.others).toBe("");
+  });
+
   test("merged or closed: no merge state", () => {
     expect(pullRequestView({ pr: { ...PR, state: "merged" } })).toMatchObject({
       summary: "merged",
