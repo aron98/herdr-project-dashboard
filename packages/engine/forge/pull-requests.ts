@@ -768,8 +768,11 @@ export class PullRequestFollower {
 
   /** Whether the forge asked the engine to wait (rate limit): nothing is sent to it until then. */
   private waiting(repo: GitHubRepo): boolean {
+    const now = this.now();
     const until = this.repoStatus(repo).waitUntil;
-    return until !== undefined && this.now().getTime() < until;
+    if (until !== undefined && now.getTime() < until) return true;
+    // The budget is the issue sync's too: a wait it was told of counts (§14.6).
+    return this.options.github.limits.waitUntil(repo.owner, now) !== undefined;
   }
 
   /** Whether `step` of the ticket may be tried now (it hasn't failed lately). */
@@ -1462,7 +1465,7 @@ export class PullRequestFollower {
       const repo = entries[0]?.repo as GitHubRepo;
       const status = this.repoStatus(repo);
       const now = this.now().getTime();
-      if (status.waitUntil !== undefined && now < status.waitUntil) continue;
+      if (this.waiting(repo)) continue;
       if (status.nextAt !== undefined && now < status.nextAt) continue;
       let answer: Awaited<ReturnType<GitHubPulls["poll"]>>;
       try {

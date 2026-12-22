@@ -5,13 +5,41 @@
  * issue adapter sends, recognised by their operation name.
  */
 
-/** A label or issue type event: who set it, and when. */
+/** A timeline event: who did what, and when. */
 export interface FakeIssueEvent {
-  kind: "labeled" | "unlabeled" | "issue_type";
+  kind:
+    | "labeled"
+    | "unlabeled"
+    | "issue_type"
+    | "renamed"
+    | "closed"
+    | "reopened"
+    | "parent_added"
+    | "parent_removed"
+    | "blocked_by_added"
+    | "blocked_by_removed"
+    | "project_status";
   actor: string | null;
   label?: string;
   issueType?: string | null;
+  /** The parent or blocker, by `owner/name#number`. */
+  other?: string;
+  /** For `closed`: what closed it, when not a person (`PullRequest`). */
+  closer?: string;
+  /** For `project_status`: the project's node id. */
+  project?: string;
   at: string;
+}
+
+export interface FakeComment {
+  id: number;
+  node_id: string;
+  issue: number;
+  author: string | null;
+  body: string;
+  created_at: string;
+  updated_at: string;
+  edits: { editor: string | null; at: string }[];
 }
 
 export interface FakeIssue {
@@ -37,6 +65,8 @@ export interface FakeIssue {
   /** A parent or blocker in another repository, by `owner/name#number`. */
   outsideParent?: string;
   pull_request?: boolean;
+  /** Deleted, or transferred to this repository (`owner/name#number`). */
+  gone?: true | string;
 }
 
 /** What a test seeds an issue with. */
@@ -66,21 +96,44 @@ export interface FakeProject {
   number: number;
   fields: { id: string; name: string; options: { id: string; name: string }[] }[];
   /** Items: issue node id → field values by field id (option id). */
-  items: { id: string; content: string; values: Record<string, string> }[];
+  items: {
+    id: string;
+    content: string;
+    values: Record<string, string>;
+    /** Who wrote each field's value last, and when. */
+    written: Record<string, { writer: string | null; at: string }>;
+  }[];
 }
 
 export interface FakeIssueRepo {
   fullName: string;
   issues: FakeIssue[];
   issueTypes: string[];
+  comments?: FakeComment[];
 }
 
-/** A GitHub error. */
+/** A GitHub error; `type` is GraphQL's (`NOT_FOUND`). */
 export class FakeError {
   constructor(
     readonly status: number,
     readonly message: string,
   ) {}
+}
+
+/** What someone changes on an issue on GitHub ({@link FakeIssues.edit}). */
+export interface IssueEdit {
+  title?: string;
+  body?: string;
+  addLabels?: string[];
+  removeLabels?: string[];
+  issue_type?: string | null;
+  state?: "open" | "closed";
+  state_reason?: "completed" | "not_planned";
+  /** What closed it: a merged pull request (`PullRequest`). */
+  closer?: string;
+  parent?: number | null;
+  addBlockedBy?: number[];
+  removeBlockedBy?: number[];
 }
 
 export class FakeIssues {
@@ -165,6 +218,7 @@ export class FakeIssues {
       ...fields,
     };
     repo.issues.push(issue);
+    this.nodes.set(issue.node_id, issue);
     return issue;
   }
 
@@ -198,16 +252,204 @@ export class FakeIssues {
   }
 
   /** Puts an issue into a project with a field's option, as someone did on GitHub. */
-  setItem(project: FakeProject, issue: FakeIssue, field: string, option: string): void {
+  setItem(
+    project: FakeProject,
+    issue: FakeIssue,
+    field: string,
+    option: string,
+    actor: string | null = "octocat",
+  ): void {
     const f = project.fields.find((x) => x.name === field);
     const o = f?.options.find((x) => x.name === option);
     if (!f || !o) throw new Error(`the project has no ${field} option ${option}`);
     let item = project.items.find((i) => i.content === issue.node_id);
     if (!item) {
-      item = { id: `PVTI_${++this.seq}`, content: issue.node_id, values: {} };
+      item = { id: `PVTI_${++this.seq}`, content: issue.node_id, values: {}, written: {} };
       project.items.push(item);
     }
-    item.values[f.id] = o.id;
+    this.writeValue(project, item, f.id, o.id, actor);
+  }
+
+  private writeValue(
+    project: FakeProject,
+    item: FakeProject["items"][number],
+    field: string,
+    option: string | undefined,
+    actor: string | null,
+  ): void {
+    const at = this.stamp();
+    if (option === undefined) {
+      delete item.values[field];
+      delete item.written[field];
+    } else {
+      item.values[field] = option;
+      item.written[field] = { writer: actor, at };
+    }
+    if (project.fields.find((f) => f.id === field)?.name !== "Status") return;
+    // GitHub's timeline has the Status field's changes only (§14.5).
+    this.byNode(item.content)?.events.push({
+      kind: "project_status",
+      actor,
+      project: project.id,
+      at,
+    });
+  }
+
+  private readonly nodes = new Map<string, FakeIssue>();
+  private byNode(id: string): FakeIssue | undefined {
+    return this.nodes.get(id);
+  }
+
+  // ── What people do on GitHub ──────────────────────────────────────────────
+
+  /** `actor` changes an issue on GitHub, with the events GitHub records. */
+  edit(repo: FakeIssueRepo, number: number, actor: string | null, change: IssueEdit): FakeIssue {
+    const issue = this.get(repo, number);
+    const at = this.stamp();
+    const event = (e: Omit<FakeIssueEvent, "actor" | "at">) =>
+      issue.events.push({ ...e, actor, at });
+    if (change.title !== undefined && change.title !== issue.title) {
+      issue.title = change.title;
+      event({ kind: "renamed" });
+    }
+    if (change.body !== undefined && change.body !== issue.body) {
+      issue.body = change.body;
+      issue.edits.push({ editor: actor, at });
+    }
+    for (const label of change.addLabels ?? []) {
+      if (issue.labels.includes(label)) continue;
+      issue.labels.push(label);
+      event({ kind: "labeled", label });
+    }
+    for (const label of change.removeLabels ?? []) {
+      if (!issue.labels.includes(label)) continue;
+      issue.labels = issue.labels.filter((l) => l !== label);
+      event({ kind: "unlabeled", label });
+    }
+    if (change.issue_type !== undefined && change.issue_type !== issue.issue_type) {
+      issue.issue_type = change.issue_type;
+      event({ kind: "issue_type", issueType: change.issue_type });
+    }
+    if (change.state !== undefined && change.state !== issue.state) {
+      issue.state = change.state;
+      issue.state_reason =
+        change.state === "open" ? "reopened" : (change.state_reason ?? "completed");
+      event({
+        kind: change.state === "open" ? "reopened" : "closed",
+        ...(change.closer ? { closer: change.closer } : {}),
+      });
+    }
+    if (change.parent !== undefined && change.parent !== issue.parent) {
+      this.setParent(repo, issue, change.parent, actor);
+    }
+    for (const n of change.addBlockedBy ?? []) this.block(repo, issue, n, true, actor);
+    for (const n of change.removeBlockedBy ?? []) this.block(repo, issue, n, false, actor);
+    issue.updated_at = at;
+    return issue;
+  }
+
+  private setParent(
+    repo: FakeIssueRepo,
+    issue: FakeIssue,
+    parent: number | null,
+    actor: string | null,
+  ): void {
+    const at = this.stamp();
+    const ref = (n: number) => `${repo.fullName}#${n}`;
+    if (issue.parent !== null) {
+      issue.events.push({ kind: "parent_removed", other: ref(issue.parent), actor, at });
+      this.get(repo, issue.parent).updated_at = at;
+    }
+    issue.parent = parent;
+    if (parent !== null) {
+      issue.events.push({ kind: "parent_added", other: ref(parent), actor, at });
+      this.get(repo, parent).updated_at = at;
+    }
+    issue.updated_at = at;
+  }
+
+  private block(
+    repo: FakeIssueRepo,
+    issue: FakeIssue,
+    blocker: number,
+    add: boolean,
+    actor: string | null,
+  ): void {
+    const other = `${repo.fullName}#${blocker}`;
+    if (issue.blocked_by.includes(other) === add) return;
+    issue.blocked_by = add
+      ? [...issue.blocked_by, other]
+      : issue.blocked_by.filter((b) => b !== other);
+    const at = this.stamp();
+    issue.events.push({ kind: add ? "blocked_by_added" : "blocked_by_removed", other, actor, at });
+    issue.updated_at = at;
+  }
+
+  /** The issue is deleted, or, with `to` (`owner/name#number`), transferred. */
+  remove(repo: FakeIssueRepo, number: number, to?: string): void {
+    this.get(repo, number).gone = to ?? true;
+  }
+
+  /** Someone comments on an issue. */
+  comment(repo: FakeIssueRepo, number: number, author: string | null, body: string): FakeComment {
+    const issue = this.get(repo, number);
+    const at = this.stamp();
+    const id = ++this.seq;
+    const comment: FakeComment = {
+      id,
+      node_id: `IC_${id}`,
+      issue: number,
+      author,
+      body,
+      created_at: at,
+      updated_at: at,
+      edits: [],
+    };
+    repo.comments ??= [];
+    repo.comments.push(comment);
+    issue.updated_at = at;
+    return comment;
+  }
+
+  /** Someone edits a comment. */
+  editComment(repo: FakeIssueRepo, id: number, editor: string | null, body: string): FakeComment {
+    const comment = repo.comments?.find((c) => c.id === id);
+    if (!comment) throw new FakeError(404, "Not Found");
+    comment.body = body;
+    comment.updated_at = this.stamp();
+    comment.edits.push({ editor, at: comment.updated_at });
+    return comment;
+  }
+
+  /** `GET …/issues/comments` (with `since`) and `GET …/issues/:n/comments`. */
+  listComments(
+    repo: FakeIssueRepo,
+    query: URLSearchParams,
+    number?: number,
+  ): { body: unknown[]; link?: string } {
+    if (number !== undefined) this.get(repo, number);
+    const since = query.get("since");
+    const found = (repo.comments ?? [])
+      .filter((c) => number === undefined || c.issue === number)
+      .filter((c) => since === null || Date.parse(c.updated_at) >= Date.parse(since));
+    if (query.get("sort") === "updated") sortUpdated(found, query);
+    return paged(
+      found.map((c) => this.restComment(repo, c)),
+      query,
+      `${repo.fullName}/issues/${number === undefined ? "" : `${number}/`}comments`,
+    );
+  }
+
+  restComment(repo: FakeIssueRepo, comment: FakeComment): Record<string, unknown> {
+    return {
+      id: comment.id,
+      node_id: comment.node_id,
+      body: comment.body,
+      user: comment.author ? { login: comment.author } : null,
+      issue_url: `https://api.github.test/repos/${repo.fullName}/issues/${comment.issue}`,
+      created_at: comment.created_at,
+      updated_at: comment.updated_at,
+    };
   }
 
   /** The option an issue's item has in a project's field, by name. */
@@ -220,27 +462,36 @@ export class FakeIssues {
 
   // ── REST ──────────────────────────────────────────────────────────────────
 
-  /** `GET /repos/:o/:r/issues`: by number, `state`, `per_page` and `page`, with a `Link`. */
+  /**
+   * `GET /repos/:o/:r/issues`: by number, or by `updated` with `since`;
+   * `state`, `per_page` and `page`, with a `Link`.
+   */
   list(repo: FakeIssueRepo, query: URLSearchParams): { body: unknown[]; link?: string } {
     const state = query.get("state") ?? "open";
-    const perPage = Math.min(Number(query.get("per_page") ?? 30), 100);
-    const page = Number(query.get("page") ?? 1);
     const direction = query.get("direction") ?? "desc";
+    const since = query.get("since");
     const all = repo.issues
-      .filter((i) => state === "all" || i.state === state)
+      .filter((i) => i.gone === undefined && (state === "all" || i.state === state))
+      .filter((i) => since === null || Date.parse(i.updated_at) >= Date.parse(since))
       .sort((a, b) => (direction === "asc" ? a.number - b.number : b.number - a.number));
-    const slice = all.slice((page - 1) * perPage, page * perPage);
-    const more = page * perPage < all.length;
-    const next = new URLSearchParams(query);
-    next.set("page", String(page + 1));
-    return {
-      body: slice.map((i) => this.rest(repo, i)),
-      ...(more
-        ? {
-            link: `<https://api.github.test/repos/${repo.fullName}/issues?${next}>; rel="next"`,
-          }
-        : {}),
-    };
+    if (query.get("sort") === "updated") sortUpdated(all, query);
+    return paged(
+      all.map((i) => this.rest(repo, i)),
+      query,
+      `${repo.fullName}/issues`,
+    );
+  }
+
+  /** An issue as it is read: 404 for a deleted one, the new one for a transferred one. */
+  read(repo: FakeIssueRepo, number: number): unknown {
+    const issue = this.get(repo, number);
+    if (issue.gone === true) throw new FakeError(410, "This issue was deleted");
+    if (issue.gone !== undefined) {
+      // GitHub redirects to it, which `fetch` follows.
+      const [name, n] = issue.gone.split("#") as [string, string];
+      return { ...this.rest({ ...repo, fullName: name }, issue), number: Number(n) };
+    }
+    return this.rest(repo, issue);
   }
 
   get(repo: FakeIssueRepo, number: number): FakeIssue {
@@ -278,14 +529,20 @@ export class FakeIssues {
   /** `PATCH /repos/:o/:r/issues/:n`, as the App. */
   update(repo: FakeIssueRepo, number: number, body: Record<string, unknown>): unknown {
     const issue = this.get(repo, number);
+    if (issue.gone !== undefined) throw new FakeError(410, "This issue was deleted");
     const at = this.stamp();
-    if (typeof body.title === "string") issue.title = body.title;
+    if (typeof body.title === "string" && body.title !== issue.title) {
+      issue.title = body.title;
+      issue.events.push({ kind: "renamed", actor: this.appLogin(), at });
+    }
     if (typeof body.body === "string" && body.body !== issue.body) {
       issue.body = body.body;
       issue.edits.push({ editor: this.appLogin(), at });
     }
     if (body.state === "open" || body.state === "closed") {
       if (body.state !== issue.state) {
+        const kind = body.state === "open" ? ("reopened" as const) : ("closed" as const);
+        issue.events.push({ kind, actor: this.appLogin(), at });
         issue.state = body.state;
         issue.state_reason =
           body.state === "open"
@@ -324,9 +581,16 @@ export class FakeIssues {
     if (child.parent !== null && child.parent !== parent.number && body.replace_parent !== true) {
       throw new FakeError(422, "Validation Failed: the issue already has a parent");
     }
-    child.parent = parent.number;
-    parent.updated_at = child.updated_at = this.stamp();
+    if (child.parent !== parent.number) this.setParent(repo, child, parent.number, this.appLogin());
     return this.rest(repo, parent);
+  }
+
+  /** `DELETE /repos/:o/:r/issues/:n/sub_issue` `{ sub_issue_id }`. */
+  removeSubIssue(repo: FakeIssueRepo, number: number, body: Record<string, unknown>): unknown {
+    const child = repo.issues.find((i) => i.id === body.sub_issue_id);
+    if (!child || child.parent !== number) throw new FakeError(404, "Not Found");
+    this.setParent(repo, child, null, this.appLogin());
+    return this.rest(repo, this.get(repo, number));
   }
 
   /** `POST /repos/:o/:r/issues/:n/dependencies/blocked_by` `{ issue_id }`. */
@@ -334,9 +598,15 @@ export class FakeIssues {
     const issue = this.get(repo, number);
     const blocker = repo.issues.find((i) => i.id === body.issue_id);
     if (!blocker) throw new FakeError(422, "Validation Failed: issue_id");
-    const ref = `${repo.fullName}#${blocker.number}`;
-    if (!issue.blocked_by.includes(ref)) issue.blocked_by.push(ref);
-    issue.updated_at = this.stamp();
+    this.block(repo, issue, blocker.number, true, this.appLogin());
+    return this.rest(repo, blocker);
+  }
+
+  /** `DELETE /repos/:o/:r/issues/:n/dependencies/blocked_by/:id`. */
+  removeBlockedBy(repo: FakeIssueRepo, number: number, blockerId: number): unknown {
+    const blocker = repo.issues.find((i) => i.id === blockerId);
+    if (!blocker) throw new FakeError(404, "Not Found");
+    this.block(repo, this.get(repo, number), blocker.number, false, this.appLogin());
     return this.rest(repo, blocker);
   }
 
@@ -404,9 +674,64 @@ export class FakeIssues {
       for (const m of query.matchAll(/(i\d+): issue\(number: (\d+)\)/g)) {
         const issue = repo.issues.find((i) => i.number === Number(m[2]));
         const field = /fieldValueByName\(name: "([^"]+)"\)/.exec(query)?.[1] ?? "Status";
-        out[m[1] as string] = issue ? this.details(repo, issue, field) : null;
+        out[m[1] as string] =
+          issue && issue.gone === undefined ? this.details(repo, issue, field) : null;
       }
       return { repository: out };
+    }
+    if (op === "BoardIssueSweep") {
+      const repo = repoOf(String(vars.owner), String(vars.name));
+      const out: Record<string, unknown> = {};
+      for (const m of query.matchAll(/(i\d+): issue\(number: (\d+)\)/g)) {
+        const issue = repo.issues.find((i) => i.number === Number(m[2]));
+        out[m[1] as string] =
+          issue && issue.gone === undefined
+            ? { number: issue.number, repository: { nameWithOwner: repo.fullName } }
+            : null;
+      }
+      return { repository: out };
+    }
+    if (op === "BoardCommentEdits") {
+      const ids = (vars.ids ?? []) as string[];
+      return {
+        nodes: ids.map((id) => {
+          const comment = this.allComments().find((c) => c.node_id === id);
+          if (!comment) return null;
+          return { id, userContentEdits: listed([...comment.edits].reverse()) };
+        }),
+      };
+    }
+    if (op === "BoardProjectItems") {
+      const project = this.projects.find((p) => p.id === vars.project);
+      if (!project) return { node: null, rateLimit: { cost: 1 } };
+      projectAccess(project.org, false);
+      const name = /fieldValueByName\(name: "([^"]+)"\)/.exec(query)?.[1] ?? "Status";
+      const start = typeof vars.after === "string" ? Number(vars.after) : 0;
+      const items = project.items.slice(start, start + 100).map((item) => {
+        const field = project.fields.find((f) => f.name === name);
+        const option = field?.options.find((o) => o.id === item.values[field.id]);
+        const issue = this.byNode(item.content);
+        const repo = this.repos.find((r) => issue && r.issues.includes(issue));
+        return {
+          content:
+            issue && repo
+              ? { number: issue.number, repository: { nameWithOwner: repo.fullName } }
+              : null,
+          fieldValueByName: option ? { name: option.name } : null,
+        };
+      });
+      return {
+        node: {
+          items: {
+            pageInfo: {
+              hasNextPage: start + 100 < project.items.length,
+              endCursor: String(start + 100),
+            },
+            nodes: items,
+          },
+        },
+        rateLimit: { cost: 1 },
+      };
     }
     if (op === "BoardOrgProject") {
       projectAccess(String(vars.org), false);
@@ -431,24 +756,44 @@ export class FakeIssues {
         },
       };
     }
-    if (op === "BoardAddProjectItem" || op === "BoardSetProjectField") {
+    if (
+      op === "BoardAddProjectItem" ||
+      op === "BoardSetProjectField" ||
+      op === "BoardClearProjectField"
+    ) {
       const project = this.projects.find((p) => p.id === vars.project);
       if (!project) throw new FakeError(200, "Could not resolve to a ProjectV2");
       projectAccess(project.org, true);
       if (op === "BoardAddProjectItem") {
         let item = project.items.find((i) => i.content === vars.content);
         if (!item) {
-          item = { id: `PVTI_${++this.seq}`, content: String(vars.content), values: {} };
+          item = {
+            id: `PVTI_${++this.seq}`,
+            content: String(vars.content),
+            values: {},
+            written: {},
+          };
           project.items.push(item);
         }
         return { addProjectV2ItemById: { item: { id: item.id } } };
       }
       const item = project.items.find((i) => i.id === vars.item);
       if (!item) throw new FakeError(200, "Could not resolve to a ProjectV2Item");
-      item.values[String(vars.field)] = String(vars.option);
+      const option = op === "BoardClearProjectField" ? undefined : String(vars.option);
+      this.writeValue(project, item, String(vars.field), option, this.appLogin());
+      if (option === undefined) {
+        return { clearProjectV2ItemFieldValue: { projectV2Item: { id: item.id } } };
+      }
       return { updateProjectV2ItemFieldValue: { projectV2Item: { id: item.id } } };
     }
     throw new FakeError(200, `the fake doesn't know the operation ${op}`);
+  }
+
+  /** The repositories the fake GitHub knows, for lookups by node id. */
+  readonly repos: FakeIssueRepo[] = [];
+
+  private allComments(): FakeComment[] {
+    return this.repos.flatMap((r) => r.comments ?? []);
   }
 
   private details(
@@ -460,22 +805,18 @@ export class FakeIssues {
       const [name, number] = full.split("#") as [string, string];
       return { number: Number(number), repository: { nameWithOwner: name } };
     };
-    const lastLabeled = issue.events.filter((e) => e.kind !== "issue_type");
     const lastEdit = issue.edits.at(-1);
     const ordered = this.editsOldestFirst ? [...issue.edits] : [...issue.edits].reverse();
-    const edits = ordered.map((e) => ({
-      editedAt: e.at,
-      editor: e.editor ? { login: bare(e.editor) } : null,
-    }));
+    const edits = listed(ordered);
     return {
       number: issue.number,
       id: issue.node_id,
       author: issue.author ? { login: issue.author.replace(/\[bot\]$/, "") } : null,
       lastEditedAt: lastEdit?.at ?? null,
-      // `userContentEdits(first: 1)` and `otherEndEdits: userContentEdits(last: 1)`:
+      // `userContentEdits(first: 50)` and `otherEndEdits: userContentEdits(last: 1)`:
       // newest first, as GitHub lists them, unless `editsOldestFirst`.
-      userContentEdits: { nodes: edits.slice(0, 1) },
-      otherEndEdits: { nodes: edits.slice(-1) },
+      userContentEdits: edits,
+      otherEndEdits: { nodes: listed(ordered.slice(-1)).nodes },
       parent: issue.outsideParent
         ? ref(issue.outsideParent)
         : issue.parent !== null
@@ -488,22 +829,21 @@ export class FakeIssues {
       },
       blockedBy: { nodes: issue.blocked_by.map(ref) },
       timelineItems: {
-        nodes: [
-          ...lastLabeled.map((e) => ({
-            __typename: e.kind === "labeled" ? "LabeledEvent" : "UnlabeledEvent",
-            actor: e.actor ? { login: bare(e.actor) } : null,
-            label: { name: e.label },
-            createdAt: e.at,
-          })),
-          ...issue.events
-            .filter((e) => e.kind === "issue_type")
-            .map((e) => ({
-              __typename: "IssueTypeAddedEvent",
-              actor: e.actor ? { login: bare(e.actor) } : null,
-              issueType: e.issueType ? { name: e.issueType } : null,
-              createdAt: e.at,
-            })),
-        ],
+        nodes: issue.events.map((e) => ({
+          __typename: EVENT_TYPES[e.kind],
+          actor: e.actor ? { login: bare(e.actor) } : null,
+          createdAt: e.at,
+          ...(e.label !== undefined ? { label: { name: e.label } } : {}),
+          ...(e.kind === "issue_type"
+            ? e.issueType
+              ? { issueType: { name: e.issueType } }
+              : { __typename: "IssueTypeRemovedEvent" }
+            : {}),
+          ...(e.kind === "closed" ? { closer: e.closer ? { __typename: e.closer } : null } : {}),
+          ...(e.kind.startsWith("parent_") ? { parent: ref(e.other as string) } : {}),
+          ...(e.kind.startsWith("blocked_by_") ? { blockingIssue: ref(e.other as string) } : {}),
+          ...(e.project !== undefined ? { project: { id: e.project } } : {}),
+        })),
       },
       projectItems: {
         nodes: this.projects
@@ -513,14 +853,66 @@ export class FakeIssues {
           .map(({ p, item }) => {
             const field = p.fields.find((f) => f.name === fieldName);
             const option = field?.options.find((o) => o.id === item.values[field.id]);
+            const written = field ? item.written[field.id] : undefined;
             return {
               project: { id: p.id },
-              fieldValueByName: option ? { name: option.name } : null,
+              fieldValueByName: option
+                ? {
+                    name: option.name,
+                    updatedAt: written?.at,
+                    creator: written?.writer ? { login: bare(written.writer) } : null,
+                  }
+                : null,
             };
           }),
       },
     };
   }
+}
+
+const EVENT_TYPES: Record<FakeIssueEvent["kind"], string> = {
+  labeled: "LabeledEvent",
+  unlabeled: "UnlabeledEvent",
+  issue_type: "IssueTypeAddedEvent",
+  renamed: "RenamedTitleEvent",
+  closed: "ClosedEvent",
+  reopened: "ReopenedEvent",
+  parent_added: "ParentIssueAddedEvent",
+  parent_removed: "ParentIssueRemovedEvent",
+  blocked_by_added: "BlockedByAddedEvent",
+  blocked_by_removed: "BlockedByRemovedEvent",
+  project_status: "ProjectV2ItemStatusChangedEvent",
+};
+
+/** The first 50 edits, as `userContentEdits(first: 50)` answers them. */
+function listed(edits: readonly { editor: string | null; at: string }[]) {
+  return {
+    totalCount: edits.length,
+    nodes: edits.slice(0, 50).map((e) => ({
+      editedAt: e.at,
+      editor: e.editor ? { login: bare(e.editor) } : null,
+    })),
+  };
+}
+
+function sortUpdated(items: { updated_at: string }[], query: URLSearchParams): void {
+  const sign = query.get("direction") === "asc" ? 1 : -1;
+  items.sort((a, b) => sign * (Date.parse(a.updated_at) - Date.parse(b.updated_at)));
+}
+
+/** A page of a list, with the `Link` to the next. */
+function paged(
+  all: unknown[],
+  query: URLSearchParams,
+  path: string,
+): { body: unknown[]; link?: string } {
+  const perPage = Math.min(Number(query.get("per_page") ?? 30), 100);
+  const page = Number(query.get("page") ?? 1);
+  const body = all.slice((page - 1) * perPage, page * perPage);
+  if (page * perPage >= all.length) return { body };
+  const next = new URLSearchParams(query);
+  next.set("page", String(page + 1));
+  return { body, link: `<https://api.github.test/repos/${path}?${next}>; rel="next"` };
 }
 
 /** GraphQL names a bot by its slug, without REST's `[bot]`. */

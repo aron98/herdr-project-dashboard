@@ -56,3 +56,11 @@ For the issue sync (spec §14), `issues.ts` adds:
   name (issue types, issue details with who set what, organizations'
   projects and their `Status` field), with errors in `errors` as GitHub
   does; `issues.project(org, number, field, options)` makes a project.
+- **what people do on GitHub:** `issues.edit(repo, number, login, { … })`
+  changes an issue as `login` with the timeline events and body edits GitHub
+  records (title, body, labels, type, state, parent, blockers);
+  `issues.comment` and `issues.editComment` write comments;
+  `issues.setItem(project, issue, field, option, login)` moves a project
+  item; `issues.remove(repo, number, to?)` deletes an issue or transfers it.
+- **Conditional requests:** every `GET` has an `ETag`, and `If-None-Match`
+  answers 304 when nothing changed (`notModified` counts them).

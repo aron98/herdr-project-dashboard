@@ -13,6 +13,7 @@
  * token, anywhere.
  */
 import { createPrivateKey, type KeyObject, sign } from "node:crypto";
+import type { RateLimits } from "./limits.ts";
 import { type GitHubRepo, repoName } from "./remote.ts";
 
 /** GitHub's REST API. */
@@ -97,6 +98,13 @@ export function describePermission(permission: Pick<Permission, "label" | "level
   return `${permission.label} (${permission.level === "write" ? "read and write" : "read"})`;
 }
 
+/** A page of a list (`requestPage`). */
+export interface Page<T> {
+  body: T;
+  next: string | undefined;
+  etag: string | undefined;
+}
+
 /** An answer of GitHub's that isn't a success, or no answer. */
 export class GitHubError extends Error {
   constructor(
@@ -137,6 +145,8 @@ export interface GitHubAppOptions {
   apiUrl?: string;
   fetch?: typeof fetch;
   now?: () => Date;
+  /** Where the budget its answers tell of is kept (§8.5, §14.6). */
+  limits?: RateLimits;
 }
 
 /** Reads a PEM private key; throws with a plain message when it isn't one. */
@@ -157,6 +167,7 @@ export class GitHubApp {
   private readonly apiUrl: string;
   private readonly fetcher: typeof fetch;
   private readonly now: () => Date;
+  private readonly limits: RateLimits | undefined;
   /** Installations by `owner/name`, lower case, with when they were looked up. */
   private readonly installations = new Map<string, { at: number; found: Promise<Installation> }>();
   /** The engine's own tokens, by installation. */
@@ -171,6 +182,27 @@ export class GitHubApp {
     this.apiUrl = (options.apiUrl ?? GITHUB_API).replace(/\/+$/, "");
     this.fetcher = options.fetch ?? fetch;
     this.now = options.now ?? (() => new Date());
+    this.limits = options.limits;
+  }
+
+  /**
+   * An answer to a call with the engine's own token for `repo`: what it says
+   * of the budget is kept, also when it is a refusal.
+   */
+  private async counted<T>(
+    repo: GitHubRepo,
+    response: Response,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    this.limits?.note(repo.owner, response.headers);
+    try {
+      return await read();
+    } catch (error) {
+      if (error instanceof GitHubError && error.waitUntil !== undefined) {
+        this.limits?.wait(repo.owner, error.waitUntil);
+      }
+      throw error;
+    }
   }
 
   /**
@@ -349,7 +381,12 @@ export class GitHubApp {
     body?: unknown,
   ): Promise<T> {
     const token = await this.token(repo);
-    return this.requestAs<T>(token, method, path, body);
+    const response = await this.call(method, path, token, body, "token");
+    return this.counted(
+      repo,
+      response,
+      async () => (await this.answer(response, `${method} ${path}`)) as T,
+    );
   }
 
   /**
@@ -383,13 +420,15 @@ export class GitHubApp {
    * A GraphQL call on `repo`'s installation (`POST /graphql`), with the
    * engine's own token or `token`. Answers `data`; errors throw a
    * {@link GitHubError} with GitHub's messages (404 for `NOT_FOUND`, 403 for
-   * `FORBIDDEN`, otherwise 422).
+   * `FORBIDDEN`, otherwise 422). With `missing`, what GitHub doesn't find is
+   * `null` in `data` instead of an error.
    */
   async graphql<T = Record<string, unknown>>(
     repo: GitHubRepo,
     query: string,
     variables: Record<string, unknown> = {},
     token?: string,
+    options: { missing?: boolean } = {},
   ): Promise<T> {
     const response = await this.call(
       "POST",
@@ -398,10 +437,18 @@ export class GitHubApp {
       { query, variables },
       "token",
     );
+    const read = () => this.graphqlAnswer<T>(response, options.missing === true);
+    // The person's token has a budget of its own.
+    return token === undefined ? this.counted(repo, response, read) : read();
+  }
+
+  private async graphqlAnswer<T>(response: Response, missing: boolean): Promise<T> {
     const body = (await this.answer(response, "POST /graphql")) as {
       data?: (T & { rateLimit?: { resetAt?: string } }) | null;
       errors?: { message?: string; type?: string }[];
     };
+    const found = missing && body.data != null;
+    if (found && (body.errors ?? []).every((e) => e.type === "NOT_FOUND")) return body.data as T;
     if (body.errors !== undefined && body.errors.length > 0) {
       const message = body.errors.map((e) => e.message ?? e.type ?? "error").join("; ");
       if (body.errors.some((e) => e.type === "RATE_LIMITED")) {
@@ -425,17 +472,41 @@ export class GitHubApp {
 
   /**
    * {@link request}, also answering the next page's path from the `Link`
-   * header, for GitHub's paged lists.
+   * header, for GitHub's paged lists. With the `etag` of an earlier answer
+   * it is a conditional request: `body` is `undefined` when nothing changed
+   * since, which costs nothing from the budget (§14.6).
    */
+  async requestPage<T = unknown>(repo: GitHubRepo, path: string): Promise<Page<T>>;
   async requestPage<T = unknown>(
     repo: GitHubRepo,
     path: string,
-  ): Promise<{ body: T; next: string | undefined }> {
+    etag: string | undefined,
+  ): Promise<Page<T | undefined>>;
+  async requestPage<T = unknown>(
+    repo: GitHubRepo,
+    path: string,
+    etag?: string,
+  ): Promise<Page<T | undefined>> {
     const token = await this.token(repo);
-    const response = await this.call("GET", path, token, undefined, "token");
+    const response = await this.call(
+      "GET",
+      path,
+      token,
+      undefined,
+      "token",
+      etag !== undefined ? { "if-none-match": etag } : {},
+    );
+    if (etag !== undefined && response.status === 304) {
+      this.limits?.note(repo.owner, response.headers);
+      return { body: undefined, next: undefined, etag };
+    }
     const next = nextPage(response.headers.get("link"), this.apiUrl);
-    const body = (await this.answer(response, `GET ${path}`)) as T;
-    return { body, next };
+    const body = await this.counted(
+      repo,
+      response,
+      async () => (await this.answer(response, `GET ${path}`)) as T,
+    );
+    return { body, next, etag: response.headers.get("etag") ?? undefined };
   }
 
   private async call(
@@ -444,6 +515,7 @@ export class GitHubApp {
     credential: string,
     body?: unknown,
     scheme: "Bearer" | "token" = "Bearer",
+    headers: Record<string, string> = {},
   ): Promise<Response> {
     try {
       return await this.fetcher(`${this.apiUrl}${path}`, {
@@ -454,6 +526,7 @@ export class GitHubApp {
           "x-github-api-version": "2022-11-28",
           "user-agent": "herdr-board",
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
+          ...headers,
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -483,7 +556,10 @@ export class GitHubApp {
     }
     if (
       (response.status === 403 || response.status === 429) &&
-      (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after"))
+      (response.headers.get("x-ratelimit-remaining") === "0" ||
+        response.headers.has("retry-after") ||
+        // A secondary limit may come without either: wait a minute then.
+        /secondary rate limit/i.test(said))
     ) {
       throw new GitHubError(
         `GitHub's rate limit while ${doing}: ${said}`,
