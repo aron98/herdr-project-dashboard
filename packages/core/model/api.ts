@@ -104,12 +104,14 @@ export type ChangeBatch = z.infer<typeof ChangeBatchSchema>;
 
 /**
  * The first message on the change feed's WebSocket (§13.2): the human token,
- * and the cursor to resume from (absent, null or empty: from now). Other
- * fields are ignored.
+ * the cursor to resume from (absent, null or empty: from now) and the
+ * client's contract (§4.6). Other fields are ignored.
  */
 export const FeedHelloSchema = z.object({
   token: z.string().min(1),
   since: z.string().nullable().optional(),
+  /** The client's contract (§4.6); absent: 1. */
+  contract: z.int().optional(),
 });
 export type FeedHello = z.infer<typeof FeedHelloSchema>;
 
@@ -124,6 +126,8 @@ const TerminalCellsSchema = z.int().min(1).max(1000);
  */
 export const AttachHelloSchema = z.object({
   token: z.string().min(1),
+  /** The client's contract (§4.6); absent: 1. */
+  contract: z.int().optional(),
   cols: TerminalCellsSchema.optional(),
   rows: TerminalCellsSchema.optional(),
 });
@@ -221,6 +225,12 @@ export const NODE_REACHABILITIES = ["unknown", "checked"] as const;
 export const HealthSchema = z.strictObject({
   status: z.enum(HEALTH_STATUSES),
   version: z.string().min(1),
+  /**
+   * The API contract the engine speaks and the oldest it still serves
+   * (§4.6). Older engines leave them out: they speak contract 1 only.
+   */
+  contract: z.int().positive().optional(),
+  min_contract: z.int().positive().optional(),
   started_at: DateTimeSchema,
   /**
    * Whether nodes have been checked: `unknown` until the first check (and

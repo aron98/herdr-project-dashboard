@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type AttachReady, WS_MAX_MESSAGE } from "@herdr-board/core";
+import { type AttachReady, BOARD_CONTRACT, WS_MAX_MESSAGE } from "@herdr-board/core";
 import {
   ATTACH_CLOSE,
   ATTACH_MAX_MESSAGE,
@@ -170,7 +170,7 @@ describe("AttachClient", () => {
     const socket = last();
     expect(socket.binaryType).toBe("arraybuffer");
     socket.open();
-    expect(socket.texts).toEqual([{ cols: 100, rows: 30 }]);
+    expect(socket.texts).toEqual([{ cols: 100, rows: 30, contract: BOARD_CONTRACT }]);
 
     socket.attached();
     expect(attached).toEqual([READY]);
@@ -227,7 +227,7 @@ describe("AttachClient", () => {
     client.resize(120, 40);
     expect(socket.typed).toEqual(["yes\r"]);
     expect(socket.texts).toEqual([
-      { cols: 100, rows: 30 },
+      { cols: 100, rows: 30, contract: BOARD_CONTRACT },
       { type: "resize", cols: 120, rows: 40 },
     ]);
   });
@@ -241,7 +241,7 @@ describe("AttachClient", () => {
     client.resize(70, 22);
     fire();
     last().open();
-    expect(last().texts).toEqual([{ cols: 70, rows: 22 }]);
+    expect(last().texts).toEqual([{ cols: 70, rows: 22, contract: BOARD_CONTRACT }]);
   });
 
   test("a drop attaches again with backoff, and the history comes again", () => {

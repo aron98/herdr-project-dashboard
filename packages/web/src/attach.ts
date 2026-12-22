@@ -16,6 +16,7 @@
  * attaches and drops at once isn't asked again every second.
  */
 import type { AttachReady } from "@herdr-board/core";
+import { BOARD_CONTRACT } from "@herdr-board/core/version";
 import { backoff, CLOSE_POLICY, STABLE_MS } from "./feed.ts";
 
 /**
@@ -208,8 +209,9 @@ export class AttachClient {
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     socket.onopen = () => {
-      // The session cookie went with the upgrade: no token, just the size.
-      socket.send(JSON.stringify(this.size));
+      // The session cookie went with the upgrade: no token, just the size
+      // and the page's contract (§4.6).
+      socket.send(JSON.stringify({ ...this.size, contract: BOARD_CONTRACT }));
     };
     socket.onmessage = (event) => {
       if (this.socket !== socket) return;

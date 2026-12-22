@@ -16,22 +16,27 @@ import {
   detectLimit,
   isRunInProgress,
   LIMIT_READ_LINES,
+  latestDecision,
+  latestFixRequest,
   latestImplementationRun,
+  latestReview,
   type Project,
   type Run,
   resolveProfile,
   reviewProfile,
+  reworkNeeded,
   type Ticket,
 } from "@herdr-board/core";
 import { canTakeRuns, type NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec } from "../nodes/topology.ts";
 import type { NodeRuntime, TerminalAddress } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { effectiveSettings } from "../views/settings.ts";
 import { type AccountRouting, routeRun } from "./accounts.ts";
 import { killAgent } from "./actions.ts";
 import { capacityFor } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
-import { startReviewRun } from "./review.ts";
+import { reviewSince, startReviewRun } from "./review.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 export interface LimitCheckOptions {
@@ -126,6 +131,12 @@ export async function checkLimit(
  * A cancel makes it `cancelled`; for an implementation run, a restart starts
  * a later run and a take over moves the ticket out of its `active` state;
  * a review run's hand-off goes once its ticket leaves the review state.
+ * A hand-off dropped so stays dropped when the ticket comes back for new
+ * work: a rework run asked for since (a rejected review, requested changes
+ * or the pull request's fix request, §8.3–§8.5) starts as one, not as a
+ * hand-off that keeps the old run's grant (§7.12), and a review run that
+ * started before the ticket entered its review state again is not resumed
+ * at its old commit.
  */
 export function waitsForHandoff(store: Store, project: Project, run: Run): boolean {
   if (run.state !== "stopped" || run.limit === undefined || run.handed_off_to !== undefined) {
@@ -140,11 +151,30 @@ export function waitsForHandoff(store: Store, project: Project, run: Run): boole
   if (run.kind === "implement") {
     if (latestImplementationRun(runs)?.id !== run.id) return false;
     const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
-    return category === "active";
+    return category === "active" && !reworkAsked(store, project, ticket, runs);
   }
   if (reviewProfile(project.workflow, ticket.status) === undefined) return false;
+  if (Date.parse(run.started_at) < Date.parse(reviewSince(store, project, ticket))) return false;
   return !runs.some(
     (r) => r.id !== run.id && Date.parse(r.started_at) >= Date.parse(run.started_at),
+  );
+}
+
+/** Whether a rework run was asked for since the ticket's latest implementation run started (§8.3–§8.5). */
+function reworkAsked(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  runs: readonly Run[],
+): boolean {
+  return reworkNeeded(
+    ticket,
+    project.workflow,
+    runs,
+    latestReview(store.reviews(project.slug), ticket.key),
+    effectiveSettings(store, project).maxRounds,
+    latestDecision(store.decisions(project.slug), ticket.key),
+    latestFixRequest(store.fixRequests(project.slug), ticket.key),
   );
 }
 

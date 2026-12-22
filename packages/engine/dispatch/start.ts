@@ -11,9 +11,11 @@ import {
   grantedPermissions,
   isRunInProgress,
   latestDecision,
+  latestFixRequest,
   latestReview,
   type Project,
   type PromptContext,
+  pendingFix,
   permissionWait,
   type ResolvedProfile,
   type Run,
@@ -482,8 +484,9 @@ export function deliver(
 
 /**
  * What the task prompt needs (§7.7): the ticket, the rejected review a
- * rework run fixes, and the person's comment from "Request changes" (§8.4)
- * when it is the latest word on the ticket.
+ * rework run fixes, the person's comment from "Request changes" (§8.4)
+ * when it is the latest word on the ticket, and the pull request's fix
+ * request (§8.5) while it is.
  */
 function promptContext(
   store: Store,
@@ -492,21 +495,25 @@ function promptContext(
   handoff: Run | undefined,
 ): PromptContext {
   const latest = latestReview(store.reviews(project.slug), ticket.key);
-  const comment = requestedChanges(
+  const decision = latestDecision(store.decisions(project.slug), ticket.key);
+  const comment = requestedChanges(ticket.key, latest, decision, store.runs());
+  const fix = pendingFix(
     ticket.key,
     latest,
-    latestDecision(store.decisions(project.slug), ticket.key),
-    store.runs(),
+    decision,
+    latestFixRequest(store.fixRequests(project.slug), ticket.key),
   );
   return {
     kind: "implement",
     ticket: { key: ticket.key, title: ticket.title },
     project: { name: project.name },
-    ...(latest && latest.verdict === "reject"
+    // A fix run answers the pull request, not an earlier review (§8.5).
+    ...(latest && latest.verdict === "reject" && !fix
       ? { review: { round: latest.round, findings: latest.findings, criteria: latest.criteria } }
       : {}),
     ...(comment ? { comment } : {}),
     ...(handoff !== undefined ? { handoff: handoffOf(handoff) } : {}),
+    ...(fix ? { fix } : {}),
   };
 }
 

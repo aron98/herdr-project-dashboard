@@ -402,6 +402,113 @@ describe("hand-offs of review and planning runs (§7.11)", () => {
     expect(task).toContain("Review the work afresh");
   });
 
+  /** The pull request's fix request of DASH-1, made now (§8.5). */
+  const addFix = () =>
+    store.addFixRequest(
+      "dash",
+      "DASH-1",
+      (number) => ({
+        ticket: "DASH-1",
+        number,
+        reason: "conflict",
+        pr: "https://github.com/example/dash/pull/1",
+        head: "board/DASH-1@9e8d7b6",
+        base: "main@3f2c1a0",
+        checks: [],
+        at: clock.toISOString(),
+      }),
+      "system",
+    );
+  const moveTo = (status: string) =>
+    store.updateTicket(
+      "dash",
+      "DASH-1",
+      (t) => ({ ...t, status, updated: clock.toISOString() }),
+      "human",
+    );
+  const later = (minutes: number) => {
+    clock = new Date(clock.getTime() + minutes * 60_000);
+  };
+  const pending = () => pendingHandoffs(store, store.project("dash") as never).map((r) => r.id);
+
+  test("the hand-off of a fix run carries the fix request, the note and the ticket's sets (§7.12, §8.5)", async () => {
+    await open(
+      { "DASH-1": ["permissions:", "  - { set: registries, by: human }"] },
+      GlobalConfigSchema.parse({
+        ...POOL,
+        permissions: { registries: { description: "Install", network: ["registry.npmjs.org"] } },
+      }),
+      '[permissions]\napproved = ["registries"]\n',
+    );
+    const e = await engine();
+    const [first] = await e.dispatcher.pass();
+    await store.updateRun(first?.run.id as string, (r) => ({
+      ...r,
+      state: "submitted",
+      submitted_at: clock.toISOString(),
+      ended_at: clock.toISOString(),
+    }));
+    later(1);
+    await addFix();
+    later(1);
+    const [rework] = await e.dispatcher.pass();
+    const old = rework?.run as Run;
+    expect(old).toMatchObject({ kind: "implement", account: "company", state: "working" });
+    expect(old.permissions?.sets).toEqual(["default", "registries"]);
+
+    await rests(e, old, LIMIT);
+    const [next] = await e.dispatcher.pass();
+    expect(next?.run).toMatchObject({ account: "personal", handed_off_from: old.id });
+    expect(next?.run.permissions).toEqual(old.permissions as never);
+    const task = e.runtime.callsOf("start").at(-1)?.argv.at(-1) ?? "";
+    for (const text of [task, briefOf(e)]) {
+      expect(text).toContain("## Hand-off");
+      expect(text).toContain("## Fix requested by the pull request");
+      expect(text).toContain("onto `origin/main`");
+    }
+  });
+
+  test("a fix request after a dropped hand-off starts a rework run, not the hand-off", async () => {
+    await open({ "DASH-1": [] });
+    const e = await engine();
+    const [first] = await e.dispatcher.pass();
+    const old = first?.run as Run;
+    await rests(e, old, LIMIT);
+    expect(pending()).toEqual([old.id]);
+    // The person takes over; later the pull request asks for a fix.
+    await moveTo("human_review");
+    expect(pending()).toEqual([]);
+    later(1);
+    await addFix();
+    await moveTo("in_progress");
+    expect(pending()).toEqual([]);
+    later(1);
+    const [rework] = await e.dispatcher.pass();
+    expect(rework?.run).toMatchObject({ kind: "implement", account: "personal" });
+    expect(rework?.run.handed_off_from).toBe(undefined);
+    const task = e.runtime.callsOf("start").at(-1)?.argv.at(-1) ?? "";
+    expect(task).toContain("## Fix requested by the pull request");
+    expect(task).not.toContain("## Hand-off");
+  });
+
+  test("a ticket back in review is reviewed anew, not by an old review's hand-off", async () => {
+    await open({ "DASH-1": ["status: agent_review"] });
+    const e = await engine();
+    const [review] = await e.dispatcher.pass();
+    const old = review?.run as Run;
+    await rests(e, old, LIMIT);
+    expect(pending()).toEqual([old.id]);
+    later(1);
+    await moveTo("human_review");
+    later(1);
+    await moveTo("agent_review");
+    expect(pending()).toEqual([]);
+    later(1);
+    const [next] = await e.dispatcher.pass();
+    expect(next?.run).toMatchObject({ kind: "review", ticket: "DASH-1", account: "personal" });
+    expect(next?.run.handed_off_from).toBe(undefined);
+  });
+
   test("a planning run plans the same request on the next account", async () => {
     await open({});
     const e = await engine();

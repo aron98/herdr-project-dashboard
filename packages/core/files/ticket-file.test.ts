@@ -19,7 +19,7 @@ not_before: 2026-12-05 # optional
 due: 2026-12-20        # optional
 schedule: weekly-deps  # set when a schedule created it
 discovered_from: DASH-39  # set when an agent discovered it
-external: null         # reserved: { adapter: github, id: 123, url: … } (§14)
+external: null         # set by the issue sync: { adapter: github, repo: …, number: 123, url: … } (§14)
 created: 2026-11-29T16:40:00Z
 updated: 2026-11-29T17:02:11Z
 ---

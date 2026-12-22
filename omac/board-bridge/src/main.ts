@@ -3,12 +3,18 @@
  * `board-bridge`, compiled into one binary (`install/install.sh`):
  *
  *   board-bridge sidecar     the sidecar omac starts outside the sandbox (omac.yaml)
+ *   board-bridge --version   `<version> contract <n>` (spec §4.6)
  *   board-bridge <board …>   the in-sandbox board commands (scripts/board)
  */
 import { runClient } from "./client.ts";
 import { BridgeError, startSidecar } from "./sidecar.ts";
+import { bridgeVersionLine } from "./version.ts";
 
 async function main(argv: readonly string[]): Promise<number> {
+  if (argv[0] === "--version" && argv.length === 1) {
+    console.log(bridgeVersionLine());
+    return 0;
+  }
   if (argv[0] === "sidecar") {
     try {
       await startSidecar(process.env);

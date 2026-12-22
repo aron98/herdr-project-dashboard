@@ -52,6 +52,15 @@ describe("buildWebBundle", () => {
     );
   });
 
+  test("the app's script uses no eval: the Content-Security-Policy refuses it (§3.4)", () => {
+    // zod probes `new Function("")` when it parses; the web board imports the
+    // core's zod-free subpaths (`@herdr-board/core/version`, …), never its root.
+    const main = Object.keys(bundle.files).find((p) => /^assets\/main-[a-z0-9]+\.js$/.test(p));
+    const app = bundle.files[main as string]?.body ?? "";
+    expect(app).not.toMatch(/\bFunction\(|\beval\(/);
+    expect(app).not.toContain("$ZodObject");
+  });
+
   test("the terminal view (xterm.js) is a chunk of its own, which the app loads when needed", () => {
     const chunk = terminalChunk();
     expect(bundle.files[chunk]?.body).toContain("xterm-helper-textarea");

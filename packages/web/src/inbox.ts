@@ -25,6 +25,7 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   state_removed: "⇄",
   integration_failed: "⚠",
   pr_closed: "⊗",
+  pr_blocked: "⧖",
   pr_failed: "↯",
   pr_merged: "⇲",
   review_exhausted: "↻",
@@ -44,6 +45,7 @@ const WHY: Readonly<Record<InboxKind, string>> = {
   state_removed: "its state left the workflow",
   integration_failed: "didn't integrate cleanly",
   pr_closed: "its pull request was closed without merging",
+  pr_blocked: "its pull request can't merge",
   pr_failed: "a step on its pull request failed",
   pr_merged: "its pull request was merged, but the ticket is cancelled",
   review_exhausted: "the review rounds ran out",
@@ -71,6 +73,7 @@ export const NOTIFY_KINDS: readonly InboxKind[] = [
   "due",
   "pr_closed",
   "accounts_exhausted",
+  "pr_blocked",
 ];
 
 export function isDismissible(kind: InboxKind): boolean {
@@ -123,7 +126,8 @@ export function ticketTab(kind: InboxKind): TicketTab {
     kind === "human_review" ||
     kind === "review_exhausted" ||
     kind === "integration_failed" ||
-    kind === "pr_closed"
+    kind === "pr_closed" ||
+    kind === "pr_blocked"
   ) {
     return "review";
   }
@@ -173,6 +177,7 @@ export function noticeFor(item: InboxEntry): Notice {
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
     accounts_exhausted: `No account of the pool is free: ${item.reason ?? "runs wait"}`,
+    pr_blocked: `${who}: its pull request can't merge`,
   };
   return {
     id: item.id,

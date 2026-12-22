@@ -302,6 +302,35 @@ describe("readiness", () => {
     expect(result.warnings[0]).toContain(`version 0.0.1-old, the engine ${ENGINE_VERSION}`);
   });
 
+  test("a board of a contract the engine doesn't serve is a problem (§4.6)", async () => {
+    const engine = { version: "9.1.0", contract: 3, min_contract: 2 };
+    const answering = (line: string) =>
+      runtimeOnHomes().onExec(() => ({ code: 0, stdout: `board_version=${line}\nclock=0\n` }));
+    const old = await checkReadiness(answering("9.0.0 contract 1"), workers.node("server"), {
+      contract: engine,
+    });
+    expect(old.ready).toBe(false);
+    expect(old.board_version).toBe("9.0.0");
+    expect(old.problems[0]).toContain("board on server is version 9.0.0 (contract 1), older");
+    expect(old.problems[0]).toContain("board nodes setup --on <its ssh host>");
+    // A board from before the contract prints only its version: contract 1.
+    const bare = await checkReadiness(answering("0.12.0"), workers.node("server"), {
+      contract: engine,
+    });
+    expect(bare.ready).toBe(false);
+    const newer = await checkReadiness(answering("9.2.0 contract 4"), workers.node("self"), {
+      contract: engine,
+    });
+    expect(newer.problems[0]).toContain("newer than the engine 9.1.0 serves (contract 2–3)");
+    expect(newer.problems[0]).toContain("on the control machine");
+    // Another version within the range stays a warning.
+    const within = await checkReadiness(answering("9.0.5 contract 2"), workers.node("server"), {
+      contract: engine,
+    });
+    expect(within).toMatchObject({ ready: true, board_version: "9.0.5" });
+    expect(within.warnings[0]).toContain("version 9.0.5, the engine 9.1.0");
+  });
+
   test("a check that fails is a problem: nobody could look", async () => {
     const runtime = runtimeOnHomes().onExec(() => ({ code: 127, stderr: "sh: not found" }));
     const result = await checkReadiness(runtime, workers.node("server"));

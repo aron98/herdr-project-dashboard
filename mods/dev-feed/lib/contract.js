@@ -77,6 +77,7 @@
 /**
  * @typedef {object} AttachHello
  * @property {string} token
+ * @property {number} [contract]
  * @property {number} [cols]
  * @property {number} [rows]
  */
@@ -95,6 +96,19 @@
  * @property {Id} project
  * @property {Array<Column>} columns
  * @property {Array<Lane>} lanes
+ */
+
+/**
+ * @typedef {object} BoardBase
+ * @property {string} title
+ * @property {string} body
+ * @property {TicketType} type
+ * @property {Array<string>} labels
+ * @property {Priority} priority
+ * @property {Risk | null} risk
+ * @property {Id} status
+ * @property {TicketKey | null} parent
+ * @property {Array<TicketKey>} depends_on
  */
 
 /**
@@ -163,6 +177,14 @@
  * @property {string} name
  * @property {StateCategory} category
  * @property {boolean} collapsed
+ */
+
+/**
+ * @typedef {object} ContractMismatchDetails
+ * @property {number} client_contract
+ * @property {number} contract
+ * @property {number} min_contract
+ * @property {string} version
  */
 
 /**
@@ -270,7 +292,8 @@
 /**
  * @typedef {object} ExternalRef
  * @property {string} adapter
- * @property {string | number} id
+ * @property {RepoName} repo
+ * @property {number} number
  * @property {string} [url]
  */
 
@@ -278,6 +301,7 @@
  * @typedef {object} FeedHello
  * @property {string} token
  * @property {string | null} [since]
+ * @property {number} [contract]
  */
 
 /**
@@ -287,6 +311,31 @@
  * @property {number} [line]
  * @property {NonBlankString} title
  * @property {string} [detail]
+ */
+
+/**
+ * @typedef {object} FixCheck
+ * @property {NonBlankString} name
+ * @property {string} conclusion
+ * @property {string} [url]
+ * @property {string} [output]
+ * @property {string} [log]
+ */
+
+/**
+ * @typedef {"checks" | "conflict"} FixReason
+ */
+
+/**
+ * @typedef {object} FixRequest
+ * @property {TicketKey} ticket
+ * @property {number} number
+ * @property {FixReason} reason
+ * @property {string} pr
+ * @property {string} head
+ * @property {string} base
+ * @property {Array<FixCheck>} checks
+ * @property {DateTime} at
  */
 
 /**
@@ -302,6 +351,30 @@
  * @property {string} private_key_file
  * @property {string} [person_token_file]
  * @property {Duration} [poll_interval]
+ */
+
+/**
+ * @typedef {string} GitHubLogin
+ */
+
+/**
+ * @typedef {object} GitHubOnly
+ * @property {"parent" | "blocked_by"} relation
+ * @property {number} issue
+ * @property {string} reason
+ */
+
+/**
+ * @typedef {object} GitHubSide
+ * @property {string} [title]
+ * @property {string} [body]
+ * @property {Array<string>} [labels]
+ * @property {Array<string>} [type]
+ * @property {Array<string>} [priority]
+ * @property {Array<string>} [risk]
+ * @property {Array<string>} [status]
+ * @property {number | null} [parent]
+ * @property {Array<number>} [depends_on]
  */
 
 /**
@@ -332,13 +405,15 @@
  */
 
 /**
- * @typedef {"deps_done" | "not_before_passed" | "capacity" | "has_submission" | "review_passed" | "review_failed" | "review_exhausted" | "low_risk" | "not_low_risk" | "auto_done_allowed" | "not_auto_done_allowed" | "agent_allowed" | "integrated" | "pr_merged" | "pr_closed"} Guard
+ * @typedef {"deps_done" | "not_before_passed" | "capacity" | "has_submission" | "review_passed" | "review_failed" | "review_exhausted" | "low_risk" | "not_low_risk" | "auto_done_allowed" | "not_auto_done_allowed" | "agent_allowed" | "integrated" | "pr_merged" | "pr_closed" | "pr_fix_needed" | "pr_fix_exhausted"} Guard
  */
 
 /**
  * @typedef {object} Health
  * @property {"ok" | "degraded"} status
  * @property {string} version
+ * @property {number} [contract]
+ * @property {number} [min_contract]
  * @property {DateTime} started_at
  * @property {"unknown" | "checked"} node_reachability
  * @property {DateTime | null} nodes_checked_at
@@ -385,7 +460,7 @@
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "accounts_exhausted"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "accounts_exhausted"} InboxKind
  */
 
 /**
@@ -400,7 +475,7 @@
  */
 
 /**
- * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped"} InboxNoticeKind
+ * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped"} InboxNoticeKind
  */
 
 /**
@@ -443,6 +518,12 @@
 
 /**
  * @typedef {"squash" | "merge" | "rebase"} MergeMethod
+ */
+
+/**
+ * @typedef {object} MissingIssue
+ * @property {TicketKey} ticket
+ * @property {number} issue
  */
 
 /**
@@ -543,6 +624,7 @@
  * @property {string} [mergeable]
  * @property {string} [merge_state]
  * @property {string | null} [checks]
+ * @property {{ reason: "checks" | "conflict"; checks?: Array<string>; head: string } | null} [blocked]
  * @property {string} [polled_at]
  */
 
@@ -566,9 +648,10 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
+ * @property {SyncConfig} [sync]
  * @property {ProjectPermissions} [permissions]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
@@ -590,9 +673,10 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
+ * @property {SyncConfig} [sync]
  * @property {ProjectPermissions} [permissions]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
@@ -640,6 +724,17 @@
 
 /**
  * @typedef {"blocked" | "needs_you" | "working" | "idle"} PulseState
+ */
+
+/**
+ * @typedef {object} RefusedMatch
+ * @property {TicketKey} ticket
+ * @property {Array<number>} issues
+ * @property {string} reason
+ */
+
+/**
+ * @typedef {string} RepoName
  */
 
 /**
@@ -832,6 +927,29 @@
  */
 
 /**
+ * @typedef {object} SyncConfig
+ * @property {"github"} [forge]
+ * @property {RepoName} [repo]
+ * @property {"two_way" | "export"} [direction]
+ * @property {"label" | "project" | "none"} [status]
+ * @property {string} [project]
+ * @property {Array<GitHubLogin>} [people]
+ * @property {boolean} [comments]
+ * @property {boolean} [export_closed]
+ */
+
+/**
+ * @typedef {object} SyncRecord
+ * @property {1} version
+ * @property {RepoName} repo
+ * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number>; exported?: Array<TicketKey> }} link
+ * @property {DateTime | null} cursor
+ * @property {Partial<Record<TicketKey, TicketBase>>} tickets
+ * @property {Array<RefusedMatch>} refused
+ * @property {Array<MissingIssue>} [missing]
+ */
+
+/**
  * @typedef {"argv" | "send"} TaskDelivery
  */
 
@@ -856,6 +974,21 @@
  * @property {DateTime} created
  * @property {DateTime} updated
  * @property {string} body
+ */
+
+/**
+ * @typedef {object} TicketBase
+ * @property {number} issue
+ * @property {DateTime | null} updated_at
+ * @property {DateTime} synced_at
+ * @property {BoardBase} board
+ * @property {GitHubSide} github
+ * @property {Array<string>} left
+ * @property {Array<string>} conflicts
+ * @property {Array<GitHubOnly>} github_only
+ * @property {Array<string>} outside
+ * @property {boolean} [worked_out]
+ * @property {Array<"parent" | "depends_on">} [pending]
  */
 
 /**
@@ -976,7 +1109,9 @@ export const BLOCKING_SEVERITIES = deepFreeze([
   "major"
 ]);
 export const BOARD_CONFIG_DIR = "~/.config/herdr-board";
+export const BOARD_CONTRACT = 1;
 export const BOARD_HOME_DIR = "~/.herdr-board";
+export const BOARD_MIN_CONTRACT = 1;
 export const BUILTIN_AGENT_PROFILES = deepFreeze({
   "implementer": {
     "argv": [
@@ -1056,13 +1191,16 @@ export const CONFIG_DEFAULTS = deepFreeze({
   },
   "integrate": {
     "mode": "pr",
-    "merge_method": "squash"
+    "merge_method": "squash",
+    "max_fix_runs": 2
   },
   "keep_worktrees": "7d",
   "cleanup": {
     "terminals": "at_close"
   }
 });
+export const CONTRACT_HEADER = "Board-Contract";
+export const CONTRACT_MISMATCH = "contract_mismatch";
 export const CROSS_SECTION = deepFreeze({
   "sections": [
     "states",
@@ -1082,6 +1220,7 @@ export const DECISION_CATEGORIES = deepFreeze({
 export const DEFAULT_ACCOUNT_LIMITS = deepFreeze([
   "5h"
 ]);
+export const DEFAULT_CLIENT_CONTRACT = 1;
 export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "agent_blocked": 100,
   "human_review": 80,
@@ -1090,6 +1229,7 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "state_removed": 70,
   "integration_failed": 70,
   "pr_closed": 80,
+  "pr_blocked": 75,
   "pr_failed": 70,
   "pr_merged": 70,
   "accounts_exhausted": 65,
@@ -1320,6 +1460,26 @@ export const DEFAULT_WORKFLOW = deepFreeze({
       ]
     },
     {
+      "from": "merging",
+      "to": "in_progress",
+      "actor": [
+        "system"
+      ],
+      "guards": [
+        "pr_fix_needed"
+      ]
+    },
+    {
+      "from": "merging",
+      "to": "human_review",
+      "actor": [
+        "system"
+      ],
+      "guards": [
+        "pr_fix_exhausted"
+      ]
+    },
+    {
       "from": "done",
       "to": "in_progress",
       "actor": [
@@ -1393,6 +1553,11 @@ export const FINISHED_RUN_STATES = deepFreeze([
   "stopped",
   "cancelled"
 ]);
+export const FIX_REASONS = deepFreeze([
+  "checks",
+  "conflict"
+]);
+export const GITHUB_ORG_PROJECT = /^https:\/\/github\.com\/orgs\/([A-Za-z0-9-]+)\/projects\/([1-9][0-9]*)\/?$/;
 export const GIT_CONFIG_FILE = "~/.gitconfig";
 export const GIT_CREDENTIALS_FILE = "~/.git-credentials";
 export const GUARDS = deepFreeze([
@@ -1410,7 +1575,9 @@ export const GUARDS = deepFreeze([
   "agent_allowed",
   "integrated",
   "pr_merged",
-  "pr_closed"
+  "pr_closed",
+  "pr_fix_needed",
+  "pr_fix_exhausted"
 ]);
 export const HARNESSES = deepFreeze([
   "claude",
@@ -1452,6 +1619,7 @@ export const INBOX_KINDS = deepFreeze([
   "state_removed",
   "integration_failed",
   "pr_closed",
+  "pr_blocked",
   "pr_failed",
   "pr_merged",
   "due",
@@ -1497,6 +1665,7 @@ export const NOTICE_INBOX_KINDS = deepFreeze([
   "state_removed",
   "integration_failed",
   "pr_closed",
+  "pr_blocked",
   "pr_failed",
   "pr_merged",
   "schedule_skipped",
@@ -1536,6 +1705,7 @@ export const PROMPT_PLACEHOLDERS = deepFreeze([
   "review.findings",
   "human.comment",
   "handoff",
+  "pr.fix",
   "board.submit"
 ]);
 export const PR_STATES = deepFreeze([
@@ -1977,6 +2147,15 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.pr_blocked",
+    "file": "global",
+    "type": "number",
+    "default": 75,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "inbox.weights.pr_failed",
     "file": "global",
     "type": "number",
@@ -2142,6 +2321,15 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "integrate.max_fix_runs",
+    "file": "project",
+    "type": "integer",
+    "default": 2,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "cleanup.terminals",
     "file": "project",
     "type": "enum",
@@ -2159,6 +2347,90 @@ export const SETTINGS = deepFreeze([
     "file": "project",
     "type": "string[]",
     "default": [],
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.forge",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "github"
+    ],
+    "default": "github",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.repo",
+    "file": "project",
+    "type": "string",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "sync.direction",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "two_way",
+      "export"
+    ],
+    "default": "two_way",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.status",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "label",
+      "project",
+      "none"
+    ],
+    "default": "label",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.project",
+    "file": "project",
+    "type": "url",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.people",
+    "file": "project",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "sync.comments",
+    "file": "project",
+    "type": "boolean",
+    "default": true,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.export_closed",
+    "file": "project",
+    "type": "boolean",
+    "default": false,
     "takes_effect": "now",
     "editable": true,
     "elevated": false
@@ -2281,6 +2553,45 @@ export const STATE_CATEGORIES = deepFreeze([
   "done",
   "cancelled"
 ]);
+export const SYNCED_FIELDS = deepFreeze([
+  "title",
+  "body",
+  "type",
+  "labels",
+  "priority",
+  "risk",
+  "status"
+]);
+export const SYNC_DEFAULTS = deepFreeze({
+  "forge": "github",
+  "direction": "two_way",
+  "status": "label",
+  "comments": true,
+  "export_closed": false
+});
+export const SYNC_DIRECTIONS = deepFreeze([
+  "two_way",
+  "export"
+]);
+export const SYNC_FORGES = deepFreeze([
+  "github"
+]);
+export const SYNC_IMPORTS = deepFreeze([
+  "open",
+  "all",
+  "none"
+]);
+export const SYNC_LABEL_PREFIXES = deepFreeze({
+  "type": "type:",
+  "priority": "priority:",
+  "risk": "risk:",
+  "status": "status:"
+});
+export const SYNC_STATUS_MODES = deepFreeze([
+  "label",
+  "project",
+  "none"
+]);
 export const TAKES_EFFECT_TEXT = deepFreeze({
   "now": "Takes effect at once.",
   "new_runs": "For runs that start after the change; runs under way keep what they started with.",
@@ -2355,7 +2666,8 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "review_exhausted",
   "due",
   "pr_closed",
-  "accounts_exhausted"
+  "accounts_exhausted",
+  "pr_blocked"
 ]);
 export const UNKNOWN_PERMISSION_SET = "unknown permission set";
 export const VERDICTS = deepFreeze([
@@ -2375,4 +2687,5 @@ export const WORKFLOW_SECTIONS = deepFreeze([
   "transitions",
   "layout"
 ]);
+export const WS_CLOSE_CONTRACT = 4426;
 export const WS_MAX_MESSAGE = 4096;

@@ -25,3 +25,27 @@ It checks what GitHub checks:
 
 It records every request (`requests`, with `jwt`, `token:<token>` or
 `none`) and every token it issued (`tokens`, `liveTokens()`).
+
+For the pull request lifecycle (spec §8.5) it keeps pull requests with
+their reviews, comments, auto-merge and merges, and answers the engine's
+GraphQL operations (the poll, ready, auto-merge). For rework from the
+forge, `setCheckRuns(repo, number, checks)` gives a pull request its
+checks one by one (required or not, a check run or a commit status, a
+GitHub Actions job whose log `jobLogs` holds, read with `actions: read`),
+and `setMergeable(repo, number, "CONFLICTING")` a conflict with its base.
+
+For the issue sync (spec §14), `issues.ts` adds:
+
+- **issues:** `issue("owner/name", { title, body, author, labels, issue_type,
+  state, parent, blocked_by, edits })` seeds one, labels each set by the
+  author unless given as `{ label: actor }`. `GET`, `POST` and `PATCH` of
+  `/repos/:owner/:repo/issues[/:n]` (paged with a `Link` header), sub-issues
+  and blockers need the Issues permission; what the App writes is by
+  `board-app[bot]`, with the label and type events and body edits GitHub
+  records;
+- **repositories:** `private`, the owner's kind (`ownerType`) and an
+  organization's `issueTypes`;
+- **GraphQL:** `POST /graphql` answers the issue adapter's operations by
+  name (issue types, issue details with who set what, organizations'
+  projects and their `Status` field), with errors in `errors` as GitHub
+  does; `issues.project(org, number, field, options)` makes a project.

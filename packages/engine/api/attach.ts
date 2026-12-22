@@ -23,11 +23,18 @@ import {
   AttachHelloSchema,
   type AttachReady,
   type Run,
+  WS_CLOSE_CONTRACT,
 } from "@herdr-board/core";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import type { AttachSession, NodeRuntime } from "../runtime/types.ts";
 import { RuntimeError } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import {
+  contractRefusal,
+  ENGINE_CONTRACT,
+  type EngineContract,
+  helloContract,
+} from "./contract.ts";
 import { ApiError } from "./errors.ts";
 import { FEED_MAX_PAYLOAD, helloRefused, WS_CLOSE_POLICY, WS_CLOSE_TOO_BIG } from "./events.ts";
 import type { Router } from "./router.ts";
@@ -67,6 +74,8 @@ export const ATTACH_CLOSE = {
   noTerminal: 4409,
   /** The node runtime couldn't open the stream. */
   unavailable: 4503,
+  /** The client's contract is one the engine doesn't serve (§4.6). */
+  contract: WS_CLOSE_CONTRACT,
 } as const;
 
 /** One line of `runtime/attach.jsonl`. */
@@ -184,11 +193,14 @@ export interface AttachOptions {
   historyLines?: number;
   /** How many refused attaches are logged per window; {@link REFUSED_LOG_LIMIT} by default. */
   refusedLogLimit?: { count: number; windowMs: number };
+  /** The engine's version and contract range (§4.6); this build's by default. */
+  contract?: EngineContract;
 }
 
 /** The `websocket` handlers for attach sockets. */
 export function attachWebSocket(options: AttachOptions): WebSocketHandler<AttachSocket> {
   const now = () => options.now?.() ?? new Date();
+  const engineContract = options.contract ?? ENGINE_CONTRACT;
   const limit = options.refusedLogLimit ?? REFUSED_LOG_LIMIT;
   const refusals = { windowStart: Number.NEGATIVE_INFINITY, logged: 0, suppressed: 0 };
   const logRefusal = (ws: ServerWebSocket<AttachSocket>, reason: string) => {
@@ -320,6 +332,8 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
             : refused;
         return refuse(ws, WS_CLOSE_POLICY, reason);
       }
+      const mismatch = contractRefusal(helloContract(hello.contract), engineContract);
+      if (mismatch) return refuse(ws, ATTACH_CLOSE.contract, mismatch);
       ws.data.authenticated = true;
       open(ws, hello.size).catch((error: unknown) => {
         refuse(ws, ATTACH_CLOSE.unavailable, closeReason(describe(error)));
@@ -392,7 +406,7 @@ const SessionAttachHelloSchema = AttachHelloSchema.partial({ token: true });
 function parseHello(
   message: string | Buffer,
   session: boolean,
-): { token?: string; size: { cols: number; rows: number } } | string {
+): { token?: string; contract?: number; size: { cols: number; rows: number } } | string {
   const reason = 'the first message must be {"token": "…", "cols": …, "rows": …}';
   if (typeof message !== "string") return reason;
   let value: unknown;
@@ -405,6 +419,7 @@ function parseHello(
   if (!hello.success) return reason;
   return {
     ...(hello.data.token !== undefined ? { token: hello.data.token } : {}),
+    ...(hello.data.contract !== undefined ? { contract: hello.data.contract } : {}),
     size: {
       cols: hello.data.cols ?? DEFAULT_SIZE.cols,
       rows: hello.data.rows ?? DEFAULT_SIZE.rows,

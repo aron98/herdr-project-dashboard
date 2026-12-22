@@ -113,7 +113,28 @@ test("badgeText: no stale count while the engine can't be reached (§3.1)", () =
   expect(badgeText(pulse, "offline")).toBe(BADGE_UNKNOWN);
   expect(badgeText(pulse, "unauthorized")).toBe(BADGE_UNKNOWN);
   expect(badgeText(undefined, "unconfigured")).toBe(BADGE_UNKNOWN);
+  expect(badgeText(pulse, "mismatched")).toBe(BADGE_UNKNOWN);
   expect(badgeText(pulse, "stopped")).toBeNull();
+});
+
+test("the Inbox row says when the mods or the engine are too old, and what to run (§4.6)", () => {
+  const mismatched = (side: "mods_old" | "engine_old"): ClientState => ({
+    status: "mismatched",
+    transport: null,
+    error: null,
+    url: "http://127.0.0.1:7317",
+    cursor: null,
+    recentChanges: [],
+    skew: { side, version: "0.14.0", contract: 2, min_contract: 2, mods_contract: 1 },
+  });
+  expect(engineNote(mismatched("mods_old"), true)).toBe(
+    "Board mods too old for engine 0.14.0: run board mods install from a checkout of v0.14.0",
+  );
+  expect(engineNote(mismatched("engine_old"), true)).toBe(
+    "Board engine 0.14.0 older than the mods: run board engine update (from M13.3; until then, start a newer board-engine)",
+  );
+  expect(engineNote({ ...mismatched("mods_old"), skew: null }, true)).toMatch(/don't match/);
+  expect(engineColour("mismatched")).toBe("blocked");
 });
 
 test("edgeSide mirrors rows on the right edge (spike S5)", () => {
@@ -144,6 +165,7 @@ test("the header says when the engine can't be reached (§12.4)", () => {
     url,
     cursor: null,
     recentChanges: [],
+    skew: null,
   });
   expect(engineNote(state("live"), true)).toBeNull();
   expect(engineNote(state("starting"), false)).toMatch(/Connecting/);

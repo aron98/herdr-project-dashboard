@@ -4,7 +4,7 @@
  * the `.board/ticket.md` (`TICKET_FILE`) a run reads. The engine gathers
  * the facts (tickets, runs, reachability) and does the I/O.
  */
-import { humanCommentText } from "../agents/prompts.ts";
+import { humanCommentText, prFixText } from "../agents/prompts.ts";
 import { dispatchOrder } from "../graph/index.ts";
 import { isRunInProgress } from "../metrics/index.ts";
 import { SELF_NODE } from "../model/config.ts";
@@ -272,12 +272,15 @@ export interface TicketBriefInput {
   comment?: string | undefined;
   /** The hand-off note of a run that took over after a usage limit (§7.11). */
   handoff?: string | undefined;
+  /** The pull request's fix request (§8.5), for the rework run that answers it. */
+  fix?: Parameters<typeof prFixText>[0];
 }
 
 /**
  * The `.board/ticket.md` an agent reads (§7.5): the ticket, its
- * dependencies' titles, the latest review's findings, if any, and the
- * person's requested changes (§8.4), quoted.
+ * dependencies' titles, the latest review's findings, if any, the
+ * person's requested changes (§8.4), quoted, and the pull request's fix
+ * request (§8.5).
  */
 export function ticketBrief(input: TicketBriefInput): string {
   const { ticket, project, branch, dependencies, review, diff } = input;
@@ -332,5 +335,6 @@ export function ticketBrief(input: TicketBriefInput): string {
   }
   if (input.comment?.trim()) parts.push(humanCommentText(input.comment));
   if (input.handoff?.trim()) parts.push(input.handoff.trim());
+  if (input.fix) parts.push(prFixText(input.fix));
   return `${parts.filter((p) => p !== "").join("\n\n")}\n`;
 }

@@ -64,6 +64,7 @@ describe("inbox", () => {
         "agent_stopped",
         "due",
         "human_review",
+        "pr_blocked",
         "pr_closed",
         "review_exhausted",
       ].sort(),

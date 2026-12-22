@@ -22,6 +22,7 @@ for its run's kind. They are embedded in the engine
 | `{{review.findings}}` | The latest review's findings and unmet criteria, as a section with its own heading; empty on a first run |
 | `{{human.comment}}` | The person's comment from "Request changes", as a section with its own heading; empty otherwise |
 | `{{handoff}}` | The hand-off note of a run that took over from one that stopped at a usage limit (§7.11): the account and model it used, and where its work is; as a section with its own heading; empty otherwise |
+| `{{pr.fix}}` | The pull request's latest fix request (spec §8.5): the failing required checks with their output and logs, or the rebase onto `origin/<base_branch>` to make, as a section with its own heading; only while it is newer than the latest review and decision, empty otherwise |
 | `{{board.submit}}` | The exact submit command: `board submit <KEY> --summary "<one line>"`, `board review submit <KEY> --file review.json` or `board draft submit --file draft.json` |
 
 Spaces inside the braces are allowed (`{{ ticket.key }}`). An unknown

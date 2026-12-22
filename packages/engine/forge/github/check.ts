@@ -13,7 +13,9 @@ import {
   describePermission,
   type GitHubApp,
   grants,
+  ISSUES_PERMISSION,
   OPTIONAL_PERMISSIONS,
+  PROJECTS_PERMISSION,
   REQUIRED_PERMISSIONS,
 } from "./app.ts";
 import type { GitHubAppService } from "./credentials.ts";
@@ -64,13 +66,26 @@ export async function checkGitHubApp(
   const state = await service.state();
   if (!state.configured) {
     const pushing = projects.filter(pushesThroughApp).map((p) => p.slug);
-    if (pushing.length === 0) return [];
+    const linked = projects.filter((p) => p.sync).map((p) => p.slug);
     return [
-      {
-        level: "warning",
-        message: `[github] isn't set, so ${pushing.join(", ")} close tickets without a pull request: set up the board's GitHub App (${GITHUB_APP_GUIDE})`,
-        projects: pushing,
-      },
+      ...(pushing.length > 0
+        ? [
+            {
+              level: "warning" as const,
+              message: `[github] isn't set, so ${pushing.join(", ")} close tickets without a pull request: set up the board's GitHub App (${GITHUB_APP_GUIDE})`,
+              projects: pushing,
+            },
+          ]
+        : []),
+      ...(linked.length > 0
+        ? [
+            {
+              level: "problem" as const,
+              message: `[github] isn't set, so the issue sync of ${linked.join(", ")} can't work: set up the board's GitHub App (${GITHUB_APP_GUIDE})`,
+              projects: linked,
+            },
+          ]
+        : []),
     ];
   }
   // Your own token's file: used from M6.11 (#188) on, a problem either way.
@@ -100,7 +115,44 @@ export async function checkGitHubApp(
   for (const { repo, projects: using } of repos.values()) {
     checks.push(...(await checkRepo(app, repo, using)));
   }
+  for (const project of projects) {
+    if (project.sync) checks.push(...(await checkSyncRepo(app, project)));
+  }
   return [...checks, ...personCheck];
+}
+
+/** A linked project's repository: the App's installation there with the sync's permissions. */
+async function checkSyncRepo(app: GitHubApp, project: Project): Promise<ForgeCheck[]> {
+  const sync = project.sync ?? {};
+  const name =
+    sync.repo ??
+    (projectGitHubRepo(project) ? repoName(projectGitHubRepo(project) as GitHubRepo) : undefined);
+  const at = (level: ForgeCheckLevel, message: string): ForgeCheck => ({
+    level,
+    message: `${name ?? "(no repository)"} (${project.slug}, issue sync): ${message}`,
+    projects: [project.slug],
+  });
+  if (name === undefined) {
+    return [at("problem", "[sync] names no repository and the project's repo isn't on github.com")];
+  }
+  const [owner, repo] = name.split("/") as [string, string];
+  let installation: Awaited<ReturnType<GitHubApp["installation"]>>;
+  try {
+    installation = await app.installation({ owner, name: repo }, { fresh: true });
+  } catch (error) {
+    return [at("problem", (error as Error).message)];
+  }
+  const needs = [ISSUES_PERMISSION, ...(sync.status === "project" ? [PROJECTS_PERMISSION] : [])];
+  const missing = needs.filter((p) => !grants(installation.permissions, p));
+  if (missing.length > 0) {
+    return [
+      at(
+        "problem",
+        `the board's GitHub App lacks ${missing.map(describePermission).join(", ")}: give ${missing.length > 1 ? "them" : "it"} in the App's settings (Permissions and events), then accept the new permissions on the installation (${installation.account})`,
+      ),
+    ];
+  }
+  return [at("ok", "the board's GitHub App has what the issue sync needs")];
 }
 
 async function checkRepo(

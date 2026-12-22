@@ -2,19 +2,27 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLIENT_CONFIG_DEFAULTS, ClientConfigSchema, type Health } from "@herdr-board/core";
-import { type EngineServer, Store, startServer } from "@herdr-board/engine";
+import {
+  BOARD_CONTRACT,
+  CLIENT_CONFIG_DEFAULTS,
+  ClientConfigSchema,
+  type Health,
+} from "@herdr-board/core";
+import { type EngineContract, type EngineServer, Store, startServer } from "@herdr-board/engine";
 import {
   BoardApiError,
   BoardClient,
   BoardConfigError,
   type ClientIo,
+  contractSkewOf,
   expandHome,
   type FeedSocket,
+  mismatchSkew,
   parseBatch,
   parseClientToml,
   Resource,
   readClientConfig,
+  skewMessage,
 } from "./board-client.js";
 
 const HOME = "/home/ada";
@@ -233,13 +241,14 @@ let server: EngineServer;
 let client: BoardClient | undefined;
 let running: Promise<void> | undefined;
 
-async function startEngine(port = 0, token = TOKEN) {
+async function startEngine(port = 0, token = TOKEN, contract?: EngineContract) {
   store = await Store.open({ dataDir: dir });
   server = startServer({
     store,
     humanToken: token,
     bind: `127.0.0.1:${port}`,
     feed: { pollTimeoutMs: 200, wsAuthTimeoutMs: 200 },
+    ...(contract ? { contract } : {}),
   });
 }
 
@@ -290,6 +299,7 @@ function start(io: ClientIo = realIo()) {
     defaults: { ...CLIENT_CONFIG_DEFAULTS, path: "~/client.toml" },
     backoffMs: [20],
     wsRetryAfterPolls: 3,
+    mismatchCheckMs: 20,
   });
   const notified = { count: 0 };
   return { client, notified };
@@ -494,5 +504,112 @@ describe("Resource", () => {
     r.moveTo("/b");
     expect(r.data).toBeUndefined();
     expect(r.path).toBe("/b");
+  });
+});
+
+describe("BoardClient and the version contract (§4.6)", () => {
+  /** An engine that serves only contracts newer than the mods'. */
+  const newer: EngineContract = {
+    version: "99.0.0",
+    contract: BOARD_CONTRACT + 2,
+    min_contract: BOARD_CONTRACT + 1,
+  };
+
+  test("names its contract on every request and in the WebSocket's first message", async () => {
+    const headers: (string | undefined)[] = [];
+    const hellos: string[] = [];
+    const io = realIo({
+      fetch: (url, options) => {
+        headers.push(options?.headers?.["Board-Contract"]);
+        return fetch(url, options);
+      },
+      connectWebSocket: async (url) => {
+        const socket = await connectWebSocket(url);
+        return {
+          ...socket,
+          write: async (data) => {
+            hellos.push(data);
+            await socket.write(data);
+          },
+        };
+      },
+    });
+    const { client: c, notified } = start(io);
+    const health = c.resource<Health>("/v1/health");
+    run(c, notified);
+    await until(() => health.data !== undefined, "the first load");
+    expect(headers.length).toBeGreaterThan(0);
+    expect(new Set(headers)).toEqual(new Set([String(BOARD_CONTRACT)]));
+    expect(JSON.parse(hellos[0] as string)).toMatchObject({ contract: BOARD_CONTRACT });
+  });
+
+  test("an engine of another contract: stops calling it, says what to run, goes on once it matches", async () => {
+    const port = server.port;
+    await stopEngine();
+    await startEngine(port, TOKEN, newer);
+    const paths: string[] = [];
+    const io = realIo({
+      fetch: (url, options) => {
+        paths.push(new URL(url).pathname);
+        return fetch(url, options);
+      },
+    });
+    const { client: c, notified } = start(io);
+    const tickets = c.resource("/v1/projects/dash/tickets");
+    run(c, notified);
+    await until(() => c.state.status === "mismatched", "the mismatch");
+    expect(c.state.skew).toEqual({
+      side: "mods_old",
+      version: "99.0.0",
+      contract: BOARD_CONTRACT + 2,
+      min_contract: BOARD_CONTRACT + 1,
+      mods_contract: BOARD_CONTRACT,
+    });
+    expect(c.state.error).toBe(
+      "the board mods are too old for the engine (99.0.0); run board mods install from a checkout of v99.0.0",
+    );
+    expect(tickets.data).toBeUndefined();
+    // From then on it only reads /v1/health.
+    const seen = paths.length;
+    await until(() => paths.length >= seen + 2, "more checks");
+    expect(new Set(paths.slice(seen))).toEqual(new Set(["/v1/health"]));
+    // A view's own calls don't reach the engine either.
+    const before = paths.length;
+    const refused = await c.get("/v1/projects/dash/pulse").catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(BoardApiError);
+    expect(refused).toMatchObject({ status: 409, code: "contract_mismatch" });
+    expect(paths.slice(before)).not.toContain("/v1/projects/dash/pulse");
+
+    // The engine is replaced by one that serves the mods' contract.
+    await stopEngine();
+    await startEngine(port);
+    await until(() => c.state.status === "live" && tickets.data !== undefined, "going live");
+    expect(c.state.skew).toBeNull();
+  });
+
+  test("which side is older, from /v1/health or a refusal", () => {
+    expect(contractSkewOf({ version: "0.12.0" })).toBeNull(); // before the contract: 1
+    expect(
+      contractSkewOf({ version: "0.1.0", contract: BOARD_CONTRACT - 1, min_contract: 0 }),
+    ).toMatchObject({ side: "engine_old", version: "0.1.0" });
+    const refusal = new BoardApiError(409, "contract_mismatch", "…", {
+      client_contract: BOARD_CONTRACT,
+      contract: BOARD_CONTRACT + 1,
+      min_contract: BOARD_CONTRACT + 1,
+      version: "9.0.0",
+    });
+    expect(mismatchSkew(refusal)).toMatchObject({ side: "mods_old", version: "9.0.0" });
+    expect(mismatchSkew(new BoardApiError(409, "conflict", "…"))).toBeNull();
+    expect(
+      skewMessage({
+        side: "engine_old",
+        version: "0.1.0",
+        contract: 0,
+        min_contract: 0,
+        mods_contract: BOARD_CONTRACT,
+      }),
+    ).toBe(
+      "the engine (0.1.0) is older than the board mods; update it: board engine update (from M13.3; until then, start a newer board-engine)",
+    );
   });
 });

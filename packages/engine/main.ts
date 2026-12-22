@@ -13,11 +13,13 @@ import { join } from "node:path";
 import {
   BUILTIN_PROFILES,
   CONFIG_DEFAULTS,
+  engineVersionLine,
   type GlobalConfig,
   parseGlobalConfig,
 } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
 import { type ResolvedBind, resolveBind } from "./api/bind.ts";
+import { ENGINE_CONTRACT } from "./api/contract.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { type EngineServer, startServer } from "./api/server.ts";
 import { HumanAuth, SESSIONS_FILE } from "./api/session.ts";
@@ -38,6 +40,7 @@ import { Scheduler } from "./schedule/scheduler.ts";
 import { GlobalSettings } from "./settings/global.ts";
 import { isNotFound } from "./store/keys.ts";
 import { Store, type StoreOptions } from "./store/store.ts";
+import { SyncService, type SyncServiceOptions } from "./sync/service.ts";
 import { pruneStoredInbox } from "./views/inbox.ts";
 import { embeddedWebBundle } from "./web-bundle.ts" with { type: "macro" };
 
@@ -115,6 +118,8 @@ export interface EngineOptions {
   github?: Pick<GitHubAppServiceOptions, "apiUrl" | "fetch">;
   /** Milliseconds between the pull requests' follower's passes besides those after changes (§8.5). */
   pullRequestInterval?: number;
+  /** Issue sync timings, for tests (the gap between creates, the first retry). */
+  sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs">;
 }
 
 export interface Engine {
@@ -129,6 +134,8 @@ export interface Engine {
   tracker: RunTracker;
   /** Moves pull requests along with their tickets, and follows the forge (§8.5). */
   pullRequests: PullRequestFollower;
+  /** The issue sync (§14). */
+  sync: SyncService;
   stop(): Promise<void>;
 }
 
@@ -206,6 +213,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       ...options.github,
     });
     await github.state();
+    // The issue sync (§14): links a project to a repository's issues.
+    const sync = new SyncService({ store, github, now, ...options.sync });
     let url: URL | undefined;
     const dispatcher = new Dispatcher({
       github,
@@ -264,6 +273,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       tracker,
       github,
       pullRequests,
+      sync,
       web: WEB_BUNDLE,
       ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
@@ -288,6 +298,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     pullRequests.start();
     // The first check makes the runs missed while the engine was stopped (§10).
     scheduler.start();
+    // Links cut short by a stop go on (§14.6).
+    await sync.start();
     return {
       store,
       server,
@@ -296,7 +308,9 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       scheduler,
       tracker,
       pullRequests,
+      sync,
       stop: async () => {
+        await sync.stop();
         await scheduler.stop();
         await dispatcher.stop();
         await pullRequests.stop();
@@ -364,7 +378,7 @@ async function readOptional(path: string): Promise<string | null> {
 export async function main(argv: readonly string[], options: EngineOptions = {}): Promise<number> {
   const [first, ...rest] = argv;
   if (first === "--version" || first === "-v") {
-    console.log(ENGINE_VERSION);
+    console.log(engineVersionLine(ENGINE_VERSION, ENGINE_CONTRACT));
     return 0;
   }
   if (first === "--help" || first === "-h") {

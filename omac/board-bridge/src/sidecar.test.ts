@@ -6,6 +6,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { runClient } from "./client.ts";
 import { Bridge, BridgeError, exchangeCode, sidecarConfig, startSidecar } from "./sidecar.ts";
+import { BRIDGE_CONTRACT, BRIDGE_VERSION } from "./version.ts";
 
 const TOKEN = "run-token-0123456789abcdef";
 const ENGINE = "http://127.0.0.1:7317";
@@ -79,6 +80,38 @@ test("exchangeCode posts the code to the run's bridge endpoint and returns the t
     body: JSON.stringify({ code: "code-1" }),
   });
   expect(e.calls[0]?.headers.authorization).toBeUndefined();
+  // The sidecar's own contract (§4.6), the exchange included.
+  expect(e.calls[0]?.headers["Board-Contract"]).toBe(String(BRIDGE_CONTRACT));
+});
+
+test("an exchange refused for the contract says which side is older and how to rebuild (§4.6)", async () => {
+  const refuse = (min: number, max: number) =>
+    engine(() =>
+      Response.json(
+        {
+          error: {
+            code: "contract_mismatch",
+            message: "…",
+            details: {
+              client_contract: BRIDGE_CONTRACT,
+              contract: max,
+              min_contract: min,
+              version: "9.1.0",
+            },
+          },
+        },
+        { status: 409 },
+      ),
+    );
+  const older = exchangeCode(ENGINE, "r_1", "c", {
+    fetch: refuse(BRIDGE_CONTRACT + 1, BRIDGE_CONTRACT + 2).fetcher,
+  });
+  await expect(older).rejects.toThrow(
+    `board-bridge ${BRIDGE_VERSION} (contract ${BRIDGE_CONTRACT}) is too old for the board engine 9.1.0 (contract ${BRIDGE_CONTRACT + 1}–${BRIDGE_CONTRACT + 2})`,
+  );
+  await expect(older).rejects.toThrow("omac/board-bridge/install/install.sh");
+  const newer = exchangeCode(ENGINE, "r_1", "c", { fetch: refuse(0, 0).fetcher });
+  await expect(newer).rejects.toThrow("is too new for the board engine 9.1.0 (contract 0)");
 });
 
 test("exchangeCode tries again only while the engine can't be reached", async () => {
@@ -195,6 +228,7 @@ test("the five operations are forwarded with the run token, and only their body"
     const body = cases[i]?.[2];
     expect(call.headers).toEqual({
       authorization: `Bearer ${TOKEN}`,
+      "Board-Contract": String(BRIDGE_CONTRACT),
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     });
     expect(call.body).toBe(body === undefined ? undefined : JSON.stringify(body));

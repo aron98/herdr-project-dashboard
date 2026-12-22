@@ -12,8 +12,15 @@
  * identity (unless the config gives the node one, `git_author`). Runs start
  * only on ready nodes.
  */
-import { type NodeRole, parseUtcOffset } from "@herdr-board/core";
-import { ENGINE_VERSION } from "../api/health.ts";
+import {
+  contractSkew,
+  describeContractRange,
+  type NodeRole,
+  parseUtcOffset,
+  parseVersionLine,
+  versionOfOutput,
+} from "@herdr-board/core";
+import { ENGINE_CONTRACT, type EngineContract } from "../api/contract.ts";
 import { type NodeRuntime, RuntimeError, type TerminalInfo } from "../runtime/types.ts";
 import { OMAC_SCRIPT, omacFacts, parseFacts } from "../sandbox/omac.ts";
 import type { NodeSpec, Topology } from "./topology.ts";
@@ -499,8 +506,9 @@ fi
  * Checks on the node whether it can take runs (§4.3): `board` must be on
  * the `PATH` herdr-core runs programs with there and run, and git must have
  * an identity, unless the node's `git_author` gives runs one. A `board` of
- * another version than the engine's is a warning. A check that can't run is
- * a problem too, so no run starts on a node nobody could look at.
+ * another version than the engine's is a warning, one of a contract the
+ * engine doesn't serve a problem (§4.6). A check that can't run is a problem
+ * too, so no run starts on a node nobody could look at.
  */
 export async function checkReadiness(
   runtime: NodeRuntime,
@@ -510,8 +518,11 @@ export async function checkReadiness(
     agentCheck?: AgentCheck;
     omac?: boolean;
     accountPaths?: readonly AccountPath[];
+    /** The engine's version and contract range; this build's by default. */
+    contract?: EngineContract;
   } = {},
 ): Promise<NodeReadiness> {
+  const engine = options.contract ?? ENGINE_CONTRACT;
   const paths = options.accountPaths ?? [];
   const script = `${READINESS_SCRIPT}${accountPathsScript(paths)}${options.omac ? OMAC_SCRIPT : ""}`;
   const argv = ["sh", "-c", script, READINESS_CHECK];
@@ -571,11 +582,21 @@ export async function checkReadiness(
       `git on ${spec.name} has no identity (user.name and user.email), so its agents' commits would fail; set them there with git config --global, or give the node one: [nodes.${spec.name}] git_author = "Name <email>"`,
     );
   }
-  const version = facts.get("board_version") || null;
+  const line = facts.get("board_version") || null;
+  const parsed = line === null ? undefined : parseVersionLine(line);
+  const version = line === null ? null : versionOfOutput(line);
   const warnings: string[] = [];
-  if (version !== null && version !== ENGINE_VERSION) {
+  const skew = parsed === undefined ? undefined : contractSkew(parsed.contract, engine);
+  if (parsed !== undefined && skew !== undefined) {
+    problems.push(
+      `board on ${spec.name} is version ${parsed.version} (contract ${parsed.contract}), ` +
+        `${skew === "client_old" ? "older" : "newer"} than the engine ${engine.version} serves ` +
+        `(contract ${describeContractRange(engine)}), so its agents couldn't submit; ` +
+        `${control ? "install a board that matches the engine on the control machine (a release's board binary, or one from bun run build:binaries)" : "run: board nodes setup --on <its ssh host>"} (spec §4.6)`,
+    );
+  } else if (version !== null && version !== engine.version) {
     warnings.push(
-      `board on ${spec.name} is version ${version}, the engine ${ENGINE_VERSION}; update it ${control ? "on the control machine" : "with board nodes setup"}`,
+      `board on ${spec.name} is version ${version}, the engine ${engine.version}; update it ${control ? "on the control machine" : "with board nodes setup"}`,
     );
   }
   const clock = Number(facts.get("clock"));
@@ -592,7 +613,7 @@ export async function checkReadiness(
   }
   if (options.omac) {
     // Missing omac pieces don't hold back unsandboxed runs (§7.9).
-    const omac = omacFacts(spec.name, facts);
+    const omac = omacFacts(spec.name, facts, engine);
     if (omac === undefined) {
       warnings.push(
         `couldn't check ${spec.name} for the omac sandbox; its omac runs may fail (§7.9)`,

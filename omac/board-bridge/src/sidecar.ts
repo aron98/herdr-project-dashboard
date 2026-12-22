@@ -7,9 +7,11 @@
  *   spent before the agent could see it;
  * - forwards the five operations of `routes.ts` to the engine with the run
  *   token, and refuses everything else with a 403 `bridge_refused`;
- * - never puts the token into an answer or a log line.
+ * - never puts the token into an answer or a log line;
+ * - names its own contract on everything it sends the engine (§4.6).
  */
 import { matchRoute } from "./routes.ts";
+import { BRIDGE_CONTRACT, BRIDGE_VERSION, CONTRACT_HEADER } from "./version.ts";
 
 /** The largest request body the sidecar forwards (a review or a draft is far smaller). */
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -94,7 +96,10 @@ export async function exchangeCode(
     try {
       response = await fetcher(url, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          [CONTRACT_HEADER]: String(BRIDGE_CONTRACT),
+        },
         body: JSON.stringify({ code }),
         signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
       });
@@ -109,8 +114,11 @@ export async function exchangeCode(
   }
   const body = (await response.json().catch(() => null)) as {
     token?: unknown;
-    error?: { message?: unknown };
+    error?: { code?: unknown; message?: unknown; details?: Record<string, unknown> };
   } | null;
+  if (response.status === 409 && body?.error?.code === "contract_mismatch") {
+    throw new BridgeError(contractProblem(body.error.details ?? {}));
+  }
   if (!response.ok) {
     const message = typeof body?.error?.message === "string" ? body.error.message : "";
     const earlier =
@@ -125,6 +133,24 @@ export async function exchangeCode(
     throw new BridgeError("the board engine's answer to the bridge code has no token");
   }
   return body.token;
+}
+
+/**
+ * Why the engine refused the bridge's contract (§4.6): which side is older,
+ * and how to rebuild the bridge.
+ */
+function contractProblem(details: Record<string, unknown>): string {
+  const version = typeof details.version === "string" ? details.version : "?";
+  const min = typeof details.min_contract === "number" ? details.min_contract : undefined;
+  const max = typeof details.contract === "number" ? details.contract : undefined;
+  const range =
+    min === undefined || max === undefined ? "?" : min === max ? `${max}` : `${min}–${max}`;
+  const older = min !== undefined && BRIDGE_CONTRACT < min;
+  return (
+    `board-bridge ${BRIDGE_VERSION} (contract ${BRIDGE_CONTRACT}) is too ${older ? "old" : "new"} ` +
+    `for the board engine ${version} (contract ${range}); rebuild the skill from a checkout ` +
+    "that matches the engine (omac/board-bridge/install/install.sh)"
+  );
 }
 
 /** Whether a failed try timed out or was aborted, after it may have reached the engine. */
@@ -213,7 +239,10 @@ export class Bridge {
     token: string,
     body: string | undefined,
   ): Promise<Response> {
-    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${token}`,
+      [CONTRACT_HEADER]: String(BRIDGE_CONTRACT),
+    };
     if (body !== undefined) headers["content-type"] = "application/json";
     let response: Response;
     try {

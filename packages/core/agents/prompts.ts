@@ -2,7 +2,7 @@
  * Prompt templates (§7.7, §12.3): markdown with `{{placeholder}}`s, rendered
  * into the task a run's agent gets.
  */
-import type { CriterionResult, Finding, RunKind } from "../model/index.ts";
+import type { CriterionResult, Finding, FixRequest, RunKind } from "../model/index.ts";
 
 /** Every placeholder a template may use (§12.3). */
 export const PROMPT_PLACEHOLDERS = [
@@ -13,6 +13,7 @@ export const PROMPT_PLACEHOLDERS = [
   "review.findings",
   "human.comment",
   "handoff",
+  "pr.fix",
   "board.submit",
 ] as const;
 export type PromptPlaceholder = (typeof PROMPT_PLACEHOLDERS)[number];
@@ -213,6 +214,55 @@ export function humanCommentText(comment: string | undefined): string {
   return ["## Requested changes", "", ...quoted].join("\n");
 }
 
+/** The branch of a `<branch>@<commit>` reference (all of it without a commit). */
+function branchOfRef(reference: string): string {
+  const at = reference.lastIndexOf("@");
+  return at < 0 ? reference : reference.slice(0, at);
+}
+
+/** A code fence longer than any run of backticks in `text`, so it can't close early. */
+function fenced(text: string, info = "text"): string {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}${info}\n${text.replace(/\n+$/, "")}\n${fence}`;
+}
+
+/**
+ * `{{pr.fix}}`, and the fix request's section of `.board/ticket.md` (§8.5,
+ * §12.3): the failing required checks with their links, output and logs, or
+ * the rebase onto `origin/<base_branch>` to make, under their own heading;
+ * empty without a fix request.
+ */
+export function prFixText(
+  fix: Pick<FixRequest, "ticket" | "reason" | "pr" | "head" | "base" | "checks"> | undefined,
+): string {
+  if (!fix) return "";
+  const branch = branchOfRef(fix.head);
+  const base = branchOfRef(fix.base);
+  const lines = ["## Fix requested by the pull request", ""];
+  if (fix.reason === "conflict") {
+    lines.push(
+      `The pull request ${fix.pr} has conflicts with \`${base}\`, so it can't merge.`,
+      "",
+      `Rebase \`${branch}\` onto \`origin/${base}\`, resolve the conflicts, run the tests, then submit.`,
+    );
+    return lines.join("\n");
+  }
+  lines.push(
+    `The pull request ${fix.pr} can't merge: ${
+      fix.checks.length === 1 ? "a required check" : "required checks"
+    } failed at \`${fix.head}\`.`,
+  );
+  for (const check of fix.checks) {
+    lines.push("", `### ${check.name} (${check.conclusion})`);
+    if (check.url) lines.push("", check.url);
+    if (check.output?.trim()) lines.push("", fenced(check.output.trim()));
+    if (check.log?.trim()) lines.push("", "The last lines of its log:", "", fenced(check.log));
+  }
+  lines.push("", "Fix what makes them fail, run the tests, then submit.");
+  return lines.join("\n");
+}
+
 export interface PromptContext {
   kind: RunKind;
   /** `null` for a planning run. */
@@ -222,6 +272,8 @@ export interface PromptContext {
   comment?: string;
   /** For a run that took over from one that hit a usage limit (§7.11). */
   handoff?: Handoff;
+  /** The pull request's fix request the run works on (§8.5). */
+  fix?: Pick<FixRequest, "ticket" | "reason" | "pr" | "head" | "base" | "checks">;
 }
 
 /** The values of every placeholder for one run. */
@@ -236,6 +288,7 @@ export function promptValues(context: PromptContext): PromptValues {
     "review.findings": reviewFindingsText(context.review),
     "human.comment": humanCommentText(context.comment),
     handoff: handoffText(context.kind, context.ticket?.key ?? null, context.handoff),
+    "pr.fix": prFixText(context.fix),
     "board.submit": submitCommand(context.kind, ticket?.key ?? null),
   };
 }

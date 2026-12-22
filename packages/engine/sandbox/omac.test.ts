@@ -86,6 +86,30 @@ describe("runCommand (§7.9, §12.1)", () => {
 describe("the omac check (§7.9)", () => {
   const facts = (lines: string) => omacFacts("gpu-box", parseFacts(lines));
 
+  test("a board-bridge of a contract the engine doesn't serve: not ready for omac runs (§4.6)", () => {
+    const engine = { version: "9.1.0", contract: 3, min_contract: 2 };
+    const check = (bridge: string) =>
+      omacFacts(
+        "gpu-box",
+        parseFacts(`omac_herdr_version=0.5.0\nboard_bridge=yes\nboard_bridge_version=${bridge}\n`),
+        engine,
+      )?.problems;
+    expect(check("0.13.0 contract 2")).toEqual([]);
+    expect(check("0.13.0 contract 1")).toEqual([
+      expect.stringContaining(
+        "board-bridge 0.13.0 on gpu-box speaks contract 1, older than the engine 9.1.0 serves (contract 2–3)",
+      ),
+    ]);
+    // A bridge from before the contract prints no version: contract 1.
+    expect(check("")?.[0]).toContain("board-bridge on gpu-box speaks contract 1, older");
+    expect(check("0.20.0 contract 4")?.[0]).toContain("newer than the engine");
+    expect(check("0.20.0 contract 4")?.[0]).toContain("omac/board-bridge/install/install.sh");
+    // This build's engine serves the bridge of this checkout, and one from before.
+    expect(
+      facts("omac_herdr_version=0.5.0\nboard_bridge=yes\nboard_bridge_version=")?.problems,
+    ).toEqual([]);
+  });
+
   test("nothing missing with omac-herdr 0.5.0 and a registered board-bridge", () => {
     expect(
       facts(

@@ -53,6 +53,7 @@ const PROJECT_TITLES: Record<string, string> = {
   integrate: "Integrate",
   cleanup: "Cleanup",
   placement: "Placement",
+  sync: "Issue sync",
   permissions: "Permissions",
 };
 

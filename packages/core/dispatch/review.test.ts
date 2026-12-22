@@ -8,10 +8,13 @@ import {
   completeReview,
   criterionKey,
   decisionMove,
+  fixesSinceDecision,
   latestDecision,
+  latestFixRequest,
   latestReview,
   missingCriteria,
   nextReviewRound,
+  pendingFix,
   type ReviewRecord,
   requestedChanges,
   reviewNeeded,
@@ -301,6 +304,62 @@ describe("reworkNeeded (§8.3)", () => {
     expect(reworkNeeded({ ...ticket, agent: "never" }, DEFAULT_WORKFLOW, [], reject, 3)).toBe(
       false,
     );
+  });
+});
+
+describe("fix requests from the pull request (§8.5)", () => {
+  const REVIEWED = "2026-12-01T12:00:00.000Z";
+  const DECIDED = "2026-12-01T13:00:00.000Z";
+  const FIXED = "2026-12-01T14:00:00.000Z";
+  const pass = { ticket: "DASH-1", round: 3, verdict: "pass", submitted: REVIEWED } as const;
+  const approve = { ticket: "DASH-1", decision: "approve", at: DECIDED } as const;
+  const fix = { ticket: "DASH-1", number: 1, at: FIXED };
+  const ticket = { key: "DASH-1", status: "in_progress" };
+  const impl = (started_at: string): Pick<Run, "kind" | "ticket" | "started_at"> => ({
+    kind: "implement",
+    ticket: "DASH-1",
+    started_at,
+  });
+
+  test("the latest fix request newer than the review and decision starts one rework run", () => {
+    expect(reworkReason("DASH-1", pass, 3, approve, fix)).toEqual({ since: FIXED, fix: true });
+    // A passing review at the last round asks for nothing; the fix request does.
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [impl(ENTERED)], pass, 3, approve)).toBe(false);
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [impl(ENTERED)], pass, 3, approve, fix)).toBe(
+      true,
+    );
+    // Once one has started since, no other.
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [impl(FIXED)], pass, 3, approve, fix)).toBe(
+      false,
+    );
+    expect(
+      reworkNeeded({ ...ticket, agent: "never" }, DEFAULT_WORKFLOW, [], pass, 3, approve, fix),
+    ).toBe(false);
+  });
+
+  test("a review or decision after it answers it", () => {
+    const later = "2026-12-01T15:00:00.000Z";
+    expect(pendingFix("DASH-1", pass, approve, fix)).toBe(fix);
+    expect(pendingFix("DASH-1", { ...pass, submitted: later }, approve, fix)).toBeUndefined();
+    expect(pendingFix("DASH-1", pass, { ...approve, at: later }, fix)).toBeUndefined();
+    expect(pendingFix("DASH-1", pass, approve, { ...fix, ticket: "DASH-2" })).toBeUndefined();
+    expect(pendingFix("DASH-1", pass, approve, undefined)).toBeUndefined();
+    expect(
+      reworkNeeded(ticket, DEFAULT_WORKFLOW, [], { ...pass, submitted: later }, 3, approve, fix),
+    ).toBe(false);
+  });
+
+  test("the latest fix request, and how many came since the person's latest decision", () => {
+    const fixes = [
+      { ticket: "DASH-1", number: 1, at: "2026-12-01T10:00:00.000Z" },
+      { ticket: "DASH-1", number: 2, at: FIXED },
+      { ticket: "DASH-2", number: 3, at: FIXED },
+    ];
+    expect(latestFixRequest(fixes, "DASH-1")?.number).toBe(2);
+    expect(latestFixRequest(fixes, "DASH-3")).toBeUndefined();
+    expect(fixesSinceDecision(fixes, "DASH-1", undefined)).toBe(2);
+    expect(fixesSinceDecision(fixes, "DASH-1", approve)).toBe(1);
+    expect(fixesSinceDecision(fixes, "DASH-1", { ...approve, at: FIXED })).toBe(0);
   });
 });
 
