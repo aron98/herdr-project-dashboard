@@ -188,6 +188,7 @@ describe("a push gets a token for that push only (§8.5, §8.6)", () => {
       ok: false,
       reason: "error: failed to push some refs (***)",
       refused: true,
+      stale: true,
     });
     expect(github.liveTokens()).toEqual([]);
   });

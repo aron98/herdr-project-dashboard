@@ -33,6 +33,13 @@ forge, `setCheckRuns(repo, number, checks)` gives a pull request its
 checks one by one (required or not, a check run or a commit status, a
 GitHub Actions job whose log `jobLogs` holds, read with `actions: read`),
 and `setMergeable(repo, number, "CONFLICTING")` a conflict with its base.
+A branch in the repository's `strict` list asks for up-to-date pull
+requests: one without its base's head is `BEHIND` until "update branch"
+(`PUT …/pulls/:n/update-branch`) merges the base into it, at once or, with
+`holdUpdates`, when the test calls `landUpdates()`. The test's `contains`,
+`parentsOf` and `mergeBase` do the git part. With `headOf`,
+`GET …/branches/:branch` gives the branch's head commit and its parents, and
+404 for a branch that doesn't exist.
 
 For the issue sync (spec §14), `issues.ts` adds:
 
