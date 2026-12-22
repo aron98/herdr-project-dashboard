@@ -1189,7 +1189,9 @@ downloads `SHA256SUMS` and `SHA256SUMS.minisig` of the latest release
 which needs no API and no GitHub token) and verifies them (below); the
 version and the release date are the ones the signature's trusted comment
 names, so the check trusts nothing the server says about the release beyond
-the signed files.
+the signed files. When they don't verify, it downloads both once more before
+it refuses the release: one published between the two requests pairs one
+release's file with the other's signature.
 Only when that version is newer than the engine's (SemVer) and not marked
 failed (below) does the engine download its platform's binary from that
 release (`…/releases/download/v<version>/<asset>`). The engine downloads with
@@ -1413,6 +1415,11 @@ the body, §7.9), and the in-sandbox `board` is the same binary, so it
 speaks the same contract. A client that sends none speaks contract 1 (every
 client built before this section). `board --version` and
 `board-bridge --version` print `<version> contract <n>`.
+
+The contract is 2, and the engine still serves 1. Contract 2 lets an inbox
+item have no project, which the engine's update items need (§11); a client
+of contract 1 breaks on one, so the engine leaves update items out of the
+inbox and the pulse it answers such a client with.
 
 The engine checks the contract after the credential and before anything
 else: after the token (§13.2), so a request without a valid one gets its
