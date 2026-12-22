@@ -214,6 +214,7 @@ async function move(...extra: string[]): Promise<Result> {
   return board(["engine", "move", "--to", "homelab", "--bin", bin, ...extra], {
     exec,
     fetch: nodeFetch,
+    ask: async () => undefined,
   });
 }
 
@@ -223,6 +224,7 @@ async function moveJson(): Promise<Result> {
   return board(["--json", "engine", "move", "--to", "homelab", "--bin", bin], {
     exec,
     fetch: nodeFetch,
+    ask: async () => undefined,
   });
 }
 
@@ -289,6 +291,14 @@ async function contents(dir: string) {
 }
 
 describe("board engine move --to <node>", () => {
+  test("--update answers for the node's channel, as for install (spec §4.6)", async () => {
+    await singleNode();
+    const result = await move("--bind", "100.64.0.5:7317", "--update", "stable");
+    expect(result.code).toBe(0);
+    const text = await readFile(node(".config/herdr-board/config.toml"), "utf8");
+    expect(text).toContain('[update]\nchannel = "stable"');
+  });
+
   test("moves a single-node setup without losing tickets, runs or history", async () => {
     await singleNode();
     const result = await move("--bind", "100.64.0.5:7317");
@@ -448,6 +458,8 @@ describe("board engine move --to <node>", () => {
       agents: { fast: { argv: ["claude", "--fast"] } },
       inbox: { weights: { agent_blocked: 9 } },
       nodes: { self: { roles: ["control", "worker"] }, "gpu-box": { roles: ["worker"] } },
+      // The node's own, as install wrote it.
+      update: { channel: "off" },
     });
     // The file install wrote is kept beside it.
     expect(await readFile(node(".config/herdr-board/config.toml.before-move"), "utf8")).toContain(
@@ -511,7 +523,7 @@ describe("board engine move --to <node>", () => {
         "--bind",
         "100.64.0.5:7317",
       ],
-      { exec: timed, fetch: nodeFetch },
+      { exec: timed, fetch: nodeFetch, ask: async () => undefined },
     );
     expect(result.err).toBe("");
     expect(timeouts).toEqual([COPY_TIMEOUT_MS]);

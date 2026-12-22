@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { parseGlobalConfig } from "@herdr-board/core";
 import { clientUrl, startScript, targetFor } from "./commands/engine-install.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
@@ -100,7 +101,14 @@ async function engineBinary(version: string, extra = ""): Promise<string> {
 const node = (path: string) => join(nodeHome, path);
 const hcLog = async () => (await readFile(node(".hc/log"), "utf8").catch(() => "")).trim();
 
-function cli(args: string[], fetchOverride?: typeof fetch, progressOverride?: Progress) {
+function cli(
+  args: string[],
+  fetchOverride?: typeof fetch,
+  progressOverride?: Progress,
+  /** The answer to a yes/no question; `undefined` as without a terminal. */
+  answer?: boolean,
+) {
+  const asked: string[] = [];
   const out: string[] = [];
   const err: string[] = [];
   /** The progress lines, each step's before it starts. */
@@ -161,6 +169,10 @@ function cli(args: string[], fetchOverride?: typeof fetch, progressOverride?: Pr
       err: (t) => err.push(t),
       progress: progressOverride ?? new Progress((t) => steps.push(t)),
       exec,
+      ask: async (question) => {
+        asked.push(question);
+        return answer;
+      },
       fetch: fetcher,
       startTimeoutMs: 2_000,
       startPollMs: 10,
@@ -185,7 +197,7 @@ function cli(args: string[], fetchOverride?: typeof fetch, progressOverride?: Pr
         };
       },
     });
-  return { run, out, err, steps, ran, built, outdirs, builds, text: () => out.join("\n") };
+  return { run, out, err, asked, steps, ran, built, outdirs, builds, text: () => out.join("\n") };
 }
 
 describe("board engine install --on <node>", () => {
@@ -546,6 +558,96 @@ describe("board engine install --on <node>", () => {
     expect(t.err.join("\n")).toContain(
       'default node self must have the worker role; set default_node = "gpu-box"',
     );
+  });
+
+  describe("the update channel (spec §4.6)", () => {
+    const CONFIG = ".config/herdr-board/config.toml";
+    const bind = ["--bind", "100.64.0.5:7317"];
+    const channelOf = async () => {
+      const parsed = parseGlobalConfig(await readFile(node(CONFIG), "utf8"));
+      return parsed.ok ? parsed.value.update?.channel : parsed.issues;
+    };
+    const existing = async (text: string) => {
+      await mkdir(node(".config/herdr-board"), { recursive: true });
+      await writeFile(node(CONFIG), text);
+    };
+
+    test.each(["stable", "off"] as const)("--update %s answers for a new node", async (channel) => {
+      const bin = await engineBinary("1.2.3");
+      const args = ["--bin", bin, ...bind, "--update", channel];
+      const t = cli(args);
+      expect(await t.run()).toBe(0);
+      expect(t.asked).toEqual([]);
+      expect(await channelOf()).toBe(channel);
+      expect(t.text()).toContain(`(update channel ${channel})`);
+      // The same command runs again and changes nothing.
+      const config = await readFile(node(CONFIG), "utf8");
+      const again = cli([...args, "--json"]);
+      expect(await again.run()).toBe(0);
+      expect(JSON.parse(again.out.at(-1) as string)).toMatchObject({ update: channel });
+      expect(await readFile(node(CONFIG), "utf8")).toBe(config);
+    });
+
+    test.each([
+      [true, "stable"],
+      [false, "off"],
+    ] as const)("a new node is asked for: %p is %s", async (answer, channel) => {
+      const args = ["--bin", await engineBinary("1.2.3"), ...bind];
+      const t = cli(args, undefined, undefined, answer);
+      expect(await t.run()).toBe(0);
+      expect(t.asked).toHaveLength(1);
+      expect(t.asked[0]).toContain("homelab");
+      expect(await channelOf()).toBe(channel);
+    });
+
+    test("without a terminal and the option a new node gets off, and install says so", async () => {
+      const bin = await engineBinary("1.2.3");
+      const t = cli(["--bin", bin, ...bind]);
+      expect(await t.run()).toBe(0);
+      expect(await channelOf()).toBe("off");
+      expect(t.text()).toContain("Update channel: off, since nobody could be asked");
+      await rm(node(CONFIG));
+      const json = cli(["--bin", bin, ...bind, "--json"]);
+      expect(await json.run()).toBe(0);
+      expect(json.out).toHaveLength(1);
+      expect(json.err.join("\n")).toContain("Update channel: off, since nobody could be asked");
+    });
+
+    test("a config's channel is kept without asking; another --update is refused", async () => {
+      const text = 'bind = "100.64.0.5:7317"\n[update]\nchannel = "stable"\n';
+      await existing(text);
+      const bin = await engineBinary("1.2.3");
+      const kept = cli(["--bin", bin], undefined, undefined, false);
+      expect(await kept.run()).toBe(0);
+      expect(kept.asked).toEqual([]);
+      const refused = cli(["--bin", bin, "--update", "off"]);
+      expect(await refused.run()).toBe(1);
+      expect(refused.err.join("\n")).toContain('exists already with [update] channel = "stable"');
+      expect(await readFile(node(CONFIG), "utf8")).toBe(text);
+    });
+
+    test("an older config without a channel stays off unless --update stable asks for it", async () => {
+      const text = '# mine, it\'s kept\nbind = "100.64.0.5:7317"\n\n[update]\ninterval = "12h"\n';
+      await existing(text);
+      const bin = await engineBinary("1.2.3");
+      for (const extra of [[], ["--update", "off"]]) {
+        const t = cli(["--bin", bin, ...extra], undefined, undefined, true);
+        expect(await t.run()).toBe(0);
+        expect(t.asked).toEqual([]);
+        expect(await readFile(node(CONFIG), "utf8")).toBe(text);
+      }
+      const stable = cli(["--bin", bin, "--update", "stable"]);
+      expect(await stable.run()).toBe(0);
+      expect(stable.text()).toContain("Set the update channel to stable");
+      expect(await readFile(node(CONFIG), "utf8")).toBe(`${text}channel = "stable"\n`);
+    });
+
+    test("another channel is refused before anything runs on the node", async () => {
+      const t = cli(["--update", "beta", ...bind]);
+      expect(await t.run()).toBe(2);
+      expect(t.err.join("\n")).toContain("stable or off");
+      expect(t.ran).toEqual([]);
+    });
   });
 
   describe("refuses", () => {

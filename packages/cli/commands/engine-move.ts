@@ -71,6 +71,7 @@ import {
 } from "./engine-install.ts";
 
 export const MOVE_USAGE = `Usage: board engine move --to <node> [--bin <path>] [--bind <ip:port>] [--url <url>]
+                         [--update stable|off]
 
 Moves the engine from this machine to an always-on node (spec §4.5): installs
 it there as board engine install does, stops the engine here, copies the data
@@ -87,7 +88,8 @@ kept as it was.
         this checkout.
 --bind  Where the engine listens, when the node has no config yet.
 --url   The engine's address from this machine; default: the node config's
-        public_url, else its bind address.`;
+        public_url, else its bind address.
+--update  The node's update channel, as for board engine install.`;
 
 /** Where the copy waits on the node, from its home folder. */
 const STAGING = ".cache/herdr-board/move";
@@ -116,7 +118,13 @@ export type NodeDataState =
   | "other";
 
 export async function engineMove(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { to: "string", bin: "path", bind: "string", url: "string" });
+  const args = parseArgs(argv, {
+    to: "string",
+    bin: "path",
+    bind: "string",
+    url: "string",
+    update: "string",
+  });
   positionals(args, [], MOVE_USAGE);
   const name = args.strings.get("to");
   if (!name) throw new UsageError(`engine move needs --to <node>\n\n${MOVE_USAGE}`);
