@@ -145,6 +145,7 @@ export const SETTINGS: readonly SettingInfo[] = [
     CONFIG_DEFAULTS.integrate.max_fix_runs,
     "now",
   ),
+  entry("integrate.push_base", "project", "boolean", CONFIG_DEFAULTS.integrate.push_base, "now"),
   entry("cleanup.terminals", "project", "enum", CONFIG_DEFAULTS.cleanup.terminals, "now", {
     values: CLEANUP_TERMINALS,
   }),

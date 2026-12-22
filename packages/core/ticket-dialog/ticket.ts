@@ -516,19 +516,23 @@ export function decisionRequest(
  * @param error A `BoardApiError`, or null when it went through.
  * @param status The ticket's state afterwards.
  * @param agent The ticket's agent policy afterwards (`never` says no run starts).
+ * @param warnings The answer's `warnings`: what the person should know though it went through (§8.5).
  */
 export function decisionMessage(
   decision: DecisionKind,
   error: unknown,
   status = "",
   agent = "",
+  warnings: readonly { message: string }[] = [],
 ): { text: string; error: boolean } {
   if (error === null) {
     const done = { approve: "Approved", changes: "Changes requested", cancel: "Cancelled" }[
       decision
     ];
     const text = status === "" ? done : `${done} (now ${status})`;
-    if (decision !== "changes") return { text, error: false };
+    if (decision !== "changes") {
+      return { text: [text, ...warnings.map((w) => w.message)].join(". "), error: false };
+    }
     return {
       text:
         agent === "never"

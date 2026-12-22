@@ -4263,8 +4263,18 @@ changes (§8.4), the review that follows counts as a further round.
   refused if the remote moved meanwhile) before the local `base_branch`
   follows; a local base that has commits of its own is left as it is, with
   a warning in the answer. A refused push is a failure. A GitHub remote
-  pushes with the App's token as above, any other with the node's own git
-  credentials.
+  pushes with the App's token as above (and the clone's
+  `origin/<base_branch>` is moved to the pushed commit when `origin` is
+  that repository), any other with the node's own git credentials. Neither
+  push runs the clone's git hooks, so a `pre-push` hook there (Git LFS's,
+  say) can't hold up or fail an approval. A project on GitHub without a
+  usable App (`[github]`, §12.1) is a failure that says so. Once the push
+  landed the work is in the base, so whatever keeps the local base from
+  following (a working tree with changes the fast-forward would overwrite,
+  say) is a warning too, not a failure. When the remote's base has the
+  branch's changes already (a push whose answer was lost), nothing is pushed
+  and the local base follows all the same. A ticket the review policy closes
+  (§8.4) has no answer to the person: its `auto_done` item says the warning.
 
 #### In every mode
 
@@ -4330,7 +4340,8 @@ requests come from the App, not from the person's account.
   `.github/workflows` (a push that changes them is refused without it, and
   reported as `pr_failed`); and Issues (read and write) for a project
   linked to GitHub's issues (§14.1). It is installed on every repository of a
-  project in `pr` mode, and on every linked one. The repository should allow auto-merge (otherwise
+  project in `pr` mode or in `merge` mode with `push_base`, and on every
+  linked one. The repository should allow auto-merge (otherwise
   the engine merges, above) and the `merge_method` the project uses.
 - **Its private key** lives on the control node only: a file named by
   `[github] private_key_file` (§12.1), mode `0600`, never in the data
@@ -4339,9 +4350,12 @@ requests come from the App, not from the person's account.
   project's GitHub repository with the permissions above, through the
   engine (`POST /v1/forges/check`, §13.3), so the key and its tokens never
   leave it: a missing installation or required permission is a problem for
-  a `pr` project and a warning for any other; a missing optional
+  a project that pushes through the App (one in `pr` mode, or in `merge`
+  mode with `push_base`) and a warning for any other; a missing optional
   permission, and a `pr` project's repository that doesn't allow
-  auto-merge, are warnings.
+  auto-merge, are warnings. Without `[github]`, a `pr` project on GitHub is
+  a warning (it works as `none`, §8.5) and a `push_base` one a problem (its
+  approvals fail).
 - **Tokens:** with the key, the engine signs a JWT and gets an
   installation token for each repository's installation (looked up per
   repository), which lasts an hour; it uses it for its own API calls and
@@ -4374,13 +4388,16 @@ requests come from the App, not from the person's account.
   The engine narrows this without closing it: the token lives only for the
   push and allows Contents (and Workflows) on one repository only, so it
   can't merge, approve or change settings; and `board doctor` warns about
-  a `pr` project whose base branch has no rule against direct pushes (a
-  ruleset that requires a pull request or restricts updates, or branch
-  protection that requires reviews, restricts who can push or locks the
-  branch), as far as the App can read the repository's rules; protection
-  it can't read is counted neither way. Only a sandbox keeps
-  the token out of an agent's reach: profiles that must not be able to
-  push use `sandbox = "omac"`.
+  a project that pushes through the App whose base branch has no rule
+  against direct pushes (a ruleset that requires a pull request or restricts
+  updates, or branch protection that requires reviews, restricts who can
+  push or locks the branch), as far as the App can read the repository's
+  rules; protection it can't read is counted neither way. Under `push_base`
+  the board pushes to the base branch itself, so a rule there refuses its
+  pushes unless the App may bypass it, and the token then may too: the
+  warning names a sandbox or `pr` mode instead. Only a sandbox keeps the
+  token out of an agent's reach: profiles that must not be able to push use
+  `sandbox = "omac"`.
 - Creating the App and installing it is the person's step; its setup
   guide is [`docs/github-app.md`](github-app.md): the permissions above,
   where the key goes, the installation and the repository settings.
@@ -5759,7 +5776,9 @@ with the author `human`:
   the branch first (§8.5): if it doesn't integrate, the ticket stays, an
   `integration_failed` item is raised, and the answer is a 409
   `integration_failed` whose details are `{ ticket, status, reason }`;
-  without a node runtime it is a 503 `unavailable`.
+  without a node runtime it is a 503 `unavailable`. A branch that
+  integrated with something to tell the person (`push_base`, §8.5) adds
+  `warnings`, `[{ message }]`, to the answer; so does a decision.
 - `POST /v1/tickets/:key/decision` (human token) takes `{ decision,
   comment? }` (§8.4), moves the ticket with the actor `human`, stores the
   decision (§5.4) and answers as `GET /v1/tickets/:key` with the stored

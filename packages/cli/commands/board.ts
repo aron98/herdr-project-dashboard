@@ -299,12 +299,13 @@ async function ticketMove(argv: readonly string[], context: CliContext): Promise
   const [key, to] = positionals(args, ["the ticket's key", "the state"], TICKET_USAGE);
   const client = await EngineClient.connect(context);
   const before = await client.get<TicketDetail>(`/v1/tickets/${encodeURIComponent(key as string)}`);
-  const detail = await client.post<TicketDetail>(
+  const detail = await client.post<TicketDetail & { warnings?: { message: string }[] }>(
     `/v1/tickets/${encodeURIComponent(key as string)}/transition`,
     { to },
   );
   print(context, detail, [
     `${detail.ticket.key}: ${before.ticket.status} → ${detail.ticket.status}`,
+    ...(detail.warnings ?? []).map((w) => `! ${w.message}`),
   ]);
   return 0;
 }
