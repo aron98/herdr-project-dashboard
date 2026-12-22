@@ -592,6 +592,8 @@
  * @property {string} [merge_state]
  * @property {string | null} [checks]
  * @property {{ reason: "checks" | "conflict"; checks?: Array<string>; head: string } | null} [blocked]
+ * @property {{ from: string; base?: string; asked_at: string } | null} [update]
+ * @property {Array<{ head: string; from: string }>} [own_heads]
  * @property {string} [polled_at]
  */
 
