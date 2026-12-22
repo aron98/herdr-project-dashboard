@@ -58,6 +58,7 @@ beforeEach(async () => {
     start: async (terminal) => {
       try {
         engine = await startEngine({
+          update: false,
           home,
           configDir,
           runtime: () => runtime,
