@@ -221,7 +221,7 @@ const STALE_ID = "update_failed:stale:";
 /** The ids of items for a refused `SHA256SUMS` begin with this, then its hash and the step. */
 const SUMS_ID = "update_failed:sums:";
 
-/** The release names this engine uses from `SHA256SUMS`. */
+/** The most bytes `SHA256SUMS` and its signatures may have. */
 const SIGNED_LIMIT = MAX_SUMS_BYTES;
 
 export class UpdateService {
@@ -232,8 +232,16 @@ export class UpdateService {
   private ready: ReadyBinary | undefined;
   private available: string | null = null;
   private running: Promise<UpdateCheckResult> | undefined;
+  /** Checks, one after the other: only what may wait for a release server goes here. */
   private queue: Promise<unknown> = Promise.resolve();
+  /** Writes of `update.json`, one after the other; never waits for the network. */
+  private writes: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The interval being waited, and when it began (`performance.now()`);
+   * `undefined` before the first check.
+   */
+  private waiting: { from: number; interval: number } | undefined;
   private stopped = false;
   /** Ends the check under way: its deadline passed, or the engine stops. */
   private checking: AbortController | undefined;
@@ -272,17 +280,40 @@ export class UpdateService {
   }
 
   /**
+   * Applies a changed `[update] interval` at once (spec §12.5): the next
+   * check comes one new interval after the wait began, or now when that has
+   * passed. The first check, a minute after the start, stays when it is.
+   */
+  configChanged(): void {
+    if (this.stopped || !this.waiting || this.waiting.interval === this.intervalMs()) return;
+    this.waitInterval(this.waiting.from);
+  }
+
+  /** Milliseconds until the next scheduled check; `undefined` before the first one. */
+  nextCheckInMs(): number | undefined {
+    if (!this.waiting) return undefined;
+    return Math.max(0, this.waiting.from + this.waiting.interval - performance.now());
+  }
+
+  /** Waits one interval, counted from `from`, for the next check. */
+  private waitInterval(from: number): void {
+    this.waiting = { from, interval: this.intervalMs() };
+    this.checkIn(this.nextCheckInMs() ?? 0);
+  }
+
+  /**
    * Checks after `ms`, then every interval, with one timer at a time. A
    * delay longer than a timer takes (24.8 days) is waited in parts.
    */
   private checkIn(ms: number): void {
+    clearTimeout(this.timer);
     const part = Math.min(ms, MAX_TIMER_MS);
     this.timer = setTimeout(() => {
       if (ms > part) {
         this.checkIn(ms - part);
         return;
       }
-      this.checkIn(this.intervalMs());
+      this.waitInterval(performance.now());
       this.check().catch((error) => {
         if (!(error instanceof UpdateStoppedError)) this.log(`update check: ${String(error)}`);
       });
@@ -297,9 +328,11 @@ export class UpdateService {
     this.stopped = true;
     clearTimeout(this.timer);
     this.timer = undefined;
+    this.waiting = undefined;
     this.checking?.abort(new UpdateStoppedError());
     await this.running?.catch(() => {});
     await this.queue.catch(() => {});
+    await this.writes.catch(() => {});
   }
 
   /** `[update] interval` in milliseconds, as config.toml has it now. */
@@ -358,16 +391,17 @@ export class UpdateService {
 
   /**
    * Dismisses an open update item; resolves with when it was dismissed, or
-   * `undefined` when no open update item has that id.
+   * `undefined` when no open update item has that id. It only changes
+   * `update.json`, so it never waits for a check under way.
    */
   async dismiss(id: string, at: Date): Promise<string | undefined> {
-    return this.serial(async () => {
+    return this.writing(async () => {
       const item = this.file.items.find((i) => i.id === id && this.holds(i));
       if (!item) return undefined;
       if (item.dismissed_at === undefined) {
         item.dismissed_at = at.toISOString();
         try {
-          await this.save();
+          await this.writeState();
         } catch (error) {
           delete item.dismissed_at;
           throw error;
@@ -455,6 +489,13 @@ export class UpdateService {
   private serial<T>(work: () => Promise<T>): Promise<T> {
     const next = this.queue.then(work, work);
     this.queue = next.catch(() => {});
+    return next;
+  }
+
+  /** Runs `work`, which writes `update.json`, after the writes before it. */
+  private writing<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.writes.then(work);
+    this.writes = next.catch(() => {});
     return next;
   }
 
@@ -938,13 +979,14 @@ export class UpdateService {
    */
   private async keep(): Promise<void> {
     try {
-      await this.save();
+      await this.writing(() => this.writeState());
     } catch (error) {
       this.log(`board-engine: can't write ${this.options.stateFile}: ${String(error)}`);
     }
   }
 
-  private async save(): Promise<void> {
+  /** Writes `update.json`; only inside {@link writing}. */
+  private async writeState(): Promise<void> {
     const path = this.options.stateFile;
     await mkdir(dirname(path), { recursive: true });
     const temporary = `${path}.${process.pid}.tmp`;

@@ -401,6 +401,67 @@ describe("timers and deadlines", () => {
     expect(server.requests).toHaveLength(2);
   });
 
+  test("a changed interval applies at once, counted from the last check", async () => {
+    publish();
+    let interval = "30d";
+    const service = await open({
+      config: () => ({ channel: "off", source: server.source, interval }),
+      firstCheckMs: 1,
+    });
+    // Before the first check there is no interval to change.
+    service.start();
+    service.configChanged();
+    expect(service.nextCheckInMs()).toBeUndefined();
+    await Bun.sleep(100);
+    expect(server.requests).toHaveLength(2);
+    expect(service.nextCheckInMs()).toBeGreaterThan(29 * 86_400_000);
+    // The same interval moves nothing; a longer one waits longer.
+    interval = "60d";
+    service.configChanged();
+    expect(service.nextCheckInMs()).toBeGreaterThan(59 * 86_400_000);
+    interval = "500ms";
+    service.configChanged();
+    const left = service.nextCheckInMs() as number;
+    expect(left).toBeLessThan(450); // some of it has passed since the check
+    await Bun.sleep(left + 150);
+    expect(server.requests.length).toBeGreaterThanOrEqual(4);
+    await service.stop();
+    service.configChanged();
+    expect(service.nextCheckInMs()).toBeUndefined();
+  });
+
+  test("dismissing during a check answers at once, and what the check then finds keeps it", async () => {
+    publish();
+    let fetcher: ReleaseFetch = server.fetch;
+    const service = await open({ channel: "off", fetch: (url, init) => fetcher(url, init) });
+    await service.check();
+    const id = service.items()[0]?.id as string;
+    publish("0.15.0");
+    let go = () => {};
+    const held = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    fetcher = async (url, init) => {
+      await held;
+      return server.fetch(url, init);
+    };
+    const check = service.check();
+    expect(await Promise.race([service.dismiss(id, NOW), Bun.sleep(1000)])).toBe(NOW.toISOString());
+    go();
+    await check;
+    await service.stop();
+    const stored = JSON.parse(await readFile(stateFile(), "utf8"));
+    expect(
+      stored.items.map((i: { version: string; dismissed_at?: string }) => [
+        i.version,
+        i.dismissed_at,
+      ]),
+    ).toEqual([
+      ["0.14.0", NOW.toISOString()],
+      ["0.15.0", undefined],
+    ]);
+  });
+
   test("stop() gives up a stalled download at once, and says nothing about the release", async () => {
     publish();
     const { fetch, stalled } = stallOn(ASSET);

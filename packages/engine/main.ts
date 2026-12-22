@@ -227,6 +227,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       topology,
       nodes,
       running: global,
+      // A changed `[update] interval` moves the next check at once (§12.5).
+      onApplied: () => updater?.configChanged(),
       watch: options.store?.watch ?? true,
       ...(options.store?.watchDebounce !== undefined
         ? { watchDebounce: options.store.watchDebounce }
