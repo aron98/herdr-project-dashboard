@@ -16,140 +16,297 @@ const NOW = new Date("2026-12-18T09:00:00Z");
 const BERLIN = 60;
 const claude = { harness: "claude" as const, limits: ["5h", "7d"] };
 
-describe("findLimit", () => {
-  test("reads Claude Code's session and weekly limits with their resets", () => {
-    expect(findLimit("claude", "● Working…\n  ⎿  5-hour limit reached ∙ resets 3pm\n> ")).toEqual({
+/** The bottom of Claude Code's screen: its input box and footer. */
+const INPUT = `\n\n${"─".repeat(60)}\n❯ \n${"─".repeat(60)}\n  ⏵⏵ auto mode on (shift+tab to cycle)`;
+/** The same at a session limit, as Claude Code 2.1.355 draws it. */
+const LIMIT_INPUT = [
+  "",
+  "∷ Usage limit reached · set to continue automatically at 2:29pm",
+  "",
+  "─".repeat(60),
+  "❯ ",
+  "─".repeat(60),
+  "  ⚠ Usage limit reached · limit resets 2:29pm",
+  "    Continuing automatically at 2:29pm · esc to cancel",
+].join("\n");
+/** Its menu at a weekly limit. */
+const LIMIT_MENU = [
+  "",
+  "▔".repeat(60),
+  "  What do you want to do?",
+  "",
+  "  ❯ 1. Stop and wait for limit to reset",
+  "    2. Wait here, then continue automatically at Dec 25, 11:29am",
+].join("\n");
+/** OpenCode's input box and status line. */
+const OC_INPUT = "\n\n  ┃\n  ┃\n  ┃  Build · M stub\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀\n   ctrl+p commands";
+
+const PROMPT = "❯ Do the task.\n  Second line of the task.\n";
+
+type Expected = Partial<ReturnType<typeof findLimit>>;
+type Screen = [name: string, harness: "claude" | "opencode", text: string, expected?: Expected];
+
+/** Screens that show a limit. The ones marked "seen" are Claude Code 2.1.355's own. */
+const POSITIVE: Screen[] = [
+  [
+    "seen: a session limit under the prompt",
+    "claude",
+    `${PROMPT}  ⎿  You've hit your 5-hour limit · resets 2:29pm (Europe/Berlin)\n${LIMIT_INPUT}`,
+    {
       reason: "session",
-      line: "⎿  5-hour limit reached ∙ resets 3pm",
-      reset: { hour: 15, minute: 0 },
+      line: "You've hit your 5-hour limit · resets 2:29pm (Europe/Berlin)",
+      reset: { hour: 14, minute: 29, zone: "Europe/Berlin" },
       extraUsage: false,
-    });
-    expect(findLimit("claude", "Weekly limit reached ∙ resets Dec 12, 9am")).toMatchObject({
+    },
+  ],
+  [
+    "seen: a weekly limit, with the menu",
+    "claude",
+    `${PROMPT}  ⎿  You've hit your weekly limit · resets Dec 25, 11:29am (Europe/Berlin)\n${LIMIT_MENU}`,
+    {
       reason: "weekly",
-      reset: { month: 11, day: 12, hour: 9, minute: 0 },
-    });
-    expect(
-      findLimit("claude", "You've hit your limit · resets 3:30pm (Europe/Berlin)"),
-    ).toMatchObject({
-      reason: "session",
-      reset: { hour: 15, minute: 30, zone: "Europe/Berlin" },
-    });
-    expect(
-      findLimit(
+      reset: { month: 11, day: 25, hour: 11, minute: 29, zone: "Europe/Berlin" },
+    },
+  ],
+  [
+    "seen: a model's limit",
+    "claude",
+    `${PROMPT}  ⎿  You've hit your Opus limit · resets Dec 25, 11:29am (Europe/Berlin)\n${LIMIT_MENU}`,
+    { reason: "session" },
+  ],
+  [
+    "seen: paid usage used up too is no offer",
+    "claude",
+    `${PROMPT}  ⎿  You've hit your 5-hour limit · resets 2:29pm (Europe/Berlin) · out of usage credits\n${LIMIT_INPUT}`,
+    { reason: "session", extraUsage: false },
+  ],
+  [
+    "seen: under the summary of collapsed tool calls",
+    "claude",
+    `${PROMPT}\n● I'll run it:\n\n  - one item\n\n  Ran 1 shell command\n  ⎿  You've hit your 5-hour limit · resets 2:29pm (Europe/Berlin)\n${LIMIT_INPUT}`,
+    { reason: "session" },
+  ],
+  [
+    "seen: a 429 that is no usage limit, wrapped",
+    "claude",
+    `${PROMPT}\n∷ API Error: Server is temporarily limiting requests (not your usage limit) · Number of requests has\n  exceeded your rate limit${INPUT}`,
+    { reason: "rate" },
+  ],
+  [
+    "after a tool's output, under a ⎿ of its own",
+    "claude",
+    `● Bash(ls)\n  ⎿  a.ts\n     b.ts\n  ⎿  5-hour limit reached ∙ resets 3pm${INPUT}`,
+    { reason: "session" },
+  ],
+  [
+    "wrapped in a narrow pane",
+    "claude",
+    `❯ Go\n  ⎿  You've hit your weekly limit · resets Dec 25,\n     11:29am (Europe/Berlin)${INPUT}`,
+    {
+      reason: "weekly",
+      reset: { month: 11, day: 25, hour: 11, minute: 29, zone: "Europe/Berlin" },
+    },
+  ],
+  [
+    "with the offer on the next line",
+    "claude",
+    `❯ Go\n  ⎿  You've hit your session limit · resets 3pm\n     /usage-credits to finish what you're working on.${INPUT}`,
+    { reason: "session", reset: { hour: 15, minute: 0 }, extraUsage: true },
+  ],
+  [
+    "in a terminal that ended",
+    "claude",
+    "❯ Go\n  ⎿  5-hour limit reached ∙ resets 3pm\n\nResume this session with:\nclaude --resume 1b2c",
+    { reason: "session" },
+  ],
+  // The offer, by the command's new and old name (second review).
+  ...["/usage-credits", "/extra-usage"].flatMap((command): Screen[] => [
+    [
+      `${command} after the message`,
+      "claude",
+      `You've hit your session limit · ${command} to keep going`,
+      { reason: "session", extraUsage: true },
+    ],
+    [
+      `${command} after the reset`,
+      "claude",
+      `You've hit your session limit · resets 3pm · ${command} to keep going`,
+      { reason: "session", reset: { hour: 15, minute: 0 }, extraUsage: true },
+    ],
+    [
+      `${command} alone`,
+      "claude",
+      `❯ Go\n  ⎿  ${command} to keep going${INPUT}`,
+      { reason: "session", extraUsage: true },
+    ],
+    [
+      `${command} alone, with Run`,
+      "claude",
+      `Run ${command} to continue with paid usage`,
+      { reason: "session", extraUsage: true },
+    ],
+  ]),
+  // Older wordings, from the first column (both reviews).
+  ...(
+    [
+      ["5-hour limit reached ∙ resets 3pm", "session"],
+      ["Weekly limit reached ∙ resets 9am", "weekly"],
+      ["Weekly limit reached ∙ resets Dec 12, 9am", "weekly"],
+      ["Opus weekly limit reached ∙ resets Dec 12, 9am", "weekly"],
+      ["You've hit your limit · resets 3pm (Europe/Berlin)", "session"],
+      ["Session limit reached\n  resets 4pm", "session"],
+      ["Claude usage limit reached. Your limit will reset at 11pm (America/New_York).", "session"],
+      ['API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}', "rate"],
+      ["API Error: 429 Too Many Requests", "rate"],
+    ] as const
+  ).map(([text, reason]): Screen => [text, "claude", `${text}\n> `, { reason }]),
+  // OpenCode: the AI SDK's error with a provider's known text, whole.
+  [
+    "a rate limit",
+    "opencode",
+    `Error: AI_APICallError: Rate limit exceeded${OC_INPUT}`,
+    { reason: "rate" },
+  ],
+  [
+    "a rate limit, boxed",
+    "opencode",
+    `  ┃  AI_APICallError: Too Many Requests\n\n     ▣  Build · M${OC_INPUT}`,
+    { reason: "rate" },
+  ],
+  [
+    "a usage limit",
+    "opencode",
+    "AI_APICallError: The usage limit has been reached",
+    { reason: "session" },
+  ],
+];
+
+const REAL = "You've hit your 5-hour limit · resets 2:29pm (Europe/Berlin)";
+
+/** Screens that show none: the agent's or its tools' text, or a harness that goes on by itself. */
+const NEGATIVE: Screen[] = [
+  // The first review's examples.
+  ...[
+    "⏺ Limit reached detection is now wired into the tracker.",
+    "⏺ I've implemented it:\n  - Weekly limit reached → marks the account until the reset",
+    "⏺ You've hit your limit is the message Claude Code prints; I added a pattern.",
+    "  * Usage limit reached ∙ resets 3pm — sample fixture",
+    // The real messages behind an agent's or Markdown's marks.
+    "⏺ 5-hour limit reached ∙ resets 3pm",
+    "● Weekly limit reached ∙ resets Dec 12, 9am",
+    "  - 5-hour limit reached ∙ resets 3pm",
+    "  * You've hit your limit · resets 3pm (Europe/Berlin)",
+    "  • Session limit reached ∙ resets 3pm",
+    "> 5-hour limit reached ∙ resets 3pm",
+    "| 5-hour limit reached ∙ resets 3pm | session |",
+    // Quoted fixtures.
+    '  const LIMIT = "  ⎿  5-hour limit reached ∙ resets 3pm";',
+    '    "5-hour limit reached ∙ resets 3pm",',
+    "`Weekly limit reached ∙ resets Dec 12, 9am`",
+    '  ⎿  +const LIMIT = "5-hour limit reached ∙ resets 3pm";',
+    // Unqualified, or with prose after it.
+    "Limit reached",
+    "  Limit reached ∙ resets 3pm",
+    "Usage limit reached ∙ resets 3pm",
+    "5-hour limit reached",
+    "Session limit reached, so the tracker hands the run off.",
+    "5-hour limit reached ∙ resets 3pm — sample fixture",
+    "Weekly limit reached → marks the account until the reset",
+    "You've hit your limit is what Claude Code prints.",
+    "Claude usage limit reached is the old message.",
+    "  API Error: 429 handling is in handoff.ts",
+    "API Error: 429 handling is in handoff.ts",
+    "I added a test for the extra usage offer (/extra-usage).",
+    "/usage-credits is the new name of /extra-usage",
+  ].map((text): Screen => [text, "claude", `${text}\n> `]),
+  // The second review's: a tool's output.
+  ...["API Error: 429 Too Many Requests", "5-hour limit reached ∙ resets 3pm", REAL].flatMap(
+    (text): Screen[] => [
+      [`a tool printed: ${text}`, "claude", `⏺ Bash(cat log)\n  ⎿  ${text}${INPUT}`],
+      [
+        `a tool printed, then the agent wrote: ${text}`,
         "claude",
-        "Claude usage limit reached. Your limit will reset at 11pm (America/New_York).",
-      ),
-    ).toMatchObject({ reason: "session", reset: { hour: 23, zone: "America/New_York" } });
-  });
-
-  test("a rate limit is an API error with status 429, once the harness stopped retrying", () => {
-    expect(
-      findLimit(
+        `⏺ Bash(cat log)\n  ⎿  ${text}\n\n⏺ That is the message.${INPUT}`,
+      ],
+      [
+        `further down a tool's output: ${text}`,
         "claude",
-        '  ⎿  API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}',
-      ),
-    ).toMatchObject({ reason: "rate" });
-    expect(findLimit("claude", "API Error: 429 rate limited · Retrying in 5 seconds")).toBe(
-      undefined,
-    );
-    expect(findLimit("opencode", "Error: AI_APICallError: Rate limit exceeded")).toMatchObject({
-      reason: "rate",
-    });
+        `● Bash(cat log)\n  ⎿  Error: Exit code 1\n     ${text}\n\n     ${text}${INPUT}`,
+      ],
+      [
+        `a tool printed the harness's own line: ${text}`,
+        "claude",
+        `● Bash(cat fixture)\n  ⎿  $ cat fixture\n       ⎿  ${text}${INPUT}`,
+      ],
+      [
+        `quoted in the agent's last paragraph: ${text}`,
+        "claude",
+        `● Claude Code prints:\n\n  ${text}${INPUT}`,
+      ],
+      [
+        `quoted there with its mark: ${text}`,
+        "claude",
+        `● Two notes.\n\n  Claude Code prints:\n\n  ⎿  ${text}${INPUT}`,
+      ],
+    ],
+  ),
+  [
+    "seen: an agent's table",
+    "claude",
+    `● Here:\n\n  ┌──────┬─────┐\n  │ Weekly limit reached ∙ resets 3pm │ x │\n  └──────┴─────┘\n\n✻ Brewed for 0s${INPUT}`,
+  ],
+  [
+    "a limit the agent went on after",
+    "claude",
+    `❯ Go\n  ⎿  ${REAL}\n\n❯ continue\n\n● Done. Everything is committed.${INPUT}`,
+  ],
+  [
+    "test output that names 429",
+    "claude",
+    "● Bash(bun test)\n  ⎿  expect(status).toBe(429)\n     test: answers 429 when the rate limit is reached\n> ",
+  ],
+  ["Claude Code tries again", "claude", "API Error: 429 rate limited · Retrying in 5 seconds"],
+  [
+    "seen: OpenCode tries again",
+    "opencode",
+    "  ┃  Do the task\n\n     ▣  Build · M\n\n  ┃\n  ┃  Build · M stub\n  ╹▀▀▀▀\n   ■■■⬝ The usage limit has been reached [retrying in 1h 59m attempt #1]",
+  ],
+  // OpenCode: test output and prose (second review).
+  ...[
+    "error: expect(received).toBe(expected) Expected: 200 Received: 429",
+    "  Error: rate limit middleware should reject the sixth request",
+    "error: expect(received).toBe(expected)\n\nExpected: 200\nReceived: 429",
+    "Error: usage limit test failed",
+    "Error: Rate limit exceeded",
+    "APIError: 429 in the fixture",
+    "AI_APICallError: Rate limit exceeded is what the SDK throws at a 429.",
+    "AI_APICallError: Too Many Requests\n\n  That was the old failure; it is fixed now.",
+  ].map((text): Screen => [text, "opencode", `${text}${OC_INPUT}`]),
+];
+
+describe("findLimit", () => {
+  test.each(POSITIVE)("a limit: %s (%s)", (_name, harness, text, expected) => {
+    expect(findLimit(harness, text)).toMatchObject(expected as object);
   });
 
-  test("an agent's own output that mentions 429 or a limit doesn't count", () => {
-    const output = [
-      "● Bash(bun test)",
-      "  ⎿  expect(status).toBe(429)",
-      "     test: answers 429 when the rate limit is reached",
-      "The test checks that the daily limit reached message renders.",
-      "> ",
-    ].join("\n");
-    expect(findLimit("claude", output)).toBe(undefined);
-    expect(findLimit("opencode", output)).toBe(undefined);
-  });
-
-  test("an agent's prose, Markdown lists and quoted fixtures that name a limit don't count", () => {
-    const negatives = [
-      // The review's examples (#276).
-      "⏺ Limit reached detection is now wired into the tracker.",
-      "⏺ I've implemented it:\n  - Weekly limit reached → marks the account until the reset",
-      "⏺ You've hit your limit is the message Claude Code prints; I added a pattern.",
-      "  * Usage limit reached ∙ resets 3pm — sample fixture",
-      // The same, with the real messages behind an agent's or Markdown's marks.
-      "⏺ 5-hour limit reached ∙ resets 3pm",
-      "● Weekly limit reached ∙ resets Dec 12, 9am",
-      "  - 5-hour limit reached ∙ resets 3pm",
-      "  * You've hit your limit · resets 3pm (Europe/Berlin)",
-      "  • Session limit reached ∙ resets 3pm",
-      "  · 5-hour limit reached ∙ resets 3pm",
-      "> 5-hour limit reached ∙ resets 3pm",
-      "| 5-hour limit reached ∙ resets 3pm | session |",
-      // Quoted fixtures, in code and in a tool result.
-      '  const LIMIT = "  ⎿  5-hour limit reached ∙ resets 3pm";',
-      '    "5-hour limit reached ∙ resets 3pm",',
-      "`Weekly limit reached ∙ resets Dec 12, 9am`",
-      '  ⎿  +const LIMIT = "5-hour limit reached ∙ resets 3pm";',
-      // Unqualified, or with prose after the reset.
-      "Limit reached",
-      "  Limit reached ∙ resets 3pm",
-      "Usage limit reached ∙ resets 3pm",
-      "5-hour limit reached",
-      "Session limit reached, so the tracker hands the run off.",
-      "5-hour limit reached ∙ resets 3pm — sample fixture",
-      "Weekly limit reached → marks the account until the reset",
-      "You've hit your limit is what Claude Code prints.",
-      "Claude usage limit reached is the old message.",
-      "  API Error: 429 handling is in handoff.ts",
-    ];
-    for (const text of negatives) {
-      expect([text, findLimit("claude", `${text}\n> `)]).toEqual([text, undefined]);
-    }
-    // Positives stay: the harness's lines, bare or under its own marks.
-    for (const text of [
-      "5-hour limit reached ∙ resets 3pm",
-      "  ⎿  5-hour limit reached ∙ resets 3pm",
-      "│ Weekly limit reached ∙ resets Dec 12, 9am │",
-      "Opus weekly limit reached ∙ resets Dec 12, 9am",
-      "You've hit your limit · resets 3pm (Europe/Berlin)",
-      "You've hit your session limit · resets 3pm",
-      "5-hour limit reached ∙ resets 3pm · /extra-usage to keep going",
-      "Session limit reached\n  resets 4pm",
-      '  ⎿  API Error: 429 {"type":"error"}',
-      "API Error: 429 Too Many Requests",
-    ]) {
-      expect([text, findLimit("claude", text)?.reason]).not.toEqual([text, undefined]);
-    }
+  test.each(NEGATIVE)("no limit: %s (%s)", (_name, harness, text) => {
+    expect(findLimit(harness, text)).toBe(undefined);
   });
 
   test("only the last 50 lines are read, and the latest message wins", () => {
-    const old = ["5-hour limit reached ∙ resets 3pm", ...Array(50).fill("work")].join("\n");
+    const old = ["5-hour limit reached ∙ resets 3pm", ...Array(50).fill("")].join("\n");
     expect(findLimit("claude", old)).toBe(undefined);
     expect(
       findLimit(
         "claude",
-        "5-hour limit reached ∙ resets 3pm\nWeekly limit reached ∙ resets Dec 20, 9am",
+        "❯ Go\n  ⎿  5-hour limit reached ∙ resets 3pm\n  ⎿  Weekly limit reached ∙ resets Dec 20, 9am",
       ),
     ).toMatchObject({ reason: "weekly" });
-  });
-
-  test("a reset on the line after the message is read; an offer of extra usage is noted", () => {
-    expect(
-      findLimit("claude", "5-hour limit reached\n  resets 4pm · /extra-usage to keep going"),
-    ).toMatchObject({ reset: { hour: 16 }, extraUsage: true });
-    // The offer alone counts as a session limit; an agent's text about extra usage doesn't.
-    expect(findLimit("claude", "Run /extra-usage to continue with paid usage")).toMatchObject({
-      reason: "session",
-      extraUsage: true,
-    });
-    expect(findLimit("claude", "I added a test for the extra usage offer (/extra-usage).")).toBe(
-      undefined,
-    );
   });
 });
 
 describe("detectLimit", () => {
-  const options = { now: NOW, offsetMinutes: BERLIN };
+  const options = { now: NOW, offsetMinutes: BERLIN, seen: "live" as const };
 
   test("marks until the reset the message gives, in the node's time zone", () => {
     expect(detectLimit(claude, "5-hour limit reached ∙ resets 3pm", options)).toEqual({
@@ -157,19 +314,42 @@ describe("detectLimit", () => {
       until: "2026-12-18T14:00:00.000Z",
       message: "5-hour limit reached ∙ resets 3pm",
     });
-    // A time past by more than the account's shortest window is tomorrow's.
-    expect(detectLimit(claude, "5-hour limit reached ∙ resets 4am", options)?.until).toBe(
-      "2026-12-19T03:00:00.000Z",
-    );
+  });
+
+  test("a time alone read live is always the next such time", () => {
+    // The second review's examples (#276): 9am is tomorrow's, though it just passed.
+    for (const limits of [["5h", "7d"], ["7d"], ["5h"]]) {
+      const account = { harness: "claude" as const, limits };
+      expect(detectLimit(account, "Weekly limit reached ∙ resets 9am", options)?.until).toBe(
+        "2026-12-19T08:00:00.000Z",
+      );
+      expect(detectLimit(account, "Weekly limit reached ∙ resets 11pm", options)?.until).toBe(
+        "2026-12-18T22:00:00.000Z",
+      );
+    }
   });
 
   test("a reset read late that passed within the window counts as passed", () => {
+    const lateNow = { ...options, seen: "late" as const };
     // Read at 10am: "resets 9am" is this morning's, not tomorrow's.
-    expect(detectLimit(claude, "5-hour limit reached ∙ resets 9am", options)?.until).toBe(
+    expect(detectLimit(claude, "5-hour limit reached ∙ resets 9am", lateNow)?.until).toBe(
       "2026-12-18T08:00:00.000Z",
     );
+    // By more than the shortest window: tomorrow's.
+    expect(detectLimit(claude, "5-hour limit reached ∙ resets 4am", lateNow)?.until).toBe(
+      "2026-12-19T03:00:00.000Z",
+    );
+    // The run started after 9am, so its message can't mean this morning's.
+    const startedAt = new Date("2026-12-18T08:30:00Z");
+    expect(
+      detectLimit(claude, "5-hour limit reached ∙ resets 9am", { ...lateNow, startedAt })?.until,
+    ).toBe("2026-12-19T08:00:00.000Z");
     // The engine was down: "resets 11pm" read at 23:30 is the one half an hour ago.
-    const late = { now: new Date("2026-12-18T22:30:00Z"), offsetMinutes: BERLIN };
+    const late = {
+      now: new Date("2026-12-18T22:30:00Z"),
+      offsetMinutes: BERLIN,
+      seen: "late" as const,
+    };
     expect(detectLimit(claude, "5-hour limit reached ∙ resets 11pm", late)?.until).toBe(
       "2026-12-18T22:00:00.000Z",
     );
@@ -200,9 +380,15 @@ describe("detectLimit", () => {
   });
 
   test("use_extra_usage: an offer is a limit by default, and not with true", () => {
-    const text = "5-hour limit reached ∙ resets 3pm · /extra-usage to keep going";
-    expect(detectLimit(claude, text, options)?.reason).toBe("session");
-    expect(detectLimit({ ...claude, use_extra_usage: true }, text, options)).toBe(undefined);
+    for (const command of ["/extra-usage", "/usage-credits"]) {
+      for (const text of [
+        `5-hour limit reached ∙ resets 3pm · ${command} to keep going`,
+        `❯ Go\n  ⎿  You've hit your session limit · resets 3pm\n     ${command} to keep going${INPUT}`,
+      ]) {
+        expect(detectLimit(claude, text, options)?.reason).toBe("session");
+        expect(detectLimit({ ...claude, use_extra_usage: true }, text, options)).toBe(undefined);
+      }
+    }
     // A limit the harness can't go past still counts.
     expect(
       detectLimit(

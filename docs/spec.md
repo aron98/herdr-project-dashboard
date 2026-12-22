@@ -3271,20 +3271,25 @@ notices when an agent says its account is out.
   or its terminal ends, without a submission, the engine reads the last 50
   lines of its terminal (the node runtime's `read`) and looks for the
   harness's own limit messages: built-in patterns per harness for a session
-  or weekly limit (Claude Code: "5-hour limit reached ∙ resets 3pm") and for
-  a rate limit (an API error with status 429). Patterns match only the
-  harness's own message lines, so an agent's test output that mentions 429
-  doesn't count: the qualified message with its reset or offer next to it
-  ("5-hour limit reached ∙ resets 3pm", not a bare "Limit reached"), at the
-  start of a line or after the harness's own decoration, never after the
-  marks an agent's text or Markdown starts with (`⏺`, `●`, `-`, `*`, `>`).
+  or weekly limit (Claude Code: "You've hit your 5-hour limit · resets
+  3pm", formerly "5-hour limit reached ∙ resets 3pm") and for a rate limit
+  (an API error with status 429, or Claude Code's text for one). Only the
+  harness's own message counts, so an agent's test output that mentions 429
+  doesn't: the whole message with its reset or offer (not a bare "Limit
+  reached", nor a sentence that goes on), standing where the harness puts
+  it. That is the end of the transcript, with nothing of the agent's after
+  it, and for Claude Code after its `⎿`, but not as a tool's output (the
+  `⎿` directly under a `●`/`⏺` line, and what is indented under it) nor in
+  the agent's own text. When in doubt it is no limit: a missed one leaves
+  the run to the stop grace (§7.8), a false one kills a working agent.
 - **Reset time:** the time the message gives ("resets 3pm", "resets Dec 12,
   9am"), in the time zone it names, else the run's node's (the node check
   reads it with `date +%z` on each worker; the control node's own zone until
-  a check has), as the next such time after the message was seen. A message
-  read late (the engine was down while the run rested) whose reset passed
-  within the account's window before it was seen counts as passed: the
-  account isn't marked for another day. An omac
+  a check has), as the next such time after the message was seen. Only a
+  message read late, at reconciliation (§7.8: the engine was down while the
+  run rested), may name a time that has already passed: one within the
+  account's shortest window before it was read, and after the run started,
+  counts as passed, and the account isn't marked for another day. An omac
   sandbox shares its node's time zone. A limit message without a reset marks the
   account for the shortest of its `limits`; a 429 without one, for 15
   minutes.
@@ -3302,7 +3307,8 @@ notices when an agent says its account is out.
   any mark, and lost when the engine restarts, until the person fixes or
   removes the file.
 - **Extra usage:** with `use_extra_usage = false` (the default), a harness's
-  offer to go on with paid extra usage at a limit counts as the limit, and
+  offer to go on with paid extra usage at a limit (Claude Code's
+  `/usage-credits`, formerly `/extra-usage`) counts as the limit, and
   the engine never accepts it, so the subscription's credit buffer isn't
   spent. With `true`, that offer isn't a limit: the run goes on as the
   harness lets it (a run that waits on the harness's question shows as
@@ -3328,6 +3334,9 @@ once, without the stop grace:
    transcript.
 4. The limits (§7.4) apply as to a restart (§7.8): the replaced run doesn't
    count. A hand-off doesn't move the ticket and isn't a review round.
+   A hand-off never goes straight back to the account that just ran out:
+   whatever reset the message gave, that account doesn't take it for 15
+   minutes after the run stopped.
 5. When no account fits, the hand-off waits: the ticket stays in its state,
    and the dispatcher starts the hand-off, before new tickets, once an account
    that fits is available again (its mark ran out or was cleared). The
@@ -3354,6 +3363,11 @@ once, without the stop grace:
    - a chat run (§9.3): **End chat**, in the `accounts_exhausted` item's
      list and in the chat, which drops the waiting hand-off and ends the
      chat.
+
+   A hand-off that can't start for another reason (its node can't take runs
+   or is no longer in the config, the limits, no account that could ever
+   take it) is tried again by every pass, and the engine reports why, once
+   for each reason, as for any run no account could ever take.
 
    A dropped hand-off stays dropped when its ticket comes back for new work:
    a rework or fix run asked for since the stopped run started (§8.3–§8.5)

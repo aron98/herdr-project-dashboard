@@ -54,9 +54,11 @@ export interface RunTrackerOptions {
   /**
    * Looks for a usage-limit message in the terminal of a run that rests, is
    * blocked or ended without a submission (§7.11), and ends the run for its
-   * hand-off when there is one; resolves with whether it did. None by default.
+   * hand-off when there is one; resolves with whether it did. `seen` is
+   * `late` at reconciliation, when the message may have been there for long,
+   * and `live` as it happens. None by default.
    */
-  limitCheck?: (run: Run, terminal: TerminalAddress) => Promise<boolean>;
+  limitCheck?: (run: Run, terminal: TerminalAddress, seen: "live" | "late") => Promise<boolean>;
 }
 
 /** The agent statuses at which the engine looks for a usage limit (§7.11). */
@@ -310,6 +312,7 @@ export class RunTracker {
     id: string,
     observation: RunObservation,
     address?: TerminalAddress,
+    seen: "live" | "late" = "live",
   ): Promise<void> {
     const { store } = this.options;
     const run = store.run(id);
@@ -319,7 +322,7 @@ export class RunTracker {
     }
     const terminal = address ?? run.terminal;
     if (terminal !== null && this.atLimitCheck(run, observation)) {
-      if (await this.options.limitCheck?.(run, terminal)) {
+      if (await this.options.limitCheck?.(run, terminal, seen)) {
         // Stopped at a usage limit: its hand-off follows, without the stop grace (§7.11).
         this.forget(id);
         return;
@@ -454,12 +457,14 @@ export class RunTracker {
             reason: info.reason,
           },
           info.address,
+          "late",
         );
       } else {
         await this.apply(
           run.id,
           { type: "found", state: info.status?.state ?? null },
           info.address,
+          "late",
         );
       }
     }

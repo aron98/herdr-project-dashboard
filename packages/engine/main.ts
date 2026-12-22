@@ -247,7 +247,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       topology,
       now,
       // A usage limit ends the run for its hand-off, which the dispatcher starts at once (§7.11).
-      limitCheck: async (run, terminal) =>
+      limitCheck: async (run, terminal, seen) =>
         (await checkLimit(
           {
             store,
@@ -258,6 +258,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
           },
           run,
           terminal,
+          seen,
         )) !== undefined,
       ...(options.tracker ?? {}),
     });

@@ -121,7 +121,7 @@ interface Engine {
 }
 
 /** The dispatcher and the tracker as `main.ts` wires them, on the fake runtime. */
-async function engine(): Promise<Engine> {
+async function engine(errors: string[] = []): Promise<Engine> {
   const runtime = new FakeRuntime({ topology }).onExec(answers);
   const dispatcher = new Dispatcher({
     store,
@@ -130,9 +130,14 @@ async function engine(): Promise<Engine> {
     configDir,
     engineUrl: URL,
     now: () => clock,
-    onError: () => {},
+    onError: (error) => void errors.push((error as Error).message),
     delivery: { timeoutMs: 200 },
   });
+  return { runtime, dispatcher, tracker: await track(runtime) };
+}
+
+/** A run tracker that follows `runtime`, started: its first snapshot reconciles. */
+async function track(runtime: FakeRuntime): Promise<RunTracker> {
   tracker = new RunTracker({
     store,
     runtime,
@@ -140,15 +145,16 @@ async function engine(): Promise<Engine> {
     now: () => clock,
     reconnectMs: 5,
     onError: () => {},
-    limitCheck: async (run, terminal) =>
+    limitCheck: async (run, terminal, seen) =>
       (await checkLimit(
         { store, runtime, now: () => clock, utcOffset: () => 0, onLimit: () => {} },
         run,
         terminal,
+        seen,
       )) !== undefined,
   });
   await tracker.start();
-  return { runtime, dispatcher, tracker };
+  return tracker;
 }
 
 /** The agent of `run` works, prints `text` and comes to rest. */
@@ -169,7 +175,8 @@ function briefOf(e: Engine): string {
   return writes.at(-1)?.argv.at(-1) ?? "";
 }
 
-const LIMIT = "  ⎿  5-hour limit reached ∙ resets 3pm";
+/** Claude Code's own message, under the agent's prompt. */
+const LIMIT = "❯ Do it.\n  ⎿  5-hour limit reached ∙ resets 3pm";
 
 describe("a run that hits a usage limit (§7.11)", () => {
   test("is handed off to the next account in the same worktree, with a note", async () => {
@@ -179,7 +186,7 @@ describe("a run that hits a usage limit (§7.11)", () => {
     const old = first?.run as Run;
     expect(old).toMatchObject({ account: "company", state: "working" });
 
-    await rests(e, old, `● Working on it\n${LIMIT}\n> `);
+    await rests(e, old, `● Working on it\n\n${LIMIT}\n> `);
     // Stopped at once, without the stop grace, recording the limit; its agent is killed.
     expect(store.run(old.id)).toMatchObject({
       state: "stopped",
@@ -271,6 +278,78 @@ describe("a run that hits a usage limit (§7.11)", () => {
     expect(store.accounts.marks(clock)).toEqual([
       { account: "company", until: "2026-12-20T09:00:00.000Z" },
     ]);
+  });
+});
+
+describe("a hand-off never goes straight back to the account that ran out (§7.11)", () => {
+  /** The company account has a weekly window beside the short one, as in the review's loop. */
+  const WEEKLY = GlobalConfigSchema.parse({
+    ...POOL,
+    accounts: {
+      ...POOL.accounts,
+      company: { ...POOL.accounts?.company, limits: ["5h", "7d"] },
+    },
+  });
+
+  test("a fresh weekly limit whose time passed today marks the account until tomorrow", async () => {
+    clock = new Date("2026-12-18T10:00:00Z");
+    await open({ "DASH-1": [] }, WEEKLY);
+    const e = await engine();
+    // The review's loop: each run on the company account shows its limit.
+    const accounts: (string | undefined)[] = [];
+    let [result] = await e.dispatcher.pass();
+    for (let round = 0; round < 6 && result !== undefined; round++) {
+      accounts.push(result.run.account);
+      if (result.run.account !== "company") break;
+      await rests(e, result.run, "❯ Do it.\n  ⎿  Weekly limit reached ∙ resets 9am\n> ");
+      [result] = await e.dispatcher.pass();
+    }
+    expect(accounts).toEqual(["company", "personal"]);
+    expect(store.accounts.marks(clock)).toEqual([
+      { account: "company", until: "2026-12-19T09:00:00.000Z" },
+    ]);
+  });
+
+  test("a limit read late whose reset passed marks nothing, and still goes to the next account", async () => {
+    await open({ "DASH-1": [] }, WEEKLY);
+    const e = await engine();
+    const [first] = await e.dispatcher.pass();
+    const old = first?.run as Run;
+    // The engine is down while the agent hits its limit, until after the reset.
+    await e.tracker.stop();
+    const terminal = e.runtime.terminal(old.terminal as string);
+    terminal.print(LIMIT);
+    terminal.status("idle");
+    await e.runtime.settle();
+    clock = new Date("2026-12-18T15:30:00Z");
+    await track(e.runtime);
+    expect(store.run(old.id)?.limit?.until).toBe("2026-12-18T15:00:00.000Z");
+    expect(store.accounts.marks(clock)).toEqual([]);
+    const [next] = await e.dispatcher.pass();
+    expect(next?.run).toMatchObject({ account: "personal", handed_off_from: old.id });
+  });
+
+  test("whatever the recorded reset: alone in the pool, the account gets it back after 15 minutes", async () => {
+    const { personal: _, ...company } = POOL.accounts ?? {};
+    await open(
+      { "DASH-1": [] },
+      GlobalConfigSchema.parse({ ...POOL, accounts: company, pool: { order: ["company"] } }),
+    );
+    const e = await engine();
+    const [first] = await e.dispatcher.pass();
+    await store.updateRun(first?.run.id as string, (r) => ({
+      ...r,
+      state: "stopped",
+      ended_at: clock.toISOString(),
+      limit: { account: "company", reason: "weekly", until: "2026-12-18T09:00:00.000Z" },
+    }));
+    expect(await e.dispatcher.pass()).toEqual([]);
+    expect(store.accounts.waiting()).toMatchObject([
+      { run: first?.run.id, handoff: true, until: "2026-12-18T12:15:00.000Z" },
+    ]);
+    clock = new Date("2026-12-18T12:15:00Z");
+    const [next] = await e.dispatcher.pass();
+    expect(next?.run).toMatchObject({ account: "company", handed_off_from: first?.run.id });
   });
 });
 

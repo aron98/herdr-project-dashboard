@@ -11,6 +11,7 @@
  * note. While no account fits, the hand-off waits.
  */
 import {
+  type AccountMark,
   accountPool,
   type DetectedLimit,
   detectLimit,
@@ -21,6 +22,7 @@ import {
   latestImplementationRun,
   latestReview,
   type Project,
+  RATE_LIMIT_MS,
   type Run,
   resolveProfile,
   reviewProfile,
@@ -70,6 +72,8 @@ export async function checkLimit(
   options: LimitCheckOptions,
   run: Run,
   address: TerminalAddress,
+  /** Whether the agent just came to rest, or was found so at reconciliation (§7.8). */
+  seen: "live" | "late",
 ): Promise<DetectedLimit | undefined> {
   const { store, runtime } = options;
   if (run.submitted_at !== undefined || run.account === undefined) return undefined;
@@ -88,6 +92,8 @@ export async function checkLimit(
   const limit = detectLimit(account, text, {
     now,
     offsetMinutes: options.utcOffset?.(run.node) ?? localUtcOffset(now),
+    seen,
+    startedAt: new Date(run.started_at),
   });
   if (limit === undefined) return undefined;
   try {
@@ -98,17 +104,20 @@ export async function checkLimit(
   }
   // Marked before the run is stopped, and kept even if it submitted
   // meanwhile (no hand-off then): the account really is out (D133).
-  await store.accounts.mark(
-    {
-      account: run.account,
-      until: limit.until,
-      reason: limit.reason,
-      message: limit.message,
-      run: run.id,
-      at: now.toISOString(),
-    },
-    now,
-  );
+  // A reset that has passed (read late) marks nothing, and replaces no mark.
+  if (Date.parse(limit.until) > now.getTime()) {
+    await store.accounts.mark(
+      {
+        account: run.account,
+        until: limit.until,
+        reason: limit.reason,
+        message: limit.message,
+        run: run.id,
+        at: now.toISOString(),
+      },
+      now,
+    );
+  }
   const stopped = await store.updateRun(run.id, (current) =>
     !isRunInProgress(current) || current.submitted_at !== undefined
       ? undefined
@@ -193,8 +202,22 @@ export type HandoffOutcome =
   | { started: StartRunResult }
   /** No account fits it now: it waits until `until` (§7.11). */
   | { waits: string; ticket: Ticket | null }
-  /** It can't start now for another reason (its node, the limits), or ever (`message`). */
+  /** It can't start now for another reason (its node, the limits), or ever: the dispatcher reports why. */
   | { held: string };
+
+/**
+ * The marks a hand-off is routed with (§7.11): the accounts' own, and one for
+ * the account its run just ran out on, for {@link RATE_LIMIT_MS} after the
+ * run stopped when its reset is sooner (or was misread). So a hand-off never
+ * goes straight back to that account, whatever the message's reset said.
+ */
+function handoffMarks(from: Run, marks: readonly AccountMark[]): readonly AccountMark[] {
+  if (from.limit === undefined) return marks;
+  const stopped = Date.parse(from.ended_at ?? from.started_at);
+  const until = stopped + RATE_LIMIT_MS;
+  if (Date.parse(from.limit.until) >= until) return marks;
+  return [...marks, { account: from.limit.account, until: new Date(until).toISOString() }];
+}
 
 /**
  * Starts the hand-off of a run that stopped at a usage limit (§7.11): a run
@@ -230,7 +253,7 @@ export async function startHandoff(
       ticket,
       profile: resolved,
       now: options.now(),
-      marks: options.accountMarks?.(),
+      marks: handoffMarks(from, options.accountMarks?.() ?? []),
     });
     if (routed.pooled && !routed.ok) {
       if (routed.route.waiting) return { waits: routed.route.until, ticket };

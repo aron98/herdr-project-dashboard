@@ -21,7 +21,7 @@ export const RATE_LIMIT_MS = 15 * 60_000;
 /** A limit message found in a terminal. */
 export interface LimitMessage {
   reason: LimitReason;
-  /** The harness's message line, trimmed. */
+  /** The harness's message, without the mark before it, joined when it wrapped. */
   line: string;
   /** The reset the message gives, as written, if any ({@link parseReset} reads it). */
   reset?: ResetText;
@@ -40,114 +40,192 @@ export interface ResetText {
   zone?: string;
 }
 
-/**
- * Decoration a harness draws before its own lines: indentation, box edges,
- * the mark of a tool result, a warning sign. A limit pattern must follow it
- * directly, so text an agent printed in the middle of a line (a test that
- * mentions 429) never matches. The marks an agent's own text and Markdown
- * start with (`⏺ ● • · * -`, a quote's `>`, a table's `|`) aren't in it: a
- * line that begins with one is the agent's, not the harness's.
- */
-const LEAD = String.raw`^[\s│┃⎿✗✘×⚠]*`;
-
 /** A reset time as Claude Code writes it: "3pm", "3:30pm (Europe/Berlin)", "Dec 12, 9am", "15:00". */
 const TIME = String.raw`(?:[a-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?(?:\s*\([^)]+\))?`;
 
-/** One part after a limit message's separator: its reset, or the offer of extra usage. */
-const PART = String.raw`(?:resets?(?:\s+at)?\s+${TIME}|(?:run\s+)?\/extra-usage\b.*)`;
-
-/** What follows a qualified limit message on its line: `∙ resets 3pm`, `· /extra-usage …`. */
-const TAIL = new RegExp(String.raw`^(?:\s*[∙·•]\s*${PART})+\.?\s*[│┃]?\s*$`, "i");
-
-/** A line that is only a reset (and offer), the line after a message that has none. */
-const NEXT = new RegExp(
-  String.raw`^[\s│┃]*(?:[∙·•]\s*)?${PART}(?:\s*[∙·•]\s*${PART})*\.?\s*[│┃]?\s*$`,
-  "i",
-);
-
-interface LimitPattern {
-  pattern: RegExp;
-  rate: boolean;
-  /**
-   * The pattern is a message's head: what follows it on the line must be
-   * {@link TAIL}, or nothing with the line after it {@link NEXT}.
-   */
-  head?: true;
-}
+/**
+ * Claude Code's command to go on with paid usage: `/usage-credits`, called
+ * `/extra-usage` before it was renamed.
+ */
+const PAID_USAGE = String.raw`\/(?:usage-credits|extra-usage)\b`;
 
 /**
- * The harnesses' own limit messages. Claude Code:
- * "5-hour limit reached ∙ resets 3pm", "Weekly limit reached ∙ resets Dec 12,
- * 9am", "Session limit reached ∙ resets 3pm", "You've hit your limit · resets
- * 3pm (Europe/Berlin)", "Claude usage limit reached. Your limit will reset at
- * 3pm (America/New_York).", and "API Error: 429 …" once it has given up
- * retrying. Only the qualified forms count, with their reset or offer next
- * to them: a bare "Limit reached" is anyone's prose. OpenCode prints a failed
- * provider call as an error line naming the status or the provider's
- * rate-limit text.
+ * One part after a limit message: its reset, that the paid usage is used up
+ * too, or an offer (paid usage, a bigger plan).
+ */
+const PART = String.raw`(?:resets?(?:\s+at)?\s+${TIME}|out\s+of\s+(?:usage\s+credits|extra\s+usage)|(?:run\s+)?(?:${PAID_USAGE}|\/upgrade\b)[^∙·•]*)`;
+
+/** What must follow a limit message's head: `∙ resets 3pm`, `· /usage-credits to …`, and nothing else. */
+const PARTS = String.raw`(?:(?:\s*[∙·•])?\s+${PART})+\.?`;
+
+interface LimitPattern {
+  /** Matches the whole message, from its first word to its last. */
+  pattern: RegExp;
+  rate: boolean;
+}
+
+const whole = (source: string): RegExp => new RegExp(`^${source}$`, "i");
+
+/**
+ * The harnesses' own limit messages, whole: a sentence that goes on, or a
+ * bare "Limit reached", is anyone's prose.
+ *
+ * Claude Code (seen on 2.1.355: "You've hit your 5-hour limit · resets
+ * 2:29pm (Europe/Berlin)", "You've hit your weekly limit · resets Dec 25,
+ * 11:29am (Europe/Berlin)", "… · out of usage credits", and for a 429 that is
+ * no usage limit "API Error: Server is temporarily limiting requests (not
+ * your usage limit) · …"); older versions: "5-hour limit reached ∙ resets
+ * 3pm", "Claude usage limit reached. Your limit will reset at 3pm.", "API
+ * Error: 429 …".
+ *
+ * OpenCode: the AI SDK's error name and one of the providers' known texts
+ * as the whole line. A guess (D133): OpenCode 2.2.5 waits and tries again by
+ * itself at a 429, so it wasn't seen to rest with one.
  */
 const LIMIT_PATTERNS: Readonly<Record<Harness, readonly LimitPattern[]>> = {
   claude: [
     {
-      pattern: new RegExp(
-        `${LEAD}(?:\\d+-hour|session|daily|weekly|(?:opus|sonnet)\\s+weekly)\\s+limit\\s+reached`,
-        "i",
+      pattern: whole(
+        String.raw`(?:\d+-hour|session|daily|weekly|(?:opus|sonnet)\s+weekly)\s+limit\s+reached${PARTS}`,
       ),
       rate: false,
-      head: true,
     },
     {
-      pattern: new RegExp(`${LEAD}you(?:'|’)ve\\s+hit\\s+your\\s+(?:\\S+\\s+)?limit`, "i"),
+      pattern: whole(String.raw`you['’]ve\s+hit\s+your\s+(?:[\w-]+\s+)?limit${PARTS}`),
       rate: false,
-      head: true,
     },
     {
-      pattern: new RegExp(
-        `${LEAD}claude\\s+usage\\s+limit\\s+reached\\.?\\s+your\\s+limit\\s+will\\s+reset\\s+at\\s+${TIME}\\.?(?:\\s*[∙·•]\\s*${PART})*\\s*$`,
-        "i",
+      pattern: whole(
+        String.raw`claude\s+usage\s+limit\s+reached\.?\s+your\s+limit\s+will\s+reset\s+at\s+${TIME}\.?(?:${PARTS})?`,
       ),
+      rate: false,
+    },
+    {
+      // The offer alone: Claude Code makes it only at a limit.
+      pattern: whole(String.raw`(?:run\s+)?${PAID_USAGE}\s+to\s.*`),
       rate: false,
     },
     {
       // The status, then the API's JSON body or its status text.
-      pattern: new RegExp(
-        `${LEAD}api\\s+error:\\s*429(?:\\s*$|\\s+\\{|\\s+(?:too\\s+many\\s+requests|rate[\\s_-]?limit))`,
-        "i",
+      pattern: whole(
+        String.raw`api\s+error:\s*429(?:\s+\{.*|\s+(?:too\s+many\s+requests|rate[\s_-]?limit(?:ed|_error)?)(?:\s*[∙·•{].*)?)?`,
+      ),
+      rate: true,
+    },
+    {
+      pattern: whole(
+        String.raw`api\s+error:\s*server\s+is\s+temporarily\s+limiting\s+requests\s+\(not\s+your\s+usage\s+limit\)(?:\s*[∙·•].*)?`,
       ),
       rate: true,
     },
   ],
   opencode: [
     {
-      pattern: new RegExp(
-        `${LEAD}(?:error|AI_APICallError|AI_RetryError|APIError)\\b.*\\b(?:usage\\s+limit|limit\\s+reached)\\b`,
-        "i",
+      pattern: whole(
+        String.raw`(?:error:\s*)?AI_(?:APICallError|RetryError):\s*the\s+usage\s+limit\s+has\s+been\s+reached\.?`,
       ),
       rate: false,
     },
     {
-      pattern: new RegExp(
-        `${LEAD}(?:error|AI_APICallError|AI_RetryError|APIError)\\b.*(?:\\b429\\b|rate[\\s_-]?limit)`,
-        "i",
+      pattern: whole(
+        String.raw`(?:error:\s*)?AI_(?:APICallError|RetryError):\s*(?:too\s+many\s+requests|rate\s+limit\s+exceeded|this\s+request\s+would\s+exceed\s+your\s+account['’]s\s+rate\s+limit\.\s+please\s+try\s+again\s+later)\.?`,
       ),
       rate: true,
     },
   ],
 };
 
-/** The offer to go on with paid extra usage, next to a limit message. */
-const EXTRA_USAGE = /(?:\/extra-usage\b|\bextra\s+usage\b)/i;
-
-/**
- * Claude Code's offer standing alone, as its own line: its `/extra-usage`
- * command suggested at the start of the line ("/extra-usage to keep going",
- * "Run /extra-usage to continue"). Text of the agent's that mentions extra
- * usage doesn't count.
- */
-const EXTRA_USAGE_OFFER = new RegExp(`${LEAD}(?:run\\s+)?/extra-usage\\b`, "i");
+/** The offer to go on with paid usage, at or below a limit message. */
+const PAID_USAGE_OFFER = new RegExp(PAID_USAGE, "i");
 
 /** A line that says the harness tries again by itself: no limit yet. */
 const RETRYING = /\bretry(?:ing)?\s+in\b/i;
+
+// ── Where the harness's message stands on the screen (§7.11, D133) ────────────
+
+/** A message found on the screen: its text, joined when it wrapped, and the line after it. */
+interface Placed {
+  text: string;
+  end: number;
+}
+
+/**
+ * Claude Code's marks at the start of a block, at most two columns in: `●`/`⏺`
+ * (the agent's text, or a tool call), `❯`/`>` (a prompt), `⎿` (a result, or
+ * the harness's message), `∷` (the harness's status or error), `✻` (a turn's end).
+ */
+const BLOCK = /^ {0,2}([●⏺❯>⎿∷✻])(?:\s|$)/;
+
+/** What Claude Code draws below its transcript: the input box or a menu, or its farewell. */
+const CLAUDE_CHROME =
+  /^\s*(?:[─━▔]{3,}|[╭╰]─)|^ {0,2}[❯>]\s*$|^(?:Resume this session|claude --resume)\b/;
+
+/** Its status lines between the transcript and the input box. */
+const CLAUDE_STATUS = /^\s*[∷✻✽✶✳✢※]\s/;
+
+/** Its own word below the transcript that a usage limit was reached. */
+const CLAUDE_CONFIRMS =
+  /^\s*(?:[∷⚠]\s*)?Usage limit reached · |\bStop and wait for limit to reset\b/;
+
+/** The line that stands for collapsed tool calls: "  Ran 1 shell command", "  Read 3 files". */
+const TOOL_SUMMARY = /^ {2}[A-Z][a-z]+ .*\b\d+ [a-z]/;
+
+/**
+ * The message that starts at line `i` of Claude Code's screen, if that is
+ * where the harness puts its own: the last thing in the transcript, either
+ * - after `⎿` (a usage limit), but not a tool's output or an agent's quote:
+ *   the first `⎿` under a `●` line is that call's output, so the message
+ *   stands under a prompt, another `⎿`, or the summary of collapsed calls; or
+ * - after `∷` (an API error); or
+ * - from the first column, as outside the interactive screen, where all of
+ *   the agent's and its tools' text is indented.
+ */
+function placedByClaude(lines: readonly string[], i: number): Placed | undefined {
+  const match = /^(∷ | {0,2}⎿\s+)?(\S.*)$/.exec(lines[i] ?? "");
+  if (!match) return undefined;
+  const lead = match[1]?.trim();
+  // The message's wrapped lines, and an offer below it, are indented under its text.
+  const indent = lead === "⎿" ? /^ {4,}\S/ : /^ {2,}\S/;
+  let end = i + 1;
+  const parts = [match[2] as string];
+  for (; end < lines.length; end++) {
+    const line = lines[end] as string;
+    if (!indent.test(line) || BLOCK.test(line) || CLAUDE_CHROME.test(line)) break;
+    parts.push(line.trim());
+  }
+  for (let j = end; j < lines.length; j++) {
+    const line = lines[j] as string;
+    if (CLAUDE_CHROME.test(line)) break;
+    if (line !== "" && !CLAUDE_STATUS.test(line)) return undefined;
+  }
+  if (lead === "⎿") {
+    let owner = i - 1;
+    while (owner >= 0 && !BLOCK.test(lines[owner] as string)) owner--;
+    const mark = BLOCK.exec(lines[owner] ?? "")?.[1];
+    if (mark === "●" || mark === "⏺") {
+      const above = lines.slice(owner + 1, i).findLastIndex((l) => l !== "");
+      if (above < 0) return undefined;
+      const summary = TOOL_SUMMARY.test(lines[i - 1] ?? "");
+      if (!summary && !lines.slice(end).some((l) => CLAUDE_CONFIRMS.test(l))) return undefined;
+    }
+  }
+  return { text: parts.join(" "), end };
+}
+
+/**
+ * The message at line `i` of OpenCode's screen, if nothing but its input box
+ * (`┃` lines closed by `╹▀▀▀`) and the turn's `▣` line follows it.
+ */
+function placedByOpenCode(lines: readonly string[], i: number): Placed | undefined {
+  const match = /^(?: {0,2}┃\s+)?(\S.*)$/.exec(lines[i] ?? "");
+  if (!match) return undefined;
+  for (let j = i + 1; j < lines.length; j++) {
+    const line = lines[j] as string;
+    if (/^\s*╹▀/.test(line)) break;
+    if (!/^\s*(?:┃(?:\s+\S+ · .*)?|▣ .*)?$/.test(line)) return undefined;
+  }
+  return { text: match[1] as string, end: i + 1 };
+}
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
@@ -183,42 +261,33 @@ export function parseResetText(line: string): ResetText | undefined {
 }
 
 /**
- * The latest limit message in a terminal's text (§7.11), by the harness's
- * own patterns; `undefined` when there is none. A limit message's reset may
- * follow on the next line. An offer of extra usage with it is noted; Claude
- * Code's offer alone counts as a session limit, since it offers it only at
- * one.
+ * The limit message a terminal's text ends with (§7.11), by the harness's own
+ * patterns and only where the harness puts its messages; `undefined` when
+ * there is none, or when the agent went on after it. An offer of paid usage
+ * with it, or below it, is noted; Claude Code's offer alone counts as a
+ * session limit.
  */
 export function findLimit(harness: Harness, text: string): LimitMessage | undefined {
-  const lines = text.split(/\r?\n/).slice(-LIMIT_READ_LINES);
-  const patterns = LIMIT_PATTERNS[harness];
+  const lines = text
+    .split(/\r?\n/)
+    .slice(-LIMIT_READ_LINES)
+    .map((line) => line.trimEnd());
+  const placed = harness === "claude" ? placedByClaude : placedByOpenCode;
   for (let i = lines.length - 1; i >= 0; i--) {
-    const line = (lines[i] ?? "").trim();
-    if (line === "" || RETRYING.test(line)) continue;
-    const next = lines[i + 1] ?? "";
-    const found = patterns.find((p) => {
-      const match = p.pattern.exec(line);
-      if (!match) return false;
-      if (!p.head) return true;
-      const rest = line.slice(match[0].length);
-      return TAIL.test(rest) || (rest.trim() === "" && NEXT.test(next));
-    });
+    const message = placed(lines, i);
+    if (message === undefined || RETRYING.test(message.text)) continue;
+    const line = message.text;
+    const found = LIMIT_PATTERNS[harness].find((p) => p.pattern.test(line));
     if (!found) continue;
     const reason: LimitReason = found.rate
       ? "rate"
       : /\bweekly\b/i.test(line)
         ? "weekly"
         : "session";
-    const reset = parseResetText(line) ?? parseResetText(next);
-    // The offer comes with the message: on its line or the two after it.
-    const extraUsage = lines.slice(i, i + 3).some((l) => EXTRA_USAGE.test(l));
-    return { reason, line, ...(reset ? { reset } : {}), extraUsage };
-  }
-  const offer = harness === "claude" ? lines.findLast((l) => EXTRA_USAGE_OFFER.test(l)) : undefined;
-  if (offer !== undefined) {
-    const line = offer.trim();
     const reset = parseResetText(line);
-    return { reason: "session", line, ...(reset ? { reset } : {}), extraUsage: true };
+    // Nothing below the message is the agent's, so an offer there is the harness's.
+    const extraUsage = [line, ...lines.slice(message.end)].some((l) => PAID_USAGE_OFFER.test(l));
+    return { reason, line, ...(reset ? { reset } : {}), extraUsage };
   }
   return undefined;
 }
@@ -239,6 +308,14 @@ export interface DetectLimitOptions {
    * (§7.11); the time zone a reset without a named zone is read in.
    */
   offsetMinutes: number;
+  /**
+   * How the message was seen: `live`, as the agent came to rest, so its reset
+   * is still ahead; or `late`, at reconciliation, when it may have been there
+   * for long and a time it names may have passed.
+   */
+  seen: "live" | "late";
+  /** When the run started: a message read late is no older. */
+  startedAt?: Date;
 }
 
 /**
@@ -248,10 +325,9 @@ export interface DetectLimitOptions {
  * that offer isn't one (the harness lets the run go on), but a limit without
  * it still is. The reset is the time the message gives, the next such time
  * after `now`; without one, the shortest of the account's `limits`, and 15
- * minutes for a rate limit. A message read late (the engine was down while
- * the run rested) may name a reset that has already passed: one that passed
- * within the account's window before `now` counts as passed, and `until` is
- * that time, so the account isn't marked for another day (§7.11, D133).
+ * minutes for a rate limit. Only for a message read `late` may a time alone
+ * be one that has already passed ({@link resetSince}); `until` is then that
+ * time, so the account isn't marked for another day (§7.11, D133).
  */
 export function detectLimit(
   account: Pick<Account, "harness" | "limits" | "use_extra_usage">,
@@ -265,11 +341,7 @@ export function detectLimit(
   }
   const reset =
     found.reset &&
-    resetTime(
-      found.reset,
-      new Date(options.now.getTime() - passedWithin(found.reset, account.limits)),
-      options.offsetMinutes,
-    );
+    resetTime(found.reset, resetSince(found.reset, account.limits, options), options.offsetMinutes);
   const until =
     reset ??
     new Date(
@@ -280,15 +352,24 @@ export function detectLimit(
 }
 
 /**
- * How long before `now` a reset a message names may have passed and still be
- * that message's (§7.11): the account's shortest window for a time alone,
- * less than a day, so "resets 9am" read at 10am is this morning's; its
- * longest for a date.
+ * The time after which a message's reset is looked for (§7.11). A time alone
+ * read live: now, always. Read late: the account's shortest window (less than
+ * a day) before now, but not before the run started, so "resets 9am" read at
+ * 10am is this morning's. A date says itself whether it has passed: its
+ * longest window before now, so it isn't taken for next year's.
  */
-function passedWithin(reset: ResetText, limits: readonly string[] | undefined): number {
-  if (reset.month === undefined) return Math.min(shortestWindow(limits), 12 * 3_600_000);
-  const windows = (limits && limits.length > 0 ? limits : DEFAULT_ACCOUNT_LIMITS).map(durationMs);
-  return Math.max(...windows);
+function resetSince(
+  reset: ResetText,
+  limits: readonly string[] | undefined,
+  { now, seen, startedAt }: DetectLimitOptions,
+): Date {
+  if (reset.month !== undefined) {
+    const windows = (limits && limits.length > 0 ? limits : DEFAULT_ACCOUNT_LIMITS).map(durationMs);
+    return new Date(now.getTime() - Math.max(...windows));
+  }
+  if (seen === "live") return now;
+  const since = now.getTime() - Math.min(shortestWindow(limits), 12 * 3_600_000);
+  return new Date(Math.min(now.getTime(), Math.max(since, startedAt?.getTime() ?? since)));
 }
 
 /** The shortest of an account's usage windows (§7.11), in ms. */
