@@ -34,6 +34,7 @@ import type {
   TerminalInfo,
 } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import type { LimitSeen } from "./handoff.ts";
 import { PROJECT_LABEL } from "./start.ts";
 
 /** How long the tracker waits before subscribing again after a stream ended. */
@@ -54,11 +55,11 @@ export interface RunTrackerOptions {
   /**
    * Looks for a usage-limit message in the terminal of a run that rests, is
    * blocked or ended without a submission (§7.11), and ends the run for its
-   * hand-off when there is one; resolves with whether it did. `seen` is
-   * `late` at reconciliation, when the message may have been there for long,
-   * and `live` as it happens. None by default.
+   * hand-off when there is one; resolves with whether it did. `seen` tells
+   * how long the message may have been there ({@link LimitSeen}). None by
+   * default.
    */
-  limitCheck?: (run: Run, terminal: TerminalAddress, seen: "live" | "late") => Promise<boolean>;
+  limitCheck?: (run: Run, terminal: TerminalAddress, seen: LimitSeen) => Promise<boolean>;
 }
 
 /** The agent statuses at which the engine looks for a usage limit (§7.11). */
@@ -312,7 +313,7 @@ export class RunTracker {
     id: string,
     observation: RunObservation,
     address?: TerminalAddress,
-    seen: "live" | "late" = "live",
+    seen: LimitSeen = "live",
   ): Promise<void> {
     const { store } = this.options;
     const run = store.run(id);
@@ -359,7 +360,9 @@ export class RunTracker {
   /**
    * Whether to look for a usage limit (§7.11): the run hasn't submitted, and
    * its agent comes to rest, becomes blocked (not again while it stays so)
-   * or its terminal ended; at reconciliation, one found resting or blocked.
+   * or its terminal ended; at reconciliation, one found resting or blocked;
+   * and once more before the stop grace ends the run, in case the screen
+   * wasn't drawn to its end when the agent came to rest.
    */
   private atLimitCheck(run: Run, observation: RunObservation): boolean {
     if (this.options.limitCheck === undefined || run.submitted_at !== undefined) return false;
@@ -372,6 +375,7 @@ export class RunTracker {
       case "found":
         return observation.state === "blocked" || RESTING.has(observation.state ?? "");
       case "finished":
+      case "grace":
         return true;
       default:
         return false;
@@ -384,9 +388,11 @@ export class RunTracker {
     const ms =
       this.options.stopGraceMs?.(run.project) ??
       stopGraceMs(store.project(run.project), store.global);
+    // The agent rests since now; a minute's room, since messages give their reset by the minute.
+    const since = new Date(this.now().getTime() - 60_000);
     const timer = setTimeout(() => {
       this.graces.delete(run.id);
-      this.enqueue(() => this.apply(run.id, { type: "grace" }));
+      this.enqueue(() => this.apply(run.id, { type: "grace" }, undefined, { since }));
     }, ms);
     this.graces.set(run.id, timer);
   }

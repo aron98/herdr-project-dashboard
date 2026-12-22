@@ -1,8 +1,8 @@
 /**
  * Usage limits and hand-offs (§7.11). When a run's agent rests, becomes
  * blocked or its terminal ends without a submission, the tracker asks
- * {@link checkLimit} to read the last lines of its terminal: a harness's
- * own limit message marks the account until its reset, and the run ends as
+ * {@link checkLimit} to read its terminal: a harness's own limit message
+ * marks the account until its reset, and the run ends as
  * `stopped` with its `limit` (its agent killed, no `agent_stopped`). The
  * dispatcher then starts its hand-off before new tickets
  * ({@link pendingHandoffs}, {@link startHandoff}): a run of the same kind
@@ -55,6 +55,14 @@ export interface LimitCheckOptions {
   onError?: (error: unknown) => void;
 }
 
+/**
+ * When the message in a terminal can have appeared: `live`, just now, as the
+ * agent came to rest; `late`, at reconciliation (§7.8), any time since the run
+ * started; or since `since`, when the terminal is read again as the stop grace
+ * ends.
+ */
+export type LimitSeen = "live" | "late" | { since: Date };
+
 /** The engine's own offset from UTC now, in minutes (east positive). */
 export function localUtcOffset(now: Date): number {
   return -now.getTimezoneOffset();
@@ -72,8 +80,7 @@ export async function checkLimit(
   options: LimitCheckOptions,
   run: Run,
   address: TerminalAddress,
-  /** Whether the agent just came to rest, or was found so at reconciliation (§7.8). */
-  seen: "live" | "late",
+  seen: LimitSeen,
 ): Promise<DetectedLimit | undefined> {
   const { store, runtime } = options;
   if (run.submitted_at !== undefined || run.account === undefined) return undefined;
@@ -92,8 +99,8 @@ export async function checkLimit(
   const limit = detectLimit(account, text, {
     now,
     offsetMinutes: options.utcOffset?.(run.node) ?? localUtcOffset(now),
-    seen,
-    startedAt: new Date(run.started_at),
+    seen: seen === "live" ? "live" : "late",
+    notBefore: typeof seen === "object" ? seen.since : new Date(run.started_at),
   });
   if (limit === undefined) return undefined;
   try {
@@ -151,6 +158,9 @@ export function waitsForHandoff(store: Store, project: Project, run: Run): boole
   if (run.state !== "stopped" || run.limit === undefined || run.handed_off_to !== undefined) {
     return false;
   }
+  // A run that took over is written before the link back to it: if the engine
+  // stopped between the two, `handed_off_to` is missing, but it isn't due again.
+  if (store.runs().some((r) => r.handed_off_from === run.id)) return false;
   if (run.kind === "plan") return true;
   const ticket = run.ticket === null ? undefined : store.ticket(project.slug, run.ticket);
   if (!ticket) return false;

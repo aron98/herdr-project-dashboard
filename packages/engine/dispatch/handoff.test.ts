@@ -54,11 +54,14 @@ let configDir: string;
 let store: Store;
 let tracker: RunTracker | undefined;
 let clock: Date;
+/** The stop grace; by default no test reaches its end. */
+let graceMs: number;
 
 beforeEach(async () => {
   dir = await tempDir();
   configDir = await tempDir();
   clock = NOW;
+  graceMs = 120_000;
 });
 afterEach(async () => {
   await tracker?.stop();
@@ -144,6 +147,7 @@ async function track(runtime: FakeRuntime): Promise<RunTracker> {
     topology,
     now: () => clock,
     reconnectMs: 5,
+    stopGraceMs: () => graceMs,
     onError: () => {},
     limitCheck: async (run, terminal, seen) =>
       (await checkLimit(
@@ -274,9 +278,93 @@ describe("a run that hits a usage limit (§7.11)", () => {
       reason: "weekly",
       until: "2026-12-20T09:00:00.000Z",
     });
-    // The later mark of the two stands.
+    // The mark that lasts longer stands.
     expect(store.accounts.marks(clock)).toEqual([
       { account: "company", until: "2026-12-20T09:00:00.000Z" },
+    ]);
+  });
+});
+
+/** A real screen of Claude Code 2.1.355 (test/fixtures/claude-screens). */
+const screen = (name: string) =>
+  readFile(join(import.meta.dir, "../../../test/fixtures/claude-screens", `${name}.txt`), "utf8");
+
+describe("Claude Code's real screens (§7.11)", () => {
+  // The third review's case (#276): an open task list below the message.
+  test.each(["tasks", "tasks-start-hint", "tasks-under-text"])(
+    "%s: the account is marked and the run handed off",
+    async (name) => {
+      await open({ "DASH-1": [] });
+      const e = await engine();
+      const [first] = await e.dispatcher.pass();
+      const old = first?.run as Run;
+      await rests(e, old, await screen(`limit/${name}`));
+      // "resets 3:18pm (Europe/Berlin)", or 3:17pm on another capture.
+      const [mark] = store.accounts.marks(clock);
+      expect(mark?.account).toBe("company");
+      expect(mark?.until).toMatch(/^2026-12-18T14:\d\d:00\.000Z$/);
+      expect(store.run(old.id)).toMatchObject({
+        state: "stopped",
+        limit: { account: "company", reason: "session", until: mark?.until },
+      });
+      expect(inboxItems(store, clock)).toEqual([]);
+      const [next] = await e.dispatcher.pass();
+      expect(next?.run).toMatchObject({
+        ticket: "DASH-1",
+        account: "personal",
+        worktree: old.worktree,
+        branch: old.branch,
+        handed_off_from: old.id,
+      });
+      expect(store.run(old.id)?.handed_off_to).toBe(next?.run.id as string);
+    },
+  );
+
+  test("a screen drawn only after the agent came to rest is read as the stop grace ends", async () => {
+    graceMs = 40;
+    await open({ "DASH-1": [], "DASH-2": [] });
+    const e = await engine();
+    const [one, two] = await e.dispatcher.pass();
+    await rests(e, one?.run as Run, "❯ Do it.\n\n✢ Working… (3s)\n");
+    e.runtime.terminal(one?.run.terminal as string).print(await screen("limit/tasks"));
+    await rests(e, two?.run as Run, await screen("none/done"));
+    for (let i = 0; i < 100 && store.run(two?.run.id as string)?.state === "working"; i++) {
+      await Bun.sleep(10);
+    }
+    await e.tracker.idle();
+    expect(store.run(one?.run.id as string)).toMatchObject({
+      state: "stopped",
+      limit: { account: "company", reason: "session" },
+    });
+    // The one without a limit stops as before.
+    expect(store.run(two?.run.id as string)?.state).toBe("stopped");
+    expect(store.run(two?.run.id as string)?.limit).toBe(undefined);
+    expect(inboxItems(store, clock).map((i) => [i.kind, i.ticket])).toEqual([
+      ["agent_stopped", "DASH-2"],
+    ]);
+  });
+
+  test("read again after its reset passed, it marks nothing; one still ahead keeps its day", async () => {
+    graceMs = 40;
+    await open({ "DASH-1": [], "DASH-2": [] });
+    const e = await engine();
+    const [one, two] = await e.dispatcher.pass();
+    const [a, b] = [one?.run as Run, two?.run as Run];
+    clock = new Date("2026-12-18T14:59:00Z");
+    await rests(e, a, "✢ Working…");
+    await rests(e, b, "✢ Working…");
+    e.runtime.terminal(a.terminal as string).print(LIMIT);
+    // 9am passed before the agent came to rest, so it is tomorrow's.
+    e.runtime
+      .terminal(b.terminal as string)
+      .print("❯ Do it.\n  ⎿  Weekly limit reached ∙ resets 9am");
+    clock = new Date("2026-12-18T15:01:00Z");
+    for (let i = 0; i < 100 && store.run(b.id)?.state === "working"; i++) await Bun.sleep(10);
+    await e.tracker.idle();
+    expect(store.run(a.id)?.limit?.until).toBe("2026-12-18T15:00:00.000Z");
+    expect(store.run(b.id)?.limit?.until).toBe("2026-12-19T09:00:00.000Z");
+    expect(store.accounts.marks(clock)).toEqual([
+      { account: "company", until: "2026-12-19T09:00:00.000Z" },
     ]);
   });
 });
@@ -640,7 +728,42 @@ describe("hand-offs of review and planning runs (§7.11)", () => {
   });
 });
 
+describe("a hand-off is started once (§7.11)", () => {
+  test("a planning run written before the engine stopped, without the link back, isn't planned again", async () => {
+    await open({});
+    const e = await engine();
+    const plan = await e.dispatcher.plan(store.project("dash") as never, "Add a health page");
+    await rests(e, plan.run, LIMIT);
+    const [next] = await e.dispatcher.pass();
+    expect(next?.run.handed_off_from).toBe(plan.run.id);
+    // As a crash between writing the new run and linking the old one leaves it.
+    await store.updateRun(plan.run.id, ({ handed_off_to: _, ...run }) => run as Run);
+    expect(store.run(plan.run.id)?.handed_off_to).toBe(undefined);
+    expect(pendingHandoffs(store, store.project("dash") as never)).toEqual([]);
+    expect(await e.dispatcher.pass()).toEqual([]);
+  });
+});
+
 describe("runtime/accounts.json (§5.1, §7.11)", () => {
+  test("a shorter mark never replaces a longer one on the same account", async () => {
+    await open({});
+    const mark = (until: string, reason: "weekly" | "rate", now = NOW) =>
+      store.accounts.mark({ account: "company", until, reason, at: now.toISOString() }, now);
+    await mark("2026-12-25T09:00:00.000Z", "weekly");
+    await mark("2026-12-18T12:15:00.000Z", "rate");
+    expect(store.accounts.records(NOW)).toMatchObject([
+      { until: "2026-12-25T09:00:00.000Z", reason: "weekly" },
+    ]);
+    // A longer one does, and so does any once the first has passed.
+    await mark("2026-12-26T09:00:00.000Z", "weekly");
+    expect(store.accounts.marks(NOW)).toHaveLength(1);
+    const later = new Date("2026-12-27T09:00:00Z");
+    await mark("2026-12-27T09:15:00.000Z", "rate", later);
+    expect(store.accounts.marks(later)).toEqual([
+      { account: "company", until: "2026-12-27T09:15:00.000Z" },
+    ]);
+  });
+
   test("marks survive a restart of the engine; one whose time passed is dropped", async () => {
     await open({});
     await store.accounts.mark(
