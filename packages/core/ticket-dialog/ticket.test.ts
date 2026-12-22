@@ -448,6 +448,10 @@ describe("review tab", () => {
       "Changes requested. The dispatcher starts a rework run when it can.",
     );
     expect(decisionMessage("approve", null, "done", "never").text).toBe("Approved (now done)");
+    expect(decisionMessage("approve", null, "done", "", [{ message: "main stays" }])).toEqual({
+      text: "Approved (now done). main stays",
+      error: false,
+    });
     expect(decisionMessage("approve", { message: "DASH-42 isn't waiting for a review" })).toEqual({
       text: "Not done: DASH-42 isn't waiting for a review",
       error: true,

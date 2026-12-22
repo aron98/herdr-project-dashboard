@@ -1246,12 +1246,19 @@ export default class BoardTicket extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const answer = /** @type {{ ticket?: { status?: string; agent?: string } }} */ (
-          await this.client.request("POST", decisionPath(key), request.body)
-        );
+        const answer =
+          /** @type {{ ticket?: { status?: string; agent?: string }; warnings?: { message: string }[] }} */ (
+            await this.client.request("POST", decisionPath(key), request.body)
+          );
         if (key !== this.key) return;
         this.comment.set_value("");
-        this.message = decisionMessage(kind, null, answer?.ticket?.status, answer?.ticket?.agent);
+        this.message = decisionMessage(
+          kind,
+          null,
+          answer?.ticket?.status,
+          answer?.ticket?.agent,
+          answer?.warnings,
+        );
         this.syncedAt = null;
         await this.detail.reload();
         this.sync();
