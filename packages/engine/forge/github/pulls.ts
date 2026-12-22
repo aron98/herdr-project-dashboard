@@ -461,6 +461,19 @@ export class GitHubPulls {
     });
   }
 
+  /** The branch's head commit and its parents, or `undefined` when the branch doesn't exist. */
+  async branchHead(branch: string): Promise<{ head: string; parents: string[] } | undefined> {
+    try {
+      const { commit } = await this.app.request<{
+        commit: { sha: string; parents?: { sha: string }[] };
+      }>(this.repo, "GET", `${this.base}/branches/${encodeURIComponent(branch)}`);
+      return { head: commit.sha, parents: (commit.parents ?? []).map((p) => p.sha) };
+    } catch (error) {
+      if (error instanceof GitHubError && error.status === 404) return undefined;
+      throw error;
+    }
+  }
+
   /** Whether the branch `base` contains the commit `sha`. */
   async contains(base: string, sha: string): Promise<boolean> {
     try {

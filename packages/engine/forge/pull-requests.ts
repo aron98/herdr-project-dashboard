@@ -1145,7 +1145,7 @@ export class PullRequestFollower {
     const slug = project.slug;
     const key = ticket.key;
     const branch = branchOf(key);
-    const refuse = async (why: string) => {
+    const refuse = async (reason: string) => {
       await store.prs.update(slug, key, (r) => ({
         ...(r ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
         refused_run: run.id,
@@ -1156,12 +1156,14 @@ export class PullRequestFollower {
         slug,
         key,
         store.ticket(slug, key)?.status ?? ticket.status,
-        `the pull request has commits the board didn't push, so the submission of run ${run.id} isn't pushed: join them on the forge or reset ${branch} there, then submit again (${why})`,
+        reason,
         this.now(),
       );
     };
+    const theirs = (why: string) =>
+      `the pull request has commits the board didn't push, so the submission of run ${run.id} isn't pushed: join them on the forge or reset ${branch} there, then submit again (${why})`;
     if (run.diverged) {
-      await refuse(`origin/${branch} had diverged from the run's branch when it started`);
+      await refuse(theirs(`origin/${branch} had diverged from the run's branch when it started`));
       return;
     }
     const sha = commitOf(run.head);
@@ -1180,15 +1182,21 @@ export class PullRequestFollower {
     let pushed = await pushOver(expected);
     // One own update after the other: each is a head made from the last.
     for (
-      let head: string | undefined = expected;
+      let head: string | null | undefined = expected;
       !pushed.ok && pushed.refused && record !== undefined;
     ) {
       head = await this.ownHeadAfter(slug, key, repo, head, pushed.stale === true);
+      if (head === null) {
+        await refuse(
+          `${branch} was deleted on the forge while run ${run.id} was under way, so its submission isn't pushed: the next submission makes the branch again`,
+        );
+        return;
+      }
       if (head === undefined) break;
       pushed = await pushOver(head);
     }
     if (!pushed.ok && pushed.refused) {
-      await refuse(pushed.reason);
+      await refuse(theirs(pushed.reason));
       return;
     }
     if (!pushed.ok) throw new Error(pushed.reason);
@@ -1238,9 +1246,10 @@ export class PullRequestFollower {
    * a push over `head` was refused; `undefined` without one. An update no
    * poll has seen the outcome of yet is looked up first, unless the forge
    * asked for a wait: that throws its rate limit, so the push goes on after
-   * it. One that may be what the push met (`stale`: the branch isn't at
-   * `head`) but doesn't show yet throws too, so the push is tried again
-   * rather than refused.
+   * it. When the pull request doesn't show what the push met (`stale`: the
+   * branch isn't at `head`), the branch itself is read: `null` when it was
+   * deleted, which the pull request may never show. A branch back at `head`
+   * throws, so the push is tried again rather than refused.
    */
   private async ownHeadAfter(
     slug: string,
@@ -1248,7 +1257,7 @@ export class PullRequestFollower {
     repo: GitHubRepo,
     head: string,
     stale: boolean,
-  ): Promise<string | undefined> {
+  ): Promise<string | null | undefined> {
     const { store } = this.options;
     const asked = store.prs.get(slug, key);
     const known = asked?.own_heads?.find((o) => o.from === head);
@@ -1262,16 +1271,26 @@ export class PullRequestFollower {
           new Date(until),
         );
       }
-      const { pulls } = await new GitHubPulls(await this.app(), repo).poll([asked.id]);
+      const github = new GitHubPulls(await this.app(), repo);
+      const { pulls } = await github.poll([asked.id]);
       const pull = pulls[0];
       if (pull !== undefined) await this.settleUpdate(slug, key, repo, pull);
+      if (stale && store.prs.get(slug, key)?.update?.from === head) {
+        const at = await github.branchHead(branchOf(key));
+        if (at === undefined) {
+          // Nothing is left for the update to land on.
+          await store.prs.update(slug, key, (r) =>
+            r?.update?.from !== head ? r : { ...r, update: null },
+          );
+          return null;
+        }
+        if (at.head === head || pull === undefined) {
+          throw new Error("the branch update the board asked the forge for hasn't settled yet");
+        }
+        await this.settleUpdate(slug, key, repo, { ...pull, ...at });
+      }
     }
-    const record = store.prs.get(slug, key);
-    const own = record?.own_heads?.find((o) => o.from === head);
-    if (own === undefined && stale && record?.update?.from === head) {
-      throw new Error("the branch update the board asked the forge for hasn't settled yet");
-    }
-    return own?.head;
+    return store.prs.get(slug, key)?.own_heads?.find((o) => o.from === head)?.head;
   }
 
   /**

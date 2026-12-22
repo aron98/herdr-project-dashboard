@@ -4031,14 +4031,17 @@ into `base_branch`, and the engine moves it along with the ticket:
   below), and when a push is refused for such a head only, it pushes again
   against that head, as the merge it drops held nothing but the base,
   which a later update brings back.
-- **A refused push:** a remote branch that has **diverged** from the
-  run's branch at its preparation (commits replaced on the forge) isn't
-  taken in either, and that run's push is refused too. A refused push
-  raises a `pr_failed` item saying that the pull request has commits the
-  board didn't push, and isn't tried again before the next submission,
-  whose run's preparation takes in what it can: someone's later push, once
+- **A refused push:** a remote branch that has **diverged** from the run's
+  branch at its preparation (commits replaced on the forge) isn't taken in
+  either, and that run's push is refused too. A refused push raises a
+  `pr_failed` item saying that the pull request has commits the board
+  didn't push, and isn't tried again before the next submission, whose
+  run's preparation takes in what it can: someone's later push, once
   fetched, is ahead and taken in; a diverged branch stays refused until
-  someone joins the two on the forge or resets the branch there.
+  someone joins the two on the forge or resets the branch there. When the
+  branch was deleted on the forge before the engine's own update of it
+  landed, the item says that instead, and the next submission makes the
+  branch again.
 - **Title and body:** the title is `<KEY>: <title>`. The body holds the
   ticket's body, its acceptance criteria as a checklist, the summary of the
   latest submission, in a linked project (§14) a line `Closes #<n>` naming

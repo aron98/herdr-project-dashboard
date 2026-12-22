@@ -1329,6 +1329,74 @@ describe("a pull request only behind its base (§8.5)", () => {
     expect(items()).not.toContain("pr_failed");
   });
 
+  test("a branch deleted before the update lands refuses the push, saying so", async () => {
+    await toBehind();
+    github.holdUpdates = true;
+    await poll();
+    await moveTo("in_progress");
+    const run = await implement("feature.txt", "hello again\n");
+    // GitHub closes the pull request, which goes on showing its last head.
+    git("update-ref", "-d", "refs/heads/board/DASH-1");
+    github.closeByHand(REPO, 1);
+    github.landUpdates();
+    await follower.pass();
+
+    const refused = () => store.inbox().notices?.find((n) => n.kind === "pr_failed")?.reason;
+    expect(refused()).toContain("board/DASH-1 was deleted on the forge");
+    expect(refused()).not.toContain("commits the board didn't push");
+    expect(record()?.refused_run).toBe(run.id);
+    expect(record()?.update).toBeNull();
+    const tried = pushes.length;
+    tick(7 * 3_600_000);
+    await follower.pass();
+    expect(pushes).toHaveLength(tried);
+
+    // The next submission makes the branch again.
+    const next = await implement("feature.txt", "hello once more\n");
+    await follower.pass();
+    expect(head()).toBe((next.head as string).split("@")[1] as string);
+    expect(record()?.pushed_run).toBe(next.id);
+    expect(items()).not.toContain("pr_failed");
+  });
+
+  test.each(["the engine's update", "someone's commit"])(
+    "a pull request that still shows the old head: the branch itself tells %s",
+    async (whose) => {
+      const before = await toBehind();
+      github.holdUpdates = true;
+      await poll();
+      await moveTo("in_progress");
+      const run = await implement("feature.txt", "hello again\n");
+      if (whose === "someone's commit") await commitOn("board/DASH-1", "theirs.txt");
+      else github.landUpdates();
+      const met = head();
+      intercept = (_method, path) => {
+        if (path !== "/graphql") return undefined;
+        const { node_id, number } = pull();
+        const node = {
+          id: node_id,
+          number,
+          state: "OPEN",
+          headRefOid: before,
+          baseRefName: "main",
+        };
+        const commits = { nodes: [{ commit: { oid: before, parents: { nodes: [] } } }] };
+        return Response.json({ data: { nodes: [{ ...node, commits }] } });
+      };
+      await follower.pass();
+      if (whose === "someone's commit") {
+        expect(head()).toBe(met);
+        expect(record()?.refused_run).toBe(run.id);
+        expect(store.inbox().notices?.find((n) => n.kind === "pr_failed")?.reason).toContain(
+          "commits the board didn't push",
+        );
+      } else {
+        expect(head()).toBe((run.head as string).split("@")[1] as string);
+        expect(record()?.pushed_run).toBe(run.id);
+      }
+    },
+  );
+
   test("someone's commit on top of the update still refuses the push", async () => {
     await toBehind();
     github.holdUpdates = true;

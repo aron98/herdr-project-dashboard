@@ -598,7 +598,18 @@ export class FakeGitHub {
       if (method === "GET" && branch) {
         const name = branch[2] as string;
         if (branch[1] === "rules/branches") return reply(200, repo.rules[name] ?? []);
-        return reply(200, { name, protected: repo.protectedBranches.includes(name) });
+        const sha = this.options.headOf?.(fullName, decodeURIComponent(name));
+        if (this.options.headOf && sha === undefined) {
+          return reply(404, { message: "Branch not found" });
+        }
+        const parents = sha === undefined ? [] : (this.options.parentsOf?.(fullName, sha) ?? []);
+        return reply(200, {
+          name,
+          protected: repo.protectedBranches.includes(name),
+          ...(sha !== undefined
+            ? { commit: { sha, parents: parents.map((p) => ({ sha: p })) } }
+            : {}),
+        });
       }
     }
     return reply(404, { message: "Not Found" });
@@ -746,7 +757,8 @@ export class FakeGitHub {
         return reply(422, { message: "merge conflict between base and head" });
       }
       const land = () => {
-        // The branch moved meanwhile: GitHub drops the update.
+        // The branch moved or was deleted meanwhile: GitHub drops the update.
+        if (this.options.headOf && !this.options.headOf(fullName, pull.head)) return;
         if (this.headSha(fullName, pull) !== head) return;
         this.options.mergeBase?.(fullName, pull);
         // The checks run again at the new head.
