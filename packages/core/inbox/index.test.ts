@@ -279,6 +279,43 @@ describe("inbox kinds", () => {
     expect(inbox([project()], { accountWaits: [] })).toEqual([]);
   });
 
+  test("elevation: as the engine finds it, after the ticket's node notice (§7.12)", () => {
+    const since = "2026-11-30T09:00:00Z";
+    const elevations = [{ ticket: "DASH-1", sets: ["mail", "push"], since, subject: "r1" }];
+    const tickets = [ticket("DASH-1", "refined")];
+    expect(inbox([project({ tickets, elevations })])).toEqual([
+      {
+        id: "elevation:dash/r1",
+        kind: "elevation",
+        project: "dash",
+        ticket: "DASH-1",
+        reason: "asks for mail and push",
+        since,
+        rank: 85,
+      },
+    ]);
+  });
+
+  test("agent_stopped: not for a run that ended to ask for sets, until they are refused", () => {
+    const asked = run("r1", "DASH-1", {
+      state: "stopped",
+      ended_at: "2026-11-30T11:00:00Z",
+      elevation_requested: { sets: ["mail"], reason: "Mail" },
+    });
+    const of = (permissions?: string[]) =>
+      kinds(
+        inbox([
+          project({
+            tickets: [ticket("DASH-1", "in_progress", permissions ? { permissions } : {})],
+            runs: [asked],
+            permissionSets: ["mail"],
+          }),
+        ]),
+      );
+    expect(of(["mail"])).toEqual([]);
+    expect(of()).toEqual(["agent_stopped DASH-1"]);
+  });
+
   test("a run's item names the run's kind (§7.8)", () => {
     const ended = "2026-11-30T11:00:00Z";
     const items = inbox([

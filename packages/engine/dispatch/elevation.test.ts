@@ -1,0 +1,504 @@
+/**
+ * The person's sign-off of a ticket's elevation (§7.12): the ticket waits
+ * with an `elevation` item, an approval holds for its next run only, a
+ * refusal takes the sets from the ticket, an agent's request ends its run
+ * and continues it once approved, a restart is a sign-off of its own, and
+ * a grant never outlives the sandbox. A temporary data folder and the fake
+ * runtime in place of herdr-core.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { AgentProfile, GlobalConfig, Project, Run, Ticket } from "@herdr-board/core";
+import { type ExecHandler, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { NodesService } from "../nodes/service.ts";
+import { Topology } from "../nodes/topology.ts";
+import { OMAC_CHECK } from "../sandbox/omac.ts";
+import { Store } from "../store/store.ts";
+import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { inboxEntries, inboxItems } from "../views/inbox.ts";
+import { ticketDetail } from "../views/tickets.ts";
+import { RunActionError } from "./actions.ts";
+import { Dispatcher } from "./dispatcher.ts";
+import { approveSets, ElevationError, refuseSets, requestSets } from "./elevation.ts";
+import type { StartRunResult } from "./start.ts";
+
+const NOW = new Date("2026-12-18T12:00:00Z");
+/** Moves on a second at each read, so a run never ties with the one before it. */
+let clock = NOW.getTime();
+const now = () => {
+  clock += 1000;
+  return new Date(clock);
+};
+const topology = Topology.fromConfig({
+  nodes: { self: { roles: ["control", "worker"], capabilities: ["omac"] } },
+});
+
+const omac: AgentProfile = { argv: ["claude"], sandbox: "omac" };
+const SETS: GlobalConfig["permissions"] = {
+  registries: { description: "Package registries", network: ["registry.npmjs.org"] },
+  mail: { description: "Send mail", skills: ["mail"] },
+  gpu: { description: "The GPU", requires: ["gpu"] },
+  push: { description: "Push", git_push: true },
+};
+const GLOBAL: GlobalConfig = {
+  nodes: { self: { roles: ["control", "worker"], capabilities: ["omac"] } },
+  agents: { implementer: omac, reviewer: omac, planner: omac },
+  permissions: SETS,
+};
+
+let dir: string;
+let configDir: string;
+let store: Store;
+let runtime: FakeRuntime;
+
+const answers: ExecHandler = (_node, argv) => {
+  const line = argv.join(" ");
+  if (argv[3] === OMAC_CHECK) {
+    return {
+      stdout:
+        "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nboard_bridge=yes\n",
+    };
+  }
+  if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+  const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
+  if (commit !== undefined) {
+    return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };
+  }
+  if (line.includes("merge-base")) return { stdout: "3f2c1a0\n" };
+  if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
+  if (line.includes("rev-parse --verify")) return { code: 1 };
+  if (line.includes("rev-list --count")) return { stdout: "1\n" };
+  return {};
+};
+
+beforeEach(async () => {
+  clock = NOW.getTime();
+  dir = await tempDir();
+  configDir = await tempDir();
+  runtime = new FakeRuntime({ topology })
+    .onExec(answers)
+    .program("omac-herdr", { start: (agent) => void agent.status("idle") });
+});
+afterEach(async () => {
+  await store?.close();
+  await removeDir(dir);
+  await removeDir(configDir);
+});
+
+async function open(
+  tickets: Record<string, string[]>,
+  options: { project?: string; repo?: string; global?: GlobalConfig } = {},
+): Promise<void> {
+  await mkdir(join(dir, "projects/dash/tickets"), { recursive: true });
+  await writeFile(
+    join(dir, "projects/dash/project.toml"),
+    `name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "${options.repo ?? "git@example.com:example/dash.git"}"\nbase_branch = "main"\n${options.project ?? ""}`,
+  );
+  for (const [key, fields] of Object.entries(tickets)) {
+    await writeFile(
+      join(dir, `projects/dash/tickets/${key}.md`),
+      [
+        "---",
+        `key: ${key}`,
+        "type: task",
+        `title: Ticket ${key}`,
+        ...(fields.some((f) => f.startsWith("status:")) ? [] : ["status: refined"]),
+        ...fields,
+        "created: 2026-11-30T10:00:00Z",
+        "updated: 2026-11-30T10:00:00Z",
+        "---",
+        "Do it.",
+        "",
+      ].join("\n"),
+    );
+  }
+  await load(options.global);
+}
+
+async function load(global: GlobalConfig = GLOBAL): Promise<void> {
+  store = await Store.open({ dataDir: dir, global, watch: false });
+}
+
+const errors: unknown[] = [];
+function dispatcher(): Dispatcher {
+  errors.length = 0;
+  return new Dispatcher({
+    store,
+    runtime,
+    nodes: new NodesService(topology, runtime, { now }),
+    configDir,
+    engineUrl: "http://127.0.0.1:7420",
+    now,
+    onError: (error) => errors.push(error),
+    delivery: { timeoutMs: 200 },
+  });
+}
+
+const project = () => store.project("dash") as Project;
+const ticket = (key = "DASH-1") => store.ticket("dash", key) as Ticket;
+const approve = (sets?: string[]) => approveSets(store, project(), ticket(), sets, NOW);
+const refuse = (sets?: string[]) => refuseSets(store, project(), ticket(), sets, NOW);
+const items = () => inboxItems(store, NOW).map((i) => [i.kind, i.ticket, i.reason]);
+const grant = () => store.grants.get("dash", "DASH-1");
+const grantsFile = async () =>
+  JSON.parse(await readFile(join(dir, "runtime/grants.json"), "utf8")) as unknown;
+
+/** The task typed into the run's terminal, once it is delivered. */
+async function taskOf(result: StartRunResult): Promise<string> {
+  if (!result.started) throw new Error("the run didn't start");
+  await result.delivered;
+  return runtime
+    .callsOf("send")
+    .filter((c) => c.terminal === result.run.terminal)
+    .map((c) => c.text)
+    .join("");
+}
+
+async function codeOf(action: Promise<unknown>): Promise<string> {
+  const error = await action.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  if (!(error instanceof ElevationError) && !(error instanceof RunActionError)) throw error;
+  return error.code;
+}
+
+const MAIL = ["permissions:", "  - { set: mail, by: 'agent:r_old', reason: Mail the notes }"];
+
+/** DASH-1's first run, working. */
+async function working(fields: string[] = [], projectToml = ""): Promise<Run> {
+  await open({ "DASH-1": fields }, { project: projectToml });
+  const [result] = await dispatcher().pass();
+  if (!result?.started) throw new Error(`didn't start: ${JSON.stringify(result)}`);
+  return result.run;
+}
+
+describe("a ticket that asks for more waits (§7.1, §7.12)", () => {
+  test("it doesn't start, with an elevation item that shows each set, who asked and why", async () => {
+    await open({ "DASH-1": [...MAIL, "  - registries"], "DASH-2": [] });
+    const results = await dispatcher().pass();
+    expect(results.map((r) => r.run.ticket)).toEqual(["DASH-2"]);
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for mail and registries"]]);
+    const [entry] = inboxEntries(inboxItems(store, NOW), store);
+    expect(entry).toMatchObject({ id: "elevation:dash/DASH-1", rank: 85, title: "Ticket DASH-1" });
+    expect(entry?.elevation).toMatchObject({
+      refusal: null,
+      marks: [],
+      sets: [
+        {
+          set: "mail",
+          by: "agent:r_old",
+          reason: "Mail the notes",
+          state: "needs_sign_off",
+          description: "Send mail",
+          skills: ["mail"],
+        },
+        { set: "registries", by: "human", network: ["registry.npmjs.org"] },
+      ],
+    });
+  });
+
+  test("a pre-approved set needs no sign-off", async () => {
+    const run = await working(["permissions: [mail]"], '[permissions]\napproved = ["mail"]\n');
+    expect(run.permissions).toMatchObject({ sets: ["default", "mail"], pre_approved: ["mail"] });
+    expect(run.permissions?.elevation).toBeUndefined();
+    expect(items()).toEqual([]);
+  });
+
+  test("a ticket that wouldn't start anyway doesn't ask yet", async () => {
+    await open({
+      "DASH-1": ["permissions: [mail]", "status: todo"],
+      "DASH-2": ["permissions: [mail]", "depends_on: [DASH-1]"],
+      "DASH-3": ["permissions: [mail]", "agent: never"],
+    });
+    expect(items()).toEqual([]);
+  });
+
+  test("a ticket no node can take waits for that first (§7.3)", async () => {
+    await open({ "DASH-1": ["permissions: [gpu]"] });
+    await dispatcher().pass();
+    expect(items().map(([kind]) => kind)).toEqual(["agent_stopped"]);
+  });
+});
+
+describe("Approve grants the next run only", () => {
+  test("the run starts with the set and records who approved it; the grant is gone", async () => {
+    await open({ "DASH-1": MAIL });
+    expect(await approve()).toEqual(["mail"]);
+    expect(await grantsFile()).toMatchObject({ dash: { "DASH-1": { sets: ["mail"] } } });
+    expect(items()).toEqual([]);
+    expect(ticketDetail(store, project(), ticket()).permissions.requests[0]?.state).toBe(
+      "approved",
+    );
+    const [result] = await dispatcher().pass();
+    expect(errors).toEqual([]);
+    expect(store.run(result?.run.id as string)?.permissions).toEqual({
+      sets: ["default", "mail"],
+      pre_approved: [],
+      enforced: false,
+      elevation: {
+        sets: ["mail"],
+        approved_at: NOW.toISOString(),
+        how: "elevation",
+        asked: [{ set: "mail", by: "agent:r_old", reason: "Mail the notes" }],
+      },
+    });
+    expect(grant()).toBeUndefined();
+    expect(await grantsFile()).toEqual({});
+  });
+
+  test("the grant survives a restart of the engine", async () => {
+    await open({ "DASH-1": MAIL });
+    await approve();
+    await store.close();
+    await load();
+    const [result] = await dispatcher().pass();
+    expect(result?.run.permissions?.elevation?.sets).toEqual(["mail"]);
+  });
+
+  test("a rework run asks again, and starts once approved again", async () => {
+    await open({ "DASH-1": MAIL });
+    await approve();
+    const [first] = await dispatcher().pass();
+    const id = first?.run.id as string;
+    await store.updateRun(id, (r) => ({ ...r, submitted_at: now().toISOString() }));
+    await store.addReview(
+      "dash",
+      "DASH-1",
+      (round) => ({
+        ticket: "DASH-1",
+        round,
+        run: "r_rev",
+        profile: "reviewer",
+        base: "main@3f2c1a0",
+        head: "board/DASH-1@9e8d7b6",
+        verdict: "reject",
+        risk: "low",
+        criteria: [],
+        findings: [{ severity: "major", title: "Off by one" }],
+        submitted: now().toISOString(),
+      }),
+      "agent:r_rev",
+    );
+    expect(await dispatcher().pass()).toEqual([]);
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for mail"]]);
+    // Nothing was ended for it.
+    expect(store.run(id)?.ended_at).toBeNull();
+    await approve();
+    const [second] = await dispatcher().pass();
+    expect(second?.run.permissions?.elevation).toMatchObject({ sets: ["mail"], how: "elevation" });
+    expect(second?.run.id).not.toBe(id);
+  });
+
+  test("part of the sets: the ticket waits for the rest, then starts with both", async () => {
+    await open({ "DASH-1": ["permissions: [mail, registries]"] });
+    expect(await approve(["mail"])).toEqual(["mail"]);
+    expect(await dispatcher().pass()).toEqual([]);
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for registries"]]);
+    expect(await approve()).toEqual(["mail", "registries"]);
+    const [result] = await dispatcher().pass();
+    expect(result?.run.permissions?.sets).toEqual(["default", "mail", "registries"]);
+  });
+
+  const setPermissions = (sets: string[]) =>
+    store.updateTicket("dash", "DASH-1", (t) => ({ ...t, permissions: sets }), "human");
+
+  test("a set asked for since cancels the whole grant; one removed keeps the rest", async () => {
+    await open({ "DASH-1": ["permissions: [mail, registries]"] });
+    await approve();
+    await setPermissions(["mail"]);
+    expect(grant()?.sets).toEqual(["mail"]);
+    await setPermissions(["mail", "registries"]);
+    expect(grant()).toBeUndefined();
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for mail and registries"]]);
+  });
+
+  test("a cancelled ticket's grant lapses", async () => {
+    await open({ "DASH-1": MAIL });
+    await approve();
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "cancelled" }), "human");
+    expect(grant()).toBeUndefined();
+  });
+
+  test("a set the ticket doesn't ask for, or none to approve: not_requested", async () => {
+    await open({ "DASH-1": [] });
+    expect(await codeOf(approve())).toBe("not_requested");
+    expect(await codeOf(approve(["mail"]))).toBe("not_requested");
+    expect(await codeOf(refuse(["mail"]))).toBe("not_requested");
+  });
+});
+
+describe("Refuse", () => {
+  test("removes the sets from the ticket, which then starts without", async () => {
+    await open({ "DASH-1": ["permissions: [mail, registries]"] });
+    expect((await refuse(["mail"])).sets).toEqual(["mail"]);
+    expect(ticket().permissions).toEqual(["registries"]);
+    await refuse();
+    expect(ticket().permissions).toBeUndefined();
+    const [result] = await dispatcher().pass();
+    expect(result?.run.permissions?.sets).toEqual(["default"]);
+  });
+
+  test("keeps the grant of the sets that stay", async () => {
+    await open({ "DASH-1": ["permissions: [mail, registries]"] });
+    await approve(["mail"]);
+    await refuse();
+    expect(grant()?.sets).toEqual(["mail"]);
+    const [result] = await dispatcher().pass();
+    expect(result?.run.permissions?.elevation?.sets).toEqual(["mail"]);
+  });
+});
+
+describe("what can't be approved (§7.12)", () => {
+  const bare = { ...GLOBAL, agents: { ...GLOBAL.agents, reviewer: { argv: ["claude"] } } };
+
+  test("a project that runs unsandboxed: needs_sandbox, with its mark on the item", async () => {
+    await open({ "DASH-1": MAIL }, { global: bare });
+    expect(await codeOf(approve())).toBe("needs_sandbox");
+    const [entry] = inboxEntries(inboxItems(store, NOW), store);
+    expect(entry?.elevation?.refusal).toMatchObject({ code: "needs_sandbox", sets: ["mail"] });
+    expect(entry?.elevation?.marks[0]).toStartWith("runs unsandboxed: reviewer");
+  });
+
+  test("git_push with an HTTPS repo: needs_ssh_remote", async () => {
+    await open(
+      { "DASH-1": ["permissions: [push, mail]"] },
+      { repo: "https://example.com/example/dash.git" },
+    );
+    expect(await codeOf(approve())).toBe("needs_ssh_remote");
+    expect(await approve(["mail"])).toEqual(["mail"]);
+  });
+
+  test("a grant lapses when the sandbox goes, and the item comes back", async () => {
+    await open({ "DASH-1": MAIL });
+    await approve();
+    store.setGlobal(bare);
+    expect(await dispatcher().pass()).toEqual([]);
+    expect(grant()).toBeUndefined();
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for mail"]]);
+    expect(store.runs()).toEqual([]);
+  });
+});
+
+describe("an agent asks for more", () => {
+  const request = (run: Run, sets: string[]) =>
+    requestSets({ store, runtime, now }, store.run(run.id) as Run, sets, "Mail the notes");
+
+  test("its run ends; approved, a new one continues in the same worktree with the note", async () => {
+    const run = await working();
+    const result = await request(run, ["mail"]);
+    expect(result).toMatchObject({ granted: false, requested: ["mail"] });
+    expect(store.run(run.id)).toMatchObject({
+      state: "stopped",
+      elevation_requested: { sets: ["mail"], reason: "Mail the notes" },
+    });
+    expect(runtime.callsOf("kill").length).toBe(1);
+    expect(ticket().permissions).toEqual([
+      { set: "mail", by: `agent:${run.id}`, reason: "Mail the notes" },
+    ]);
+    // The elevation item stands for the stopped run.
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for mail"]]);
+    expect(await dispatcher().pass()).toEqual([]);
+
+    await approve();
+    const [next] = await dispatcher().pass();
+    expect(errors).toEqual([]);
+    expect(next?.run).toMatchObject({ kind: "implement", node: run.node, worktree: run.worktree });
+    expect(next?.run.permissions?.elevation?.sets).toEqual(["mail"]);
+    expect(items()).toEqual([]);
+    const task = await taskOf(next as StartRunResult);
+    expect(task).toContain("Continuing after a permission request");
+    expect(task).toContain("This run has `mail`.");
+  });
+
+  test("refused, the stopped run is the person's: its agent_stopped item appears", async () => {
+    const run = await working();
+    await request(run, ["mail"]);
+    await refuse();
+    expect(items().map(([kind]) => kind)).toEqual(["agent_stopped"]);
+    expect(await dispatcher().pass()).toEqual([]);
+    const restarted = await dispatcher().restart(store.run(run.id) as Run);
+    expect(restarted.run.permissions?.sets).toEqual(["default"]);
+  });
+
+  test("a pre-approved set it lacks: a new run has it without sign-off", async () => {
+    const run = await working([], '[permissions]\napproved = ["mail"]\n');
+    expect((await request(run, ["mail"])).granted).toBe(false);
+    expect(items()).toEqual([]);
+    const [next] = await dispatcher().pass();
+    expect(next?.run.permissions).toMatchObject({ pre_approved: ["mail"] });
+  });
+
+  test("sets it has are answered at once; the run goes on", async () => {
+    const run = await working(["permissions: [mail]"], '[permissions]\napproved = ["mail"]\n');
+    expect(await request(run, ["mail"])).toMatchObject({ granted: true, requested: [] });
+    expect(store.run(run.id)?.ended_at).toBeNull();
+  });
+
+  test("an unknown set, a submitted run and an ended run are refused", async () => {
+    const run = await working();
+    expect(await codeOf(request(run, ["nope"]))).toBe("unknown_permission_set");
+    await store.updateRun(run.id, (r) => ({ ...r, submitted_at: now().toISOString() }));
+    expect(await codeOf(request(run, ["mail"]))).toBe("already_submitted");
+    await store.updateRun(run.id, ({ submitted_at: _, ...r }) => ({
+      ...r,
+      state: "failed",
+      ended_at: now().toISOString(),
+    }));
+    expect(await codeOf(request(run, ["mail"]))).toBe("run_over");
+    expect(ticket().permissions).toBeUndefined();
+  });
+});
+
+describe("the person's restart is a sign-off (§7.8, §7.12)", () => {
+  async function elevated(): Promise<Run> {
+    await open({ "DASH-1": ["permissions: [mail, registries]"] });
+    await approve();
+    const [result] = await dispatcher().pass();
+    return store.run(result?.run.id as string) as Run;
+  }
+  const restart = (run: Run) => dispatcher().restart(store.run(run.id) as Run);
+  const setPermissions = (sets: string[]) =>
+    store.updateTicket("dash", "DASH-1", (t) => ({ ...t, permissions: sets }), "human");
+
+  test("it grants the run's elevated sets again, those the ticket still asks for", async () => {
+    const run = await elevated();
+    await setPermissions(["mail"]);
+    const { run: next } = await restart(run);
+    expect(next.permissions).toMatchObject({
+      sets: ["default", "mail"],
+      elevation: { sets: ["mail"], how: "restart" },
+    });
+  });
+
+  test("another set that needs sign-off: needs_sign_off, and the run goes on", async () => {
+    const run = await elevated();
+    await setPermissions(["mail", "registries", "push"]);
+    expect(await codeOf(restart(run))).toBe("needs_sign_off");
+    expect(store.run(run.id)?.ended_at).toBeNull();
+    await approve(["push"]);
+    const { run: next } = await restart(run);
+    expect(next.permissions?.elevation?.sets).toEqual(["mail", "registries", "push"]);
+    expect(grant()).toBeUndefined();
+  });
+
+  test("the sandbox gone: needs_sandbox, and nothing ends", async () => {
+    const run = await elevated();
+    store.setGlobal({ ...GLOBAL, agents: { ...GLOBAL.agents, reviewer: { argv: ["claude"] } } });
+    expect(await codeOf(restart(run))).toBe("needs_sandbox");
+    expect(store.run(run.id)?.ended_at).toBeNull();
+    expect(runtime.callsOf("kill")).toEqual([]);
+  });
+
+  test("the inbox names the sets a restart grants again", async () => {
+    const run = await elevated();
+    await store.updateRun(run.id, (r) => ({
+      ...r,
+      state: "failed",
+      ended_at: now().toISOString(),
+    }));
+    const [entry] = inboxEntries(inboxItems(store, NOW), store);
+    expect(entry).toMatchObject({ kind: "agent_stopped", restart_sets: ["mail", "registries"] });
+  });
+});

@@ -18,6 +18,7 @@ import type { Store } from "../store/store.ts";
 import { AccountsExhaustedError, type PendingWait, type Unroutable } from "./accounts.ts";
 import { restartRun } from "./actions.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
+import { dropRefusedGrants, SignOffError } from "./elevation.ts";
 import { pendingHandoffs, startHandoff } from "./handoff.ts";
 import { integrateOptions } from "./integrate.ts";
 import { planDispatch, raiseNodeUnreachable } from "./placement.ts";
@@ -238,6 +239,8 @@ export class Dispatcher {
         this.settle(current);
         // Hand-offs after a usage limit come before anything new (§7.11).
         await this.startHandoffs(current, reachability, waits, results);
+        // A grant never outlives the sandbox (§7.12).
+        await dropRefusedGrants(store, current);
       }
       // Rework runs (§8.3) come before new tickets: they finish work under way.
       let lastRework: PendingWait[] = [];
@@ -452,7 +455,8 @@ export class Dispatcher {
 
   /**
    * Starts a planned run; `undefined` when no account fits it any more
-   * (§7.11). The marks and the time are read again at the start, so an
+   * (§7.11), or when its ticket asks for a set that needs sign-off since
+   * (§7.12). The marks and the time are read again at the start, so an
    * account marked since the plan leaves the ticket ready (or the review or
    * rework waiting), as if the plan had passed over it, rather than being an
    * engine error. Nothing is recorded or ended for it: the start routes
@@ -465,7 +469,9 @@ export class Dispatcher {
     try {
       return await start();
     } catch (error) {
-      if (error instanceof AccountsExhaustedError) return undefined;
+      if (error instanceof AccountsExhaustedError || error instanceof SignOffError) {
+        return undefined;
+      }
       throw error;
     }
   }

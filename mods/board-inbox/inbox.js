@@ -37,6 +37,7 @@ export const GLYPHS = Object.freeze(
     update_failed: "↯",
     update_done: "↥",
     accounts_exhausted: "⏸",
+    elevation: "⚿",
   }),
 );
 
@@ -62,6 +63,7 @@ const WHY = Object.freeze(
     update_failed: "an update failed",
     update_done: "updated",
     accounts_exhausted: "runs wait for an account of the pool",
+    elevation: "asks for permission sets that need your sign-off",
   }),
 );
 

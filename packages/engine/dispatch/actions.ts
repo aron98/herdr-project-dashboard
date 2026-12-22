@@ -13,14 +13,18 @@ import {
   isRunInProgress,
   latestImplementationRun,
   type Project,
+  permissionWait,
   type Run,
+  type RunElevation,
   resolveProfile,
+  restartElevation,
   type Ticket,
   takeOverTarget,
 } from "@herdr-board/core";
 import { RuntimeError } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { accountWait } from "./accounts.ts";
+import { refusalOf } from "./elevation.ts";
 import { capacityFor } from "./placement.ts";
 import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
@@ -28,7 +32,7 @@ import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } 
 export class RunActionError extends Error {
   override readonly name = "RunActionError";
   constructor(
-    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`. */
+    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`, `needs_sign_off`, `needs_sandbox`, `needs_ssh_remote`. */
     readonly code: string,
     message: string,
     readonly details: Record<string, unknown> = {},
@@ -46,7 +50,7 @@ const turns = new WeakMap<Store, Map<string, Promise<unknown>>>();
  * Runs `action` once the actions queued before it on the run's ticket are
  * done, with the run as it is in the store then.
  */
-function inTurn<T>(store: Store, run: Run, action: (run: Run) => Promise<T>): Promise<T> {
+export function inTurn<T>(store: Store, run: Run, action: (run: Run) => Promise<T>): Promise<T> {
   let queue = turns.get(store);
   if (!queue) {
     queue = new Map();
@@ -183,9 +187,6 @@ async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunR
   const { store, topology } = options;
   const { project, ticket } = latestOfTicket(store, run, "not_restartable");
   const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
-  // TODO(M16.3): a ticket that asks for a set needing sign-off restarts
-  // only with it approved (§7.12, the `elevation` item's restart); until
-  // then the restart starts without the set, like the run it replaces.
   if (category !== "active") {
     throw new RunActionError(
       "not_restartable",
@@ -203,6 +204,7 @@ async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunR
       { run: run.id, node: run.node },
     );
   }
+  const elevation = signedOff(options, project, ticket, run);
   // The limits (§7.4) hold for the new run as for any other; the run it
   // replaces is about to end, so it doesn't count.
   const room = capacityFor(store, topology, project, "implement", node.name, run.id);
@@ -234,7 +236,49 @@ async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunR
   // A stopped agent still rests in the worktree: the new run ends it before
   // it starts there (startRun), so only one works there.
   if (isRunInProgress(run)) await endRun(options, run);
-  return startRun({ ...options, restart: true }, project, { ticket, to: ticket.status, node });
+  return startRun({ ...options, restart: true }, project, {
+    ticket,
+    to: ticket.status,
+    node,
+    ...(elevation !== undefined ? { elevation } : {}),
+  });
+}
+
+/**
+ * What the person's restart elevates the new run to (§7.12): the run's own
+ * elevated sets and any approved since, for which the restart is the
+ * sign-off. Refused, with nothing ended, when the ticket asks for another
+ * set that needs sign-off (approved or refused first, never dropped
+ * silently), or when the sets can't be granted any more.
+ */
+function signedOff(
+  options: StartRunOptions,
+  project: Project,
+  ticket: Ticket,
+  run: Run,
+): RunElevation | undefined {
+  const { store } = options;
+  const grant = store.grants.get(project.slug, ticket.key);
+  const elevation = restartElevation(run, grant, ticket, store.global, project, options.now());
+  const wait = permissionWait(ticket, store.global, project, elevation?.sets);
+  if (wait !== undefined) {
+    throw new RunActionError(
+      "needs_sign_off",
+      `${ticket.key} can't start again now: ${wait}; approve or refuse it first`,
+      { run: run.id, ticket: ticket.key },
+    );
+  }
+  const refusal =
+    elevation &&
+    refusalOf(store, project, elevation.sets, dispatchProfile(project.workflow, ticket.status));
+  if (refusal !== undefined) {
+    throw new RunActionError(refusal.code, `${ticket.key} can't start again: ${refusal.message}`, {
+      run: run.id,
+      ticket: ticket.key,
+      sets: refusal.sets,
+    });
+  }
+  return elevation;
 }
 
 /**

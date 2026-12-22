@@ -13,12 +13,14 @@ import {
   type TargetCheck,
   TICKET_TYPES,
   type Ticket,
+  type TicketPermissionsView,
   type TicketType,
   type TransitionContext,
 } from "@herdr-board/core";
 import { integrationFacts } from "../forge/integration.ts";
 import type { Store } from "../store/store.ts";
 import { compareTicketKeys, nodeWarningsOf } from "./board.ts";
+import { ticketPermissions } from "./elevation.ts";
 import { effectiveSettings } from "./settings.ts";
 
 /** A ticket's front matter, without the body: one search result. */
@@ -96,6 +98,8 @@ export interface TicketDetail {
    * when nothing holds it back.
    */
   node_warning: string | null;
+  /** The permission sets it asks for, each pre-approved, approved or needing sign-off (§7.12). */
+  permissions: TicketPermissionsView;
 }
 
 export function ticketDetail(store: Store, project: Project, ticket: Ticket): TicketDetail {
@@ -130,6 +134,7 @@ export function ticketDetail(store: Store, project: Project, ticket: Ticket): Ti
     decisions: store.decisions(project.slug).filter((d) => d.ticket === ticket.key),
     fixes: store.fixRequests(project.slug).filter((f) => f.ticket === ticket.key),
     node_warning: nodeWarningsOf(store, project.slug, byKey).get(ticket.key) ?? null,
+    permissions: ticketPermissions(store, project, ticket),
   };
 }
 

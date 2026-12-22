@@ -1,0 +1,192 @@
+/**
+ * Elevations as the views show them (§3.1, §7.12, §11): which tickets wait
+ * for the person's sign-off now, and what each set they ask for adds.
+ */
+import {
+  awaitsElevation,
+  type ElevationView,
+  type InboxElevation,
+  isRunInProgress,
+  latestDecision,
+  latestFixRequest,
+  latestImplementationRun,
+  latestReview,
+  latestRun,
+  type PermissionRequest,
+  type Project,
+  permissionRequests,
+  permissionSet,
+  type RequestedSet,
+  type RequestState,
+  type Run,
+  readiness,
+  requestableSets,
+  restartedSets,
+  reworkNeeded,
+  type Ticket,
+  type TicketPermissionsView,
+  unknownRequestedSets,
+  unsandboxedMark,
+} from "@herdr-board/core";
+import { refusalOf, unsandboxed, waitingRequests } from "../dispatch/elevation.ts";
+import { isCapabilityReason, placeTicket, worktreeNodeLacks } from "../dispatch/placement.ts";
+import { Topology } from "../nodes/topology.ts";
+import type { Store } from "../store/store.ts";
+import { effectiveSettings } from "./settings.ts";
+
+/** What needs a ticket's set approved, or why it doesn't wait. */
+type Waits = { since: string; subject: string } | undefined;
+
+/**
+ * The project's tickets that wait for nothing but the person's sign-off
+ * (§7.12, §11): ones that would be ready, whose rework run would start, or
+ * whose run ended to ask for more. A ticket no node can take waits for that
+ * first.
+ */
+export function openElevations(store: Store, project: Project, now: Date): InboxElevation[] {
+  if (requestableSets(store.global).length === 0) return [];
+  const tickets = store.tickets(project.slug);
+  const asking = tickets.filter(
+    (t) => t.agent !== "never" && waitingRequests(store, project, t).length > 0,
+  );
+  if (asking.length === 0) return [];
+  const runs = store.runs().filter((r) => r.project === project.slug);
+  const topology = Topology.fromConfig(store.global);
+  const found: InboxElevation[] = [];
+  for (const ticket of asking) {
+    // A set the config doesn't define is a problem of the ticket's, not a question.
+    if (unknownRequestedSets(ticket, store.global).length > 0) continue;
+    const own = runs.filter((r) => r.ticket === ticket.key);
+    const waits = waitsNow(store, project, ticket, tickets, own, now);
+    if (waits === undefined || lacksNode(store, topology, project, ticket, own)) continue;
+    const sets = waitingRequests(store, project, ticket).map((r) => r.set);
+    found.push({ ticket: ticket.key, sets, ...waits });
+  }
+  return found;
+}
+
+function waitsNow(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  tickets: readonly Ticket[],
+  own: readonly Run[],
+  now: Date,
+): Waits {
+  const entered = store.enteredAt(project.slug, ticket.key) ?? ticket.updated;
+  const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+  const latest = latestRun(own);
+  if (latest && awaitsElevation(latest, ticket, category, requestableSets(store.global))) {
+    return { since: latest.ended_at ?? latest.started_at, subject: latest.id };
+  }
+  const settings = effectiveSettings(store, project);
+  const review = latestReview(store.reviews(project.slug), ticket.key);
+  if (own.some((r) => isRunInProgress(r) && r.submitted_at === undefined)) return undefined;
+  const rework = reworkNeeded(
+    ticket,
+    project.workflow,
+    own,
+    review,
+    settings.maxRounds,
+    latestDecision(store.decisions(project.slug), ticket.key),
+    latestFixRequest(store.fixRequests(project.slug), ticket.key),
+  );
+  if (rework) {
+    return { since: entered, subject: latestImplementationRun(own)?.id ?? ticket.key };
+  }
+  const ready = readiness(ticket, tickets, own, {
+    workflow: project.workflow,
+    now,
+    maxRounds: settings.maxRounds,
+    humanReview: settings.humanReview,
+    reviewOf: () => review ?? null,
+  });
+  return ready.ready
+    ? { since: ticket.updated, subject: latestImplementationRun(own)?.id ?? ticket.key }
+    : undefined;
+}
+
+/** Whether no node of the config has what the ticket's sets and labels require (§7.3). */
+function lacksNode(
+  store: Store,
+  topology: Topology,
+  project: Project,
+  ticket: Ticket,
+  own: readonly Run[],
+): boolean {
+  const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+  const worktree = category === "active" ? latestImplementationRun(own)?.node : undefined;
+  const node = topology.nodes.find((n) => n.name === worktree);
+  if (node) return worktreeNodeLacks(store, project, ticket, node) !== undefined;
+  const placement = placeTicket(topology, store, project, ticket, undefined);
+  return !placement.ok && !placement.unchecked && isCapabilityReason(placement.reason);
+}
+
+/** What weakens the sandbox of the project's runs (§7.12); said once the config defines sets. */
+function projectMarks(store: Store, project: Project): string[] {
+  if (Object.keys(store.global?.permissions ?? {}).length === 0) return [];
+  const profiles = unsandboxed(store, project);
+  return profiles.length === 0 ? [] : [unsandboxedMark(profiles)];
+}
+
+function requestedSet(store: Store, request: PermissionRequest, state: RequestState): RequestedSet {
+  const set = permissionSet(store.global, request.set);
+  return {
+    ...request,
+    state,
+    description: set?.description ?? "",
+    read: [...(set?.read ?? [])],
+    write: [...(set?.write ?? [])],
+    network: [...(set?.network ?? [])],
+    skills: [...(set?.skills ?? [])],
+    secrets: [...(set?.secrets ?? [])],
+    git_push: set?.git_push === true,
+  };
+}
+
+/** The sets a ticket asks for, each with where it stands (Details, §3.1). */
+export function ticketPermissions(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+): TicketPermissionsView {
+  const unknown = new Set(unknownRequestedSets(ticket, store.global));
+  const waiting = new Set(waitingRequests(store, project, ticket).map((r) => r.set));
+  const granted = new Set(store.grants.get(project.slug, ticket.key)?.sets ?? []);
+  const approved = new Set(project.permissions?.approved ?? []);
+  const requests = permissionRequests(ticket).map((request) => {
+    const state: RequestState = unknown.has(request.set)
+      ? "unknown"
+      : waiting.has(request.set)
+        ? "needs_sign_off"
+        : granted.has(request.set) && !approved.has(request.set)
+          ? "approved"
+          : "pre_approved";
+    return requestedSet(store, request, state);
+  });
+  const asked = new Set(requests.map((r) => r.set));
+  return {
+    requests,
+    available: requestableSets(store.global)
+      .filter((name) => !asked.has(name))
+      .sort()
+      .map((name) => ({
+        name,
+        description: permissionSet(store.global, name)?.description ?? "",
+      })),
+    refusal: refusalOf(store, project, [...waiting]) ?? null,
+    marks: projectMarks(store, project),
+  };
+}
+
+/** What the person signs off for a ticket (the `elevation` item). */
+export function ticketElevation(store: Store, project: Project, ticket: Ticket): ElevationView {
+  const { requests, refusal, marks } = ticketPermissions(store, project, ticket);
+  return { sets: requests.filter((r) => r.state === "needs_sign_off"), refusal, marks };
+}
+
+/** The sets the person's restart of a run would grant again (§7.12). */
+export function setsOfRestart(store: Store, project: Project, ticket: Ticket, run: Run): string[] {
+  if (run.permissions?.elevation === undefined) return [];
+  return restartedSets(run, ticketPermissions(store, project, ticket).requests);
+}

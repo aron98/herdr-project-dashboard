@@ -3,6 +3,8 @@
  * into the task a run's agent gets.
  */
 import type { CriterionResult, Finding, FixRequest, RunKind } from "../model/index.ts";
+import type { PermissionSetView } from "../permissions/index.ts";
+import { setAdds, setList } from "../permissions/views.ts";
 
 /** Every placeholder a template may use (§12.3). */
 export const PROMPT_PLACEHOLDERS = [
@@ -14,6 +16,8 @@ export const PROMPT_PLACEHOLDERS = [
   "human.comment",
   "handoff",
   "pr.fix",
+  "elevation",
+  "permissions",
   "board.submit",
 ] as const;
 export type PromptPlaceholder = (typeof PROMPT_PLACEHOLDERS)[number];
@@ -263,6 +267,99 @@ export function prFixText(
   return lines.join("\n");
 }
 
+/** A permission set as a prompt lists it (§7.12). */
+export type PromptPermission = Pick<
+  PermissionSetView,
+  "name" | "description" | "network" | "read" | "write" | "skills" | "secrets" | "git_push"
+>;
+
+/** A run that ended to ask for more sets, for the run that continues it (§7.12). */
+export interface PromptElevation {
+  /** What the new run was granted of the sets asked for, and what it wasn't. */
+  granted: readonly string[];
+  refused: readonly string[];
+  reason: string;
+}
+
+/** Set names in code marks: `` `a` and `b` ``. */
+function codeList(names: readonly string[]): string {
+  return setList(names.map((name) => `\`${name}\``));
+}
+
+/**
+ * `{{permissions}}` (§7.12, §12.3): the run's sets with what each adds, what
+ * it can't do and, for an implementation run, how to ask for more. It says
+ * what the run may do, not what stops it: a run may have no sandbox.
+ */
+export function permissionsText(
+  kind: RunKind,
+  granted: readonly PromptPermission[],
+  requestable: readonly PromptPermission[] = [],
+): string {
+  if (granted.length === 0) return "";
+  const line = (set: PromptPermission) => {
+    const text = [set.description, ...setAdds(set)].filter((part) => part !== "").join("; ");
+    return `- \`${set.name}\`${text === "" ? "" : `: ${continued(text)}`}`;
+  };
+  const lines = ["## What this run may do", "", "Its permission sets:", "", ...granted.map(line)];
+  if (kind !== "implement") {
+    lines.push(
+      "",
+      "It is read-only: don't change the project's files, don't push, and use no network beyond the model provider and the board.",
+    );
+    return lines.join("\n");
+  }
+  const hosts = granted.some((set) => set.network.length > 0) ? " and the hosts above" : "";
+  const folders = granted.some((set) => set.write.length > 0) ? " and the folders above" : "";
+  const push = granted.some((set) => set.git_push);
+  lines.push(
+    "",
+    `Nothing more: no network beyond the model provider, the board${hosts}, no writing outside this worktree${folders}${push ? ". You may push the ticket's branch yourself, over SSH only." : ", and no pushing."}`,
+  );
+  const others = requestable.filter((set) => !granted.some((g) => g.name === set.name));
+  if (others.length > 0) {
+    lines.push(
+      "",
+      "If the ticket can't be done without more, commit your work and ask for one of these sets:",
+      "",
+      ...others.map(line),
+      "",
+      "```sh",
+      'board permissions request <set> --reason "<why>"',
+      "```",
+      "",
+      "Asking ends this run. Once the set is approved, a new run continues your work in this worktree.",
+    );
+  }
+  return lines.join("\n");
+}
+
+/**
+ * `{{elevation}}` (§7.12, §12.3): that the run continues one which ended to
+ * ask for more sets, and which it was granted; empty otherwise.
+ */
+export function elevationText(elevation: PromptElevation | undefined): string {
+  if (!elevation) return "";
+  const { granted, refused, reason } = elevation;
+  const lines = [
+    "## Continuing after a permission request",
+    "",
+    `An earlier run of this ticket ended to ask for ${codeList([...granted, ...refused])}. Its work is in this worktree: look at the commits and at \`git status\`, and continue from there.`,
+    "",
+    "It gave this reason:",
+    "",
+    ...reason
+      .trim()
+      .split("\n")
+      .map((line) => (line ? `> ${line}` : ">")),
+  ];
+  if (granted.length > 0) lines.push("", `This run has ${codeList(granted)}.`);
+  if (refused.length > 0) {
+    lines.push("", `This run doesn't have ${codeList(refused)}: do the work without.`);
+  }
+  return lines.join("\n");
+}
+
 export interface PromptContext {
   kind: RunKind;
   /** `null` for a planning run. */
@@ -274,6 +371,12 @@ export interface PromptContext {
   handoff?: Handoff;
   /** The pull request's fix request the run works on (§8.5). */
   fix?: Pick<FixRequest, "ticket" | "reason" | "pr" | "head" | "base" | "checks">;
+  /** The run's granted sets (§7.12). */
+  permissions?: readonly PromptPermission[];
+  /** The sets the config defines, which an implementation run may ask for. */
+  requestable?: readonly PromptPermission[];
+  /** The request of the run this one continues (§7.12). */
+  elevation?: PromptElevation;
 }
 
 /** The values of every placeholder for one run. */
@@ -289,6 +392,8 @@ export function promptValues(context: PromptContext): PromptValues {
     "human.comment": humanCommentText(context.comment),
     handoff: handoffText(context.kind, context.ticket?.key ?? null, context.handoff),
     "pr.fix": prFixText(context.fix),
+    elevation: elevationText(context.elevation),
+    permissions: permissionsText(context.kind, context.permissions ?? [], context.requestable),
     "board.submit": submitCommand(context.kind, ticket?.key ?? null),
   };
 }

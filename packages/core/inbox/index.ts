@@ -14,6 +14,7 @@
  * | `agent_stopped` | a `stopped` or `failed` run, or a notice ("node unreachable", §7.3) | see below |
  * | `due` | a ticket with `due` within `due_warning` (§10) | it isn't done or cancelled |
  * | `draft` | a draft (§9.1) | it is accepted or discarded |
+ * | `elevation` | a ticket whose next run waits only for sets that need sign-off (§7.12), as the engine finds it | it waits for them |
  * | `state_removed`, `integration_failed`, `auto_done`, `pr_closed`, `pr_blocked`, `pr_failed`, `pr_merged` | a notice | the ticket has stayed in the notice's state since it was raised |
  * | `schedule_skipped` | a notice | the schedule's open ticket isn't done or cancelled |
  * | `accounts_exhausted` | runs, hand-offs and ready tickets waiting for an account (§7.11), one item for the pool | something waits |
@@ -53,10 +54,12 @@ import type { Review } from "../model/review.ts";
 import type { Run } from "../model/run.ts";
 import type { Ticket } from "../model/ticket.ts";
 import type { State, StateCategory, Workflow } from "../model/workflow.ts";
+import { awaitsElevation } from "../permissions/elevation.ts";
+import { setList } from "../permissions/views.ts";
 
 /** The ticket fields the inbox reads; a full `Ticket` fits. */
 export type InboxTicket = Pick<Ticket, "key" | "status" | "created" | "updated"> &
-  Partial<Pick<Ticket, "depends_on" | "due">> & {
+  Partial<Pick<Ticket, "depends_on" | "due" | "permissions" | "agent">> & {
     /**
      * When the ticket entered its current state, from its history. When left
      * out, `updated` stands in: any later change then counts as leaving the
@@ -67,7 +70,17 @@ export type InboxTicket = Pick<Ticket, "key" | "status" | "created" | "updated">
 
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
-  Partial<Pick<Run, "error" | "limit">>;
+  Partial<Pick<Run, "error" | "limit" | "elevation_requested">>;
+
+/** A ticket whose next run waits for the person's sign-off (§7.12). */
+export interface InboxElevation {
+  ticket: string;
+  /** The sets that need it. */
+  sets: readonly string[];
+  since: string;
+  /** What the item's id names: the run it follows, so each time is its own item, else the ticket. */
+  subject: string;
+}
 
 /** The review fields the inbox reads; a full `Review` fits. */
 export type InboxReview = Pick<Review, "ticket" | "round" | "verdict" | "submitted">;
@@ -86,6 +99,10 @@ export interface InboxProject {
   /** Review rounds; only each ticket's latest round matters. */
   reviews?: readonly InboxReview[] | undefined;
   drafts?: readonly InboxDraft[] | undefined;
+  /** The tickets that wait for the person's sign-off of their sets (§7.12). */
+  elevations?: readonly InboxElevation[] | undefined;
+  /** The permission sets the config defines, which a ticket may ask for (§7.12). */
+  permissionSets?: readonly string[] | undefined;
   /** `[review] max_rounds` (§8.3). */
   maxRounds: number;
   /** `due_warning`, such as `2d` (§10). */
@@ -387,6 +404,9 @@ function projectCandidates(
         if (latestRun.get(ticket.key) !== run) continue;
         const c = category(ticket);
         if (c !== "active" && c !== "review") continue;
+        // It ended to ask for more sets: the `elevation` item, or the run
+        // that continues it, stands for it (§7.12).
+        if (awaitsElevation(run, ticket, c, project.permissionSets ?? [])) continue;
       } else if (Date.parse(run.started_at) < latestPlan) {
         // A later planning run started: this one was restarted or replaced.
         continue;
@@ -409,6 +429,21 @@ function projectCandidates(
         run.ended_at ?? run.started_at,
       );
     }
+  }
+
+  // Elevations (§7.12). A ticket no node can take waits for that first (§7.3).
+  const nodeWaits = new Set(notices.filter((n) => n.kind === "agent_stopped").map((n) => n.ticket));
+  for (const { ticket, sets, since, subject } of project.elevations ?? []) {
+    if (nodeWaits.has(ticket)) continue;
+    add(
+      {
+        id: itemId("elevation", project.slug, subject),
+        kind: "elevation",
+        ticket,
+        reason: `asks for ${setList(sets)}`,
+      },
+      since,
+    );
   }
 
   // Drafts (§9.1).
