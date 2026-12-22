@@ -255,6 +255,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
             now,
             utcOffset: (node) => limits.utcOffset(node),
             onLimit: () => dispatcher.poke(),
+            onError: (error) => console.error(`usage limit check of run ${run.id}:`, error),
           },
           run,
           terminal,
