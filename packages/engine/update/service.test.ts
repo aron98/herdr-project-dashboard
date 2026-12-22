@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { UpdateConfig } from "@herdr-board/core";
+import { compareVersions, type UpdateConfig } from "@herdr-board/core";
 import { FakeReleaseServer, fakeEngineBinary } from "../../../test/fake-release/release-server.ts";
 import type { ReleaseFetch } from "./fetch.ts";
 import { makeTestKey, signMinisign } from "./minisign.test-helpers.ts";
@@ -613,6 +613,385 @@ describe("a later update succeeds: update_failed goes (spec §4.6)", () => {
     expect(newer.items()).toEqual([]);
     await newer.check();
     expect(newer.items()).toEqual([]);
+  });
+});
+
+describe("which items each kind of engine raises (spec §4.6)", () => {
+  const RULES = { [UPDATE_RULES_ENV]: "1" };
+  const installed = () => join(binDir(), "board-engine");
+
+  /** Every kind of engine, told apart as main.ts does it: by `switchAbility`. */
+  const engines: {
+    name: string;
+    switches: boolean;
+    version: string;
+    env: Record<string, string>;
+    execPath: () => string;
+  }[] = [
+    {
+      name: "installed",
+      switches: true,
+      version: "0.13.0",
+      env: RULES,
+      execPath: installed,
+    },
+    {
+      name: "installed, with an old start script",
+      switches: false,
+      version: "0.13.0",
+      env: {},
+      execPath: installed,
+    },
+    {
+      name: "board engine start on the person's computer",
+      switches: false,
+      version: "0.13.0",
+      env: {},
+      execPath: () => join(home, "bin", "board-engine"),
+    },
+    {
+      name: "another binary than the installed one",
+      switches: false,
+      version: "0.13.0",
+      env: RULES,
+      execPath: () => "/opt/board-engine",
+    },
+    {
+      name: "a checkout's build",
+      switches: false,
+      version: "0.0.0",
+      env: RULES,
+      execPath: installed,
+    },
+  ];
+
+  /**
+   * Every kind of failure. `stable` and `off` are what an engine that
+   * switches raises on each channel; `latest` is the release that verifies,
+   * if one does, for what an engine that never switches may raise.
+   */
+  const failures: {
+    name: string;
+    set: () => void | Promise<void>;
+    fetch?: () => ReleaseFetch;
+    deadline?: number;
+    latest?: string;
+    stable: string[];
+    off: string[];
+  }[] = [
+    {
+      name: "no release published yet",
+      set: () => {},
+      stable: [],
+      off: [],
+    },
+    {
+      name: "the network",
+      set: () => {},
+      fetch: () => async () => {
+        throw new Error("connection refused");
+      },
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a server error",
+      set: () => server.fail(1000),
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a redirect to plain HTTP",
+      set: () => {},
+      fetch: () => async () =>
+        new Response(null, { status: 302, headers: { location: "http://releases.test/" } }),
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a check past its deadline",
+      set: () => {},
+      fetch: () => () => new Promise(() => {}),
+      deadline: 5,
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a captive portal's page",
+      set: () => {},
+      fetch: () => async () => new Response("<html>Sign in</html>"),
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "an unknown key",
+      set: () => {
+        publish("0.14.0", { key: makeTestKey() });
+      },
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a tampered SHA256SUMS",
+      set: () => {
+        publish();
+        server.replace("0.14.0", "SHA256SUMS", `${"0".repeat(64)}  ${ASSET}\n`);
+      },
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a SHA256SUMS without a signature",
+      set: () => {
+        publish();
+        server.replace("0.14.0", "SHA256SUMS.minisig", undefined);
+      },
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a SHA256SUMS over the limit",
+      set: () => {
+        publish();
+        server.replace("0.14.0", "SHA256SUMS", "x".repeat(64 * 1024 + 1));
+      },
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a release older than the engine",
+      set: () => {
+        publish("0.12.0");
+      },
+      latest: "0.12.0",
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "the running release, signed long ago",
+      set: () => {
+        publish("0.13.0", { date: "2026-08-01T07:00:00Z" });
+      },
+      latest: "0.13.0",
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a newer release, signed long ago",
+      set: () => {
+        publish("0.14.0", { date: "2026-08-01T07:00:00Z" });
+      },
+      latest: "0.14.0",
+      stable: ["update_failed"],
+      off: ["update_failed", "update_available"],
+    },
+    {
+      name: "a pre-release, signed long ago",
+      set: () => {
+        publish("0.14.0-rc.1", { date: "2026-08-01T07:00:00Z" });
+      },
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "no engine for the platform",
+      set: () => {
+        server.release("0.14.0", { "board-engine-darwin-arm64": "mac" });
+      },
+      latest: "0.14.0",
+      stable: ["update_failed"],
+      off: ["update_failed"],
+    },
+    {
+      name: "a binary the server doesn't have",
+      set: () => {
+        publish();
+        server.replace("0.14.0", ASSET, undefined);
+      },
+      latest: "0.14.0",
+      stable: ["update_failed"],
+      off: ["update_available"],
+    },
+    {
+      name: "a binary with another checksum",
+      set: () => {
+        publish();
+        server.replace("0.14.0", ASSET, "tampered");
+      },
+      latest: "0.14.0",
+      stable: ["update_failed"],
+      off: ["update_available"],
+    },
+    {
+      name: "a binary that prints another version",
+      set: () => {
+        server.release("0.14.0", { [ASSET]: fakeEngineBinary("0.14.0", "0.12.0") });
+      },
+      latest: "0.14.0",
+      stable: ["update_failed"],
+      off: ["update_available"],
+    },
+    {
+      name: "an unwritable bin folder",
+      set: async () => {
+        publish();
+        await mkdir(join(home, ".local"), { recursive: true });
+        await writeFile(binDir(), "a file, not a folder");
+      },
+      latest: "0.14.0",
+      stable: ["update_failed"],
+      off: ["update_available"],
+    },
+  ];
+
+  const table = engines.flatMap((engine) =>
+    (["stable", "off"] as const).flatMap((channel) =>
+      failures.map((failure) => ({
+        title: `${engine.name}, ${channel}: ${failure.name}`,
+        engine,
+        channel,
+        failure,
+      })),
+    ),
+  );
+
+  test.each(table)("$title", async ({ engine, channel, failure }) => {
+    await failure.set();
+    const log: string[] = [];
+    const canSwitch = switchAbility({
+      version: engine.version,
+      env: engine.env,
+      execPath: engine.execPath(),
+      binDir: binDir(),
+    });
+    expect(canSwitch.ok).toBe(engine.switches);
+    const start = () =>
+      open({
+        version: engine.version,
+        channel,
+        canSwitch,
+        log: (message) => log.push(message),
+        ...(failure.fetch ? { fetch: failure.fetch() } : {}),
+        ...(failure.deadline === undefined ? {} : { checkDeadlineMs: failure.deadline }),
+      });
+    const newer =
+      failure.latest !== undefined && compareVersions(failure.latest, engine.version) > 0;
+    const expected = engine.switches ? failure[channel] : newer ? ["update_available"] : [];
+    // As many again after a restart: nothing piles up.
+    for (let run = 0; run < 2; run++) {
+      const service = await start();
+      for (let i = 0; i <= FAILED_CHECKS_FOR_ITEM; i++) await service.check();
+      expect(service.items().map((item) => item.kind) as string[]).toEqual(expected);
+      // What went wrong, or why it doesn't install, is still told.
+      const { would_install, message } = service.result();
+      if (!would_install) expect(message).toBeTruthy();
+      await service.stop();
+    }
+    if (failure[channel].includes("update_failed") && !newer) {
+      expect(log.length).toBeGreaterThan(0);
+    }
+  });
+
+  test("an update_failed that an engine which switches left isn't an engine's that never does", async () => {
+    publish();
+    server.replace("0.14.0", ASSET, "tampered");
+    const first = await open();
+    await first.check();
+    const id = first.items()[0]?.id as string;
+    await first.stop();
+    const never = await open({ canSwitch: { ok: false, reason: "by hand" } });
+    expect(never.items()).toEqual([]);
+    expect(never.has(id)).toBe(false);
+    expect(await never.dismiss(id, NOW)).toBeUndefined();
+    // The failed mark is about switching: the release is still named.
+    expect((await never.check()).reason).toBe("cannot_switch");
+    expect(never.items().map((i) => i.kind)).toEqual(["update_available"]);
+    await never.stop();
+    // The engine that raised it still has it.
+    expect((await open()).has(id)).toBe(true);
+  });
+});
+
+describe("one failed-checks item per outage (spec §4.6)", () => {
+  const failing = async (service: UpdateService, checks = FAILED_CHECKS_FOR_ITEM) => {
+    server.fail(checks);
+    for (let i = 0; i < checks; i++) {
+      expect((await service.check()).reason).toBe("check_failed");
+    }
+  };
+  const restart = async (service: UpdateService) => {
+    await service.stop();
+    return open();
+  };
+
+  test("the same one across restarts, gone when a check succeeds, and new for the next outage", async () => {
+    publish("0.13.0");
+    let service = await open();
+    await failing(service);
+    const [item] = service.items();
+    expect(item?.kind).toBe("update_failed");
+    for (let i = 0; i < 2; i++) {
+      service = await restart(service);
+      await failing(service, 2 * FAILED_CHECKS_FOR_ITEM);
+      expect(service.items()).toEqual([item as NonNullable<typeof item>]);
+    }
+    service = await restart(service);
+    expect((await service.check()).verified).toBe(true);
+    expect(service.items()).toEqual([]);
+    expect(JSON.parse(await readFile(stateFile(), "utf8")).items).toEqual([]);
+    await failing(service);
+    expect(service.items()).toHaveLength(1);
+  });
+
+  test("dismissed, it stays away for that outage, also after restarts, and the next one raises it", async () => {
+    publish("0.13.0");
+    let service = await open();
+    await failing(service);
+    await service.dismiss(service.items()[0]?.id as string, NOW);
+    for (let i = 0; i < 2; i++) {
+      service = await restart(service);
+      await failing(service, 2 * FAILED_CHECKS_FOR_ITEM);
+      expect(service.items()).toEqual([]);
+    }
+    await service.check();
+    await failing(service);
+    expect(service.items()).toHaveLength(1);
+  });
+
+  test("a refused SHA256SUMS in between isn't a check that succeeded: the dismissal holds", async () => {
+    publish();
+    server.replace("0.14.0", "SHA256SUMS", "tampered");
+    const service = await open();
+    await failing(service);
+    await service.dismiss(service.items()[0]?.id as string, NOW);
+    expect((await service.check()).verified).toBe(false);
+    const refused = service.items();
+    expect(refused).toHaveLength(1);
+    await failing(service);
+    expect(service.items()).toEqual(refused);
+  });
+
+  test("a source that answers without a release ends it, and is never counted", async () => {
+    const service = await open();
+    await failing(service);
+    expect(service.items()).toHaveLength(1);
+    const result = await service.check();
+    expect(result.reason).toBe("check_failed");
+    expect(result.message).toContain("no release published yet");
+    expect(service.items()).toEqual([]);
+    await failing(service, FAILED_CHECKS_FOR_ITEM - 1);
+    await service.check();
+    expect(service.items()).toEqual([]);
+  });
+
+  test("the views are told when it goes", async () => {
+    publish("0.13.0");
+    let changes = 0;
+    const service = await open({ onItemsChanged: () => changes++ });
+    await failing(service);
+    const raised = changes;
+    await service.check();
+    expect(changes).toBe(raised + 1);
   });
 });
 

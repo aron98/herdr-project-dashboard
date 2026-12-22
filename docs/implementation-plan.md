@@ -476,8 +476,8 @@ five allowed ones.
   `interval`, the check from the latest release's signed `SHA256SUMS` (the
   names the engine uses required, unknown ones ignored), the platform's
   binary verified in a temporary file; `channel = "off"` raises
-  `update_available`; refusals and a frozen source (`stale_release`) raise
-  `update_failed`; `board engine update [--check]`, `GET` and `POST
+  `update_available`; refusals, a frozen source (`stale_release`) and
+  failed checks raise `update_failed` on an engine that can switch; `board engine update [--check]`, `GET` and `POST
   /v1/engine/update` and `POST /v1/engine/update/check`;
   `board engine install --update`.
 - Swap, restart and rollback: the quiet moment, `board-engine.previous`,

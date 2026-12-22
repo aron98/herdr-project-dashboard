@@ -227,6 +227,20 @@ const STALE_ID = "update_failed:stale:";
  * sent: a captive portal's page differs each time.
  */
 const SUMS_ID = "update_failed:sums:";
+/**
+ * The ids of failed-checks items begin with this, then when the item was
+ * raised. The record, dismissed or not, stands for the outage: while there
+ * is one, also after a restart, no other is raised.
+ */
+const CHECKS_ID = "update_failed:checks@";
+
+/**
+ * The source answers, but has no latest release: none is published yet
+ * (spec §4.6). Not one of the failed checks that raise an item.
+ */
+class NoReleaseError extends TransientUpdateError {
+  override name = "NoReleaseError";
+}
 
 /** The most bytes `SHA256SUMS` and its signatures may have. */
 const SIGNED_LIMIT = MAX_SUMS_BYTES;
@@ -236,6 +250,8 @@ export class UpdateService {
   private lastResult: UpdateCheckResult;
   private file: StateFile = { failed: [], items: [] };
   private failedChecks = 0;
+  /** The `update_failed` ids an engine that never switches logged instead of raising. */
+  private readonly onlyLogged = new Set<string>();
   private ready: ReadyBinary | undefined;
   private available: string | null = null;
   private running: Promise<UpdateCheckResult> | undefined;
@@ -381,7 +397,7 @@ export class UpdateService {
   /** The open update items, for the inbox (§11). */
   items(): InboxUpdate[] {
     return this.file.items
-      .filter((item) => item.dismissed_at === undefined && this.holds(item))
+      .filter((item) => item.dismissed_at === undefined && this.shows(item))
       .map((item) => ({
         id: item.id,
         kind: item.kind,
@@ -393,7 +409,7 @@ export class UpdateService {
 
   /** Whether `id` is an update item that still holds, dismissed or not. */
   has(id: string): boolean {
-    return this.file.items.some((item) => item.id === id && this.holds(item));
+    return this.file.items.some((item) => item.id === id && this.shows(item));
   }
 
   /**
@@ -403,7 +419,7 @@ export class UpdateService {
    */
   async dismiss(id: string, at: Date): Promise<string | undefined> {
     return this.writing(async () => {
-      const item = this.file.items.find((i) => i.id === id && this.holds(i));
+      const item = this.file.items.find((i) => i.id === id && this.shows(i));
       if (!item) return undefined;
       if (item.dismissed_at === undefined) {
         item.dismissed_at = at.toISOString();
@@ -554,6 +570,8 @@ export class UpdateService {
     try {
       result = await this.checkRelease(force, at, checking.signal);
       this.failedChecks = 0;
+      // A refused SHA256SUMS (a captive portal's page) isn't a check that succeeded.
+      if (result.verified) await this.endOutage();
     } catch (error) {
       if (this.stopped) throw new UpdateStoppedError();
       // The network, or this machine: a full disk, an unwritable folder.
@@ -647,7 +665,8 @@ export class UpdateService {
     }
     this.available = latest;
     const failed = this.file.failed.find((f) => f.version === latest);
-    if (failed && !force) {
+    // The mark is about switching to it: an engine that never switches still names the release.
+    if (failed && !force && this.options.canSwitch.ok) {
       return {
         ...verified,
         would_install: false,
@@ -658,7 +677,17 @@ export class UpdateService {
     const asset = engineAsset(this.platform);
     if (!release.sums.has(asset)) {
       const message = `v${latest} has no engine for ${this.platform} (${SUMS_NAME} doesn't list ${asset})`;
-      await this.raise("update_failed", `update_failed:v${latest}:platform`, latest, message, at);
+      if (this.options.canSwitch.ok) {
+        await this.raise("update_failed", `update_failed:v${latest}:platform`, latest, message, at);
+      } else {
+        await this.raise(
+          "update_available",
+          `update_available:v${latest}`,
+          latest,
+          `v${latest} is available, but ${SUMS_NAME} lists no engine for ${this.platform}`,
+          at,
+        );
+      }
       return { ...verified, would_install: false, reason: "missing_asset", message };
     }
     if (!force && this.channel() === "off") {
@@ -709,8 +738,9 @@ export class UpdateService {
       fetchSmall(this.fetcher, latestUrl(source, name), name, SIGNED_LIMIT, signal);
     const sums = await load(SUMS_NAME);
     if (!sums) {
-      // No release to read yet, or a source that serves none: a failed check.
-      throw new TransientUpdateError(`${latestUrl(source, SUMS_NAME)}: no such file`);
+      throw new NoReleaseError(
+        `no release published yet (${latestUrl(source, SUMS_NAME)}: no such file)`,
+      );
     }
     return verifyRelease({
       keys: this.options.keys,
@@ -860,12 +890,21 @@ export class UpdateService {
 
   private async checkFailed(error: unknown, at: Date): Promise<UpdateCheckResult> {
     const message = error instanceof Error ? error.message : String(error);
-    this.failedChecks += 1;
     this.log(`board-engine: the update check failed: ${message}`);
-    if (this.failedChecks === FAILED_CHECKS_FOR_ITEM) {
+    if (error instanceof NoReleaseError) {
+      // The source answered, so whatever failed before is over.
+      this.failedChecks = 0;
+      await this.endOutage();
+    } else {
+      this.failedChecks += 1;
+    }
+    if (
+      this.failedChecks === FAILED_CHECKS_FOR_ITEM &&
+      !this.file.items.some((item) => item.id.startsWith(CHECKS_ID))
+    ) {
       await this.raise(
         "update_failed",
-        `update_failed:checks@${at.toISOString()}`,
+        `${CHECKS_ID}${at.toISOString()}`,
         null,
         `${FAILED_CHECKS_FOR_ITEM} update checks in a row failed: ${message}`,
         at,
@@ -944,6 +983,15 @@ export class UpdateService {
     await this.keep();
   }
 
+  /** Checks succeed again: the failed-checks item goes, and with it its dismissal. */
+  private async endOutage(): Promise<void> {
+    const ended = this.file.items.filter((item) => item.id.startsWith(CHECKS_ID));
+    if (ended.length === 0) return;
+    this.file.items = this.file.items.filter((item) => !ended.includes(item));
+    await this.keep();
+    if (ended.some((item) => item.dismissed_at === undefined)) this.options.onItemsChanged?.();
+  }
+
   private async markFailed(version: string, error: ReleaseError, at: Date): Promise<void> {
     const reason = `${error.check}: ${error.message}`;
     this.file.failed = [
@@ -962,7 +1010,9 @@ export class UpdateService {
 
   /**
    * Raises an update item, once per id: an id seen before (open, dismissed
-   * or resolved but kept) isn't raised again.
+   * or resolved but kept) isn't raised again. Every item goes through here,
+   * so here an engine that never switches raises `update_available` and
+   * nothing else (spec §4.6); it logs the rest, once per id.
    */
   private async raise(
     kind: UpdateInboxKind,
@@ -971,6 +1021,11 @@ export class UpdateService {
     reason: string,
     at: Date,
   ): Promise<void> {
+    if (kind !== "update_available" && !this.options.canSwitch.ok) {
+      if (!this.onlyLogged.has(id)) this.log(`board-engine: ${reason}`);
+      this.onlyLogged.add(id);
+      return;
+    }
     if (this.file.items.some((item) => item.id === id)) return;
     this.file.items.push({
       id,
@@ -997,6 +1052,16 @@ export class UpdateService {
       return item.kind === "update_done" || compareVersions(item.version, current) > 0;
     }
     return item.running === undefined || compareVersions(current, item.running) <= 0;
+  }
+
+  /**
+   * Whether an item is one of this engine's: it holds, and it isn't an
+   * `update_failed` that an engine which switches left in the same
+   * `update.json` for one that never does (spec §4.6).
+   */
+  private shows(item: StoredItem): boolean {
+    if (item.kind === "update_failed" && !this.options.canSwitch.ok) return false;
+    return this.holds(item);
   }
 
   /**

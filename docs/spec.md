@@ -1147,7 +1147,13 @@ sets it, so an installed engine checks and verifies the signed
 `board engine install --on <node> --bin <file>`). An engine started with
 `board engine start` on the person's own computer, or a build that isn't a
 release (`bun run build:binaries` from a checkout), checks too but never
-switches; it raises `update_available` and nothing else.
+switches; it raises `update_available` and nothing else. The same holds for
+every engine that can't switch (`update.can_switch` `false` in
+`/v1/health`), an installed one with an older start script included: where
+this section says a failure raises `update_failed`, such an engine raises
+no item and no toast. `GET /v1/engine/update` and its log give the
+reason. A newer release without an engine for its platform is an
+`update_available` there, saying so.
 
 **Channels.** `[update] channel` in the node's `config.toml` (§12.1):
 
@@ -1173,12 +1179,16 @@ first checks one minute after it starts
 to listen (not at once, so an engine that keeps restarting doesn't check in
 a loop) and then every `[update] interval` (default `6h`, at least `1h`); a
 changed interval counts at once, from the last scheduled check (§12.5). A
-check that fails (network, a server error, a source that has no latest
-`SHA256SUMS` yet, or an error on the engine's own disk, such as a full one)
-is retried at the next check, without an item; `GET /v1/engine/update` and
+check that fails (network, a server error, or an error on the engine's own
+disk, such as a full one) is retried at the next check, without an item; `GET /v1/engine/update` and
 the engine's log give the reason, and three failed checks in a row raise
-`update_failed` with it. A check still running after **30 minutes**, its
-download included, is given up as a failed one; an engine that stops gives
+`update_failed` with it, on an engine that can switch. There is one such
+item per outage, also across restarts: it goes when a check succeeds again
+(a release verifies), and one the person dismissed stays away until then. A
+source that has no latest `SHA256SUMS` (no release is published yet) says
+`check_failed` with that reason too, but is never one of the three, on any
+engine: the source answered, so it ends an outage. A check still running
+after **30 minutes**, its download included, is given up as a failed one; an engine that stops gives
 up its check at once, so stopping never waits for a release server. While a
 switch is under way (below) nothing is checked: a scheduled check is left
 out, and one asked for answers the last result.
@@ -1214,7 +1224,7 @@ Each release carries these assets (built by the release workflow, plan §6):
 
 A platform without an engine asset (another operating system or
 architecture) raises `update_failed` once per version, naming the
-platform.
+platform (`update_available` on an engine that can't switch, above).
 
 **Trust.** Releases are signed with [minisign](https://jedisct1.github.io/minisign/)
 (Ed25519). The project's public key is committed to the repository and
@@ -1520,8 +1530,8 @@ in the unfiltered inbox only (§11):
 
 | Kind | When | Open while |
 |---|---|---|
-| `update_available` | A newer verified release that this engine doesn't install by itself (channel `off`, an engine `install` didn't set up, an old start script), or one that waits for workers' `board` or `board-bridge` (above); once per version | Until dismissed, or an engine of that version or newer runs |
-| `update_failed` | A refused release, three failed checks in a row, a rollback (with its reason and, after a migration, the branch), or a frozen source (`stale_release`, above; once per signed version) | Until dismissed or a later update succeeds (an engine of the refused version or newer runs; for one without a version, or `stale_release`, a newer engine than the one that raised it); a `stale_release` one also until a newer release verifies |
+| `update_available` | A newer verified release that this engine doesn't install by itself (channel `off`, an engine that can't switch: one `install` didn't set up, an old start script), or one that waits for workers' `board` or `board-bridge` (above); once per version | Until dismissed, or an engine of that version or newer runs |
+| `update_failed` | Only on an engine that can switch: a refused release, three failed checks in a row (once per outage), a rollback (with its reason and, after a migration, the branch), or a frozen source (`stale_release`, above; once per signed version) | Until dismissed or a later update succeeds (an engine of the refused version or newer runs; for one without a version, or `stale_release`, a newer engine than the one that raised it); a `stale_release` one also until a newer release verifies, and one for failed checks until a check succeeds again |
 | `update_done` | The engine runs a new version after a switch | Until dismissed, for at most 24 h |
 
 `update_failed` also posts a toast (§3.2). The pulse drawer's Inbox row
@@ -1540,7 +1550,11 @@ now, whatever the channel and a failed mark (never past workers' clients out
 of range), and waits until the new engine is healthy or rolled back,
 printing which. Both go through the API (`/v1/engine/update`, §13.3), so
 they work from any client; `GET /v1/engine/update` only reads the last
-check's result and changes nothing. `board engine status` shows the
+check's result and changes nothing. Against an engine built before
+these endpoints, both say how to update it by hand: get a newer
+`board-engine` (from a release or a checkout), then `board engine install
+--on <node> --bin <file>` on a node, or stop the engine and `board engine
+start --bin <file>` on this computer. `board engine status` shows the
 version, the previous version kept, the channel and the last update's
 result.
 
@@ -4902,8 +4916,8 @@ dismissal goes with its notice.
 Updates of the engine raise `update_available`, `update_failed` and
 `update_done` (§4.6). They are notices too, but without a ticket or
 project, so the rule above doesn't apply to them: each is open as §4.6's
-table says (until dismissed, a newer engine running, a later update
-succeeding, or 24 h), and is shown in the unfiltered inbox only. Such an
+table says (until dismissed, a newer engine running, a later update or
+check succeeding, or 24 h), and is shown in the unfiltered inbox only. Such an
 item has `project` and `ticket` `null` and names its release in `version`
 (`null` for a failure before a version is known: a refused signature, three
 failed checks). The engine keeps them, and their dismissals, with its
@@ -5954,7 +5968,8 @@ with the author `human`:
   first, and `runs`, the `omac` runs whose bridge it waits for,
   `up_to_date`, `pre_release` for a newest release that is a pre-release,
   `stale_release`, `check_failed` for a check that failed
-  (network, a server error, the engine's own disk), or the verification step that refused the
+  (network, a server error, the engine's own disk) or found no release
+  published yet, or the verification step that refused the
   release: `signature`, `unknown_key`, `checksum`, `missing_asset`,
   `version_try` and the others of §4.6's Trust), the reason in words
   (`message`, `null` when there is none) and when the check ran (`null`
