@@ -5,6 +5,7 @@ import {
   describeContractRange,
   engineVersionLine,
   healthContract,
+  isPrerelease,
   parseContractHeader,
   parseEngineVersionLine,
   parseVersionLine,
@@ -90,6 +91,12 @@ describe("the version contract (§4.6)", () => {
     expect(versionOfOutput("0.12.0\n")).toBe("0.12.0");
     expect(versionOfOutput("(no version)")).toBe("(no version)");
     expect(versionOfOutput("")).toBe("");
+  });
+
+  test("a pre-release is a hyphen before any build metadata", () => {
+    for (const v of ["0.14.0-rc.1", "0.14.0-1", "0.14.0-rc.1+b"])
+      expect(isPrerelease(v)).toBe(true);
+    for (const v of ["0.14.0", "0.14.0+build-1"]) expect(isPrerelease(v)).toBe(false);
   });
 
   test("versions compare by semver precedence", () => {

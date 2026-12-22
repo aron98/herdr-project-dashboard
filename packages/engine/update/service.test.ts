@@ -668,6 +668,185 @@ describe("installing on request", () => {
   });
 });
 
+describe("pre-releases (spec §4.6)", () => {
+  test.each(["stable", "off"] as const)("are never offered or installed on %s", async (channel) => {
+    publish("0.14.0-rc.1");
+    const service = await open({ channel });
+    expect(await service.check()).toMatchObject({
+      latest: "0.14.0-rc.1",
+      verified: true,
+      would_install: false,
+      reason: "pre_release",
+    });
+    expect(service.items()).toEqual([]);
+    expect(service.health()).toMatchObject({ state: "idle", available: null });
+    // Nor on request.
+    await expect(service.prepareInstall()).rejects.toMatchObject({
+      code: "up_to_date",
+      message: expect.stringContaining("pre-release"),
+    });
+    expect(binaryDownloads()).toEqual([]);
+    // Its release is.
+    publish("0.14.0");
+    await service.check();
+    expect(service.health().available).toBe("0.14.0");
+  });
+
+  test("one leaves a release that already waits alone", async () => {
+    publish("0.14.0");
+    const service = await open();
+    await service.check();
+    publish("0.15.0-rc.1");
+    expect((await service.check()).reason).toBe("pre_release");
+    expect(service.readyBinary()?.version).toBe("0.14.0");
+    expect(await Bun.file(downloadPath(binDir(), "0.14.0")).exists()).toBe(true);
+  });
+
+  test("one signed long ago is still a sign of a frozen source", async () => {
+    publish("0.14.0-rc.1", { date: "2026-08-01T07:00:00Z" });
+    const service = await open();
+    await service.check();
+    expect(service.items()[0]?.reason).toContain("stale_release");
+  });
+});
+
+describe("a refusal before the version is known", () => {
+  /** A captive portal: every request gets a page that differs. */
+  const portal = () => {
+    let n = 0;
+    const fetch: ReleaseFetch = async () => new Response(`<html>Sign in ${n++}</html>`);
+    return fetch;
+  };
+
+  test("is raised once per source and step, however the page changes, and across a restart", async () => {
+    const fetch = portal();
+    const service = await open({ fetch });
+    for (let i = 0; i < 5; i++) expect((await service.check()).verified).toBe(false);
+    expect(service.items()).toHaveLength(1);
+    const size = (await stat(stateFile())).size;
+    await service.dismiss(service.items()[0]?.id as string, NOW);
+    for (let i = 0; i < 5; i++) await service.check();
+    expect(service.items()).toEqual([]);
+    await service.stop();
+    const reopened = await open({ fetch });
+    await reopened.check();
+    expect(reopened.items()).toEqual([]);
+    expect(JSON.parse(await readFile(stateFile(), "utf8")).items).toHaveLength(1);
+    expect((await stat(stateFile())).size).toBeLessThan(size + 100);
+  });
+
+  test("another source's is its own item", async () => {
+    let source = "https://one.test/r";
+    const service = await open({ fetch: portal(), config: () => ({ source }) });
+    await service.check();
+    source = "https://two.test/r";
+    await service.check();
+    expect(service.items()).toHaveLength(2);
+  });
+
+  test("dismissed, it is raised again only after a release verified in between", async () => {
+    let through = false;
+    const page = portal();
+    const fetch: ReleaseFetch = (url, init) =>
+      through ? server.fetch(url, init) : page(url, init);
+    publish("0.13.0");
+    const service = await open({ fetch });
+    await service.check();
+    await service.dismiss(service.items()[0]?.id as string, NOW);
+    through = true;
+    expect((await service.check()).verified).toBe(true);
+    through = false;
+    await service.check();
+    expect(service.items()).toHaveLength(1);
+  });
+
+  test("still refused after an update, it is raised for the new engine", async () => {
+    const fetch = portal();
+    const old = await open({ fetch });
+    await old.check();
+    await old.stop();
+    const newer = await open({ fetch, version: "0.14.0" });
+    expect(newer.items()).toEqual([]);
+    await newer.check();
+    expect(newer.items()).toHaveLength(1);
+  });
+});
+
+describe("a switch under way", () => {
+  /** An engine whose switch lasts until `end` is called. */
+  async function switching() {
+    publish();
+    let end: (error?: Error) => void = () => {};
+    let began = () => {};
+    const begun = new Promise<void>((resolve) => {
+      began = resolve;
+    });
+    const switches: string[] = [];
+    const service = await open({
+      switchTo: (ready) => {
+        switches.push(ready.version);
+        began();
+        return new Promise<void>((resolve, reject) => {
+          end = (error) => (error ? reject(error) : resolve());
+        });
+      },
+    });
+    return { service, begun, switches, end: (error?: Error) => end(error) };
+  }
+
+  test("isn't overwritten by a check, which touches neither its state nor its binary", async () => {
+    const { service, begun, end } = await switching();
+    const install = service.install();
+    await begun;
+    const asked = server.requests.length;
+    // A newer release would supersede, and delete, the binary being installed.
+    publish("0.15.0");
+    expect(await service.check()).toMatchObject({ latest: "0.14.0" });
+    expect(server.requests).toHaveLength(asked);
+    expect(service.health().state).toBe("switching");
+    expect(await Bun.file(downloadPath(binDir(), "0.14.0")).exists()).toBe(true);
+    await expect(service.prepareInstall()).rejects.toMatchObject({ code: "updating" });
+    end();
+    expect(await install).toEqual({ from: "0.13.0", to: "0.14.0" });
+    expect(service.health().state).toBe("switching");
+  });
+
+  test("a check queued behind the install's own doesn't run into the switch", async () => {
+    const { service, begun, end } = await switching();
+    const install = service.install();
+    while (server.requests.length === 0) await Bun.sleep(0);
+    const check = service.check();
+    await begun;
+    await check;
+    expect(service.health().state).toBe("switching");
+    expect(server.requests.filter((r) => r.url.endsWith("/SHA256SUMS"))).toHaveLength(1);
+    end();
+    await install;
+  });
+
+  test("of two installs at once one switches, the other is told so", async () => {
+    const { service, begun, switches, end } = await switching();
+    const first = service.install();
+    const second = service.install();
+    await expect(second).rejects.toMatchObject({ code: "updating" });
+    await begun;
+    end();
+    await first;
+    expect(switches).toEqual(["0.14.0"]);
+  });
+
+  test("that fails leaves the binary ready, and checks run again", async () => {
+    const { service, begun, end } = await switching();
+    const install = service.install();
+    await begun;
+    end(new Error("no quiet moment"));
+    await expect(install).rejects.toThrow("no quiet moment");
+    expect(service.health().state).toBe("ready");
+    publish("0.15.0");
+    expect((await service.check()).latest).toBe("0.15.0");
+  });
+});
+
 describe("which engines switch by themselves", () => {
   const bin = "/home/me/.local/bin";
   const env = { [UPDATE_RULES_ENV]: "1" };

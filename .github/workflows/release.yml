@@ -135,8 +135,13 @@ jobs:
         run: |
           shopt -s nullglob
           files=(dist/board-engine-linux-x64 dist/board-engine-linux-arm64 dist/board-engine-darwin-arm64 dist/board-linux-x64 dist/board-linux-arm64 dist/board-darwin-arm64 dist/board-mods.tar.gz dist/SHA256SUMS dist/SHA256SUMS*.minisig)
+          # A tag with a pre-release part (v0.14.0-rc.1; a hyphen after a + is
+          # build metadata) is never the latest release (spec §4.6).
+          prerelease=()
+          case "${GITHUB_REF_NAME%%+*}" in *-*) prerelease=(--prerelease) ;; esac
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            if [ "${#prerelease[@]}" -gt 0 ]; then gh release edit "$GITHUB_REF_NAME" "${prerelease[@]}"; fi
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes --title "$GITHUB_REF_NAME" "${prerelease[@]}"
           fi

@@ -90,6 +90,48 @@ test("--check prints the running version, the newest release and why it wouldn't
   });
 });
 
+test("board inbox lists an update item with its subject, reason and id, and --json works", async () => {
+  await writeFile(
+    join(dir, "data/projects/dash/tickets/DASH-1.md"),
+    "---\nkey: DASH-1\ntitle: Pick me\ntype: task\nstatus: backlog\npriority: 2\n" +
+      "created: 2026-12-01T08:00:00.000Z\nupdated: 2026-12-01T08:00:00.000Z\ndue: 2026-12-01\n---\n",
+  );
+  await store.close();
+  store = await Store.open({ dataDir: join(dir, "data"), watch: false });
+  releases.release("0.14.0", { [ASSET]: fakeEngineBinary("0.14.0") });
+  const url = await start("off");
+  await board(["engine", "update", "--check"], url);
+  const listed = await board(["inbox"], url);
+  expect(listed.err).toBe("");
+  expect(listed.code).toBe(0);
+  // The ticket's item is still there next to it.
+  expect(listed.out).toMatch(/^due +DASH-1 +Pick me +due:dash\/DASH-1$/m);
+  expect(listed.out).toMatch(
+    /^update_available +board-engine +v0\.14\.0 is available; .* +update_available:v0\.14\.0$/m,
+  );
+  const json = await board(["--json", "inbox"], url);
+  expect(json.code).toBe(0);
+  const { items } = JSON.parse(json.out) as { items: { id: string; project: string | null }[] };
+  expect(items.find((i) => i.project === null)?.id).toBe("update_available:v0.14.0");
+  // A project's inbox leaves it out; the id it shows dismisses it.
+  expect((await board(["inbox", "--project", "dash"], url)).out).not.toContain("update_available");
+  expect(await board(["inbox", "dismiss", "update_available:v0.14.0"], url)).toMatchObject({
+    code: 0,
+    out: "Dismissed update_available:v0.14.0",
+  });
+  expect((await board(["inbox"], url)).out).not.toContain("update_available");
+});
+
+test("--check names a pre-release it won't install", async () => {
+  releases.release("0.14.0-rc.1", { [ASSET]: fakeEngineBinary("0.14.0-rc.1") });
+  const url = await start("stable");
+  const result = await board(["engine", "update", "--check"], url);
+  expect(result.out).toContain("v0.14.0-rc.1 is a pre-release, which engines don't install");
+  const install = await board(["engine", "update"], url);
+  expect(install.code).toBe(1);
+  expect(install.err).toContain("pre-release");
+});
+
 test("--check on the stable channel downloads and verifies the release", async () => {
   releases.release("0.14.0", { [ASSET]: fakeEngineBinary("0.14.0") });
   const url = await start("stable");

@@ -187,6 +187,14 @@ export function compareVersions(a: string, b: string): number {
 }
 
 /**
+ * Whether a version has a pre-release part (`0.14.0-rc.1`; not `0.14.0+a-b`,
+ * whose hyphen is build metadata). Engines are never offered one (§4.6).
+ */
+export function isPrerelease(version: string): boolean {
+  return (version.split("+")[0] ?? "").includes("-");
+}
+
+/**
  * The version a binary's `--version` printed: `0.13.1` of
  * `0.13.1 contract 1-1`; the first line as it is when it names no contract
  * (a build from before §4.6 prints only its version).

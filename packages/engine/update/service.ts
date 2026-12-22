@@ -20,6 +20,7 @@ import {
   compareVersions,
   durationMs,
   type InboxUpdate,
+  isPrerelease,
   parseEngineVersionLine,
   type UpdateChannel,
   type UpdateConfig,
@@ -98,6 +99,7 @@ export type UpdateReason =
   | "marked_failed"
   | "cannot_switch"
   | "up_to_date"
+  | "pre_release"
   | "stale_release"
   | "check_failed"
   | ReleaseError["check"];
@@ -218,7 +220,11 @@ export interface UpdateServiceOptions {
 
 /** The ids of `stale_release` items begin with this, then the signed version. */
 const STALE_ID = "update_failed:stale:";
-/** The ids of items for a refused `SHA256SUMS` begin with this, then its hash and the step. */
+/**
+ * The ids of items for a release refused before its version is known begin
+ * with this, then the source's hash and the step. Never anything the server
+ * sent: a captive portal's page differs each time.
+ */
 const SUMS_ID = "update_failed:sums:";
 
 /** The most bytes `SHA256SUMS` and its signatures may have. */
@@ -416,10 +422,14 @@ export class UpdateService {
    * Checks now (`POST /v1/engine/update/check`, and the scheduled checks):
    * verifies the latest release and, when the engine would install it,
    * downloads and verifies its binary. A check already under way is joined.
+   * While a switch is under way nothing is checked, so neither its state nor
+   * the binary it installs is touched; it resolves with the last result.
    */
   check(): Promise<UpdateCheckResult> {
     if (this.running) return this.running;
-    const run = this.serial(() => this.runCheck(false)).finally(() => {
+    const run = this.serial(async () =>
+      this.stateValue === "switching" ? this.result() : this.runCheck(false),
+    ).finally(() => {
       this.running = undefined;
     });
     this.running = run;
@@ -432,17 +442,35 @@ export class UpdateService {
    * binary. Throws an {@link UpdateRefusedError} for what §13.3 answers
    * with a 409, and an {@link UpdateCheckFailedError} when the check failed.
    */
-  async prepareInstall(): Promise<ReadyBinary> {
+  prepareInstall(): Promise<ReadyBinary> {
+    return this.prepare(false);
+  }
+
+  /**
+   * {@link prepareInstall}; with `begin`, the state is `switching` before
+   * another check or install can start.
+   */
+  private async prepare(begin: boolean): Promise<ReadyBinary> {
     if (!this.options.canSwitch.ok) {
       throw new UpdateRefusedError("cannot_switch", this.options.canSwitch.reason);
     }
-    if (this.stateValue === "switching") {
-      throw new UpdateRefusedError("updating", "a switch is already under way");
-    }
+    this.refuseWhileSwitching();
     await this.running?.catch(() => {});
-    const result = await this.serial(() => this.runCheck(true));
-    if (this.ready && result.latest === this.ready.version) return { ...this.ready };
-    if (result.reason === "up_to_date" || result.reason === "stale_release") {
+    const { result, ready } = await this.serial(async () => {
+      // Another install may have begun its switch while this one waited.
+      this.refuseWhileSwitching();
+      const result = await this.runCheck(true);
+      const ready =
+        this.ready && result.latest === this.ready.version ? { ...this.ready } : undefined;
+      if (ready && begin) this.stateValue = "switching";
+      return { result, ready };
+    });
+    if (ready) return ready;
+    if (
+      result.reason === "up_to_date" ||
+      result.reason === "pre_release" ||
+      result.reason === "stale_release"
+    ) {
       throw new UpdateRefusedError(
         "up_to_date",
         result.message ?? `nothing newer than v${this.options.version}`,
@@ -461,14 +489,21 @@ export class UpdateService {
     });
   }
 
+  private refuseWhileSwitching(): void {
+    if (this.stateValue === "switching") {
+      throw new UpdateRefusedError("updating", "a switch is already under way");
+    }
+  }
+
   /**
    * Installs the newest release on request (`POST /v1/engine/update`):
    * verifies it as {@link prepareInstall} does and begins the switch.
    * Resolves with the versions once the switch has begun.
    */
   async install(): Promise<{ from: string; to: string }> {
-    const ready = await this.prepareInstall();
-    if (!this.options.switchTo) {
+    const { switchTo } = this.options;
+    const ready = await this.prepare(switchTo !== undefined);
+    if (!switchTo) {
       throw new UpdateRefusedError(
         "cannot_switch",
         `v${ready.version} is verified and waits at ${ready.path}, but this engine can't switch binaries by itself yet: ` +
@@ -476,9 +511,8 @@ export class UpdateService {
         { ready: ready.version },
       );
     }
-    this.stateValue = "switching";
     try {
-      await this.options.switchTo(ready);
+      await switchTo(ready);
     } catch (error) {
       this.stateValue = this.ready ? "ready" : "idle";
       throw error;
@@ -550,21 +584,19 @@ export class UpdateService {
     const source = this.source();
     const current = this.options.version;
     const base = { current, checked_at: at.toISOString() };
-    let sumsBytes: Uint8Array | undefined;
     let release: VerifiedRelease;
     try {
-      sumsBytes = await fetchSmall(
+      const sums = await fetchSmall(
         this.fetcher,
         latestUrl(source, SUMS_NAME),
         SUMS_NAME,
         SIGNED_LIMIT,
         signal,
       );
-      if (!sumsBytes) {
+      if (!sums) {
         // No release to read yet, or a source that serves none: a failed check.
         throw new TransientUpdateError(`${latestUrl(source, SUMS_NAME)}: no such file`);
       }
-      const sums = sumsBytes;
       release = await verifyRelease({
         keys: this.options.keys,
         load: async (name) =>
@@ -575,8 +607,8 @@ export class UpdateService {
     } catch (error) {
       if (!(error instanceof ReleaseError)) throw error;
       // The version isn't known before the signature is: the item is raised
-      // once per SHA256SUMS refused.
-      const key = sumsBytes ? sha256Hex(sumsBytes).slice(0, 16) : "none";
+      // once per source and step, until a release from there verifies.
+      const key = sha256Hex(new TextEncoder().encode(source)).slice(0, 16);
       await this.raise(
         "update_failed",
         `${SUMS_ID}${key}:${error.check}`,
@@ -595,6 +627,19 @@ export class UpdateService {
     }
     const latest = release.version;
     const verified = { ...base, latest, verified: true };
+    await this.forgetDismissedRefusals();
+    if (isPrerelease(latest) && compareVersions(latest, current) > 0) {
+      // Never offered or installed (§4.6), whatever the server calls it; a
+      // release already found, and its download, stay. One signed long ago is
+      // still a sign of a frozen source.
+      await this.staleSigns(release, source, at);
+      return {
+        ...verified,
+        would_install: false,
+        reason: "pre_release",
+        message: `v${latest} is a pre-release, which engines don't install`,
+      };
+    }
     await this.clearStaleBefore(latest);
     await this.removeOldDownloads(latest);
     const stale = await this.staleSigns(release, source, at);
@@ -881,6 +926,20 @@ export class UpdateService {
     }
   }
 
+  /**
+   * A release that verifies ends a refusal before the version was known: one
+   * the person dismissed is forgotten, so a later refusal is raised again.
+   * An open one stays until dismissed or a later update succeeds.
+   */
+  private async forgetDismissedRefusals(): Promise<void> {
+    const kept = this.file.items.filter(
+      (item) => !(item.id.startsWith(SUMS_ID) && item.dismissed_at !== undefined),
+    );
+    if (kept.length === this.file.items.length) return;
+    this.file.items = kept;
+    await this.keep();
+  }
+
   private async markFailed(version: string, error: ReleaseError, at: Date): Promise<void> {
     const reason = `${error.check}: ${error.message}`;
     this.file.failed = [
@@ -937,12 +996,11 @@ export class UpdateService {
   }
 
   /**
-   * Whether a resolved item's record can go: not one whose cause may be seen
-   * again unchanged (a frozen source, a refused `SHA256SUMS`), which would
-   * raise it anew.
+   * Whether a resolved item's record can go: not a frozen source's, which
+   * may be seen again unchanged and would raise it anew.
    */
   private spent(item: StoredItem): boolean {
-    return !this.holds(item) && !item.id.startsWith(STALE_ID) && !item.id.startsWith(SUMS_ID);
+    return !this.holds(item) && !item.id.startsWith(STALE_ID);
   }
 
   private async load(): Promise<void> {
