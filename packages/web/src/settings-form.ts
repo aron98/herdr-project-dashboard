@@ -12,6 +12,7 @@ import type {
   SettingSource,
   SettingsFile,
 } from "@herdr-board/core";
+import { approvedConfirmation, setConfirmation } from "@herdr-board/core/run-actions";
 import { ApiFailure } from "./api.ts";
 
 /** What `GET /v1/settings` and `GET /v1/projects/:slug` answer (§13.3). */
@@ -96,7 +97,12 @@ export function nodeFields(schema: readonly SettingInfo[], file: SettingsFile): 
   return schema.filter((info) => inFile(info, file) && /^nodes\.<name>\.[^.]+$/.test(info.setting));
 }
 
-/** A schema entry's path for one node or profile. */
+/** The settings of each permission set (`permissions.<name>.…`, `config.toml` only). */
+export function permissionFields(schema: readonly SettingInfo[]): SettingInfo[] {
+  return schema.filter((info) => /^permissions\.<name>\.[^.]+$/.test(info.setting));
+}
+
+/** A schema entry's path for one node, profile or permission set. */
 export function pathFor(info: SettingInfo, name: string): string {
   return info.setting.replace("<name>", name);
 }
@@ -195,8 +201,21 @@ function nodeInUse(details: Record<string, unknown>): string {
   return `Can't be removed: ${reasons.join("; ") || "in use"}.`;
 }
 
-/** What an elevated setting allows, as its confirmation says (§12.5). */
-export function confirmationText(setting: string): string {
+/**
+ * What an elevated setting allows, as its confirmation says (§12.5).
+ *
+ * @param value The setting's value as edited.
+ * @param approvedBy The projects that pre-approve a permission set.
+ */
+export function confirmationText(
+  setting: string,
+  value?: unknown,
+  approvedBy: readonly string[] = [],
+): string {
+  if (setting === "permissions.approved") return approvedConfirmation(value);
+  if (setting.startsWith("permissions.")) {
+    return setConfirmation(setting.slice("permissions.".length), value, approvedBy);
+  }
   if (setting === "allow_public_bind") {
     return "allow_public_bind: a public bind exposes the engine beyond the private network.";
   }
