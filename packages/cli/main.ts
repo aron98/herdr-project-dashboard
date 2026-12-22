@@ -56,7 +56,8 @@ Commands:
   inbox [dismiss <id>]       The ranked inbox
   workflow show | validate <project>
   schedule list | show | new | edit | enable | disable | delete
-  sync status | link | unlink  A project's GitHub issue sync
+  sync status | link | unlink | now | resolve
+                               A project's GitHub issue sync
   plan <project> "<prompt>"  Start a planning run that drafts tickets
   draft submit | show | accept | discard
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
@@ -143,7 +144,10 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
       SCHEDULE_USAGE,
     ),
   },
-  sync: { usage: SYNC_USAGE, subcommands: subs(["status", "link", "unlink"], SYNC_USAGE) },
+  sync: {
+    usage: SYNC_USAGE,
+    subcommands: subs(["status", "link", "unlink", "now", "resolve"], SYNC_USAGE),
+  },
   submit: { usage: SUBMIT_USAGE },
   attach: { usage: ATTACH_USAGE },
   run: { usage: RUN_USAGE, subcommands: subs(["restart", "cancel", "take-over"], RUN_USAGE) },
