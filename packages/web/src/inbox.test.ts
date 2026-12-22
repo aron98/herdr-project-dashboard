@@ -114,6 +114,9 @@ describe("links", () => {
     expect(subject(item({ ticket: null, project: null, kind: "update_done" }))).toBe(
       "board-engine",
     );
+    expect(subject(item({ ticket: null, project: null, kind: "accounts_exhausted" }))).toBe(
+      "accounts",
+    );
   });
 
   test("subjects are the core's (inboxSubject), for every shape of item", () => {
@@ -123,6 +126,7 @@ describe("links", () => {
       { ticket: null, run: "r1" },
       { ticket: null },
       { ticket: null, project: null },
+      { ticket: null, project: null, kind: "accounts_exhausted" as const },
     ]) {
       expect(subject(item(over))).toBe(inboxSubject(item(over)));
     }

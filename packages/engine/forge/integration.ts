@@ -42,6 +42,11 @@ export function mergeMethod(project: Pick<Project, "integrate">): MergeMethod {
   return project.integrate?.merge_method ?? CONFIG_DEFAULTS.integrate.merge_method;
 }
 
+/** Whether `merge` also pushes to the remote's base branch: `[integrate] push_base` (§8.5), off by default. */
+export function pushesBase(project: Pick<Project, "integrate">): boolean {
+  return project.integrate?.push_base ?? CONFIG_DEFAULTS.integrate.push_base;
+}
+
 /** The project's `[integrate] max_fix_runs` (§8.5), 2 by default. */
 export function maxFixRuns(project: Pick<Project, "integrate">): number {
   return project.integrate?.max_fix_runs ?? CONFIG_DEFAULTS.integrate.max_fix_runs;

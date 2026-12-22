@@ -69,6 +69,7 @@ describe("inbox", () => {
   test("toasts only for the kinds of §3.2 (D32)", () => {
     expect([...TOAST_INBOX_KINDS].sort() as string[]).toEqual(
       [
+        "accounts_exhausted",
         "agent_blocked",
         "agent_stopped",
         "due",

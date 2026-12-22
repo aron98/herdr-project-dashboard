@@ -463,6 +463,9 @@ export default class BoardView extends View {
     const from = model.columns.find((c) => c.id === drag.from)?.name ?? drag.from;
     cx.spawn(async (cx) => {
       const result = await requestMove(this.client, key, action.to);
+      if (result.ok && result.warning !== undefined && !checking()) {
+        notify({ title: `${key} moved`, body: result.warning, level: "warning" });
+      }
       if (token !== this.dragToken) return;
       if (result.ok) {
         // The card moves when the board is read again, not before.

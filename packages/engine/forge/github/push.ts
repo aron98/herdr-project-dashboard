@@ -34,7 +34,7 @@
  */
 import type { ExecOptions, ExecResult } from "../../runtime/types.ts";
 import type { GitHubApp } from "./app.ts";
-import { type GitHubRepo, httpsUrl } from "./remote.ts";
+import { type GitHubRepo, httpsUrl, parseGitHubRepo, sameRepo } from "./remote.ts";
 
 /** The environment variable the push's credential helper reads. */
 export const PUSH_TOKEN_ENV = "BOARD_GITHUB_TOKEN";
@@ -162,6 +162,22 @@ export async function pushWithAppToken(
       // It lapses within the hour anyway (§8.6).
     });
   }
+}
+
+/**
+ * Whether the clone's `origin` is `repo`: only then does a push to the
+ * repository's HTTPS address say where `origin`'s branch is now.
+ */
+export async function originIsRepo(
+  exec: NodeExec,
+  clone: string,
+  repo: GitHubRepo,
+): Promise<boolean> {
+  const origin = await exec(["git", "-C", clone, "remote", "get-url", "origin"], {}).catch(
+    () => undefined,
+  );
+  const originRepo = origin ? parseGitHubRepo(origin.stdout) : undefined;
+  return originRepo !== undefined && sameRepo(originRepo, repo);
 }
 
 /** A message with the token taken out, in case anything echoed it. */

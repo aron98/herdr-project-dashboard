@@ -8,7 +8,7 @@
  * set, can be used. It changes nothing.
  */
 import type { Project } from "@herdr-board/core";
-import { integrateMode } from "../integration.ts";
+import { integrateMode, pushesBase } from "../integration.ts";
 import {
   describePermission,
   type GitHubApp,
@@ -42,10 +42,18 @@ export const GITHUB_APP_GUIDE = "docs/github-app.md";
 /**
  * Whether a project pushes through the board's App: its `repo` is on
  * GitHub ({@link projectGitHubRepo}, which the push decides by too) and its
- * `[integrate] mode` is `pr` (§8.5).
+ * `[integrate] mode` is `pr`, or `merge` with `push_base` (§8.5).
  */
 export function pushesThroughApp(project: Pick<Project, "repo" | "integrate">): boolean {
-  return projectGitHubRepo(project) !== undefined && integrateMode(project) === "pr";
+  return (
+    projectGitHubRepo(project) !== undefined &&
+    (integrateMode(project) === "pr" || pushesItsBase(project))
+  );
+}
+
+/** Whether the board itself pushes to the project's base branch: `merge` with `push_base` (§8.5). */
+function pushesItsBase(project: Pick<Project, "integrate">): boolean {
+  return integrateMode(project) === "merge" && pushesBase(project);
 }
 
 /** The board's App and each project's GitHub repository, checked now. */
@@ -65,15 +73,27 @@ export async function checkGitHubApp(
 
   const state = await service.state();
   if (!state.configured) {
-    const pushing = projects.filter(pushesThroughApp).map((p) => p.slug);
+    const pushing = projects.filter(pushesThroughApp);
+    // A `pr` project works as `none` then; a `push_base` one can't integrate.
+    const withoutPr = pushing.filter((p) => !pushesItsBase(p)).map((p) => p.slug);
+    const stuck = pushing.filter(pushesItsBase).map((p) => p.slug);
     const linked = projects.filter((p) => p.sync).map((p) => p.slug);
     return [
-      ...(pushing.length > 0
+      ...(withoutPr.length > 0
         ? [
             {
               level: "warning" as const,
-              message: `[github] isn't set, so ${pushing.join(", ")} close tickets without a pull request: set up the board's GitHub App (${GITHUB_APP_GUIDE})`,
-              projects: pushing,
+              message: `[github] isn't set, so ${withoutPr.join(", ")} close tickets without a pull request: set up the board's GitHub App (${GITHUB_APP_GUIDE})`,
+              projects: withoutPr,
+            },
+          ]
+        : []),
+      ...(stuck.length > 0
+        ? [
+            {
+              level: "problem" as const,
+              message: `[github] isn't set, so the approved tickets of ${stuck.join(", ")} can't be pushed to the base branch (push_base): set up the board's GitHub App (${GITHUB_APP_GUIDE})`,
+              projects: stuck,
             },
           ]
         : []),
@@ -198,21 +218,25 @@ async function checkRepo(
     return checks;
   }
   if (pushing.length > 0) {
-    if (settings.allow_auto_merge === false) {
+    // Only pull requests are auto-merged.
+    if (settings.allow_auto_merge === false && !pushing.every(pushesItsBase)) {
       add(
         "warning",
         "the repository doesn't allow auto-merge, so the engine merges once checks pass: allow it in the repository's settings (General, Pull Requests)",
       );
     }
-    const bases = new Set(
-      pushing.map((p) => p.base_branch ?? settings.default_branch).filter((b) => b !== undefined),
-    );
+    const baseOf = (p: Project) => p.base_branch ?? settings.default_branch;
+    const bases = new Set(pushing.map(baseOf).filter((b) => b !== undefined));
     for (const base of bases) {
       const guarded = await baseIsGuarded(app, repo, base);
       if (guarded === false) {
+        // A rule would refuse the board's own pushes, or let the App, and so its token, past.
+        const remedy = pushing.some((p) => baseOf(p) === base && pushesItsBase(p))
+          ? 'the board pushes there itself (push_base), so use sandbox = "omac", or mode = "pr" with a rule that requires a pull request'
+          : "add a ruleset or branch protection that requires a pull request";
         add(
           "warning",
-          `its base branch ${base} has no rule against direct pushes: an agent without a sandbox could push there with a push's token (§8.6); add a ruleset or branch protection that requires a pull request`,
+          `its base branch ${base} has no rule against direct pushes: an agent without a sandbox could push there with a push's token (§8.6); ${remedy}`,
         );
       }
     }

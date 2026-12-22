@@ -44,6 +44,7 @@ export function inboxInput(
     dismissed,
     updates,
     weights: inboxWeightSettings(store),
+    accountWaits: store.accounts?.waiting(),
     now,
   };
 }

@@ -25,8 +25,10 @@ import { type EngineServer, startServer } from "./api/server.ts";
 import { HumanAuth, SESSIONS_FILE } from "./api/session.ts";
 import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
+import { accountEnvPaths } from "./dispatch/accounts.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { agentEngineUrl } from "./dispatch/engine-url.ts";
+import { checkLimit } from "./dispatch/handoff.ts";
 import { RunTracker, type RunTrackerOptions } from "./dispatch/tracker.ts";
 import { GitHubAppService, type GitHubAppServiceOptions } from "./forge/github/credentials.ts";
 import { PullRequestFollower } from "./forge/pull-requests.ts";
@@ -213,6 +215,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     nodes = new NodesService(topology, runtime, {
       now,
       omac: (spec) => omacCanRunOn(store, spec),
+      // Account env folders missing on a worker are warnings (§7.11).
+      accountPaths: () => accountEnvPaths(store.global),
       agentCheck: {
         worktreeRoot: global.worktree_root ?? CONFIG_DEFAULTS.worktree_root,
         agents: agentCommands(global),
@@ -297,11 +301,27 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         ? { intervalMs: options.pullRequestInterval }
         : {}),
     });
+    const limits = nodes;
     const tracker = new RunTracker({
       store,
       runtime,
       topology,
       now,
+      // A usage limit ends the run for its hand-off, which the dispatcher starts at once (§7.11).
+      limitCheck: async (run, terminal, seen) =>
+        (await checkLimit(
+          {
+            store,
+            runtime,
+            now,
+            utcOffset: (node) => limits.utcOffset(node),
+            onLimit: () => dispatcher.poke(),
+            onError: (error) => console.error(`usage limit check of run ${run.id}:`, error),
+          },
+          run,
+          terminal,
+          seen,
+        )) !== undefined,
       ...(options.tracker ?? {}),
     });
     const server = startServer({

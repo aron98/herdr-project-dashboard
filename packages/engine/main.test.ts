@@ -22,6 +22,7 @@ import {
   startEngine,
 } from "./main.ts";
 import type { Topology } from "./nodes/topology.ts";
+import { RuntimeError } from "./runtime/types.ts";
 import { git } from "./store/git.ts";
 import { DATA_FORMAT } from "./store/migrate.ts";
 import { removeDir, tempDir } from "./store/test-support.test-helpers.ts";
@@ -240,6 +241,79 @@ describe("startEngine", () => {
     expect(engine.scheduler.records().dash?.["weekly-deps"]?.last_run).toBe(
       "2026-12-07T05:00:00.000Z",
     );
+  });
+
+  test("logs a usage-limit check that couldn't read the terminal or end the agent (§7.11)", async () => {
+    const { home: h, configDir } = await home();
+    const data = join(h, "data");
+    await mkdir(join(data, "projects/dash"), { recursive: true });
+    await cp(join(FIXTURE, "projects/dash/project.toml"), join(data, "projects/dash/project.toml"));
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"
+[accounts.personal]
+provider = "anthropic"
+kind = "subscription"
+harness = "claude"
+[pool]
+order = ["personal"]
+[tiers.light]
+anthropic = { model = "claude-haiku-5-5" }
+[tiers.standard]
+anthropic = { model = "claude-sonnet-5-5" }
+[tiers.strong]
+anthropic = { model = "claude-opus-5-5" }
+`,
+    );
+    const fake = withFake({ home: h, configDir, bind: "127.0.0.1:0" });
+    const engine = await startEngine(fake.options);
+    cleanups.push(() => engine.stop());
+    const runtime = fake.runtime() as FakeRuntime;
+    const [node] = (await engine.nodes.check()).nodes;
+    const logged: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+    try {
+      const { address } = await runtime.start(node?.node as string, ["claude"], {
+        labels: { "board.run": "r_1", "board.project": "dash" },
+      });
+      await engine.store.writeRun({
+        id: "r_1",
+        kind: "plan",
+        project: "dash",
+        ticket: null,
+        profile: "planner",
+        node: node?.node as string,
+        terminal: address,
+        worktree: null,
+        branch: null,
+        state: "working",
+        account: "personal",
+        prompt: "Add a health page",
+        started_at: new Date().toISOString(),
+        ended_at: null,
+      });
+      const rest = async () => {
+        runtime.terminal(address).status("working").status("idle");
+        await runtime.settle();
+        await engine.tracker.idle();
+      };
+      runtime.failNext("read", new RuntimeError("unavailable", "can't read it"));
+      await rest();
+      expect(logged.filter((l) => l.includes("usage limit"))).toEqual([
+        expect.stringMatching(/^usage limit check of run r_1: .*can't read it/),
+      ]);
+
+      runtime.terminal(address).print("❯ Plan it.\n  ⎿  5-hour limit reached ∙ resets 3pm");
+      runtime.failNext("kill", new RuntimeError("unavailable", "can't end it"));
+      await rest();
+      expect(engine.store.run("r_1")?.limit?.account).toBe("personal");
+      expect(logged.filter((l) => l.includes("usage limit"))[1]).toMatch(
+        /^usage limit check of run r_1: .*can't end it/,
+      );
+    } finally {
+      console.error = error;
+    }
   });
 
   test("moves tickets out of removed states and prunes the inbox at start-up", async () => {

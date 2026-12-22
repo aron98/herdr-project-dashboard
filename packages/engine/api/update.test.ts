@@ -240,3 +240,29 @@ test("the update endpoints are for the human token only, and skip the contract c
   });
   expect(old.status).toBe(200);
 });
+
+test("a client of contract 1 gets no accounts_exhausted item either: it has no project (§4.6)", async () => {
+  const handle = await handler();
+  store.accounts.setWaiting(
+    [
+      {
+        project: "dash",
+        ticket: null,
+        title: null,
+        run_kind: "plan",
+        run: "r_1",
+        handoff: true,
+        until: "2099-01-01T00:00:00Z",
+      },
+    ],
+    new Date(),
+  );
+  const kinds = async (headers: Record<string, string>) =>
+    ((await body(await call(handle, "GET", "/v1/inbox", headers))).items as { kind: string }[]).map(
+      (i) => i.kind,
+    );
+  expect(await kinds(auth)).toEqual(["accounts_exhausted"]);
+  expect((await body(await call(handle, "GET", "/v1/pulse"))).inbox).toBe(1);
+  expect(await kinds(bare)).toEqual([]);
+  expect((await body(await call(handle, "GET", "/v1/pulse", bare))).inbox).toBe(0);
+});

@@ -295,17 +295,22 @@ export async function loadTargets(client, key) {
 
 /**
  * Asks the engine to move `key` to `to`, as the person. Resolves with
- * `{ ok: true }` once the engine made the move, otherwise with why not.
+ * `{ ok: true }` once the engine made the move, with the `warning` its answer
+ * carries, if any (§8.5), otherwise with why not.
  *
  * @param {Requester} client
  * @param {string} key
  * @param {string} to
- * @returns {Promise<{ ok: true } | { ok: false; message: string }>}
+ * @returns {Promise<{ ok: true; warning?: string } | { ok: false; message: string }>}
  */
 export async function requestMove(client, key, to) {
   try {
-    await client.request("POST", `${ticketPath(key)}/transition`, { to });
-    return { ok: true };
+    const answer = /** @type {{ warnings?: { message: string }[] } | null} */ (
+      await client.request("POST", `${ticketPath(key)}/transition`, { to })
+    );
+    const warnings = answer?.warnings ?? [];
+    if (warnings.length === 0) return { ok: true };
+    return { ok: true, warning: warnings.map((w) => w.message).join("; ") };
   } catch (error) {
     return { ok: false, message: rejectionText(error) };
   }

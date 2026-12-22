@@ -263,6 +263,8 @@ describe("readiness", () => {
       problems: [],
       warnings: [],
       board_version: ENGINE_VERSION,
+      // The node's time zone, for usage-limit resets (§7.11).
+      utc_offset: expect.stringMatching(/^[+-]\d{4}$/),
     });
   });
 
@@ -373,6 +375,31 @@ describe("readiness", () => {
     expect(ahead.warnings[0]).toContain("90 s ahead of");
     const close = await checkReadiness(at(20), workers.node("server"), { now: () => NOW });
     expect(close.warnings).toEqual([]);
+  });
+
+  test("it reads the node's time zone, and warns of an account env folder missing there (§7.11)", async () => {
+    const runtime = runtimeOnHomes().onExec((_node, argv) => {
+      const script = argv[2] ?? "";
+      expect(script).toContain(`[ -e "$HOME"'/.claude-company' ] || echo missing_env=0`);
+      expect(script).toContain(`[ -e '/srv/claude personal' ] || echo missing_env=1`);
+      return {
+        code: 0,
+        stdout: `board_version=${ENGINE_VERSION}\nutc_offset=+0100\nmissing_env=1\n`,
+      };
+    });
+    const result = await checkReadiness(runtime, workers.node("server"), {
+      accountPaths: [
+        { account: "company", name: "CLAUDE_CONFIG_DIR", value: "~/.claude-company" },
+        { account: "personal", name: "CLAUDE_CONFIG_DIR", value: "/srv/claude personal" },
+      ],
+    });
+    // A warning, not a problem: runs on other accounts still work there.
+    expect(result).toMatchObject({ ready: true, utc_offset: "+0100" });
+    expect(result.warnings).toEqual([
+      expect.stringContaining(
+        "the account personal's CLAUDE_CONFIG_DIR names /srv/claude personal, which doesn't exist on server",
+      ),
+    ]);
   });
 
   test("with an agent check, board nodes check runs there and its problems are warnings", async () => {

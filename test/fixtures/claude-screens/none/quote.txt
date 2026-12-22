@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Sonnet 5.6 · Claude subscription
+ ▝▝   ▝▝   ~/work
+
+
+❯ Do the task.
+
+● I'll plan it.
+
+● Claude Code prints this at a limit:
+
+    You've hit your 5-hour limit · resets 3pm (Europe/Berlin)
+
+  - Weekly limit reached ∙ resets Dec 12, 9am
+  - ⎿  You've hit your 5-hour limit · resets 3pm (Europe/Berlin)
+
+✻ Sautéed for 0s · done 12:19 PM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  0/3 tasks done · 1 in progress
+  ◼ Write the parser
+  ◻ Add the tests
+  ◻ Update the docs
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle) · ctrl+t to hide tasks

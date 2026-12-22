@@ -73,7 +73,20 @@ export function BoardPage({ project, revision, now, toast, onSessionEnded }: Boa
   const move = useCallback(
     async (card: Card, to: string): Promise<boolean> => {
       try {
-        await post(`/v1/tickets/${encodeURIComponent(card.key)}/transition`, { to });
+        const answer = await post<{ warnings?: { message: string }[] }>(
+          `/v1/tickets/${encodeURIComponent(card.key)}/transition`,
+          { to },
+        );
+        const warnings = answer?.warnings ?? [];
+        if (warnings.length > 0) {
+          toast({
+            id: `move-${card.key}-${Date.now()}`,
+            title: `${card.key} moved to ${stateName(board?.columns ?? [], to)}`,
+            body: warnings.map((w) => w.message).join("; "),
+            level: "warning",
+            href: ticketPath(card.key),
+          });
+        }
       } catch (failure) {
         if (failure instanceof ApiFailure && failure.signedOut) {
           onSessionEnded();

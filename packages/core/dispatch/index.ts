@@ -270,6 +270,8 @@ export interface TicketBriefInput {
   review?: Pick<Review, "round" | "verdict" | "findings" | "criteria" | "verdict_note"> | null;
   /** The person's comment from "Request changes" (§8.4), for the rework run that answers it. */
   comment?: string | undefined;
+  /** The hand-off note of a run that took over after a usage limit (§7.11). */
+  handoff?: string | undefined;
   /** The pull request's fix request (§8.5), for the rework run that answers it. */
   fix?: Parameters<typeof prFixText>[0];
 }
@@ -332,6 +334,7 @@ export function ticketBrief(input: TicketBriefInput): string {
     parts.push(lines.join("\n"));
   }
   if (input.comment?.trim()) parts.push(humanCommentText(input.comment));
+  if (input.handoff?.trim()) parts.push(input.handoff.trim());
   if (input.fix) parts.push(prFixText(input.fix));
   return `${parts.filter((p) => p !== "").join("\n\n")}\n`;
 }

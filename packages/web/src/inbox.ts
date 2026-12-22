@@ -37,6 +37,7 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   update_available: "⇡",
   update_failed: "↯",
   update_done: "↥",
+  accounts_exhausted: "⏸",
 };
 
 /** Why an item is here, when the engine gives no reason of its own. */
@@ -59,6 +60,7 @@ const WHY: Readonly<Record<InboxKind, string>> = {
   update_available: "a newer release is available",
   update_failed: "an update failed",
   update_done: "updated",
+  accounts_exhausted: "runs wait for an account of the pool",
 };
 
 /** Only informational kinds can be dismissed (§3.1); as the core's `DISMISSIBLE_INBOX_KINDS`. */
@@ -79,6 +81,7 @@ export const NOTIFY_KINDS: readonly InboxKind[] = [
   "review_exhausted",
   "due",
   "pr_closed",
+  "accounts_exhausted",
   "pr_blocked",
   "update_failed",
 ];
@@ -123,12 +126,16 @@ export function age(since: string, now: Date): string {
 /** What the engine's own update items (§4.6) are about: they have no project. */
 export const ENGINE_SUBJECT = "board-engine";
 
+/** What the pool's `accounts_exhausted` item is about (§7.11). */
+export const ACCOUNTS_SUBJECT = "accounts";
+
 /**
  * What an item is about: the ticket's key, else the project's draft or
  * planning run, else the engine (its update items).
  */
 export function subject(item: InboxItem): string {
   if (item.ticket !== null) return item.ticket;
+  if (item.kind === "accounts_exhausted") return ACCOUNTS_SUBJECT;
   if (item.project === null) return ENGINE_SUBJECT;
   if (item.draft != null) return `${item.project} draft`;
   if (item.run != null) return `${item.project} planning`;
@@ -158,6 +165,8 @@ export function ticketTab(kind: InboxKind): TicketTab {
 export function openPath(item: InboxItem): string {
   if (item.ticket !== null) return ticketPath(item.ticket, ticketTab(item.kind));
   if (item.draft != null) return draftPath(item.draft);
+  // The pool's item: the Settings page's Accounts section (§3.1).
+  if (item.kind === "accounts_exhausted") return `${SETTINGS_PATH}#accounts`;
   if (item.project === null) return SETTINGS_PATH;
   return homePath(item.project);
 }
@@ -191,6 +200,7 @@ export function noticeFor(item: InboxEntry): Notice {
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
+    accounts_exhausted: `No account of the pool is free: ${item.reason ?? "runs wait"}`,
     pr_blocked: `${who}: its pull request can't merge`,
     update_failed:
       item.version != null
@@ -200,7 +210,10 @@ export function noticeFor(item: InboxEntry): Notice {
   return {
     id: item.id,
     title: titles[item.kind] ?? `${who}: ${why(item)}`,
-    body: item.title ?? (item.project === null ? (item.reason ?? null) : null),
+    // The pool's title has its reason already.
+    body:
+      item.title ??
+      (item.project === null && item.kind !== "accounts_exhausted" ? (item.reason ?? null) : null),
     level: item.kind === "human_review" || item.kind === "due" ? "info" : "warning",
     href: openPath(item),
   };

@@ -210,7 +210,7 @@ export const CONFIG_DEFAULTS = {
   due_warning: "2d",
   max_discovered_per_run: 5,
   review: { human: "risk", max_rounds: 3 },
-  integrate: { mode: "pr", merge_method: "squash", max_fix_runs: 2 },
+  integrate: { mode: "pr", merge_method: "squash", max_fix_runs: 2, push_base: false },
   /** How long a done or cancelled ticket keeps its worktree (`cleanup`, §6.3). */
   keep_worktrees: "7d",
   /** When a done or cancelled ticket's finished terminals go (`cleanup`, §6.3). */
@@ -539,6 +539,8 @@ export const ProjectConfigSchema = z.strictObject({
       merge_method: MergeMethodSchema.optional(),
       /** Fix requests from failing checks or conflicts before the person is asked (§8.5). */
       max_fix_runs: z.int().nonnegative().optional(),
+      /** `merge`: also push the squash commit to the remote's `base_branch` (§8.5). */
+      push_base: z.boolean().optional(),
     })
     .optional(),
   cleanup: z.strictObject({ terminals: CleanupTerminalsSchema.optional() }).optional(),

@@ -20,6 +20,33 @@
  */
 
 /**
+ * @typedef {object} AccountMarkRecord
+ * @property {Id} account
+ * @property {string} until
+ * @property {LimitReason} reason
+ * @property {string} [message]
+ * @property {string} [run]
+ * @property {string} at
+ */
+
+/**
+ * @typedef {object} AccountWait
+ * @property {Id} project
+ * @property {TicketKey | null} ticket
+ * @property {string | null} title
+ * @property {RunKind} run_kind
+ * @property {string | null} run
+ * @property {boolean} handoff
+ * @property {DateTime} until
+ * @property {DateTime} since
+ */
+
+/**
+ * @typedef {object} AccountsFile
+ * @property {Array<AccountMarkRecord>} marks
+ */
+
+/**
  * @typedef {"human" | "agent" | "system"} Actor
  */
 
@@ -120,7 +147,7 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "draft"; project: Id; id: string; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime } | { kind: "settings"; seq: number; at: DateTime } | { kind: "nodes"; seq: number; at: DateTime }} Change
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "draft"; project: Id; id: string; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime } | { kind: "settings"; seq: number; at: DateTime } | { kind: "nodes"; seq: number; at: DateTime } | { kind: "accounts"; seq: number; at: DateTime }} Change
  */
 
 /**
@@ -131,7 +158,7 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "draft"; project: Id; id: string } | { kind: "inbox" } | { kind: "settings" } | { kind: "nodes" }} ChangeSubject
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "draft"; project: Id; id: string } | { kind: "inbox" } | { kind: "settings" } | { kind: "nodes" } | { kind: "accounts" }} ChangeSubject
  */
 
 /**
@@ -430,12 +457,14 @@
  * @property {Id | null} [schedule]
  * @property {string | null} [version]
  * @property {string} [reason]
+ * @property {DateTime} [until]
+ * @property {Array<AccountWait>} [waiting]
  * @property {DateTime} since
  * @property {number} rank
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "update_available" | "update_failed" | "update_done"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "update_available" | "update_failed" | "update_done" | "accounts_exhausted"} InboxKind
  */
 
 /**
@@ -485,6 +514,10 @@
 
 /**
  * @typedef {Record<string, { x: number; y: number }>} Layout
+ */
+
+/**
+ * @typedef {"session" | "weekly" | "rate"} LimitReason
  */
 
 /**
@@ -621,7 +654,7 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number; push_base?: boolean }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
  * @property {SyncConfig} [sync]
@@ -646,7 +679,7 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number; push_base?: boolean }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
  * @property {SyncConfig} [sync]
@@ -774,6 +807,9 @@
  * @property {string} [model]
  * @property {string} [effort]
  * @property {Tier} [tier]
+ * @property {RunLimit} [limit]
+ * @property {string} [handed_off_from]
+ * @property {string} [handed_off_to]
  * @property {"" | string} [expected_head]
  * @property {true} [diverged]
  * @property {string} [error]
@@ -795,6 +831,13 @@
 
 /**
  * @typedef {"implement" | "review" | "plan"} RunKind
+ */
+
+/**
+ * @typedef {object} RunLimit
+ * @property {Id} account
+ * @property {LimitReason} reason
+ * @property {DateTime} until
  */
 
 /**
@@ -1065,6 +1108,8 @@ function deepFreeze(value) {
 }
 
 export const ACCEPTANCE_CRITERIA_HEADING = "## Acceptance criteria";
+export const ACCOUNTS_EXHAUSTED_ITEM = "accounts_exhausted";
+export const ACCOUNTS_SUBJECT = "accounts";
 export const ACCOUNT_KINDS = deepFreeze([
   "subscription",
   "api"
@@ -1172,7 +1217,8 @@ export const CONFIG_DEFAULTS = deepFreeze({
   "integrate": {
     "mode": "pr",
     "merge_method": "squash",
-    "max_fix_runs": 2
+    "max_fix_runs": 2,
+    "push_base": false
   },
   "keep_worktrees": "7d",
   "cleanup": {
@@ -1216,6 +1262,7 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "pr_blocked": 75,
   "pr_failed": 70,
   "pr_merged": 70,
+  "accounts_exhausted": 65,
   "due": 60,
   "draft": 50,
   "triage": 40,
@@ -1619,7 +1666,8 @@ export const INBOX_KINDS = deepFreeze([
   "auto_done",
   "update_available",
   "update_failed",
-  "update_done"
+  "update_done",
+  "accounts_exhausted"
 ]);
 export const INTEGRATE_MODES = deepFreeze([
   "pr",
@@ -1627,6 +1675,12 @@ export const INTEGRATE_MODES = deepFreeze([
   "none"
 ]);
 export const KEY_PREFIX_PATTERN = /^[A-Z][A-Z0-9]*$/;
+export const LIMIT_READ_LINES = 50;
+export const LIMIT_REASONS = deepFreeze([
+  "session",
+  "weekly",
+  "rate"
+]);
 export const MERGE_METHODS = deepFreeze([
   "squash",
   "merge",
@@ -1684,6 +1738,7 @@ export const PARENT_TYPES = deepFreeze({
 });
 export const PERMISSION_SET_NAME_PATTERN = /^[a-z0-9-]+$/;
 export const PLAN_TIER = "strong";
+export const PROJECTLESS_ITEMS_CONTRACT = 2;
 export const PROMPT_PLACEHOLDERS = deepFreeze([
   "ticket.key",
   "ticket.title",
@@ -1691,6 +1746,7 @@ export const PROMPT_PLACEHOLDERS = deepFreeze([
   "project.name",
   "review.findings",
   "human.comment",
+  "handoff",
   "pr.fix",
   "board.submit"
 ]);
@@ -1711,6 +1767,7 @@ export const PULSE_STATE_COLOURS = deepFreeze({
   "working": "working",
   "idle": "idle"
 });
+export const RATE_LIMIT_MS = 900000;
 export const READONLY_PERMISSION_SET = "readonly";
 export const REQUEST_FILE = ".board/request.md";
 export const RISKS = deepFreeze([
@@ -2231,6 +2288,15 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.accounts_exhausted",
+    "file": "global",
+    "type": "number",
+    "default": 65,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "slug",
     "file": "project",
     "type": "id",
@@ -2328,6 +2394,15 @@ export const SETTINGS = deepFreeze([
     "file": "project",
     "type": "integer",
     "default": 2,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "integrate.push_base",
+    "file": "project",
+    "type": "boolean",
+    "default": false,
     "takes_effect": "now",
     "editable": true,
     "elevated": false
@@ -2669,6 +2744,7 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "review_exhausted",
   "due",
   "pr_closed",
+  "accounts_exhausted",
   "pr_blocked",
   "update_failed"
 ]);
@@ -2682,7 +2758,6 @@ export const UPDATE_INBOX_KINDS = deepFreeze([
   "update_failed",
   "update_done"
 ]);
-export const UPDATE_ITEMS_CONTRACT = 2;
 export const VERDICTS = deepFreeze([
   "pass",
   "reject"

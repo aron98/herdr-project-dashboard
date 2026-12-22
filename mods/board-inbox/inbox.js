@@ -36,6 +36,7 @@ export const GLYPHS = Object.freeze(
     update_available: "⇡",
     update_failed: "↯",
     update_done: "↥",
+    accounts_exhausted: "⏸",
   }),
 );
 
@@ -60,6 +61,7 @@ const WHY = Object.freeze(
     update_available: "a newer release is available",
     update_failed: "an update failed",
     update_done: "updated",
+    accounts_exhausted: "runs wait for an account of the pool",
   }),
 );
 
@@ -127,7 +129,7 @@ export function openProps(item) {
  * @returns {string | null}
  */
 export function updateDetails(item) {
-  if (item.project !== null) return null;
+  if (item.project !== null || item.kind === "accounts_exhausted") return null;
   const text = item.reason ?? WHY[item.kind];
   return item.version != null && !text.includes(item.version) ? `v${item.version}: ${text}` : text;
 }

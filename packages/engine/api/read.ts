@@ -6,12 +6,12 @@
 import { relative } from "node:path";
 import {
   CONTRACT_HEADER,
+  PROJECTLESS_ITEMS_CONTRACT,
   type Project,
   parseContractHeader,
   profileNames,
   type Ticket,
   type TicketType,
-  UPDATE_ITEMS_CONTRACT,
 } from "@herdr-board/core";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { type Integration, integrationOf } from "../forge/integration.ts";
@@ -36,25 +36,28 @@ export function readRoutes(router: Router, context: ApiContext): void {
   const { store } = context;
   const now = () => context.now?.() ?? new Date();
 
-  /** The engine's update items, for a client that knows items without a project (§4.6). */
-  const updates = (request: Request) => {
-    const contract = parseContractHeader(request.headers.get(CONTRACT_HEADER));
-    return (contract ?? 0) >= UPDATE_ITEMS_CONTRACT ? context.updater?.items() : undefined;
+  /**
+   * The inbox, for the client that asks: one older than items without a
+   * project (the update items, the pool's `accounts_exhausted`) breaks on
+   * them and gets none (§4.6).
+   */
+  const itemsFor = (request: Request, at: Date) => {
+    const items = inboxItems(store, at, context.updater?.items());
+    const contract = parseContractHeader(request.headers.get(CONTRACT_HEADER)) ?? 1;
+    return contract >= PROJECTLESS_ITEMS_CONTRACT ? items : items.filter((i) => i.project !== null);
   };
 
   router.get("/v1/pulse", ({ request }) => {
     const at = now();
     const nextRunOf = context.nextRunOf ?? context.scheduler?.nextRunOf ?? (() => null);
-    return json(pulse(store, inboxItems(store, at, updates(request)), nextRunOf, at));
+    return json(pulse(store, itemsFor(request, at), nextRunOf, at));
   });
 
   router.get("/v1/inbox", ({ request, url }) => {
     const slug = url.searchParams.get("project");
     if (slug !== null) project(slug);
-    // The engine's update items have no project: the unfiltered inbox only (§11).
-    const items = inboxItems(store, now(), updates(request)).filter(
-      (i) => slug === null || i.project === slug,
-    );
+    // Items without a project are in the unfiltered inbox only (§11).
+    const items = itemsFor(request, now()).filter((i) => slug === null || i.project === slug);
     return json({ items: inboxEntries(items, store) });
   });
 

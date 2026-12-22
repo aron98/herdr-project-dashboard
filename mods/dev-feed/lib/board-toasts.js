@@ -37,6 +37,9 @@ export const INBOX_PATH = "/v1/inbox";
 /** What the engine's own update items (spec §4.6) are about: they have no project. */
 export const ENGINE_SUBJECT = "board-engine";
 
+/** What the pool's `accounts_exhausted` item is about (§7.11). */
+export const ACCOUNTS_SUBJECT = "accounts";
+
 /**
  * What an item is about: the ticket's key, else the project's draft or
  * planning run, else the engine (its update items).
@@ -45,6 +48,7 @@ export const ENGINE_SUBJECT = "board-engine";
  */
 export function subject(item) {
   if (item.ticket !== null) return item.ticket;
+  if (item.kind === "accounts_exhausted") return ACCOUNTS_SUBJECT;
   if (item.project === null) return ENGINE_SUBJECT;
   if (item.draft != null) return `${item.project} draft`;
   if (item.run != null) return `${item.project} planning`;
@@ -114,6 +118,7 @@ export function toastFor(item) {
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
+    accounts_exhausted: `No account of the pool is free: ${item.reason ?? "runs wait"}`,
     pr_blocked: `${who}: its pull request can't merge`,
     update_failed:
       item.version != null
@@ -127,7 +132,9 @@ export function toastFor(item) {
     action: openAction(item),
   };
   if (item.title !== null) toast.body = item.title;
-  else if (item.project === null && item.reason !== undefined) toast.body = item.reason;
+  // The pool's title has its reason already.
+  else if (item.project === null && item.kind !== "accounts_exhausted" && item.reason !== undefined)
+    toast.body = item.reason;
   return toast;
 }
 

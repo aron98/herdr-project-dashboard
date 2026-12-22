@@ -6,7 +6,8 @@
  * - `none`: nothing;
  * - `merge`: squash-merge the branch into `base_branch` in the project's
  *   clone on the node of the ticket's latest implementation run, with
- *   "<KEY>: <title>" as the commit message;
+ *   "<KEY>: <title>" as the commit message, and with `push_base` push it to
+ *   the remote's base branch (`push-base.ts`);
  * - `pr` (the default): the ticket's pull request is marked ready, the
  *   person's approval posted and auto-merge turned on
  *   (`forge/pull-requests.ts`); the ticket waits in that state until it
@@ -19,7 +20,7 @@
  */
 import type { InboxNotice, IntegrateMode, Project, Run, Ticket, Workflow } from "@herdr-board/core";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
-import { integrationOf } from "../forge/integration.ts";
+import { integrationOf, pushesBase } from "../forge/integration.ts";
 import { integratePullRequest } from "../forge/pull-requests.ts";
 import { gitAuthorEnv, Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
@@ -34,10 +35,17 @@ import {
   nodeCommands,
   nodeHome,
   ticketBranch,
-  worktreeOfBranch,
   worktreePath,
 } from "./checkout.ts";
 import { findNode } from "./placement.ts";
+import {
+  type BaseClone,
+  commitAt,
+  followBase,
+  isAncestor,
+  moveBase,
+  pushBase,
+} from "./push-base.ts";
 import { nodeAliases } from "./start.ts";
 
 /** Whether `state` has the effect `effect` in its `on_enter` (§6.3). */
@@ -68,6 +76,8 @@ export type IntegrationOutcome =
       commit?: string;
       /** The pull request's URL (`pr`). */
       pullRequest?: string;
+      /** What the person should know though it integrated: the local base didn't follow the push (`push_base`). */
+      warning?: string;
     }
   | { ok: false; reason: string };
 
@@ -208,16 +218,10 @@ export async function integrateTicket(
 }
 
 /** The clone a ticket's branch is integrated in, on its node. */
-interface Target {
-  node: string;
-  exec: Exec;
-  must: Exec;
-  clone: string;
+interface Target extends BaseClone {
   /** The node's home folder, when a path needed it. */
   home: string | undefined;
   branch: string;
-  /** The base branch's name, without `origin/`. */
-  base: string;
   /** The node's configured git identity for commits (`git_author`, §7.6); empty without one. */
   gitEnv: Record<string, string>;
 }
@@ -306,6 +310,10 @@ export function integrateWorktreePath(
  * update that checks nobody moved it meanwhile. A branch whose changes the
  * base already has is `unchanged`; one that conflicts fails, naming the
  * files.
+ *
+ * Under `push_base` the fetch must work, the squash commit is made on the
+ * remote's base and pushed there first ({@link pushBase}), and then the
+ * local base follows as far as it can ({@link followBase}).
  */
 async function squashMerge(
   options: IntegrateOptions,
@@ -315,26 +323,27 @@ async function squashMerge(
 ): Promise<IntegrationOutcome> {
   const { exec, must, clone, branch, base } = target;
   const git = (...args: string[]) => ["git", "-C", clone, ...args];
-  // The remote's base as far as it can be had; an unreachable remote isn't a failure.
-  await exec("fetch", git("fetch", "--prune", "origin"), { timeoutSeconds: NETWORK_TIMEOUT });
-  const local = await exec("merge", git("rev-parse", "--verify", "--quiet", `refs/heads/${base}`));
-  const old = local.code === 0 && local.stdout.trim() !== "" ? local.stdout.trim() : undefined;
-  const remote = await exec(
-    "merge",
-    git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}^{commit}`),
-  );
-  const upstream =
-    remote.code === 0 && remote.stdout.trim() !== "" ? remote.stdout.trim() : undefined;
-  // The squash commit goes on the newer of the two: the local base when it
-  // has commits of its own, else the remote's, so the squash holds only the
-  // ticket's changes.
-  let start = old ?? upstream;
+  const push = pushesBase(project);
+  // The remote's base as far as it can be had; an unreachable remote is a
+  // failure only when the commit is to be pushed there.
+  await (push ? must : exec)("fetch", git("fetch", "--prune", "origin"), {
+    timeoutSeconds: NETWORK_TIMEOUT,
+  });
+  const old = await commitAt(target, `refs/heads/${base}`);
+  const upstream = await commitAt(target, `refs/remotes/origin/${base}`);
+  if (push && upstream === undefined) {
+    return { ok: false, reason: `the remote has no branch ${base} to push to` };
+  }
+  // The squash commit goes on the remote's base when it is pushed there;
+  // otherwise on the newer of the two: the local base when it has commits
+  // of its own, else the remote's, so the squash holds only the ticket's
+  // changes.
+  let start = push ? upstream : (old ?? upstream);
   if (start === undefined) {
     return { ok: false, reason: `the clone has no branch ${base} to merge into` };
   }
-  if (old !== undefined && upstream !== undefined && old !== upstream) {
-    const behind = await exec("merge", git("merge-base", "--is-ancestor", old, upstream));
-    if (behind.code === 0) start = upstream;
+  if (!push && old !== undefined && upstream !== undefined && old !== upstream) {
+    if (await isAncestor(target, old, upstream)) start = upstream;
   }
 
   const worktree = expandHome(
@@ -363,7 +372,8 @@ async function squashMerge(
     }
     // Nothing staged: the base already has the branch's changes.
     if ((await exec("merge", inWorktree("diff", "--cached", "--quiet"))).code === 0) {
-      return { ok: true, result: "unchanged" };
+      // A push that landed though its answer was lost, say: the local base still follows.
+      return { ok: true, result: "unchanged", ...(push ? await followed(target, start) : {}) };
     }
     await must(
       "merge",
@@ -372,37 +382,23 @@ async function squashMerge(
     );
     const commit = (await must("merge", inWorktree("rev-parse", "HEAD"))).stdout.trim();
 
-    const listed = await must("merge", git("worktree", "list", "--porcelain"));
-    const checkedOut = worktreeOfBranch(listed.stdout, base);
-    if (checkedOut !== undefined) {
-      const forward = await exec("merge", [
-        "git",
-        "-C",
-        checkedOut,
-        "merge",
-        "--ff-only",
-        "-q",
-        commit,
-      ]);
-      if (forward.code !== 0) {
-        const why = (forward.stderr.trim() || forward.stdout.trim()).slice(0, 2000);
-        return {
-          ok: false,
-          reason: `${base} is checked out at ${checkedOut} and can't move to the squash commit: ${why}`,
-        };
-      }
-    } else {
-      // `""` as the old value: the branch must not exist yet.
-      const moved = await exec("merge", git("update-ref", `refs/heads/${base}`, commit, old ?? ""));
-      if (moved.code !== 0) {
-        const why = (moved.stderr.trim() || moved.stdout.trim()).slice(0, 2000);
-        return { ok: false, reason: `${base} moved during the merge: ${why}` };
-      }
+    if (push) {
+      const refused = await pushBase(options, project, target, commit, start);
+      if (refused !== undefined) return { ok: false, reason: refused };
+      return { ok: true, result: "merged", commit, ...(await followed(target, commit)) };
     }
+    const stuck = await moveBase(target, commit, old);
+    if (stuck !== undefined) return { ok: false, reason: stuck };
     return { ok: true, result: "merged", commit };
   } finally {
     await exec("worktree", git("worktree", "remove", "--force", worktree)).catch(() => {});
   }
+}
+
+/** The local base after a push ({@link followBase}), as the outcome's `warning`. */
+async function followed(target: Target, commit: string): Promise<{ warning?: string }> {
+  const warning = await followBase(target, commit);
+  return warning === undefined ? {} : { warning };
 }
 
 /**
@@ -416,6 +412,32 @@ export function integrationFallback(workflow: Pick<Workflow, "states">, current:
   );
   if (human.some((s) => s.id === current)) return current;
   return human[0]?.id ?? current;
+}
+
+/**
+ * Adds an integration's `warning` to the ticket's `auto_done` item: a review
+ * closed it, so no answer to the person carries it (§8.5).
+ */
+export async function warnOnAutoDone(
+  store: Store,
+  project: string,
+  ticket: string,
+  warning: string,
+  now: Date,
+): Promise<void> {
+  const since = now.toISOString();
+  try {
+    await store.updateInbox((inbox) => ({
+      ...inbox,
+      notices: (inbox.notices ?? []).map((n) =>
+        n.kind === "auto_done" && n.project === project && n.ticket === ticket && n.since === since
+          ? { ...n, reason: `closed without human review; ${warning}` }
+          : n,
+      ),
+    }));
+  } catch {
+    // An invalid runtime/inbox.json: the ticket is closed all the same.
+  }
 }
 
 /**

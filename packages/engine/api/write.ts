@@ -349,9 +349,10 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       const p = projectOr404(store, project.slug);
       const before = store.ticket(p.slug, key);
       let integrated: string | undefined;
+      let warned: { warnings?: WriteProblem[] } = {};
       if (before && hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
         checked(before);
-        await integrateFirst(context, store, p, before, at, false);
+        warned = await integrateFirst(context, store, p, before, at, false);
         integrated = before.status;
       }
       const moved = await store.updateTicket(
@@ -372,7 +373,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       // integrates at once; under pr it waits for its pull request (§6.4).
       const ticket =
         (await followIntegration(store, project.slug, key, at, context.runtime)) ?? moved;
-      return json(detail(store, project.slug, ticket));
+      return json({ ...detail(store, project.slug, ticket), ...warned });
     });
   });
 
@@ -434,10 +435,11 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       const p = projectOr404(store, project.slug);
       const before = store.ticket(p.slug, key);
       let integrated: { from: string; to: string } | undefined;
+      let warned: { warnings?: WriteProblem[] } = {};
       if (before) {
         const to = decided(before).status;
         if (hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
-          await integrateFirst(context, store, p, before, at, kind === "approve");
+          warned = await integrateFirst(context, store, p, before, at, kind === "approve");
           integrated = { from: before.status, to };
         }
       }
@@ -470,7 +472,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       );
       const after =
         (await followIntegration(store, project.slug, key, at, context.runtime)) ?? ticket;
-      return json({ ...detail(store, project.slug, after), decision });
+      return json({ ...detail(store, project.slug, after), decision, ...warned });
     });
   });
 
@@ -508,7 +510,8 @@ export function writeRoutes(router: Router, context: ApiContext): void {
  * Integrates `before`'s branch ahead of the person's move or decision into
  * a state with an `integrate` effect (§8.5). Throws a 503 `unavailable`
  * without a node runtime, and a 409 `integration_failed` (raising the inbox
- * item) when the branch doesn't integrate.
+ * item) when the branch doesn't integrate. Resolves with what the answer
+ * says besides the ticket: the integration's warning, if any (`push_base`).
  */
 async function integrateFirst(
   context: ApiContext,
@@ -517,7 +520,7 @@ async function integrateFirst(
   before: Ticket,
   at: Date,
   approval: boolean,
-): Promise<void> {
+): Promise<{ warnings?: WriteProblem[] }> {
   const options = integrateOptions(store, context.runtime, context.nodes?.topology, context.github);
   if (!options) {
     throw new ApiError(
@@ -527,7 +530,9 @@ async function integrateFirst(
     );
   }
   const outcome = await integrateTicket(options, store, project, before, { approval, now: at });
-  if (outcome.ok) return;
+  if (outcome.ok) {
+    return outcome.warning === undefined ? {} : { warnings: [{ message: outcome.warning }] };
+  }
   const key = before.key;
   const stays = store.ticket(project.slug, key)?.status ?? before.status;
   await raiseIntegrationFailed(store, project.slug, key, stays, outcome.reason, at);
