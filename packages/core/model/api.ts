@@ -51,6 +51,14 @@ const nodesChange = z.strictObject({
   kind: z.literal("nodes"),
 });
 
+/**
+ * An account's usage-limit mark was set or cleared (§7.11). Views reload
+ * the accounts (`GET /v1/accounts`).
+ */
+const accountsChange = z.strictObject({
+  kind: z.literal("accounts"),
+});
+
 /** What changed; views reload the thing named. More kinds come with later milestones. */
 export const ChangeSubjectSchema = z.discriminatedUnion("kind", [
   ticketChange,
@@ -60,6 +68,7 @@ export const ChangeSubjectSchema = z.discriminatedUnion("kind", [
   inboxChange,
   settingsChange,
   nodesChange,
+  accountsChange,
 ]);
 export type ChangeSubject = z.infer<typeof ChangeSubjectSchema>;
 
@@ -77,6 +86,7 @@ export const ChangeSchema = z.discriminatedUnion("kind", [
   inboxChange.extend(changeFields),
   settingsChange.extend(changeFields),
   nodesChange.extend(changeFields),
+  accountsChange.extend(changeFields),
 ]);
 export type Change = z.infer<typeof ChangeSchema>;
 

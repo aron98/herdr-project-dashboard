@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Sonnet 5.6 · Claude subscription
+ ▝▝   ▝▝   ~/work
+
+
+❯ Do the task.
+
+● I'll plan it.
+
+● TaskCreate
+
+● TaskCreate
+
+● TaskCreate
+
+● TaskUpdate
+
+● Bash(cat screen.txt)
+  ⎿    ⎿  You've hit your 5-hour limit · resets 3pm (Europe/Berlin)
+
+     ∷ Usage limit reached · set to continue automatically at 3pm
+
+● That is the screen.
+
+✻ Sautéed for 0s · done 12:23 PM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  0/3 tasks done · 1 in progress
+  ◼ Write the parser
+  ◻ Add the tests
+  ◻ Update the docs
+                                                                                                   30 tokens
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle) · ctrl+t to hide tasks

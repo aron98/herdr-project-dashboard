@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Sonnet 5.6 · Claude subscription
+ ▝▝   ▝▝   ~/work
+
+
+❯ Do the task.
+
+● I'll plan it.
+
+  Ran 1 shell command
+
+❯ and then this too
+
+❯ also run the linter
+  ⎿  You've hit your 5-hour limit · resets 3:19pm (Europe/Berlin)
+
+∷ Usage limit reached · set to continue automatically at 3:19pm
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  0/3 tasks done · 1 in progress
+  ◼ Write the parser
+  ◻ Add the tests
+  ◻ Update the docs
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⚠ Usage limit reached · limit resets 3:19pm
+    Continuing automatically at 3:19pm · esc to cancel
+  ⏵⏵ accept edits on (shift+tab to cycle) · ctrl+t to hide tasks

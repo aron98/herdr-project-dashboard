@@ -5,11 +5,15 @@
  */
 import {
   type AccountMark,
+  type AccountWait,
   accountPool,
+  type Handoff,
+  handoffText,
   type Project,
   type ResolvedProfile,
   type Route,
   type RoutedRun,
+  type Run,
   type RunKind,
   reviewFamilies,
   route,
@@ -144,15 +148,43 @@ export interface Unroutable {
   message: string;
 }
 
-/** Adds a refusal to `unroutable` when no account could ever take the run; returns it. */
+/** Something that waits for an account, before the inbox gives it its `since` (§11). */
+export type PendingWait = Omit<AccountWait, "since">;
+
+/** Where the planners note runs that can't be routed (§7.11). */
+export interface RoutingNotes {
+  /** Collects the runs no account could ever take; the caller reports them. */
+  unroutable?: Unroutable[] | undefined;
+  /** Collects the runs that wait for an account, for the `accounts_exhausted` item. */
+  accountWaits?: PendingWait[] | undefined;
+}
+
+/**
+ * Notes a ticket's run the router refused (§7.11): in `unroutable` when no
+ * account could ever take it, in `accountWaits` when it waits for one.
+ * Returns the refusal.
+ */
 export function noteUnroutable(
-  unroutable: Unroutable[] | undefined,
-  ticket: string,
+  notes: RoutingNotes,
+  project: string,
+  ticket: Pick<Ticket, "key" | "title">,
   kind: RunKind,
   refused: Extract<Route, { ok: false }> | undefined,
 ): Extract<Route, { ok: false }> | undefined {
-  if (refused !== undefined && !refused.waiting)
-    unroutable?.push({ ticket, kind, message: refused.message });
+  if (refused === undefined) return undefined;
+  if (!refused.waiting) {
+    notes.unroutable?.push({ ticket: ticket.key, kind, message: refused.message });
+  } else {
+    notes.accountWaits?.push({
+      project,
+      ticket: ticket.key,
+      title: ticket.title,
+      run_kind: kind,
+      run: null,
+      handoff: false,
+      until: refused.until,
+    });
+  }
   return refused;
 }
 
@@ -185,4 +217,42 @@ export async function accountEnv(
     throw new Error(`the account's env needs the home folder on ${node}, which it has none of`);
   }
   return Object.fromEntries(entries.map(([name, value]) => [name, expandHome(value, home)]));
+}
+
+// ── Hand-offs (§7.11) ─────────────────────────────────────────────────────────
+
+/** The hand-off note's facts (§7.11): the account and model the old run used. */
+export function handoffOf(run: Run): Handoff {
+  return { account: run.limit?.account ?? run.account ?? "unknown", model: run.model };
+}
+
+/** The hand-off note, as `.board/ticket.md` carries it (§7.11). */
+export function handoffNote(from: Run): string {
+  return handoffText(from.kind, from.ticket, handoffOf(from));
+}
+
+/**
+ * Records a hand-off on the run it took over from (`handed_off_to`), as soon
+ * as the new run is written, so it is never started twice.
+ */
+export async function linkHandoff(store: Store, from: Run, to: Run): Promise<void> {
+  await store.updateRun(from.id, (current) =>
+    current.handed_off_to !== undefined ? undefined : { ...current, handed_off_to: to.id },
+  );
+}
+
+/**
+ * The accounts' `env` values that are paths (one starting with `~` or `/`),
+ * which the node check looks for on every worker (§7.11).
+ */
+export function accountEnvPaths(
+  global:
+    | { accounts?: Record<string, { env?: Record<string, string> | undefined }> | undefined }
+    | undefined,
+): { account: string; name: string; value: string }[] {
+  return Object.entries(global?.accounts ?? {}).flatMap(([account, { env }]) =>
+    Object.entries(env ?? {})
+      .filter(([, value]) => value.startsWith("~") || value.startsWith("/"))
+      .map(([name, value]) => ({ account, name, value })),
+  );
 }

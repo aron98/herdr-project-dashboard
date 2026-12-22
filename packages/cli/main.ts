@@ -10,6 +10,7 @@ import { ENGINE_VERSION } from "@herdr-board/engine";
 import { defaultConfigDir } from "@herdr-board/engine/main";
 import { UsageError } from "./args.ts";
 import { CliError } from "./client.ts";
+import { ACCOUNTS_USAGE, accountsCommand } from "./commands/accounts.ts";
 import { ATTACH_USAGE, attachCommand } from "./commands/attach.ts";
 import {
   INBOX_USAGE,
@@ -62,6 +63,7 @@ Commands:
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
   attach <KEY>               The ticket's agent terminal here (ctrl+\\ detaches)
   run restart | cancel | take-over <run|KEY>  Act on a run, or a ticket's latest
+  accounts [clear <name>]    The account pool and its usage-limit marks; clear one
   nodes add <name> --ssh <target> | --tunnel  Add a worker, guided
   nodes check                What this machine's agents lack (login, trust)
   nodes connect              Show the workers' agents in the Herdr app here
@@ -92,6 +94,7 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   submit: submitCommand,
   attach: attachCommand,
   run: runCommand,
+  accounts: accountsCommand,
   nodes: nodesCommand,
   doctor: doctorCommand,
   plan: planCommand,
@@ -147,6 +150,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   submit: { usage: SUBMIT_USAGE },
   attach: { usage: ATTACH_USAGE },
   run: { usage: RUN_USAGE, subcommands: subs(["restart", "cancel", "take-over"], RUN_USAGE) },
+  accounts: { usage: ACCOUNTS_USAGE, subcommands: subs(["clear"], ACCOUNTS_USAGE), bare: true },
   nodes: {
     usage: NODES_USAGE,
     subcommands: { add: ADD_USAGE, check: CHECK_USAGE, connect: NODES_USAGE, setup: SETUP_USAGE },

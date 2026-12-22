@@ -224,6 +224,61 @@ describe("inbox kinds", () => {
     ]);
   });
 
+  test("agent_stopped: never for a run that stopped at a usage limit (§7.11)", () => {
+    const ended = "2026-11-30T11:00:00Z";
+    const limit = { account: "company", reason: "session" as const, until: "2026-12-01T15:00:00Z" };
+    const items = inbox([
+      project({
+        tickets: [ticket("DASH-1", "in_progress")],
+        runs: [
+          run("r1", "DASH-1", { state: "stopped", ended_at: ended, limit }),
+          run("r2", null, { state: "stopped", ended_at: ended, limit }),
+        ],
+      }),
+    ]);
+    expect(items).toEqual([]);
+  });
+
+  test("accounts_exhausted: one item for the pool, with the earliest reset and what waits (§11)", () => {
+    const waits = [
+      {
+        project: "dash",
+        ticket: "DASH-2",
+        title: "Two",
+        run_kind: "implement" as const,
+        run: null,
+        handoff: false,
+        until: "2026-12-01T15:00:00Z",
+        since: "2026-12-01T11:00:00Z",
+      },
+      {
+        project: "web",
+        ticket: "WEB-1",
+        title: "One",
+        run_kind: "implement" as const,
+        run: "r9",
+        handoff: true,
+        until: "2026-12-01T14:00:00Z",
+        since: "2026-12-01T10:00:00Z",
+      },
+    ];
+    const items = inbox([project()], { accountWaits: waits });
+    expect(items).toEqual([
+      {
+        id: "accounts_exhausted",
+        kind: "accounts_exhausted",
+        project: null,
+        ticket: null,
+        reason: "2 runs wait for an account until 2026-12-01T14:00:00Z",
+        until: "2026-12-01T14:00:00Z",
+        waiting: [...waits].reverse(),
+        since: "2026-12-01T10:00:00Z",
+        rank: DEFAULT_INBOX_WEIGHTS.accounts_exhausted,
+      },
+    ]);
+    expect(inbox([project()], { accountWaits: [] })).toEqual([]);
+  });
+
   test("a run's item names the run's kind (§7.8)", () => {
     const ended = "2026-11-30T11:00:00Z";
     const items = inbox([

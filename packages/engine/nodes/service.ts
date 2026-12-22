@@ -16,6 +16,7 @@ import {
   contractSkew,
   describeContractRange,
   type NodeRole,
+  parseUtcOffset,
   parseVersionLine,
   versionOfOutput,
 } from "@herdr-board/core";
@@ -59,6 +60,11 @@ export interface NodeReadiness {
   warnings: string[];
   /** `board --version` there; `null` when it wasn't found or not checked. */
   board_version: string | null;
+  /**
+   * The node's offset from UTC as `date +%z` prints it (`+0100`), the time
+   * zone a usage limit's reset is read in (§7.11); left out when unknown.
+   */
+  utc_offset?: string;
 }
 
 export interface NodeView extends NodeReachability, NodeReadiness {
@@ -105,6 +111,19 @@ export interface NodesServiceOptions {
    * missing among the node's warnings. Never, by default.
    */
   omac?: (spec: NodeSpec) => boolean;
+  /**
+   * The account pool's `env` values that are paths (§7.11): the check looks
+   * for each on every worker and lists a missing one among its warnings.
+   * None by default.
+   */
+  accountPaths?: () => readonly AccountPath[];
+}
+
+/** An account's `env` value that names a folder (§7.11), such as `~/.claude-company`. */
+export interface AccountPath {
+  account: string;
+  name: string;
+  value: string;
 }
 
 /** The global config's `worktree_root` and its agents' commands, for `board nodes check`. */
@@ -138,6 +157,7 @@ export class NodesService {
   /** Nodes being checked after a change or on request, with how many such checks wait. */
   private readonly pending = new Map<string, number>();
   private readonly omac: (spec: NodeSpec) => boolean;
+  private readonly accountPaths: () => readonly AccountPath[];
 
   constructor(
     readonly topology: Topology,
@@ -150,6 +170,16 @@ export class NodesService {
     this.agentCheck = options.agentCheck;
     this.onChecking = options.onChecking ?? (() => {});
     this.omac = options.omac ?? (() => false);
+    this.accountPaths = options.accountPaths ?? (() => []);
+  }
+
+  /**
+   * Each node's offset from UTC in minutes, as its last check read it
+   * (§7.11); `undefined` before a check has.
+   */
+  utcOffset(node: string): number | undefined {
+    const offset = this.readiness.get(node)?.result.utc_offset;
+    return offset ? parseUtcOffset(offset) : undefined;
   }
 
   /**
@@ -365,6 +395,7 @@ export class NodesService {
     const result = await checkReadiness(this.runtime, spec, {
       now: this.now,
       omac: this.omac(spec),
+      accountPaths: this.accountPaths(),
       ...(this.agentCheck ? { agentCheck: this.agentCheck } : {}),
     });
     this.readiness.set(spec.name, { at: now, result });
@@ -464,6 +495,7 @@ if [ "$1" != skip-git ]; then
   if [ -z "$n" ] || [ -z "$e" ]; then echo problem=git_identity; fi
 fi
 echo "clock=$(date +%s)"
+echo "utc_offset=$(date +%z)"
 if [ -n "$b" ] && [ -n "$2" ]; then
   c=$("$b" --json nodes check --worktree-root "$2" --agent "$3" 2>/dev/null | tail -n 1)
   case "$c" in "{"*) printf 'agent_check=%s\\n' "$c" ;; esac
@@ -485,12 +517,14 @@ export async function checkReadiness(
     now?: () => Date;
     agentCheck?: AgentCheck;
     omac?: boolean;
+    accountPaths?: readonly AccountPath[];
     /** The engine's version and contract range; this build's by default. */
     contract?: EngineContract;
   } = {},
 ): Promise<NodeReadiness> {
   const engine = options.contract ?? ENGINE_CONTRACT;
-  const script = options.omac ? `${READINESS_SCRIPT}${OMAC_SCRIPT}` : READINESS_SCRIPT;
+  const paths = options.accountPaths ?? [];
+  const script = `${READINESS_SCRIPT}${accountPathsScript(paths)}${options.omac ? OMAC_SCRIPT : ""}`;
   const argv = ["sh", "-c", script, READINESS_CHECK];
   const agents = options.agentCheck?.agents.filter((a) => a !== "") ?? [];
   if (spec.gitAuthor) argv.push("skip-git");
@@ -588,7 +622,52 @@ export async function checkReadiness(
       for (const problem of omac.problems) warnings.push(`omac runs can't start: ${problem}`);
     }
   }
-  return { ready: problems.length === 0, problems, warnings, board_version: version };
+  for (const index of missingEnv(output)) {
+    const path = paths[Number(index)];
+    if (path === undefined) continue;
+    warnings.push(
+      `the account ${path.account}'s ${path.name} names ${path.value}, which doesn't exist on ${spec.name}: its runs there would start logged out, or on the node's default account (§7.11)`,
+    );
+  }
+  const offset = facts.get("utc_offset");
+  return {
+    ready: problems.length === 0,
+    problems,
+    warnings,
+    board_version: version,
+    ...(offset !== undefined && parseUtcOffset(offset) !== undefined ? { utc_offset: offset } : {}),
+  };
+}
+
+/** The indexes of the `missing_env=` lines (several may appear). */
+function missingEnv(output: string): string[] {
+  return output
+    .split("\n")
+    .filter((line) => line.startsWith("missing_env="))
+    .map((line) => line.slice("missing_env=".length).trim());
+}
+
+/** A shell word that is `text` verbatim. */
+function shellQuote(text: string): string {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * Shell lines that print `missing_env=<index>` for each account path that
+ * doesn't exist on the node (§7.11), a leading `~` read as the node's home.
+ */
+function accountPathsScript(paths: readonly AccountPath[]): string {
+  return paths
+    .map(({ value }, index) => {
+      const path =
+        value === "~"
+          ? '"$HOME"'
+          : value.startsWith("~/")
+            ? `"$HOME"${shellQuote(value.slice(1))}`
+            : shellQuote(value);
+      return `[ -e ${path} ] || echo missing_env=${index}\n`;
+    })
+    .join("");
 }
 
 /** The problems `board nodes check` found, from its JSON; none when it printed none. */

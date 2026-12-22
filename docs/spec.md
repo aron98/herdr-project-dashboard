@@ -3268,24 +3268,56 @@ with a sandbox and harness they fit.
 **Usage limits.** Tracking is reactive: the engine doesn't count tokens; it
 notices when an agent says its account is out.
 - When a run's agent rests (a `turn` to `idle` or `done`), becomes `blocked`,
-  or its terminal ends, without a submission, the engine reads the last 50
-  lines of its terminal (the node runtime's `read`) and looks for the
-  harness's own limit messages: built-in patterns per harness for a session
-  or weekly limit (Claude Code: "5-hour limit reached ∙ resets 3pm") and for
-  a rate limit (an API error with status 429). Patterns match only the
-  harness's own message lines, so an agent's test output that mentions 429
-  doesn't count.
+  or its terminal ends, without a submission, the engine reads its terminal
+  (the node runtime's `read`: the screen and 50 lines of history above it)
+  and looks for the harness's own limit messages: built-in patterns per
+  harness for a session or weekly limit (Claude Code: "You've hit your
+  5-hour limit · resets 3pm", formerly "5-hour limit reached ∙ resets 3pm")
+  and for a rate limit (an API error with status 429, or Claude Code's text
+  for one). It reads the terminal once more as the stop grace ends (§7.8),
+  before it stops the run, in case the screen wasn't complete the first time.
+- Only the harness's own message counts, so an agent's test output that
+  mentions 429 doesn't: the whole message with its reset or offer (not a bare
+  "Limit reached", nor a sentence that goes on), standing where the harness
+  puts it. For Claude Code that is decided by the harness's own marks, never
+  by a list of what else may be on the screen, so a task list, a hint or a
+  counter below the message hides nothing:
+  - the message stands after `∷` in the first column (an API error) or after
+    `⎿` (a usage limit);
+  - nothing below it in the transcript shows that the session went on: no
+    text or tool call (`●`/`⏺`), prompt (`❯`), other result (`⎿`), later API
+    error, "Usage limit reset" or finished turn ("✻ Worked for …"). While the
+    footer ("⚠ Usage limit reached") or the limit menu says that the account
+    is out now, that doesn't matter: a queued prompt may stand there;
+  - after `⎿`, which a tool's output or an agent's quote may show too, Claude
+    Code confirms it (its "∷ Usage limit reached" below, the footer or the
+    menu), or it stands where only the harness writes: under a prompt, under
+    the summary of collapsed tool calls ("Ran 1 shell command"), or as a
+    further `⎿` of a tool call, whose first is the call's output.
+
+  When a small terminal no longer shows the message, that status or the
+  footer counts by itself, with the reset it gives. When in doubt it is no
+  limit: a missed one leaves the run to the stop grace (§7.8), a false one
+  kills a working agent.
 - **Reset time:** the time the message gives ("resets 3pm", "resets Dec 12,
   9am"), in the time zone it names, else the run's node's (the node check
   reads it with `date +%z` on each worker; the control node's own zone until
-  a check has), as the next such time after the message was seen. An omac
+  a check has), as the next such time after the message was seen. Only a
+  message read late, at reconciliation (§7.8: the engine was down while the
+  run rested), may name a time that has already passed: one within the
+  account's shortest window before it was read, and after the run started,
+  counts as passed, and the account isn't marked for another day. The same
+  holds for the reading as the stop grace ends, from when the agent came to
+  rest. An omac
   sandbox shares its node's time zone. A limit message without a reset marks the
   account for the shortest of its `limits`; a 429 without one, for 15
   minutes.
 - The account is **marked** unavailable until then, in
   `runtime/accounts.json` (§5.1): the account, until when, why, and the run
-  that saw it. Marks survive a restart of the engine; one whose time has
-  passed is dropped. The person can clear a mark early
+  that saw it. One mark per account: a later limit replaces it only when it
+  lasts as long or longer, so a 429 never shortens a weekly mark. Marks
+  survive a restart of the engine; one whose time has passed is dropped. The
+  person can clear a mark early
   (`POST /v1/accounts/:name/clear`, `board accounts clear <name>`).
 - **An invalid `runtime/accounts.json`** (one edited by hand, say) goes to
   the engine's status and is never written over (§5.1, §5.6). The router
@@ -3296,7 +3328,8 @@ notices when an agent says its account is out.
   any mark, and lost when the engine restarts, until the person fixes or
   removes the file.
 - **Extra usage:** with `use_extra_usage = false` (the default), a harness's
-  offer to go on with paid extra usage at a limit counts as the limit, and
+  offer to go on with paid extra usage at a limit (Claude Code's
+  `/usage-credits`, formerly `/extra-usage`) counts as the limit, and
   the engine never accepts it, so the subscription's credit buffer isn't
   spent. With `true`, that offer isn't a limit: the run goes on as the
   harness lets it (a run that waits on the harness's question shows as
@@ -3322,6 +3355,9 @@ once, without the stop grace:
    transcript.
 4. The limits (§7.4) apply as to a restart (§7.8): the replaced run doesn't
    count. A hand-off doesn't move the ticket and isn't a review round.
+   A hand-off never goes straight back to the account that just ran out:
+   whatever reset the message gave, that account doesn't take it for 15
+   minutes after the run stopped.
 5. When no account fits, the hand-off waits: the ticket stays in its state,
    and the dispatcher starts the hand-off, before new tickets, once an account
    that fits is available again (its mark ran out or was cleared). The
@@ -3348,6 +3384,23 @@ once, without the stop grace:
    - a chat run (§9.3): **End chat**, in the `accounts_exhausted` item's
      list and in the chat, which drops the waiting hand-off and ends the
      chat.
+
+   A hand-off that can't start for another reason (its node can't take runs
+   or is no longer in the config, the limits, no account that could ever
+   take it) is tried again by every pass, and the engine reports why, once
+   for each reason, as for any run no account could ever take.
+
+   The person may drop a waiting hand-off at any moment, also while another
+   hand-off or this one is starting. The engine checks that it still waits
+   right before its start and after every step of it, up to the launch of its
+   agent: one dropped before its start leaves no new run, one dropped during
+   it ends the new run as `cancelled`, and no agent works on. A take over
+   during the start is refused, as for any run still starting (§13.3).
+
+   A dropped hand-off stays dropped when its ticket comes back for new work:
+   a rework or fix run asked for since the stopped run started (§8.3–§8.5)
+   starts as a run of its own, not as the hand-off, and a ticket that enters
+   its review state again gets a new review of the new commit.
 
 **Views:** the pulse's Accounts row shows marked accounts and when they
 reset (§3.1); the Runs tab of the ticket dialog and the web board's Ticket
@@ -4830,7 +4883,7 @@ cause is resolved:
 | `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
-| `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a ticket, giving the earliest reset and how many wait | Something waits for an account |
+| `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a project or ticket (`project: null`), giving the earliest reset (`until`) and what waits (`waiting`: each one's project, ticket and title, run kind, whether it waits for a hand-off and of which run, its reset and since when) | Something waits for an account |
 | `elevation` | A ticket that would be ready, or whose rework run would start, but for permission sets that need sign-off; or a run that ended asking for more (§7.12) | The ticket still asks for a set that needs sign-off and isn't approved for its next run, and it isn't `agent: never` |
 | `sync_conflict` | A field of a linked ticket changed on both sides, waiting (§14.5) | A field of the ticket still waits |
 
@@ -5471,7 +5524,9 @@ them as the person would (§14).
     dismissed, a notice raised or pruned), `{ seq, at, kind: "settings" }`
     when `config.toml` changes (§12.5) and `{ seq, at, kind: "nodes" }` when
     a node check starts or ends (§4.3), so every open view shows
-    `check_pending`; `{ seq, at, kind: "chat", project, id }` when a chat
+    `check_pending`; `{ seq, at, kind: "accounts" }` when an account's
+    usage-limit mark is set or cleared (§7.11); `{ seq, at, kind: "chat",
+    project, id }` when a chat
     or its messages change (§9.3); more kinds come with later
     milestones) and the view reloads it. Edits
     made by hand (§5.6) reach the feed like the engine's own changes.
