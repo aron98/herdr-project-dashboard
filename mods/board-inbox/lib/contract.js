@@ -403,6 +403,13 @@
  */
 
 /**
+ * @typedef {object} InboxConflict
+ * @property {string} field
+ * @property {unknown} board
+ * @property {unknown} github
+ */
+
+/**
  * @typedef {object} InboxDismissal
  * @property {string} id
  * @property {DateTime} at
@@ -426,19 +433,20 @@
  * @property {string | null} [draft]
  * @property {Id | null} [schedule]
  * @property {string} [reason]
+ * @property {Array<InboxConflict>} [conflicts]
  * @property {DateTime} since
  * @property {number} rank
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "sync_conflict" | "sync_failed" | "sync_refused" | "sync_unlinked"} InboxKind
  */
 
 /**
  * @typedef {object} InboxNotice
  * @property {InboxNoticeKind} kind
  * @property {Id} project
- * @property {TicketKey} ticket
+ * @property {TicketKey | null} ticket
  * @property {Id} [status]
  * @property {Id} [schedule]
  * @property {string} [reason]
@@ -446,7 +454,7 @@
  */
 
 /**
- * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped"} InboxNoticeKind
+ * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped" | "sync_failed" | "sync_refused" | "sync_unlinked"} InboxNoticeKind
  */
 
 /**
@@ -862,6 +870,15 @@
  */
 
 /**
+ * @typedef {object} SeenEntry
+ * @property {string} at
+ * @property {string} hash
+ * @property {"person" | "run" | "github" | "system"} by
+ * @property {number} [github]
+ * @property {boolean} [post]
+ */
+
+/**
  * @typedef {"blocker" | "major" | "minor" | "nit"} Severity
  */
 
@@ -901,11 +918,16 @@
  * @typedef {object} SyncRecord
  * @property {1} version
  * @property {RepoName} repo
- * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number>; exported?: Array<TicketKey> }} link
+ * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number>; exported?: Array<TicketKey>; newest?: number }} link
  * @property {DateTime | null} cursor
  * @property {Partial<Record<TicketKey, TicketBase>>} tickets
  * @property {Array<RefusedMatch>} refused
  * @property {Array<MissingIssue>} [missing]
+ * @property {Partial<Record<TicketKey, Array<SeenEntry>>>} [entries]
+ * @property {Array<TicketKey>} [unlinked]
+ * @property {Array<TicketKey>} [exporting]
+ * @property {Array<number>} [again]
+ * @property {DateTime} [swept_at]
  */
 
 /**
@@ -944,10 +966,14 @@
  * @property {GitHubSide} github
  * @property {Array<string>} left
  * @property {Array<string>} conflicts
+ * @property {DateTime} [conflicts_since]
  * @property {Array<GitHubOnly>} github_only
  * @property {Array<string>} outside
  * @property {boolean} [worked_out]
  * @property {Array<"parent" | "depends_on">} [pending]
+ * @property {DateTime} [body_edited_at]
+ * @property {DateTime} [field_changed_at]
+ * @property {Array<string>} [removed]
  */
 
 /**
@@ -1194,7 +1220,11 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "draft": 50,
   "triage": 40,
   "schedule_skipped": 10,
-  "auto_done": 5
+  "auto_done": 5,
+  "sync_conflict": 75,
+  "sync_failed": 70,
+  "sync_refused": 30,
+  "sync_unlinked": 10
 });
 export const DEFAULT_PERMISSION_SET = "default";
 export const DEFAULT_PRIORITY = 3;
@@ -1493,7 +1523,9 @@ export const DEFAULT_WORKFLOW = deepFreeze({
 export const DISMISSIBLE_INBOX_KINDS = deepFreeze([
   "auto_done",
   "schedule_skipped",
-  "state_removed"
+  "state_removed",
+  "sync_refused",
+  "sync_unlinked"
 ]);
 export const DURATION_PATTERN = /^[1-9][0-9]*(ms|s|m|h|d|w)$/;
 export const EFFECTS = deepFreeze([
@@ -1583,7 +1615,11 @@ export const INBOX_KINDS = deepFreeze([
   "draft",
   "triage",
   "schedule_skipped",
-  "auto_done"
+  "auto_done",
+  "sync_conflict",
+  "sync_failed",
+  "sync_refused",
+  "sync_unlinked"
 ]);
 export const INTEGRATE_MODES = deepFreeze([
   "pr",
@@ -1620,7 +1656,10 @@ export const NOTICE_INBOX_KINDS = deepFreeze([
   "pr_merged",
   "schedule_skipped",
   "auto_done",
-  "agent_stopped"
+  "agent_stopped",
+  "sync_failed",
+  "sync_refused",
+  "sync_unlinked"
 ]);
 export const OMAC_HARNESS_NAMES = deepFreeze({
   "claude": "claude-code",
@@ -2167,6 +2206,42 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.sync_conflict",
+    "file": "global",
+    "type": "number",
+    "default": 75,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.sync_failed",
+    "file": "global",
+    "type": "number",
+    "default": 70,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.sync_refused",
+    "file": "global",
+    "type": "number",
+    "default": 30,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.sync_unlinked",
+    "file": "global",
+    "type": "number",
+    "default": 10,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "slug",
     "file": "project",
     "type": "id",
@@ -2605,7 +2680,8 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "review_exhausted",
   "due",
   "pr_closed",
-  "pr_blocked"
+  "pr_blocked",
+  "sync_conflict"
 ]);
 export const UNKNOWN_PERMISSION_SET = "unknown permission set";
 export const VERDICTS = deepFreeze([

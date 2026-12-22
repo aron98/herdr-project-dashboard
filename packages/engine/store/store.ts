@@ -1039,6 +1039,7 @@ export class Store {
    * exists but can't be loaded isn't deleted.
    */
   async isDeleted(notice: Pick<InboxNotice, "project" | "ticket">): Promise<boolean> {
+    if (notice.ticket === null) return false;
     try {
       await access(this.folder.ticket(notice.project, notice.ticket));
       return false;

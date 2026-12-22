@@ -110,6 +110,7 @@ export function toastFor(item) {
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
     pr_blocked: `${who}: its pull request can't merge`,
+    sync_conflict: `${who}: changed on both the board and GitHub`,
   };
   /** @type {Toast} */
   const toast = {

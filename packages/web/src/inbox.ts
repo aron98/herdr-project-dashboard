@@ -27,6 +27,10 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   due: "⏰",
   schedule_skipped: "⏲",
   auto_done: "✓",
+  sync_conflict: "⇋",
+  sync_refused: "⊘",
+  sync_failed: "⇣",
+  sync_unlinked: "⊖",
 };
 
 /** Why an item is here, when the engine gives no reason of its own. */
@@ -46,6 +50,10 @@ const WHY: Readonly<Record<InboxKind, string>> = {
   due: "due soon",
   schedule_skipped: "a scheduled run was skipped",
   auto_done: "closed without human review",
+  sync_conflict: "changed on both the board and GitHub",
+  sync_refused: "a change from GitHub wasn't taken",
+  sync_failed: "the issue sync fails",
+  sync_unlinked: "its issue is gone from GitHub",
 };
 
 /** Only informational kinds can be dismissed (§3.1); as the core's `DISMISSIBLE_INBOX_KINDS`. */
@@ -53,6 +61,8 @@ export const DISMISSIBLE_KINDS: readonly InboxKind[] = [
   "auto_done",
   "schedule_skipped",
   "state_removed",
+  "sync_refused",
+  "sync_unlinked",
 ];
 
 /** New items of these kinds are announced (§3.2); as the core's `TOAST_INBOX_KINDS`. */
@@ -64,6 +74,7 @@ export const NOTIFY_KINDS: readonly InboxKind[] = [
   "due",
   "pr_closed",
   "pr_blocked",
+  "sync_conflict",
 ];
 
 export function isDismissible(kind: InboxKind): boolean {
@@ -165,6 +176,7 @@ export function noticeFor(item: InboxEntry): Notice {
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
     pr_blocked: `${who}: its pull request can't merge`,
+    sync_conflict: `${who}: changed on both the board and GitHub`,
   };
   return {
     id: item.id,

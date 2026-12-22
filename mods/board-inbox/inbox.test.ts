@@ -59,7 +59,13 @@ describe("a line", () => {
   test("only the informational kinds can be dismissed", () => {
     const dismissible = INBOX_KINDS.filter(isDismissible);
     expect(dismissible.sort()).toEqual([...DISMISSIBLE_INBOX_KINDS].sort());
-    expect(dismissible.sort()).toEqual(["auto_done", "schedule_skipped", "state_removed"]);
+    expect(dismissible.sort()).toEqual([
+      "auto_done",
+      "schedule_skipped",
+      "state_removed",
+      "sync_refused",
+      "sync_unlinked",
+    ]);
   });
 
   test("its colour says how urgent it is", () => {

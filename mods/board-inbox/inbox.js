@@ -33,6 +33,10 @@ export const GLYPHS = Object.freeze(
     due: "⏰",
     schedule_skipped: "⏲",
     auto_done: "✓",
+    sync_conflict: "⇋",
+    sync_refused: "⊘",
+    sync_failed: "⇣",
+    sync_unlinked: "⊖",
   }),
 );
 
@@ -54,6 +58,10 @@ const WHY = Object.freeze(
     due: "due soon",
     schedule_skipped: "a scheduled run was skipped",
     auto_done: "closed without human review",
+    sync_conflict: "changed on both the board and GitHub",
+    sync_refused: "a change from GitHub wasn't taken",
+    sync_failed: "the issue sync fails",
+    sync_unlinked: "its issue is gone from GitHub",
   }),
 );
 
@@ -125,7 +133,8 @@ export function tone(kind) {
     kind === "agent_blocked" ||
     kind === "agent_stopped" ||
     kind === "integration_failed" ||
-    kind === "pr_failed"
+    kind === "pr_failed" ||
+    kind === "sync_failed"
   ) {
     return "blocked";
   }

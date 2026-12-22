@@ -96,6 +96,7 @@ describe("toastFor", () => {
       "DASH-41: due soon",
       "DASH-41: its pull request was closed without merging",
       "DASH-41: its pull request can't merge",
+      "DASH-41: changed on both the board and GitHub",
     ]);
   });
 

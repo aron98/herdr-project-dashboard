@@ -698,6 +698,71 @@ describe("toasts (§3.2, D32)", () => {
   });
 });
 
+describe("the issue sync's items (§11, §14)", () => {
+  const conflicts = [{ field: "title", board: "Ours", github: "Theirs" }];
+  const at = "2026-11-30T10:00:00Z";
+  const input = (extra: Partial<InboxInput>): InboxInput => ({
+    projects: [project({ tickets: [ticket("DASH-1", "todo")] })],
+    now: NOW,
+    ...extra,
+  });
+
+  test("a ticket with waiting fields has a sync_conflict item with both values", () => {
+    const sync = { conflicts, since: at };
+    const items = deriveInbox(
+      input({ projects: [project({ tickets: [ticket("DASH-1", "todo", { sync })] })] }),
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      kind: "sync_conflict",
+      ticket: "DASH-1",
+      since: at,
+      rank: 75,
+    });
+    expect(items[0]?.conflicts).toEqual(conflicts);
+    expect(InboxItemSchema.safeParse(items[0]).success).toBe(true);
+    expect(newToastItems([], items)).toHaveLength(1);
+    const settled = { conflicts: [], since: at };
+    expect(
+      deriveInbox(
+        input({ projects: [project({ tickets: [ticket("DASH-1", "todo", { sync: settled })] })] }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("sync_failed is the project's, and can't be dismissed", () => {
+    const n: InboxNotice = { kind: "sync_failed", project: "dash", ticket: null, since: at };
+    const items = deriveInbox(input({ notices: [n], dismissed: [{ id: noticeItemId(n), at }] }));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ id: `sync_failed:dash@${at}`, ticket: null });
+    expect(InboxItemSchema.safeParse(items[0]).success).toBe(true);
+    expect(pruneInbox(input({ notices: [n] })).notices).toEqual([n]);
+  });
+
+  test("sync_refused and sync_unlinked stay through a change of state until dismissed", () => {
+    for (const kind of ["sync_refused", "sync_unlinked"] as const) {
+      const n: InboxNotice = { kind, project: "dash", ticket: "DASH-1", since: at, reason: "why" };
+      const moved = ticket("DASH-1", "in_progress", { entered_at: NOW.toISOString() });
+      const projects = [project({ tickets: [moved] })];
+      const items = deriveInbox(input({ projects, notices: [n] }));
+      expect(items.map((i) => [i.kind, i.reason])).toEqual([[kind, "why"]]);
+      const done = dismissInboxItem(items, [], noticeItemId(n), NOW);
+      expect(done.ok).toBe(true);
+      expect(
+        deriveInbox(input({ projects, notices: [n], dismissed: [{ id: noticeItemId(n), at }] })),
+      ).toEqual([]);
+    }
+  });
+
+  test("a new issue's triage item says what the board took off it", () => {
+    const sync = { conflicts: [], since: at, triage: "removed risk:low" };
+    const items = deriveInbox(
+      input({ projects: [project({ tickets: [ticket("DASH-1", "triage", { sync })] })] }),
+    );
+    expect(items[0]).toMatchObject({ kind: "triage", reason: "removed risk:low" });
+  });
+});
+
 describe("helpers", () => {
   test("durationMs", () => {
     expect(durationMs("2d")).toBe(2 * 86_400_000);
