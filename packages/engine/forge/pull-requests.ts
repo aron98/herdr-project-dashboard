@@ -581,7 +581,10 @@ type Step =
   | "fix"
   | "update";
 
-/** Steps that write nothing to the forge's API, so don't wait for its rate limit (§8.5). */
+/**
+ * Steps that don't wait for the rate limit of the forge's API (§8.5): a push
+ * goes over git, and its lookup of a branch update checks the limit itself.
+ */
 const UNLIMITED: ReadonlySet<Step> = new Set(["push", "merged"]);
 
 /** What the step does, for the `pr_failed` reason. */
@@ -627,6 +630,8 @@ export class PullRequestFollower {
   private readonly retries = new CleanupRetries();
   /** Failing steps by ticket (`project/key`). */
   private readonly failing = new Map<string, Set<Step>>();
+  /** Steps the forge's rate limit cut short (`project/key:step`), until when they wait. */
+  private readonly held = new Map<string, number>();
   /** The checks last read per pull request (id), by the head and rollup they were read at. */
   private readonly checksRead = new Map<string, { at: string; failing: PullCheck[] }>();
   /** Runs cancelled while still starting (a merge by hand): run id to when, to end their agent. */
@@ -784,12 +789,17 @@ export class PullRequestFollower {
     if (!this.due(id, step)) return false;
     // Writes wait for the forge's rate limit as polls do (§8.5).
     if (!UNLIMITED.has(step) && this.waiting(repo)) return false;
+    // One that met the limit on its way waits too, rather than starting over each pass.
+    const held = this.held.get(`${id}:${step}`);
+    if (held !== undefined && this.now().getTime() < held) return false;
+    this.held.delete(`${id}:${step}`);
     try {
       await work();
     } catch (error) {
       if (error instanceof GitHubError && error.waitUntil !== undefined) {
         // The forge asks for a wait: not a failure, the step goes on after it.
         this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
+        this.held.set(`${id}:${step}`, error.waitUntil.getTime());
         return false;
       }
       this.retries.fail(`${id}:${step}`, this.now());
@@ -1206,9 +1216,11 @@ export class PullRequestFollower {
   /**
    * The head the engine's own branch update made from `head` (§8.5), when
    * a push over `head` was refused; `undefined` without one. An update no
-   * poll has seen the outcome of yet is looked up first; one that may be
-   * what the push met (`stale`: the branch isn't at `head`) but doesn't
-   * show yet throws, so the push is tried again rather than refused.
+   * poll has seen the outcome of yet is looked up first, unless the forge
+   * asked for a wait: that throws its rate limit, so the push goes on after
+   * it. One that may be what the push met (`stale`: the branch isn't at
+   * `head`) but doesn't show yet throws too, so the push is tried again
+   * rather than refused.
    */
   private async ownHeadAfter(
     slug: string,
@@ -1219,7 +1231,17 @@ export class PullRequestFollower {
   ): Promise<string | undefined> {
     const { store } = this.options;
     const asked = store.prs.get(slug, key);
+    const known = asked?.own_heads?.find((o) => o.from === head);
+    if (known !== undefined) return known.head;
     if (asked?.update != null && asked.id !== undefined) {
+      const until = this.repoStatus(repo).waitUntil;
+      if (until !== undefined && this.waiting(repo)) {
+        throw new GitHubError(
+          "GitHub's rate limit: the branch update can't be looked up yet",
+          429,
+          new Date(until),
+        );
+      }
       const { pulls } = await new GitHubPulls(await this.app(), repo).poll([asked.id]);
       const pull = pulls[0];
       if (pull !== undefined) await this.settleUpdate(slug, key, repo, pull);
@@ -1651,10 +1673,12 @@ export class PullRequestFollower {
     // GitHub says `BEHIND` only where the rules ask for an up-to-date branch.
     if (integrates && pull.merge_state === "BEHIND") {
       const asked = store.prs.get(slug, key)?.update;
+      // One whose outcome couldn't be told yet (the head is another): asking
+      // again would overwrite it, and its head would be lost as the engine's own.
+      const unsettled = asked != null && asked.from !== pull.head;
       const landing =
-        asked?.from === pull.head &&
-        this.now().getTime() - Date.parse(asked.asked_at) < UPDATE_AGAIN_MS;
-      if (!landing) {
+        asked != null && this.now().getTime() - Date.parse(asked.asked_at) < UPDATE_AGAIN_MS;
+      if (!unsettled && !landing) {
         await this.step(project, ticket, "update", repo, () =>
           this.updateBranch(slug, ticket, repo, pull),
         );
