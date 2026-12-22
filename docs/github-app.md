@@ -36,6 +36,11 @@ Developer settings → GitHub Apps**).
   | Metadata | Read-only | Reading the repository (GitHub always sets it) |
   | Actions *(optional)* | Read-only | The last lines of a failing job's log in a fix request; without it, the check's output and link only |
   | Workflows *(optional)* | Read and write | Pushing changes to `.github/workflows`; without it, such a push is refused and reported as `pr_failed` |
+  | Issues *(for the issue sync)* | Read and write | Importing and exporting a linked project's tickets as issues (spec §14); not needed without `[sync]` |
+
+  For a linked project with `[sync] status = "project"`, whose states are
+  a field of an organisation's GitHub project, also give the App the
+  **organisation** permission **Projects** (read and write).
 
   Leave every other repository, organisation and account permission at
   **No access**.
@@ -132,6 +137,13 @@ Among its lines, the App's:
 ✓ the board's GitHub App yourname-herdr-board (ID 123456): its private key reads and GitHub takes it
 ✓ example/dash (dash): the board's GitHub App is installed with the permissions it needs
 ! example/dash (dash): the App has no Actions (read): job logs in fix requests; without it, a failing check's output and link only
+```
+
+A project linked to its repository's issues (spec §14) gets a line of its
+own:
+
+```
+✓ example/dash (dash, issue sync): the board's GitHub App has what the issue sync needs
 ```
 
 | It says | What to do |

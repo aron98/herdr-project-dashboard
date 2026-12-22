@@ -72,6 +72,19 @@
  */
 
 /**
+ * @typedef {object} BoardBase
+ * @property {string} title
+ * @property {string} body
+ * @property {TicketType} type
+ * @property {Array<string>} labels
+ * @property {Priority} priority
+ * @property {Risk | null} risk
+ * @property {Id} status
+ * @property {TicketKey | null} parent
+ * @property {Array<TicketKey>} depends_on
+ */
+
+/**
  * @typedef {Array<Capability>} Capabilities
  */
 
@@ -262,7 +275,8 @@
 /**
  * @typedef {object} ExternalRef
  * @property {string} adapter
- * @property {string | number} id
+ * @property {RepoName} repo
+ * @property {number} number
  * @property {string} [url]
  */
 
@@ -320,6 +334,30 @@
  * @property {string} private_key_file
  * @property {string} [person_token_file]
  * @property {Duration} [poll_interval]
+ */
+
+/**
+ * @typedef {string} GitHubLogin
+ */
+
+/**
+ * @typedef {object} GitHubOnly
+ * @property {"parent" | "blocked_by"} relation
+ * @property {number} issue
+ * @property {string} reason
+ */
+
+/**
+ * @typedef {object} GitHubSide
+ * @property {string} [title]
+ * @property {string} [body]
+ * @property {Array<string>} [labels]
+ * @property {Array<string>} [type]
+ * @property {Array<string>} [priority]
+ * @property {Array<string>} [risk]
+ * @property {Array<string>} [status]
+ * @property {number | null} [parent]
+ * @property {Array<number>} [depends_on]
  */
 
 /**
@@ -460,6 +498,12 @@
  */
 
 /**
+ * @typedef {object} MissingIssue
+ * @property {TicketKey} ticket
+ * @property {number} issue
+ */
+
+/**
  * @typedef {"any" | "different"} ModelFamilyPolicy
  */
 
@@ -593,6 +637,7 @@
  * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
+ * @property {SyncConfig} [sync]
  * @property {ProjectPermissions} [permissions]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
@@ -617,6 +662,7 @@
  * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
+ * @property {SyncConfig} [sync]
  * @property {ProjectPermissions} [permissions]
  * @property {number} [max_agents]
  * @property {number} [max_reviewers]
@@ -664,6 +710,17 @@
 
 /**
  * @typedef {"blocked" | "needs_you" | "working" | "idle"} PulseState
+ */
+
+/**
+ * @typedef {object} RefusedMatch
+ * @property {TicketKey} ticket
+ * @property {Array<number>} issues
+ * @property {string} reason
+ */
+
+/**
+ * @typedef {string} RepoName
  */
 
 /**
@@ -846,6 +903,29 @@
  */
 
 /**
+ * @typedef {object} SyncConfig
+ * @property {"github"} [forge]
+ * @property {RepoName} [repo]
+ * @property {"two_way" | "export"} [direction]
+ * @property {"label" | "project" | "none"} [status]
+ * @property {string} [project]
+ * @property {Array<GitHubLogin>} [people]
+ * @property {boolean} [comments]
+ * @property {boolean} [export_closed]
+ */
+
+/**
+ * @typedef {object} SyncRecord
+ * @property {1} version
+ * @property {RepoName} repo
+ * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number>; exported?: Array<TicketKey> }} link
+ * @property {DateTime | null} cursor
+ * @property {Partial<Record<TicketKey, TicketBase>>} tickets
+ * @property {Array<RefusedMatch>} refused
+ * @property {Array<MissingIssue>} [missing]
+ */
+
+/**
  * @typedef {"argv" | "send"} TaskDelivery
  */
 
@@ -870,6 +950,21 @@
  * @property {DateTime} created
  * @property {DateTime} updated
  * @property {string} body
+ */
+
+/**
+ * @typedef {object} TicketBase
+ * @property {number} issue
+ * @property {DateTime | null} updated_at
+ * @property {DateTime} synced_at
+ * @property {BoardBase} board
+ * @property {GitHubSide} github
+ * @property {Array<string>} left
+ * @property {Array<string>} conflicts
+ * @property {Array<GitHubOnly>} github_only
+ * @property {Array<string>} outside
+ * @property {boolean} [worked_out]
+ * @property {Array<"parent" | "depends_on">} [pending]
  */
 
 /**
@@ -1452,6 +1547,7 @@ export const FIX_REASONS = deepFreeze([
   "checks",
   "conflict"
 ]);
+export const GITHUB_ORG_PROJECT = /^https:\/\/github\.com\/orgs\/([A-Za-z0-9-]+)\/projects\/([1-9][0-9]*)\/?$/;
 export const GIT_CONFIG_FILE = "~/.gitconfig";
 export const GIT_CREDENTIALS_FILE = "~/.git-credentials";
 export const GUARDS = deepFreeze([
@@ -2246,6 +2342,90 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "sync.forge",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "github"
+    ],
+    "default": "github",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.repo",
+    "file": "project",
+    "type": "string",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "sync.direction",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "two_way",
+      "export"
+    ],
+    "default": "two_way",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.status",
+    "file": "project",
+    "type": "enum",
+    "values": [
+      "label",
+      "project",
+      "none"
+    ],
+    "default": "label",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.project",
+    "file": "project",
+    "type": "url",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.people",
+    "file": "project",
+    "type": "string[]",
+    "default": [],
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": true
+  },
+  {
+    "setting": "sync.comments",
+    "file": "project",
+    "type": "boolean",
+    "default": true,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "sync.export_closed",
+    "file": "project",
+    "type": "boolean",
+    "default": false,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "permissions.<name>",
     "file": "global",
     "type": "permission_set",
@@ -2362,6 +2542,45 @@ export const STATE_CATEGORIES = deepFreeze([
   "review",
   "done",
   "cancelled"
+]);
+export const SYNCED_FIELDS = deepFreeze([
+  "title",
+  "body",
+  "type",
+  "labels",
+  "priority",
+  "risk",
+  "status"
+]);
+export const SYNC_DEFAULTS = deepFreeze({
+  "forge": "github",
+  "direction": "two_way",
+  "status": "label",
+  "comments": true,
+  "export_closed": false
+});
+export const SYNC_DIRECTIONS = deepFreeze([
+  "two_way",
+  "export"
+]);
+export const SYNC_FORGES = deepFreeze([
+  "github"
+]);
+export const SYNC_IMPORTS = deepFreeze([
+  "open",
+  "all",
+  "none"
+]);
+export const SYNC_LABEL_PREFIXES = deepFreeze({
+  "type": "type:",
+  "priority": "priority:",
+  "risk": "risk:",
+  "status": "status:"
+});
+export const SYNC_STATUS_MODES = deepFreeze([
+  "label",
+  "project",
+  "none"
 ]);
 export const TAKES_EFFECT_TEXT = deepFreeze({
   "now": "Takes effect at once.",

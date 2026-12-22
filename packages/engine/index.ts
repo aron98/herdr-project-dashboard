@@ -11,5 +11,6 @@ export * from "./nodes/index.ts";
 export * from "./runtime/index.ts";
 export * from "./schedule/index.ts";
 export * from "./store/index.ts";
+export * from "./sync/index.ts";
 export * from "./update/index.ts";
 export * from "./views/index.ts";

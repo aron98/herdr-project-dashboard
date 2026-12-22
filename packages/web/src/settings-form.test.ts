@@ -33,6 +33,7 @@ describe("the forms from the schema", () => {
       "Integrate",
       "Cleanup",
       "Placement",
+      "Issue sync",
       "Permissions",
     ]);
     expect(groups[0]?.fields.map((f) => f.setting)).toContain("key_prefix");
