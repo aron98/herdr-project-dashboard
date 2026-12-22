@@ -14,6 +14,7 @@ import {
   IdSchema,
   KeyPrefixSchema,
   NonBlankStringSchema,
+  RepoNameSchema,
   uniqueItems,
 } from "./common.ts";
 import { profileProblems } from "./harness.ts";
@@ -417,6 +418,71 @@ export function poolProfiles(
   return { ...BUILTIN_AGENT_PROFILES, ...agents };
 }
 
+// ── Issue sync: a project's [sync] (§12.2, §14) ───────────────────────────────
+
+/** The issue adapters (§14.8); `github` is the only one. */
+export const SYNC_FORGES = ["github"] as const;
+/** Which way changes go (§14.2). */
+export const SYNC_DIRECTIONS = ["two_way", "export"] as const;
+export type SyncDirection = (typeof SYNC_DIRECTIONS)[number];
+/** How a ticket's state shows on its issue (§14.3). */
+export const SYNC_STATUS_MODES = ["label", "project", "none"] as const;
+export type SyncStatusMode = (typeof SYNC_STATUS_MODES)[number];
+
+/** A GitHub login, as `[sync] people` names one. */
+export const GitHubLoginSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, "must be a GitHub login, like octocat");
+
+/** An organization's project on GitHub: `https://github.com/orgs/<org>/projects/<n>` (§14.3). */
+export const GITHUB_ORG_PROJECT =
+  /^https:\/\/github\.com\/orgs\/([A-Za-z0-9-]+)\/projects\/([1-9][0-9]*)\/?$/;
+
+export const SyncConfigSchema = z
+  .strictObject({
+    forge: z.enum(SYNC_FORGES).optional(),
+    repo: RepoNameSchema.optional(),
+    direction: z.enum(SYNC_DIRECTIONS).optional(),
+    status: z.enum(SYNC_STATUS_MODES).optional(),
+    project: z
+      .string()
+      .regex(
+        GITHUB_ORG_PROJECT,
+        "must be an organization's project, like https://github.com/orgs/example/projects/3",
+      )
+      .optional(),
+    people: z
+      .array(GitHubLoginSchema)
+      .superRefine((items, ctx) =>
+        uniqueItems(
+          items.map((i) => i.toLowerCase()),
+          ctx,
+        ),
+      )
+      .optional(),
+    comments: z.boolean().optional(),
+    export_closed: z.boolean().optional(),
+  })
+  .superRefine((sync, ctx) => {
+    if (sync.status === "project" && sync.project === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: 'status = "project" needs project, the address of an organization\'s project',
+        path: ["project"],
+      });
+    }
+  });
+export type SyncConfig = z.infer<typeof SyncConfigSchema>;
+
+/** `[sync]`'s defaults (§12.2). */
+export const SYNC_DEFAULTS = {
+  forge: "github",
+  direction: "two_way",
+  status: "label",
+  comments: true,
+  export_closed: false,
+} as const satisfies Partial<SyncConfig>;
+
 // ── Project config: projects/<slug>/project.toml (§12.2) ──────────────────────
 
 export const ProjectNodeSchema = z.strictObject({
@@ -444,6 +510,8 @@ export const ProjectConfigSchema = z.strictObject({
   cleanup: z.strictObject({ terminals: CleanupTerminalsSchema.optional() }).optional(),
   /** Capabilities every run of the project needs on its node (§7.3). */
   placement: z.strictObject({ requires: CapabilitiesSchema.optional() }).optional(),
+  /** The project's link to a GitHub repository's issues (§14); written by `board sync link`. */
+  sync: SyncConfigSchema.optional(),
   /** The permission sets its tickets get without sign-off (§7.12). */
   permissions: ProjectPermissionsSchema.optional(),
   ...overridableShape,

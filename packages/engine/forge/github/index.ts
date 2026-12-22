@@ -2,5 +2,6 @@
 export * from "./app.ts";
 export * from "./check.ts";
 export * from "./credentials.ts";
+export * from "./issues.ts";
 export * from "./push.ts";
 export * from "./remote.ts";

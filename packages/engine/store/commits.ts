@@ -9,10 +9,14 @@
  */
 import { commitStaged, ensureRepository, stageAll } from "./git.ts";
 
-/** Who changed a file (§5.6). `agent:<run>` names the run. */
-export type Author = "human" | "system" | "manual" | `agent:${string}`;
+/**
+ * Who changed a file (§5.6). `agent:<run>` names the run; `github:<login>`
+ * is a change the issue sync brought from GitHub (§14.5).
+ */
+export type Author = "human" | "system" | "manual" | `agent:${string}` | `github:${string}`;
 
-const AUTHOR_PATTERN = /^(human|system|manual|agent:[A-Za-z0-9][A-Za-z0-9._-]*)$/;
+const AUTHOR_PATTERN =
+  /^(human|system|manual|agent:[A-Za-z0-9][A-Za-z0-9._-]*|github:[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?)$/;
 
 export function isAuthor(value: string): value is Author {
   return AUTHOR_PATTERN.test(value);

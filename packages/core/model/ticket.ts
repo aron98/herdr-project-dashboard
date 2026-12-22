@@ -7,6 +7,7 @@ import {
   IdSchema,
   NonBlankStringSchema,
   PrioritySchema,
+  RepoNameSchema,
   RiskSchema,
   TicketKeySchema,
   type TicketType,
@@ -46,10 +47,15 @@ export const LabelSchema = z
     },
   );
 
-/** Reserved for a later adapter (§14); `null` for local tickets. */
+/**
+ * The issue a ticket of a linked project is mirrored as (§5.2, §14): set and
+ * removed by the issue sync; `null` or absent for a local ticket.
+ */
 export const ExternalRefSchema = z.looseObject({
+  /** The issue adapter (§14.8); `github` is the only one. */
   adapter: z.string().min(1),
-  id: z.union([z.string().min(1), z.int()]),
+  repo: RepoNameSchema,
+  number: z.int().positive(),
   url: z.url().optional(),
 });
 export type ExternalRef = z.infer<typeof ExternalRefSchema>;

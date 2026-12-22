@@ -110,3 +110,11 @@ export type Capability = z.infer<typeof CapabilitySchema>;
 export const CapabilitiesSchema = z
   .array(CapabilitySchema)
   .superRefine((items, ctx) => uniqueItems(items, ctx));
+
+/** A GitHub repository's name, `owner/name` (§14.1). */
+export const RepoNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must be owner/name, a repository on github.com")
+  .refine((name) => ![".", ".."].includes(name.slice(name.indexOf("/") + 1)), {
+    message: "must be owner/name, a repository on github.com",
+  });

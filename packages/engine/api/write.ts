@@ -33,6 +33,7 @@ import {
   type Run,
   requestableSets,
   type State,
+  type SyncConfig,
   settingChanges,
   type Ticket,
   TicketSchema,
@@ -71,6 +72,7 @@ import {
   UnknownTicketError,
   type WriteProblem,
 } from "../store/store.ts";
+import { checkRelink } from "../sync/service.ts";
 import { inboxItems, prunedInbox, pruneStoredInbox } from "../views/inbox.ts";
 import { ticketDetail, transitionContext } from "../views/tickets.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
@@ -125,22 +127,63 @@ export function writeRoutes(router: Router, context: ApiContext): void {
         { setting: "slug" },
       );
     }
+    const change = (current: ProjectConfig, text: string): ProjectConfig => {
+      const version = settingsVersion(text);
+      if (write.version !== undefined && write.version !== version) {
+        throw new StoreConflictError(
+          "settings_conflict",
+          "project.toml changed since it was read; read it again and send the edits on the new version",
+          { version, settings: current },
+        );
+      }
+      const patched = applySettingsPatch("project", current, patch);
+      checkEditable("project", current, patched);
+      checkRelink(current, patched as ProjectConfig);
+      const valid = validSettings(ProjectConfigSchema, patched);
+      checkConfirmed("project", current, valid, write.confirm, store.global?.agents);
+      return valid;
+    };
+    // Adding [sync] links as `board sync link` does (§12.5): its checks first,
+    // refused with the same errors, and `people` filled in as it fills them.
+    // A dry run (a view's preview) checks the settings only, without GitHub.
+    const linkChecks = context.sync !== undefined && !write.dryRun;
+    let linking: SyncConfig | undefined;
+    if (context.sync && linkChecks) {
+      let adds: SyncConfig | undefined;
+      await store.writeProjectSettings(
+        slug,
+        (current, text) => {
+          const valid = change(current, text);
+          if (!current.sync && valid.sync) adds = valid.sync;
+          return valid;
+        },
+        "human",
+        { dryRun: true },
+      );
+      if (adds) linking = await context.sync.checkSettingsLink(slug, adds);
+    }
     let next: ProjectConfig | undefined;
     const result = await store.writeProjectSettings(
       slug,
       (current, text) => {
-        const version = settingsVersion(text);
-        if (write.version !== undefined && write.version !== version) {
-          throw new StoreConflictError(
-            "settings_conflict",
-            "project.toml changed since it was read; read it again and send the edits on the new version",
-            { version, settings: current },
-          );
+        let valid = change(current, text);
+        if (linkChecks && !current.sync && valid.sync) {
+          if (!linking || !sameSync(valid.sync, linking)) {
+            throw new StoreConflictError(
+              "settings_conflict",
+              "project.toml changed while the link was checked; read it again and send the edits on the new version",
+              { version: settingsVersion(text), settings: current },
+            );
+          }
+          // Again here, where links of every project go one at a time (§14.1).
+          context.sync?.checkRepoFree(slug, linking.repo as string);
+          if (valid.sync.people === undefined) {
+            valid = validSettings(ProjectConfigSchema, {
+              ...valid,
+              sync: { ...valid.sync, people: linking.people },
+            });
+          }
         }
-        const patched = applySettingsPatch("project", current, patch);
-        checkEditable("project", current, patched);
-        const valid = validSettings(ProjectConfigSchema, patched);
-        checkConfirmed("project", current, valid, write.confirm, store.global?.agents);
         next = valid;
         return valid;
       },
@@ -1010,4 +1053,15 @@ function checkTicket(
   }
   if (problems.length > 0) throw invalid("invalid_ticket", "the ticket is invalid", problems);
   return ticket;
+}
+
+/** Whether a `[sync]` is the one checked (§12.5), but for the `repo` and `people` it filled in. */
+function sameSync(sync: SyncConfig, checked: SyncConfig): boolean {
+  const given = sync as Record<string, unknown>;
+  const known = checked as Record<string, unknown>;
+  return [...new Set([...Object.keys(given), ...Object.keys(known)])].every(
+    (k) =>
+      ((k === "repo" || k === "people") && given[k] === undefined) ||
+      JSON.stringify(given[k]) === JSON.stringify(known[k]),
+  );
 }

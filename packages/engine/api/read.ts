@@ -91,7 +91,8 @@ export function readRoutes(router: Router, context: ApiContext): void {
     "/v1/tickets/:key",
     ({ params }) => {
       const { project: p, ticket } = findTicket(params.key);
-      return json(ticketDetail(store, p, ticket));
+      const sync = context.sync?.ticketSync(p.slug, ticket.key);
+      return json({ ...ticketDetail(store, p, ticket), ...(sync ? { sync } : {}) });
     },
     { runToken: true },
   );

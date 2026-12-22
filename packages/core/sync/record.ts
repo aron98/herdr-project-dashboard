@@ -1,0 +1,146 @@
+/**
+ * A linked project's sync record, `runtime/sync/<slug>.json` (§5.1, §14.5):
+ * the link itself, each linked ticket's base, and the poll cursor. The
+ * engine's own file: one that is invalid is reported and never written over.
+ */
+import { z } from "zod";
+import {
+  DateTimeSchema,
+  IdSchema,
+  PrioritySchema,
+  RepoNameSchema,
+  RiskSchema,
+  TicketKeySchema,
+  TicketTypeSchema,
+} from "../model/common.ts";
+
+/** What `--import` takes at the first import (§14.6). */
+export const SYNC_IMPORTS = ["open", "all", "none"] as const;
+export type SyncImport = (typeof SYNC_IMPORTS)[number];
+
+/** The board's side of a ticket's base: its synced fields as both sides last agreed (§14.5). */
+export const BoardBaseSchema = z.strictObject({
+  title: z.string(),
+  body: z.string(),
+  type: TicketTypeSchema,
+  labels: z.array(z.string()),
+  priority: PrioritySchema,
+  risk: RiskSchema.nullable(),
+  status: IdSchema,
+  parent: TicketKeySchema.nullable(),
+  depends_on: z.array(TicketKeySchema),
+});
+export type BoardBase = z.infer<typeof BoardBaseSchema>;
+
+/**
+ * The issue's side of a field whose two sides differ (§14.5): a value left
+ * on GitHub, or a field waiting as a conflict. As `IssueValues` gives them;
+ * `parent` and `depends_on` as issue numbers.
+ */
+export const GitHubSideSchema = z.strictObject({
+  title: z.string().optional(),
+  body: z.string().optional(),
+  labels: z.array(z.string()).optional(),
+  type: z.array(z.string()).optional(),
+  priority: z.array(z.string()).optional(),
+  risk: z.array(z.string()).optional(),
+  status: z.array(z.string()).optional(),
+  parent: z.int().positive().nullable().optional(),
+  depends_on: z.array(z.int().positive()).optional(),
+});
+export type GitHubSide = z.infer<typeof GitHubSideSchema>;
+export type BaseField = keyof GitHubSide;
+
+/** A relationship left alone on GitHub (§14.3): the ticket's issue has it, the ticket doesn't. */
+export const GitHubOnlySchema = z.strictObject({
+  relation: z.enum(["parent", "blocked_by"]),
+  /** The other issue's number, in the linked repository. */
+  issue: z.int().positive(),
+  reason: z.string(),
+});
+export type GitHubOnly = z.infer<typeof GitHubOnlySchema>;
+
+/** A linked ticket's base (§14.5). */
+export const TicketBaseSchema = z.strictObject({
+  /** Its issue's number. */
+  issue: z.int().positive(),
+  /** The issue's `updated_at` when last read or written. */
+  updated_at: DateTimeSchema.nullable(),
+  /** When the ticket was last synced. */
+  synced_at: DateTimeSchema,
+  board: BoardBaseSchema,
+  /** The issue's side of each field whose sides differ. */
+  github: GitHubSideSchema,
+  /** Fields left on GitHub (§14.5): each side's changes are measured against its own. */
+  left: z.array(z.string()),
+  /** Fields changed on both sides to different values, waiting for the person (§14.5). */
+  conflicts: z.array(z.string()),
+  /** Relationships left alone on GitHub (§14.3). */
+  github_only: z.array(GitHubOnlySchema),
+  /** Relationships to issues in other repositories, by URL (§14.3). */
+  outside: z.array(z.string()),
+  /** Its type was worked out from its sub-issues (§14.3). */
+  worked_out: z.boolean().optional(),
+  /**
+   * Relationships the ticket has that aren't on GitHub because the other
+   * ticket has no issue yet (held in triage, or closed and not exported,
+   * §14.5). The board's side leaves them out, as GitHub has nothing, so the
+   * sync writes them as the board's change once the other ticket has one.
+   */
+  pending: z.array(z.enum(["parent", "depends_on"])).optional(),
+});
+export type TicketBase = z.infer<typeof TicketBaseSchema>;
+
+/** Issues the sync refused to match: they carry one ticket's hidden line (§14.3). */
+export const RefusedMatchSchema = z.strictObject({
+  ticket: TicketKeySchema,
+  issues: z.array(z.int().positive()),
+  reason: z.string(),
+});
+export type RefusedMatch = z.infer<typeof RefusedMatchSchema>;
+
+/**
+ * A ticket whose `external` names an issue of the linked repository that
+ * the repository's issues don't include, for example a deleted or
+ * transferred one: the link neither matches nor exports it (§14.6).
+ */
+export const MissingIssueSchema = z.strictObject({
+  ticket: TicketKeySchema,
+  issue: z.int().positive(),
+});
+export type MissingIssue = z.infer<typeof MissingIssueSchema>;
+
+export const SyncRecordSchema = z.strictObject({
+  version: z.literal(1),
+  /** The linked repository, `owner/name`. */
+  repo: RepoNameSchema,
+  /** How the link was made, and whether its first import and export are done (§14.1, §14.6). */
+  link: z.strictObject({
+    at: DateTimeSchema,
+    import: z.enum(SYNC_IMPORTS),
+    into: IdSchema,
+    done: z.boolean(),
+    /**
+     * The issues its first import makes tickets of so far, each listed
+     * before its ticket is made, so a link that goes on after a failure or
+     * a restart knows the tickets it made, and still gives them their
+     * relationships (§14.6).
+     */
+    imported: z.array(z.int().positive()).optional(),
+    /**
+     * The tickets its first export makes issues of so far, each listed
+     * before its issue is made, so a link that goes on knows the issues it
+     * made, and still sets their relationships (§14.6).
+     */
+    exported: z.array(TicketKeySchema).optional(),
+  }),
+  /** The poll's cursor: the newest `updated_at` read, less a minute (§14.6). */
+  cursor: DateTimeSchema.nullable(),
+  /** Linked tickets' bases, by key. */
+  tickets: z.record(TicketKeySchema, TicketBaseSchema),
+  /** Issues matched to no ticket because their hidden lines clash (§14.3). */
+  refused: z.array(RefusedMatchSchema),
+  /** Tickets linked to issues the repository doesn't list (§14.6). */
+  missing: z.array(MissingIssueSchema).optional(),
+});
+export type SyncRecord = z.infer<typeof SyncRecordSchema>;
