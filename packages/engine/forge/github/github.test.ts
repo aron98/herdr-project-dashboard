@@ -816,6 +816,60 @@ describe("board doctor's check of the App (§8.6)", () => {
     ).toEqual(["ok", "ok"]);
   });
 
+  test("a merge project with push_base needs the App as a pr project does (§8.5)", async () => {
+    const url = "git@github.com:example/dash.git";
+    const pushing = project("dash", url, { integrate: { mode: "merge", push_base: true } });
+    expect((await check([pushing])).at(-1)).toMatchObject({
+      level: "problem",
+      message: expect.stringContaining("isn't installed on example/dash"),
+    });
+    const installation = github.install({
+      id: 7,
+      account: "example",
+      permissions: { ...ALL, contents: "read", actions: "read", workflows: "write" },
+    });
+    // No auto-merge is no matter: it opens no pull request.
+    github.repo("example/dash", { allow_auto_merge: false });
+    expect((await check([pushing])).at(-1)).toMatchObject({
+      level: "problem",
+      message: expect.stringContaining("lacks Contents (read and write)"),
+    });
+    installation.permissions = { ...installation.permissions, contents: "write" };
+    expect((await check([pushing])).filter((c) => c.level !== "ok")).toEqual([
+      {
+        level: "warning",
+        message:
+          'example/dash (dash): its base branch main has no rule against direct pushes: an agent without a sandbox could push there with a push\'s token (§8.6); the board pushes there itself (push_base), so use sandbox = "omac", or mode = "pr" with a rule that requires a pull request',
+        projects: ["dash"],
+      },
+    ]);
+    // `push_base` says nothing in the other modes, nor off GitHub.
+    const unused = project("dash", url, { integrate: { mode: "none", push_base: true } });
+    expect((await check([unused])).map((c) => c.level)).toEqual(["ok", "ok"]);
+
+    configured = false;
+    expect(
+      await check([
+        pushing,
+        project("web", "git@github.com:example/web.git"),
+        project("lab", "/srv/git/lab", { integrate: { mode: "merge", push_base: true } }),
+      ]),
+    ).toEqual([
+      {
+        level: "warning",
+        message:
+          "[github] isn't set, so web close tickets without a pull request: set up the board's GitHub App (docs/github-app.md)",
+        projects: ["web"],
+      },
+      {
+        level: "problem",
+        message:
+          "[github] isn't set, so the approved tickets of dash can't be pushed to the base branch (push_base): set up the board's GitHub App (docs/github-app.md)",
+        projects: ["dash"],
+      },
+    ]);
+  });
+
   test("branch protection counts only when it keeps direct pushes off, and isn't guessed when unreadable", async () => {
     github.install({
       id: 7,

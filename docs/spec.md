@@ -4350,9 +4350,12 @@ requests come from the App, not from the person's account.
   project's GitHub repository with the permissions above, through the
   engine (`POST /v1/forges/check`, §13.3), so the key and its tokens never
   leave it: a missing installation or required permission is a problem for
-  a `pr` project and a warning for any other; a missing optional
+  a project that pushes through the App (one in `pr` mode, or in `merge`
+  mode with `push_base`) and a warning for any other; a missing optional
   permission, and a `pr` project's repository that doesn't allow
-  auto-merge, are warnings.
+  auto-merge, are warnings. Without `[github]`, a `pr` project on GitHub is
+  a warning (it works as `none`, §8.5) and a `push_base` one a problem (its
+  approvals fail).
 - **Tokens:** with the key, the engine signs a JWT and gets an
   installation token for each repository's installation (looked up per
   repository), which lasts an hour; it uses it for its own API calls and
@@ -4385,13 +4388,16 @@ requests come from the App, not from the person's account.
   The engine narrows this without closing it: the token lives only for the
   push and allows Contents (and Workflows) on one repository only, so it
   can't merge, approve or change settings; and `board doctor` warns about
-  a `pr` project whose base branch has no rule against direct pushes (a
-  ruleset that requires a pull request or restricts updates, or branch
-  protection that requires reviews, restricts who can push or locks the
-  branch), as far as the App can read the repository's rules; protection
-  it can't read is counted neither way. Only a sandbox keeps
-  the token out of an agent's reach: profiles that must not be able to
-  push use `sandbox = "omac"`.
+  a project that pushes through the App whose base branch has no rule
+  against direct pushes (a ruleset that requires a pull request or restricts
+  updates, or branch protection that requires reviews, restricts who can
+  push or locks the branch), as far as the App can read the repository's
+  rules; protection it can't read is counted neither way. Under `push_base`
+  the board pushes to the base branch itself, so a rule there refuses its
+  pushes unless the App may bypass it, and the token then may too: the
+  warning names a sandbox or `pr` mode instead. Only a sandbox keeps the
+  token out of an agent's reach: profiles that must not be able to push use
+  `sandbox = "omac"`.
 - Creating the App and installing it is the person's step; its setup
   guide is [`docs/github-app.md`](github-app.md): the permissions above,
   where the key goes, the installation and the repository settings.

@@ -123,7 +123,10 @@ the change as soon as you have accepted it; pushes use it within a minute.
   as the same user and could read it during those seconds (spec §8.6,
   §15). The token can only write the repository's contents, so a rule on
   the base branch keeps it to `board/<KEY>` branches. Profiles that must
-  not be able to push at all use `sandbox = "omac"`.
+  not be able to push at all use `sandbox = "omac"`. For a project in
+  `merge` mode with `push_base = true`, such a rule refuses the board's own
+  pushes unless the App may bypass it, and then the token may too: only a
+  sandbox keeps agents off the base branch there.
 
 ## 7. Check it
 
@@ -188,6 +191,7 @@ own:
 - A project in `merge` mode with `push_base = true` pushes its squash
   commits to `base_branch` the same way (spec §8.5). A rule on that branch
   that requires a pull request refuses them unless the App may bypass it.
+  `board doctor` checks the App for such a project as for one in `pr` mode.
 - The engine keeps an installation it looked up (its id and permissions)
   for a minute, and looks it up again at once when GitHub refuses a token
   for it, so a permission you give or an App you install again is taken up
