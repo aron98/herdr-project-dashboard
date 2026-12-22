@@ -21,6 +21,8 @@ import {
   dismissOutcome,
   dismissPath,
   duplicateTicketTab,
+  elevationForKey,
+  elevationKey,
   GLYPHS,
   inboxPath,
   isDismissible,
@@ -607,5 +609,21 @@ describe("run actions", () => {
     expect(answer).toMatchObject({ run: { id: blocked.run, state: "cancelled" } });
     const after = ((await client.get(inboxPath(null))) as { items: InboxEntry[] }).items;
     expect(after.some((i) => i.id === blocked.id)).toBe(false);
+  });
+});
+
+describe("an elevation item's keys (§7.12)", () => {
+  const elevation = { sets: [], refusal: null, marks: [] };
+
+  test("a approves and x refuses, as the item offers", () => {
+    expect(elevationForKey({ elevation }, "a")).toBe("approve");
+    expect(elevationForKey({ elevation }, "x")).toBe("refuse");
+    expect(elevationForKey({ elevation }, "r")).toBeNull();
+    // Another item's x still dismisses.
+    expect(elevationForKey({}, "x")).toBeNull();
+    const refusal = { code: "needs_sandbox", message: "no sandbox", sets: ["mail"] };
+    expect(elevationForKey({ elevation: { ...elevation, refusal } }, "a")).toBeNull();
+    expect(elevationForKey({ elevation: { ...elevation, refusal } }, "x")).toBe("refuse");
+    expect(elevationKey("approve") + elevationKey("refuse")).toBe("ax");
   });
 });

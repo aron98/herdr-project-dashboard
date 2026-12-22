@@ -8,13 +8,13 @@
  *   of its acceptance criteria and has a finding per severity it names.
  * - `POST /draft` `{ project, id, tickets }`: stores a planning run's
  *   draft (§9.1).
- * - `POST /run` `{ project, key, state, kind?, status?, terminal? }`: moves
+ * - `POST /run` `{ project, key, state, kind?, status?, terminal?, permissions? }`: moves
  *   the ticket to `status` (`in_progress` by default) and stores a run of
  *   it of that `kind` (`implement` by default) in that state (`starting`,
  *   `stopped`, `failed`, `blocked`, `working`), on `self`, with a terminal
  *   the fake runtime doesn't have (so ending its agent finds it gone), or
  *   none with `terminal: null` (a run still starting, or whose start
- *   failed). Answers with the run.
+ *   failed), and the permission sets it was granted. Answers with the run.
  */
 import {
   type DraftTicket,
@@ -126,6 +126,8 @@ interface RunSeed {
   status?: string;
   /** `null`: the run has no terminal (still starting, or its start failed). */
   terminal?: null;
+  /** The permission sets it was granted (§7.12). */
+  permissions?: Run["permissions"];
 }
 
 let seededRuns = 0;
@@ -152,6 +154,7 @@ async function seedRun(store: Store, seed: RunSeed): Promise<Run> {
     branch: `board/${seed.key}`,
     state: seed.state,
     ...(seed.state === "failed" && { error: "the agent exited" }),
+    ...(seed.permissions && { permissions: seed.permissions }),
     started_at: now,
     ended_at: over ? now : null,
   });

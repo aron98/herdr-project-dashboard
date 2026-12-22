@@ -87,10 +87,93 @@ export function askedBy(request: { by: string; reason?: string | undefined }): s
   return `asked by ${who}${reason ? `: ${reason}` : ""}`;
 }
 
+/** A set as `GET /v1/permissions` lists it (`PermissionSetView`), as far as a view needs it. */
+type ListedSet = Omit<RequestedSet, "set" | "by" | "reason" | "state"> & {
+  name: string;
+  builtin: boolean;
+  approved_by: string[];
+};
+
+/**
+ * The sets a proposed ticket asks for (§9.1), with what each adds and
+ * whether its project pre-approves it.
+ *
+ * @param sets `GET /v1/permissions`; without it the sets show by name and reason only.
+ * @param run The planning run that asks.
+ */
+export function draftSets(
+  asked: readonly { set: string; reason: string }[] | undefined,
+  sets: readonly ListedSet[] | undefined,
+  project: string,
+  run: string,
+): RequestedSet[] {
+  return (asked ?? []).map(({ set, reason }) => {
+    const listed = sets?.find((s) => s.name === set && !s.builtin);
+    const state: RequestState = listed?.approved_by.includes(project)
+      ? "pre_approved"
+      : sets !== undefined && listed === undefined
+        ? "unknown"
+        : "needs_sign_off";
+    return {
+      set,
+      by: `agent:${run}`,
+      reason,
+      state,
+      description: listed?.description ?? "",
+      read: listed?.read ?? [],
+      write: listed?.write ?? [],
+      network: listed?.network ?? [],
+      skills: listed?.skills ?? [],
+      secrets: listed?.secrets ?? [],
+      git_push: listed?.git_push ?? false,
+    };
+  });
+}
+
 /** `a`, `a and b`, `a, b and c`. */
 export function setList(sets: readonly string[]): string {
   if (sets.length <= 1) return sets.join("");
   return `${sets.slice(0, -1).join(", ")} and ${sets.at(-1)}`;
+}
+
+// ── Settings ──────────────────────────────────────────────────────────────────
+
+/**
+ * What confirming a change of `[permissions.<name>]` allows (§12.5): what the
+ * set adds, and the projects whose tickets get it without sign-off.
+ *
+ * @param set The set as edited (a part of it is enough); `undefined` when it is removed.
+ * @param approvedBy The projects that pre-approve it (`GET /v1/permissions`).
+ */
+export function setConfirmation(name: string, set: unknown, approvedBy: readonly string[]): string {
+  if (typeof set !== "object" || set === null) {
+    return `The permission set ${name} is removed: no ticket can ask for it any more.`;
+  }
+  const table = set as Record<string, unknown>;
+  const list = (key: string) => {
+    const value = table[key];
+    return Array.isArray(value) ? value.map(String) : [];
+  };
+  const adds = setAdds({
+    read: list("read"),
+    write: list("write"),
+    network: list("network"),
+    skills: list("skills"),
+    secrets: list("secrets"),
+    git_push: table.git_push === true,
+  });
+  const what = `The permission set ${name} adds ${adds.length === 0 ? "nothing" : adds.join("; ")}.`;
+  if (name === "default") return `${what} Every implementation run gets it.`;
+  if (approvedBy.length === 0) return `${what} No project pre-approves it.`;
+  return `${what} Pre-approved by: ${setList(approvedBy)}, whose tickets get it without sign-off.`;
+}
+
+/** What confirming a project's `[permissions] approved` allows (§12.5). */
+export function approvedConfirmation(approved: unknown): string {
+  const sets = Array.isArray(approved) ? approved.map(String) : [];
+  return sets.length === 0
+    ? "This project pre-approves no permission set: each one its tickets ask for needs your sign-off."
+    : `This project's tickets get ${setList(sets)} without sign-off, whoever asks, agents included.`;
 }
 
 // ── Approve and Refuse ────────────────────────────────────────────────────────

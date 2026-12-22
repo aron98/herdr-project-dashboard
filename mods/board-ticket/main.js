@@ -7,7 +7,9 @@
  *   `TextView.markdown` and edited in place. Save sends the changed fields
  *   to `PATCH /v1/tickets/:key`; the engine validates them, and its
  *   problems are shown under the fields they concern. The state changes
- *   only through a transition (drag the card on the board).
+ *   only through a transition (drag the card on the board). The permission
+ *   sets the ticket asks for (§7.12) show with their state and what they
+ *   add; Remove and Ask for change them on Save.
  * - Dependencies: a small graph of what the ticket depends on and what
  *   depends on it, with their states, and its children; `depends_on` is
  *   edited here. Clicking a ticket shows it (Back returns).
@@ -22,7 +24,8 @@
  *   shows its terminal, else a pane with `board attach <KEY>`) and "Peek"
  *   (`terminal.peek`) when the app shows it. The latest implementation run
  *   offers Restart, Take over and Cancel run (§7.8, `runTabOffer`); Take
- *   over and Cancel run ask first, and the engine's refusals are shown with
+ *   over, Cancel run and a Restart that approves permission sets again ask
+ *   first, and the engine's refusals are shown with
  *   their reason.
  * - History: the state changes, with who made them and when
  *   (`GET /v1/tickets/:key/history`).
@@ -62,11 +65,13 @@ import { DraftPanel } from "./draft-panel.js";
 import { goToAgent, peekCommand, runsPath } from "./lib/board-agent.js";
 import { createBoardClient, takeAgentRoute } from "./lib/board-io.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
+import { requestedSet } from "./sets.js";
 import {
   asksFirst,
   buildPatch,
   CANCEL_QUESTION,
   CHOICES,
+  changeSet,
   changesField,
   choiceLabel,
   decisionClick,
@@ -93,15 +98,18 @@ import {
   pendingEdits,
   problemsAfterEdit,
   RUN_ACTION_LABELS,
+  restartedSets,
   reviewRounds,
   runActionDone,
   runActionFailed,
   runActionPath,
   runActionQuestion,
+  runSetsText,
   runsNewestFirst,
   runTabOffer,
   runText,
   saveProblems,
+  setsChange,
   TAB_NAMES,
   TABS,
   tabFromProps,
@@ -700,6 +708,7 @@ export default class BoardTicket extends View {
       .child(this.choiceRow(t, ticket, "agent"))
       .child(this.inputRow(t, "not_before"))
       .child(this.inputRow(t, "due"))
+      .when(this.hasSets(detail), (el) => el.child(this.setsRow(t, detail.permissions)))
       .child(this.bodySection(t, ticket));
   }
 
@@ -775,6 +784,84 @@ export default class BoardTicket extends View {
           }),
         ),
       field,
+    );
+  }
+
+  /** Whether there are sets to show, or to ask for (an older engine answers none). */
+  hasSets(detail) {
+    const sets = detail.permissions;
+    return sets !== undefined && (sets.requests.length > 0 || sets.available.length > 0);
+  }
+
+  /**
+   * The permission sets the ticket asks for (§7.12): each with its state,
+   * what it adds and Remove, and the others to ask for. The edit is the
+   * change (`changeSet`), sent on Save.
+   *
+   * @param {any} t
+   * @param {import("./ticket.js").TicketPermissionsView} view
+   */
+  setsRow(t, view) {
+    const text = this.edits.permissions ?? "";
+    const { add, remove } = setsChange(text);
+    /** @type {(id: string, label: string, set: string, want: boolean, asked: boolean) => any} */
+    const change = (id, label, set, want, asked) =>
+      button(t, `${id}-${set}`, label, (_e, cx) =>
+        this.edited("permissions", changeSet(text, set, want, asked), cx),
+      );
+    const small = (/** @type {string} */ line, /** @type {any} */ colour) =>
+      div().w_full().min_w(0).text_size(SMALL).text_color(colour).child(line);
+    const available = view.available.filter((set) => !add.includes(set.name));
+    return this.row(
+      t,
+      FIELD_NAMES.permissions,
+      v_flex()
+        .gap(4)
+        .pt(4)
+        .children(
+          view.requests.map((set) => {
+            const removed = remove.includes(set.set);
+            return requestedSet(t, `set-${set.set}`, set, {
+              ...(removed ? { state: "removed on save" } : {}),
+              button: change("set-toggle", removed ? "Keep" : "Remove", set.set, removed, true),
+            });
+          }),
+        )
+        .children(
+          add.map((name) =>
+            h_flex()
+              .id(`set-added-${name}`)
+              .gap(8)
+              .items_center()
+              .child(div().flex_none().font_semibold().child(name))
+              .child(div().flex_1().text_size(SMALL).text_color(t.muted).child("asked for on save"))
+              .child(change("set-undo", "Remove", name, false, false)),
+          ),
+        )
+        .when(view.requests.length === 0 && add.length === 0, (el) =>
+          el.child(small("none beyond the default", t.dim)),
+        )
+        .when(available.length > 0, (el) =>
+          el.child(
+            h_flex()
+              .gap(6)
+              .flex_wrap()
+              .items_center()
+              .child(div().text_size(SMALL).text_color(t.muted).child("Ask for"))
+              .children(
+                available.map((set) =>
+                  change("set-ask", set.name, set.name, true, false).tooltip(
+                    set.description === "" ? `Ask for ${set.name} on save` : set.description,
+                  ),
+                ),
+              ),
+          ),
+        )
+        .children(view.marks.map((mark) => small(`⚠ ${mark}`, t.blocked)))
+        .when(view.refusal !== null, (el) =>
+          el.child(small(`Can't be approved: ${view.refusal?.message}.`, t.blocked)),
+        ),
+      "permissions",
     );
   }
 
@@ -1312,6 +1399,7 @@ export default class BoardTicket extends View {
       .children(
         runs.map((r) => {
           const text = runText(r);
+          const sets = runSetsText(r);
           const offer = runTabOffer(r, latest, active, workflowProblem);
           const route = goToAgent(r, app);
           const peek = peekCommand(r, app);
@@ -1358,6 +1446,9 @@ export default class BoardTicket extends View {
                   .child(text.note),
               ),
             )
+            .when(sets !== "", (el) =>
+              el.child(div().pl(28).text_size(SMALL).text_color(t.dim).child(sets)),
+            )
             .when(offer.note !== null, (el) =>
               el.child(
                 div()
@@ -1385,7 +1476,7 @@ export default class BoardTicket extends View {
     const row = h_flex().pl(28).pt(2).gap(8).items_center();
     const asking = this.runConfirming;
     if (asking !== null && actions.includes(asking)) {
-      const question = runActionQuestion(asking, this.key ?? r.id);
+      const question = runActionQuestion(asking, this.key ?? r.id, this.restartSets(r));
       return row
         .p(8)
         .rounded(6)
@@ -1422,9 +1513,15 @@ export default class BoardTicket extends View {
       );
   }
 
+  /** The sets a restart of this run approves again (§7.12). @param {import("./ticket.js").Run} r */
+  restartSets(r) {
+    return restartedSets(r, this.detail.data?.permissions?.requests ?? []);
+  }
+
   /**
    * Sends a run action (`POST /v1/runs/:id/<action>`); the footer says what
-   * happened or why the engine refused. Take over and Cancel run ask first.
+   * happened or why the engine refused. Take over, Cancel run and a Restart
+   * that approves permission sets again ask first.
    *
    * @param {import("./ticket.js").Run} r
    * @param {import("./ticket.js").RunAction} action
@@ -1433,7 +1530,7 @@ export default class BoardTicket extends View {
   runAction(r, action, cx, confirmed = false) {
     const key = this.key;
     if (key === null || this.runActing !== null) return;
-    if (asksFirst(action) && !confirmed) {
+    if (asksFirst(action, this.restartSets(r)) && !confirmed) {
       this.runConfirming = action;
       cx.notify();
       return;
