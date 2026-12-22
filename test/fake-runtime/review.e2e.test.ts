@@ -102,6 +102,7 @@ async function setup(review: unknown) {
   let runtime: FakeRuntime | undefined;
   let branchHead = "9e8d7b6";
   const engine = await startEngine({
+    update: false,
     home,
     configDir,
     bind: `127.0.0.1:${port}`,

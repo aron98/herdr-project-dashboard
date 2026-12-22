@@ -19,6 +19,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BOARD_CONTRACT } from "@herdr-board/core";
+import { DEFAULT_RELEASE_SOURCE } from "@herdr-board/engine";
+import { FakeReleaseServer } from "../../../test/fake-release/release-server.ts";
 import { type CliOptions, main } from "../main.ts";
 import { addPulse, formatLayout } from "../mods/layout.ts";
 import { DEFAULT_WINDOW } from "../mods/testing.ts";
@@ -774,11 +776,20 @@ describe("board mods uninstall", () => {
 
 describe("the engine's contract (§4.6)", () => {
   /** `board` reaches an engine whose `/v1/health` says this. */
+  let releases: FakeReleaseServer;
+  beforeEach(() => {
+    releases = new FakeReleaseServer(DEFAULT_RELEASE_SOURCE);
+  });
+  /** `board` reaches an engine whose `/v1/health` says this, and the fake release server. */
   const engine = (health: Record<string, unknown>): CliOptions => ({
     env: { HERDR_APP_HOME: appHome, BOARD_URL: "http://127.0.0.1:7317", BOARD_TOKEN: "t" },
-    fetch: (async (url: string) => {
-      expect(url).toBe("http://127.0.0.1:7317/v1/health");
-      return Response.json({ status: "ok", ...health });
+    releaseKeys: [releases.key.publicKey],
+    fetch: (async (url: string, init?: RequestInit) => {
+      if (url.startsWith("http://127.0.0.1:7317")) {
+        expect(url).toBe("http://127.0.0.1:7317/v1/health");
+        return Response.json({ status: "ok", ...health });
+      }
+      return releases.fetch(url, init);
     }) as unknown as typeof fetch,
   });
   const contractOf = async (contract: number) => {
@@ -790,26 +801,76 @@ describe("the engine's contract (§4.6)", () => {
     }
   };
 
-  test("mods older than the engine serves are refused, saying how to get the engine's", async () => {
+  /** A release `v<version>` on the fake release server whose mods speak `contract`. */
+  const releaseMods = async (version: string, contract: number) => {
+    const dir = join(root, `release-${version}`);
+    await writeSourceMods(dir);
+    for (const name of ["board-pulse", "board-inbox"]) {
+      await writeFile(join(dir, name, "main.js"), `// ${name} of v${version}\n`);
+      await writeFile(
+        join(dir, name, "lib", "contract.js"),
+        `// Generated\nexport const BOARD_CONTRACT = ${contract};\n`,
+      );
+    }
+    const archive = join(root, `board-mods-${version}.tar.gz`);
+    const tar = Bun.spawnSync([
+      "tar",
+      "-czf",
+      archive,
+      "-C",
+      dir,
+      "keys.json",
+      "board-pulse",
+      "board-inbox",
+    ]);
+    expect(tar.exitCode).toBe(0);
+    return releases.release(version, {
+      "board-mods.tar.gz": new Uint8Array(await readFile(archive)),
+    });
+  };
+
+  test("mods older than the engine serves: installs the engine's release mods, verified", async () => {
     await contractOf(1);
+    await releaseMods("0.20.0", 3);
+    const run = await board(
+      ["install", "--from", modsDir],
+      [true],
+      engine({ version: "0.20.0", contract: 3, min_contract: 2 }),
+    );
+    expect(run.err).toEqual([]);
+    expect(run.code).toBe(0);
+    expect(run.out[0]).toContain(
+      `the mods in ${modsDir} (contract 1) are older than the engine at http://127.0.0.1:7317 (version 0.20.0, contract 2–3) serves; installing the mods of v0.20.0 (board-mods.tar.gz) instead`,
+    );
+    expect(run.out[1]).toBe(`Verified the mods of v0.20.0 from ${releases.source}`);
+    expect(await readFile(join(appHome, "mods", "board-pulse", "main.js"), "utf8")).toBe(
+      "// board-pulse of v0.20.0\n",
+    );
+    expect(releases.requests.map((r) => r.url)).toEqual([
+      `${releases.source}/releases/download/v0.20.0/SHA256SUMS`,
+      `${releases.source}/releases/download/v0.20.0/SHA256SUMS.minisig`,
+      `${releases.source}/releases/download/v0.20.0/board-mods.tar.gz`,
+    ]);
+  });
+
+  test("release mods that don't verify are refused, and nothing is installed", async () => {
+    await contractOf(1);
+    await releaseMods("0.20.0", 3);
+    releases.replace("0.20.0", "board-mods.tar.gz", "tampered");
     const run = await board(
       ["install", "--from", modsDir],
       [true],
       engine({ version: "0.20.0", contract: 3, min_contract: 2 }),
     );
     expect(run.code).toBe(1);
-    expect(run.err[0]).toContain(
-      `the mods in ${modsDir} (contract 1) are older than the engine at http://127.0.0.1:7317 (version 0.20.0, contract 2–3) serves`,
-    );
-    // No download by hand: until M13.3, a checkout of the engine's version (D132).
+    expect(run.err[0]).toContain("the mods of v0.20.0 from");
+    expect(run.err[0]).toContain("were refused (checksum)");
     expect(run.err[0]).toContain("run board mods install from a checkout of v0.20.0");
-    expect(run.err[0]).not.toContain("board-mods.tar.gz");
-    // Nothing was installed.
     expect(existsSync(join(appHome, "mods", "board-pulse"))).toBe(false);
     expect(calls).toEqual([]);
   });
 
-  test("an engine older than the mods: says to update it", async () => {
+  test("an engine older than the mods without a release: says to update it", async () => {
     await contractOf(4);
     const run = await board(
       ["--json", "install", "--from", modsDir],
@@ -819,9 +880,40 @@ describe("the engine's contract (§4.6)", () => {
     expect(run.code).toBe(1);
     const out = JSON.parse(run.out[0] as string);
     expect(out.problems[0]).toContain("is older than the mods");
+    expect(out.problems[0]).toContain(`there is no release v0.13.0 at ${DEFAULT_RELEASE_SOURCE}`);
     expect(out.problems[0]).toContain("board engine update");
-    expect(out.problems[0]).toContain("until then, start a newer board-engine");
     expect(out.problems[0]).toContain("from a checkout of v0.13.0");
+  });
+
+  test("release mods of yet another contract are refused", async () => {
+    await contractOf(1);
+    await releaseMods("0.20.0", 1);
+    const run = await board(
+      ["install", "--from", modsDir],
+      [true],
+      engine({ version: "0.20.0", contract: 3, min_contract: 2 }),
+    );
+    expect(run.code).toBe(1);
+    expect(run.err[0]).toContain("the mods of v0.20.0 speak contract 1");
+    expect(existsSync(join(appHome, "mods", "board-pulse"))).toBe(false);
+  });
+
+  test("takes releases from [update] source in config.toml", async () => {
+    releases = new FakeReleaseServer("https://mirror.test/board", releases.key);
+    await mkdir(configDir, { recursive: true });
+    await writeFile(
+      join(configDir, "config.toml"),
+      '[update]\nsource = "https://mirror.test/board"\n',
+    );
+    await contractOf(1);
+    await releaseMods("0.20.0", 3);
+    const run = await board(
+      ["install", "--from", modsDir],
+      [true],
+      engine({ version: "0.20.0", contract: 3, min_contract: 2 }),
+    );
+    expect(run.code).toBe(0);
+    expect(run.out[1]).toBe("Verified the mods of v0.20.0 from https://mirror.test/board");
   });
 
   test("this checkout's mods speak this source's contract", async () => {

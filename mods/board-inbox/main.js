@@ -58,6 +58,7 @@ import {
   runActionForKey,
   runActionKey,
   tone,
+  updateDetails,
   why,
 } from "./inbox.js";
 import { findRun, goToAgent, runsPath } from "./lib/board-agent.js";
@@ -176,6 +177,8 @@ export default class BoardInbox extends View {
   open(item) {
     this.message = null;
     const opened = openProps(item);
+    // An update item shows its details under its line (below) instead.
+    if (opened === null && updateDetails(item) !== null) return;
     if (opened === null) {
       this.message = `${subject(item)} opens with the board; there is no ticket to show.`;
       return;
@@ -368,7 +371,9 @@ export default class BoardInbox extends View {
                   items.flatMap((item, i) =>
                     i === this.selected && inboxRunActions(item).length > 0
                       ? [this.line(t, item, i), this.runActions(t, item)]
-                      : [this.line(t, item, i)],
+                      : i === this.selected && updateDetails(item) !== null
+                        ? [this.line(t, item, i), this.details(t, item)]
+                        : [this.line(t, item, i)],
                   ),
                 ),
       )
@@ -547,6 +552,24 @@ export default class BoardInbox extends View {
               .child("×")
           : div().w(18).flex_none(),
       );
+  }
+
+  /**
+   * An update item's details under the selected line (§3.1).
+   *
+   * @param {any} t
+   * @param {InboxEntry} item
+   */
+  details(t, item) {
+    return div()
+      .id(`details-${item.id}`)
+      .flex_none()
+      .pl(32)
+      .pr(6)
+      .pb(4)
+      .text_size(12)
+      .text_color(t.muted)
+      .child(updateDetails(item) ?? "");
   }
 
   /**

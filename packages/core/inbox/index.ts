@@ -46,6 +46,7 @@ import {
   type InboxKind,
   type InboxNotice,
   TOAST_INBOX_KINDS,
+  type UpdateInboxKind,
 } from "../model/inbox.ts";
 import { isLaterRun } from "../model/latest-run.ts";
 import type { Review } from "../model/review.ts";
@@ -102,6 +103,11 @@ export interface InboxInput {
   notices?: readonly InboxNotice[] | undefined;
   /** Dismissals from `runtime/inbox.json`. */
   dismissed?: readonly InboxDismissal[] | undefined;
+  /**
+   * The engine's open update items (§4.6), which have no project; the engine
+   * keeps them and their dismissals itself, so these are already open.
+   */
+  updates?: readonly InboxUpdate[] | undefined;
   /** `[inbox.weights]` (§11); kinds left out keep their default weight. */
   weights?: Partial<Record<InboxKind, number | undefined>> | undefined;
   /**
@@ -112,6 +118,15 @@ export interface InboxInput {
   now: Date;
 }
 
+/** An open update item (§4.6), as the engine keeps it. */
+export interface InboxUpdate {
+  id: string;
+  kind: UpdateInboxKind;
+  version: string | null;
+  reason?: string | undefined;
+  since: string;
+}
+
 /** The id of the one `accounts_exhausted` item, so it toasts once while open (§3.2). */
 export const ACCOUNTS_EXHAUSTED_ITEM = "accounts_exhausted";
 
@@ -120,6 +135,28 @@ interface Candidate {
   item: Omit<InboxItem, "rank">;
   unblock: number;
   since: number;
+}
+
+/** What the engine's own update items (§4.6) are about: they have no project. */
+export const ENGINE_SUBJECT = "board-engine";
+
+/** What the pool's `accounts_exhausted` item is about (§7.11). */
+export const ACCOUNTS_SUBJECT = "accounts";
+
+/**
+ * What an item is about, as every client names it: the ticket's key, else
+ * the project's draft or planning run, else the engine (its update items).
+ * The web board and the mods, which can't import this module, have the same.
+ */
+export function inboxSubject(
+  item: Pick<InboxItem, "kind" | "project" | "ticket" | "draft" | "run">,
+): string {
+  if (item.ticket !== null) return item.ticket;
+  if (item.kind === "accounts_exhausted") return ACCOUNTS_SUBJECT;
+  if (item.project === null) return ENGINE_SUBJECT;
+  if (item.draft != null) return `${item.project} draft`;
+  if (item.run != null) return `${item.project} planning`;
+  return item.project;
 }
 
 /** The weight of each kind: the defaults with `[inbox.weights]` on top (§11). */
@@ -169,6 +206,22 @@ function candidates(input: InboxInput): Candidate[] {
     for (const c of projectCandidates(project, notices, input.now)) {
       if (!byId.has(c.item.id)) byId.set(c.item.id, c);
     }
+  }
+  for (const update of input.updates ?? []) {
+    if (byId.has(update.id)) continue;
+    byId.set(update.id, {
+      item: {
+        id: update.id,
+        kind: update.kind,
+        project: null,
+        ticket: null,
+        version: update.version,
+        ...(update.reason !== undefined && { reason: update.reason }),
+        since: update.since,
+      },
+      unblock: 0,
+      since: Date.parse(update.since),
+    });
   }
   const exhausted = accountsExhausted(input.accountWaits ?? []);
   if (exhausted) byId.set(exhausted.item.id, exhausted);

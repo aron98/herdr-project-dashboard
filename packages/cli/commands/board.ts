@@ -9,12 +9,14 @@ import {
   BUILTIN_PROFILES,
   CONFIG_DEFAULTS,
   type Health,
+  inboxSubject,
   loadWorkflow,
   type Project,
   permissionRequests,
   type Ticket,
   type Workflow,
 } from "@herdr-board/core";
+import type { InboxEntry } from "@herdr-board/engine";
 import { loadGlobalConfig } from "@herdr-board/engine/main";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
@@ -86,18 +88,6 @@ interface TicketRow {
   type: string;
   priority?: number;
   title: string;
-}
-
-interface InboxEntry {
-  id: string;
-  kind: string;
-  /** `null` for the pool's `accounts_exhausted` item (§11). */
-  project: string | null;
-  ticket: string | null;
-  rank: number;
-  title: string | null;
-  reason?: string;
-  dismissible?: boolean;
 }
 
 export async function projectCommand(
@@ -371,10 +361,11 @@ export async function inboxCommand(argv: readonly string[], context: CliContext)
   const result = await client.get<{ items: InboxEntry[] }>(
     `/v1/inbox${project === undefined ? "" : `?project=${encodeURIComponent(project)}`}`,
   );
+  // An item without a title (an update, a planning run) says why it is here.
   const rows = result.items.map((i) => [
     i.kind,
-    i.ticket ?? i.project ?? "",
-    i.title ?? i.reason ?? "",
+    inboxSubject(i),
+    (i.title ?? i.reason ?? "").replace(/\s+/g, " ").trim(),
     i.id,
   ]);
   print(

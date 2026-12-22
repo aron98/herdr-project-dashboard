@@ -480,6 +480,50 @@ describe("inbox kinds", () => {
   });
 });
 
+describe("update items (§4.6)", () => {
+  const update = {
+    id: "update_failed:v0.14.0:checksum",
+    kind: "update_failed" as const,
+    version: "0.14.0",
+    reason: "v0.14.0 was refused (checksum)",
+    since: T0,
+  };
+
+  test("have no project or ticket, and rank by their kind", () => {
+    const items = inbox([project({ tickets: [ticket("DASH-1", "backlog")] })], {
+      updates: [
+        update,
+        { id: "update_available:v0.14.0", kind: "update_available", version: "0.14.0", since: T0 },
+      ],
+    });
+    expect(items.map((i) => [i.kind, i.project, i.ticket, i.version, i.rank])).toEqual([
+      ["update_failed", null, null, "0.14.0", 30],
+      ["update_available", null, null, "0.14.0", 10],
+    ]);
+    expect(items[0]?.reason).toBe("v0.14.0 was refused (checksum)");
+  });
+
+  test("can be dismissed, and are toasted when they fail", () => {
+    const items = inbox([], { updates: [update] });
+    expect(dismissInboxItem(items, [], update.id, NOW).ok).toBe(true);
+    expect(newToastItems([], items).map((i) => i.id)).toEqual([update.id]);
+  });
+
+  test("an item of a project must name it, and an update item must not", () => {
+    const base = { id: "x", ticket: null, since: T0, rank: 1 };
+    expect(InboxItemSchema.safeParse({ ...base, kind: "update_done", project: null }).success).toBe(
+      true,
+    );
+    expect(
+      InboxItemSchema.safeParse({ ...base, kind: "update_done", project: "dash" }).success,
+    ).toBe(false);
+    expect(
+      InboxItemSchema.safeParse({ ...base, kind: "agent_blocked", project: null, run: "r_1" })
+        .success,
+    ).toBe(false);
+  });
+});
+
 describe("ranking (§11)", () => {
   test("kind weight first, then unblock count, then age", () => {
     // DASH-1 blocks DASH-2 and DASH-3, DASH-4 blocks DASH-5.

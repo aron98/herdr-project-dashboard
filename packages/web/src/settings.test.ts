@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Health } from "@herdr-board/core";
+import type { Health, UpdateHealth } from "@herdr-board/core";
 import { healthView, type NodeAnswer, nodeRows, when } from "./settings.ts";
 
 const NOW = new Date(2026, 11, 3, 12, 0);
@@ -39,6 +39,7 @@ describe("healthView", () => {
       version: "0.11.0",
       since: "08:05 today",
       nodes: "Nodes last checked 11:59 today.",
+      updates: null,
       problems: [],
     });
   });
@@ -69,6 +70,43 @@ describe("healthView", () => {
       "config.toml: not TOML",
       "Node gpu-box: machine gpu-box is unreachable",
     ]);
+  });
+
+  test("the update state in words (§4.6)", () => {
+    const updates = (update: Partial<UpdateHealth>) =>
+      healthView(
+        health({
+          update: {
+            channel: "stable",
+            can_switch: true,
+            state: "idle",
+            available: null,
+            previous: null,
+            failed: [],
+            last: null,
+            ...update,
+          },
+        }),
+        NOW,
+      ).updates;
+    expect(updates({})).toBe("No newer release known (channel stable)");
+    expect(updates({ channel: "off", available: "0.14.0" })).toBe(
+      "0.14.0 is available (channel off)",
+    );
+    expect(updates({ available: "0.14.0", failed: ["0.14.0"] })).toBe(
+      "The update to 0.14.0 failed (channel stable)",
+    );
+    expect(updates({ available: "0.14.0", state: "ready" })).toBe(
+      "0.14.0 is downloaded and verified (channel stable)",
+    );
+    const last = {
+      result: "updated" as const,
+      from: "0.13.0",
+      to: "0.14.0",
+      at: new Date(2026, 11, 3, 8, 5).toISOString(),
+      reason: null,
+    };
+    expect(updates({ last })).toBe("Updated to 0.14.0 08:05 today (channel stable)");
   });
 
   test("nodes not checked yet", () => {

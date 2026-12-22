@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BOARD_CONTRACT, BOARD_MIN_CONTRACT, type Health, type InboxFile } from "@herdr-board/core";
+import {
+  BOARD_CONTRACT,
+  BOARD_MIN_CONTRACT,
+  CONTRACT_HEADER,
+  type Health,
+  type InboxFile,
+} from "@herdr-board/core";
+import { FakeReleaseServer } from "../../test/fake-release/release-server.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { CONTENT_SECURITY_POLICY } from "./api/web.ts";
@@ -344,7 +351,9 @@ describe("main", () => {
     } finally {
       console.log = log;
     }
-    expect(logged).toEqual([`${ENGINE_VERSION} contract ${BOARD_MIN_CONTRACT}-${BOARD_CONTRACT}`]);
+    expect(logged).toEqual([
+      `${ENGINE_VERSION} contract ${BOARD_MIN_CONTRACT}-${BOARD_CONTRACT} data-format ${DATA_FORMAT}`,
+    ]);
   });
 
   test("a hang-up (SIGHUP, as hc kill sends) stops the engine and commits what is pending", async () => {
@@ -386,6 +395,117 @@ describe("main", () => {
     expect(Number(await commits())).toBeGreaterThan(Number(before));
     expect(await git(dataDir, ["status", "--porcelain"])).toBe("");
     expect(await git(dataDir, ["ls-files", "projects/dash/tickets"])).toContain(`${id}.md`);
+  });
+
+  test("a stalled update download doesn't keep a stop from committing what is pending", async () => {
+    const { home: h, configDir } = await home();
+    const releases = new FakeReleaseServer();
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"\ncommit_interval = "1h"\n[update]\nchannel = "stable"\nsource = "${releases.source}"\n`,
+    );
+    await cp(FIXTURE, join(h, "data"), { recursive: true });
+    releases.release("99.0.0", { "board-engine-linux-x64": "never sent" });
+    let reached = () => {};
+    const stalled = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const engine = await startEngine(
+      withFake({
+        home: h,
+        configDir,
+        bind: "127.0.0.1:0",
+        update: {
+          canSwitch: { ok: true },
+          platform: "linux-x64",
+          keys: [releases.key.publicKey],
+          firstCheckMs: 1,
+          fetch: async (url, init) => {
+            if (!url.includes("/download/v99.0.0/")) return releases.fetch(url, init);
+            reached();
+            return new Response(new ReadableStream({}));
+          },
+        },
+      }).options,
+    );
+    await stalled;
+    const dataDir = join(h, "data");
+    await writeFile(join(dataDir, "projects/dash/notes.md"), "pending\n");
+    const stopped = engine.stop().then(() => "stopped");
+    expect(await Promise.race([stopped, Bun.sleep(3000).then(() => "still waiting")])).toBe(
+      "stopped",
+    );
+    expect(await git(dataDir, ["status", "--porcelain"])).toBe("");
+  });
+
+  test("a stalled update check holds up no dismissal, status read, settings write or stop", async () => {
+    const { home: h, configDir } = await home();
+    await writeFile(
+      join(configDir, "config.toml"),
+      'data_dir = "~/data"\n[update]\nsource = "https://releases.test/board"\ninterval = "30d"\n',
+    );
+    // An item from an earlier check, still open.
+    const stateFile = join(h, "update.json");
+    const item = {
+      id: "update_available:v99.0.0",
+      kind: "update_available",
+      version: "99.0.0",
+      reason: "v99.0.0 is available",
+      since: "2026-12-01T08:00:00Z",
+    };
+    await writeFile(stateFile, JSON.stringify({ failed: [], items: [item] }));
+    let reached = () => {};
+    const stalled = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const engine = await start({
+      home: h,
+      configDir,
+      bind: "127.0.0.1:0",
+      update: {
+        // As every installed engine until M13.4.
+        canSwitch: { ok: false, reason: "no switch yet" },
+        stateFile,
+        firstCheckMs: 1,
+        fetch: async () => {
+          reached();
+          return new Response(new ReadableStream({}));
+        },
+      },
+    });
+    await stalled;
+    const token = (await readFile(join(configDir, "token"), "utf8")).trim();
+    // Each must answer long before the check's deadline or the idle timeout.
+    const call = async (method: string, path: string, body?: unknown) => {
+      const response = await fetch(new URL(path, engine.server.url), {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          [CONTRACT_HEADER]: String(BOARD_CONTRACT),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(3000),
+      });
+      expect([path, response.status]).toEqual([path, 200]);
+      return (await response.json()) as Record<string, unknown>;
+    };
+    const items = async () =>
+      ((await call("GET", "/v1/inbox")).items as { id: string }[]).map((i) => i.id);
+
+    expect(await items()).toContain(item.id);
+    await call("POST", `/v1/inbox/${encodeURIComponent(item.id)}/dismiss`);
+    expect(await items()).not.toContain(item.id);
+    expect(JSON.parse(await readFile(stateFile, "utf8")).items[0].dismissed_at).toBeString();
+    expect((await call("GET", "/v1/health")).update).toMatchObject({ state: "checking" });
+    expect((await call("GET", "/v1/engine/update")).checked_at).toBeNull();
+    const { version } = await call("GET", "/v1/settings");
+    await call("PATCH", "/v1/settings", { version, patch: { update: { interval: "2h" } } });
+    expect(engine.updater?.nextCheckInMs()).toBeLessThanOrEqual(2 * 3_600_000);
+    const stopped = engine.stop().then(() => "stopped");
+    expect(await Promise.race([stopped, Bun.sleep(3000).then(() => "still waiting")])).toBe(
+      "stopped",
+    );
   });
 
   test("an unknown argument exits with 2", async () => {

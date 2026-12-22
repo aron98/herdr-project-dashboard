@@ -480,6 +480,13 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     const id = params.id as string;
     const at = now();
     let dismissedAt = at.toISOString();
+    // The engine's update items keep their dismissals with them (§4.6).
+    const updater = context.updater;
+    if (updater?.has(id)) {
+      const dismissed = await updater.dismiss(id, at);
+      if (dismissed === undefined) throw notFound(`no open inbox item ${id}`, { id });
+      return json({ id, dismissed_at: dismissed });
+    }
     // The dismissal and the pruning it allows are one write, so open views
     // get one `inbox` change (§13.1).
     await store.updateInbox(async (current) => {

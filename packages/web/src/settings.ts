@@ -51,7 +51,33 @@ export interface HealthView {
   since: string;
   /** What the engine knows about the nodes' reachability. */
   nodes: string;
+  /** The update state (§4.6), or null when the engine doesn't report one. */
+  updates: string | null;
   problems: string[];
+}
+
+/** The engine's update state in words (§4.6): what waits or failed, and the channel. */
+export function updateText(update: NonNullable<Health["update"]>, now: Date): string {
+  const { available, last } = update;
+  const channel = `channel ${update.channel}`;
+  if (update.state === "switching") return `Switching to a new version (${channel})`;
+  if (available !== null && update.failed.includes(available)) {
+    return `The update to ${available} failed (${channel})`;
+  }
+  if (available !== null && update.state === "blocked") {
+    return `${available} waits for the workers' board (${channel})`;
+  }
+  if (available !== null && update.state === "ready") {
+    return `${available} is downloaded and verified (${channel})`;
+  }
+  if (available !== null) return `${available} is available (${channel})`;
+  if (last?.result === "rolled_back") {
+    return `The update to ${last.to} was rolled back ${when(last.at, now)} (${channel})`;
+  }
+  if (last?.result === "updated") {
+    return `Updated to ${last.to} ${when(last.at, now)} (${channel})`;
+  }
+  return `No newer release known (${channel})`;
 }
 
 export function healthView(health: Health, now: Date): HealthView {
@@ -80,6 +106,7 @@ export function healthView(health: Health, now: Date): HealthView {
       health.node_reachability === "unknown" || health.nodes_checked_at === null
         ? "The nodes haven't been checked yet."
         : `Nodes last checked ${when(health.nodes_checked_at, now)}.`,
+    updates: health.update ? updateText(health.update, now) : null,
     problems,
   };
 }

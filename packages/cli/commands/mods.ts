@@ -11,10 +11,12 @@ import {
   describeContractRange,
   healthContract,
 } from "@herdr-board/core";
-import { expandHome } from "@herdr-board/engine/main";
+import { DEFAULT_RELEASE_SOURCE, PINNED_KEYS } from "@herdr-board/engine";
+import { expandHome, loadGlobalConfig } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { EngineClient } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { downloadReleaseMods, MODS_ASSET, ReleaseModsError } from "../mods/download.ts";
 import { type HerdrApp, installMods, type ModsOptions, uninstallMods } from "../mods/install.ts";
 
 export const MODS_USAGE = `Usage: board mods install | uninstall [options]
@@ -34,7 +36,9 @@ Options:
   --app-home <dir>   The Herdr app's home (default: HERDR_APP_HOME, else
                      ~/.config/herdr-app)
   --from <dir>       Install the mods from this folder (default: this
-                     checkout's mods/)
+                     checkout's mods/). When they don't match the engine's
+                     contract, install downloads the mods of the engine's
+                     release (board-mods.tar.gz) and verifies its signature
   --no-check         Don't run herdr-app check on each mod
   --json             Print the outcome as JSON`;
 
@@ -120,16 +124,26 @@ export async function modsCommand(argv: readonly string[], context: CliContext):
     ...(layout !== undefined && { layout }),
     ...(context.cloneWaitMs !== undefined && { cloneWaitMs: context.cloneWaitMs }),
   };
+  let cleanup: (() => Promise<void>) | undefined;
   if (sub === "install") {
-    const refusal = await contractRefusal(options.modsDir, context);
-    if (refusal !== undefined) {
+    const matching = await matchingMods(options.modsDir, context, options.log);
+    if (typeof matching === "string") {
       if (context.json) {
-        context.out(JSON.stringify({ app_home: appHome, log: [], problems: [refusal] }));
-      } else context.err(refusal);
+        context.out(JSON.stringify({ app_home: appHome, log: lines, problems: [matching] }));
+      } else context.err(matching);
       return 1;
     }
+    if (matching) {
+      options.modsDir = matching.modsDir;
+      cleanup = matching.cleanup;
+    }
   }
-  const result = sub === "install" ? await installMods(options) : await uninstallMods(options);
+  let result: Awaited<ReturnType<typeof installMods>>;
+  try {
+    result = sub === "install" ? await installMods(options) : await uninstallMods(options);
+  } finally {
+    await cleanup?.();
+  }
   if (context.json) {
     context.out(JSON.stringify({ app_home: appHome, log: lines, problems: result.problems }));
   }
@@ -152,12 +166,18 @@ export async function modsContract(modsDir: string): Promise<number> {
 }
 
 /**
- * Why the mods in `modsDir` shouldn't be installed, if the engine this
- * machine uses doesn't serve their contract (§4.6): it says which side is
- * older and how to get matching mods. An engine that can't be asked (not
- * set up, not running) doesn't hold the install back.
+ * The mods to install when those in `modsDir` don't match the engine this
+ * machine uses (§4.6): the mods of the engine's release, downloaded and
+ * verified (`board-mods.tar.gz`). `undefined` when `modsDir` matches, or no
+ * engine can be asked (not set up, not running), which doesn't hold the
+ * install back; a string when no matching mods can be had, saying which
+ * side is older and what to do.
  */
-async function contractRefusal(modsDir: string, context: CliContext): Promise<string | undefined> {
+async function matchingMods(
+  modsDir: string,
+  context: CliContext,
+  log: (line: string) => void,
+): Promise<{ modsDir: string; cleanup: () => Promise<void> } | string | undefined> {
   let health: { version: string; contract?: number; min_contract?: number };
   let url: string;
   try {
@@ -172,10 +192,37 @@ async function contractRefusal(modsDir: string, context: CliContext): Promise<st
   const skew = contractSkew(mods, range);
   if (skew === undefined) return undefined;
   const engine = `the engine at ${url} (version ${health.version}, contract ${describeContractRange(range)})`;
-  // Until M13.3 adds the verified download of a release's mods, a checkout
-  // of the engine's version is where matching mods come from (D132).
-  const matching = `run board mods install from a checkout of v${health.version}`;
-  return skew === "client_old"
-    ? `the mods in ${modsDir} (contract ${mods}) are older than ${engine} serves; update the checkout: ${matching}`
-    : `${engine} is older than the mods in ${modsDir} (contract ${mods}); update the engine (board engine update, from M13.3; until then, start a newer board-engine), or ${matching}`;
+  const mismatch =
+    skew === "client_old"
+      ? `the mods in ${modsDir} (contract ${mods}) are older than ${engine} serves`
+      : `${engine} is older than the mods in ${modsDir} (contract ${mods})`;
+  log(`${mismatch}; installing the mods of v${health.version} (${MODS_ASSET}) instead`);
+  let source = DEFAULT_RELEASE_SOURCE;
+  try {
+    source = (await loadGlobalConfig(context.configDir)).update?.source ?? source;
+  } catch {
+    // An invalid config.toml here doesn't decide where releases come from.
+  }
+  try {
+    const release = await downloadReleaseMods({
+      version: health.version,
+      source,
+      keys: context.releaseKeys ?? PINNED_KEYS,
+      fetch: context.fetch ?? ((input, init) => fetch(input, init)),
+    });
+    const downloaded = await modsContract(release.modsDir);
+    if (contractSkew(downloaded, range) !== undefined) {
+      await release.cleanup();
+      return `${mismatch}, and the mods of v${health.version} speak contract ${downloaded}`;
+    }
+    log(`Verified the mods of v${health.version} from ${source}`);
+    return release;
+  } catch (error) {
+    if (!(error instanceof ReleaseModsError)) throw error;
+    const instead =
+      skew === "client_old"
+        ? `run board mods install from a checkout of v${health.version}`
+        : `update the engine (board engine update), or run board mods install from a checkout of v${health.version}`;
+    return `${mismatch}; ${error.message}. Instead, ${instead}`;
+  }
 }

@@ -117,7 +117,7 @@ test("a new item shows a toast and the tab title counts the inbox", async ({ pag
   // (for example a ticket in `human_review`), whose toasts would crowd this one.
   await page.route("**/v1/inbox", async (route) => {
     const response = await route.fetch();
-    const body = (await response.json()) as { items: { project: string }[] };
+    const body = (await response.json()) as { items: { project: string | null }[] };
     await route.fulfill({
       response,
       json: { ...body, items: body.items.filter((item) => item.project === slug) },

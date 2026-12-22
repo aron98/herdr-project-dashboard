@@ -39,8 +39,16 @@ import type { NodeRuntime } from "./runtime/types.ts";
 import { Scheduler } from "./schedule/scheduler.ts";
 import { GlobalSettings } from "./settings/global.ts";
 import { isNotFound } from "./store/keys.ts";
+import { DATA_FORMAT } from "./store/migrate.ts";
 import { Store, type StoreOptions } from "./store/store.ts";
 import { SyncService, type SyncServiceOptions } from "./sync/service.ts";
+import { PINNED_KEYS } from "./update/keys.ts";
+import {
+  defaultUpdateStateFile,
+  switchAbility,
+  UpdateService,
+  type UpdateServiceOptions,
+} from "./update/service.ts";
 import { pruneStoredInbox } from "./views/inbox.ts";
 import { embeddedWebBundle } from "./web-bundle.ts" with { type: "macro" };
 
@@ -120,6 +128,26 @@ export interface EngineOptions {
   pullRequestInterval?: number;
   /** Issue sync timings, for tests (the gap between creates, the first retry). */
   sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs">;
+  /**
+   * The update check (§4.6), for tests: a fake release server's `fetch`,
+   * test keys, whether the engine may switch, the first check's delay.
+   * `false` starts no checks.
+   */
+  update?:
+    | false
+    | Partial<
+        Pick<
+          UpdateServiceOptions,
+          | "fetch"
+          | "keys"
+          | "canSwitch"
+          | "platform"
+          | "firstCheckMs"
+          | "binDir"
+          | "stateFile"
+          | "runVersion"
+        >
+      >;
 }
 
 export interface Engine {
@@ -136,6 +164,8 @@ export interface Engine {
   pullRequests: PullRequestFollower;
   /** The issue sync (§14). */
   sync: SyncService;
+  /** The update check (§4.6); absent when the options turned it off. */
+  updater?: UpdateService | undefined;
   stop(): Promise<void>;
 }
 
@@ -166,6 +196,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
   });
   let nodes: NodesService | undefined;
   let settings: GlobalSettings | undefined;
+  let updater: UpdateService | undefined;
   const scheduler = new Scheduler({ store, now });
   try {
     // Workflows changed while the engine was stopped (§6.4), then notices
@@ -200,6 +231,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       topology,
       nodes,
       running: global,
+      // A changed `[update] interval` moves the next check at once (§12.5).
+      onApplied: () => updater?.configChanged(),
       watch: options.store?.watch ?? true,
       ...(options.store?.watchDebounce !== undefined
         ? { watchDebounce: options.store.watchDebounce }
@@ -215,6 +248,34 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     await github.state();
     // The issue sync (§14): links a project to a repository's issues.
     const sync = new SyncService({ store, github, now, ...options.sync });
+    // The update check (§4.6): `[update]` as config.toml has it now.
+    if (options.update !== false) {
+      const binDir = options.update?.binDir ?? join(home, ".local", "bin");
+      updater = await UpdateService.open({
+        version: ENGINE_VERSION,
+        config: () => store.global?.update,
+        canSwitch:
+          options.update?.canSwitch ??
+          switchAbility({
+            version: ENGINE_VERSION,
+            env: process.env,
+            execPath: process.execPath,
+            binDir,
+          }),
+        binDir,
+        stateFile: options.update?.stateFile ?? defaultUpdateStateFile(home),
+        keys: options.update?.keys ?? PINNED_KEYS,
+        // Update items have no project; open views reload the inbox (§13.1).
+        onItemsChanged: () => store.changes.record({ kind: "inbox" }),
+        ...(options.onWarning ? { log: options.onWarning } : {}),
+        ...(options.update?.fetch ? { fetch: options.update.fetch } : {}),
+        ...(options.update?.platform ? { platform: options.update.platform } : {}),
+        ...(options.update?.firstCheckMs !== undefined
+          ? { firstCheckMs: options.update.firstCheckMs }
+          : {}),
+        ...(options.update?.runVersion ? { runVersion: options.update.runVersion } : {}),
+      });
+    }
     let url: URL | undefined;
     const dispatcher = new Dispatcher({
       github,
@@ -276,6 +337,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       github,
       pullRequests,
       sync,
+      updater,
       web: WEB_BUNDLE,
       ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
@@ -283,6 +345,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     url = server.url;
     // Only once the server is up: a refused bind starts no checks.
     nodes.start(options.nodeCheckInterval);
+    // The first check a minute after the engine listens, then every interval (§4.6).
+    updater?.start();
     // Projects that run unsandboxed while sets are configured (§7.12).
     const warn = options.onWarning ?? ((message: string) => console.warn(message));
     for (const warning of store.permissionWarnings()) warn(`warning: ${warning.message}`);
@@ -310,8 +374,10 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       scheduler,
       tracker,
       pullRequests,
+      updater,
       sync,
       stop: async () => {
+        await updater?.stop();
         await sync.stop();
         await scheduler.stop();
         await dispatcher.stop();
@@ -324,6 +390,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       },
     };
   } catch (error) {
+    await updater?.stop();
     nodes?.stop();
     await settings?.close();
     await scheduler.stop();
@@ -380,7 +447,7 @@ async function readOptional(path: string): Promise<string | null> {
 export async function main(argv: readonly string[], options: EngineOptions = {}): Promise<number> {
   const [first, ...rest] = argv;
   if (first === "--version" || first === "-v") {
-    console.log(engineVersionLine(ENGINE_VERSION, ENGINE_CONTRACT));
+    console.log(engineVersionLine(ENGINE_VERSION, ENGINE_CONTRACT, DATA_FORMAT));
     return 0;
   }
   if (first === "--help" || first === "-h") {

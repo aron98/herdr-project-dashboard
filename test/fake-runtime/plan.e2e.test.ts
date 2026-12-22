@@ -83,6 +83,7 @@ test("a prompt becomes an accepted epic with stories, tasks and dependencies", a
     exit = resolve;
   });
   const engine = await startEngine({
+    update: false,
     home,
     configDir,
     bind: "127.0.0.1:0",

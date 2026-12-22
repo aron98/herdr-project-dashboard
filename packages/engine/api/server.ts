@@ -27,6 +27,7 @@ import {
   UnknownTicketError,
 } from "../store/store.ts";
 import type { SyncService } from "../sync/service.ts";
+import type { UpdateService } from "../update/service.ts";
 import { accountRoutes } from "./accounts.ts";
 import {
   type AttachLogger,
@@ -85,6 +86,7 @@ import { settingsRoutes } from "./settings.ts";
 import { syncRoutes } from "./sync.ts";
 import { loadTls, TlsError, type TlsPaths } from "./tls.ts";
 import { bearerToken } from "./token.ts";
+import { engineUpdateRoutes } from "./update.ts";
 import { type WebHandler, webHandler, withSecurityHeaders } from "./web.ts";
 import { writeRoutes } from "./write.ts";
 
@@ -137,6 +139,10 @@ export interface ServerOptions {
   pullRequests?: ForgeProblems;
   /** The issue sync (§14); without it, the sync endpoints answer 503. */
   sync?: SyncService;
+  /** Seconds a silent connection stays open, for tests; by default longer than a long poll. */
+  idleTimeoutS?: number;
+  /** The update check (§4.6). */
+  updater?: UpdateService | undefined;
   /**
    * Where attach sessions are logged (§7.10); by default
    * `runtime/attach.jsonl` in the data folder, and standard error.
@@ -225,6 +231,8 @@ export interface ApiContext {
   pullRequests?: ForgeProblems | undefined;
   /** The issue sync (§14): linking, unlinking and its status. */
   sync?: SyncService | undefined;
+  /** The update check (§4.6): `/v1/engine/update`, `/v1/health` and the update items. */
+  updater?: UpdateService | undefined;
 }
 
 /** Forges that wait or fail (§8.5), as `/v1/health` lists them. */
@@ -249,6 +257,7 @@ export function apiRouter(context: ApiContext): Router {
   attachRoutes(router);
   draftRoutes(router, context);
   permissionRoutes(router, context);
+  engineUpdateRoutes(router, context);
   return router;
 }
 
@@ -281,10 +290,10 @@ export function createHandler(
   web?: WebHandler,
   bridge?: BridgeExchange,
   contract: EngineContract = ENGINE_CONTRACT,
-): (request: Request) => Promise<Response> {
+): (request: Request, keepOpen?: () => void) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
-  return async (request) => {
+  return async (request, keepOpen) => {
     let isWeb = false;
     try {
       const url = new URL(request.url);
@@ -308,7 +317,7 @@ export function createHandler(
       if (!isContractExempt(request.method, url.pathname)) checkRequestContract(request, contract);
       const { handler, params, runToken } = matchRoute(own, router, request.method, url.pathname);
       if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
-      return await handler({ request, url, params, caller });
+      return await handler({ request, url, params, caller, keepOpen });
     } catch (error) {
       const known = storeError(error);
       if (known) return errorResponse(known);
@@ -504,6 +513,7 @@ export function startServer(options: ServerOptions): EngineServer {
     contract: options.contract,
     pullRequests: options.pullRequests,
     sync: options.sync,
+    updater: options.updater,
   });
   const handle = createHandler(
     router,
@@ -533,7 +543,7 @@ export function startServer(options: ServerOptions): EngineServer {
     port: address.port,
     ...(tls ? { tls } : {}),
     // Long enough for a long poll; Bun's default of 10 s would cut it off.
-    idleTimeout: Math.max(10, Math.ceil(feed.pollTimeoutMs / 1000) + 10),
+    idleTimeout: options.idleTimeoutS ?? Math.max(10, Math.ceil(feed.pollTimeoutMs / 1000) + 10),
     fetch: (request, server) => {
       // WebSockets authenticate with their first message, not a header, or
       // with the web board's session cookie (§13.2).
@@ -555,7 +565,7 @@ export function startServer(options: ServerOptions): EngineServer {
           if (server.upgrade(request, { data })) return undefined;
         }
       }
-      return handle(request);
+      return handle(request, () => server.timeout(request, 0));
     },
     websocket: sockets,
     error: serverErrorHook(options.onError),

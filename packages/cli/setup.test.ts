@@ -58,6 +58,7 @@ beforeEach(async () => {
     start: async (terminal) => {
       try {
         engine = await startEngine({
+          update: false,
           home,
           configDir,
           runtime: () => runtime,
@@ -400,6 +401,25 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     );
     expect(t.out).toContain("Next, add each worker");
     expect(t.out).toContain("1 step(s) left to do by hand (1 of them failed) (above).");
+  });
+
+  test("the install asks for the update channel; with --yes it asks nothing and the channel is off", async () => {
+    const args = ["--engine", "homelab", "--reach", "tunnel", "--bin", join(home, "no-engine")];
+    // The machine passes install's checks: herdr-core is there, and lingering is on.
+    const fakes = {
+      hc: "exit 0",
+      loginctl: "echo yes",
+      uname: 'if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi',
+    };
+    for (const [name, text] of Object.entries(fakes)) {
+      await writeFile(join(fakeBin, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+    }
+    const asking = await setup(args);
+    expect(asking.asked.at(-1)).toContain("update channel stable");
+    expect(asking.out).not.toContain("Update channel: off");
+    const yes = await setup([...args, "--yes"]);
+    expect(yes.asked).toEqual([]);
+    expect(yes.out).toContain("Update channel: off");
   });
 
   test("key declined: the engine install isn't offered, and is left to do", async () => {

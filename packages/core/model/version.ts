@@ -12,8 +12,14 @@
 /**
  * The contract this source speaks: raised with every change of the API that
  * breaks a client. Changes that only add (a field, an endpoint) keep it.
+ *
+ * 2: inbox items may have no project (the engine's update items, the pool's
+ * `accounts_exhausted`; §11).
  */
-export const BOARD_CONTRACT = 1;
+export const BOARD_CONTRACT = 2;
+
+/** The first contract whose clients take inbox items without a project. */
+export const PROJECTLESS_ITEMS_CONTRACT = 2;
 
 /** The oldest contract an engine built from this source still serves. */
 export const BOARD_MIN_CONTRACT = 1;
@@ -84,9 +90,17 @@ export function versionLine(version: string, contract: number = BOARD_CONTRACT):
   return `${version} contract ${contract}`;
 }
 
-/** What the engine's `--version` prints: `<version> contract <min>-<contract>`. */
-export function engineVersionLine(version: string, range: ContractRange): string {
-  return `${version} contract ${range.min_contract}-${range.contract}`;
+/**
+ * What the engine's `--version` prints: `<version> contract <min>-<contract>`,
+ * then `data-format <n>` when given (§4.6, Trust step 4).
+ */
+export function engineVersionLine(
+  version: string,
+  range: ContractRange,
+  dataFormat?: number,
+): string {
+  const line = `${version} contract ${range.min_contract}-${range.contract}`;
+  return dataFormat === undefined ? line : `${line} data-format ${dataFormat}`;
 }
 
 /**
@@ -115,6 +129,24 @@ export function parseVersionLine(
   const second = match[2] === undefined ? first : Number(match[2]);
   if (second < first) return undefined;
   return { version, contract: second, min_contract: first };
+}
+
+/**
+ * Reads what an engine's `--version` must print for an update to it (§4.6,
+ * Trust step 4): `<version> contract <min>-<contract> data-format <n>`,
+ * every part of it. Unlike {@link parseVersionLine} it assumes nothing for a
+ * part that is missing. Words after these are a later engine's additions.
+ */
+export function parseEngineVersionLine(
+  line: string,
+): { version: string; contract: number; min_contract: number; data_format: number } | undefined {
+  const match = /^(\S+) contract ([1-9]\d*)-([1-9]\d*) data-format ([1-9]\d*)(?:\s.*)?$/.exec(
+    line.trim(),
+  );
+  if (!match) return undefined;
+  const range = { min_contract: Number(match[2]), contract: Number(match[3]) };
+  if (range.contract < range.min_contract) return undefined;
+  return { version: match[1] as string, ...range, data_format: Number(match[4]) };
 }
 
 /**
@@ -158,6 +190,14 @@ export function compareVersions(a: string, b: string): number {
     }
   }
   return 0;
+}
+
+/**
+ * Whether a version has a pre-release part (`0.14.0-rc.1`; not `0.14.0+a-b`,
+ * whose hyphen is build metadata). Engines are never offered one (§4.6).
+ */
+export function isPrerelease(version: string): boolean {
+  return (version.split("+")[0] ?? "").includes("-");
 }
 
 /**

@@ -22,7 +22,17 @@ const item = {
 describe("inbox", () => {
   test("every kind has a default weight (§11)", () => {
     expect(Object.keys(DEFAULT_INBOX_WEIGHTS).sort()).toEqual([...INBOX_KINDS].sort());
-    expect(DISMISSIBLE_INBOX_KINDS).toEqual(["auto_done", "schedule_skipped", "state_removed"]);
+    expect(DISMISSIBLE_INBOX_KINDS).toEqual([
+      "auto_done",
+      "schedule_skipped",
+      "state_removed",
+      "update_available",
+      "update_failed",
+      "update_done",
+    ]);
+    expect(DEFAULT_INBOX_WEIGHTS.update_failed).toBe(30);
+    expect(DEFAULT_INBOX_WEIGHTS.update_available).toBe(10);
+    expect(DEFAULT_INBOX_WEIGHTS.update_done).toBe(1);
     expect(DEFAULT_INBOX_WEIGHTS.state_removed).toBe(70);
     expect(DEFAULT_INBOX_WEIGHTS.integration_failed).toBe(70);
   });
@@ -67,6 +77,7 @@ describe("inbox", () => {
         "pr_blocked",
         "pr_closed",
         "review_exhausted",
+        "update_failed",
       ].sort(),
     );
     for (const kind of TOAST_INBOX_KINDS) expect(INBOX_KINDS.includes(kind)).toBe(true);

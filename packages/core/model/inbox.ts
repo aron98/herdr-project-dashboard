@@ -48,6 +48,9 @@ export const INBOX_KINDS = [
   "triage",
   "schedule_skipped",
   "auto_done",
+  "update_available",
+  "update_failed",
+  "update_done",
   "accounts_exhausted",
 ] as const;
 export const InboxKindSchema = z.enum(INBOX_KINDS);
@@ -71,13 +74,28 @@ export const DEFAULT_INBOX_WEIGHTS: Readonly<Record<InboxKind, number>> = {
   triage: 40,
   schedule_skipped: 10,
   auto_done: 5,
+  update_failed: 30,
+  update_available: 10,
+  update_done: 1,
 };
+
+/**
+ * The engine's own updates (§4.6): items without a ticket or project, shown
+ * in the unfiltered inbox only (§11).
+ */
+export const UPDATE_INBOX_KINDS = ["update_available", "update_failed", "update_done"] as const;
+export type UpdateInboxKind = (typeof UPDATE_INBOX_KINDS)[number];
+
+export function isUpdateInboxKind(kind: InboxKind): kind is UpdateInboxKind {
+  return (UPDATE_INBOX_KINDS as readonly InboxKind[]).includes(kind);
+}
 
 /** Only informational kinds can be dismissed (§3.1). */
 export const DISMISSIBLE_INBOX_KINDS: readonly InboxKind[] = [
   "auto_done",
   "schedule_skipped",
   "state_removed",
+  ...UPDATE_INBOX_KINDS,
 ];
 
 /** New items of these kinds are also shown as a toast; the others are only counted (§3.2, D32). */
@@ -90,13 +108,14 @@ export const TOAST_INBOX_KINDS: readonly InboxKind[] = [
   "pr_closed",
   "accounts_exhausted",
   "pr_blocked",
+  "update_failed",
 ];
 
 export const InboxItemSchema = z
   .strictObject({
     id: z.string().min(1),
     kind: InboxKindSchema,
-    /** `null` only for `accounts_exhausted`, one item for the whole pool (§11). */
+    /** `null` only for the engine's update items (§4.6) and `accounts_exhausted`, one item for the whole pool (§11). */
     project: IdSchema.nullable(),
     /**
      * Absent for items about a project rather than a ticket: a draft, or a
@@ -119,6 +138,8 @@ export const InboxItemSchema = z
     state_category: StateCategorySchema.nullish(),
     draft: z.string().min(1).nullish(),
     schedule: IdSchema.nullish(),
+    /** The release an update item is about (§4.6). */
+    version: z.string().min(1).nullish(),
     /** Why the item is here, such as "node unreachable" (§7.3). */
     reason: z.string().optional(),
     /** For `accounts_exhausted`: the earliest time an account that fits is available again. */
@@ -129,6 +150,16 @@ export const InboxItemSchema = z
     rank: z.number(),
   })
   .superRefine((item, ctx) => {
+    if (isUpdateInboxKind(item.kind)) {
+      if (item.project !== null || item.ticket !== null) {
+        ctx.addIssue({
+          code: "custom",
+          message: `a ${item.kind} item has no project or ticket`,
+          path: ["project"],
+        });
+      }
+      return;
+    }
     if ((item.project === null) !== (item.kind === "accounts_exhausted")) {
       ctx.addIssue({
         code: "custom",

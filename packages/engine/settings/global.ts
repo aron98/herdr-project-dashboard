@@ -112,6 +112,8 @@ export interface GlobalSettingsOptions {
    * names (default 1000): editing it raises no event in the config folder.
    */
   linkPoll?: number;
+  /** Called when changed settings are in use (`store.global`); mustn't wait for anything. */
+  onApplied?: () => void;
   onError?: (error: unknown) => void;
 }
 
@@ -354,6 +356,7 @@ export class GlobalSettings {
     const { store, topology, nodes } = this.options;
     const applied = this.withRunning(config);
     store.setGlobal(applied);
+    this.options.onApplied?.();
     const checking = topology.replace(applied);
     if (nodes && checking.length > 0) nodes.recheck(checking).catch(this.onError);
     await store.writeConfigCopy(this.text, author);

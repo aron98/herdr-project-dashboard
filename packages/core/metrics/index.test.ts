@@ -119,7 +119,13 @@ describe("progress", () => {
 
 describe("⚑ inboxCount", () => {
   test("counts the project's open inbox items only", () => {
-    const inbox = [{ project: "dash" }, { project: "dash" }, { project: "infra" }];
+    // An update item has no project (§4.6): no project's row counts it.
+    const inbox = [
+      { project: "dash" },
+      { project: "dash" },
+      { project: "infra" },
+      { project: null },
+    ];
     expect(inboxCount("dash", inbox)).toBe(2);
     expect(inboxCount("gateway", inbox)).toBe(0);
   });

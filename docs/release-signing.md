@@ -27,7 +27,8 @@ Check that once before the first tag ([below](#before-the-first-tag)).
 
 [`packages/engine/update/keys.ts`](../packages/engine/update/keys.ts) imports
 each file in `keys/` as text, so `bun build --compile` embeds the keys in the
-binaries of any command that imports it (the updater, M13.3); nothing a
+binaries of any command that imports it (the engine's update check and
+`board mods install`); nothing a
 release, a server or the config says can add a key.
 
 The tests check the verifier against a fixture the real minisign 0.11

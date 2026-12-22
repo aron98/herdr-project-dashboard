@@ -402,6 +402,7 @@
  * @property {Partial<Record<Id, Account>>} [accounts]
  * @property {Pool} [pool]
  * @property {Tiers} [tiers]
+ * @property {UpdateConfig} [update]
  */
 
 /**
@@ -414,6 +415,8 @@
  * @property {string} version
  * @property {number} [contract]
  * @property {number} [min_contract]
+ * @property {number} [data_format]
+ * @property {UpdateHealth} [update]
  * @property {DateTime} started_at
  * @property {"unknown" | "checked"} node_reachability
  * @property {DateTime | null} nodes_checked_at
@@ -452,6 +455,7 @@
  * @property {StateCategory | null} [state_category]
  * @property {string | null} [draft]
  * @property {Id | null} [schedule]
+ * @property {string | null} [version]
  * @property {string} [reason]
  * @property {DateTime} [until]
  * @property {Array<AccountWait>} [waiting]
@@ -460,7 +464,7 @@
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "accounts_exhausted"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "update_available" | "update_failed" | "update_done" | "accounts_exhausted"} InboxKind
  */
 
 /**
@@ -1059,6 +1063,24 @@
  */
 
 /**
+ * @typedef {object} UpdateConfig
+ * @property {"stable" | "off"} [channel]
+ * @property {Duration} [interval]
+ * @property {string} [source]
+ */
+
+/**
+ * @typedef {object} UpdateHealth
+ * @property {"stable" | "off"} channel
+ * @property {boolean} can_switch
+ * @property {"idle" | "checking" | "downloading" | "ready" | "blocked" | "switching"} state
+ * @property {string | null} available
+ * @property {string | null} previous
+ * @property {Array<string>} failed
+ * @property {{ result: "updated" | "rolled_back" | "refused"; from: string; to: string; at: DateTime; reason: string | null } | null} last
+ */
+
+/**
  * @typedef {"pass" | "reject"} Verdict
  */
 
@@ -1087,6 +1109,7 @@ function deepFreeze(value) {
 
 export const ACCEPTANCE_CRITERIA_HEADING = "## Acceptance criteria";
 export const ACCOUNTS_EXHAUSTED_ITEM = "accounts_exhausted";
+export const ACCOUNTS_SUBJECT = "accounts";
 export const ACCOUNT_KINDS = deepFreeze([
   "subscription",
   "api"
@@ -1111,7 +1134,7 @@ export const BLOCKING_SEVERITIES = deepFreeze([
   "major"
 ]);
 export const BOARD_CONFIG_DIR = "~/.config/herdr-board";
-export const BOARD_CONTRACT = 1;
+export const BOARD_CONTRACT = 2;
 export const BOARD_HOME_DIR = "~/.herdr-board";
 export const BOARD_MIN_CONTRACT = 1;
 export const BUILTIN_AGENT_PROFILES = deepFreeze({
@@ -1200,6 +1223,10 @@ export const CONFIG_DEFAULTS = deepFreeze({
   "keep_worktrees": "7d",
   "cleanup": {
     "terminals": "at_close"
+  },
+  "update": {
+    "channel": "off",
+    "interval": "6h"
   }
 });
 export const CONTRACT_HEADER = "Board-Contract";
@@ -1240,7 +1267,10 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "draft": 50,
   "triage": 40,
   "schedule_skipped": 10,
-  "auto_done": 5
+  "auto_done": 5,
+  "update_failed": 30,
+  "update_available": 10,
+  "update_done": 1
 });
 export const DEFAULT_PERMISSION_SET = "default";
 export const DEFAULT_PRIORITY = 3;
@@ -1539,7 +1569,10 @@ export const DEFAULT_WORKFLOW = deepFreeze({
 export const DISMISSIBLE_INBOX_KINDS = deepFreeze([
   "auto_done",
   "schedule_skipped",
-  "state_removed"
+  "state_removed",
+  "update_available",
+  "update_failed",
+  "update_done"
 ]);
 export const DURATION_PATTERN = /^[1-9][0-9]*(ms|s|m|h|d|w)$/;
 export const EFFECTS = deepFreeze([
@@ -1549,6 +1582,7 @@ export const EFFECTS = deepFreeze([
   "integrate",
   "cleanup"
 ]);
+export const ENGINE_SUBJECT = "board-engine";
 export const ENGINE_URL_PATTERN = /^https?:\/\/[^/\s?#]+\/*$/;
 export const FINISHED_RUN_STATES = deepFreeze([
   "submitted",
@@ -1630,6 +1664,9 @@ export const INBOX_KINDS = deepFreeze([
   "triage",
   "schedule_skipped",
   "auto_done",
+  "update_available",
+  "update_failed",
+  "update_done",
   "accounts_exhausted"
 ]);
 export const INTEGRATE_MODES = deepFreeze([
@@ -1649,6 +1686,7 @@ export const MERGE_METHODS = deepFreeze([
   "merge",
   "rebase"
 ]);
+export const MIN_UPDATE_INTERVAL = "1h";
 export const MODEL_FAMILY_POLICIES = deepFreeze([
   "any",
   "different"
@@ -1700,6 +1738,7 @@ export const PARENT_TYPES = deepFreeze({
 });
 export const PERMISSION_SET_NAME_PATTERN = /^[a-z0-9-]+$/;
 export const PLAN_TIER = "strong";
+export const PROJECTLESS_ITEMS_CONTRACT = 2;
 export const PROMPT_PLACEHOLDERS = deepFreeze([
   "ticket.key",
   "ticket.title",
@@ -2222,6 +2261,33 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.update_available",
+    "file": "global",
+    "type": "number",
+    "default": 10,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.update_failed",
+    "file": "global",
+    "type": "number",
+    "default": 30,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.update_done",
+    "file": "global",
+    "type": "number",
+    "default": 1,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "inbox.weights.accounts_exhausted",
     "file": "global",
     "type": "number",
@@ -2679,9 +2745,19 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "due",
   "pr_closed",
   "accounts_exhausted",
-  "pr_blocked"
+  "pr_blocked",
+  "update_failed"
 ]);
 export const UNKNOWN_PERMISSION_SET = "unknown permission set";
+export const UPDATE_CHANNELS = deepFreeze([
+  "stable",
+  "off"
+]);
+export const UPDATE_INBOX_KINDS = deepFreeze([
+  "update_available",
+  "update_failed",
+  "update_done"
+]);
 export const VERDICTS = deepFreeze([
   "pass",
   "reject"

@@ -180,7 +180,7 @@ describe("a client outside the engine's range", () => {
     const health = await call("/v1/health", { contract: "1" });
     expect(health.status).toBe(200);
     expect(await health.json()).toMatchObject({ version: "9.1.0", contract: 3, min_contract: 2 });
-    // Exempt from the check: it reaches the router (no route yet, M13.3).
+    // Exempt from the check: it reaches the router.
     const update = await call("/v1/engine/update", { contract: "1" });
     expect((await errorOf(update)).code).not.toBe("contract_mismatch");
     const check = await call("/v1/engine/update/check", { contract: "1", method: "POST" });

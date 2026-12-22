@@ -38,6 +38,7 @@ import type { CliContext } from "../context.ts";
 import { healthSkew, skewMessage } from "../contract.ts";
 import { clientNode, engineInstall } from "./engine-install.ts";
 import { engineMove } from "./engine-move.ts";
+import { engineUpdate } from "./engine-update.ts";
 
 /** The engine terminal's name (§4.5) and the label it is found by. */
 export const ENGINE_TERMINAL_NAME = "board-engine";
@@ -52,6 +53,7 @@ export const ENGINE_USAGE = `Usage: board engine start [--bin <path>]
        board engine status
        board engine install --on <node> [--bin <path>] [--bind <ip:port>] [--url <url>]
        board engine move --to <node> [--bin <path>] [--bind <ip:port>] [--url <url>]
+       board engine update [--check]
 
 start   Runs board-engine as a kept herdr-core terminal named board-engine
         (hc run --keep --bg --no-parent) and waits until it answers.
@@ -63,7 +65,9 @@ install Puts the engine on an always-on node over SSH and makes this
         its options).
 move    Moves the engine and its data folder from this machine to an
         always-on node (board engine move, without --to, lists its
-        options).`;
+        options).
+update  Installs the newest engine release now; --check only says what
+        the engine would do (board engine update --help).`;
 
 const DEFAULT_START_TIMEOUT_MS = 20_000;
 const DEFAULT_START_POLL_MS = 250;
@@ -124,6 +128,7 @@ export async function engineCommand(argv: readonly string[], context: CliContext
   if (sub === "status") return engineStatus(parseArgs(rest, {}), context);
   if (sub === "install") return engineInstall(rest, context);
   if (sub === "move") return engineMove(rest, context);
+  if (sub === "update") return engineUpdate(rest, context);
   throw new UsageError(
     sub === undefined ? ENGINE_USAGE : `unknown command engine ${sub}\n\n${ENGINE_USAGE}`,
   );

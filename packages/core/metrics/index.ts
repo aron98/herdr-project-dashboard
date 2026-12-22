@@ -25,7 +25,7 @@ export interface MetricsRun {
 
 /** The inbox item fields the pulse needs; a full `InboxItem` fits. */
 export interface MetricsInboxItem {
-  /** `null` for an item about the whole pool (`accounts_exhausted`), counted in no project. */
+  /** `null` for an item of no project: the engine's update items (§4.6), the pool's `accounts_exhausted`. */
   project: string | null;
 }
 

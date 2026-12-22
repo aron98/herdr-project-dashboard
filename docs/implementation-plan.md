@@ -74,7 +74,8 @@ herdr-project-dashboard/
 ├── test/
 │   ├── fixtures/             sample data folders
 │   ├── fake-runtime/         a fake node runtime (and `hc` binary) for integration tests
-│   └── fake-github/          a fake of GitHub's API for the board's GitHub App
+│   ├── fake-github/          a fake of GitHub's API for the board's GitHub App
+│   └── fake-release/         a fake release server for the self-update
 └── .github/
     ├── workflows/ci.yml
     └── rulesets/             branch and tag rules as JSON
@@ -475,8 +476,8 @@ five allowed ones.
   `interval`, the check from the latest release's signed `SHA256SUMS` (the
   names the engine uses required, unknown ones ignored), the platform's
   binary verified in a temporary file; `channel = "off"` raises
-  `update_available`; refusals and a frozen source (`stale_release`) raise
-  `update_failed`; `board engine update [--check]`, `GET` and `POST
+  `update_available`; refusals, a frozen source (`stale_release`) and
+  failed checks raise `update_failed` on an engine that can switch; `board engine update [--check]`, `GET` and `POST
   /v1/engine/update` and `POST /v1/engine/update/check`;
   `board engine install --update`.
 - Swap, restart and rollback: the quiet moment, `board-engine.previous`,
@@ -832,7 +833,9 @@ data folder's git, and can be named and reopened.
   no pull request or branch workflow can read it; it is never written to a
   file the workflow uploads. Engines on the `stable` channel install a
   release within one check interval of it being published (spec §4.6), so
-  a release that isn't ready is a draft or a pre-release. A release may add
+  a release that isn't ready is a draft or a pre-release: a tag with a
+  pre-release part (`v0.14.0-rc.1`) is published with `--prerelease`, and
+  engines don't install such a version anyway. A release may add
   assets (engines ignore names they don't use), but one that renames or
   drops an asset engines use (`board-engine-<platform>`, `board-<platform>`,
   `board-mods.tar.gz`) says in its notes that engines must be updated by

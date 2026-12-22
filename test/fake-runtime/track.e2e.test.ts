@@ -115,6 +115,7 @@ interface Running {
 /** Starts the engine on the home folder, with the home's (shared) fake runtime. */
 async function start(h: Home, graceMs = 60_000, port = h.port): Promise<Running> {
   const engine = await startEngine({
+    update: false,
     home: h.home,
     configDir: h.configDir,
     // Agents keep the engine's address (`BOARD_URL`): a restart binds it again.

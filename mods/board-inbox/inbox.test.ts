@@ -10,9 +10,10 @@ import {
   type InboxKind,
 } from "@herdr-board/core";
 import { type EngineServer, Store, startServer } from "@herdr-board/engine";
+import { specInboxGlyphs } from "../../test/docs/inbox-glyphs.test-helpers.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { BoardClient, type ClientIo } from "../shared/board-client.js";
-import { type InboxEntry, inboxToastHook, type Toast } from "../shared/board-toasts.js";
+import { type InboxEntry, inboxToastHook, subject, type Toast } from "../shared/board-toasts.js";
 import {
   age,
   agentRouteWithoutTicket,
@@ -23,10 +24,12 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
+  openProps,
   pendingQuestion,
   runActionForKey,
   runActionKey,
   tone,
+  updateDetails,
   why,
 } from "./inbox.js";
 import {
@@ -49,7 +52,8 @@ function item(kind: InboxKind, extra: Partial<InboxItem> = {}): InboxItem {
 }
 
 describe("a line", () => {
-  test("every kind has its glyph (§3.1)", () => {
+  test("every kind has the glyph of the spec's table (§3.1)", async () => {
+    expect(await specInboxGlyphs()).toMatchObject(GLYPHS);
     expect(Object.keys(GLYPHS).sort()).toEqual([...INBOX_KINDS].sort());
     expect(GLYPHS.human_review).toBe("◐");
     expect(GLYPHS.agent_blocked).toBe("⛔");
@@ -59,7 +63,14 @@ describe("a line", () => {
   test("only the informational kinds can be dismissed", () => {
     const dismissible = INBOX_KINDS.filter(isDismissible);
     expect(dismissible.sort()).toEqual([...DISMISSIBLE_INBOX_KINDS].sort());
-    expect(dismissible.sort()).toEqual(["auto_done", "schedule_skipped", "state_removed"]);
+    expect(dismissible.sort()).toEqual([
+      "auto_done",
+      "schedule_skipped",
+      "state_removed",
+      "update_available",
+      "update_done",
+      "update_failed",
+    ]);
   });
 
   test("its colour says how urgent it is", () => {
@@ -75,6 +86,26 @@ describe("a line", () => {
     expect(why(item("due", { reason: "due 2026-12-03" }))).toBe("due 2026-12-03");
     for (const kind of INBOX_KINDS) expect(why(item(kind))).not.toBe("");
     expect(why(item("human_review"))).toBe("waits for your review");
+  });
+
+  test("an update item's details: its release and the reason (§3.1)", () => {
+    const update = (reason: string | undefined, version: string | null) =>
+      updateDetails({ kind: "update_failed", project: null, version, reason });
+    expect(update("the source doesn't answer", null)).toBe("the source doesn't answer");
+    expect(update("v0.14.0 was refused", "0.14.0")).toBe("v0.14.0 was refused");
+    expect(update(undefined, "0.14.0")).toBe("v0.14.0: an update failed");
+    expect(updateDetails(item("human_review"))).toBeNull();
+  });
+
+  test("an update item has no ticket, agent or run action, and the engine as its subject", () => {
+    for (const kind of ["update_available", "update_failed", "update_done"] as const) {
+      const update = item(kind, { project: null, ticket: null });
+      expect(subject(update as Parameters<typeof subject>[0])).toBe("board-engine");
+      expect(openProps(update)).toBeNull();
+      expect(canGoToAgent(update)).toBe(false);
+      expect(inboxRunActions(update)).toEqual([]);
+      for (const key of ["r", "t", "c"]) expect(runActionForKey(update, key)).toBeNull();
+    }
   });
 
   test("age is short", () => {
