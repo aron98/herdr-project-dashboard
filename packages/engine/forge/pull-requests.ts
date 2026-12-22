@@ -602,6 +602,9 @@ const STEP_TEXT: Record<Step, string> = {
   update: "updating the pull request's branch from its base",
 };
 
+/** The `pr_failed` reason of a step that failed. */
+const failedText = (step: Step, why: string) => `${STEP_TEXT[step]} failed: ${why}`;
+
 /** Why a pull request can't merge as it is (§8.5): failing required checks, or a conflict. */
 interface Blocked {
   reason: "checks" | "conflict";
@@ -812,13 +815,30 @@ export class PullRequestFollower {
         project.slug,
         ticket.key,
         this.options.store.ticket(project.slug, ticket.key)?.status ?? ticket.status,
-        `${STEP_TEXT[step]} failed: ${errorText(error)}`,
+        failedText(step, errorText(error)),
         this.now(),
       );
       return false;
     }
     await this.succeeded(project, ticket, step);
     return true;
+  }
+
+  /**
+   * Whether the ticket's branch update failed last: also before the engine
+   * restarted, which only its `pr_failed` item still tells.
+   */
+  private updateFailed(slug: string, key: string): boolean {
+    return (
+      this.failing.get(`${slug}/${key}`)?.has("update") === true ||
+      (this.options.store.inbox().notices ?? []).some(
+        (n) =>
+          n.kind === "pr_failed" &&
+          n.project === slug &&
+          n.ticket === key &&
+          n.reason?.startsWith(failedText("update", "")),
+      )
+    );
   }
 
   /** The step worked, or is no longer needed: its `pr_failed` item goes unless another step fails. */
@@ -1505,10 +1525,7 @@ export class PullRequestFollower {
     const integrates = (state?.on_enter ?? []).some((e) => e.effect === "integrate");
     // `UNKNOWN`: GitHub is still working it out.
     const settled = pull.merge_state !== "BEHIND" && pull.merge_state !== "UNKNOWN";
-    if (
-      (pull.state !== "open" || settled || !integrates) &&
-      this.failing.get(`${slug}/${key}`)?.has("update")
-    ) {
+    if ((pull.state !== "open" || settled || !integrates) && this.updateFailed(slug, key)) {
       // No longer needed: updated by hand, merged, or the ticket moved on.
       await this.succeeded(project, ticket, "update");
     }

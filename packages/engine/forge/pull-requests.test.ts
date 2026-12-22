@@ -1507,26 +1507,33 @@ describe("a pull request only behind its base (§8.5)", () => {
     expect(updates()).toHaveLength(1);
   });
 
-  test("an update the forge refuses is a pr_failed item, which goes once it isn't needed", async () => {
-    await toBehind();
-    github.installations[0] = {
-      ...github.installations[0],
-      permissions: { ...PERMISSIONS, contents: "read" },
-    } as (typeof github.installations)[0];
-    for (const token of github.tokens) token.permissions = { ...PERMISSIONS, contents: "read" };
-    await poll();
-    expect(items()).toEqual(["pr_failed"]);
-    expect(store.inbox().notices?.[0]?.reason).toContain("updating the pull request's branch");
-    expect(record()?.update).toBeNull();
-    expect(ticket().status).toBe("merging");
+  test.each(["", " after an engine restart"])(
+    "an update the forge refuses is a pr_failed item, which goes once it isn't needed%s",
+    async (restart) => {
+      await toBehind();
+      github.installations[0] = {
+        ...github.installations[0],
+        permissions: { ...PERMISSIONS, contents: "read" },
+      } as (typeof github.installations)[0];
+      for (const token of github.tokens) token.permissions = { ...PERMISSIONS, contents: "read" };
+      await poll();
+      expect(items()).toEqual(["pr_failed"]);
+      expect(store.inbox().notices?.[0]?.reason).toContain("updating the pull request's branch");
+      expect(record()?.update).toBeNull();
+      expect(ticket().status).toBe("merging");
 
-    // Someone updates it on GitHub: anyone's commits, and nothing left to do.
-    mergeInto("board/DASH-1", "main");
-    github.setChecks(REPO, 1, "PENDING");
-    await poll();
-    expect(items()).toEqual([]);
-    expect(record()?.own_heads ?? []).toEqual([]);
-  });
+      if (restart !== "") {
+        await follower.stop();
+        follower = new PullRequestFollower({ store, runtime, github: app, now: () => clock });
+      }
+      // Someone updates it on GitHub: anyone's commits, and nothing left to do.
+      mergeInto("board/DASH-1", "main");
+      github.setChecks(REPO, 1, "PENDING");
+      await poll();
+      expect(items()).toEqual([]);
+      expect(record()?.own_heads ?? []).toEqual([]);
+    },
+  );
 });
 
 describe("what the pull request says", () => {
