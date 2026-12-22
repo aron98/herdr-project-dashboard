@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { UpdateConfig } from "@herdr-board/core";
@@ -147,6 +147,27 @@ describe("the update check (spec §4.6)", () => {
     expect((await service.check()).reason).toBe("signature");
     expect(binaryDownloads()).toEqual([]);
     expect(service.items()[0]?.kind).toBe("update_failed");
+  });
+
+  test("a release published between the two requests is fetched again, not refused", async () => {
+    publish();
+    let published = false;
+    const service = await open({
+      fetch: async (url, init) => {
+        const response = await server.fetch(url, init);
+        if (!published && url.endsWith("/SHA256SUMS")) {
+          published = true;
+          publish("0.15.0");
+        }
+        return response;
+      },
+    });
+    expect(await service.check()).toMatchObject({
+      latest: "0.15.0",
+      verified: true,
+      would_install: true,
+    });
+    expect(service.items()).toEqual([]);
   });
 
   test("refuses a binary whose checksum doesn't match, deletes it and marks the version failed", async () => {
@@ -855,6 +876,22 @@ describe("which engines switch by themselves", () => {
     expect(
       switchAbility({ version: "0.13.0", env, execPath: `${bin}/board-engine`, binDir: bin }),
     ).toEqual({ ok: true });
+  });
+
+  test("also when the install folder is reached through a symlink", async () => {
+    const real = join(await realpath(home), "disk");
+    await mkdir(join(real, "bin"), { recursive: true });
+    await writeFile(join(real, "bin", "board-engine"), "");
+    await symlink(real, join(home, ".local"));
+    // Bun reports the resolved path of the binary it runs.
+    const execPath = join(real, "bin", "board-engine");
+    expect(switchAbility({ version: "0.13.0", env, execPath, binDir: binDir() })).toEqual({
+      ok: true,
+    });
+    const other = join(real, "board-engine");
+    expect(switchAbility({ version: "0.13.0", env, execPath: other, binDir: binDir() }).ok).toBe(
+      false,
+    );
   });
 
   test("not a checkout build, an old start script or another binary", () => {

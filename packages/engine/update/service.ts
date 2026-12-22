@@ -13,8 +13,9 @@
  * not the data folder: it is the node's, as the binary is. Keys it doesn't
  * know are kept, for the switch's records.
  */
+import { realpathSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   CONFIG_DEFAULTS,
   compareVersions,
@@ -586,23 +587,11 @@ export class UpdateService {
     const base = { current, checked_at: at.toISOString() };
     let release: VerifiedRelease;
     try {
-      const sums = await fetchSmall(
-        this.fetcher,
-        latestUrl(source, SUMS_NAME),
-        SUMS_NAME,
-        SIGNED_LIMIT,
-        signal,
-      );
-      if (!sums) {
-        // No release to read yet, or a source that serves none: a failed check.
-        throw new TransientUpdateError(`${latestUrl(source, SUMS_NAME)}: no such file`);
-      }
-      release = await verifyRelease({
-        keys: this.options.keys,
-        load: async (name) =>
-          name === SUMS_NAME
-            ? sums
-            : fetchSmall(this.fetcher, latestUrl(source, name), name, SIGNED_LIMIT, signal),
+      release = await this.latestRelease(source, signal).catch((error) => {
+        if (!(error instanceof ReleaseError)) throw error;
+        // A release published between the requests pairs one release's
+        // SHA256SUMS with the other's signature: fetch both once more.
+        return this.latestRelease(source, signal);
       });
     } catch (error) {
       if (!(error instanceof ReleaseError)) throw error;
@@ -712,6 +701,21 @@ export class UpdateService {
       return { ...verified, would_install: false, reason: error.check, message: error.message };
     }
     return { ...verified, would_install: true, reason: null, message: null };
+  }
+
+  /** Fetches and verifies the latest release's `SHA256SUMS` and signature. */
+  private async latestRelease(source: string, signal: AbortSignal): Promise<VerifiedRelease> {
+    const load = (name: string) =>
+      fetchSmall(this.fetcher, latestUrl(source, name), name, SIGNED_LIMIT, signal);
+    const sums = await load(SUMS_NAME);
+    if (!sums) {
+      // No release to read yet, or a source that serves none: a failed check.
+      throw new TransientUpdateError(`${latestUrl(source, SUMS_NAME)}: no such file`);
+    }
+    return verifyRelease({
+      keys: this.options.keys,
+      load: async (name) => (name === SUMS_NAME ? sums : load(name)),
+    });
   }
 
   /** What the `off` channel leaves to the person. */
@@ -1129,6 +1133,18 @@ export const UPDATE_RULES_ENV = "BOARD_ENGINE_UPDATE_RULES";
 export const UPDATE_RULES = 1;
 
 /**
+ * `path` with its folder's symlinks resolved, as `process.execPath` has them.
+ * The file itself isn't followed: a link in its place isn't what `install` put there.
+ */
+function inRealFolder(path: string): string {
+  try {
+    return join(realpathSync(dirname(path)), basename(path));
+  } catch {
+    return path; // no such folder
+  }
+}
+
+/**
  * Whether this engine may switch its binary by itself (spec §4.6, Which
  * engines update themselves): a release build, started by the start script
  * `board engine install` writes (it names the update rules it follows),
@@ -1158,7 +1174,7 @@ export function switchAbility(options: {
     };
   }
   const installed = join(options.binDir, "board-engine");
-  if (options.execPath !== installed) {
+  if (inRealFolder(options.execPath) !== inRealFolder(installed)) {
     return {
       ok: false,
       reason: `this engine runs from ${options.execPath}, not ${installed} where board engine install puts it`,
