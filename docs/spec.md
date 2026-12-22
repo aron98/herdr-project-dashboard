@@ -4257,7 +4257,14 @@ changes (§8.4), the review that follows counts as a further round.
   follows; a local base that has commits of its own is left as it is, with
   a warning in the answer. A refused push is a failure. A GitHub remote
   pushes with the App's token as above, any other with the node's own git
-  credentials.
+  credentials; a project on GitHub without a usable App (`[github]`,
+  §12.1) is a failure that says so. Once the push landed the work is in the
+  base, so whatever keeps the local base from following (a working tree
+  with changes the fast-forward would overwrite, say) is a warning too, not
+  a failure. When the remote's base has the branch's changes already (a
+  push whose answer was lost), nothing is pushed and the local base follows
+  all the same. A ticket the review policy closes (§8.4) has no answer to
+  the person: its `auto_done` item says the warning.
 
 #### In every mode
 
@@ -4323,7 +4330,8 @@ requests come from the App, not from the person's account.
   `.github/workflows` (a push that changes them is refused without it, and
   reported as `pr_failed`); and Issues (read and write) for a project
   linked to GitHub's issues (§14.1). It is installed on every repository of a
-  project in `pr` mode, and on every linked one. The repository should allow auto-merge (otherwise
+  project in `pr` mode or in `merge` mode with `push_base`, and on every
+  linked one. The repository should allow auto-merge (otherwise
   the engine merges, above) and the `merge_method` the project uses.
 - **Its private key** lives on the control node only: a file named by
   `[github] private_key_file` (§12.1), mode `0600`, never in the data
@@ -5752,7 +5760,9 @@ with the author `human`:
   the branch first (§8.5): if it doesn't integrate, the ticket stays, an
   `integration_failed` item is raised, and the answer is a 409
   `integration_failed` whose details are `{ ticket, status, reason }`;
-  without a node runtime it is a 503 `unavailable`.
+  without a node runtime it is a 503 `unavailable`. A branch that
+  integrated with something to tell the person (`push_base`, §8.5) adds
+  `warnings`, `[{ message }]`, to the answer; so does a decision.
 - `POST /v1/tickets/:key/decision` (human token) takes `{ decision,
   comment? }` (§8.4), moves the ticket with the actor `human`, stores the
   decision (§5.4) and answers as `GET /v1/tickets/:key` with the stored

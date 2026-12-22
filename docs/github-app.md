@@ -185,6 +185,9 @@ own:
   Workers need HTTPS access to `github.com`. Afterwards the clone's
   `origin/board/<KEY>` is moved to what was pushed, when `origin` is that
   repository.
+- A project in `merge` mode with `push_base = true` pushes its squash
+  commits to `base_branch` the same way (spec §8.5). A rule on that branch
+  that requires a pull request refuses them unless the App may bypass it.
 - The engine keeps an installation it looked up (its id and permissions)
   for a minute, and looks it up again at once when GitHub refuses a token
   for it, so a permission you give or an App you install again is taken up

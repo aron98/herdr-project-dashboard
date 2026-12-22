@@ -51,6 +51,7 @@ import {
   integrationPlan,
   moveTurn,
   raiseIntegrationFailed,
+  warnOnAutoDone,
 } from "./integrate.ts";
 import {
   capacityFor,
@@ -600,6 +601,7 @@ async function moveAfterReviewNow(
 
   let to = planned;
   let failure: string | undefined;
+  let warning: string | undefined;
   let integrated = false;
   if (hasEffect(p.workflow, planned, "integrate") && integrationPlan(store, p, current)) {
     const outcome = integrate
@@ -610,6 +612,7 @@ async function moveAfterReviewNow(
       to = integrationFallback(p.workflow, current.status);
     } else {
       integrated = outcome.result !== "skipped";
+      warning = outcome.warning;
     }
   }
 
@@ -648,6 +651,7 @@ async function moveAfterReviewNow(
   // the pull request merged (followIntegration).
   const category = p.workflow.states.find((s) => s.id === moved.status)?.category;
   if (category === "done") await raiseAutoDone(store, p.slug, key, moved.status, now);
+  if (warning !== undefined) await warnOnAutoDone(store, p.slug, key, warning, now);
   return moved;
 }
 
