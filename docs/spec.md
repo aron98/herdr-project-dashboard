@@ -3268,20 +3268,37 @@ with a sandbox and harness they fit.
 **Usage limits.** Tracking is reactive: the engine doesn't count tokens; it
 notices when an agent says its account is out.
 - When a run's agent rests (a `turn` to `idle` or `done`), becomes `blocked`,
-  or its terminal ends, without a submission, the engine reads the last 50
-  lines of its terminal (the node runtime's `read`) and looks for the
-  harness's own limit messages: built-in patterns per harness for a session
-  or weekly limit (Claude Code: "You've hit your 5-hour limit · resets
-  3pm", formerly "5-hour limit reached ∙ resets 3pm") and for a rate limit
-  (an API error with status 429, or Claude Code's text for one). Only the
-  harness's own message counts, so an agent's test output that mentions 429
-  doesn't: the whole message with its reset or offer (not a bare "Limit
-  reached", nor a sentence that goes on), standing where the harness puts
-  it. That is the end of the transcript, with nothing of the agent's after
-  it, and for Claude Code after its `⎿`, but not as a tool's output (the
-  `⎿` directly under a `●`/`⏺` line, and what is indented under it) nor in
-  the agent's own text. When in doubt it is no limit: a missed one leaves
-  the run to the stop grace (§7.8), a false one kills a working agent.
+  or its terminal ends, without a submission, the engine reads its terminal
+  (the node runtime's `read`: the screen and 50 lines of history above it)
+  and looks for the harness's own limit messages: built-in patterns per
+  harness for a session or weekly limit (Claude Code: "You've hit your
+  5-hour limit · resets 3pm", formerly "5-hour limit reached ∙ resets 3pm")
+  and for a rate limit (an API error with status 429, or Claude Code's text
+  for one). It reads the terminal once more as the stop grace ends (§7.8),
+  before it stops the run, in case the screen wasn't complete the first time.
+- Only the harness's own message counts, so an agent's test output that
+  mentions 429 doesn't: the whole message with its reset or offer (not a bare
+  "Limit reached", nor a sentence that goes on), standing where the harness
+  puts it. For Claude Code that is decided by the harness's own marks, never
+  by a list of what else may be on the screen, so a task list, a hint or a
+  counter below the message hides nothing:
+  - the message stands after `∷` in the first column (an API error) or after
+    `⎿` (a usage limit);
+  - nothing below it in the transcript shows that the session went on: no
+    text or tool call (`●`/`⏺`), prompt (`❯`), other result (`⎿`), later API
+    error, "Usage limit reset" or finished turn ("✻ Worked for …"). While the
+    footer ("⚠ Usage limit reached") or the limit menu says that the account
+    is out now, that doesn't matter: a queued prompt may stand there;
+  - after `⎿`, which a tool's output or an agent's quote may show too, Claude
+    Code confirms it (its "∷ Usage limit reached" below, the footer or the
+    menu), or it stands where only the harness writes: under a prompt, under
+    the summary of collapsed tool calls ("Ran 1 shell command"), or as a
+    further `⎿` of a tool call, whose first is the call's output.
+
+  When a small terminal no longer shows the message, that status or the
+  footer counts by itself, with the reset it gives. When in doubt it is no
+  limit: a missed one leaves the run to the stop grace (§7.8), a false one
+  kills a working agent.
 - **Reset time:** the time the message gives ("resets 3pm", "resets Dec 12,
   9am"), in the time zone it names, else the run's node's (the node check
   reads it with `date +%z` on each worker; the control node's own zone until
@@ -3289,14 +3306,18 @@ notices when an agent says its account is out.
   message read late, at reconciliation (§7.8: the engine was down while the
   run rested), may name a time that has already passed: one within the
   account's shortest window before it was read, and after the run started,
-  counts as passed, and the account isn't marked for another day. An omac
+  counts as passed, and the account isn't marked for another day. The same
+  holds for the reading as the stop grace ends, from when the agent came to
+  rest. An omac
   sandbox shares its node's time zone. A limit message without a reset marks the
   account for the shortest of its `limits`; a 429 without one, for 15
   minutes.
 - The account is **marked** unavailable until then, in
   `runtime/accounts.json` (§5.1): the account, until when, why, and the run
-  that saw it. Marks survive a restart of the engine; one whose time has
-  passed is dropped. The person can clear a mark early
+  that saw it. One mark per account: a later limit replaces it only when it
+  lasts as long or longer, so a 429 never shortens a weekly mark. Marks
+  survive a restart of the engine; one whose time has passed is dropped. The
+  person can clear a mark early
   (`POST /v1/accounts/:name/clear`, `board accounts clear <name>`).
 - **An invalid `runtime/accounts.json`** (one edited by hand, say) goes to
   the engine's status and is never written over (§5.1, §5.6). The router
