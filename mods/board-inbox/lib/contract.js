@@ -615,7 +615,7 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number; push_base?: boolean }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
  * @property {SyncConfig} [sync]
@@ -640,7 +640,7 @@
  * @property {Id} [default_node]
  * @property {Duration} [keep_worktrees]
  * @property {Partial<Record<Id, ProjectNode>>} [nodes]
- * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number }} [integrate]
+ * @property {{ mode?: IntegrateMode; merge_method?: MergeMethod; max_fix_runs?: number; push_base?: boolean }} [integrate]
  * @property {{ terminals?: CleanupTerminals }} [cleanup]
  * @property {{ requires?: Capabilities }} [placement]
  * @property {SyncConfig} [sync]
@@ -1148,7 +1148,8 @@ export const CONFIG_DEFAULTS = deepFreeze({
   "integrate": {
     "mode": "pr",
     "merge_method": "squash",
-    "max_fix_runs": 2
+    "max_fix_runs": 2,
+    "push_base": false
   },
   "keep_worktrees": "7d",
   "cleanup": {
@@ -2262,6 +2263,15 @@ export const SETTINGS = deepFreeze([
     "file": "project",
     "type": "integer",
     "default": 2,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "integrate.push_base",
+    "file": "project",
+    "type": "boolean",
+    "default": false,
     "takes_effect": "now",
     "editable": true,
     "elevated": false
