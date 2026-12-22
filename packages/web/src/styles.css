@@ -685,6 +685,10 @@ code {
   --glyph: var(--accent);
 }
 
+.card.state-merging {
+  --glyph: var(--muted);
+}
+
 .card.state-done {
   --glyph: var(--done);
 }

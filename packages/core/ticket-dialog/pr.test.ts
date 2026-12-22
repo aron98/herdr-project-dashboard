@@ -68,6 +68,19 @@ describe("the Pull request line (§3.1 Details)", () => {
     });
   });
 
+  test("a draft, and one that waits for the board or the person, isn't blocked", () => {
+    const draft = { ...PR, state: "draft", merge: "draft", blocked_reason: null };
+    expect(pullRequestView({ pr: draft })).toMatchObject({
+      merge: "a draft: the board marks it ready in human review",
+      mergeTone: "muted",
+    });
+    const waiting = { ...PR, merge: "waiting", blocked_reason: "waits for your decision" };
+    expect(pullRequestView({ pr: waiting })).toMatchObject({
+      merge: "waits for your decision",
+      mergeTone: "muted",
+    });
+  });
+
   test("merged or closed: no merge state", () => {
     expect(pullRequestView({ pr: { ...PR, state: "merged" } })).toMatchObject({
       summary: "merged",

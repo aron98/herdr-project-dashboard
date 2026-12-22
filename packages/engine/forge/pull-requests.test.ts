@@ -33,7 +33,9 @@ import { Topology } from "../nodes/topology.ts";
 import type { ExecResult } from "../runtime/types.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { board } from "../views/board.ts";
 import { inboxItems } from "../views/inbox.ts";
+import { ticketDetail } from "../views/tickets.ts";
 import { GitHubAppService } from "./github/credentials.ts";
 import { patchLines } from "./github/pulls.ts";
 import { PUSH_TOKEN_ENV } from "./github/push.ts";
@@ -65,10 +67,14 @@ let server: EngineServer | undefined;
 /** The App's pushes as the node ran them. */
 let pushes: { argv: string[]; env: Record<string, string> | undefined }[];
 let personToken: string | undefined;
+/** How often the query of single checks was refused (see `checksRefused`). */
+let checksAsked = 0;
 /** While set, GitHub answers every request about the repository with its rate limit (429). */
 let limited: boolean;
 /** While set, GitHub answers GraphQL with its `RATE_LIMITED` error (200), the budget reset then. */
 let graphqlLimited: Date | undefined;
+/** While set, GitHub answers the query of a pull request's single checks with this status. */
+let checksRefused: 429 | 502 | undefined;
 
 const tick = (ms = 60_000) => {
   clock = new Date(clock.getTime() + ms);
@@ -191,6 +197,13 @@ async function openStore(
         return new Response(JSON.stringify({ message: "secondary rate limit" }), {
           status: 429,
           headers: { "Content-Type": "application/json", "Retry-After": "120" },
+        });
+      }
+      if (checksRefused !== undefined && String(init?.body).includes("BoardPullRequestChecks")) {
+        checksAsked += 1;
+        return new Response(JSON.stringify({ message: "refused" }), {
+          status: checksRefused,
+          headers: checksRefused === 429 ? { "Retry-After": "120" } : {},
         });
       }
       if (graphqlLimited !== undefined && url.pathname === "/graphql") {
@@ -339,6 +352,7 @@ beforeEach(async () => {
   personToken = undefined;
   limited = false;
   graphqlLimited = undefined;
+  checksRefused = undefined;
   root = await realpath(await tempDir());
   home = join(root, "home");
   bare = join(root, "github", "dash.git");
@@ -1092,6 +1106,182 @@ describe("rework from the forge (§8.5)", () => {
     await follower.pollNow();
     expect(ticket().status).toBe("done");
     expect(await card()).toMatchObject({ state: "merged", checks: "passing" });
+  });
+
+  const shown = () => ticketDetail(store, project(), ticket()).pr;
+  const shownOnCard = () =>
+    board(store, project(), clock)
+      .lanes.flatMap((l) => Object.values(l.cells).flat())
+      .find((c) => c.key === "DASH-1")?.pr;
+
+  test("a draft GitHub reports BLOCKED isn't blocked, nor one that waits for Approve (§8.5)", async () => {
+    personToken = "person";
+    await writeFile(join(root, "person-token"), "person\n", { mode: 0o600 });
+    github.personToken("person", "someone");
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    pull().needs_approval = true;
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "SUCCESS" }]);
+    for (const state of ["BLOCKED", "DRAFT", "CLEAN"] as const) {
+      github.draftMergeState = state;
+      tick();
+      await follower.pollNow();
+      expect(record()).toMatchObject({ draft: true, merge_state: state });
+      expect(shown()).toMatchObject({ state: "draft", merge: "draft", blocked_reason: null });
+      expect(shownOnCard()).toMatchObject({ state: "draft", checks: "passing", merge: "draft" });
+    }
+
+    // Human review: ready, and the approval is the one Approve posts.
+    await review("pass");
+    await follower.pass();
+    expect(ticket().status).toBe("human_review");
+    expect(shown()).toMatchObject({ state: "ready", merge: "unknown" });
+    tick();
+    await follower.pollNow();
+    expect(record()).toMatchObject({ draft: false, merge_state: "BLOCKED" });
+    expect(shown()).toMatchObject({
+      merge: "waiting",
+      blocked_reason: "waits for your decision: Approve posts your approval on it",
+    });
+    expect(shownOnCard()).toMatchObject({ merge: "waiting" });
+
+    // Approved while a check runs again: what was read before no longer holds.
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: null }]);
+    await decide("approve");
+    expect(ticket().status).toBe("merging");
+    expect(shown()).toMatchObject({ merge: "unknown", blocked_reason: null });
+    // Another approval still missing once it integrates is something the board can't do.
+    pull().needs_approval = true;
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "SUCCESS" }]);
+    tick();
+    await follower.pollNow();
+    expect(shown()?.merge).toBe("blocked");
+    expect(shown()?.blocked_reason).toStartWith("waits for something the board can't do");
+    expect(items()).toEqual(["pr_blocked"]);
+  });
+
+  test("checks of an earlier head are never shown for a new one", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "FAILURE" }]);
+    tick();
+    await follower.pollNow();
+    const first = pull().head_sha;
+    expect(shown()).toMatchObject({ head: first, checks: [{ name: "test", state: "failing" }] });
+
+    // A second submission; before a poll, nothing of the first head's shows.
+    await implement("feature.txt", "hello again\n");
+    await follower.pass();
+    const second = git("rev-parse", "refs/heads/board/DASH-1");
+    expect(second).not.toBe(first);
+    expect(shown()).toMatchObject({ head: second, checks: [] });
+    expect(shownOnCard()?.checks).toBeNull();
+
+    // Its checks run, but can't be read one by one.
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: null }]);
+    checksRefused = 502;
+    tick();
+    await follower.pollNow();
+    expect(record()).toMatchObject({ head: second, polled_head: second, checks: "PENDING" });
+    expect(record()?.check_runs).toBeUndefined();
+    expect(shown()).toMatchObject({ checks: [], polled_at: clock.toISOString() });
+    expect(shownOnCard()?.checks).toBe("pending");
+
+    checksRefused = undefined;
+    tick();
+    await follower.pollNow();
+    expect(shown()?.checks).toMatchObject([{ name: "test", state: "pending" }]);
+  });
+
+  /** DASH-2 with a pull request of its own, beside DASH-1's. */
+  async function second(): Promise<void> {
+    await store.createTicket("dash", (key) => ({ ...ticket(), key }), "human");
+    const other = { ...pull(), number: 2, node_id: "PR_2", head: "board/DASH-2" };
+    github.pulls.get(REPO)?.push(other);
+    await store.prs.update("dash", "DASH-2", () => ({
+      ...(record() as NonNullable<ReturnType<typeof record>>),
+      number: 2,
+      id: "PR_2",
+      check_runs: undefined,
+    }));
+  }
+
+  test("single checks are read within the rate budget, and not after a refusal (§8.5)", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: null }]);
+    await second();
+    expect(follower.followed()).toHaveLength(2);
+    const reads = async () => {
+      const [pages, asked] = [github.checkPages, checksAsked];
+      await follower.pollNow();
+      return github.checkPages - pages + (checksAsked - asked);
+    };
+    tick();
+    expect(await reads()).toBe(2);
+
+    // The first refusal ends the reads, and nothing is sent until the wait is over.
+    checksRefused = 429;
+    tick();
+    expect(await reads()).toBe(1);
+    checksRefused = undefined;
+    const sent = github.requests.length;
+    tick();
+    await follower.pollNow();
+    expect(github.requests.length).toBe(sent);
+    tick(61_000);
+    expect(await reads()).toBe(2);
+
+    // The poll's own request used the budget up.
+    github.budget.remaining = 1;
+    tick();
+    expect(await reads()).toBe(0);
+    expect(follower.problems()[0]?.message).toContain("rate limit");
+
+    // Under 10 % of it only failing checks are read, for the fix request.
+    github.budget.remaining = 400;
+    tick(3_600_000);
+    expect(await reads()).toBe(0);
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "FAILURE" }]);
+    tick(3_600_000);
+    expect(await reads()).toBe(1);
+
+    // The first read of single checks used it up: the second isn't sent.
+    github.setCheckRuns(REPO, 2, [{ name: "test", required: true, conclusion: "FAILURE" }]);
+    github.setCheckRuns(REPO, 1, [
+      { name: "test", required: true, conclusion: "FAILURE" },
+      { name: "slow", required: true, conclusion: null },
+    ]);
+    await implement("feature.txt", "hello again\n");
+    await follower.pass();
+    github.budget.remaining = 2;
+    tick(3_600_000);
+    expect(await reads()).toBe(1);
+  });
+
+  test("a budget used up between pages of checks waits for its reset (§8.5)", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    github.setCheckRuns(
+      REPO,
+      1,
+      Array.from({ length: 130 }, (_, i) => ({
+        name: `check-${i}`,
+        required: true,
+        conclusion: "FAILURE",
+      })),
+    );
+    github.budget.remaining = 2;
+    github.checkPages = 0;
+    tick();
+    await follower.pollNow();
+    expect(github.checkPages).toBe(1);
+    expect(record()?.check_runs).toBeUndefined();
+    expect(follower.problems()[0]?.message).toContain("rate limit");
   });
 
   test("a failing check that isn't required starts no fix run", async () => {

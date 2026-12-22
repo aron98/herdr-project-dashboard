@@ -178,6 +178,13 @@ export class FakeGitHub {
   checkPages = 0;
   /** A branch's head commit when no {@link FakeGitHubOptions.headOf} resolves it. */
   readonly baseShas = new Map<string, string>();
+  /**
+   * What `mergeStateStatus` says of a draft that doesn't conflict: GitHub
+   * reports `BLOCKED` for most, `CLEAN` for some, rarely `DRAFT`.
+   */
+  draftMergeState: "BLOCKED" | "CLEAN" | "DRAFT" = "BLOCKED";
+  /** The GraphQL budget; each read of pull requests or their checks takes one. */
+  readonly budget = { limit: 5000, remaining: 5000 };
   /** The checks new pull requests start with. */
   defaultChecks: string | null = null;
   private counter = 0;
@@ -334,9 +341,18 @@ export class FakeGitHub {
     pull.auto_merge = null;
   }
 
+  /** Takes one of the GraphQL budget; what `rateLimit` answers then. */
+  private spend(): { limit: number; remaining: number; resetAt: string } {
+    this.budget.remaining = Math.max(0, this.budget.remaining - 1);
+    return {
+      ...this.budget,
+      resetAt: new Date(this.now().getTime() + 3_600_000).toISOString(),
+    };
+  }
+
   private mergeState(pull: FakePull): string {
     if (pull.mergeable === "CONFLICTING") return "DIRTY";
-    if (pull.draft) return "DRAFT";
+    if (pull.draft) return this.draftMergeState;
     if (pull.checks === "FAILURE") return "BLOCKED";
     if (pull.checks === "PENDING") return "BLOCKED";
     if (pull.needs_approval) return "BLOCKED";
@@ -810,11 +826,7 @@ export class FakeGitHub {
         return reply(200, {
           data: {
             nodes,
-            rateLimit: {
-              limit: 5000,
-              remaining: 4999,
-              resetAt: new Date(this.now().getTime() + 3_600_000).toISOString(),
-            },
+            rateLimit: this.spend(),
           },
         });
       }
@@ -852,6 +864,7 @@ export class FakeGitHub {
         this.checkPages += 1;
         return reply(200, {
           data: {
+            rateLimit: this.spend(),
             node: {
               headRefOid: head,
               commits: {

@@ -122,11 +122,11 @@
  * @property {string} url
  * @property {"draft" | "ready" | "merged" | "closed"} state
  * @property {("pending" | "passing" | "failing") | null} checks
- * @property {"mergeable" | "behind" | "conflict" | "blocked" | "unknown"} merge
+ * @property {"mergeable" | "behind" | "conflict" | "draft" | "waiting" | "blocked" | "unknown"} merge
  */
 
 /**
- * @typedef {"ready" | "working" | "blocked" | "review" | "deferred" | "done" | "cancelled"} CardState
+ * @typedef {"ready" | "working" | "blocked" | "review" | "merging" | "deferred" | "done" | "cancelled"} CardState
  */
 
 /**
@@ -610,6 +610,7 @@
  * @property {string} [merge_state]
  * @property {string | null} [checks]
  * @property {{ reason: "checks" | "conflict"; checks?: Array<string>; head: string } | null} [blocked]
+ * @property {string} [polled_head]
  * @property {Array<{ name: string; required: boolean; state: "pending" | "passing" | "failing"; url?: string }>} [check_runs]
  * @property {string} [polled_at]
  */
@@ -1003,7 +1004,7 @@
  * @property {boolean} auto_merge
  * @property {string | null} head
  * @property {Array<PrCheck>} checks
- * @property {"mergeable" | "behind" | "conflict" | "blocked" | "unknown"} merge
+ * @property {"mergeable" | "behind" | "conflict" | "draft" | "waiting" | "blocked" | "unknown"} merge
  * @property {string | null} blocked_reason
  * @property {string | null} polled_at
  * @property {string | null} error
@@ -1148,6 +1149,7 @@ export const CARD_STATES = deepFreeze([
   "working",
   "blocked",
   "review",
+  "merging",
   "deferred",
   "done",
   "cancelled"
@@ -1699,6 +1701,8 @@ export const PR_MERGE_STATES = deepFreeze([
   "mergeable",
   "behind",
   "conflict",
+  "draft",
+  "waiting",
   "blocked",
   "unknown"
 ]);

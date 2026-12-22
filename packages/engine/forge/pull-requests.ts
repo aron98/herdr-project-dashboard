@@ -61,6 +61,7 @@ import {
   GitHubPulls,
   type PullCheck,
   type PullRequest,
+  type RateLimit,
   type ReviewComment,
 } from "./github/pulls.ts";
 import { pushWithAppToken } from "./github/push.ts";
@@ -508,6 +509,8 @@ export async function integratePullRequest(
         ? { state: "merged" as const, merged_at: options.now.toISOString(), closed_at: null }
         : {}),
       auto_merge: outcome === "enabled",
+      // Read before the approval: the next poll says what still holds it.
+      merge_state: undefined,
       ...(outcome === "not_allowed" ? { merge_when_ready: true } : { merge_when_ready: false }),
       closed_by_board: false,
       ...(options.approval ? { approval_posted: true } : {}),
@@ -593,7 +596,6 @@ const STEP_TEXT: Record<Step, string> = {
   fix: "taking a fix request from the pull request",
 };
 
-/** Why a pull request can't merge as it is (§8.5): failing required checks, or a conflict. */
 /** A check as the ticket's record keeps it, for the views (§8.5). */
 function checkRun(check: PullCheck): NonNullable<PrRecord["check_runs"]>[number] {
   return {
@@ -604,6 +606,7 @@ function checkRun(check: PullCheck): NonNullable<PrRecord["check_runs"]>[number]
   };
 }
 
+/** Why a pull request can't merge as it is (§8.5): failing required checks, or a conflict. */
 interface Blocked {
   reason: "checks" | "conflict";
   /** The failing required checks, for `checks`. */
@@ -643,6 +646,8 @@ export class PullRequestFollower {
       failingSince?: number | undefined;
       error?: string | undefined;
       nextAt?: number | undefined;
+      /** Requests the poll under way has made, for spreading what is left of the budget. */
+      requests?: number;
     }
   >();
   private readonly now: () => Date;
@@ -980,7 +985,10 @@ export class PullRequestFollower {
     ) {
       const ok = await this.step(project, ticket, "ready", repo, async () => {
         await pulls.markReady(current.id as string);
-        await store.prs.update(slug, key, (r) => (r === undefined ? r : { ...r, draft: false }));
+        await store.prs.update(slug, key, (r) =>
+          // What the poll saw of the draft doesn't hold for a ready one.
+          r === undefined ? r : { ...r, draft: false, merge_state: undefined },
+        );
         this.changed();
       });
       if (!ok) return;
@@ -1340,19 +1348,29 @@ export class PullRequestFollower {
       status.error = undefined;
       status.waitUntil = undefined;
       status.nextAt = undefined;
-      const limit = answer.rateLimit;
-      if (limit !== undefined) {
-        const left = limit.resetAt.getTime() - now;
-        if (limit.remaining <= 0) status.waitUntil = limit.resetAt.getTime();
-        else if (limit.remaining < limit.limit / 10 && left > 0) {
-          // Under 10 % of the budget: spread the rest evenly until the reset.
-          status.nextAt = now + Math.max(this.pollIntervalMs(), left / limit.remaining);
-        }
-      }
+      status.requests = 1;
+      this.budget(repo, answer.rateLimit);
       for (const pull of answer.pulls) {
         const entry = entries.find((e) => e.record.id === pull.id);
         if (entry !== undefined) await this.seen(entry, pull);
       }
+    }
+  }
+
+  /**
+   * What an answer says is left of the forge's budget (§8.5): used up,
+   * nothing is sent until its reset; under 10 % of it, the rest is spread
+   * evenly until then, over polls of as many requests as this one took.
+   */
+  private budget(repo: GitHubRepo, limit: RateLimit | undefined): void {
+    if (limit === undefined) return;
+    const status = this.repoStatus(repo);
+    const now = this.now().getTime();
+    const left = limit.resetAt.getTime() - now;
+    if (limit.remaining <= 0) status.waitUntil = limit.resetAt.getTime();
+    else if (limit.remaining < limit.limit / 10 && left > 0) {
+      const share = (left * (status.requests ?? 1)) / limit.remaining;
+      status.nextAt = now + Math.max(this.pollIntervalMs(), share);
     }
   }
 
@@ -1377,10 +1395,17 @@ export class PullRequestFollower {
         : {
             ...r,
             ...recordFields(repo, pull),
-            ...(pull.mergeable !== undefined ? { mergeable: pull.mergeable } : {}),
-            ...(pull.merge_state !== undefined ? { merge_state: pull.merge_state } : {}),
+            mergeable: pull.mergeable,
+            merge_state: pull.merge_state,
             checks: pull.checks ?? null,
-            ...(checks !== undefined ? { check_runs: checks.map(checkRun) } : {}),
+            // Checks that weren't read now stay only while the head and rollup do.
+            check_runs:
+              checks !== undefined
+                ? checks.map(checkRun)
+                : r.polled_head === pull.head && r.checks === (pull.checks ?? null)
+                  ? r.check_runs
+                  : undefined,
+            polled_head: pull.head,
             // The time the engine saw it, when the forge gives none.
             merged_at: pull.state === "merged" ? (pull.merged_at ?? now.toISOString()) : null,
             closed_at: pull.state === "closed" ? (pull.closed_at ?? now.toISOString()) : null,
@@ -1452,8 +1477,10 @@ export class PullRequestFollower {
   /**
    * The checks at an open pull request's head (§8.5), for the views and the
    * fix requests: read again when its head or its checks' rollup changed,
-   * and at each poll while they are pending. `[]` without checks;
-   * `undefined` when they can't be read now.
+   * and at each poll while they are pending. Nothing is sent while the forge
+   * asks for a wait, or once an earlier read of the poll used the budget up;
+   * with little of it left, only failing checks are read, which a fix
+   * request needs. `[]` without checks; `undefined` when they can't be read now.
    */
   private async readChecks(repo: GitHubRepo, pull: PullRequest): Promise<PullCheck[] | undefined> {
     if (pull.checks == null) {
@@ -1463,15 +1490,21 @@ export class PullRequestFollower {
     const at = `${pull.head}:${pull.checks}`;
     const read = this.checksRead.get(pull.id);
     if (read?.at === at && checksRollup(pull.checks) !== "pending") return read.checks;
+    if (this.waiting(repo)) return undefined;
+    const status = this.repoStatus(repo);
+    const low = status.nextAt !== undefined && this.now().getTime() < status.nextAt;
+    if (low && checksRollup(pull.checks) !== "failing") return undefined;
     try {
       const pulls = new GitHubPulls(await this.app(), repo);
-      const { head, checks } = await pulls.checks(pull.id);
+      const { head, checks, requests, rateLimit } = await pulls.checks(pull.id);
+      status.requests = (status.requests ?? 1) + requests;
+      this.budget(repo, rateLimit);
       if (head !== "" && pull.head !== "" && head !== pull.head) return undefined;
       this.checksRead.set(pull.id, { at, checks });
       return checks;
     } catch (error) {
       if (error instanceof GitHubError && error.waitUntil !== undefined) {
-        this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
+        status.waitUntil = error.waitUntil.getTime();
       } else {
         this.onError(error);
       }

@@ -3,6 +3,7 @@
  * §5.1, §8.5).
  */
 import { z } from "zod";
+import type { Workflow } from "./workflow.ts";
 
 /** The state of a pull request. */
 export const PR_STATES = ["open", "closed", "merged"] as const;
@@ -70,9 +71,15 @@ export const PrRecordSchema = z.looseObject({
     .nullable()
     .optional(),
   /**
-   * Its checks at `head` as the last poll read them (§8.5), for the views:
-   * each check run and commit status, whether it is required, its state and
-   * its link.
+   * The head `checks`, `check_runs`, `mergeable` and `merge_state` were read
+   * at: they say nothing about another one, so the views don't show them
+   * once `head` has moved on.
+   */
+  polled_head: z.string().optional(),
+  /**
+   * Its checks at `polled_head` as the last poll read them (§8.5), for the
+   * views: each check run and commit status, whether it is required, its
+   * state and its link. Left out when they couldn't be read at that head.
    */
   check_runs: z
     .array(
@@ -104,12 +111,46 @@ export type PrCheckState = (typeof PR_CHECK_STATES)[number];
 
 /**
  * Whether an open pull request can merge (§8.5): `mergeable`, `behind` its
- * base (which requires branches to be up to date), a `conflict`, `blocked`
- * (failing or pending required checks, a missing approval, another rule) or
- * `unknown` (the forge hasn't worked it out yet).
+ * base (which requires branches to be up to date), a `conflict`, a `draft`
+ * (the board marks it ready in human review), `waiting` (for what the board
+ * does next, or for the person's decision on the ticket), `blocked` (failing
+ * or pending required checks, or something the board can't do) or `unknown`
+ * (the forge hasn't worked it out yet).
  */
-export const PR_MERGE_STATES = ["mergeable", "behind", "conflict", "blocked", "unknown"] as const;
+export const PR_MERGE_STATES = [
+  "mergeable",
+  "behind",
+  "conflict",
+  "draft",
+  "waiting",
+  "blocked",
+  "unknown",
+] as const;
 export type PrMergeState = (typeof PR_MERGE_STATES)[number];
+
+/**
+ * Where a ticket is, as far as its pull request goes (§8.5): `work` before
+ * human review, `human_review` while the person decides, `integrating` once
+ * it waits for the merge, `closed` when done or cancelled.
+ */
+export type PrStage = "work" | "human_review" | "integrating" | "closed";
+
+/** What the views need besides the record to say why a pull request can't merge. */
+export interface PrContext {
+  stage: PrStage;
+  /** Whether Approve posts the person's own approval (`[github] person_token_file`, Q7). */
+  approves: boolean;
+}
+
+/** The {@link PrStage} of a ticket in `status`. */
+export function prStage(workflow: Pick<Workflow, "states">, status: string): PrStage {
+  const state = workflow.states.find((s) => s.id === status);
+  if (state?.category === "done" || state?.category === "cancelled") return "closed";
+  if (state?.category !== "review") return "work";
+  const effects = (state.on_enter ?? []).map((e) => e.effect);
+  if (effects.includes("integrate")) return "integrating";
+  return effects.includes("notify") ? "human_review" : "work";
+}
 
 /** A check at a pull request's head as the last poll saw it (§8.5). */
 export const PrCheckSchema = z.strictObject({
@@ -148,7 +189,7 @@ export const TicketPrSchema = z.strictObject({
   /** The checks at its head, as the last poll read them. */
   checks: z.array(PrCheckSchema),
   merge: z.enum(PR_MERGE_STATES),
-  /** Why it is `blocked`, in words; `null` otherwise. */
+  /** Why it is `blocked`, or what it is `waiting` for, in words; `null` otherwise. */
   blocked_reason: z.string().nullable(),
   /** When the engine last polled it. */
   polled_at: z.string().nullable(),
@@ -179,12 +220,19 @@ export function checksRollup(rollup: string | null | undefined): PrCheckState | 
   }
 }
 
-/** Whether a pull request can merge, from GitHub's `mergeable` and `mergeStateStatus` (§8.5). */
-export function mergeStateOf(record: Pick<PrRecord, "mergeable" | "merge_state">): PrMergeState {
+/**
+ * Whether a pull request can merge, from GitHub's `mergeable` and
+ * `mergeStateStatus` (§8.5). GitHub reports most drafts as `BLOCKED`, so a
+ * draft is one whatever that says, unless it conflicts or is behind.
+ */
+export function mergeStateOf(
+  record: Pick<PrRecord, "draft" | "mergeable" | "merge_state">,
+): PrMergeState {
   const mergeable = record.mergeable?.toUpperCase();
   const state = record.merge_state?.toUpperCase();
   if (mergeable === "CONFLICTING" || state === "DIRTY") return "conflict";
   if (state === "BEHIND") return "behind";
+  if (record.draft === true || state === "DRAFT") return "draft";
   if (state === "BLOCKED") return "blocked";
   if (
     mergeable === "MERGEABLE" &&
@@ -195,52 +243,99 @@ export function mergeStateOf(record: Pick<PrRecord, "mergeable" | "merge_state">
   return "unknown";
 }
 
-/** A card's pull request badge from the ticket's record; `null` without an open pull request. */
-export function cardPr(record: PrRecord | undefined): CardPr | null {
+/**
+ * The record without what was read at another head than its present one: a
+ * push or an update by the engine moves `head` before the next poll.
+ */
+function atHead(record: PrRecord): PrRecord {
+  if (record.polled_head !== undefined && record.polled_head === record.head) return record;
+  return {
+    ...record,
+    checks: undefined,
+    check_runs: undefined,
+    mergeable: undefined,
+    merge_state: undefined,
+  };
+}
+
+/** A card's pull request badge from the ticket's record; `null` without a pull request. */
+export function cardPr(record: PrRecord | undefined, context: PrContext): CardPr | null {
   if (record === undefined) return null;
   const state = viewState(record);
   if (state === null) return null;
+  const read = atHead(record);
   return {
     number: record.number as number,
     url: record.url as string,
     state,
-    checks: checksRollup(record.checks),
-    merge: mergeStateOf(record),
+    checks: checksRollup(read.checks),
+    merge: mergeView(read, context).merge,
   };
 }
 
 /**
- * Why a pull request is blocked (§8.5), in words: its failing required
- * checks, its pending ones, or something the board can't do, such as an
- * approval a rule of the base branch asks for.
+ * Whether a pull request can merge, and why not (§8.5). GitHub's `BLOCKED`
+ * alone isn't an obstacle: before the ticket integrates, a rule that isn't
+ * met yet is what the board or the person's decision is there for.
  */
-function blockedReason(record: PrRecord, checks: readonly PrCheck[]): string {
-  const required = checks.filter((c) => c.required);
+function mergeView(
+  record: PrRecord,
+  { stage, approves }: PrContext,
+): { merge: PrMergeState; reason: string | null } {
+  const merge = mergeStateOf(record);
+  if (merge !== "blocked" || record.state === "merged" || record.state === "closed") {
+    return { merge, reason: null };
+  }
+  const checks = checksReason(record);
+  if (checks !== null) return { merge, reason: checks };
+  switch (stage) {
+    case "work":
+      return { merge: "waiting", reason: "waits for the ticket's work and review" };
+    case "human_review":
+      return {
+        merge: "waiting",
+        reason: approves
+          ? "waits for your decision: Approve posts your approval on it"
+          : "waits for your decision; an approval its base branch requires has to be given on the forge",
+      };
+    default:
+      return {
+        merge,
+        reason:
+          "waits for something the board can't do, such as an approval or another rule of the base branch",
+      };
+  }
+}
+
+/** The checks that block a pull request, in words; `null` when they don't. */
+function checksReason(record: PrRecord): string | null {
+  const required = (record.check_runs ?? []).filter((c) => c.required);
   const failing = required.filter((c) => c.state === "failing").map((c) => c.name);
-  const recorded = record.blocked?.reason === "checks" ? (record.blocked.checks ?? []) : [];
-  const names = failing.length > 0 ? failing : recorded;
-  if (names.length > 0) return `required checks failing: ${names.join(", ")}`;
+  if (failing.length > 0) return `required checks failing: ${failing.join(", ")}`;
   const pending = required.filter((c) => c.state === "pending").map((c) => c.name);
   if (pending.length > 0) return `required checks pending: ${pending.join(", ")}`;
-  return "waits for something the board can't do, such as an approval or another rule of the base branch";
+  const rollup = checksRollup(record.checks);
+  if (record.check_runs === undefined && (rollup === "failing" || rollup === "pending")) {
+    return `checks ${rollup}; which ones hasn't been read yet`;
+  }
+  return null;
 }
 
 /**
  * A ticket's pull request as the views show it (§3.1, §13.3), from its
  * record; `error` is the reason of its open `pr_failed` item. `null`
- * without an open pull request.
+ * without a pull request.
  */
-export function ticketPr(record: PrRecord | undefined, error: string | null): TicketPr | null {
+export function ticketPr(
+  record: PrRecord | undefined,
+  context: PrContext,
+  error: string | null,
+): TicketPr | null {
   if (record === undefined) return null;
   const state = viewState(record);
   if (state === null) return null;
-  const checks: PrCheck[] = (record.check_runs ?? []).map((c) => ({
-    name: c.name,
-    required: c.required,
-    state: c.state,
-    url: c.url ?? null,
-  }));
-  const merge = mergeStateOf(record);
+  const read = atHead(record);
+  const { merge, reason } = mergeView(read, context);
   return {
     forge: "github",
     repo: record.repo,
@@ -249,12 +344,14 @@ export function ticketPr(record: PrRecord | undefined, error: string | null): Ti
     state,
     auto_merge: record.auto_merge === true,
     head: record.head ?? record.pushed ?? null,
-    checks,
+    checks: (read.check_runs ?? []).map((c) => ({
+      name: c.name,
+      required: c.required,
+      state: c.state,
+      url: c.url ?? null,
+    })),
     merge,
-    blocked_reason:
-      merge === "blocked" && (state === "draft" || state === "ready")
-        ? blockedReason(record, checks)
-        : null,
+    blocked_reason: reason,
     polled_at: record.polled_at ?? null,
     error,
   };

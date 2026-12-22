@@ -21,6 +21,7 @@ import {
 import { integrationFacts } from "../forge/integration.ts";
 import type { Store } from "../store/store.ts";
 import { compareTicketKeys, nodeWarningsOf } from "./board.ts";
+import { prContext } from "./pr.ts";
 import { effectiveSettings } from "./settings.ts";
 
 /** A ticket's front matter, without the body: one search result. */
@@ -136,6 +137,7 @@ export function ticketDetail(store: Store, project: Project, ticket: Ticket): Ti
     node_warning: nodeWarningsOf(store, project.slug, byKey).get(ticket.key) ?? null,
     pr: ticketPr(
       store.prs?.get(project.slug, ticket.key),
+      prContext(store, project, ticket.status),
       prError(store, project.slug, ticket.key),
     ),
   };

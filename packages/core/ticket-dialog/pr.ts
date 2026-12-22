@@ -58,6 +58,8 @@ const MERGE_TEXT: Readonly<Record<PrMergeState, string>> = {
   mergeable: "mergeable",
   behind: "behind its base branch",
   conflict: "conflict with its base branch",
+  draft: "a draft: the board marks it ready in human review",
+  waiting: "waits for the board",
   blocked: "blocked",
   unknown: "mergeability not known yet",
 };
@@ -97,7 +99,9 @@ export function pullRequestView(detail: unknown): PullRequestView | null {
     ? ""
     : pr.merge === "blocked" && pr.blocked_reason
       ? `blocked: ${pr.blocked_reason}`
-      : (MERGE_TEXT[pr.merge] ?? pr.merge);
+      : pr.merge === "waiting" && pr.blocked_reason
+        ? pr.blocked_reason
+        : (MERGE_TEXT[pr.merge] ?? pr.merge);
   return {
     number: pr.number,
     url: pr.url,
@@ -108,9 +112,9 @@ export function pullRequestView(detail: unknown): PullRequestView | null {
     mergeTone:
       pr.merge === "mergeable"
         ? "ok"
-        : pr.merge === "unknown" || pr.merge === "behind"
-          ? "muted"
-          : "bad",
+        : pr.merge === "conflict" || pr.merge === "blocked"
+          ? "bad"
+          : "muted",
     checks: required.map((c) => ({
       name: c.name,
       state: c.state,

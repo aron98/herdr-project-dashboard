@@ -74,14 +74,16 @@ export type Pulse = z.infer<typeof PulseSchema>;
  * (✓) or `cancelled` for closed states; `blocked` (⛔) for a blocked run, or
  * for a ticket in a `todo` or `active` state whose dependencies aren't done;
  * `working` (●) for a run in progress; `deferred` (⏲) for a `todo` ticket
- * whose `not_before` hasn't passed; `review` (◐) in a `review` state; `ready`
- * (◌) otherwise.
+ * whose `not_before` hasn't passed; `merging` (⧗) in a `review` state with the
+ * `integrate` effect; `review` (◐) in another `review` state; `ready` (◌)
+ * otherwise.
  */
 export const CARD_STATES = [
   "ready",
   "working",
   "blocked",
   "review",
+  "merging",
   "deferred",
   "done",
   "cancelled",

@@ -279,10 +279,12 @@ No parent     │ ...
   acceptance criteria (§5.2), and, under `pr` (§8.5), a pull request badge:
   its number, `draft`, `ready`, `merged` or `closed`, and, while it is
   open, its checks (`✓` passing, `✕` failing, `…` pending), with
-  `conflict` or `blocked` when it can't merge. Clicking the badge opens the pull request in the browser. In a
-  project linked to GitHub's issues (§14), an issue badge, `#<number>`,
-  marked while a field waits on a conflict, opens the issue. Blocked
-  cards are dimmed.
+  `conflict` or `blocked` when it can't merge. A draft, or one that waits
+  for the board or for the person's decision, isn't `blocked` (§8.5).
+  Clicking the badge opens the pull request in the browser. In a project
+  linked to GitHub's issues (§14), an issue badge, `#<number>`, marked
+  while a field waits on a conflict, opens the issue. Blocked cards are
+  dimmed.
 
 | Glyph | Card state |
 |---|---|
@@ -337,8 +339,8 @@ Tabs:
    changes only through a transition (drag the card on the board).
    Under `pr` (§8.5), a **Pull request** line shows its link, draft or
    ready, auto-merge, each required check with its state and link, and its
-   merge state (mergeable, behind, conflict, blocked and why, merged or
-   closed), with when the engine last polled it and a step that is failing
+   merge state (mergeable, behind, conflict, draft, what it waits for,
+   blocked and why, merged or closed), with when the engine last polled it and a step that is failing
    (`pr_failed`). In a linked project (§14), an **Issue** line shows the
    issue's link, when it was last synced, waiting conflicts with Keep
    board's and Take GitHub's, the relationships with issues outside the
@@ -4154,19 +4156,37 @@ instead of taking webhooks:
   or `cancelled` whose pull request the last poll saw open, such as one
   dragged to `done` by hand or one whose closing failed) in one request
   per repository (GitHub's GraphQL API): its state, draft or ready, merged,
-  mergeability and merge state, auto-merge, head commit, and the required
-  checks with their conclusions. A pull request the engine just changed is
-  read again 10 s later as well.
+  mergeability and merge state, auto-merge, head commit, and the rollup of
+  its checks. A pull request the engine just changed is read again 10 s
+  later as well.
+- **The checks one by one** (name, whether the base branch's rules require
+  it, conclusion, link) take further requests: one per open pull request
+  with checks, and one more for every further 100 checks. They are read
+  when the pull request's head or the rollup changed, and at each poll
+  while the rollup is pending. What was read belongs to the head it was
+  read at: once the head moves, the views show no checks and no merge state
+  until they are read again.
 - **Rate limit:** each answer says how much of the forge's budget is left.
   Under 10 % of it, the engine spreads the rest evenly until the budget's
   reset, polling less often; when it is used up, or the forge asks it to
   wait (GitHub's secondary limits, `Retry-After`), it sends nothing until
-  then. Writes (pushes aside, which don't count) wait the same way and go
-  before reads. `/v1/health` lists a forge that is waiting, with until
+  then. This holds for the reads of single checks too: each answer's
+  budget counts, the first refusal or an empty budget ends the poll's
+  reads, and under 10 % only failing checks, which a fix request needs, are
+  read one by one. Writes (pushes aside, which don't count) wait the same
+  way and go before reads. `/v1/health` lists a forge that is waiting, with until
   when (`problems.forges`, §13.3).
 - A poll that fails (an unreachable forge, an error) is tried at the next
   interval, and a forge that has failed for 10 minutes is listed in
   `/v1/health` with the error. A failed poll moves nothing.
+- **Blocked, or waiting:** GitHub's merge state `BLOCKED` only says that a
+  rule isn't met yet, and most drafts have it. The views say `blocked` for
+  required checks that fail or are pending, and, once the ticket is in a
+  state that integrates, for something the board can't do. A draft is shown
+  as a draft; before human review a ready pull request waits for the
+  ticket's work and review, and in human review for the person's decision,
+  whose Approve posts the approval when the board has the person's token
+  (otherwise a required approval is given on the forge).
 - What the poll sees is the ticket's `pr` that the views show (§3.1, §3.4,
   §13.3); each change reaches the change feed as a change of the ticket's
   project.
@@ -6021,7 +6041,8 @@ Read responses (D45), all JSON objects:
   engine last saw it (§8.5), or `null`: `{ forge, repo, number, url, state
   (draft, ready, merged or closed), auto_merge, head, checks: [{ name,
   required, state (pending, passing or failing), url }], merge (mergeable,
-  behind, conflict, blocked or unknown), blocked_reason, polled_at, error
+  behind, conflict, draft, waiting, blocked or unknown), blocked_reason
+  (why it is blocked, or what it waits for), polled_at, error
   }`, `error` being the step that fails (`pr_failed`) or `null`. A key whose file can't be loaded is a 404 whose
   details list the file's problems.
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every

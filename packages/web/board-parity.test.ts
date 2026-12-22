@@ -27,6 +27,8 @@ const URL = "https://github.com/example/dash/pull/7";
 const PR_CARDS = [
   card(),
   card({ pr: { number: 7, url: URL, state: "draft", checks: null, merge: "unknown" } }),
+  card({ pr: { number: 7, url: URL, state: "draft", checks: "passing", merge: "draft" } }),
+  card({ pr: { number: 7, url: URL, state: "ready", checks: "passing", merge: "waiting" } }),
   card({ pr: { number: 7, url: URL, state: "ready", checks: "pending", merge: "blocked" } }),
   card({ pr: { number: 7, url: URL, state: "ready", checks: "failing", merge: "mergeable" } }),
   card({ pr: { number: 7, url: URL, state: "ready", checks: "passing", merge: "conflict" } }),

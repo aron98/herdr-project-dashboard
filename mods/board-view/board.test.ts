@@ -319,6 +319,7 @@ describe("cards", () => {
       working: "●",
       blocked: "⛔",
       review: "◐",
+      merging: "⧗",
       deferred: "⏲",
       done: "✓",
       cancelled: "⊘",
@@ -387,6 +388,16 @@ describe("cards", () => {
       colour: "muted",
       tip: "pull request #4: draft (click to open)",
       url,
+    });
+    // A draft, and one waiting for the board or the person, isn't blocked.
+    expect(pr({ state: "draft", checks: "passing", merge: "draft" })).toMatchObject({
+      text: "#4 draft ✓",
+      colour: "muted",
+    });
+    expect(pr({ checks: "passing", merge: "waiting" })).toMatchObject({
+      text: "#4 ready ✓",
+      colour: "muted",
+      tip: "pull request #4: ready, checks passing (click to open)",
     });
     expect(pr({ checks: "passing", merge: "mergeable" })).toMatchObject({
       text: "#4 ready ✓",
