@@ -75,6 +75,8 @@ let limited: boolean;
 let graphqlLimited: Date | undefined;
 /** While set, GitHub answers the query of a pull request's single checks with this status. */
 let checksRefused: 429 | 502 | undefined;
+/** Sees each request to GitHub's API first; its answer, if any, is given instead of the fake's. */
+let intercept: ((method: string, path: string) => Response | undefined) | undefined;
 
 const tick = (ms = 60_000) => {
   clock = new Date(clock.getTime() + ms);
@@ -114,6 +116,25 @@ function git(...args: string[]): string {
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
   });
   return proc.exitCode === 0 ? proc.stdout.toString().trim() : "";
+}
+
+/** A merge of `other` into `branch` on GitHub, first parent `branch`, as "update branch" makes it. */
+function mergeInto(branch: string, other: string): void {
+  const tree = git("merge-tree", "--write-tree", branch, other);
+  const as = ["-c", "user.name=GitHub", "-c", "user.email=noreply@example.com"];
+  const commit = git(
+    ...as,
+    "commit-tree",
+    tree,
+    "-p",
+    branch,
+    "-p",
+    other,
+    "-m",
+    `Merge ${other} into ${branch}`,
+  );
+  if (commit === "") throw new Error(`can't merge ${other} into ${branch}`);
+  git("update-ref", `refs/heads/${branch}`, commit);
 }
 
 /** The files a pull request changes, with patches, from the bare repository. */
@@ -193,6 +214,8 @@ async function openStore(
     apiUrl: github.url,
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
+      const instead = intercept?.(init?.method ?? "GET", url.pathname);
+      if (instead !== undefined) return instead;
       if (limited && (url.pathname.startsWith("/repos/") || url.pathname === "/graphql")) {
         return new Response(JSON.stringify({ message: "secondary rate limit" }), {
           status: 429,
@@ -353,6 +376,7 @@ beforeEach(async () => {
   limited = false;
   graphqlLimited = undefined;
   checksRefused = undefined;
+  intercept = undefined;
   root = await realpath(await tempDir());
   home = join(root, "home");
   bare = join(root, "github", "dash.git");
@@ -381,6 +405,10 @@ beforeEach(async () => {
     headOf: (_repo, branch) =>
       git("rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) || undefined,
     filesOf: (_repo, p) => filesOf(p),
+    contains: (_repo, ref, commit) =>
+      git("rev-list", "--max-count=1", commit, `^${ref}`, "--") === "",
+    parentsOf: (_repo, sha) => git("rev-list", "--parents", "-n1", sha).split(" ").slice(1),
+    mergeBase: (_repo, p) => mergeInto(p.head, p.base),
     inPull: (_repo, p, sha) =>
       Bun.spawnSync(
         [
@@ -1438,6 +1466,405 @@ describe("rework from the forge (§8.5)", () => {
     expect(ticket().status).toBe("done");
     expect(items()).toEqual([]);
   });
+});
+
+describe("a pull request only behind its base (§8.5)", () => {
+  /** Someone's commit on `branch` on GitHub; returns it. */
+  async function commitOn(branch: string, file: string, from = branch): Promise<string> {
+    const clone = join(root, `clone-${file}`);
+    await must(["git", "clone", "-q", bare, clone]);
+    await must(["git", "-C", clone, "checkout", "-q", "-B", "work", `origin/${from}`]);
+    await writeFile(join(clone, file), `${file}\n`);
+    await must(["git", "-C", clone, "add", file]);
+    await must(["git", "-C", clone, "commit", "-q", "-m", `Add ${file}`]);
+    await must(["git", "-C", clone, "push", "-q", "origin", `work:refs/heads/${branch}`]);
+    return git("rev-parse", branch);
+  }
+
+  const head = () => git("rev-parse", "refs/heads/board/DASH-1");
+  const updates = () => github.requests.filter((r) => r.path.endsWith("/update-branch"));
+  const poll = async (ms = 60_000) => {
+    tick(ms);
+    await follower.pollNow();
+  };
+
+  /** A ticket in merging whose checks passed, its pull request behind `main`. */
+  async function toBehind(): Promise<string> {
+    github.repo(REPO, { strict: ["main"] });
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    await commitOn("main", "base-1.txt");
+    const approved = await decide("approve");
+    expect((approved.body.ticket as Ticket).status).toBe("merging");
+    github.setChecks(REPO, 1, "SUCCESS");
+    return head();
+  }
+
+  test("is updated on the forge without a fix run, its head is the engine's own, and it merges", async () => {
+    const before = await toBehind();
+    await poll();
+
+    expect(updates().map((r) => r.body)).toEqual([{ expected_head_sha: before }]);
+    expect(ticket().status).toBe("merging");
+    expect(store.fixRequests("dash")).toEqual([]);
+    expect(pull().auto_merge).not.toBeNull();
+    expect(items()).toEqual([]);
+    const updated = head();
+    expect(git("rev-parse", `${updated}^1`)).toBe(before);
+
+    await poll();
+    expect(record()?.own_heads).toEqual([{ head: updated, from: before }]);
+    expect(record()?.update).toBeNull();
+    expect(updates()).toHaveLength(1);
+
+    // The base moves on: updated once more, from the engine's own head.
+    await commitOn("main", "base-2.txt");
+    github.setChecks(REPO, 1, "SUCCESS");
+    await poll();
+    await poll();
+    expect(record()?.own_heads).toEqual([
+      { head: updated, from: before },
+      { head: head(), from: updated },
+    ]);
+
+    github.setChecks(REPO, 1, "SUCCESS");
+    await poll();
+    expect(ticket().status).toBe("done");
+    expect(updates()).toHaveLength(2);
+  });
+
+  test("a base that doesn't ask for up-to-date branches, or a ticket not in merging: no update", async () => {
+    await toBehind();
+    await moveTo("human_review");
+    await poll();
+    expect(updates()).toEqual([]);
+    github.repo(REPO, { strict: [] });
+    await moveTo("merging");
+    github.setChecks(REPO, 1, "PENDING");
+    await poll();
+    expect(updates()).toEqual([]);
+  });
+
+  test("behind with a failing required check is a fix request, not an update", async () => {
+    await toBehind();
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "FAILURE" }]);
+    await poll();
+    expect(updates()).toEqual([]);
+    expect(store.fixRequests("dash")).toHaveLength(1);
+  });
+
+  test("an update that hasn't landed is asked for again only after 5 minutes", async () => {
+    const before = await toBehind();
+    github.holdUpdates = true;
+    await poll();
+    await poll();
+    expect(updates()).toHaveLength(1);
+    expect(record()?.update?.from).toBe(before);
+    await poll(5 * 60_000);
+    expect(updates()).toHaveLength(2);
+    github.landUpdates();
+    // The base moved after the merge: it is still recognised as one of the base.
+    await commitOn("main", "base-2.txt");
+    const landed = head();
+    await poll();
+    expect(record()?.own_heads).toEqual([{ head: landed, from: before }]);
+  });
+
+  test("an update landing while a run is under way doesn't refuse the run's push", async () => {
+    await toBehind();
+    github.holdUpdates = true;
+    await poll();
+    // The person takes the ticket back; the update lands after the run's preparation,
+    // and no poll has seen it when the run's submission is pushed.
+    await moveTo("in_progress");
+    const run = await implement("feature.txt", "hello again\n");
+    github.landUpdates();
+    expect(head()).not.toBe(run.expected_head as string);
+    await follower.pass();
+
+    expect(head()).toBe((run.head as string).split("@")[1] as string);
+    expect(record()?.refused_run).toBeUndefined();
+    expect(record()?.pushed_run).toBe(run.id);
+    expect(record()?.own_heads).toEqual([]);
+    expect(items()).not.toContain("pr_failed");
+  });
+
+  test("a branch deleted before the update lands refuses the push, saying so", async () => {
+    await toBehind();
+    github.holdUpdates = true;
+    await poll();
+    await moveTo("in_progress");
+    const run = await implement("feature.txt", "hello again\n");
+    // GitHub closes the pull request, which goes on showing its last head.
+    git("update-ref", "-d", "refs/heads/board/DASH-1");
+    github.closeByHand(REPO, 1);
+    github.landUpdates();
+    await follower.pass();
+
+    const refused = () => store.inbox().notices?.find((n) => n.kind === "pr_failed")?.reason;
+    expect(refused()).toContain("board/DASH-1 was deleted on the forge");
+    expect(refused()).not.toContain("commits the board didn't push");
+    expect(record()?.refused_run).toBe(run.id);
+    expect(record()?.update).toBeNull();
+    const tried = pushes.length;
+    tick(7 * 3_600_000);
+    await follower.pass();
+    expect(pushes).toHaveLength(tried);
+
+    // The next submission makes the branch again.
+    const next = await implement("feature.txt", "hello once more\n");
+    await follower.pass();
+    expect(head()).toBe((next.head as string).split("@")[1] as string);
+    expect(record()?.pushed_run).toBe(next.id);
+    expect(items()).not.toContain("pr_failed");
+  });
+
+  test.each(["the engine's update", "someone's commit"])(
+    "a pull request that still shows the old head: the branch itself tells %s",
+    async (whose) => {
+      const before = await toBehind();
+      github.holdUpdates = true;
+      await poll();
+      await moveTo("in_progress");
+      const run = await implement("feature.txt", "hello again\n");
+      if (whose === "someone's commit") await commitOn("board/DASH-1", "theirs.txt");
+      else github.landUpdates();
+      const met = head();
+      intercept = (_method, path) => {
+        if (path !== "/graphql") return undefined;
+        const { node_id, number } = pull();
+        const node = {
+          id: node_id,
+          number,
+          state: "OPEN",
+          headRefOid: before,
+          baseRefName: "main",
+        };
+        const commits = { nodes: [{ commit: { oid: before, parents: { nodes: [] } } }] };
+        return Response.json({ data: { nodes: [{ ...node, commits }] } });
+      };
+      await follower.pass();
+      if (whose === "someone's commit") {
+        expect(head()).toBe(met);
+        expect(record()?.refused_run).toBe(run.id);
+        expect(store.inbox().notices?.find((n) => n.kind === "pr_failed")?.reason).toContain(
+          "commits the board didn't push",
+        );
+      } else {
+        expect(head()).toBe((run.head as string).split("@")[1] as string);
+        expect(record()?.pushed_run).toBe(run.id);
+      }
+    },
+  );
+
+  test("someone's commit on top of the update still refuses the push", async () => {
+    await toBehind();
+    github.holdUpdates = true;
+    await poll();
+    await moveTo("in_progress");
+    const run = await implement("feature.txt", "hello again\n");
+    github.landUpdates();
+    await poll();
+    const theirs = await commitOn("board/DASH-1", "theirs.txt");
+    await follower.pass();
+    expect(head()).toBe(theirs);
+    expect(record()?.refused_run).toBe(run.id);
+    expect(items()).toContain("pr_failed");
+  });
+
+  test("no other update is asked for while the last one's outcome can't be told", async () => {
+    const before = await toBehind();
+    github.holdUpdates = true;
+    await poll();
+    // The base moves before the update lands, and again after: telling whether
+    // the head is a merge of the base takes a request, which fails once.
+    await commitOn("main", "base-2.txt");
+    github.landUpdates();
+    const first = head();
+    await commitOn("main", "base-3.txt");
+    github.setChecks(REPO, 1, "SUCCESS");
+    let failed = 0;
+    intercept = (_method, path) => {
+      if (!path.includes("/compare/") || failed > 0) return undefined;
+      failed += 1;
+      return Response.json({ message: "Server Error" }, { status: 502 });
+    };
+    // Also once the last request is old enough to be made again.
+    await poll(5 * 60_000);
+    expect(failed).toBe(1);
+    expect(updates()).toHaveLength(1);
+    expect(record()?.update?.from).toBe(before);
+    expect(record()?.own_heads ?? []).toEqual([]);
+
+    // The next poll tells, and asks for the next update from the engine's own head.
+    await poll();
+    expect(record()?.own_heads).toEqual([{ head: first, from: before }]);
+    expect(updates().map((r) => r.body)).toEqual([
+      { expected_head_sha: before },
+      { expected_head_sha: first },
+    ]);
+    github.landUpdates();
+    await poll();
+    expect(record()?.own_heads).toEqual([
+      { head: first, from: before },
+      { head: head(), from: first },
+    ]);
+  });
+
+  /** A run submitted over an update that landed meanwhile, which no poll has seen. */
+  async function submittedOverUpdate(): Promise<Run> {
+    await toBehind();
+    github.holdUpdates = true;
+    await poll();
+    await moveTo("in_progress");
+    const run = await implement("feature.txt", "hello again\n");
+    github.landUpdates();
+    return run;
+  }
+
+  test.each(["met by the push", "known from a poll"])(
+    "a push that has to look an update up waits for the rate limit %s",
+    async (how) => {
+      const run = await submittedOverUpdate();
+      const pushedBefore = pushes.length;
+      const calls: string[] = [];
+      intercept = (method, path) => {
+        // The push's own token (made and revoked) belongs to the push.
+        if (path.startsWith("/repos/") || path === "/graphql") calls.push(`${method} ${path}`);
+        return undefined;
+      };
+      limited = true;
+      if (how === "known from a poll") {
+        await follower.pollNow();
+        expect(calls).toEqual(["POST /graphql"]);
+      }
+      for (let i = 0; i < 4; i += 1) {
+        await follower.pass();
+        tick(10_000);
+      }
+      // One request met the limit, and one push the update.
+      expect(calls).toEqual(["POST /graphql"]);
+      expect(pushes).toHaveLength(pushedBefore + 1);
+      expect(record()?.refused_run).toBeUndefined();
+      expect(items()).not.toContain("pr_failed");
+
+      limited = false;
+      tick(120_000);
+      await follower.pass();
+      expect(head()).toBe((run.head as string).split("@")[1] as string);
+      expect(record()?.pushed_run).toBe(run.id);
+    },
+  );
+
+  test.each(["a 5xx", "no answer"])(
+    "an update that got %s but landed is still the engine's own",
+    async (answer) => {
+      const before = await toBehind();
+      github.holdUpdates = true;
+      intercept = (_method, path) => {
+        if (!path.endsWith("/update-branch")) return undefined;
+        mergeInto("board/DASH-1", "main");
+        if (answer === "no answer") throw new Error("connection reset");
+        return Response.json({ message: "Server Error" }, { status: 502 });
+      };
+      await poll();
+      intercept = undefined;
+      const landed = head();
+      expect(landed).not.toBe(before);
+      expect(record()?.update?.from).toBe(before);
+      expect(items()).toEqual(["pr_failed"]);
+
+      github.setChecks(REPO, 1, "PENDING");
+      await poll();
+      expect(record()?.own_heads).toEqual([{ head: landed, from: before }]);
+      expect(record()?.update).toBeNull();
+      expect(items()).toEqual([]);
+      expect(updates()).toEqual([]);
+    },
+  );
+
+  test("an update refused because the head moved since the poll is no failure", async () => {
+    await toBehind();
+    let theirs = "";
+    intercept = (_method, path) => {
+      if (path.endsWith("/update-branch") && theirs === "") {
+        // Someone brings the base in between the poll and the request.
+        mergeInto("board/DASH-1", "main");
+        theirs = head();
+      }
+      return undefined;
+    };
+    await poll();
+    expect(theirs).not.toBe("");
+    expect(updates()).toHaveLength(1);
+    expect(items()).toEqual([]);
+    expect(record()?.update).toBeNull();
+    await poll();
+    // The refused request made nothing: that merge is theirs.
+    expect(record()?.own_heads ?? []).toEqual([]);
+    expect(items()).toEqual([]);
+  });
+
+  test("asking again as the first update lands keeps its head as the engine's own", async () => {
+    const before = await toBehind();
+    github.holdUpdates = true;
+    await poll();
+    intercept = (_method, path) => {
+      if (path.endsWith("/update-branch")) github.landUpdates();
+      return undefined;
+    };
+    await poll(5 * 60_000);
+    expect(updates()).toHaveLength(2);
+    expect(head()).not.toBe(before);
+    expect(record()?.update?.from).toBe(before);
+    expect(items()).toEqual([]);
+    await poll();
+    expect(record()?.own_heads).toEqual([{ head: head(), from: before }]);
+  });
+
+  test("a merge of another branch isn't taken as the engine's own", async () => {
+    await toBehind();
+    github.holdUpdates = true;
+    await poll();
+    await commitOn("other", "other.txt", "main");
+    mergeInto("board/DASH-1", "other");
+    await poll();
+    expect(record()?.own_heads ?? []).toEqual([]);
+    // It brought the base along, so nothing is asked for again.
+    expect(record()?.update).toBeNull();
+    expect(updates()).toHaveLength(1);
+  });
+
+  test.each(["", " after an engine restart"])(
+    "an update the forge refuses is a pr_failed item, which goes once it isn't needed%s",
+    async (restart) => {
+      await toBehind();
+      github.installations[0] = {
+        ...github.installations[0],
+        permissions: { ...PERMISSIONS, contents: "read" },
+      } as (typeof github.installations)[0];
+      for (const token of github.tokens) token.permissions = { ...PERMISSIONS, contents: "read" };
+      await poll();
+      expect(items()).toEqual(["pr_failed"]);
+      expect(store.inbox().notices?.[0]?.reason).toContain("updating the pull request's branch");
+      expect(record()?.update).toBeNull();
+      expect(ticket().status).toBe("merging");
+
+      if (restart !== "") {
+        await follower.stop();
+        follower = new PullRequestFollower({ store, runtime, github: app, now: () => clock });
+      }
+      // Someone updates it on GitHub: anyone's commits, and nothing left to do.
+      mergeInto("board/DASH-1", "main");
+      github.setChecks(REPO, 1, "PENDING");
+      await poll();
+      expect(items()).toEqual([]);
+      expect(record()?.own_heads ?? []).toEqual([]);
+    },
+  );
 });
 
 describe("what the pull request says", () => {

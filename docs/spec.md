@@ -4033,14 +4033,17 @@ into `base_branch`, and the engine moves it along with the ticket:
   below), and when a push is refused for such a head only, it pushes again
   against that head, as the merge it drops held nothing but the base,
   which a later update brings back.
-- **A refused push:** a remote branch that has **diverged** from the
-  run's branch at its preparation (commits replaced on the forge) isn't
-  taken in either, and that run's push is refused too. A refused push
-  raises a `pr_failed` item saying that the pull request has commits the
-  board didn't push, and isn't tried again before the next submission,
-  whose run's preparation takes in what it can: someone's later push, once
+- **A refused push:** a remote branch that has **diverged** from the run's
+  branch at its preparation (commits replaced on the forge) isn't taken in
+  either, and that run's push is refused too. A refused push raises a
+  `pr_failed` item saying that the pull request has commits the board
+  didn't push, and isn't tried again before the next submission, whose
+  run's preparation takes in what it can: someone's later push, once
   fetched, is ahead and taken in; a diverged branch stays refused until
-  someone joins the two on the forge or resets the branch there.
+  someone joins the two on the forge or resets the branch there. When the
+  branch was deleted on the forge before the engine's own update of it
+  landed, the item says that instead, and the next submission makes the
+  branch again.
 - **Title and body:** the title is `<KEY>: <title>`. The body holds the
   ticket's body, its acceptance criteria as a checklist, the summary of the
   latest submission, in a linked project (§14) a line `Closes #<n>` naming
@@ -4174,8 +4177,9 @@ instead of taking webhooks:
   budget counts, the first refusal or an empty budget ends the poll's
   reads, and under 10 % only failing checks, which a fix request needs, are
   read one by one. Writes (pushes aside, which don't count) wait the same
-  way and go before reads. `/v1/health` lists a forge that is waiting, with until
-  when (`problems.forges`, §13.3).
+  way and go before reads; a push refused over a branch update the engine
+  has yet to look up waits too, and goes on after it. `/v1/health` lists a
+  forge that is waiting, with until when (`problems.forges`, §13.3).
 - A poll that fails (an unreachable forge, an error) is tried at the next
   interval, and a forge that has failed for 10 minutes is listed in
   `/v1/health` with the error. A failed poll moves nothing.
@@ -4207,10 +4211,13 @@ can't merge as it is:
   `origin/<base_branch>`.
 - **Only behind the base,** where the rules ask for a branch that is up to
   date: no fix run. The engine updates the branch on the forge (GitHub's
-  "update branch", which merges the base into it) and goes on waiting.
-  The next poll that sees the branch's head as a merge of the base whose
-  first parent is the head before the update records that head as the
-  engine's own (§8.5 "Whose commits the push may replace").
+  "update branch", which merges the base into it) and goes on waiting; one
+  the forge accepted but that hasn't shown up after 5 minutes is asked for
+  again (D136). While the engine can't tell yet whether a new head is its
+  update's (the forge didn't answer), it asks for no other. The next poll
+  that sees the branch's head as a merge of the base whose first parent is
+  the head before the update records that head as the engine's own (§8.5
+  "Whose commits the push may replace").
 
 A fix request is stored as `reviews/<KEY>/fix-<n>.json` (§5.4, committed as
 `system`); auto-merge is turned off, and the ticket takes the system

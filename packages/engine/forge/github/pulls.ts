@@ -22,6 +22,8 @@ export interface PullRequest {
   closed_at: string | null;
   /** Its head commit. */
   head: string;
+  /** The parents of its head commit, first parent first (the poll's only). */
+  parents?: string[];
   auto_merge: boolean;
   /** `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (the poll's only). */
   mergeable?: string;
@@ -122,7 +124,9 @@ const POLL_QUERY = `query BoardPullRequests($ids: [ID!]!) {
       baseRefName
       baseRefOid
       autoMergeRequest { enabledAt }
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) {
+        nodes { commit { oid parents(first: 3) { nodes { oid } } statusCheckRollup { state } } }
+      }
     }
   }
   rateLimit { limit remaining resetAt }
@@ -293,7 +297,15 @@ interface PolledNode {
   baseRefName?: string;
   baseRefOid?: string;
   autoMergeRequest?: { enabledAt?: string } | null;
-  commits?: { nodes?: { commit?: { statusCheckRollup?: { state?: string } | null } }[] };
+  commits?: {
+    nodes?: {
+      commit?: {
+        oid?: string;
+        parents?: { nodes?: ({ oid?: string } | null)[] };
+        statusCheckRollup?: { state?: string } | null;
+      };
+    }[];
+  };
 }
 
 /** The pull requests of one repository, through the board's App. */
@@ -453,6 +465,45 @@ export class GitHubPulls {
   }
 
   /**
+   * Asks GitHub to merge the base into the pull request's branch ("update
+   * branch", §8.5), if its head is still `head`. GitHub does it in the
+   * background: a later poll sees the new head.
+   */
+  async updateBranch(number: number, head: string): Promise<void> {
+    await this.app.request(this.repo, "PUT", `${this.base}/pulls/${number}/update-branch`, {
+      expected_head_sha: head,
+    });
+  }
+
+  /** The branch's head commit and its parents, or `undefined` when the branch doesn't exist. */
+  async branchHead(branch: string): Promise<{ head: string; parents: string[] } | undefined> {
+    try {
+      const { commit } = await this.app.request<{
+        commit: { sha: string; parents?: { sha: string }[] };
+      }>(this.repo, "GET", `${this.base}/branches/${encodeURIComponent(branch)}`);
+      return { head: commit.sha, parents: (commit.parents ?? []).map((p) => p.sha) };
+    } catch (error) {
+      if (error instanceof GitHubError && error.status === 404) return undefined;
+      throw error;
+    }
+  }
+
+  /** Whether the branch `base` contains the commit `sha`. */
+  async contains(base: string, sha: string): Promise<boolean> {
+    try {
+      const { status } = await this.app.request<{ status?: string }>(
+        this.repo,
+        "GET",
+        `${this.base}/compare/${encodeURIComponent(base)}...${sha}?per_page=1`,
+      );
+      return status === "identical" || status === "behind";
+    } catch (error) {
+      if (error instanceof GitHubError && error.status === 404) return false;
+      throw error;
+    }
+  }
+
+  /**
    * The checks at the pull request's head (§8.5): each check run and
    * commit status, whether the base branch's rules require it, and how it
    * stands; with the head they were read at, the requests it took and the
@@ -532,6 +583,7 @@ export class GitHubPulls {
     const pulls: PullRequest[] = [];
     for (const node of data.nodes ?? []) {
       if (!node?.id || node.number === undefined || node.state === undefined) continue;
+      const commit = node.commits?.nodes?.[0]?.commit;
       pulls.push({
         number: node.number,
         url: node.url ?? "",
@@ -541,10 +593,13 @@ export class GitHubPulls {
         merged_at: node.mergedAt ?? null,
         closed_at: node.state === "CLOSED" ? (node.closedAt ?? null) : null,
         head: node.headRefOid ?? "",
+        ...(commit?.parents?.nodes !== undefined && commit.oid === node.headRefOid
+          ? { parents: commit.parents.nodes.flatMap((p) => (p?.oid ? [p.oid] : [])) }
+          : {}),
         auto_merge: node.autoMergeRequest != null,
         ...(node.mergeable !== undefined ? { mergeable: node.mergeable } : {}),
         ...(node.mergeStateStatus !== undefined ? { merge_state: node.mergeStateStatus } : {}),
-        checks: node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null,
+        checks: commit?.statusCheckRollup?.state ?? null,
         ...(node.baseRefName ? { base: node.baseRefName } : {}),
         ...(node.baseRefOid ? { base_sha: node.baseRefOid } : {}),
       });

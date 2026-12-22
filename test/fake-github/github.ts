@@ -44,6 +44,8 @@ export interface FakeRepo {
    * `undefined` answers without the field.
    */
   private: boolean | undefined;
+  /** Branches whose rules ask for pull requests that are up to date with them (GitHub's `BEHIND`). */
+  strict: string[];
   /** Its owner's kind: a person (`User`) or an `Organization`. */
   ownerType: "User" | "Organization";
   /** Its organization's issue types, by name (§14.3); none for a person's. */
@@ -155,6 +157,12 @@ export interface FakeGitHubOptions {
    * `commit_id` isn't is refused (422), as GitHub does after a force-push.
    */
   inPull?: (repo: string, pull: FakePull, sha: string) => boolean;
+  /** Whether a branch or commit contains another (both as git names them), for `BEHIND` and compare. */
+  contains?: (repo: string, ref: string, commit: string) => boolean;
+  /** A commit's parents, first parent first, for the poll. */
+  parentsOf?: (repo: string, sha: string) => string[];
+  /** Merges the pull request's base into its branch, as "update branch" does. */
+  mergeBase?: (repo: string, pull: FakePull) => void;
 }
 
 /** Check contexts in one page of a pull request's checks, as on GitHub. */
@@ -185,6 +193,12 @@ export class FakeGitHub {
   draftMergeState: "BLOCKED" | "CLEAN" | "DRAFT" = "BLOCKED";
   /** The GraphQL budget; each read of pull requests or their checks takes one. */
   readonly budget = { limit: 5000, remaining: 5000 };
+  /**
+   * Whether branch updates wait for {@link landUpdates}: GitHub accepts one
+   * (202) and makes the merge in the background.
+   */
+  holdUpdates = false;
+  private readonly heldUpdates: (() => void)[] = [];
   /** The checks new pull requests start with. */
   defaultChecks: string | null = null;
   private counter = 0;
@@ -233,6 +247,7 @@ export class FakeGitHub {
       protectedBranches: [],
       protection: {},
       private: true,
+      strict: [],
       ownerType: "User",
       issueTypes: [],
       issues: [],
@@ -314,6 +329,20 @@ export class FakeGitHub {
     pull.auto_merge = null;
   }
 
+  /** Makes the merges of the branch updates accepted while {@link holdUpdates} was set. */
+  landUpdates(): void {
+    for (const land of this.heldUpdates.splice(0)) land();
+  }
+
+  /** Whether its base's rules ask for an up-to-date branch, and it is behind. */
+  private behind(fullName: string, pull: FakePull): boolean {
+    const repo = this.repos.get(fullName.toLowerCase());
+    return (
+      repo?.strict.includes(pull.base) === true &&
+      this.options.contains?.(fullName, pull.head, pull.base) === false
+    );
+  }
+
   private headSha(fullName: string, pull: FakePull): string {
     if (pull.merged_at !== null) return pull.head_sha;
     const head = this.options.headOf?.(fullName, pull.head);
@@ -321,9 +350,10 @@ export class FakeGitHub {
     return pull.head_sha;
   }
 
-  /** Whether it can merge now: checks passed (or none), no conflict, no approval missing. */
-  private clean(pull: FakePull): boolean {
+  /** Whether it can merge now: checks passed (or none), up to date, no conflict, no approval missing. */
+  private clean(fullName: string, pull: FakePull): boolean {
     return (
+      !this.behind(fullName, pull) &&
       pull.state === "open" &&
       !pull.draft &&
       pull.mergeable === "MERGEABLE" &&
@@ -333,7 +363,7 @@ export class FakeGitHub {
   }
 
   private autoMerge(fullName: string, pull: FakePull): void {
-    if (pull.auto_merge === null || !this.clean(pull)) return;
+    if (pull.auto_merge === null || !this.clean(fullName, pull)) return;
     this.headSha(fullName, pull);
     pull.state = "closed";
     pull.merged_at = this.now().toISOString();
@@ -350,12 +380,13 @@ export class FakeGitHub {
     };
   }
 
-  private mergeState(pull: FakePull): string {
+  private mergeState(fullName: string, pull: FakePull): string {
     if (pull.mergeable === "CONFLICTING") return "DIRTY";
     if (pull.draft) return this.draftMergeState;
     if (pull.checks === "FAILURE") return "BLOCKED";
     if (pull.checks === "PENDING") return "BLOCKED";
     if (pull.needs_approval) return "BLOCKED";
+    if (this.behind(fullName, pull)) return "BEHIND";
     return "CLEAN";
   }
 
@@ -561,6 +592,14 @@ export class FakeGitHub {
       if (rest.startsWith("/issues")) {
         return this.issueRoute(method, rest, auth.token, fullName, query, body);
       }
+      const compare = /^\/compare\/(.+)\.\.\.([0-9a-f]+)$/.exec(rest);
+      if (method === "GET" && compare) {
+        const [base, sha] = [compare[1] as string, compare[2] as string];
+        const denied = this.tokenRefusal(auth.token, fullName, "contents", "read");
+        if (denied) return denied;
+        const inBase = this.options.contains?.(fullName, base, sha) === true;
+        return reply(200, { status: inBase ? "behind" : "diverged" });
+      }
       const protection = /^\/branches\/(.+)\/protection$/.exec(rest);
       if (method === "GET" && protection) {
         const name = protection[1] as string;
@@ -575,7 +614,18 @@ export class FakeGitHub {
       if (method === "GET" && branch) {
         const name = branch[2] as string;
         if (branch[1] === "rules/branches") return reply(200, repo.rules[name] ?? []);
-        return reply(200, { name, protected: repo.protectedBranches.includes(name) });
+        const sha = this.options.headOf?.(fullName, decodeURIComponent(name));
+        if (this.options.headOf && sha === undefined) {
+          return reply(404, { message: "Branch not found" });
+        }
+        const parents = sha === undefined ? [] : (this.options.parentsOf?.(fullName, sha) ?? []);
+        return reply(200, {
+          name,
+          protected: repo.protectedBranches.includes(name),
+          ...(sha !== undefined
+            ? { commit: { sha, parents: parents.map((p) => ({ sha: p })) } }
+            : {}),
+        });
       }
     }
     return reply(404, { message: "Not Found" });
@@ -653,7 +703,7 @@ export class FakeGitHub {
     if (rest === "" && method === "GET") {
       return reply(200, list.map((p) => this.restPull(fullName, p)).reverse());
     }
-    const match = /^\/(\d+)(\/[a-z]+)?$/.exec(rest);
+    const match = /^\/(\d+)(\/[a-z-]+)?$/.exec(rest);
     const pull = match ? list.find((p) => p.number === Number(match[1])) : undefined;
     if (!match || !pull) return reply(404, { message: "Not Found" });
     const sub = match[2] ?? "";
@@ -712,12 +762,36 @@ export class FakeGitHub {
       }
       return reply(200, { id: pull.reviews.length });
     }
+    if (sub === "/update-branch" && method === "PUT") {
+      const refused = this.tokenRefusal(auth.token, fullName, "contents", "write");
+      if (refused) return refused;
+      const head = this.headSha(fullName, pull);
+      if (input.expected_head_sha !== undefined && input.expected_head_sha !== head) {
+        return reply(422, { message: "expected head sha didn’t match current head ref." });
+      }
+      if (pull.mergeable === "CONFLICTING") {
+        return reply(422, { message: "merge conflict between base and head" });
+      }
+      const land = () => {
+        // The branch moved or was deleted meanwhile: GitHub drops the update.
+        if (this.options.headOf && !this.options.headOf(fullName, pull.head)) return;
+        if (this.headSha(fullName, pull) !== head) return;
+        this.options.mergeBase?.(fullName, pull);
+        // The checks run again at the new head.
+        pull.check_runs = [];
+        pull.checks = this.defaultChecks;
+      };
+      if (this.holdUpdates) this.heldUpdates.push(land);
+      else land();
+      return reply(202, { message: "Updating pull request branch." });
+    }
     if (sub === "/merge" && method === "PUT") {
       if (pull.state !== "open") return reply(405, { message: "Pull Request is not mergeable" });
       if (typeof input.sha === "string" && input.sha !== this.headSha(fullName, pull)) {
         return reply(409, { message: "Head branch was modified. Review and try the merge again." });
       }
-      if (!this.clean(pull)) return reply(405, { message: "Pull Request is not mergeable" });
+      if (!this.clean(fullName, pull))
+        return reply(405, { message: "Pull Request is not mergeable" });
       pull.state = "closed";
       pull.merged_at = this.now().toISOString();
       pull.merged_with = String(input.merge_method ?? "merge");
@@ -803,7 +877,7 @@ export class FakeGitHub {
             mergedAt: pull.merged_at,
             closedAt: pull.merged_at ?? pull.closed_at,
             mergeable: pull.mergeable,
-            mergeStateStatus: this.mergeState(pull),
+            mergeStateStatus: this.mergeState(fullName, pull),
             headRefOid: this.headSha(fullName, pull),
             baseRefName: pull.base,
             baseRefOid:
@@ -816,6 +890,12 @@ export class FakeGitHub {
               nodes: [
                 {
                   commit: {
+                    oid: this.headSha(fullName, pull),
+                    parents: {
+                      nodes: (
+                        this.options.parentsOf?.(fullName, this.headSha(fullName, pull)) ?? []
+                      ).map((oid) => ({ oid })),
+                    },
                     statusCheckRollup: pull.checks === null ? null : { state: pull.checks },
                   },
                 },
@@ -908,7 +988,8 @@ export class FakeGitHub {
           return error("Pull request Auto merge is not allowed for this repository");
         }
         if (pull.state !== "open") return error("Pull request is closed");
-        if (this.clean(pull)) return error("Pull request Pull request is in clean status");
+        if (this.clean(fullName, pull))
+          return error("Pull request Pull request is in clean status");
         pull.auto_merge = { method: String(variables.method ?? "MERGE").toLowerCase() };
         this.autoMerge(fullName, pull);
         return reply(200, {

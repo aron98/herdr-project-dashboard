@@ -612,6 +612,8 @@
  * @property {{ reason: "checks" | "conflict"; checks?: Array<string>; head: string } | null} [blocked]
  * @property {string} [polled_head]
  * @property {Array<{ name: string; required: boolean; state: "pending" | "passing" | "failing"; url?: string }>} [check_runs]
+ * @property {{ from: string; base?: string; asked_at: string } | null} [update]
+ * @property {Array<{ head: string; from: string }>} [own_heads]
  * @property {string} [polled_at]
  */
 
