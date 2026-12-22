@@ -51,6 +51,7 @@ import {
   systemTransition,
   type Ticket,
   type Transition,
+  withoutOutsideComments,
 } from "@herdr-board/core";
 import { endRun, killAgent } from "../dispatch/actions.ts";
 import { CleanupRetries } from "../dispatch/cleanup.ts";
@@ -101,11 +102,17 @@ export function prTitle(ticket: Pick<Ticket, "key" | "title">): string {
 /**
  * The pull request's body (§8.5): the ticket's body, its acceptance
  * criteria as a checklist (when the body doesn't have them as one), the
- * latest submission's summary, and a last line naming the ticket.
+ * latest submission's summary, the linked issue it closes (`Closes #12`,
+ * §14.3), and a last line naming the ticket. Comments from outside
+ * `[sync] people` aren't the ticket's own words, and stay out (§14.4).
  */
-export function prBody(ticket: Pick<Ticket, "key" | "body">, summary: string | undefined): string {
+export function prBody(
+  ticket: Pick<Ticket, "key" | "body">,
+  summary: string | undefined,
+  issue?: string,
+): string {
   const parts: string[] = [];
-  const body = ticket.body.trim();
+  const body = withoutOutsideComments(ticket.body).trim();
   if (body !== "") parts.push(body);
   const criteria = extractAcceptanceCriteria(ticket.body) ?? [];
   if (criteria.length > 0 && !/^\s*[-*] \[[ xX]\]/m.test(body)) {
@@ -114,8 +121,23 @@ export function prBody(ticket: Pick<Ticket, "key" | "body">, summary: string | u
     );
   }
   if (summary !== undefined && summary.trim() !== "") parts.push(`## Summary\n\n${summary.trim()}`);
+  if (issue !== undefined) parts.push(`Closes ${issue}`);
   parts.push(`herdr-board: ${ticket.key}`);
   return parts.join("\n\n");
+}
+
+/** How the pull request in `repo` names a linked ticket's issue: `#12`, or `owner/name#12`. */
+export function closedIssue(
+  project: Pick<Project, "sync">,
+  ticket: Pick<Ticket, "external">,
+  repo: GitHubRepo,
+): string | undefined {
+  const { external } = ticket;
+  if (!project.sync || external?.adapter !== "github" || external.number === undefined) {
+    return undefined;
+  }
+  const same = external.repo.toLowerCase() === repoName(repo).toLowerCase();
+  return `${same ? "" : external.repo}#${external.number}`;
 }
 
 /** A finding's line in a review's body. */
@@ -1345,7 +1367,7 @@ export class PullRequestFollower {
     const pulls = new GitHubPulls(await this.app(), repo);
     const record = store.prs.get(slug, key);
     const title = prTitle(ticket);
-    const body = prBody(ticket, run.summary);
+    const body = prBody(ticket, run.summary, closedIssue(project, ticket, repo));
     const base = project.base_branch ?? (await this.defaultBranch(repo));
     const opened = () => pulls.open({ head: branchOf(key), base, title, body, draft: true });
     let pull: PullRequest | undefined;

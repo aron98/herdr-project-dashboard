@@ -11,6 +11,7 @@ import { SELF_NODE } from "../model/config.ts";
 import type { Review } from "../model/review.ts";
 import type { Run, RunKind } from "../model/run.ts";
 import { NEEDS_LABEL_PREFIX, NODE_LABEL_PREFIX, type Ticket } from "../model/ticket.ts";
+import { withoutOutsideComments } from "../sync/comments.ts";
 import { canTransition, type TransitionContext } from "../workflow/transitions.ts";
 
 export * from "./review.ts";
@@ -293,7 +294,11 @@ export function ticketBrief(input: TicketBriefInput): string {
     `- Branch: ${branch}`,
     ...(diff ? [`- Commit: ${diff.head}`, `- Diff: \`git diff ${diff.base} ${diff.head}\``] : []),
   ];
-  const parts = [`# ${ticket.key}: ${ticket.title}`, facts.join("\n"), ticket.body.trim()];
+  const parts = [
+    `# ${ticket.key}: ${ticket.title}`,
+    facts.join("\n"),
+    withoutOutsideComments(ticket.body).trim(),
+  ];
   if (dependencies.length > 0) {
     parts.push(
       [
