@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
 import { RunKindSchema } from "./run.ts";
+import { StateCategorySchema } from "./workflow.ts";
 
 /**
  * Something that waits because no account of the pool fits it now (§7.11):
@@ -30,8 +31,6 @@ export const AccountWaitSchema = z.strictObject({
   since: DateTimeSchema,
 });
 export type AccountWait = z.infer<typeof AccountWaitSchema>;
-
-import { StateCategorySchema } from "./workflow.ts";
 
 export const INBOX_KINDS = [
   "agent_blocked",
