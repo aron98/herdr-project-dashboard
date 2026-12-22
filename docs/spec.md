@@ -1027,7 +1027,7 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    missing, with the address the engine listens on (`--bind`, required then;
    with a config there, a `--bind` equal to its `bind` is taken, so the same
    command can run again, and another is refused), and the update channel
-   (`--update`, §4.6). When `hc` is in
+   (`--update`, else asked; §4.6). When `hc` is in
    `~/.local/bin` but not on the `PATH` of a non-interactive SSH shell there
    (Ubuntu adds that folder for login shells only), it says so, with the
    line to put at the top of `~/.bashrc`; `install` and the start script add
@@ -1071,7 +1071,7 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    `public_url`, else its `bind` address (a loopback or unspecified one is
    refused).
 4. Moving from single node to remote control: `board engine move --to <node>`
-   (with `install`'s `--bin`, `--bind` and `--url`) installs the engine on
+   (with `install`'s `--bin`, `--bind`, `--url` and `--update`) installs the engine on
    the node as `install` does, stops the local engine, copies the data
    folder to the node, starts the engine there, and updates the client
    config. The history is pushed as a git bundle the node clones; the
@@ -1156,12 +1156,20 @@ switches; it raises `update_available` and nothing else.
 | `stable` | Yes | The newest release that isn't a draft or a pre-release, by itself |
 | `off` | Yes | Never by itself; it raises `update_available` once per version, and `board engine update` installs on request |
 
+A version with a pre-release part (`v0.14.0-rc.1`) is never offered or
+installed, on either channel or on request, even when the source serves it
+as its latest release: the version in the signature decides, not what the
+server calls it. The check says `pre_release` and raises no item for it.
+
 A config without `[update]` (every config written before this section) is
 `off`, so an engine that was installed earlier never starts to update by
 itself. `board engine install` asks which channel a new node gets
 (`--update stable|off` answers it; without a terminal and without the
 option, the node gets `off` and install says so) and keeps the channel of a
-node config that has one. The engine first checks one minute after it starts
+node config that has one: the same `--update` is taken, another is refused,
+naming the setting to change. A node config without a channel isn't asked
+about and stays `off`; `--update stable` adds the channel to it. The engine
+first checks one minute after it starts
 to listen (not at once, so an engine that keeps restarting doesn't check in
 a loop) and then every `[update] interval` (default `6h`, at least `1h`); a
 changed interval counts at once, from the last scheduled check (§12.5). A
@@ -1171,7 +1179,9 @@ is retried at the next check, without an item; `GET /v1/engine/update` and
 the engine's log give the reason, and three failed checks in a row raise
 `update_failed` with it. A check still running after **30 minutes**, its
 download included, is given up as a failed one; an engine that stops gives
-up its check at once, so stopping never waits for a release server.
+up its check at once, so stopping never waits for a release server. While a
+switch is under way (below) nothing is checked: a scheduled check is left
+out, and one asked for answers the last result.
 
 **Where releases come from.** The project's GitHub releases. A check
 downloads `SHA256SUMS` and `SHA256SUMS.minisig` of the latest release
@@ -1244,7 +1254,11 @@ newer release supersedes, are deleted.
 A download that breaks off is a failed check, retried at the next one; a
 complete one that fails a step, or one cut off at the limit, is refused. A
 refused release raises `update_failed` with the step that failed, the
-download is deleted and the running binary is never touched. A refused
+download is deleted and the running binary is never touched. A release
+refused before its version is known (steps 1 and 2, or a captive portal's
+page in place of `SHA256SUMS`) raises it once per source and step, whatever
+the server sends each time; once dismissed, it is raised again only after a
+release from a check has verified in between, or for a newer engine. A refused
 version is marked failed (below) and the engine doesn't download it again;
 it never retries with a weaker check: no HTTP, no checksum without a
 signature, no other key. A signature by an unknown key is refused, not
@@ -1589,7 +1603,9 @@ without asking.
   steps was declined or failed (the install is left to do, since its `client.toml`
   would name a tunnel that isn't there), and not when `client.toml` names that
   machine (at that URL) already and the engine there answers with this
-  computer's token (`board engine update` updates it). An install that
+  computer's token (`board engine update` updates it). The install asks for a
+  new machine's update channel (§4.6); with `--yes` it isn't asked, and is
+  `off`. An install that
   fails is left to do, and the command exits with 1.
 
 **`board nodes add <name> (--ssh <target> | --tunnel)`** adds a worker. The
@@ -5922,7 +5938,8 @@ with the author `human`:
   (`channel_off`, `marked_failed`, `cannot_switch`, `contract_blocked` with
   `workers`, the workers whose `board` or `board-bridge` must be updated
   first, and `runs`, the `omac` runs whose bridge it waits for,
-  `up_to_date`, `stale_release`, `check_failed` for a check that failed
+  `up_to_date`, `pre_release` for a newest release that is a pre-release,
+  `stale_release`, `check_failed` for a check that failed
   (network, a server error, the engine's own disk), or the verification step that refused the
   release: `signature`, `unknown_key`, `checksum`, `missing_asset`,
   `version_try` and the others of §4.6's Trust), the reason in words
@@ -5930,14 +5947,16 @@ with the author `human`:
   before the first).
   `POST /v1/engine/update/check` checks now, downloading and verifying the
   release as the scheduled check does, and answers the same body; a check
-  already under way is joined, not repeated. Both `POST`s answer only once
+  already under way is joined, not repeated, and during a switch it answers
+  the last result without checking. Both `POST`s answer only once
   the release is verified, which can take minutes: the server keeps their
   connection open past its idle timeout.
 - `POST /v1/engine/update` installs the newest release whatever the channel
   and a failed mark, and answers `202 { from, to }` once the binary is
   verified and the switch begins; the client then waits for the engine to
-  answer again and reads the result from `/v1/health`. Nothing newer is a
-  409 `up_to_date`, an engine that can't switch (§4.6) a 409
+  answer again and reads the result from `/v1/health`. Nothing newer, or
+  only a pre-release, is a 409 `up_to_date`, an engine that can't switch
+  (§4.6) a 409
   `cannot_switch` with the reason, a release whose contract range leaves
   out a worker's `board` or `board-bridge` or a running `omac` run's bridge
   a 409 `contract_blocked` naming them, a release that doesn't verify a 409
@@ -6140,7 +6159,9 @@ unknown option is refused with exit code 2 and the usage.
 (`GET /v1/tickets/:key/history`), and with `--json` they come as `runs`
 and `history` next to the ticket's own fields. `board inbox [--project
 <slug>]` lists the inbox, or one project's items (`GET
-/v1/inbox?project=`), each with its kind, ticket or project, title and id,
+/v1/inbox?project=`), each with its kind, ticket (else its project's draft or
+planning run, or `board-engine` for an update item, §4.6), title (else the
+reason it is there) and id,
 and for a `draft` item the draft's id, which `board draft show` takes.
 `board ticket new [<project>] --discovered-from <KEY>`
 creates a discovered ticket with a run's token (§9.2), finding the project
