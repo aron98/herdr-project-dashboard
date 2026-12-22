@@ -1163,7 +1163,8 @@ itself. `board engine install` asks which channel a new node gets
 option, the node gets `off` and install says so) and keeps the channel of a
 node config that has one. The engine first checks one minute after it starts
 to listen (not at once, so an engine that keeps restarting doesn't check in
-a loop) and then every `[update] interval` (default `6h`, at least `1h`). A
+a loop) and then every `[update] interval` (default `6h`, at least `1h`); a
+changed interval counts at once, from the last scheduled check (§12.5). A
 check that fails (network, a server error, a source that has no latest
 `SHA256SUMS` yet, or an error on the engine's own disk, such as a full one)
 is retried at the next check, without an item; `GET /v1/engine/update` and
@@ -1182,7 +1183,8 @@ the signed files.
 Only when that version is newer than the engine's (SemVer) and not marked
 failed (below) does the engine download its platform's binary from that
 release (`…/releases/download/v<version>/<asset>`). The engine downloads with
-plain HTTPS from the control node, honouring `HTTPS_PROXY`; it never sends
+plain HTTPS from the control node, honouring `HTTPS_PROXY`, and follows
+redirects only to HTTPS (one to plain HTTP is a failed check); it never sends
 the human token, a run token or any other credential. `[update] source`
 names another server with the same paths (a mirror; tests use a fake one);
 the pinned key is checked whatever the source.
@@ -5347,6 +5349,7 @@ the views are another way to write them (D102).
 | Agent profiles, the permission sets and a project's pre-approved sets (§7.12; an approved grant waiting for its run is kept), the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
 | A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1), with the same checks: a `PATCH` that fails one is refused with its error, and after a hand edit that fails one the sync waits (`failing`) and imports nothing; a changed `repo` is refused (`sync_relink`), and after a hand edit of it the sync waits (`failing`, with `sync_relink`) until it is set back or `[sync]` removed. |
+| `[update]` (§4.6) | At once: the next check comes one new `interval` after the last scheduled one, or now when that has passed (the first check after a start stays a minute after it); `channel` and `source` are used from the next check on. |
 | `allow_public_bind` | At the next start of the engine. |
 | `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
 | A project's `slug` and `key_prefix` | Never: they can't change (below). |
@@ -5947,7 +5950,8 @@ with the author `human`:
   /v1/settings`, `GET /v1/settings/schema`, `POST /v1/nodes/check` and
   `POST /v1/forges/check` are for the human token (or a session) only.
 - `POST /v1/inbox/:id/dismiss` answers `{ id, dismissed_at }`; dismissing
-  again answers the same. An item that isn't open is a 404, one of a kind
+  again answers the same. Dismissing an update item never waits for a check
+  under way. An item that isn't open is a 404, one of a kind
   that can't be dismissed a 409 `not_dismissible`: every kind but
   `auto_done`, `schedule_skipped`, `state_removed`, `update_available`,
   `update_failed` and `update_done` (§3.2).
