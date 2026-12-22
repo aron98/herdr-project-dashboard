@@ -1,4 +1,7 @@
-/** The issue sync (§14): the mapping, the relationships, and the sync record. */
+/** The issue sync (§14): the mapping, the relationships, the comparison and merge, and the sync record. */
+export * from "./comments.ts";
+export * from "./compare.ts";
 export * from "./mapping.ts";
+export * from "./merge.ts";
 export * from "./record.ts";
 export * from "./relations.ts";

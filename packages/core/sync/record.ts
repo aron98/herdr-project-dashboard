@@ -35,7 +35,9 @@ export type BoardBase = z.infer<typeof BoardBaseSchema>;
 /**
  * The issue's side of a field whose two sides differ (§14.5): a value left
  * on GitHub, or a field waiting as a conflict. As `IssueValues` gives them;
- * `parent` and `depends_on` as issue numbers.
+ * `parent` and `depends_on` as issue numbers. `status` is kept once read
+ * even when both sides agree: what it says of a state depends on the
+ * workflow and `[sync] status`, which may change.
  */
 export const GitHubSideSchema = z.strictObject({
   title: z.string().optional(),
@@ -75,6 +77,8 @@ export const TicketBaseSchema = z.strictObject({
   left: z.array(z.string()),
   /** Fields changed on both sides to different values, waiting for the person (§14.5). */
   conflicts: z.array(z.string()),
+  /** Since when a field waits; absent without a conflict. */
+  conflicts_since: DateTimeSchema.optional(),
   /** Relationships left alone on GitHub (§14.3). */
   github_only: z.array(GitHubOnlySchema),
   /** Relationships to issues in other repositories, by URL (§14.3). */
@@ -88,6 +92,12 @@ export const TicketBaseSchema = z.strictObject({
    * sync writes them as the board's change once the other ticket has one.
    */
   pending: z.array(z.enum(["parent", "depends_on"])).optional(),
+  /** The latest edit of the issue's body the sync has read (§14.5). */
+  body_edited_at: DateTimeSchema.optional(),
+  /** The latest change of its project field the sync has read (§14.5). */
+  field_changed_at: DateTimeSchema.optional(),
+  /** What the board took off a new issue: labels and an issue type nobody in `people` set (§14.5). */
+  removed: z.array(z.string()).optional(),
 });
 export type TicketBase = z.infer<typeof TicketBaseSchema>;
 
@@ -109,6 +119,21 @@ export const MissingIssueSchema = z.strictObject({
   issue: z.int().positive(),
 });
 export type MissingIssue = z.infer<typeof MissingIssueSchema>;
+
+/** An entry of a ticket's `## Comments` the sync has seen (§14.4). */
+export const SeenEntrySchema = z.strictObject({
+  /** The time on its `###` line. */
+  at: z.string(),
+  /** A hash of its text. */
+  hash: z.string(),
+  /** Who wrote it. */
+  by: z.enum(["person", "run", "github", "system"]),
+  /** The GitHub comment it is, once it is one. */
+  github: z.int().positive().optional(),
+  /** The person's, to be posted, or updated, on GitHub. */
+  post: z.boolean().optional(),
+});
+export type SeenEntry = z.infer<typeof SeenEntrySchema>;
 
 export const SyncRecordSchema = z.strictObject({
   version: z.literal(1),
@@ -133,6 +158,11 @@ export const SyncRecordSchema = z.strictObject({
      * made, and still sets their relationships (§14.6).
      */
     exported: z.array(TicketKeySchema).optional(),
+    /**
+     * The highest issue number the link saw: an issue above it is new
+     * (§14.5), one below it that has no ticket was left out by `import`.
+     */
+    newest: z.int().nonnegative().optional(),
   }),
   /** The poll's cursor: the newest `updated_at` read, less a minute (§14.6). */
   cursor: DateTimeSchema.nullable(),
@@ -142,5 +172,15 @@ export const SyncRecordSchema = z.strictObject({
   refused: z.array(RefusedMatchSchema),
   /** Tickets linked to issues the repository doesn't list (§14.6). */
   missing: z.array(MissingIssueSchema).optional(),
+  /** The `## Comments` entries the sync has seen, by ticket (§14.4). */
+  entries: z.record(TicketKeySchema, z.array(SeenEntrySchema)).optional(),
+  /** Tickets whose issue is gone: exported again only when asked (§14.5). */
+  unlinked: z.array(TicketKeySchema).optional(),
+  /** Tickets being exported, listed before their issue is made. */
+  exporting: z.array(TicketKeySchema).optional(),
+  /** Issues to read again at the next sync: what they changed isn't settled yet. */
+  again: z.array(z.int().positive()).optional(),
+  /** When every linked issue was last looked up (§14.5). */
+  swept_at: DateTimeSchema.optional(),
 });
 export type SyncRecord = z.infer<typeof SyncRecordSchema>;

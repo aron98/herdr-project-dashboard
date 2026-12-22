@@ -132,7 +132,7 @@ const CLOSING_FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
  * when the body has no such heading. `open` is the fence still open at the
  * end of the body, if any.
  */
-function commentsSection(lines: readonly string[]): {
+export function commentsSection(lines: readonly string[]): {
   comments: number | undefined;
   end: number;
   open: string | undefined;
@@ -212,14 +212,27 @@ export function withCommentsHeadingsEscaped(text: string): string {
  * `## Acceptance criteria` checklist before the entries (§5.2).
  */
 export function withDiscoveryComment(body: string, comment: DiscoveryComment): string {
-  const lines = [
-    `### ${comment.at}: ${comment.from} (run ${comment.run})`,
-    "",
-    ...quote(`**${oneLine(comment.title)}**`),
-  ];
   const text = comment.body.replace(/\r\n?/g, "\n").replace(/^\n+|\n+$/g, "");
-  if (text !== "") lines.push(">", ...quote(text));
-  const entry = lines.join("\n");
+  return withCommentEntry(
+    body,
+    // The hidden id keeps a linked project's sync from posting it (§14.4).
+    `### ${comment.at}: ${comment.from} (run ${comment.run}) ${boardRunMark(comment.run)}`,
+    `**${oneLine(comment.title)}**${text === "" ? "" : `\n\n${text}`}`,
+  );
+}
+
+/** The hidden end of the `###` line of an entry the engine writes for a run (§9.2, §14.4). */
+export function boardRunMark(run: string): string {
+  return `<!-- board-run: ${run} -->`;
+}
+
+/**
+ * A ticket's body with an entry at the end of its `## Comments` section:
+ * its `###` line, then `text` quoted with `> `, so nothing in it changes the
+ * ticket's own sections. The section is added when the body has none.
+ */
+export function withCommentEntry(body: string, line: string, text: string): string {
+  const entry = [line, "", ...quote(text)].join("\n");
   const source = body.replace(/\r\n?/g, "\n").split("\n");
   const section = commentsSection(source);
   if (section.comments !== undefined && section.end < source.length) {
@@ -235,7 +248,8 @@ export function withDiscoveryComment(body: string, comment: DiscoveryComment): s
   return trimmed === "" ? `${heading}${entry}\n` : `${trimmed}\n\n${heading}${entry}\n`;
 }
 
-function quote(text: string): string[] {
+/** `text` quoted with `> `, line by line. */
+export function quote(text: string): string[] {
   return text.split("\n").map((line) => (line === "" ? ">" : `> ${line}`));
 }
 
