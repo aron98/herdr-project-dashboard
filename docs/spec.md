@@ -4263,15 +4263,18 @@ changes (§8.4), the review that follows counts as a further round.
   refused if the remote moved meanwhile) before the local `base_branch`
   follows; a local base that has commits of its own is left as it is, with
   a warning in the answer. A refused push is a failure. A GitHub remote
-  pushes with the App's token as above, any other with the node's own git
-  credentials; a project on GitHub without a usable App (`[github]`,
-  §12.1) is a failure that says so. Once the push landed the work is in the
-  base, so whatever keeps the local base from following (a working tree
-  with changes the fast-forward would overwrite, say) is a warning too, not
-  a failure. When the remote's base has the branch's changes already (a
-  push whose answer was lost), nothing is pushed and the local base follows
-  all the same. A ticket the review policy closes (§8.4) has no answer to
-  the person: its `auto_done` item says the warning.
+  pushes with the App's token as above (and the clone's
+  `origin/<base_branch>` is moved to the pushed commit when `origin` is
+  that repository), any other with the node's own git credentials. Neither
+  push runs the clone's git hooks, so a `pre-push` hook there (Git LFS's,
+  say) can't hold up or fail an approval. A project on GitHub without a
+  usable App (`[github]`, §12.1) is a failure that says so. Once the push
+  landed the work is in the base, so whatever keeps the local base from
+  following (a working tree with changes the fast-forward would overwrite,
+  say) is a warning too, not a failure. When the remote's base has the
+  branch's changes already (a push whose answer was lost), nothing is pushed
+  and the local base follows all the same. A ticket the review policy closes
+  (§8.4) has no answer to the person: its `auto_done` item says the warning.
 
 #### In every mode
 

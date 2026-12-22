@@ -205,6 +205,8 @@ beforeEach(async () => {
         return sh(["git", "-C", dir, "push", "--porcelain", ...lease, bare, refspec]);
       }
     }
+    // `get-url` applies the rewrite that leads GitHub's address to the bare repository: answer without it.
+    if (argv.includes("get-url")) return sh(argv, { GIT_CONFIG_GLOBAL: "/dev/null" });
     return sh(argv, options.env);
   });
 });
@@ -295,6 +297,19 @@ describe("push_base with the node's own git credentials", () => {
     expect(items()[0]?.reason).toContain("main is protected");
     expect(await log(bare)).toEqual(["Initial commit"]);
     expect(await log(clone)).toEqual(["Initial commit"]);
+  });
+
+  test("the clone's pre-push hook doesn't run", async () => {
+    await openStore();
+    const { clone } = await implemented();
+    const hook = join(clone, ".git/hooks/pre-push");
+    await mkdir(join(clone, ".git/hooks"), { recursive: true });
+    await writeFile(hook, "#!/bin/sh\necho 'hook ran' >&2\nexit 1\n");
+    await chmod(hook, 0o755);
+    // The hook works: a push of the person's own runs it.
+    await expect(git(clone, "push", "origin", "main:other")).rejects.toThrow("hook ran");
+    expect(await integrate()).toMatchObject({ ok: true, result: "merged" });
+    expect(await log(bare)).toEqual(["DASH-1: Say hello", "Initial commit"]);
   });
 
   test("a local base with commits of its own is left alone, with a warning in the answer", async () => {
@@ -428,6 +443,15 @@ describe("push_base on GitHub", () => {
     expect(push?.argv).toContain("credential.helper=");
     expect(push?.argv).toContain(`--force-with-lease=refs/heads/main:${upstream}`);
     expect(github.liveTokens()).not.toContain(token);
+  });
+
+  test("a clone whose origin is another repository keeps its origin/<base>", async () => {
+    const { clone } = await onGitHub();
+    await git(clone, "remote", "set-url", "origin", bare);
+    expect(await integrate()).toMatchObject({ ok: true, result: "merged" });
+    expect(await log(bare)).toEqual(["DASH-1: Say hello", "Initial commit"]);
+    expect(await log(clone)).toEqual(["DASH-1: Say hello", "Initial commit"]);
+    expect(await log(clone, "origin/main")).toEqual(["Initial commit"]);
   });
 
   test("a push GitHub refuses is a failure with an inbox item", async () => {

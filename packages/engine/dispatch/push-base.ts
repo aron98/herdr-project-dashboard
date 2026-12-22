@@ -14,7 +14,12 @@
  */
 import type { Project } from "@herdr-board/core";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
-import { type PushOutcome, pushWithAppToken } from "../forge/github/push.ts";
+import {
+  type NodeExec,
+  originIsRepo,
+  type PushOutcome,
+  pushWithAppToken,
+} from "../forge/github/push.ts";
 import { projectGitHubRepo, repoName } from "../forge/github/remote.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import { type Exec, NETWORK_TIMEOUT, redactUrl, worktreeOfBranch } from "./checkout.ts";
@@ -126,12 +131,9 @@ export async function pushBase(
       return `push_base pushes to ${repoName(repo)} as the board's GitHub App, which isn't set up ([github], §12.1)`;
     }
     if (!state.ok) return state.problem;
-    pushed = await pushWithAppToken(
-      state.app,
-      (argv, execOptions) => options.runtime.exec(node, argv, execOptions),
-      { repo, clone: target.clone, refspec, lease },
-    );
-    if (pushed.ok) {
+    const exec: NodeExec = (argv, execOptions) => options.runtime.exec(node, argv, execOptions);
+    pushed = await pushWithAppToken(state.app, exec, { repo, clone: target.clone, refspec, lease });
+    if (pushed.ok && (await originIsRepo(exec, target.clone, repo))) {
       // That push went to the HTTPS address, not to `origin`: show it there too.
       const track = ["update-ref", `refs/remotes/origin/${base}`, commit, upstream];
       await target.exec("push", ["git", "-C", target.clone, ...track]).catch(() => undefined);
@@ -143,7 +145,11 @@ export async function pushBase(
     : `the push to ${base} failed: ${pushed.reason}`;
 }
 
-/** `git push origin` with the node's own git credentials, never asking for any. */
+/**
+ * `git push origin` with the node's own git credentials, never asking for
+ * any. No hook runs, as in the App's push: a `pre-push` hook is for the
+ * person's own pushes, and a slow or failing one would fail the approval.
+ */
 async function pushAsNode(
   target: BaseClone,
   refspec: string,
@@ -153,6 +159,8 @@ async function pushAsNode(
     "push",
     [
       "git",
+      "-c",
+      "core.hooksPath=/dev/null",
       "-C",
       target.clone,
       "push",
