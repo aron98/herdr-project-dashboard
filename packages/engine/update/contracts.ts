@@ -34,10 +34,12 @@ export interface WaitingRun {
 export interface WaitingClients {
   workers: WaitingWorker[];
   runs: WaitingRun[];
+  /** No node check has answered yet, so nothing is known of the workers' clients. */
+  unchecked?: true;
 }
 
 export interface ClientsInUse {
-  /** The latest node check. */
+  /** The latest node check; `undefined` while none has answered. */
   nodes: NodesResponse | undefined;
   /** The contracts a node's clients spoke when it was last looked at. */
   contractsOf: (node: string) => NodeContracts | undefined;
@@ -45,7 +47,11 @@ export interface ClientsInUse {
   runs: readonly Run[];
 }
 
-/** The clients outside `range`, or `undefined` when every one is served. */
+/**
+ * The clients outside `range`, or `undefined` when every one is served.
+ * While no node check has answered that can't be known, so it isn't
+ * `undefined` either.
+ */
 export function waitingClients(
   range: ContractRange,
   version: string,
@@ -98,6 +104,7 @@ export function waitingClients(
       contract: run.bridge_contract,
     });
   }
+  if (use.nodes === undefined) return { workers, runs, unchecked: true };
   return workers.length + runs.length === 0 ? undefined : { workers, runs };
 }
 
@@ -107,6 +114,9 @@ export function describeWaiting(
   range: ContractRange,
   waiting: WaitingClients,
 ): string {
+  if (waiting.unchecked) {
+    return `v${version} waits for the first check of the nodes, which says whether it serves their clients`;
+  }
   const parts = [
     ...waiting.workers.map(
       (w) =>

@@ -17,7 +17,7 @@ import { access, copyFile, link, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { WriteGate } from "../api/gate.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
-import { git } from "../store/git.ts";
+import { headCommit } from "../store/git.ts";
 import type { Store } from "../store/store.ts";
 import { sha256Hex } from "./release.ts";
 import { START_SCRIPT_NAME, UPDATE_LABEL, UPDATE_TERMINAL_NAME } from "./rules.ts";
@@ -166,13 +166,15 @@ export class Switcher {
     await store.commit();
     // Being stopped by someone else, who starts the engine that is there now.
     if (this.stopped) throw new UpdateStoppedError();
-    const head = await git(store.dataDir, ["rev-parse", "HEAD"]).catch(() => "");
+    const head = await headCommit(store.dataDir).catch((error: unknown) => {
+      throw new Error(`can't tell the data folder's last commit: ${String(error)}`);
+    });
     await this.options.updater().recordSwitch({
       from: version,
       to: ready.version,
       at: now().toISOString(),
       data_dir: store.dataDir,
-      head: head.trim() === "" ? null : head.trim(),
+      head,
     });
     try {
       await this.replaceBinary(ready);

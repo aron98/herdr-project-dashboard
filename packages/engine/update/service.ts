@@ -793,7 +793,8 @@ export class UpdateService {
       would_install: false,
       reason: "contract_blocked",
       message,
-      ...waiting,
+      workers: waiting.workers,
+      runs: waiting.runs,
     };
     const item = this.file.items.find((i) => i.id === id);
     if (!item) await this.raise("update_available", id, ready.version, message, this.now());

@@ -10,6 +10,7 @@ import { fakeEngineBinary } from "../../../test/fake-release/release-server.ts";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { WriteGate } from "../api/gate.ts";
 import { RuntimeError } from "../runtime/types.ts";
+import { git } from "../store/git.ts";
 import type { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { sha256Hex } from "./release.ts";
@@ -23,6 +24,8 @@ let gate: WriteGate;
 let runtime: FakeRuntime;
 /** What the switcher told the update service, and whether changes were taken then. */
 let told: string[];
+/** The commit each recorded switch named. */
+let heads: (string | null)[];
 
 beforeEach(async () => {
   home = await tempDir();
@@ -30,6 +33,8 @@ beforeEach(async () => {
   gate = new WriteGate();
   runtime = new FakeRuntime();
   told = [];
+  heads = [];
+  await git(home, ["init", "--quiet", "--initial-branch=main"]);
   await mkdir(bin, { recursive: true });
   await writeFile(join(bin, "board-engine"), fakeEngineBinary("0.13.0"));
   await chmod(join(bin, "board-engine"), 0o755);
@@ -62,7 +67,10 @@ function switcher(work: Partial<EngineWork> = {}, more: Partial<SwitcherOptions>
     gate,
     work: { busy: () => undefined, hold: async () => {}, release: async () => {}, ...work },
     updater: () => ({
-      recordSwitch: tell("recorded"),
+      recordSwitch: async (record) => {
+        heads.push(record.head);
+        await tell("recorded")();
+      },
       switchUndone: tell("undone"),
       switchFailed: async (_, reason) => void told.push(`refused, open: ${open()}: ${reason}`),
     }),
@@ -147,4 +155,27 @@ test("a binary that can't be put back: the engine runs on, the switch stays reco
   expect(await installed()).toContain("0.14.0");
   expect(await readFile(previous, "utf8")).toContain("0.13.0");
   await switching.stop();
+});
+
+test("only a data folder without commits is recorded without one", async () => {
+  await switcher({}, { handoverMs: 60_000 }).switchTo(ready, context);
+  expect(heads).toEqual([null]);
+});
+
+test("the data folder's last commit is recorded", async () => {
+  await git(home, ["commit", "--quiet", "--allow-empty", "--message=x"]);
+  await switcher({}, { handoverMs: 60_000 }).switchTo(ready, context);
+  expect(heads).toEqual([(await git(home, ["rev-parse", "HEAD"])).trim()]);
+});
+
+test.each([
+  ["a branch it can't read", () => writeFile(join(home, ".git/refs/heads/main"), "garbage\n")],
+  ["no repository", () => rm(join(home, ".git/HEAD"))],
+])("git failing to name the last commit refuses the switch: %s", async (_, breakIt) => {
+  await git(home, ["commit", "--quiet", "--allow-empty", "--message=x"]);
+  await breakIt();
+  await expect(switcher().switchTo(ready, context)).rejects.toThrow("last commit");
+  expect(told).toEqual([]);
+  expect(await installed()).toContain("0.13.0");
+  expect(open()).toBe(true);
 });

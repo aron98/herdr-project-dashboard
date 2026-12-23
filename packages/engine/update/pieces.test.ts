@@ -98,11 +98,19 @@ describe("the clients a switch waits for", () => {
       runs,
     });
 
-  test("none when every client is in range, or no node was checked yet", () => {
+  test("none when every client is in range", () => {
     expect(waiting([view("gpu-box")], { "gpu-box": { board: 3, bridge: null } })).toBeUndefined();
-    expect(
-      waitingClients(range, "0.14.0", { nodes: undefined, contractsOf: () => undefined, runs: [] }),
-    ).toBeUndefined();
+  });
+
+  test("while no node check has answered it can't be known, run or not", () => {
+    for (const runs of [[], [run("gpu-box")]]) {
+      const use = { nodes: undefined, contractsOf: () => undefined, runs };
+      const found = waitingClients(range, "0.14.0", use);
+      expect(found).toEqual({ workers: [], runs: [], unchecked: true });
+      expect(describeWaiting("0.14.0", range, found as NonNullable<typeof found>)).toContain(
+        "waits for the first check of the nodes",
+      );
+    }
   });
 
   test("a ready worker's board and bridge, each with what to do", () => {

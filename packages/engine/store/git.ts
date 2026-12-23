@@ -68,6 +68,22 @@ export async function ensureRepository(root: string): Promise<void> {
 }
 
 /**
+ * The repository's last commit, or `null` when it has no commit at all.
+ * Throws for everything else that keeps git from naming it.
+ */
+export async function headCommit(root: string): Promise<string | null> {
+  try {
+    return (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])).trim();
+  } catch (error) {
+    // Exit code 1 is also a branch that can't be read, or one without
+    // commits next to others: then this finds a commit, or fails itself.
+    if (!(error instanceof GitError) || error.exitCode !== 1) throw error;
+    if ((await git(root, ["rev-list", "--max-count=1", "--all"])).trim() === "") return null;
+    throw error;
+  }
+}
+
+/**
  * Stages every change in the folder and returns the staged paths, relative to
  * the root with `/` separators. Ignored paths (`runtime/`) are left out.
  */
