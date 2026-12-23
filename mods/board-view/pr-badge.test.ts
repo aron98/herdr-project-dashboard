@@ -15,8 +15,25 @@ import {
   overlays,
   scroll,
 } from "../fake-app.js";
-import { buildRows, geometry, prBadgeAt, prBadgeWidth, SIZES } from "./board.js";
-import { type BoardViewUnderTest, board, boardView, prOf } from "./drawings.test-helpers.js";
+import {
+  BADGE_TEXT,
+  type Board,
+  buildRows,
+  geometry,
+  prBadge,
+  prBadgeAt,
+  prBadgeIn,
+  prBadgeWidth,
+  SIZES,
+} from "./board.js";
+import {
+  type BoardViewUnderTest,
+  board,
+  boardDrawings,
+  boardView,
+  card,
+  prOf,
+} from "./drawings.test-helpers.js";
 
 installFakeApp();
 
@@ -187,12 +204,19 @@ describe("where the badge is", () => {
     }
   });
 
-  /** Adds up the drawn paddings, lines and sizes around the badge, as layout does. */
-  test("it is hit exactly where the drawn sizes put it", () => {
+  /**
+   * Adds up the drawn paddings, lines and sizes around each badge, as layout
+   * does, and checks that it is hit there and nowhere else. The drawn texts.
+   */
+  function hitWhereDrawn(shown: Board, available: number): string[] {
+    view.board.data = shown;
+    view.body = { width: available, height: 600 };
+    const model = buildRows(shown);
+    const geo = geometry(model.columns, available);
     const root = draw(view);
     const number = (el: FakeElement, name: string) => (argsOf(el, name)?.[0] as number) ?? 0;
     const rows = descendants(root).flatMap((el) => el.rows);
-    let checked = 0;
+    const texts: string[] = [];
     for (const [index, row] of rows.entries()) {
       const cells = row.nested.slice(1);
       for (const [column, cell] of cells.entries()) {
@@ -224,10 +248,66 @@ describe("where the badge is", () => {
           false,
           false,
         ]);
-        checked++;
+        const text = argsOf(badge.nested[0] as FakeElement, "child")?.[0] as string;
+        // What the truncation leaves room for, inside the padding and the line.
+        const room = x1 - x0 - 2 * number(badge, "px") - 2 * number(badge, "border");
+        if (/conflict|blocked/.test(text)) {
+          expect(text.length * BADGE_TEXT * 0.64).toBeLessThanOrEqual(room);
+        }
+        texts.push(text);
       }
     }
-    expect(checked).toBe(7);
+    return texts;
+  }
+
+  test("it is hit exactly where the drawn sizes put it", () => {
+    expect(hitWhereDrawn(board(), 1200)).toHaveLength(7);
+  });
+
+  test("on the narrowest columns the obstacle still shows, hit where it is drawn (§3.1)", () => {
+    const shown = board();
+    const cells = shown.lanes[0]?.cells as Record<string, ReturnType<typeof card>[]>;
+    cells.todo = [
+      card("D-2", { pr: prOf(42, { merge: "blocked" }) }),
+      card("D-3", { pr: prOf(42, { merge: "conflict" }) }),
+      card("D-4", { pr: prOf(1234, { merge: "blocked", checks: "failing" }) }),
+      card("D-5", { pr: prOf(4, { merge: "blocked", checks: null }) }),
+      card("D-6", { pr: prOf(42) }),
+    ];
+    const narrow = geometry(buildRows(shown).columns, 700);
+    expect(narrow.columns[1]?.width).toBe(SIZES.column);
+    const texts = hitWhereDrawn(shown, 700);
+    for (const text of ["#42 blocked", "#42 conflict", "blocked", "#4 blocked", "#42 ready ✓"]) {
+      expect(texts).toContain(text);
+    }
+  });
+
+  test("the text gets shorter only as far as the column needs, and the hover line has it all", () => {
+    const c = card("D-2", { pr: prOf(42, { merge: "blocked" }) });
+    const at = (width: number) =>
+      prBadgeIn(c, { ...(geo.columns[1] as (typeof geo.columns)[number]), width });
+    expect([400, 215, 200, 190, 170].map((width) => at(width)?.text)).toEqual([
+      "#42 ready ✓ blocked",
+      "#42 ✓ blocked",
+      "#42 ✓ blocked",
+      "#42 blocked",
+      "blocked",
+    ]);
+    expect(at(190)?.tip).toBe(prBadge(c)?.tip as string);
+  });
+
+  test("a card in a state the mod doesn't know has a neutral glyph, dragged too (§4.6)", async () => {
+    const drawn = (await boardDrawings()).get("cards in a state the mod doesn't know, one dragged");
+    const root = draw(drawn as BoardViewUnderTest);
+    const all = descendants(root);
+    const rows = all.flatMap((el) => el.rows).flatMap(descendants);
+    const dots = (els: FakeElement[]) => els.filter((el) => argsOf(el, "child")?.[0] === "•");
+    // Every card but the one in the collapsed column, which shows a count.
+    expect(dots(rows)).toHaveLength(8);
+    expect(dots(having(root, "id", "drag-ghost").flatMap(descendants))).toHaveLength(1);
+    for (const el of [...all, ...rows]) {
+      for (const call of el.calls) if (call.name === "child") expect(call.args[0]).toBeDefined();
+    }
   });
 
   test("on the narrowest column it leaves room for the card's key", () => {

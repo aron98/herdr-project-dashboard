@@ -77,7 +77,7 @@ export function board(): Board {
         progress: { done: 1, total: 7, percent: 14 },
         cells: {
           triage: [card("D-9", { status: "triage" })],
-          todo: TODO,
+          todo: [...TODO],
           doing: [card("D-7", { status: "doing", state: "working", run: "r1", pr: prOf(7) })],
           done: [
             card("D-8", {
@@ -141,10 +141,20 @@ export async function boardDrawings(): Promise<Map<string, BoardViewUnderTest>> 
   const pressed = press(model.rows, geo, at, 0);
   if (pressed === null) throw new Error("no card to drag");
   dragged.drag = movePointer(pressed, { x: at.x + 300, y: at.y }, geo, 500).drag;
+  // An engine newer than the mod sends a state it doesn't know (§4.6).
+  const unknown = await boardView();
+  const paused = { state: "paused" as Card["state"] };
+  for (const lane of unknown.board.data?.lanes ?? []) {
+    for (const cards of Object.values(lane.cells)) {
+      cards.splice(0, cards.length, ...cards.map((c) => ({ ...c, ...paused })));
+    }
+  }
+  unknown.drag = { ...dragged.drag, card: { ...dragged.drag.card, ...paused } };
   return new Map([
     ["at rest", await boardView()],
     ["a card and its badge hovered", hovered],
     ["a lane collapsed", collapsed],
     ["a card dragged", dragged],
+    ["cards in a state the mod doesn't know, one dragged", unknown],
   ]);
 }

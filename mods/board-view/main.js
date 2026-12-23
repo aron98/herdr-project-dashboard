@@ -72,12 +72,11 @@ import {
   boardPath,
   buildRows,
   CardNotices,
+  cardGlyph,
   collapsedChange,
   collapsedKey,
   collapsedSignature,
   describeCard,
-  GLYPH_COLOURS,
-  GLYPHS,
   highlight,
   hitTest,
   inboxPath,
@@ -85,9 +84,8 @@ import {
   layout,
   NO_PARENT,
   parseFilter,
-  prBadge,
   prBadgeAt,
-  prBadgeWidth,
+  prBadgeIn,
   progressFill,
   progressText,
   projectFromProps,
@@ -1179,17 +1177,12 @@ export default class BoardView extends View {
  * the hovered one, faded while it is dragged (`lifted`). `box`: its column.
  */
 function card(t, c, box, lit, now, lifted = false) {
-  const pr = prBadge(c);
-  const prWidth = pr === null || box === undefined ? 0 : prBadgeWidth(pr.text, box);
+  const pr = box === undefined ? null : prBadgeIn(c, box);
   const hovered = lit.hovered === c.key;
   const dependency = lit.dependencies.has(c.key);
   const dependent = lit.dependents.has(c.key);
   const border = hovered || dependency ? t.accent : dependent ? t.working : t.border;
-  const glyph = div()
-    .flex_none()
-    .w(14)
-    .text_color(t[GLYPH_COLOURS[c.state]] ?? t.muted)
-    .child(GLYPHS[c.state]);
+  const glyph = glyphElement(t, c.state);
   // The badge keeps its place at the card's right end: what is before it gives way.
   const content = h_flex()
     .flex_1()
@@ -1222,20 +1215,29 @@ function card(t, c, box, lit, now, lifted = false) {
     .when(c.dimmed && !hovered && !lifted, (el) => el.opacity(0.5))
     .when(lifted, (el) => el.opacity(0.3).border_dashed())
     .child(content)
-    .children(pr === null ? [] : [prBadgeElement(t, pr, prWidth, !lifted && hovered && lit.pr)]);
+    .children(pr === null ? [] : [prBadgeElement(t, pr, !lifted && hovered && lit.pr)]);
+}
+
+function glyphElement(t, state) {
+  const glyph = cardGlyph(state);
+  return div()
+    .flex_none()
+    .w(14)
+    .text_color(t[glyph.colour] ?? t.muted)
+    .child(glyph.text);
 }
 
 /**
  * The card's pull request badge (§3.1 Level 2). It has no handlers, as it is
  * in a row of a virtual list: `prBadgeAt` finds it under the pointer, so it
- * must be drawn where that expects it, `width` wide.
+ * must be drawn where that expects it, `pr.width` wide.
  */
-function prBadgeElement(t, pr, width, hovered) {
+function prBadgeElement(t, pr, hovered) {
   return h_flex()
     .flex_none()
-    .w(width)
+    .w(pr.width)
     .h(SIZES.prBadge)
-    .px(4)
+    .px(SIZES.prBadgePadding)
     .items_center()
     .justify_center()
     .rounded(3)
@@ -1279,13 +1281,7 @@ function ghost(t, drag) {
         .transition("left", { duration: SPRING_MS, easing: "ease-out" })
         .transition("top", { duration: SPRING_MS, easing: "ease-out" }),
     )
-    .child(
-      div()
-        .flex_none()
-        .w(14)
-        .text_color(t[GLYPH_COLOURS[c.state]] ?? t.muted)
-        .child(GLYPHS[c.state]),
-    )
+    .child(glyphElement(t, c.state))
     .child(div().flex_none().text_color(t.muted).text_size(SMALL).child(c.key))
     .child(div().flex_1().truncate().child(c.title));
 }

@@ -14,6 +14,7 @@ import {
   buildRows,
   type Card,
   CardNotices,
+  cardGlyph,
   cardNoticesKey,
   collapsedChange,
   collapsedKey,
@@ -324,6 +325,14 @@ describe("cards", () => {
       done: "✓",
       cancelled: "⊘",
     });
+  });
+
+  test("a card state this mod doesn't know is a neutral dot (§4.6)", () => {
+    expect(cardGlyph("merging")).toEqual({ text: "⧗", colour: "muted" });
+    expect(cardGlyph("blocked")).toEqual({ text: "⛔", colour: "blocked" });
+    for (const state of ["paused", "constructor"]) {
+      expect(cardGlyph(state)).toEqual({ text: "•", colour: "muted" });
+    }
   });
 
   test("badges: node, risk, not before, due and missing criteria", () => {
