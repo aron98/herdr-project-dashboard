@@ -1646,22 +1646,34 @@ the tailnet with `tailscale serve` (`--tailscale-serve`, below).
   `https://<machine>.<tailnet>.ts.net`; the engine's `bind` and the workers'
   tunnels stay as they are (`--reach` is `tunnel` when it isn't given; an
   engine on another address, or one that serves HTTPS itself, is refused). It
-  can be added to an engine that is set up already. On the engine's machine
-  it asks Tailscale for its state and its name, and what it serves; then,
-  each shown and made only with a yes, it runs `tailscale serve --bg
-  --https=443 http://127.0.0.1:<port>`, adds `web_url` (§13.2) with that name
-  to the engine's config, and restarts the engine if it runs without it.
-  Running it again changes nothing. A `web_url` with that name and another
-  port, set by hand, is kept, and its port is the one served. It stops,
-  changing nothing, saying why and what to do, and exits with 1 (the rest of
-  the setup goes on) when Tailscale is missing, doesn't answer or isn't
-  signed in; when HTTPS certificates are off for the tailnet; when the port
-  serves something else already, or anything through Tailscale Funnel (the
-  existing serve settings are kept); when `web_url` names another machine;
-  or when the engine is from before `web_url` (it would refuse its config).
-  A `tailscale serve` that fails, or ends without serving, sets no
-  `web_url`. It never uses Tailscale Funnel, which would put the board on the
-  public internet. To turn it off: `tailscale serve --https=443 off` on the
+  can be added to an engine that is set up already: its address comes from its
+  own config, whatever its port on `127.0.0.1` (a different `--bind` is
+  refused), and when this computer reaches it (`client.toml` names that
+  machine, or the engine there has this computer's token), its install, this
+  computer's tunnel, the key's line in `authorized_keys` and `client.toml`
+  stay as they are. Before anything is asked or changed it refuses, and exits
+  with 1: an engine whose config has another address or HTTPS, one that
+  answers but is too old (below), and one on another machine that this
+  computer is set up for but that doesn't answer. An engine here that isn't
+  running is started first. On the engine's machine it asks Tailscale for its
+  state and its name, and what it serves; then, each shown and made only with
+  a yes, it runs `tailscale serve --bg --https=443 http://127.0.0.1:<port>`,
+  adds `web_url` (§13.2) with that name to the engine's config, and restarts
+  the engine if it runs without it. Running it again changes nothing. A
+  `web_url` with that name and another port, set by hand, is kept, and its
+  port is the one served. It stops, changing nothing, saying why and what to
+  do, and exits with 1 (the rest of the setup goes on) when Tailscale is
+  missing, doesn't answer or isn't signed in; when HTTPS certificates are off
+  for the tailnet; when the port serves something else already, or anything
+  through Tailscale Funnel (the existing serve settings are kept); when
+  `web_url` names another machine; or when the engine is too old. `web_url` is
+  written only once the running engine's settings schema (`GET
+  /v1/settings/schema`) lists it: an engine from before it, whose schema lacks
+  it or which has none (404), would refuse its config and not start again.
+  Only a failed connection counts as an engine that isn't running. A
+  `tailscale serve` that fails, or ends without serving, sets no `web_url`. It
+  never uses Tailscale Funnel, which would put the board on the public
+  internet. To turn it off: `tailscale serve --https=443 off` on the
   engine's machine, remove `web_url` from its config and restart the engine.
 
 **`board nodes add <name> (--ssh <target> | --tunnel)`** adds a worker. The

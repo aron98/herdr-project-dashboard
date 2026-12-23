@@ -102,8 +102,11 @@ board from your other devices:
   SSH tunnels, so they needn't be on the tailnet. The board is at
   `https://<machine>.<tailnet>.ts.net`, with a real certificate.
 
-To add `tailscale serve` to an engine that is already set up, run the same
-command for it; it changes nothing else:
+To add `tailscale serve` to an engine that is already set up on `127.0.0.1`
+(any port), name where it runs. The address comes from the engine's own
+config, and your tunnels, `client.toml` and the installed engine stay as they
+are; it asks before it runs `tailscale serve`, adds `web_url` to the engine's
+config and restarts the engine:
 
 ```sh
 board setup --engine homelab --tailscale-serve   # or --engine here
@@ -112,10 +115,12 @@ board doctor                                     # the address answers and leads
 
 It needs Tailscale signed in on the engine's machine, and MagicDNS and HTTPS
 certificates turned on for the tailnet (the DNS page of Tailscale's admin
-console). If that user may not change Tailscale's settings, run `sudo
-tailscale set --operator=$USER` there once. A port that already serves
-something else is left alone; to use another one, put `web_url =
-"https://<machine>.<tailnet>.ts.net:8443"` at the top of the engine's
+console). An engine on another address, or one too old for `web_url` (update
+it with `board engine update`), is refused before anything changes; one on
+another machine must be running. If your user there may not change Tailscale's
+settings, run `sudo tailscale set --operator=$USER` there once. A port that
+already serves something else is left alone; to use another one, put `web_url
+= "https://<machine>.<tailnet>.ts.net:8443"` at the top of the engine's
 `config.toml` and run the command again.
 
 **Everyone your tailnet lets reach that machine can open the sign-in page.**

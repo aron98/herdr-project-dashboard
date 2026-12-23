@@ -119,7 +119,7 @@ export async function setUpServe(options: ServeOptions): Promise<string | undefi
 async function serve(options: ServeOptions): Promise<string | undefined> {
   const { host, config, configName, asker } = options;
   const text = await host.sh(`cat ${config}\n`, "reading the engine's config");
-  const global = parsed(text, configName, host);
+  const global = configOf(text, configName, host);
   const target = proxyTarget(global, configName, host);
   const { program, name } = await tailnetName(host);
 
@@ -205,15 +205,20 @@ function otherPort(name: string, port: number, configName: string): string {
   return `web_url = ${JSON.stringify(originOf(name, other))} at the top of ${configName}`;
 }
 
-function parsed(text: string, configName: string, host: Host): GlobalConfig {
+/** The engine's config there, from its text. */
+export function configOf(text: string, configName: string, host: Host): GlobalConfig {
   const result = parseGlobalConfig(text);
   if (result.ok) return result.value;
   const issues = result.issues.map((i) => (i.path ? `${i.path}: ${i.message}` : i.message));
   throw new CliError(`${configName} on ${host.name} is invalid: ${issues.join("; ")}`);
 }
 
-/** Where the proxy finds the engine: plain HTTP on 127.0.0.1, the form `tailscale serve` documents. */
-function proxyTarget(global: GlobalConfig, configName: string, host: Host): string {
+/**
+ * Where the proxy finds the engine: plain HTTP on 127.0.0.1, the form
+ * `tailscale serve` documents. Throws for an engine on another address, or
+ * one that serves HTTPS itself.
+ */
+export function proxyTarget(global: GlobalConfig, configName: string, host: Host): string {
   const bind = global.bind ?? CONFIG_DEFAULTS.bind;
   const port = /^(?:127\.0\.0\.1|localhost):(\d+)$/.exec(bind)?.[1];
   if (port === undefined) {

@@ -840,7 +840,21 @@ describe("board setup --tailscale-serve", () => {
       port = freePort();
       tailscale = await fakeTailscale(fakeBin, home);
       args = ["--engine", "here", "--bind", `127.0.0.1:${port}`, "--tailscale-serve"];
+      // The fake terminal's engine is in this process: its hang-up is this.
+      const kill = runtime.kill.bind(runtime);
+      runtime.kill = async (address) => {
+        await engine?.stop();
+        return kill(address);
+      };
     });
+
+    /** The engine here as one from before the settings schema (#241): 404 for it, once it runs. */
+    const beforeSchema = (async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await fetch(input, init);
+      return String(input).endsWith("/v1/settings/schema")
+        ? new Response("not found", { status: 404 })
+        : response;
+    }) as typeof fetch;
 
     /** Whether the running engine takes a sign-in from the tailnet's address. */
     async function signsIn(): Promise<number> {
@@ -853,16 +867,17 @@ describe("board setup --tailscale-serve", () => {
       return response.status;
     }
 
-    test("a new engine starts with it; each command is shown and asked; a second run changes nothing", async () => {
+    test("a new engine starts, then gets it; each command is shown and asked; a second run changes nothing", async () => {
       const t = await setup(args);
       expect(t.out).not.toContain("err:");
       expect(t.code).toBe(0);
-      expect(t.asked.slice(0, 3)).toEqual([
+      expect(t.asked).toEqual([
         "Create it?",
+        `Write ${join(configDir, "client.toml")} so this machine's board and the mods use http://127.0.0.1:${port}?`,
         "Run it on this machine?",
         `Add it to ${join(configDir, "config.toml")} on this machine?`,
+        "Restart the engine on this machine to read web_url? Agent runs keep going.",
       ]);
-      expect(t.asked.join()).not.toContain("Restart");
       expect(t.out).toContain(`    tailscale ${SERVE(port)}`);
       expect(t.out).toContain(`    web_url = "${WEB}"`);
       expect(await tailscale.changes()).toEqual([SERVE(port)]);
@@ -878,36 +893,76 @@ describe("board setup --tailscale-serve", () => {
       expect(again.out).not.toContain("left to do");
       expect(await config()).toBe(before);
       expect(await tailscale.changes()).toHaveLength(1);
-      expect(runtime.callsOf("start")).toHaveLength(1);
+      expect(runtime.callsOf("start")).toHaveLength(2);
+    });
+
+    test("without --bind, an engine on any loopback port gets it, and nothing else changes", async () => {
+      await setup(["--engine", "here", "--reach", "network", "--bind", `127.0.0.1:${port}`]);
+      // Written by hand, but it leads to the engine: kept.
+      const client = `url = "http://localhost:${port}" # mine\n`;
+      await writeFile(join(configDir, "client.toml"), client);
+      const before = await config();
+      const t = await setup(["--engine", "here", "--tailscale-serve"]);
+      expect(t.out).not.toContain("Failed");
+      expect(t.code).toBe(0);
+      expect(t.asked).toEqual([
+        "Run it on this machine?",
+        `Add it to ${join(configDir, "config.toml")} on this machine?`,
+        "Restart the engine on this machine to read web_url? Agent runs keep going.",
+      ]);
+      expect(await tailscale.changes()).toEqual([SERVE(port)]);
+      expect((await config()).replace(`web_url = "${WEB}"\n`, "")).toBe(before);
+      expect(await read(join(configDir, "client.toml"))).toBe(client);
+      expect(await signsIn()).toBe(200);
+    });
+
+    test("an engine that is stopped is started first; one too old never gets web_url", async () => {
+      await setup(["--engine", "here", "--reach", "network", "--bind", `127.0.0.1:${port}`]);
+      const before = await config();
+      const client = await read(join(configDir, "client.toml"));
+      for (const terminal of await runtime.list("self", {})) await runtime.kill(terminal.address);
+      const serve = ["--engine", "here", "--tailscale-serve"];
+
+      const stopped = await setup(serve, { fetch: beforeSchema });
+      expect(stopped.code).toBe(1);
+      expect(stopped.asked).toEqual([]);
+      expect(stopped.out).toContain("the engine on this machine is too old for tailscale serve");
+      expect(stopped.out).toContain("board engine update");
+      expect(runtime.callsOf("start")).toHaveLength(2);
+
+      // Running, it is refused before anything else.
+      const running = await setup(serve, { fetch: beforeSchema });
+      expect(running.code).toBe(1);
+      expect(running.asked).toEqual([]);
+      expect(running.out).toContain("too old for tailscale serve");
+      expect(running.out).toContain("Nothing was changed");
+      expect(runtime.callsOf("start")).toHaveLength(2);
+
+      expect(await tailscale.calls()).toEqual([]);
+      expect(await config()).toBe(before);
+      expect(await read(join(configDir, "client.toml"))).toBe(client);
+    });
+
+    test("an engine that answers with an error isn't taken for a stopped one", async () => {
+      await setup(["--engine", "here", "--reach", "network", "--bind", `127.0.0.1:${port}`]);
+      const t = await setup(["--engine", "here", "--tailscale-serve"], {
+        fetch: (async () => new Response("", { status: 500 })) as unknown as typeof fetch,
+      });
+      expect(t.code).toBe(1);
+      expect(t.asked).toEqual([]);
+      expect(t.out).toContain("whether it knows web_url (it answered 500). Nothing was changed");
+      expect(await tailscale.calls()).toEqual([]);
+      expect(await config()).not.toContain("web_url");
     });
 
     test("an engine that runs already is restarted with a yes, and asked again after a no", async () => {
       await setup(args.slice(0, -1).concat("--reach", "tunnel"));
-      runtime.program(ENGINE_TERMINAL_NAME, {
-        start: async () => {
-          engine = await startEngine({
-            update: false,
-            home,
-            configDir,
-            runtime: () => runtime,
-            nodeCheckInterval: 3_600_000,
-            store: { commitInterval: 3_600_000, watchDebounce: 20 },
-          });
-        },
-      });
       const no = await setup(args, { ask: (q) => !q.startsWith("Restart") });
       expect(no.code).toBe(0);
       expect(no.asked.at(-1)).toContain("Restart the engine on this machine to read web_url?");
       expect(no.out).toContain("hc kill board-engine, then board engine start");
       expect(await signsIn()).toBe(403);
 
-      // The fake terminal's engine is in this process: its hang-up is this.
-      const running = engine;
-      const kill = runtime.kill.bind(runtime);
-      runtime.kill = async (address) => {
-        await running?.stop();
-        return kill(address);
-      };
       const yes = await setup(args);
       expect(yes.out).not.toContain("Failed");
       expect(yes.code).toBe(0);
@@ -1074,10 +1129,13 @@ describe("board setup --tailscale-serve", () => {
       );
     });
 
-    const engineThere = (known = true) =>
+    /** The engine there, as this machine reaches it at `at`; `known` null is one without a schema. */
+    const engineThere = (known: boolean | null = true, at = "http://127.0.0.1:7317") =>
       (async (input: string | URL | Request) => {
         const url = String(input);
+        if (!url.startsWith(`${at}/`)) throw new Error(`nothing listens at ${url}`);
         if (url.endsWith("/v1/settings/schema")) {
+          if (known === null) return new Response("not found", { status: 404 });
           return Response.json({ settings: [{ setting: known ? "web_url" : "public_url" }] });
         }
         if (url.endsWith("/v1/settings")) {
@@ -1090,11 +1148,121 @@ describe("board setup --tailscale-serve", () => {
         return Response.json({});
       }) as typeof fetch;
 
+    /** Every file of both machines but `tailscale`'s state, by its path. */
+    async function files(): Promise<Record<string, string>> {
+      const all: Record<string, string> = {};
+      for (const entry of await readdir(home, { recursive: true, withFileTypes: true })) {
+        const path = join(entry.parentPath, entry.name);
+        if (entry.isFile() && !path.includes("/.tailscale/")) all[path] = await read(path);
+      }
+      return all;
+    }
+
+    /** Sets the engine there up through a tunnel, on `port`, with a `client.toml` that matches. */
+    async function setUpOn(port: number): Promise<void> {
+      await writeFile(
+        join(node, ".config", "herdr-board", "config.toml"),
+        NODE_CONFIG.replace("7317", String(port)),
+      );
+      const url = `http://127.0.0.1:${port}`;
+      await writeFile(
+        join(configDir, "client.toml"),
+        `# Written by board engine install --on homelab (spec §4.5, §12.4).\nurl = "${url}"\n`,
+      );
+      const t = await setup(
+        ["--engine", "homelab", "--reach", "tunnel", "--bind", `127.0.0.1:${port}`],
+        { fetch: engineThere(true, url) },
+      );
+      expect(t.code).toBe(0);
+      expect(await read(join(node, ".ssh", "authorized_keys"))).toContain(
+        `permitopen="127.0.0.1:${port}"`,
+      );
+    }
+
+    test("an engine on another loopback port: the tunnel, its key, client.toml and the install stay", async () => {
+      await setUpOn(9000);
+      const before = await files();
+      const t = await setup([...ARGS, "--yes"], {
+        fetch: engineThere(true, "http://127.0.0.1:9000"),
+      });
+      expect(t.out).not.toContain("Failed");
+      expect(t.code).toBe(0);
+      expect(t.out).not.toContain("board engine install");
+      expect(await tailscale.changes()).toEqual([SERVE(9000)]);
+      const after = await files();
+      const configPath = join(node, ".config", "herdr-board", "config.toml");
+      expect(after[configPath]?.replace(`web_url = "${WEB}"\n`, "")).toBe(
+        before[configPath] as string,
+      );
+      // Only web_url and the restart are new: no other file, on either machine.
+      const restarts = join(node, "restarts");
+      expect(after).toEqual({
+        ...before,
+        [configPath]: after[configPath] as string,
+        [restarts]: "restarted\n",
+      });
+    });
+
+    test("an engine on its Tailscale address is refused before anything is asked or changed", async () => {
+      await writeFile(
+        join(node, ".config", "herdr-board", "config.toml"),
+        'bind = "100.64.0.5:7317"\n',
+      );
+      await writeFile(
+        join(configDir, "client.toml"),
+        '# Written by board engine install --on homelab (spec §4.5, §12.4).\nurl = "http://100.64.0.5:7317"\n',
+      );
+      const before = await files();
+      for (const more of [[], ["--yes"], ["--reach", "tailscale"]]) {
+        const t = await setup([...ARGS, ...more], {
+          fetch: engineThere(true, "http://100.64.0.5:7317"),
+        });
+        expect(t.code).toBe(1);
+        expect(t.asked).toEqual([]);
+        expect(t.out).toContain("listens on 100.64.0.5:7317, not on 127.0.0.1");
+      }
+      expect(await files()).toEqual(before);
+      expect(await tailscale.calls()).toEqual([]);
+    });
+
+    test("a tunnel and client.toml made by hand that work are kept", async () => {
+      await writeFile(join(node, ".config", "herdr-board", "token"), "secret\n");
+      await writeFile(join(configDir, "client.toml"), 'url = "http://127.0.0.1:9100"\n');
+      const t = await setup(ARGS, { fetch: engineThere(true, "http://127.0.0.1:9100") });
+      expect(t.code).toBe(0);
+      expect(t.asked).toHaveLength(3);
+      expect(await tailscale.changes()).toEqual([SERVE(7317)]);
+      expect(await read(join(node, ".ssh", "authorized_keys"))).toBe("");
+      expect(await read(join(configDir, "client.toml"))).toBe('url = "http://127.0.0.1:9100"\n');
+    });
+
+    test("an engine that doesn't answer, another --bind, and a machine out of reach change nothing", async () => {
+      const before = await files();
+      const down = await setup([...ARGS, "--yes"], {
+        fetch: (async () => {
+          throw new Error("connection refused");
+        }) as unknown as typeof fetch,
+      });
+      expect(down.code).toBe(1);
+      expect(down.out).toContain("doesn't answer at http://127.0.0.1:7317 (connection refused)");
+      expect(down.out).toContain("Nothing was changed");
+      const bind = await setup([...ARGS, "--yes", "--bind", "127.0.0.1:9000"]);
+      expect(bind.code).toBe(1);
+      expect(bind.out).toContain('has bind = "127.0.0.1:7317", not "127.0.0.1:9000"');
+      const unreachable = await setup([...ARGS, "--yes"], {
+        script: () => ({ code: 255, stdout: "", stderr: "Permission denied (publickey)." }),
+      });
+      expect(unreachable.code).toBe(1);
+      expect(unreachable.out).toContain("ssh-copy-id homelab");
+      expect(await files()).toEqual(before);
+      expect(await tailscale.calls()).toEqual([]);
+    });
+
     test("adds it to an engine that is set up already, restarts it, and changes nothing again", async () => {
       const t = await setup(ARGS, { fetch: engineThere() });
       expect(t.out).not.toContain("Failed");
       expect(t.code).toBe(0);
-      expect(t.asked.slice(-3)).toEqual([
+      expect(t.asked).toEqual([
         "Run it on homelab?",
         "Add it to ~/.config/herdr-board/config.toml on homelab?",
         "Restart the engine on homelab to read web_url? Agent runs keep going.",
@@ -1126,18 +1294,16 @@ describe("board setup --tailscale-serve", () => {
       expect(await nodeConfig()).toBe(NODE_CONFIG);
     });
 
-    test("an engine from before web_url is updated first; one on another address is refused", async () => {
-      const old = await setup(ARGS, { fetch: engineThere(false) });
+    test.each([
+      [false, "whose schema lacks it"],
+      [null, "without a schema (404)"],
+    ])("an engine from before web_url (%p: %s) is refused, and nothing changes", async (known) => {
+      const before = await files();
+      const old = await setup([...ARGS, "--yes"], { fetch: engineThere(known) });
       expect(old.code).toBe(1);
+      expect(old.out).toContain("the engine on homelab is too old for tailscale serve");
       expect(old.out).toContain("update the engine on homelab (board engine update)");
-      expect(await tailscale.calls()).toEqual([]);
-      await writeFile(
-        join(node, ".config", "herdr-board", "config.toml"),
-        'bind = "100.64.0.5:7317"\n',
-      );
-      const bound = await setup(ARGS, { fetch: engineThere() });
-      expect(bound.code).toBe(1);
-      expect(bound.out).toContain("listens on 100.64.0.5:7317, not on 127.0.0.1");
+      expect(await files()).toEqual(before);
       expect(await tailscale.calls()).toEqual([]);
     });
 
