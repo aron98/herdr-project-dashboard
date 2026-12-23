@@ -188,7 +188,8 @@ describe("the account pool (§7.11)", () => {
   test("an account, and a tier's entry for a provider, is a unit", () => {
     expect(editUnit("global", "accounts.company.env")).toBe("accounts.company");
     expect(editUnit("global", "tiers.light.anthropic.effort")).toBe("tiers.light.anthropic");
-    expect(editUnit("global", "pool.order")).toBe("pool.order");
+    expect(editUnit("global", "pool.order")).toBe("pool");
+    expect(editUnit("project", "pool.order")).toBe("pool.order");
   });
 
   test("their patch names each part removed, since the engine merges them", () => {
@@ -214,6 +215,22 @@ describe("the account pool (§7.11)", () => {
     edits = setEdit("global", POOL, {}, "tiers.light.openai.model", "gpt");
     edits = setEdit("global", POOL, edits, "tiers.light.openai.model", undefined);
     expect(edits).toEqual({});
+  });
+
+  test("[pool] goes with the last setting in it, and stays for anything else", () => {
+    let edits = setEdit("global", POOL, {}, "accounts.company", undefined);
+    edits = setEdit("global", POOL, edits, "pool.order", undefined);
+    expect(editsPatch(edits)).toEqual({ accounts: { company: null }, pool: null });
+    // Put back, or set and taken out again, it is no edit.
+    edits = setEdit("global", POOL, edits, "pool.order", ["company"]);
+    edits = setEdit("global", POOL, edits, "accounts.company", POOL.accounts.company);
+    expect(edits).toEqual({});
+    edits = setEdit("global", {}, {}, "pool.order", ["company"]);
+    expect(editsPatch(edits)).toEqual({ pool: { order: ["company"] } });
+    expect(setEdit("global", {}, edits, "pool.order", undefined)).toEqual({});
+    const more = { ...POOL, pool: { order: ["company"], other: 1 } };
+    edits = setEdit("global", more, {}, "pool.order", undefined);
+    expect(editsPatch(edits)).toEqual({ pool: { order: null } });
   });
 
   test("env is NAME=value lines; a line that isn't one stays text for the engine to refuse", () => {

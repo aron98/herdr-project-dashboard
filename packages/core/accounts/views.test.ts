@@ -138,5 +138,6 @@ test("[pool] order follows accounts added and removed; one put back keeps its pl
   expect(poolOrderWithout(["a", "b", "c"], "b")).toEqual(["a", "c"]);
   expect(poolOrderWith(["a", "c"], "b", ["a", "b", "c"])).toEqual(["a", "b", "c"]);
   expect(poolOrderWith(["a", "b"], "c", ["a", "b", "c"])).toEqual(["a", "b", "c"]);
-  expect(poolOrderWithout(undefined, "a")).toEqual([]);
+  expect(poolOrderWithout(["a"], "a")).toBeUndefined();
+  expect(poolOrderWithout(undefined, "a")).toBeUndefined();
 });

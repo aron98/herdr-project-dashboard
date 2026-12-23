@@ -853,7 +853,7 @@ export function addAccount(editor, name) {
 export function removeAccount(editor, name) {
   const order = poolOrderWithout(getPath(editor.draft, "pool.order"), name);
   const removed = setSetting(editor, `accounts.${name}`, undefined);
-  return setSetting(removed, "pool.order", order.length > 0 ? order : undefined);
+  return setSetting(removed, "pool.order", order);
 }
 
 /**

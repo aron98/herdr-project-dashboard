@@ -192,7 +192,8 @@ export function poolOrderWith(order: unknown, name: string, before?: unknown): s
   return [...now.slice(0, at), name, ...now.slice(at)];
 }
 
-/** `[pool] order` without an account; empty when it was the last. */
-export function poolOrderWithout(order: unknown, name: string): string[] {
-  return Array.isArray(order) ? order.map(String).filter((n) => n !== name) : [];
+/** `[pool] order` without an account; `undefined`, not set, when it was the last. */
+export function poolOrderWithout(order: unknown, name: string): string[] | undefined {
+  const rest = Array.isArray(order) ? order.map(String).filter((n) => n !== name) : [];
+  return rest.length > 0 ? rest : undefined;
 }
