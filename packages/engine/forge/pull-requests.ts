@@ -55,6 +55,7 @@ import {
 } from "@herdr-board/core";
 import { endRun, killAgent } from "../dispatch/actions.ts";
 import { CleanupRetries } from "../dispatch/cleanup.ts";
+import { execGuarded } from "../dispatch/git.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
@@ -1202,7 +1203,8 @@ export class PullRequestFollower {
     const worktree = run.worktree;
     const expected = run.expected_head ?? record?.pushed ?? "";
     const app = await this.app();
-    const exec: NodeExec = (argv, execOptions) => runtime.exec(run.node, argv, execOptions);
+    const exec: NodeExec = (argv, execOptions) =>
+      execGuarded(runtime, run.node, argv, { ...execOptions, clone: run.clone });
     const pushOver = (head: string) =>
       pushWithAppToken(app, exec, {
         repo,
@@ -1234,9 +1236,10 @@ export class PullRequestFollower {
     // The push went to the HTTPS address: move the clone's origin/<branch>
     // when `origin` is that repository, so it shows what was pushed.
     if (await originIsRepo(exec, worktree, repo)) {
-      await runtime
-        .exec(run.node, ["git", "-C", worktree, "update-ref", `refs/remotes/origin/${branch}`, sha])
-        .catch(() => undefined);
+      await exec(
+        ["git", "-C", worktree, "update-ref", `refs/remotes/origin/${branch}`, sha],
+        {},
+      ).catch(() => undefined);
     }
     const stale = raw !== undefined && record === undefined;
     const maxRound = Math.max(

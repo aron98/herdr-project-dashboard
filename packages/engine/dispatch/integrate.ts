@@ -37,6 +37,7 @@ import {
   ticketBranch,
   worktreePath,
 } from "./checkout.ts";
+import { checkBranchHead, checkObjects, knownBranch } from "./clone-checks.ts";
 import { findNode } from "./placement.ts";
 import {
   type BaseClone,
@@ -86,6 +87,8 @@ export interface IntegrationPlan {
   mode: Exclude<IntegrateMode, "none">;
   /** The node of the ticket's latest implementation run, whose clone has the branch. */
   node: string;
+  /** That run, which knows where the branch was left (§7.12). */
+  run: Run;
 }
 
 /**
@@ -116,7 +119,7 @@ export function integrationPlan(
       undefined,
     );
   if (latest === undefined) return undefined;
-  return { mode, node: latest.node };
+  return { mode, node: latest.node, run: latest };
 }
 
 export interface IntegrateOptions {
@@ -208,7 +211,7 @@ export async function integrateTicket(
           pullRequest: outcome.pullRequest,
         };
       }
-      const target = await integrationTarget(options, project, ticket, plan.node);
+      const target = await integrationTarget(options, project, ticket, plan.node, plan.run);
       return await squashMerge(options, project, ticket, target);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -236,6 +239,7 @@ async function integrationTarget(
   project: Project,
   ticket: Pick<Ticket, "key">,
   nodeName: string,
+  run: Run,
 ): Promise<Target> {
   const spec = findNode(options.topology, nodeName);
   if (spec === undefined) throw new Error(`the node ${nodeName} is no longer in the config`);
@@ -266,6 +270,8 @@ async function integrationTarget(
       `the clone at ${clone} on ${node} has no branch ${branch}: restore it, or set [integrate] mode = "none" to close the ticket without integrating`,
     );
   }
+  // Another run on the clone may have moved the branch since its review (§7.12).
+  await checkBranchHead(must, clone, ticket.key, knownBranch(run));
   return {
     node,
     exec,
@@ -354,6 +360,7 @@ async function squashMerge(
   // A worktree left by an engine that stopped mid-merge goes first.
   await exec("worktree", git("worktree", "remove", "--force", worktree));
   await must("worktree", git("worktree", "prune"));
+  await checkObjects(must, clone, start);
   await must("worktree", git("worktree", "add", "--detach", worktree, start));
   try {
     const merged = await exec("merge", inWorktree("merge", "--squash", branch));

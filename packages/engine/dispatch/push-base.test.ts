@@ -23,6 +23,7 @@ import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { type Checkout, prepareCheckout } from "./checkout.ts";
+import { plainGit } from "./git.ts";
 import { type IntegrationOutcome, integrateTicket } from "./integrate.ts";
 import { submitReview } from "./review.ts";
 
@@ -192,7 +193,8 @@ beforeEach(async () => {
   await git(elsewhere, "checkout", "-q", "-B", "main");
   await commit(elsewhere, "README.md", "one\n", "Initial commit");
   await git(elsewhere, "push", "-q", "-u", "origin", "main");
-  runtime = new FakeRuntime({ topology }).onExec(async (_node, argv, options) => {
+  runtime = new FakeRuntime({ topology }).onExec(async (_node, called, options) => {
+    const argv = plainGit(called);
     if (argv[0] === "git" && argv.includes("push")) {
       const before = beforePush;
       beforePush = undefined;
@@ -206,8 +208,8 @@ beforeEach(async () => {
       }
     }
     // `get-url` applies the rewrite that leads GitHub's address to the bare repository: answer without it.
-    if (argv.includes("get-url")) return sh(argv, { GIT_CONFIG_GLOBAL: "/dev/null" });
-    return sh(argv, options.env);
+    if (argv.includes("get-url")) return sh(called, { GIT_CONFIG_GLOBAL: "/dev/null" });
+    return sh(called, options.env);
   });
 });
 afterEach(async () => {

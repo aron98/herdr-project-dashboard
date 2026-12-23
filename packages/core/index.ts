@@ -7,6 +7,7 @@ export * from "./discovery/index.ts";
 export * from "./dispatch/index.ts";
 export * from "./drafts/index.ts";
 export * from "./files/index.ts";
+export * from "./git/index.ts";
 export * from "./graph/index.ts";
 export * from "./inbox/index.ts";
 export * from "./metrics/index.ts";

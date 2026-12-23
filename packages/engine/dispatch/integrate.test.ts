@@ -195,7 +195,10 @@ describe("integrate modes (§8.5) on a temporary clone", () => {
     await openStore({ "DASH-1": "human_review" });
     const checkout = await implemented();
     await commit(checkout.worktree, "more.txt", "more\n", "More work");
-    expect(integrationPlan(store, project(), ticket())).toEqual({ mode: "merge", node: "gpu-box" });
+    expect(integrationPlan(store, project(), ticket())).toMatchObject({
+      mode: "merge",
+      node: "gpu-box",
+    });
 
     const outcome = await integrateTicket(options(), store, project(), ticket());
     expect(outcome).toMatchObject({ ok: true, result: "merged" });

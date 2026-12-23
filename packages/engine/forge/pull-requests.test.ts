@@ -25,6 +25,7 @@ import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { type EngineServer, startServer } from "../api/server.ts";
 import { briefFor } from "../dispatch/brief.ts";
 import { prepareCheckout } from "../dispatch/checkout.ts";
+import { plainGit } from "../dispatch/git.ts";
 import { submitReview } from "../dispatch/review.ts";
 import { planRework } from "../dispatch/rework.ts";
 import { submitRun } from "../dispatch/submit.ts";
@@ -193,10 +194,11 @@ async function openStore(
   );
   store = await Store.open({ dataDir, ...(global ? { global } : {}), watch: false });
   const topology = Topology.fromConfig(global ?? GLOBAL());
-  runtime = new FakeRuntime({ topology }).onExec(async (_node, argv, options) => {
+  runtime = new FakeRuntime({ topology }).onExec(async (_node, called, options) => {
+    const argv = plainGit(called);
     // The node readiness check (§4.3) isn't run on this machine, whose PATH
     // may lack `board`: the fake runtime answers it as a ready worker.
-    if (argv[3] === READINESS_CHECK) return {};
+    if (called[3] === READINESS_CHECK) return {};
     // The App's push goes to GitHub's HTTPS address: here, to the bare repository.
     if (
       argv[0] === "git" &&
@@ -208,7 +210,7 @@ async function openStore(
       const lease = argv.filter((a) => a.startsWith("--force-with-lease"));
       return sh(["git", "-C", dir, "push", "--porcelain", ...lease, bare, argv.at(-1) as string]);
     }
-    return sh(argv, options.cwd);
+    return sh(called, options.cwd);
   });
   app = new GitHubAppService({
     config: () => store.global?.github,
