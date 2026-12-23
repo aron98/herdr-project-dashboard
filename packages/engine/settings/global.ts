@@ -112,7 +112,7 @@ export interface GlobalSettingsOptions {
    * names (default 1000): editing it raises no event in the config folder.
    */
   linkPoll?: number;
-  /** Leave the data folder's copy of `config.toml` alone until `writeCopy` (§4.6). */
+  /** Leave the data folder (its copy of `config.toml`, the accounts' marks) alone until `writeCopy` (§4.6). */
   holdCopy?: boolean;
   /** Called when changed settings are in use (`store.global`); mustn't wait for anything. */
   onApplied?: () => void;
@@ -176,8 +176,12 @@ export class GlobalSettings {
     return settings;
   }
 
-  /** Keeps the copy of `config.toml` as it was found at the start. */
+  /**
+   * Keeps the copy of `config.toml` as it was found at the start, and drops
+   * the marks of accounts removed while the engine was stopped.
+   */
   async writeCopy(): Promise<void> {
+    await dropRemovedMarks(this.options.store, this.config);
     await this.options.store.writeConfigCopy(this.text, "manual");
   }
 
@@ -366,6 +370,7 @@ export class GlobalSettings {
     this.options.onApplied?.();
     const checking = topology.replace(applied);
     if (nodes && checking.length > 0) nodes.recheck(checking).catch(this.onError);
+    await dropRemovedMarks(store, applied);
     await store.writeConfigCopy(this.text, author);
     store.changes.record({ kind: "settings" });
     return checking;
@@ -419,6 +424,11 @@ export class GlobalSettings {
     this.queue = run.catch(() => {});
     return run;
   }
+}
+
+/** A removed account's usage-limit mark goes with it; the others' are kept (§12.5). */
+async function dropRemovedMarks(store: Store, config: GlobalConfig): Promise<void> {
+  await store.accounts?.keepOnly(new Set(Object.keys(config.accounts ?? {})));
 }
 
 /**

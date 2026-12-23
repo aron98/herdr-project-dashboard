@@ -41,6 +41,7 @@ import {
   type GraphNode,
   historyPath,
   historyText,
+  type ListedRun,
   latestImplementationRun,
   markedTabs,
   NODE_GLYPHS,
@@ -122,7 +123,7 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
   const shown: TicketTab = tab ?? "details";
   const detail = useResource<TicketDetail>(ticketApiPath(ticketKey), revision, onSessionEnded);
   useCrumbFacts(detail.data?.project);
-  const runs = useResource<{ runs: Run[] }>(
+  const runs = useResource<{ runs: ListedRun[] }>(
     shown === "runs" ? `${ticketApiPath(ticketKey)}/runs` : null,
     revision,
     onSessionEnded,
@@ -970,7 +971,7 @@ function RunsTab({
   workflowProblem: string | null;
   /** The ticket's sets: a restart approves the run's elevated ones again (§7.12). */
   permissions: TicketPermissionsView | undefined;
-  answer: { runs: Run[] } | null;
+  answer: { runs: ListedRun[] } | null;
   error: ApiFailure | null;
   reload: () => Promise<void>;
   onSessionEnded: () => void;
@@ -994,7 +995,7 @@ function RunsTab({
       <RunActionNote message={acted} />
       <ul class="runs" data-testid="runs">
         {runs.map((run) => {
-          const line = runText(run);
+          const line = runText(run, runs);
           const offer = runTabOffer(run, latest, active, workflowProblem);
           const sets = runSetsText(run);
           return (
@@ -1005,6 +1006,16 @@ function RunsTab({
               <span class="what">{line.what}</span>
               <span class="state">{line.state}</span>
               <span class="when muted">{line.when}</span>
+              {line.account !== "" && (
+                <span class="note" data-testid="run-account">
+                  {line.account}
+                </span>
+              )}
+              {line.handoffs.map((text) => (
+                <span key={text} class="note muted" data-testid="run-handoff">
+                  {text}
+                </span>
+              ))}
               {line.note !== "" && <span class="note muted">{line.note}</span>}
               {sets !== "" && <span class="run-sets muted">{sets}</span>}
               {reachable(run) && (
@@ -1025,6 +1036,7 @@ function RunsTab({
                 <RunActions
                   run={run.id}
                   subject={ticketKey}
+                  hasTicket
                   actions={offer.actions}
                   restartSets={restartedSets(run, permissions?.requests ?? [])}
                   onMessage={setActed}

@@ -9,14 +9,18 @@ export * from "./edit.ts";
 import { BUILTIN_AGENT_PROFILES } from "../agents/profiles.ts";
 import { isTable } from "../files/toml-edit.ts";
 import {
+  ACCOUNT_KINDS,
   CLEANUP_TERMINALS,
   CONFIG_DEFAULTS,
+  DEFAULT_ACCOUNT_LIMITS,
   DEFAULT_INBOX_WEIGHTS,
   type GlobalConfig,
+  HARNESSES,
   HUMAN_REVIEW_POLICIES,
   INBOX_KINDS,
   INTEGRATE_MODES,
   MERGE_METHODS,
+  MODEL_FAMILY_POLICIES,
   NODE_ROLES,
   type ProjectConfig,
   SANDBOXES,
@@ -26,6 +30,7 @@ import {
   SYNC_FORGES,
   SYNC_STATUS_MODES,
   TASK_DELIVERIES,
+  TIERS,
 } from "../model/index.ts";
 
 /** Which file a setting lives in. */
@@ -36,7 +41,7 @@ export type TakesEffect = "now" | "new_runs" | "node_check" | "restart" | "never
 
 /** One entry of `GET /v1/settings/schema` (§13.3). */
 export interface SettingInfo {
-  /** Its dotted path; `<name>` stands for a node or profile, `<kind>` for an inbox kind. */
+  /** Its dotted path; `<name>` stands for a node, profile, account or (in `tiers`) provider. */
   setting: string;
   file: SettingsFile | "both";
   type: string;
@@ -99,6 +104,7 @@ export const SETTINGS: readonly SettingInfo[] = [
     values: HUMAN_REVIEW_POLICIES,
   }),
   entry("review.max_rounds", "both", "integer", CONFIG_DEFAULTS.review.max_rounds, "now"),
+  entry("review.model_family", "both", "enum", "any", "now", { values: MODEL_FAMILY_POLICIES }),
   entry("agents.<name>", "both", "profile", null, "new_runs"),
   entry("agents.<name>.argv", "both", "string[]", null, "new_runs"),
   entry("agents.<name>.task", "both", "enum", null, "new_runs", { values: TASK_DELIVERIES }),
@@ -117,6 +123,21 @@ export const SETTINGS: readonly SettingInfo[] = [
   entry("nodes.<name>.capabilities", "global", "string[]", [], "now"),
   entry("nodes.<name>.engine_url", "global", "url", null, "new_runs"),
   entry("nodes.<name>.git_author", "global", "string", null, "new_runs"),
+  // The account pool and the tiers (§7.11).
+  entry("accounts.<name>", "global", "account", null, "new_runs"),
+  entry("accounts.<name>.provider", "global", "string", null, "new_runs"),
+  entry("accounts.<name>.kind", "global", "enum", null, "new_runs", { values: ACCOUNT_KINDS }),
+  entry("accounts.<name>.harness", "global", "enum", null, "new_runs", { values: HARNESSES }),
+  entry("accounts.<name>.family", "global", "string", null, "new_runs"),
+  entry("accounts.<name>.models", "global", "string[]", null, "new_runs"),
+  entry("accounts.<name>.limits", "global", "string[]", DEFAULT_ACCOUNT_LIMITS, "new_runs"),
+  entry("accounts.<name>.use_extra_usage", "global", "boolean", false, "new_runs"),
+  entry("accounts.<name>.env", "global", "env", null, "new_runs"),
+  entry("pool.order", "global", "string[]", null, "new_runs"),
+  ...TIERS.flatMap((tier) => [
+    entry(`tiers.${tier}.<name>.model`, "global", "string", null, "new_runs"),
+    entry(`tiers.${tier}.<name>.effort`, "global", "string", null, "new_runs"),
+  ]),
   ...INBOX_KINDS.map((kind) =>
     entry(`inbox.weights.${kind}`, "global", "number", DEFAULT_INBOX_WEIGHTS[kind], "now"),
   ),
@@ -176,9 +197,11 @@ export const SETTINGS: readonly SettingInfo[] = [
   entry("permissions.approved", "project", "string[]", [], "new_runs", { elevated: true }),
 ];
 
-/** The schema entry of a dotted path in a file, `<name>` matching any node or profile. */
+/** The schema entry of a dotted path in a file, `<name>` matching any name. */
 export function settingInfo(file: SettingsFile, path: string): SettingInfo | undefined {
   const parts = path.split(".");
+  // A variable of an account's `env` is part of that setting.
+  if (parts[0] === "accounts" && parts[2] === "env") parts.length = 3;
   return SETTINGS.find((info) => {
     if (info.file !== "both" && info.file !== file) return false;
     const pattern = info.setting.split(".");

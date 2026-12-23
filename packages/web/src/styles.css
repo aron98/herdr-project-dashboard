@@ -180,6 +180,58 @@ code {
   cursor: pointer;
 }
 
+/* The account pool (§7.11): Home's Accounts row, what waits, the Settings page's list. */
+.pulse-accounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin-bottom: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--fg);
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.pulse-accounts:hover {
+  text-decoration: underline;
+}
+
+.inbox-item .waiting {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+}
+
+.waiting p {
+  margin: 0;
+}
+
+.waiting ul,
+.accounts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.waiting li,
+.accounts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  padding: 0.3rem 0;
+  overflow-wrap: anywhere;
+}
+
+.accounts li + li {
+  border-top: 1px solid var(--line);
+}
+
+.account-state.out {
+  color: var(--blocked);
+}
+
 /* Home (§3.4): the pulse rows above the inbox. */
 .home {
   display: flex;

@@ -8,7 +8,11 @@
  * profile (`agents.<name>`), and in `config.toml` a node (`nodes.<name>`),
  * is one unit, since a write replaces it as a whole (§12.2, §13.3). A
  * permission set (`permissions.<name>` of `config.toml`) is one unit too,
- * as it is confirmed as one (§12.5); its patch clears each field taken out.
+ * as it is confirmed as one (§12.5); its patch clears each field taken out. An
+ * account (`accounts.<name>`) and a tier's entry for a provider
+ * (`tiers.<tier>.<provider>`, §7.11) are units too, so one is added and
+ * removed as one; a write merges them, so their patch names each part removed.
+ * `[pool]` is one too, so it goes with the last setting in it.
  *
  * It imports nothing at run time, so the web board's bundle takes it
  * without the schemas (`@herdr-board/core/settings-editor`).
@@ -40,7 +44,30 @@ export function editUnit(file: SettingsFile, path: string): string {
   if (parts.length >= 2 && named.includes(parts[0] as string)) {
     return `${parts[0]}.${parts[1]}`;
   }
+  if (file === "global" && parts[0] === "accounts" && parts.length >= 2) {
+    return parts.slice(0, 2).join(".");
+  }
+  if (file === "global" && parts[0] === "pool") return "pool";
+  if (file === "global" && parts[0] === "tiers" && parts.length >= 3) {
+    return parts.slice(0, 3).join(".");
+  }
   return path;
+}
+
+/** Whether a write merges a unit's table rather than replacing it (§13.3). */
+function isMerged(unit: string): boolean {
+  return unit === "pool" || unit.startsWith("accounts.") || unit.startsWith("tiers.");
+}
+
+/** The merge patch (RFC 7396) that turns `from` into `to`: `null` for each part removed. */
+function mergePatchOf(from: unknown, to: unknown): unknown {
+  if (to === undefined) return null;
+  if (!isTable(from) || !isTable(to)) return to;
+  const patch: Record<string, unknown> = {};
+  for (const key of new Set([...Object.keys(from), ...Object.keys(to)])) {
+    if (!sameSetting(from[key], to[key])) patch[key] = mergePatchOf(from[key], to[key]);
+  }
+  return patch;
 }
 
 /** The value at a dotted path; `undefined` when it isn't set. */
@@ -118,6 +145,10 @@ export function setEdit(
     const wanted = value === undefined && inherited ? structuredClone(valueAt(start, part)) : value;
     next = withValueAt(from ?? {}, part, wanted);
   }
+  // A tier's entry with nothing left in it is no entry: its model is required.
+  // `[pool]` with nothing left in it goes too.
+  const goesEmpty = unit === "pool" || unit.startsWith("tiers.");
+  if (goesEmpty && isTable(next) && Object.keys(next).length === 0) next = undefined;
   const result = { ...edits };
   if (sameSetting(base, next) || (inherited && sameSetting(start, next))) delete result[unit];
   else result[unit] = { base, value: next };
@@ -140,7 +171,8 @@ export function editsPatch(edits: SettingEdits): Record<string, unknown> {
       const cleared = Object.keys(base).filter((key) => edited[key] === undefined);
       value = { ...edited, ...Object.fromEntries(cleared.map((key) => [key, null])) };
     }
-    patch = withValueAt(patch, unit, value === undefined ? null : value) as Record<string, unknown>;
+    const part = isMerged(unit) ? mergePatchOf(base, value) : value === undefined ? null : value;
+    patch = withValueAt(patch, unit, part) as Record<string, unknown>;
   }
   return patch;
 }
@@ -198,7 +230,8 @@ export function problemsOf(problems: readonly FieldProblem[], path: string): str
 /**
  * What a form's text means for a setting of `type` (a schema entry's,
  * §13.3): `undefined` for an empty field (the setting isn't set), numbers
- * for numbers, a list for one item per line. Text that isn't of the type is
+ * for numbers, a list for one item per line, a table for an `env`'s
+ * `NAME=value` lines. Text that isn't of the type is
  * sent as it is, so the engine's own reason is what the view shows.
  */
 export function inputValue(type: string, text: string): unknown {
@@ -211,6 +244,7 @@ export function inputValue(type: string, text: string): unknown {
   }
   const trimmed = text.trim();
   if (trimmed === "") return undefined;
+  if (type === "env") return envTable(trimmed) ?? trimmed;
   if (type === "integer" || type === "number") {
     return /^-?\d+(\.\d+)?$/.test(trimmed) ? Number(trimmed) : trimmed;
   }
@@ -218,10 +252,27 @@ export function inputValue(type: string, text: string): unknown {
   return text;
 }
 
+/** The variables of `NAME=value` lines; `undefined` when a line isn't one. */
+function envTable(text: string): Record<string, string> | undefined {
+  const entries: [string, string][] = [];
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue;
+    const at = line.indexOf("=");
+    if (at < 1) return undefined;
+    entries.push([line.slice(0, at).trim(), line.slice(at + 1).trim()]);
+  }
+  return Object.fromEntries(entries);
+}
+
 /** A setting's value as a form's text: the inverse of {@link inputValue}. */
 export function inputText(value: unknown): string {
   if (value === undefined || value === null) return "";
   if (Array.isArray(value)) return value.map((item) => String(item)).join("\n");
+  if (isTable(value) && Object.values(value).every((v) => typeof v === "string")) {
+    return Object.entries(value)
+      .map(([name, v]) => `${name}=${v}`)
+      .join("\n");
+  }
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }

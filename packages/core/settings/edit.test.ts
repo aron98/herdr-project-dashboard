@@ -192,3 +192,69 @@ describe("inputValue and inputText", () => {
     expect(settingText({ argv: ["x"], sandbox: "omac" })).toBe("argv = x; sandbox = omac");
   });
 });
+
+describe("the account pool (§7.11)", () => {
+  const POOL = {
+    accounts: {
+      company: { provider: "anthropic", env: { CLAUDE_CONFIG_DIR: "~/.claude-company", A: "1" } },
+    },
+    pool: { order: ["company"] },
+    tiers: { light: { anthropic: { model: "haiku", effort: "low" } } },
+  };
+
+  test("an account, and a tier's entry for a provider, is a unit", () => {
+    expect(editUnit("global", "accounts.company.env")).toBe("accounts.company");
+    expect(editUnit("global", "tiers.light.anthropic.effort")).toBe("tiers.light.anthropic");
+    expect(editUnit("global", "pool.order")).toBe("pool");
+    expect(editUnit("project", "pool.order")).toBe("pool.order");
+  });
+
+  test("their patch names each part removed, since the engine merges them", () => {
+    let edits = setEdit("global", POOL, {}, "accounts.company.env", {
+      CLAUDE_CONFIG_DIR: "~/.claude-company",
+    });
+    edits = setEdit("global", POOL, edits, "tiers.light.anthropic.effort", undefined);
+    expect(editsPatch(edits)).toEqual({
+      accounts: { company: { env: { A: null } } },
+      tiers: { light: { anthropic: { effort: null } } },
+    });
+    edits = setEdit("global", POOL, {}, "accounts.company", undefined);
+    expect(editsPatch(edits)).toEqual({ accounts: { company: null } });
+    const added = { provider: "openai", kind: "api", harness: "opencode" };
+    edits = setEdit("global", POOL, {}, "accounts.api", added);
+    expect(editsPatch(edits)).toEqual({ accounts: { api: added } });
+  });
+
+  test("a tier's entry emptied is removed, and one never filled is no edit", () => {
+    let edits = setEdit("global", POOL, {}, "tiers.light.anthropic.effort", undefined);
+    edits = setEdit("global", POOL, edits, "tiers.light.anthropic.model", undefined);
+    expect(editsPatch(edits)).toEqual({ tiers: { light: { anthropic: null } } });
+    edits = setEdit("global", POOL, {}, "tiers.light.openai.model", "gpt");
+    edits = setEdit("global", POOL, edits, "tiers.light.openai.model", undefined);
+    expect(edits).toEqual({});
+  });
+
+  test("[pool] goes with the last setting in it, and stays for anything else", () => {
+    let edits = setEdit("global", POOL, {}, "accounts.company", undefined);
+    edits = setEdit("global", POOL, edits, "pool.order", undefined);
+    expect(editsPatch(edits)).toEqual({ accounts: { company: null }, pool: null });
+    // Put back, or set and taken out again, it is no edit.
+    edits = setEdit("global", POOL, edits, "pool.order", ["company"]);
+    edits = setEdit("global", POOL, edits, "accounts.company", POOL.accounts.company);
+    expect(edits).toEqual({});
+    edits = setEdit("global", {}, {}, "pool.order", ["company"]);
+    expect(editsPatch(edits)).toEqual({ pool: { order: ["company"] } });
+    expect(setEdit("global", {}, edits, "pool.order", undefined)).toEqual({});
+    const more = { ...POOL, pool: { order: ["company"], other: 1 } };
+    edits = setEdit("global", more, {}, "pool.order", undefined);
+    expect(editsPatch(edits)).toEqual({ pool: { order: null } });
+  });
+
+  test("env is NAME=value lines; a line that isn't one stays text for the engine to refuse", () => {
+    const env = { CLAUDE_CONFIG_DIR: "~/.claude-company", FLAGS: "a=b" };
+    expect(inputText(env)).toBe("CLAUDE_CONFIG_DIR=~/.claude-company\nFLAGS=a=b");
+    expect(inputValue("env", inputText(env))).toEqual(env);
+    expect(inputValue("env", "")).toBeUndefined();
+    expect(inputValue("env", "nothing")).toBe("nothing");
+  });
+});

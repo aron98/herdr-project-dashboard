@@ -4,8 +4,9 @@
  * `POST /v1/tickets/:key/reviews`, with its review run's (§8.2); a ticket's runs;
  * and the person's actions on a run (§7.8): restart, cancel, take over.
  */
-import type { Run } from "@herdr-board/core";
+import type { ListedRun, Run } from "@herdr-board/core";
 import { cancelRun, RunActionError, takeOver } from "../dispatch/actions.ts";
+import { waitsForHandoff } from "../dispatch/handoff.ts";
 import { integrateOptions } from "../dispatch/integrate.ts";
 import { submitReview } from "../dispatch/review.ts";
 import { SubmitError, submitRun } from "../dispatch/submit.ts";
@@ -143,7 +144,14 @@ export function runRoutes(router: Router, context: ApiContext): void {
       .runs()
       .filter((r) => r.project === project.slug && r.ticket === key)
       .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
-    return json({ runs });
+    // The hand-offs that wait, and until when (§7.11), as the dispatcher last found them.
+    const waits = store.accounts?.waiting() ?? [];
+    const listed: ListedRun[] = runs.map((run) => {
+      if (run.limit === undefined || !waitsForHandoff(store, project, run)) return run;
+      const wait = waits.find((w) => w.handoff && w.run === run.id);
+      return { ...run, handoff_wait: { until: wait?.until ?? null } };
+    });
+    return json({ runs: listed });
   });
 
   const runOr404 = (id: string | undefined): Run => {

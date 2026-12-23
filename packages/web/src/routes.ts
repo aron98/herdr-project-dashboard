@@ -48,6 +48,9 @@ export function agentPath(run: string): string {
 
 export const SETTINGS_PATH = "/settings";
 
+/** The Settings page at its Accounts section (§3.1, §3.4). */
+export const ACCOUNTS_SECTION_PATH = `${SETTINGS_PATH}#accounts`;
+
 export function projectSettingsPath(project: string): string {
   return `/projects/${encodeURIComponent(project)}/settings`;
 }

@@ -123,6 +123,13 @@ export class AccountMarks {
     return had;
   }
 
+  /** Drops the marks of accounts no longer in the config (§12.5): `names` are those that are. */
+  keepOnly(names: ReadonlySet<string>): Promise<void> {
+    return this.change((marks) =>
+      marks.every((m) => names.has(m.account)) ? marks : marks.filter((m) => names.has(m.account)),
+    );
+  }
+
   /** What waits for an account, as the dispatcher last found it (§7.11, §11). */
   waiting(): readonly AccountWait[] {
     return this.waits;

@@ -1,8 +1,9 @@
 /**
  * Settings (§3.4): the engine's status (`/v1/health`), the global settings
  * of `config.toml` (§12.5: the engine's own, `[review]`, `[inbox.weights]`,
- * the nodes, the agent profiles and the permission sets), the nodes' reachability
- * (`/v1/nodes`), and signing out. The status and the settings follow the
+ * the nodes, the agent profiles, the account pool and the permission sets),
+ * the nodes' reachability (`/v1/nodes`), the accounts' usage-limit marks
+ * (`/v1/accounts`, §7.11), and signing out. The status and the settings follow the
  * change feed; the nodes are checked when the page opens, with **Check
  * again** and after a save, since each `GET /v1/nodes` asks herdr-core
  * afresh for reachability (§13.3). The form is built from
@@ -10,6 +11,7 @@
  */
 import type { Health, PermissionSetView, SettingInfo } from "@herdr-board/core";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { AccountsSection } from "./accounts.tsx";
 import { useResource } from "./resource.ts";
 import { healthView, type NodesAnswer, nodeRows, when } from "./settings.ts";
 import {
@@ -94,6 +96,13 @@ export function SettingsPage({ revision, now, onSessionEnded, signOut }: Setting
           />
         </Section>
       )}
+      <AccountsSection
+        revision={revision}
+        now={now}
+        editor={editor}
+        fields={fields}
+        onSessionEnded={onSessionEnded}
+      />
       {editor.data && fields && (
         <Section id="permissions" title="Permissions">
           <p class="muted">

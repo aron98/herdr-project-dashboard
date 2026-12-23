@@ -141,7 +141,9 @@ const COLOURS = new Proxy({}, { get: (_target, name) => `#${String(name)}` });
 const herdr = {
   agents: () => [],
   checking: () => false,
+  closeOverlay: () => {},
   home: () => "/home/person",
+  nextCommand: async () => "",
   notify: () => {},
   openOverlay: (overlay: (typeof overlays)[number]) => overlays.push(overlay),
   panes: () => [],
@@ -168,6 +170,9 @@ export function installFakeApp(): typeof kit & typeof base {
 /** What a mod's handlers get as `cx`: it keeps the addresses opened. */
 export class FakeCx {
   opened: string[] = [];
+  focus_handle() {
+    return { focus: () => {} };
+  }
   /** Tasks and timers don't run: a test sets the state they would. */
   timer = { after: () => {}, every: () => {} };
   spawn() {}

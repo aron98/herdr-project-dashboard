@@ -23,6 +23,7 @@ import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { BoardClient, type ClientIo } from "../shared/board-client.js";
 import { type InboxEntry, inboxToastHook, subject, type Toast } from "../shared/board-toasts.js";
 import {
+  accountWaits,
   age,
   agentRouteWithoutTicket,
   canGoToAgent,
@@ -98,6 +99,35 @@ describe("a line", () => {
     expect(why(item("due", { reason: "due 2026-12-03" }))).toBe("due 2026-12-03");
     for (const kind of INBOX_KINDS) expect(why(item(kind))).not.toBe("");
     expect(why(item("human_review"))).toBe("waits for your review");
+  });
+
+  test("the pool's item lists the earliest reset and what waits (§7.11)", () => {
+    const now = new Date(2026, 11, 18, 12, 0);
+    const until = new Date(2026, 11, 18, 15, 0).toISOString();
+    const pool = item("accounts_exhausted", {
+      project: null,
+      ticket: null,
+      reason: `1 run waits for an account until ${until}`,
+      until,
+      waiting: [
+        {
+          project: "dash",
+          ticket: null,
+          title: null,
+          run_kind: "plan",
+          run: "r_1",
+          handoff: true,
+          until,
+          since: until,
+        },
+      ],
+    });
+    expect(why(pool, now)).toBe("1 run waits for an account until 15:00");
+    expect(accountWaits(pool, now)).toMatchObject({
+      reset: "Earliest reset: 15:00",
+      lines: [{ subject: "dash planning", ticket: null, cancel: "r_1" }],
+    });
+    expect(accountWaits(item("due"), now)).toBeNull();
   });
 
   test("an update item's details: its release and the reason (§3.1)", () => {
@@ -587,6 +617,10 @@ describe("run actions", () => {
     // The item left the inbox on a reload: the line now shows another item.
     expect(pendingQuestion(asking, [{ id: "b" }], 0)).toBeNull();
     expect(pendingQuestion(asking, [], 0)).toBeNull();
+    // The pool's item stays while the run asked about no longer waits (§7.11).
+    const cancel = { item: "a", run: "r_1" };
+    expect(pendingQuestion(cancel, [{ id: "a", waiting: [{ run: "r_1" }] }], 0)).toBe(cancel);
+    expect(pendingQuestion(cancel, [{ id: "a", waiting: [{ run: null }] }], 0)).toBeNull();
   });
 
   test("taking over a blocked run from the inbox resolves its item; again is refused", async () => {

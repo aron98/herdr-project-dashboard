@@ -8,7 +8,7 @@
  */
 export type { Draft, DraftTicket } from "../model/draft.ts";
 export type { Decision, DecisionKind, Finding, Review } from "../model/review.ts";
-export type { Run } from "../model/run.ts";
+export type { ListedRun, Run } from "../model/run.ts";
 export type { Ticket } from "../model/ticket.ts";
 export * from "../run-actions/index.ts";
 export * from "./draft.ts";
