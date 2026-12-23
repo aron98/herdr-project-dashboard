@@ -6,15 +6,29 @@
  *
  * Every test shares one engine and one `config.toml`, and a pool there would
  * change every other test's runs, so the accounts, the settings and the runs
- * that show them come from `page.route`. No real account is used.
+ * that show them come from `page.route`; the tests that write the pool start
+ * an engine of their own (`poolTest`). No real account is used.
  */
-import { expect, type Page, test } from "@playwright/test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import {
+  createEditor,
+  removeAccount,
+  SETTINGS_PATH,
+  writeBody,
+} from "../../../mods/board-settings/settings.js";
+import { E2E_PORT } from "./fixture.ts";
+import {
+  AUTH,
   createProject,
   createTicket,
   expectNoSidewaysScroll,
   open,
   quietInbox,
+  read,
   seed,
   signIn,
 } from "./support.ts";
@@ -88,6 +102,9 @@ async function mockSettings(page: Page): Promise<Record<string, unknown>[]> {
   });
   return patches;
 }
+
+// A mock still fetching when its test ends would fail the worker, and the tests after it.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
 
 test("Home shows the marked accounts above the pulse; the row opens the Accounts section", async ({
   page,
@@ -170,6 +187,9 @@ test("the accounts_exhausted item lists what waits; a planning run is cancelled 
 
   await waiting.getByRole("button", { name: "Cancel run" }).click();
   expect(cancelled).toEqual([]);
+  // A planning run has no ticket for the question to speak of.
+  await expect(waiting.getByRole("alertdialog")).toContainText("the run is cancelled.");
+  await expect(waiting.getByRole("alertdialog")).not.toContainText("ticket");
   await waiting.locator("button.danger").click();
   await expect.poll(() => cancelled).toEqual(["/v1/runs/r_9/cancel"]);
 });
@@ -262,3 +282,177 @@ test("without a pool the section says so and offers Add account", async ({ page 
   await expect(page.getByTestId("field-pool.order").locator("textarea")).toHaveValue("company");
   await expect(page.getByTestId("field-tiers.strong.anthropic.model")).toBeVisible();
 });
+
+/** A test with an engine, and so a `config.toml`, of its own; the page and `request` go to it. */
+const poolTest = test.extend<{ engineUrl: string }>({
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixtures used from the pattern.
+  engineUrl: async ({}, use, info) => {
+    // Each worker has its own three ports (`serve.ts`), clear of the shared engine's.
+    const port = E2E_PORT + 10 + 3 * info.parallelIndex;
+    const url = `http://127.0.0.1:${port}`;
+    const engine = spawn("bun", [fileURLToPath(new URL("serve.ts", import.meta.url)), `${port}`], {
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    const exited = once(engine, "exit");
+    try {
+      await expect
+        .poll(
+          async () => {
+            if (engine.exitCode !== null) throw new Error("the test's engine didn't start");
+            return fetch(url).then(
+              (response) => response.ok,
+              () => false,
+            );
+          },
+          { timeout: 20_000 },
+        )
+        .toBe(true);
+      await use(url);
+    } finally {
+      engine.kill("SIGTERM");
+      await exited;
+    }
+  },
+  baseURL: ({ engineUrl }, use) => use(engineUrl),
+});
+
+interface GlobalView {
+  file: string;
+  version: string | null;
+  settings: Record<string, unknown>;
+}
+
+const ACCOUNT = { provider: "anthropic", kind: "subscription", harness: "claude" };
+const TIER = { anthropic: { model: "claude-sonnet-5-5" } };
+
+const globalView = (request: APIRequestContext) => read<GlobalView>(request, SETTINGS_PATH);
+
+/** The engine's `config.toml`, as it is on disk. */
+async function configToml(request: APIRequestContext): Promise<string> {
+  return readFile((await globalView(request)).file, "utf8");
+}
+
+async function patchSettings(request: APIRequestContext, body: object): Promise<void> {
+  const response = await request.patch(SETTINGS_PATH, { headers: AUTH, data: body });
+  expect(response.status(), await response.text()).toBe(200);
+}
+
+/** Writes a pool of these accounts, in this order. */
+async function writePool(request: APIRequestContext, names: string[]): Promise<void> {
+  const { version } = await globalView(request);
+  const patch = {
+    accounts: Object.fromEntries(names.map((name) => [name, ACCOUNT])),
+    pool: { order: names },
+    tiers: { light: TIER, standard: TIER, strong: TIER },
+  };
+  await patchSettings(request, { patch, version });
+}
+
+async function openAccounts(page: Page): Promise<void> {
+  await quietInbox(page);
+  await signIn(page);
+  await open(page, "/settings#accounts");
+  await expect(page.getByRole("button", { name: "Add account" })).toBeVisible();
+}
+
+const orderField = (page: Page): Locator =>
+  page.getByTestId("field-pool.order").locator("textarea");
+
+async function addAccount(page: Page, name: string): Promise<void> {
+  await page.getByLabel("New account's name").fill(name);
+  await page.getByRole("button", { name: "Add account" }).click();
+  await expect(page.getByTestId(`accounts-${name}`)).toBeVisible();
+}
+
+async function remove(page: Page, name: string): Promise<void> {
+  const item = page.getByTestId(`accounts-${name}`);
+  const button = item.getByRole("button", { name: `Remove account ${name}` });
+  if (!(await button.isVisible())) await item.locator("summary").first().click();
+  await button.click();
+  await expect(item).toContainText("removed on save");
+}
+
+async function reviewAndSave(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Review and save" }).click();
+  const sheet = page.getByRole("dialog");
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByTestId("saved")).toBeVisible();
+}
+
+poolTest("an added account is saved last in [pool] order", async ({ page, request }) => {
+  await openAccounts(page);
+  await addAccount(page, "personal");
+  for (const tier of ["light", "standard", "strong"]) {
+    const model = page.getByTestId(`field-tiers.${tier}.anthropic.model`).locator("input");
+    await model.fill("claude-sonnet-5-5");
+  }
+  await reviewAndSave(page);
+  expect(await configToml(request)).toMatch(/^order = \[ ?"personal" ?\]$/m);
+
+  await addAccount(page, "company");
+  await reviewAndSave(page);
+  expect(await configToml(request)).toMatch(/^order = \[ ?"personal", "company" ?\]$/m);
+  const { settings } = await globalView(request);
+  expect(settings.accounts).toEqual({ personal: ACCOUNT, company: ACCOUNT });
+  await expect(page.getByTestId("account-list").locator("li strong")).toHaveText([
+    "personal",
+    "company",
+  ]);
+});
+
+poolTest(
+  "a removed account leaves [pool] order; Keep it puts it back in its place",
+  async ({ page, request }) => {
+    await writePool(request, ["personal", "company", "api"]);
+    await openAccounts(page);
+    await remove(page, "company");
+    await expect(orderField(page)).toHaveValue("personal\napi");
+    await page.getByTestId("accounts-company").getByRole("button", { name: "Keep it" }).click();
+    await expect(orderField(page)).toHaveValue("personal\ncompany\napi");
+    // As it was: nothing to save.
+    await expect(page.getByTestId("save-bar")).toHaveCount(0);
+
+    // One kept while another goes: the file has the kept one in its place.
+    await remove(page, "personal");
+    await remove(page, "company");
+    await page.getByTestId("accounts-company").getByRole("button", { name: "Keep it" }).click();
+    await reviewAndSave(page);
+    expect(await configToml(request)).toMatch(/^order = \[ ?"company", "api" ?\]$/m);
+    let { settings } = await globalView(request);
+    expect(settings.accounts).toEqual({ company: ACCOUNT, api: ACCOUNT });
+
+    await remove(page, "company");
+    await reviewAndSave(page);
+    expect(await configToml(request)).toMatch(/^order = \[ ?"api" ?\]$/m);
+    ({ settings } = await globalView(request));
+    expect(settings.accounts).toEqual({ api: ACCOUNT });
+  },
+);
+
+poolTest(
+  "removing the last account leaves the config.toml the settings mod leaves",
+  async ({ page, request }) => {
+    await writePool(request, ["company"]);
+    const { file } = await globalView(request);
+    const withPool = await configToml(request);
+    expect(withPool).toContain("[pool]");
+    const editor = removeAccount(createEditor("global", await globalView(request)), "company");
+    await patchSettings(request, writeBody(editor));
+    const byMod = await configToml(request);
+    expect(byMod).not.toContain("[pool]");
+
+    // The same file again, as edited by hand: the engine follows it.
+    await writeFile(file, withPool);
+    await expect
+      .poll(async () => (await globalView(request)).settings.pool)
+      .toEqual({ order: ["company"] });
+    await openAccounts(page);
+    await remove(page, "company");
+    await reviewAndSave(page);
+    expect(await configToml(request)).toBe(byMod);
+    const { settings } = await globalView(request);
+    expect(settings.accounts ?? {}).toEqual({});
+    expect(settings.pool).toBeUndefined();
+    await expect(page.getByTestId("no-pool")).toBeVisible();
+  },
+);
