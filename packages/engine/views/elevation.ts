@@ -39,20 +39,33 @@ import { Topology } from "../nodes/topology.ts";
 import type { Store } from "../store/store.ts";
 import { effectiveSettings } from "./settings.ts";
 
-/** What needs a ticket's set approved, or why it doesn't wait. */
-type Waits = Pick<InboxElevation, "since" | "subject" | "restart"> | undefined;
+/**
+ * What needs a ticket's set approved, or `undefined` when nothing does.
+ * `covered` are the sets a restart or a hand-off keeps from the run it
+ * continues: the person isn't asked for those again.
+ */
+type Waits =
+  | (Pick<InboxElevation, "since" | "subject" | "restart"> & { covered?: readonly string[] })
+  | undefined;
 
 /**
  * The project's tickets that wait for nothing but the person's sign-off
  * (§7.12, §11): ones that would be ready, whose rework run would start,
  * whose run ended to ask for more, or whose run a restart would be refused
  * for. A ticket no node can take waits for that first, but a restart goes to
- * its run's node whatever that lacks.
+ * its run's node whatever that lacks. With `only`, just that ticket's.
  */
-export function openElevations(store: Store, project: Project, now: Date): InboxElevation[] {
+export function openElevations(
+  store: Store,
+  project: Project,
+  now: Date,
+  only?: string,
+): InboxElevation[] {
   if (requestableSets(store.global).length === 0) return [];
   const tickets = store.tickets(project.slug);
-  const asking = tickets.filter((t) => waitingRequests(store, project, t).length > 0);
+  const asking = tickets.filter(
+    (t) => (only === undefined || t.key === only) && waitingRequests(store, project, t).length > 0,
+  );
   if (asking.length === 0) return [];
   const runs = store.runs().filter((r) => r.project === project.slug);
   const topology = Topology.fromConfig(store.global);
@@ -68,10 +81,23 @@ export function openElevations(store: Store, project: Project, now: Date): Inbox
         ? starts
         : restartWaits(store, project, ticket, own, now);
     if (waits === undefined) continue;
-    const sets = waitingRequests(store, project, ticket).map((r) => r.set);
-    found.push({ ticket: ticket.key, sets, ...waits });
+    const { covered = [], ...item } = waits;
+    const sets = waitingRequests(store, project, ticket)
+      .map((r) => r.set)
+      .filter((set) => !covered.includes(set));
+    found.push({ ticket: ticket.key, sets, ...item });
   }
   return found;
+}
+
+/** The sets the ticket's `elevation` item asks for; `undefined` without one. */
+export function itemSets(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  now: Date,
+): readonly string[] | undefined {
+  return openElevations(store, project, now, ticket.key)[0]?.sets;
 }
 
 /**
@@ -93,7 +119,7 @@ function restartWaits(
   const grant = store.grants.get(project.slug, ticket.key);
   const covered = restartElevation(run, grant, ticket, store.global, project, now)?.sets;
   if (elevatedRequests(ticket, store.global, project, covered).length === 0) return undefined;
-  return { since: ticket.updated, subject: run.id, restart: true };
+  return { since: ticket.updated, subject: run.id, restart: true, covered: covered ?? [] };
 }
 
 /** What a run the engine starts by itself waits for: the dispatcher's next one for the ticket. */
@@ -120,7 +146,7 @@ function waitsNow(
       const grant = store.grants.get(project.slug, ticket.key);
       const kept = handoffElevation(latest, grant, ticket, store.global, project)?.sets;
       const missing = elevatedRequests(ticket, store.global, project, kept).length > 0;
-      return missing ? { since, subject: latest.id } : undefined;
+      return missing ? { since, subject: latest.id, covered: kept ?? [] } : undefined;
     }
   }
   const settings = effectiveSettings(store, project);
@@ -224,9 +250,19 @@ export function ticketPermissions(
 }
 
 /** What the person signs off for a ticket (the `elevation` item). */
-export function ticketElevation(store: Store, project: Project, ticket: Ticket): ElevationView {
-  const { requests, refusal, marks } = ticketPermissions(store, project, ticket);
-  return { sets: requests.filter((r) => r.state === "needs_sign_off"), refusal, marks };
+export function ticketElevation(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  now: Date,
+): ElevationView {
+  const { requests, marks } = ticketPermissions(store, project, ticket);
+  const asked = itemSets(store, project, ticket, now) ?? [];
+  return {
+    sets: requests.filter((r) => asked.includes(r.set)),
+    refusal: refusalOf(store, project, asked) ?? null,
+    marks,
+  };
 }
 
 /** The sets the person's restart of a run would grant again (§7.12). */

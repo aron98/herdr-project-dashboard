@@ -128,6 +128,32 @@ describe("the person's sign-off", () => {
     expect(refused.body.ticket.permissions).toEqual(["mail"]);
   });
 
+  test("without a body, only what the item asks for: not the sets a restart keeps", async () => {
+    await store.updateRun("r_implement", (r) => ({
+      ...r,
+      permissions: {
+        sets: ["default", "mail"],
+        pre_approved: [],
+        enforced: true,
+        elevation: {
+          sets: ["mail"],
+          approved_at: "2026-12-01T11:00:00Z",
+          how: "elevation",
+          asked: [{ set: "mail", by: "human" }],
+        },
+      },
+    }));
+    await store.updateTicket(
+      "dash",
+      "DASH-1",
+      (t) => ({ ...t, permissions: ["mail", "push"] }),
+      "human",
+    );
+    const refused = await call("DASH-1", "refuse");
+    expect(refused).toMatchObject({ status: 200, body: { refused: ["push"] } });
+    expect(refused.body.ticket.permissions).toEqual(["mail"]);
+  });
+
   test("the errors of §13.3", async () => {
     expect(await call("DASH-9", "approve")).toMatchObject({ status: 404 });
     expect(await call("DASH-1", "approve")).toMatchObject({ status: 400, code: "not_requested" });

@@ -140,6 +140,11 @@ const ticket = (key = "DASH-1") => store.ticket("dash", key) as Ticket;
 const approve = (sets?: string[]) => approveSets(store, project(), ticket(), sets, NOW);
 const refuse = (sets?: string[]) => refuseSets(store, project(), ticket(), sets, NOW);
 const items = () => inboxItems(store, NOW).map((i) => [i.kind, i.ticket, i.reason]);
+/** The sets the inbox's `elevation` item lists; its Approve and Refuse send these. */
+const asked = () =>
+  inboxEntries(inboxItems(store, NOW), store, NOW)
+    .find((i) => i.kind === "elevation")
+    ?.elevation?.sets.map((s) => s.set);
 const grant = () => store.grants.get("dash", "DASH-1");
 const grantsFile = async () =>
   JSON.parse(await readFile(join(dir, "runtime/grants.json"), "utf8")) as unknown;
@@ -180,7 +185,7 @@ describe("a ticket that asks for more waits (§7.1, §7.12)", () => {
     const results = await dispatcher().pass();
     expect(results.map((r) => r.run.ticket)).toEqual(["DASH-2"]);
     expect(items()).toEqual([["elevation", "DASH-1", "asks for mail and registries"]]);
-    const [entry] = inboxEntries(inboxItems(store, NOW), store);
+    const [entry] = inboxEntries(inboxItems(store, NOW), store, NOW);
     expect(entry).toMatchObject({ id: "elevation:dash/DASH-1", rank: 85, title: "Ticket DASH-1" });
     expect(entry?.elevation).toMatchObject({
       refusal: null,
@@ -356,7 +361,7 @@ describe("what can't be approved (§7.12)", () => {
   test("a project that runs unsandboxed: needs_sandbox, with its mark on the item", async () => {
     await open({ "DASH-1": MAIL }, { global: bare });
     expect(await codeOf(approve())).toBe("needs_sandbox");
-    const [entry] = inboxEntries(inboxItems(store, NOW), store);
+    const [entry] = inboxEntries(inboxItems(store, NOW), store, NOW);
     expect(entry?.elevation?.refusal).toMatchObject({ code: "needs_sandbox", sets: ["mail"] });
     expect(entry?.elevation?.marks[0]).toStartWith("runs unsandboxed: reviewer");
   });
@@ -508,7 +513,7 @@ describe("the person's restart is a sign-off (§7.8, §7.12)", () => {
     async (state) => {
       const run = await refusedRestart(state);
       expect(kinds()).toEqual(state === "working" ? ["elevation"] : ["elevation", "agent_stopped"]);
-      const entry = inboxEntries(inboxItems(store, NOW), store)[0];
+      const entry = inboxEntries(inboxItems(store, NOW), store, NOW)[0];
       expect(entry?.id).toBe(`elevation:dash/${run.id}`);
       expect(entry?.elevation).toMatchObject({ refusal: null, sets: [{ set: "mail" }] });
 
@@ -533,6 +538,18 @@ describe("the person's restart is a sign-off (§7.8, §7.12)", () => {
     expect(kinds()).toEqual(["agent_stopped"]);
     const { run: next } = await restart(run);
     expect(next.permissions?.sets).toEqual(["default"]);
+  });
+
+  test("the inbox asks only for the sets the run wasn't given; Refuse keeps the others", async () => {
+    const run = await elevated();
+    await setPermissions(["mail", "registries", "gpu"]);
+    expect(await codeOf(restart(run))).toBe("needs_sign_off");
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for gpu"]]);
+    expect(asked()).toEqual(["gpu"]);
+    await refuse(asked());
+    expect(items()).toEqual([]);
+    const { run: next } = await restart(run);
+    expect(next.permissions?.elevation?.sets).toEqual(["mail", "registries"]);
   });
 
   test("the inbox asks too for a ticket set to agent: never, which a restart ignores", async () => {
@@ -624,7 +641,7 @@ describe("the person's restart is a sign-off (§7.8, §7.12)", () => {
       state: "failed",
       ended_at: now().toISOString(),
     }));
-    const [entry] = inboxEntries(inboxItems(store, NOW), store);
+    const [entry] = inboxEntries(inboxItems(store, NOW), store, NOW);
     expect(entry).toMatchObject({ kind: "agent_stopped", restart_sets: ["mail", "registries"] });
   });
 });
@@ -668,13 +685,23 @@ describe("a hand-off after a usage limit keeps the grant (§7.11, §7.12)", () =
     const run = await limited();
     await setPermissions(["mail", "registries"]);
     expect(await dispatcher().pass()).toEqual([]);
-    expect(items()).toEqual([["elevation", "DASH-1", "asks for mail and registries"]]);
-    await approve(["registries"]);
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for registries"]]);
+    expect(asked()).toEqual(["registries"]);
+    await approve(asked());
     expect(items()).toEqual([]);
     const [next] = await dispatcher().pass();
     expect(next?.run.handed_off_from).toBe(run.id);
     expect(next?.run.permissions?.sets).toEqual(["default", "mail", "registries"]);
     expect(grant()).toBeUndefined();
+  });
+
+  test("one asked for since and refused: it goes on with the run's own", async () => {
+    const run = await limited();
+    await setPermissions(["mail", "registries"]);
+    await refuse(asked());
+    const [next] = await dispatcher().pass();
+    expect(next?.run.handed_off_from).toBe(run.id);
+    expect(next?.run.permissions?.elevation?.sets).toEqual(["mail"]);
   });
 
   test("the sandbox gone: it doesn't start, and the stopped run is the person's", async () => {
@@ -684,7 +711,7 @@ describe("a hand-off after a usage limit keeps the grant (§7.11, §7.12)", () =
     expect(await dispatcher().pass()).toEqual([]);
     expect(store.run(run.id)?.handoff_refused).toContain("needs sandboxed profiles");
     expect(items().map(([kind]) => kind)).toEqual(["elevation", "agent_stopped"]);
-    const entries = inboxEntries(inboxItems(store, NOW), store);
+    const entries = inboxEntries(inboxItems(store, NOW), store, NOW);
     expect(entries.find((i) => i.kind === "agent_stopped")?.reason).toStartWith(
       "its hand-off can't start: needs sandboxed profiles",
     );

@@ -77,24 +77,25 @@ export function inboxItems(
 }
 
 /** {@link inboxItems} with titles and permission sets, for the API. */
-export function inboxEntries(items: readonly InboxItem[], store: Store): InboxEntry[] {
+export function inboxEntries(items: readonly InboxItem[], store: Store, now: Date): InboxEntry[] {
   return items.map((item) => ({
     ...item,
     title: titleOf(item, store),
-    ...permissionFacts(item, store),
+    ...permissionFacts(item, store, now),
   }));
 }
 
 function permissionFacts(
   item: InboxItem,
   store: Store,
+  now: Date,
 ): Pick<InboxEntry, "elevation" | "restart_sets"> {
   if (item.kind !== "elevation" && item.kind !== "agent_stopped") return {};
   if (item.project === null) return {};
   const project = store.project(item.project);
   const ticket = item.ticket === null ? undefined : store.ticket(item.project, item.ticket);
   if (!project || !ticket) return {};
-  if (item.kind === "elevation") return { elevation: ticketElevation(store, project, ticket) };
+  if (item.kind === "elevation") return { elevation: ticketElevation(store, project, ticket, now) };
   const run = item.run == null ? undefined : store.run(item.run);
   const sets = run ? setsOfRestart(store, project, ticket, run) : [];
   return sets.length > 0 ? { restart_sets: sets } : {};

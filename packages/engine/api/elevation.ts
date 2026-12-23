@@ -7,6 +7,7 @@
 import type { Project, Ticket } from "@herdr-board/core";
 import { RunActionError } from "../dispatch/actions.ts";
 import { approveSets, ElevationError, refuseSets, requestSets } from "../dispatch/elevation.ts";
+import { itemSets } from "../views/elevation.ts";
 import { ticketDetail } from "../views/tickets.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
 import type { Router } from "./router.ts";
@@ -30,9 +31,13 @@ export function elevationRoutes(router: Router, context: ApiContext): void {
     return { project, ticket };
   };
 
+  /** The sets the person named, else those the ticket's `elevation` item asks for, if it has one. */
+  const chosen = async (request: Request, project: Project, ticket: Ticket) =>
+    setsOf(await body(request), false) ?? itemSets(store, project, ticket, now());
+
   router.post("/v1/tickets/:key/permissions/approve", async ({ params, request }) => {
     const { project, ticket } = ticketOr404(params.key as string);
-    const sets = setsOf(await body(request), false);
+    const sets = await chosen(request, project, ticket);
     const granted = await answering(() => approveSets(store, project, ticket, sets, now()));
     const current = store.ticket(project.slug, ticket.key) ?? ticket;
     return json({ ...ticketDetail(store, project, current), approved: granted });
@@ -40,7 +45,7 @@ export function elevationRoutes(router: Router, context: ApiContext): void {
 
   router.post("/v1/tickets/:key/permissions/refuse", async ({ params, request }) => {
     const { project, ticket } = ticketOr404(params.key as string);
-    const sets = setsOf(await body(request), false);
+    const sets = await chosen(request, project, ticket);
     const result = await answering(() => refuseSets(store, project, ticket, sets, now()));
     return json({ ...ticketDetail(store, project, result.ticket), refused: result.sets });
   });
