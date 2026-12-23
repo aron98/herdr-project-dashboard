@@ -59,16 +59,18 @@ describe("healthView", () => {
             { path: "config.toml", message: "not TOML" },
           ],
           unreachable_nodes: [{ node: "gpu-box", message: "machine gpu-box is unreachable" }],
+          stopped_parts: [{ part: "issue sync", message: "disk full" }],
         },
       }),
       NOW,
     );
     expect(view.tone).toBe("bad");
-    expect(view.status).toBe("Running with 3 problems");
+    expect(view.status).toBe("Running with 4 problems");
     expect(view.problems).toEqual([
       "projects/dash/tickets/DASH-7.md (field status, line 4): unknown state",
       "config.toml: not TOML",
       "Node gpu-box: machine gpu-box is unreachable",
+      "The engine's issue sync didn't start (it keeps trying): disk full",
     ]);
   });
 
@@ -95,6 +97,10 @@ describe("healthView", () => {
     );
     expect(updates({ available: "0.14.0", failed: ["0.14.0"] })).toBe(
       "The update to 0.14.0 failed (channel stable)",
+    );
+    // An engine that can't switch never tried: an old mark says nothing.
+    expect(updates({ available: "0.14.0", failed: ["0.14.0"], can_switch: false })).toBe(
+      "0.14.0 is available (channel stable)",
     );
     expect(updates({ available: "0.14.0", state: "ready" })).toBe(
       "0.14.0 is downloaded and verified (channel stable)",

@@ -33,6 +33,7 @@ function sandbox(respond: (call: Call) => Response, files: Record<string, string
       out: (t) => out.push(t),
       err: (t) => err.push(t),
       fetch: fetcher,
+      updating: { retryMs: 200, pollMs: 1 },
       readFile: async (path) => {
         const text = files[path];
         if (text === undefined) throw new Error("ENOENT");
@@ -261,4 +262,45 @@ test("parseArgs takes --flag value, --flag=value, lists and --", () => {
   expect(() => parseArgs(["-x"], {})).toThrow(/unknown option -x/);
   expect(() => parseArgs(["--x"], { x: "string" })).toThrow(/needs a value/);
   expect(() => parseArgs(["--x", "1", "--x", "2"], { x: "string" })).toThrow(/twice/);
+});
+
+const refusal = (status: number, code: string) =>
+  Response.json({ error: { code, message: code } }, { status });
+
+test("a submit made while the engine updates goes through once it takes it (§4.6)", async () => {
+  const answers = [
+    refusal(503, "updating"),
+    refusal(502, "engine_unreachable"),
+    refusal(503, "updating"),
+    Response.json({ ticket: { key: "DASH-1", status: "agent_review" }, commits: 1 }),
+  ];
+  const s = sandbox(() => answers.shift() as Response);
+  expect(await s.board("submit", "DASH-1", "--summary", "Did it")).toBe(0);
+  expect(s.calls).toHaveLength(4);
+  expect(s.err).toHaveLength(1);
+  expect(s.err[0]).toContain("updating");
+});
+
+test("an engine that updates for too long, or is only unreachable, is an error", async () => {
+  const updating = sandbox(() => refusal(503, "updating"));
+  expect(await updating.board("submit", "DASH-1", "--summary", "x")).toBe(1);
+  expect(updating.err.at(-1)).toContain("(updating)");
+  const down = sandbox(() => refusal(502, "engine_unreachable"));
+  expect(await down.board("submit", "DASH-1", "--summary", "x")).toBe(1);
+  expect(down.calls).toHaveLength(1);
+});
+
+test("a change the engine may have taken isn't sent again, and the agent is told", async () => {
+  const answers = [refusal(503, "updating"), refusal(502, "engine_no_answer")];
+  const s = sandbox(() => answers.shift() as Response);
+  expect(await s.board("submit", "DASH-1", "--summary", "x")).toBe(1);
+  expect(s.calls).toHaveLength(2);
+  // The same between the sandbox and the sidecar.
+  const reset = sandbox(() => {
+    throw Object.assign(new TypeError("reset"), { code: "ECONNRESET" });
+  });
+  expect(await reset.board("submit", "DASH-1", "--summary", "x")).toBe(1);
+  expect(reset.err.join("\n")).toContain("may have been done");
+  expect(await reset.board("ticket", "show", "DASH-1")).toBe(1);
+  expect(reset.err.at(-1)).not.toContain("may have been done");
 });

@@ -106,7 +106,7 @@ async function openStore(): Promise<void> {
     now: () => NOW,
     // A node whose clone already has the branch's changes on main (§8.5).
     runtime: new FakeRuntime({ topology }).onExec((_node, argv) => {
-      if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+      if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
       if (argv.includes("rev-parse")) return { stdout: "9e8d7b6\n" };
       return {};
     }),

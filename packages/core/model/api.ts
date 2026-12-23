@@ -218,6 +218,17 @@ export const ForgeProblemSchema = z.strictObject({
 });
 export type ForgeProblem = z.infer<typeof ForgeProblemSchema>;
 
+/**
+ * A part of the engine that should run and didn't start (§4.6, §13.3), after
+ * a switch or one that was undone; the engine keeps trying.
+ */
+export const StoppedPartSchema = z.strictObject({
+  /** `run tracker`, `dispatcher`, `pull request follower`, `scheduler` or `issue sync`. */
+  part: z.string().min(1),
+  message: z.string(),
+});
+export type StoppedPart = z.infer<typeof StoppedPartSchema>;
+
 export const HEALTH_STATUSES = ["ok", "degraded"] as const;
 export const NODE_REACHABILITIES = ["unknown", "checked"] as const;
 
@@ -227,6 +238,8 @@ export const UpdateHealthSchema = z.strictObject({
   /** Whether this engine switches its binary by itself (§4.6). */
   can_switch: z.boolean(),
   state: z.enum(["idle", "checking", "downloading", "ready", "blocked", "switching"]),
+  /** Changing requests are refused with `updating` for now. */
+  changes_held: z.boolean().optional(),
   /** The newest verified release, when it is newer and not installed. */
   available: z.string().nullable(),
   /** The version kept as `board-engine.previous`. */
@@ -274,6 +287,8 @@ export const HealthSchema = z.strictObject({
     unreachable_nodes: z.array(UnreachableNodeSchema),
     /** Forges the engine can't use as it is (§8.6); older engines leave it out. */
     forges: z.array(ForgeProblemSchema).optional(),
+    /** Parts of the engine that didn't start (§4.6); left out when all run. */
+    stopped_parts: z.array(StoppedPartSchema).optional(),
   }),
   /** Settings written but not yet in use (§12.5); not a problem. Older engines leave it out. */
   restart_pending: z.array(RestartPendingSchema).optional(),

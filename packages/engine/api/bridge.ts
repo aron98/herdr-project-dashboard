@@ -35,9 +35,13 @@ export function bridgeRunId(method: string, pathname: string): string | undefine
 /**
  * Spends a run's code for its token; see {@link bridgeExchange}. `check`
  * runs after the code is checked and before it is spent, and may refuse by
- * throwing (the contract, §4.6).
+ * throwing; it returns the sidecar's contract, kept on the run (§4.6).
  */
-export type BridgeExchange = (runId: string, code: string, check?: () => void) => Promise<string>;
+export type BridgeExchange = (
+  runId: string,
+  code: string,
+  check?: () => number | undefined,
+) => Promise<string>;
 
 /** The exchange against the store: a code works once, then the run has a new token. */
 export function bridgeExchange(store: Store, now: () => Date): BridgeExchange {
@@ -58,7 +62,7 @@ export async function answerBridge(
   request: Request,
   runId: string,
   exchange: BridgeExchange,
-  check?: () => void,
+  check?: () => number | undefined,
 ): Promise<Response> {
   const body = await readCappedJson(request, BRIDGE_BODY_LIMIT);
   const code =

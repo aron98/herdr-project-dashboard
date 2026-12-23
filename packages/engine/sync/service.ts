@@ -147,6 +147,7 @@ export class SyncService {
    * by a settings `PATCH` or a hand edit (§12.5).
    */
   async start(): Promise<void> {
+    this.stopped = false;
     this.unsubscribe ??= this.options.store.changes.subscribe((change) => {
       if (change.kind === "project" && "project" in change) {
         const slug = String(change.project);
@@ -165,7 +166,10 @@ export class SyncService {
       try {
         const record = await this.records.read(project.slug);
         if (record) this.cache.set(project.slug, record);
-        if (record && !record.link.done) this.launch(project.slug);
+        if (record && !record.link.done) {
+          this.jobFor(project.slug).cancelled = false;
+          this.launch(project.slug);
+        }
         // [sync] added by hand while the engine was stopped.
         if (!record) this.reconcile(project.slug);
       } catch (error) {

@@ -92,7 +92,7 @@ function fakeRuntime(topology: Topology): FakeRuntime {
   return new FakeRuntime({ topology })
     .onExec((_node, argv) => {
       const line = argv.join(" ");
-      if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+      if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
       if (argv[0] === "test") return { code: 0 };
       if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
       if (line.includes("rev-parse --verify")) return { code: 1 };

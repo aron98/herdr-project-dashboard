@@ -112,6 +112,8 @@ export interface GlobalSettingsOptions {
    * names (default 1000): editing it raises no event in the config folder.
    */
   linkPoll?: number;
+  /** Leave the data folder's copy of `config.toml` alone until `writeCopy` (§4.6). */
+  holdCopy?: boolean;
   /** Called when changed settings are in use (`store.global`); mustn't wait for anything. */
   onApplied?: () => void;
   onError?: (error: unknown) => void;
@@ -151,7 +153,7 @@ export class GlobalSettings {
     await removeTempFilesOf(await linkTarget(settings.file));
     settings.text = await readOptional(settings.file);
     settings.config = options.running;
-    await options.store.writeConfigCopy(settings.text, "manual");
+    if (!options.holdCopy) await settings.writeCopy();
     if (options.watch ?? true) {
       settings.watcher = new FolderWatcher({
         dir: options.configDir,
@@ -172,6 +174,11 @@ export class GlobalSettings {
       settings.poller.unref?.();
     }
     return settings;
+  }
+
+  /** Keeps the copy of `config.toml` as it was found at the start. */
+  async writeCopy(): Promise<void> {
+    await this.options.store.writeConfigCopy(this.text, "manual");
   }
 
   async close(): Promise<void> {

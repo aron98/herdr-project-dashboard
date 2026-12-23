@@ -77,7 +77,7 @@ function gitAnswers(commits = 1, failOn?: string): ExecHandler {
   return (_node, argv) => {
     const line = argv.join(" ");
     if (failOn && line.includes(failOn)) return { code: 128, stderr: "fatal: no route" };
-    if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+    if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
     if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
     if (line.includes("rev-parse --verify")) return { code: 1 };
     if (line.includes("rev-list --count")) return { stdout: `${commits}\n` };

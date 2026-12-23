@@ -166,6 +166,11 @@ test("the Inbox row names the engine's update state (§4.6)", () => {
   expect(note(undefined)).toBeNull();
   expect(note({})).toBeNull();
   expect(note({ available: "0.14.0" })).toBe("Update 0.14.0 available");
+  expect(note({ available: "0.14.0", state: "switching" })).toBe("Engine updating…");
+  // An engine that can't switch never tried: old marks say nothing.
+  const old = { can_switch: false, failed: ["0.14.0"] };
+  expect(note({ ...old, available: "0.14.0" })).toBe("Update 0.14.0 available");
+  expect(note({ ...old, last: last("rolled_back", 1) })).toBeNull();
   expect(note({ available: "0.14.0", state: "blocked" })).toBe(
     "Update 0.14.0 waits for workers' board",
   );

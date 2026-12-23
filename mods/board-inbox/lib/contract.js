@@ -442,7 +442,7 @@
  * @property {DateTime} started_at
  * @property {"unknown" | "checked"} node_reachability
  * @property {DateTime | null} nodes_checked_at
- * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode>; forges?: Array<ForgeProblem> }} problems
+ * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode>; forges?: Array<ForgeProblem>; stopped_parts?: Array<StoppedPart> }} problems
  * @property {Array<RestartPending>} [restart_pending]
  */
 
@@ -845,6 +845,7 @@
  * @property {string} [handoff_refused]
  * @property {"" | string} [expected_head]
  * @property {true} [diverged]
+ * @property {number} [bridge_contract]
  * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at
@@ -963,6 +964,12 @@
  * @typedef {object} StateEntry
  * @property {Id} status
  * @property {DateTime} at
+ */
+
+/**
+ * @typedef {object} StoppedPart
+ * @property {string} part
+ * @property {string} message
  */
 
 /**
@@ -1123,6 +1130,7 @@
  * @property {"stable" | "off"} channel
  * @property {boolean} can_switch
  * @property {"idle" | "checking" | "downloading" | "ready" | "blocked" | "switching"} state
+ * @property {boolean} [changes_held]
  * @property {string | null} available
  * @property {string | null} previous
  * @property {Array<string>} failed

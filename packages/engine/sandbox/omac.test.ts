@@ -12,6 +12,7 @@ import { type GlobalConfig, parseGlobalConfig } from "@herdr-board/core";
 import { type ExecHandler, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { BRIDGE_BODY_LIMIT, bridgeExchange } from "../api/bridge.ts";
 import { json } from "../api/errors.ts";
+import { WriteGate } from "../api/gate.ts";
 import { Router } from "../api/router.ts";
 import { createHandler } from "../api/server.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
@@ -330,7 +331,7 @@ function omacAnswers(facts: string, rest: ExecHandler = () => ({})): ExecHandler
 /** What checkout asks of git on the node. */
 const gitAnswers: ExecHandler = (_node, argv) => {
   const line = argv.join(" ");
-  if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+  if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
   if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
   if (line.includes("rev-parse --verify")) return { code: 1 };
   if (line.includes("rev-list --count")) return { stdout: "1\n" };
@@ -614,6 +615,7 @@ describe("omac runs (§7.6, §7.9)", () => {
     await d.delivered();
     const id = result?.run.id as string;
     const code = runtime.callsOf("start")[0]?.options.env?.BOARD_BRIDGE_CODE as string;
+    const gate = new WriteGate();
     const handle = createHandler(
       new Router(),
       "human-token-0123456789",
@@ -621,6 +623,8 @@ describe("omac runs (§7.6, §7.9)", () => {
       () => undefined,
       undefined,
       bridgeExchange(store, () => NOW),
+      undefined,
+      gate,
     );
     const refusal = async (run: string, body: string) => {
       const response = await handle(
@@ -637,7 +641,15 @@ describe("omac runs (§7.6, §7.9)", () => {
     expect(unknown.status).toBe(403);
     expect(wrong).toEqual(unknown);
     expect(unknown.body).not.toContain("r_000000000000");
+    // Refused while the engine updates, and the code isn't spent (§4.6).
+    expect(store.awaitsBridge(NOW)).toBe(true);
+    gate.close();
+    expect((await refusal(id, code)).status).toBe(503);
+    gate.open();
     expect((await refusal(id, code)).status).toBe(200);
+    expect(store.awaitsBridge(NOW)).toBe(false);
+    // The sidecar's contract stays with the run: one that sends none speaks 1.
+    expect(store.run(id)?.bridge_contract).toBe(1);
     expect(await refusal(id, code)).toEqual(unknown);
   });
 

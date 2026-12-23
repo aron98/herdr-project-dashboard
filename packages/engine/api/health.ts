@@ -35,14 +35,25 @@ export function health(context: ApiContext): Health {
     ...(context.github?.problems() ?? []),
     ...(context.pullRequests?.problems() ?? []),
   ];
+  const stoppedParts = context.parts?.problems() ?? [];
   const checkedAt = context.nodes?.latest()?.checked_at ?? null;
   return {
-    status: invalidFiles.length + unreachableNodes.length + forges.length === 0 ? "ok" : "degraded",
+    status:
+      invalidFiles.length + unreachableNodes.length + forges.length + stoppedParts.length === 0
+        ? "ok"
+        : "degraded",
     version: engine.version,
     contract: engine.contract,
     min_contract: engine.min_contract,
     data_format: context.store.migration.to,
-    ...(context.updater ? { update: context.updater.health() } : {}),
+    ...(context.updater
+      ? {
+          update: {
+            ...context.updater.health(),
+            ...(context.gate?.isClosed ? { changes_held: true } : {}),
+          },
+        }
+      : {}),
     started_at: context.startedAt.toISOString(),
     node_reachability: checkedAt === null ? "unknown" : "checked",
     nodes_checked_at: checkedAt,
@@ -50,6 +61,7 @@ export function health(context: ApiContext): Health {
       invalid_files: invalidFiles,
       unreachable_nodes: unreachableNodes,
       ...(context.github ? { forges } : {}),
+      ...(stoppedParts.length > 0 ? { stopped_parts: stoppedParts } : {}),
     },
     restart_pending: context.settings?.restartPending() ?? [],
   };

@@ -15,7 +15,8 @@ export const UPDATE_USAGE = `Usage: board engine update [--check]
 
 Installs the newest engine release now, whatever the channel and a failed
 mark, and waits until the new engine is healthy or rolled back. The engine
-downloads the release and checks its signature first (§4.6).
+downloads the release, checks its signature and waits for a quiet moment
+first; agent runs keep going (§4.6).
 
 --check   Asks the engine to check now and prints what it would do: the
           running version, the newest release, whether it verifies, and
@@ -91,15 +92,16 @@ export function checkLines(result: UpdateCheckResult): string[] {
 }
 
 interface SwitchOutcome {
-  result: "updated" | "rolled_back" | "timeout";
+  result: "updated" | "rolled_back" | "refused" | "timeout";
   version: string | null;
   message: string;
 }
 
 /**
- * Waits until the engine answers with the new version, or reports a rollback
- * (an `update.last` other than the one of `before`), reading `/v1/health`;
- * the engine doesn't answer for a moment while it restarts.
+ * Waits until the engine reports how the switch ended (an `update.last`
+ * other than the one of `before`), reading `/v1/health`: the new version
+ * once it is healthy, a rollback, or a switch that didn't happen after all.
+ * The engine doesn't answer for a moment while it restarts.
  */
 async function waitForSwitch(
   client: EngineClient,
@@ -117,11 +119,21 @@ async function waitForSwitch(
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
     }
-    if (health?.version === to) {
+    const latest = health?.update?.last;
+    const last = latest && latest.to === to && latest.at !== before ? latest : undefined;
+    // The new version answers before it is healthy; one that doesn't report
+    // on updates has nothing more to say.
+    if (health?.version === to && (last?.result === "updated" || health.update === undefined)) {
       return { result: "updated", version: to, message: `The engine runs v${to}.` };
     }
-    const last = health?.update?.last;
-    if (health && last?.result === "rolled_back" && last.to === to && last.at !== before) {
+    if (health && last?.result === "refused") {
+      return {
+        result: "refused",
+        version: health.version,
+        message: `The switch to v${to} didn't happen: the engine still runs v${health.version}${last.reason ? ` (${last.reason})` : ""}.`,
+      };
+    }
+    if (health && last?.result === "rolled_back") {
       return {
         result: "rolled_back",
         version: health.version,
@@ -132,7 +144,10 @@ async function waitForSwitch(
       return {
         result: "timeout",
         version: health?.version ?? null,
-        message: `The engine didn't answer with v${to} in time (it ${health ? `runs v${health.version}` : "doesn't answer"}; it ran v${from}). Check it with: board engine status`,
+        message:
+          health?.version === to
+            ? `The engine runs v${to}, but didn't say in time that it is healthy. Check it with: board engine status`
+            : `The engine didn't answer with v${to} in time (it ${health ? `runs v${health.version}` : "doesn't answer"}; it ran v${from}). Check it with: board engine status`,
       };
     }
     await Bun.sleep(poll);
