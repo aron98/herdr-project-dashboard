@@ -75,6 +75,17 @@ export default class Pulse extends View {
 }
 ```
 
+## Rows of virtual lists
+
+The app throws when a row of a virtual list (`v_virtual_list`,
+`h_virtual_list`, `uniform_list`, `list`) registers a handler, and
+`herdr-app check` doesn't notice, as it never draws the rows. Put the handler
+on the list (`on_item_click`) or on an element around it that works out what
+is under the pointer, as `board-view` does for cards and their badges.
+`virtual-lists.test.ts` draws the rows with a stand-in for the app
+(`fake-app.ts`) and fails on such a handler; a mod that starts to use a
+lazy list needs its drawings there.
+
 ## Installing
 
 `board mods install` (spec §3.3) copies every `board-*` folder here (without

@@ -383,7 +383,18 @@ export const SIZES = /** @type {const} */ ({
   collapsedColumn: 52,
   /** Space around a card inside its cell. */
   gap: 3,
+  /** The lines between lanes and between columns, and around a card and its badge. */
+  line: 1,
+  /** Space inside a card, left and right. */
+  cardPadding: 6,
+  /** The pull request badge's height. */
+  prBadge: 18,
+  /** The least a card keeps for its glyph and key beside the badge. */
+  cardStart: 76,
 });
+
+/** The text size of a card's badges. */
+export const BADGE_TEXT = 10.5;
 
 /**
  * The app's zoom from `settings()`; 1 when it is missing or not a positive
@@ -508,6 +519,53 @@ export function hitTest(rows, geo, x, y) {
   if (cell == null || box === undefined) return { kind: "empty", row };
   if (cell.kind === "count") return { kind: "count", column: box.column, row };
   return { kind: "card", card: cell.card, row };
+}
+
+/**
+ * How wide a card's pull request badge is drawn. Rows can't carry handlers,
+ * so the pointer is matched against the badge's place, which must be known
+ * without measuring: the badge is as wide as this says, whatever the font.
+ * The estimate is wide enough for a monospaced font; on a narrow card the
+ * badge's text is truncated.
+ *
+ * @param {string} text
+ * @param {ColumnBox} box The card's column.
+ */
+export function prBadgeWidth(text, box) {
+  const inner = box.width - SIZES.line - 2 * SIZES.gap - 2 * SIZES.line - 2 * SIZES.cardPadding;
+  const wanted = Math.ceil(text.length * BADGE_TEXT * 0.64) + 16;
+  return Math.max(0, Math.min(wanted, inner - SIZES.cardStart));
+}
+
+/**
+ * The card whose pull request badge is at `x`, `y` in the list's content
+ * (scroll offsets added), with the address it opens; null anywhere else.
+ * The badge is at the card's right end, in the middle of its height.
+ *
+ * @param {Row[]} rows
+ * @param {Geometry} geo
+ * @param {number} x
+ * @param {number} y
+ * @returns {{ key: string; url: string } | null}
+ */
+export function prBadgeAt(rows, geo, x, y) {
+  const hit = hitTest(rows, geo, x, y);
+  if (hit?.kind !== "card") return null;
+  const pr = prBadge(hit.card);
+  const box = geo.columns.find((b) => x >= b.x && x < b.x + b.width);
+  if (pr === null || box === undefined) return null;
+  // The cell's right line, then the card's margin, line and padding.
+  const right = box.x + box.width - SIZES.line - SIZES.gap - SIZES.line - SIZES.cardPadding;
+  // A lane's first row has a line on top, which its card gives up in height.
+  const above = hit.row.line === 0 ? SIZES.line : 0;
+  const top = above + (SIZES.row - above - SIZES.prBadge) / 2;
+  const inRow = y % SIZES.row;
+  const on =
+    x >= right - prBadgeWidth(pr.text, box) &&
+    x < right &&
+    inRow >= top &&
+    inRow < top + SIZES.prBadge;
+  return on ? { key: hit.card.key, url: pr.url } : null;
 }
 
 // ── Hovering ──────────────────────────────────────────────────────────────────

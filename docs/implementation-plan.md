@@ -790,6 +790,7 @@ data folder's git, and can be named and reopened.
 | Property | Round-trips of files; dependency order invariants | `bun test`, in CI |
 | Integration | Engine with a temporary data folder and `fake-runtime` | `bun test`, in CI |
 | Mods | `herdr-app check` for every mod | Locally and in `board mods install`; CI can't run the app |
+| Mods' lists | Rows of virtual lists drawn by a fake app (`mods/fake-app.ts`), which refuses handlers in them as the app does; `herdr-app check` never draws them | `bun test`, in CI |
 | Web | Playwright: every page, desktop and phone viewports, three browser engines | In CI |
 | End to end | Real herdr-core, real agents, a scratch project | Manual checklist per milestone in [`docs/e2e.md`](e2e.md) |
 | Visual | `herdr-app shot` in light and dark themes | Manual, screenshots attached to the pull request |

@@ -281,7 +281,8 @@ No parent     │ ...
   open, its checks (`✓` passing, `✕` failing, `…` pending), with
   `conflict` or `blocked` when it can't merge. A draft, or one that waits
   for the board or for the person's decision, isn't `blocked` (§8.5).
-  Clicking the badge opens the pull request in the browser. In a project
+  Clicking the badge opens the pull request in the browser; dropping a card
+  on it doesn't. In a project
   linked to GitHub's issues (§14), an issue badge, `#<number>`, marked
   while a field waits on a conflict, opens the issue. Blocked cards are
   dimmed.

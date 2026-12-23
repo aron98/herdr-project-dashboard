@@ -29,7 +29,9 @@
  *
  * The rows are a virtual list (`board.js`), so a project of hundreds of
  * tickets costs what is on screen. Rows of a virtual list can't carry
- * handlers, so the element around the list hit-tests the pointer itself.
+ * handlers, so the element around the list hit-tests the pointer itself,
+ * down to a card's pull request badge: a click on it opens the pull request
+ * in the browser, and a press on it never starts a drag.
  *
  * Props: `{ "project": "<slug>", "client_toml": "/path/client.toml" }`, both
  * optional: without a project, the view lists the projects to pick from.
@@ -65,6 +67,7 @@ import {
 import {
   affectsBoard,
   affectsNotices,
+  BADGE_TEXT,
   badges,
   boardPath,
   buildRows,
@@ -83,6 +86,8 @@ import {
   NO_PARENT,
   parseFilter,
   prBadge,
+  prBadgeAt,
+  prBadgeWidth,
   progressFill,
   progressText,
   projectFromProps,
@@ -92,6 +97,7 @@ import {
   zoomOf,
 } from "./board.js";
 import {
+  DRAG_THRESHOLD,
   dropAction,
   dropped,
   homeward,
@@ -181,6 +187,8 @@ export default class BoardView extends View {
     this.filterText = "";
     /** @type {string | null} */
     this.hovered = null;
+    /** Whether the pointer is on the hovered card's pull request badge. */
+    this.hoveredPr = false;
     this.switcherOpen = false;
     /** The list's area, in window px (as `on_size_change` gives it). */
     this.body = { width: 0, height: 0 };
@@ -193,6 +201,12 @@ export default class BoardView extends View {
     this.dragToken = 0;
     /** The release that ended a drag isn't a click on what is under it. */
     this.suppressClick = false;
+    /**
+     * The press on a pull request badge, until its release. `moved`: it went
+     * too far to be a click.
+     * @type {{ key: string; at: { x: number; y: number }; moved: boolean } | null}
+     */
+    this.prPress = null;
 
     this.list = VirtualListScrollHandle.new();
     this.filter = InputState.new({ placeholder: "Filter: text  label:name  type:bug" });
@@ -237,6 +251,7 @@ export default class BoardView extends View {
     this.columnToggles = new Set();
     this.hovered = null;
     this.drag = null;
+    this.prPress = null;
     this.dragToken++;
     this.loadCollapsed();
     this.list.scroll_to_item(0);
@@ -394,11 +409,22 @@ export default class BoardView extends View {
     return hitTest(model.rows, geo, point.x, point.y + this.list.offset().y);
   }
 
+  /** The card whose pull request badge is under a pointer event, or null. */
+  prAt(event, model, geo) {
+    const point = this.pointOf(event);
+    if (point === null) return null;
+    return prBadgeAt(model.rows, geo, point.x, point.y + this.list.offset().y);
+  }
+
   // ── Dragging ───────────────────────────────────────────────────────────────
 
-  /** The button went down on the list's area: maybe the start of a drag. */
+  /**
+   * The button went down on the list's area: on a pull request badge, maybe
+   * a click on it; elsewhere on a card, maybe the start of a drag.
+   */
   pressAt(event, model, geo) {
     this.suppressClick = false;
+    this.prPress = null;
     // One card at a time: a dropped one waits for the engine. A drag whose
     // release the view never saw (outside the window) is replaced.
     if (this.drag !== null && (this.drag.phase === "moving" || this.drag.phase === "returning")) {
@@ -408,11 +434,18 @@ export default class BoardView extends View {
     if (point === null) return;
     // A late answer for the targets of the drag replaced here is ignored.
     if (this.drag !== null) this.dragToken++;
+    const pr = this.prAt(event, model, geo);
+    if (pr !== null) {
+      this.drag = null;
+      this.prPress = { key: pr.key, at: point, moved: false };
+      return;
+    }
     this.drag = press(model.rows, geo, point, this.list.offset().y);
   }
 
   /** The pointer moved anywhere in the window while the button is down on a card. */
   dragTo(event, geo, listHeight, cx) {
+    if (this.prPress !== null) this.movePrPress(event);
     const drag = this.drag;
     if (drag === null || (drag.phase !== "pressed" && drag.phase !== "dragging")) return;
     const point = this.pointOf(event);
@@ -423,6 +456,34 @@ export default class BoardView extends View {
     this.hovered = null;
     if (started) this.loadTargets(next.card.key, cx);
     cx.notify();
+  }
+
+  /** The pointer moved since the press on a pull request badge. */
+  movePrPress(event) {
+    // Released outside the window: the view never saw it.
+    if (event.pressed_button !== "left") {
+      this.prPress = null;
+      return;
+    }
+    const point = this.pointOf(event);
+    if (point === null || this.prPress === null) return;
+    const { x, y } = this.prPress.at;
+    if (Math.hypot(point.x - x, point.y - y) >= DRAG_THRESHOLD) this.prPress.moved = true;
+  }
+
+  /**
+   * The button was released anywhere in the window after a press on a pull
+   * request badge: opens the pull request if that was a click on the badge.
+   */
+  releasePr(event, model, geo, cx) {
+    const pressed = this.prPress;
+    this.prPress = null;
+    // The release isn't also a click on the card.
+    this.suppressClick = true;
+    // The second click of a double-click doesn't open it again.
+    if (pressed === null || pressed.moved || (event.click_count ?? 1) > 1) return;
+    const pr = this.prAt(event, model, geo);
+    if (pr?.key === pressed.key) cx.open_url(pr.url);
   }
 
   /** Asks the engine where the card may go; until it answers, no column is dimmed. */
@@ -443,6 +504,10 @@ export default class BoardView extends View {
 
   /** The button was released anywhere in the window. */
   drop(event, geo, listHeight, model, cx) {
+    if (this.prPress !== null) {
+      this.releasePr(event, model, geo, cx);
+      return;
+    }
     let drag = this.drag;
     if (drag === null || (drag.phase !== "pressed" && drag.phase !== "dragging")) return;
     const point = this.pointOf(event);
@@ -831,7 +896,7 @@ export default class BoardView extends View {
   grid(t, model) {
     const fit = layout(model.columns, model.rows.length, this.body, zoomOf(settings()));
     const { geo, listHeight } = fit;
-    const lit = highlight(model, this.hovered);
+    const lit = { ...highlight(model, this.hovered), pr: this.hoveredPr };
     const rows = model.rows;
     const now = new Date();
     const list = v_virtual_list(
@@ -854,8 +919,10 @@ export default class BoardView extends View {
         if (this.drag !== null && this.drag.phase !== "pressed") return;
         const hit = this.hitAt(event, model, geo);
         const key = hit?.kind === "card" ? hit.card.key : null;
-        if (key === this.hovered) return;
+        const onPr = this.prAt(event, model, geo) !== null;
+        if (key === this.hovered && onPr === this.hoveredPr) return;
         this.hovered = key;
+        this.hoveredPr = onPr;
         cx.notify();
       })
       .on_hover((hovered, cx) => {
@@ -879,6 +946,8 @@ export default class BoardView extends View {
       .on_window_mouse_move((event, cx) => this.dragTo(event, geo, listHeight, cx))
       .on_window_mouse_up("left", (event, cx) => this.drop(event, geo, listHeight, model, cx))
       .on_mouse_up("left", (event, cx) => {
+        // The release of a press on a badge is the window handler's too, whichever comes first.
+        if (this.prPress !== null) return;
         // The release of a drag is the drop's; the window handler deals with it.
         if (this.suppressClick || (this.drag !== null && this.drag.phase !== "pressed")) {
           this.suppressClick = false;
@@ -1048,7 +1117,7 @@ export default class BoardView extends View {
             this.drag !== null &&
             this.drag.phase !== "pressed" &&
             this.drag.card.key === cell.card.key;
-          return base.p(SIZES.gap).child(card(t, cell.card, lit, now, lifted));
+          return base.p(SIZES.gap).child(card(t, cell.card, box, lit, now, lifted));
         }),
       );
   }
@@ -1107,9 +1176,11 @@ export default class BoardView extends View {
 
 /**
  * A card: glyph, key, title, badges; dimmed when blocked, lit when related to
- * the hovered one, faded while it is dragged (`lifted`).
+ * the hovered one, faded while it is dragged (`lifted`). `box`: its column.
  */
-function card(t, c, lit, now, lifted = false) {
+function card(t, c, box, lit, now, lifted = false) {
+  const pr = prBadge(c);
+  const prWidth = pr === null || box === undefined ? 0 : prBadgeWidth(pr.text, box);
   const hovered = lit.hovered === c.key;
   const dependency = lit.dependencies.has(c.key);
   const dependent = lit.dependents.has(c.key);
@@ -1119,9 +1190,29 @@ function card(t, c, lit, now, lifted = false) {
     .w(14)
     .text_color(t[GLYPH_COLOURS[c.state]] ?? t.muted)
     .child(GLYPHS[c.state]);
+  // The badge keeps its place at the card's right end: what is before it gives way.
+  const content = h_flex()
+    .flex_1()
+    .min_w(0)
+    .h_full()
+    .gap(6)
+    .items_center()
+    .overflow_hidden()
+    .child(c.state === "working" ? glyph.frames(WORKING_FRAMES, 300) : glyph)
+    .child(div().flex_none().text_color(t.muted).text_size(SMALL).child(c.key))
+    .child(div().flex_1().truncate().child(c.title))
+    .children(
+      badges(c, now).map((b) =>
+        div()
+          .flex_none()
+          .text_size(BADGE_TEXT)
+          .text_color(t[b.colour] ?? t.muted)
+          .child(b.text),
+      ),
+    );
   return h_flex()
     .size_full()
-    .px(6)
+    .px(SIZES.cardPadding)
     .gap(6)
     .items_center()
     .rounded(4)
@@ -1130,49 +1221,31 @@ function card(t, c, lit, now, lifted = false) {
     .border_color(border)
     .when(c.dimmed && !hovered && !lifted, (el) => el.opacity(0.5))
     .when(lifted, (el) => el.opacity(0.3).border_dashed())
-    .child(c.state === "working" ? glyph.frames(WORKING_FRAMES, 300) : glyph)
-    .child(div().flex_none().text_color(t.muted).text_size(SMALL).child(c.key))
-    .child(div().flex_1().truncate().child(c.title))
-    .children(
-      badges(c, now).map((b) =>
-        div()
-          .flex_none()
-          .text_size(SMALL - 1)
-          .text_color(t[b.colour] ?? t.muted)
-          .child(b.text),
-      ),
-    )
-    .children(prBadgeElement(t, c, lifted));
+    .child(content)
+    .children(pr === null ? [] : [prBadgeElement(t, pr, prWidth, !lifted && hovered && lit.pr)]);
 }
 
 /**
- * The card's pull request badge (§3.1 Level 2): a click opens the pull
- * request in the browser, and neither opens the dialog nor starts a drag.
+ * The card's pull request badge (§3.1 Level 2). It has no handlers, as it is
+ * in a row of a virtual list: `prBadgeAt` finds it under the pointer, so it
+ * must be drawn where that expects it, `width` wide.
  */
-function prBadgeElement(t, c, lifted) {
-  const pr = prBadge(c);
-  if (pr === null) return [];
-  const badge = div()
-    .id(`pr-${c.key}`)
+function prBadgeElement(t, pr, width, hovered) {
+  return h_flex()
     .flex_none()
+    .w(width)
+    .h(SIZES.prBadge)
     .px(4)
+    .items_center()
+    .justify_center()
     .rounded(3)
-    .border(1)
-    .border_color(t.border)
-    .text_size(SMALL - 1)
+    .border(SIZES.line)
+    .border_color(hovered ? t.accent : t.border)
+    .when(hovered, (el) => el.bg(t.selected))
+    .cursor_pointer()
+    .text_size(BADGE_TEXT)
     .text_color(t[pr.colour] ?? t.muted)
-    .child(pr.text);
-  if (lifted) return [badge];
-  return [
-    badge
-      .cursor_pointer()
-      .hover((el) => el.bg(t.hover))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_mouse_up("left", (_e, cx) => {
-        cx.stop_propagation();
-        cx.open_url(pr.url);
-      }),
-  ];
+    .child(div().min_w(0).truncate().child(pr.text));
 }
 
 /**
