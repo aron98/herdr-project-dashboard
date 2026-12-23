@@ -311,6 +311,28 @@ describe("inbox kinds", () => {
     ]);
   });
 
+  test("elevation: held back by a node notice, but not one a restart waits for", () => {
+    const since = "2026-11-30T09:00:00Z";
+    const status = "in_progress";
+    const notices = [
+      {
+        kind: "agent_stopped",
+        project: "dash",
+        ticket: "DASH-1",
+        status,
+        reason: "needs gpu",
+        since,
+      },
+    ] as const;
+    const of = (restart: boolean) => {
+      const elevations = [{ ticket: "DASH-1", sets: ["gpu"], since, subject: "r1", restart }];
+      const tickets = [ticket("DASH-1", status)];
+      return kinds(inbox([project({ tickets, elevations })], { notices: [...notices] }));
+    };
+    expect(of(false)).toEqual(["agent_stopped DASH-1"]);
+    expect(of(true).sort()).toEqual(["agent_stopped DASH-1", "elevation DASH-1"]);
+  });
+
   test("agent_stopped: not for a run that ended to ask for sets, until they are refused", () => {
     const asked = run("r1", "DASH-1", {
       state: "stopped",

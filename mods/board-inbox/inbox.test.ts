@@ -8,8 +8,16 @@ import {
   INBOX_KINDS,
   type InboxItem,
   type InboxKind,
+  type Run,
 } from "@herdr-board/core";
-import { type EngineServer, Store, startServer } from "@herdr-board/engine";
+import {
+  Dispatcher,
+  type EngineServer,
+  NodesService,
+  Store,
+  startServer,
+  Topology,
+} from "@herdr-board/engine";
 import { specInboxGlyphs } from "../../test/docs/inbox-glyphs.test-helpers.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { BoardClient, type ClientIo } from "../shared/board-client.js";
@@ -35,6 +43,8 @@ import {
   why,
 } from "./inbox.js";
 import {
+  elevationPath,
+  elevationSets,
   inboxRunActions,
   runActionDone,
   runActionFailed,
@@ -245,12 +255,23 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "herdr-board-inbox-"));
   await cp(FIXTURE, join(root, "data"), { recursive: true });
   store = await Store.open({ dataDir: join(root, "data") });
+  // Run actions need a node runtime; the fixture's terminals aren't in it,
+  // so ending an agent finds it gone already.
+  const runtime = new FakeRuntime();
+  const topology = Topology.fromConfig({});
   server = startServer({
     store,
     humanToken: TOKEN,
-    // Run actions need a node runtime; the fixture's terminals aren't in it,
-    // so ending an agent finds it gone already.
-    runtime: new FakeRuntime(),
+    runtime,
+    // For Restart only: it isn't started, so it makes no passes.
+    dispatcher: new Dispatcher({
+      store,
+      runtime,
+      nodes: new NodesService(topology, runtime),
+      configDir: root,
+      engineUrl: "http://127.0.0.1:7420",
+      onError: () => {},
+    }),
     bind: "127.0.0.1:0",
     feed: { pollTimeoutMs: 200, wsAuthTimeoutMs: 200 },
   });
@@ -613,6 +634,7 @@ describe("run actions", () => {
 });
 
 describe("an elevation item's keys (§7.12)", () => {
+  type Entry = import("./inbox.js").InboxEntry;
   const elevation = { sets: [], refusal: null, marks: [] };
 
   test("a approves and x refuses, as the item offers", () => {
@@ -625,5 +647,44 @@ describe("an elevation item's keys (§7.12)", () => {
     expect(elevationForKey({ elevation: { ...elevation, refusal } }, "a")).toBeNull();
     expect(elevationForKey({ elevation: { ...elevation, refusal } }, "x")).toBe("refuse");
     expect(elevationKey("approve") + elevationKey("refuse")).toBe("ax");
+  });
+
+  test("a set that refused a restart is approved with a; r then restarts with it, once", async () => {
+    const omac = { argv: ["claude"], sandbox: "omac" as const };
+    store.setGlobal({
+      agents: { implementer: omac, reviewer: omac, planner: omac },
+      permissions: { mail: { skills: ["mail"] } },
+    });
+    await store.updateRun("r_11", (r) => ({
+      ...r,
+      state: "failed",
+      ended_at: new Date().toISOString(),
+    }));
+    const engine = person();
+    client = engine;
+    await engine.request("PATCH", "/v1/tickets/DASH-11", { permissions: ["mail"] });
+    const lines = async () =>
+      ((await engine.get(inboxPath(null))) as { items: Entry[] }).items.filter(
+        (i) => i.ticket === "DASH-11",
+      );
+    /** The answer to `r` on the stopped run's line. */
+    const restart = async () => {
+      const line = (await lines()).find((i) => runActionForKey(i, "r") === "restart");
+      return engine.request("POST", runActionPath(line?.run as string, "restart"));
+    };
+    const refused = await restart().catch((e: unknown) => e);
+    expect(refused).toMatchObject({ status: 409, code: "needs_sign_off" });
+    expect(runActionFailed("restart", "DASH-11", refused).text).toContain("your sign-off first");
+
+    const asks = (await lines()).find((i) => elevationForKey(i, "a") === "approve");
+    if (asks?.elevation === undefined) throw new Error("the inbox doesn't ask for the set");
+    expect(why(asks)).toBe("asks for mail");
+    const sets = elevationSets(asks.elevation, "approve");
+    await engine.request("POST", elevationPath("DASH-11", "approve"), { sets });
+    expect((await lines()).map((i) => i.kind)).toEqual(["agent_stopped"]);
+
+    const { run } = (await restart()) as { run: Run };
+    expect(run.permissions?.elevation?.sets).toEqual(["mail"]);
+    expect(store.grants.get("dash", "DASH-11")).toBeUndefined();
   });
 });

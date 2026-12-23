@@ -140,6 +140,54 @@ test("the inbox shows what a ticket asks for; Approve asks first and grants the 
   expect(await states(request, key)).toEqual([[set, "approved"]]);
 });
 
+test("a set that refused a restart is approved in the inbox, and Restart then works", async ({
+  page,
+  request,
+}) => {
+  const set = await defineSet(request, "late", { network: ["late.example.com"] });
+  const slug = await sandboxedProject(request);
+  const key = await createTicket(request, slug, { title: "Retry it", body: BODY });
+  const run = (await seed(request, "run", { project: slug, key, state: "failed" })) as {
+    id: string;
+  };
+  // The person adds the set the run failed for.
+  const added = await request.patch(`/v1/tickets/${key}`, {
+    headers: AUTH,
+    data: { permissions: [set] },
+  });
+  expect(added.status(), await added.text()).toBe(200);
+  // The e2e engine has no dispatcher: a restart answers by the ticket's sets, as the engine does.
+  await page.route(`**/v1/runs/${run.id}/restart`, async (route) => {
+    const waits = (await states(request, key)).some(([, state]) => state === "needs_sign_off");
+    await (waits
+      ? route.fulfill({
+          status: 409,
+          json: { error: { code: "needs_sign_off", message: `${set} needs sign-off` } },
+        })
+      : route.fulfill({ json: { run: { id: "r_next", node: "self" }, previous: run } }));
+  });
+  await signIn(page);
+  await openInbox(page, slug);
+  const lines = page.getByTestId("inbox").locator("li", { hasText: key });
+  const restart = lines.getByRole("button", { name: "Restart" });
+  const message = page.getByTestId("run-action-message");
+  await restart.click();
+  await expect(message).toContainText("needs your sign-off first");
+
+  const panel = lines.getByTestId("elevation");
+  await expect(panel).toContainText("network: late.example.com");
+  await expectNoSidewaysScroll(page);
+  await panel.getByRole("button", { name: "Approve" }).click();
+  await panel
+    .getByRole("alertdialog", { name: "Approve" })
+    .getByRole("button", { name: "Approve" })
+    .click();
+  await expect(message).toHaveText(`Approved ${set} for ${key}'s next run.`);
+  await expect(panel).toHaveCount(0);
+  await restart.click();
+  await expect(message).toContainText(`Restarted ${key}: a new run r_next started`);
+});
+
 test("Refuse asks first and takes the set off the ticket", async ({ page, request }) => {
   const set = await defineSet(request, "gpu", { skills: ["gpu"] });
   const slug = await sandboxedProject(request);

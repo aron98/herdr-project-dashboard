@@ -23,6 +23,7 @@ import {
   type Run,
   readiness,
   requestableSets,
+  restartElevation,
   restartedSets,
   reworkNeeded,
   type Ticket,
@@ -30,6 +31,7 @@ import {
   unknownRequestedSets,
   unsandboxedMark,
 } from "@herdr-board/core";
+import { runTabActions } from "@herdr-board/core/run-actions";
 import { refusalOf, unsandboxed, waitingRequests } from "../dispatch/elevation.ts";
 import { waitsForHandoff } from "../dispatch/handoff.ts";
 import { isCapabilityReason, placeTicket, worktreeNodeLacks } from "../dispatch/placement.ts";
@@ -38,20 +40,19 @@ import type { Store } from "../store/store.ts";
 import { effectiveSettings } from "./settings.ts";
 
 /** What needs a ticket's set approved, or why it doesn't wait. */
-type Waits = { since: string; subject: string } | undefined;
+type Waits = Pick<InboxElevation, "since" | "subject" | "restart"> | undefined;
 
 /**
  * The project's tickets that wait for nothing but the person's sign-off
- * (§7.12, §11): ones that would be ready, whose rework run would start, or
- * whose run ended to ask for more. A ticket no node can take waits for that
- * first.
+ * (§7.12, §11): ones that would be ready, whose rework run would start,
+ * whose run ended to ask for more, or whose run a restart would be refused
+ * for. A ticket no node can take waits for that first, but a restart goes to
+ * its run's node whatever that lacks.
  */
 export function openElevations(store: Store, project: Project, now: Date): InboxElevation[] {
   if (requestableSets(store.global).length === 0) return [];
   const tickets = store.tickets(project.slug);
-  const asking = tickets.filter(
-    (t) => t.agent !== "never" && waitingRequests(store, project, t).length > 0,
-  );
+  const asking = tickets.filter((t) => waitingRequests(store, project, t).length > 0);
   if (asking.length === 0) return [];
   const runs = store.runs().filter((r) => r.project === project.slug);
   const topology = Topology.fromConfig(store.global);
@@ -60,14 +61,42 @@ export function openElevations(store: Store, project: Project, now: Date): Inbox
     // A set the config doesn't define is a problem of the ticket's, not a question.
     if (unknownRequestedSets(ticket, store.global).length > 0) continue;
     const own = runs.filter((r) => r.ticket === ticket.key);
-    const waits = waitsNow(store, project, ticket, tickets, own, now);
-    if (waits === undefined || lacksNode(store, topology, project, ticket, own)) continue;
+    const starts =
+      ticket.agent === "never" ? undefined : waitsNow(store, project, ticket, tickets, own, now);
+    const waits =
+      starts !== undefined && !lacksNode(store, topology, project, ticket, own)
+        ? starts
+        : restartWaits(store, project, ticket, own, now);
+    if (waits === undefined) continue;
     const sets = waitingRequests(store, project, ticket).map((r) => r.set);
     found.push({ ticket: ticket.key, sets, ...waits });
   }
   return found;
 }
 
+/**
+ * Whether the person's restart of the ticket's latest implementation run,
+ * where the views offer one (§7.8), would be refused with `needs_sign_off`:
+ * the ticket asks for a set that neither that run's elevation nor the grant
+ * covers. `agent: never` keeps the dispatcher off the ticket, not a restart.
+ */
+function restartWaits(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  own: readonly Run[],
+  now: Date,
+): Waits {
+  const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+  const run = latestImplementationRun(own);
+  if (!run || !runTabActions(run, run, category === "active").includes("restart")) return undefined;
+  const grant = store.grants.get(project.slug, ticket.key);
+  const covered = restartElevation(run, grant, ticket, store.global, project, now)?.sets;
+  if (elevatedRequests(ticket, store.global, project, covered).length === 0) return undefined;
+  return { since: ticket.updated, subject: run.id, restart: true };
+}
+
+/** What a run the engine starts by itself waits for: the dispatcher's next one for the ticket. */
 function waitsNow(
   store: Store,
   project: Project,

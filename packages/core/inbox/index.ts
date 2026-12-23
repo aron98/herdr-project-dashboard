@@ -14,7 +14,7 @@
  * | `agent_stopped` | a `stopped` or `failed` run, or a notice ("node unreachable", §7.3) | see below |
  * | `due` | a ticket with `due` within `due_warning` (§10) | it isn't done or cancelled |
  * | `draft` | a draft (§9.1) | it is accepted or discarded |
- * | `elevation` | a ticket whose next run waits only for sets that need sign-off (§7.12), as the engine finds it | it waits for them |
+ * | `elevation` | a ticket whose next run, or the person's restart of its run, waits only for sets that need sign-off (§7.12), as the engine finds it | it waits for them |
  * | `state_removed`, `integration_failed`, `auto_done`, `pr_closed`, `pr_blocked`, `pr_failed`, `pr_merged` | a notice | the ticket has stayed in the notice's state since it was raised |
  * | `schedule_skipped` | a notice | the schedule's open ticket isn't done or cancelled |
  * | `accounts_exhausted` | runs, hand-offs and ready tickets waiting for an account (§7.11), one item for the pool | something waits |
@@ -80,6 +80,8 @@ export interface InboxElevation {
   since: string;
   /** What the item's id names: the run it follows, so each time is its own item, else the ticket. */
   subject: string;
+  /** Only the person's restart waits for it (§7.8): that needs no other node, so a node notice doesn't hold it back. */
+  restart?: boolean;
 }
 
 /** The review fields the inbox reads; a full `Review` fits. */
@@ -435,8 +437,8 @@ function projectCandidates(
 
   // Elevations (§7.12). A ticket no node can take waits for that first (§7.3).
   const nodeWaits = new Set(notices.filter((n) => n.kind === "agent_stopped").map((n) => n.ticket));
-  for (const { ticket, sets, since, subject } of project.elevations ?? []) {
-    if (nodeWaits.has(ticket)) continue;
+  for (const { ticket, sets, since, subject, restart } of project.elevations ?? []) {
+    if (nodeWaits.has(ticket) && !restart) continue;
     add(
       {
         id: itemId("elevation", project.slug, subject),

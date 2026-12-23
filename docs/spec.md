@@ -186,7 +186,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `schedule_skipped` | `⏲` | A recurring run was skipped because the previous ticket is open |
 | `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
 | `accounts_exhausted` | `⏸` | Runs, hand-offs or ready tickets wait because no account of the pool fits until the earliest reset (§7.11) |
-| `elevation` | `⚿` | A ticket's next run asks for permission sets its project doesn't pre-approve, and waits for the person's sign-off (§7.12) |
+| `elevation` | `⚿` | A ticket's next run, or a restart of its run, asks for permission sets its project doesn't pre-approve, and waits for the person's sign-off (§7.12) |
 | `sync_conflict` | `⇋` | A field of the ticket was changed both on the board and on GitHub; it waits for the person's choice (§14.5) |
 | `sync_refused` | `⊘` | A change from GitHub wasn't taken: made by someone not in `people`, or refused by the workflow or the ticket's rules; the issue got the board's value back (§14.5). Also: issues carrying one ticket's hidden line, which match nothing until the person fixes them (§14.3) |
 | `sync_failed` | `⇣` | A project's issue sync fails (an unreachable or refusing GitHub, an invalid sync record) and is being tried again (§14.6) |
@@ -2804,7 +2804,8 @@ Profiles can point to their own template (§12.3).
   other kinds don't count; on a tie in start time, the one with the greater
   id, the same run for the engine, the views and `board run`):
   - **restart**: a run still under way is ended (its terminal killed, the run
-    `cancelled`); a stopped run's agent, which still rests in the worktree,
+    `cancelled`, or `stopped` if the restart is refused only then, §7.12);
+    a stopped run's agent, which still rests in the worktree,
     is killed; then a new run starts for the ticket on the same node, in the
     same worktree, with the profile of the ticket's state. The ticket must
     still be in an `active` state, and doesn't move. The limits (§7.4) must
@@ -3841,6 +3842,23 @@ any other, whoever asked. Any other set the ticket asks for is an
   since that needs sign-off isn't covered by either: a hand-off waits with
   an `elevation` item until the person approved or refused it, and a
   restart answers 409 `needs_sign_off`, naming the set, and ends nothing.
+  The inbox asks for that set too: while the views offer Restart on the
+  ticket's latest implementation run (§7.8) and it would be refused so, the
+  ticket has an `elevation` item, next to the run's `agent_stopped` item if
+  it has one, whether the run is under way or over, also with
+  `agent: never` and whatever its node lacks, as a restart asks for neither.
+  Approve then starts nothing by itself: the person restarts the run, and
+  the new one gets the set. A run under way goes on without it.
+- A restart of a ticket that asks for a set the config doesn't define
+  answers 409 `unknown_permission_set`, naming it, and ends nothing:
+  nobody can approve such a set, so the person removes it from the ticket
+  or defines it.
+- A restart checks all this before it ends a run under way, and again once
+  the agent is killed. If the ticket or the config changed in between so
+  that the restart is refused after all, it answers with the same error,
+  saying that the run has stopped, starts nothing, and leaves the run
+  `stopped`, not `cancelled`: its `agent_stopped` item, and the `elevation`
+  item for a set asked for meanwhile, are in the inbox.
 - A grant never outlives the sandbox. If the project runs unsandboxed
   (above: the run's profile, or any other profile that runs the project's
   code, has an effective `sandbox` of `"none"`, §7.9, §7.11; changed since
@@ -4949,7 +4967,7 @@ cause is resolved:
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a project or ticket (`project: null`), giving the earliest reset (`until`) and what waits (`waiting`: each one's project, ticket and title, run kind, whether it waits for a hand-off and of which run, its reset and since when) | Something waits for an account |
-| `elevation` | A ticket that would be ready, or whose rework run would start, but for permission sets that need sign-off; or a run that ended asking for more (§7.12) | The ticket still asks for a set that needs sign-off and isn't approved for its next run, and it isn't `agent: never` |
+| `elevation` | A ticket that would be ready, or whose rework run would start, but for permission sets that need sign-off; a run that ended asking for more; or a ticket in an `active` state whose latest implementation run the person could restart (§7.8) but for a set asked for since (§7.12) | The ticket still asks for a set that needs sign-off and isn't approved for its next run, and it isn't `agent: never` (which doesn't matter for a restart) |
 | `sync_conflict` | A field of a linked ticket changed on both sides, waiting (§14.5) | A field of the ticket still waits |
 
 The other kinds come from events the files can't show afterwards: a
@@ -5720,7 +5738,7 @@ them as the person would (§14).
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
-| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox`, and one whose ticket asks for another set that needs sign-off a 409 `needs_sign_off` (§7.12) |
+| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox`, and one whose ticket asks for another set that needs sign-off a 409 `needs_sign_off`, or for one the config doesn't define a 409 `unknown_permission_set` (§7.12) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |

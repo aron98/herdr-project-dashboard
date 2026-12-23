@@ -491,6 +491,132 @@ describe("the person's restart is a sign-off (§7.8, §7.12)", () => {
     expect(runtime.callsOf("kill")).toEqual([]);
   });
 
+  /** DASH-1's run without any elevation, over in `state`, and `mail` asked for since. */
+  async function refusedRestart(state: "failed" | "stopped" | "working"): Promise<Run> {
+    const run = await working();
+    if (state !== "working") {
+      await store.updateRun(run.id, (r) => ({ ...r, state, ended_at: now().toISOString() }));
+    }
+    await setPermissions(["mail"]);
+    expect(await codeOf(restart(run))).toBe("needs_sign_off");
+    return run;
+  }
+  const kinds = () => items().map(([kind]) => kind);
+
+  test.each(["failed", "stopped", "working"] as const)(
+    "refused for a %s run, the inbox asks; approved, the restart gets the set, once",
+    async (state) => {
+      const run = await refusedRestart(state);
+      expect(kinds()).toEqual(state === "working" ? ["elevation"] : ["elevation", "agent_stopped"]);
+      const entry = inboxEntries(inboxItems(store, NOW), store)[0];
+      expect(entry?.id).toBe(`elevation:dash/${run.id}`);
+      expect(entry?.elevation).toMatchObject({ refusal: null, sets: [{ set: "mail" }] });
+
+      await approve();
+      expect(kinds()).not.toContain("elevation");
+      // Approving starts nothing: the run is still the person's to restart.
+      expect(await dispatcher().pass()).toEqual([]);
+      const { run: next } = await restart(run);
+      expect(next.permissions?.elevation?.sets).toEqual(["mail"]);
+      expect(grant()).toBeUndefined();
+      expect(items()).toEqual([]);
+      // A set asked for after that needs its own sign-off.
+      await setPermissions(["mail", "registries"]);
+      expect(await codeOf(restart(next))).toBe("needs_sign_off");
+      expect(kinds()).toEqual(["elevation"]);
+    },
+  );
+
+  test("refused in the inbox, the restart goes without the set", async () => {
+    const run = await refusedRestart("failed");
+    await refuse();
+    expect(kinds()).toEqual(["agent_stopped"]);
+    const { run: next } = await restart(run);
+    expect(next.permissions?.sets).toEqual(["default"]);
+  });
+
+  test("the inbox asks too for a ticket set to agent: never, which a restart ignores", async () => {
+    const run = await refusedRestart("failed");
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, agent: "never" }), "human");
+    expect(await codeOf(restart(run))).toBe("needs_sign_off");
+    expect(kinds()).toContain("elevation");
+    await approve();
+    expect((await restart(run)).run.permissions?.elevation?.sets).toEqual(["mail"]);
+  });
+
+  test("the inbox asks too when the run's node lacks what the set requires", async () => {
+    const run = await working();
+    await store.updateRun(run.id, (r) => ({
+      ...r,
+      state: "failed",
+      ended_at: now().toISOString(),
+    }));
+    await setPermissions(["gpu"]);
+    await dispatcher().pass();
+    expect(await codeOf(restart(run))).toBe("needs_sign_off");
+    expect(kinds()).toContain("elevation");
+  });
+
+  test("the inbox doesn't ask where no restart is offered: a cancelled run", async () => {
+    const run = await working();
+    await store.updateRun(run.id, (r) => ({
+      ...r,
+      state: "cancelled",
+      ended_at: now().toISOString(),
+    }));
+    await setPermissions(["mail"]);
+    expect(items()).toEqual([]);
+  });
+
+  /** Changes something while the restarted run's agent is being killed. */
+  function whileKilled(change: () => unknown): void {
+    const kill = runtime.kill.bind(runtime);
+    runtime.kill = async (terminal) => {
+      const killed = await kill(terminal);
+      await change();
+      return killed;
+    };
+  }
+
+  test("a set asked for while the agent is killed: refused, and the run is the person's", async () => {
+    const run = await working();
+    whileKilled(() => setPermissions(["mail"]));
+    expect(await codeOf(restart(run))).toBe("needs_sign_off");
+    expect(store.runs().map((r) => [r.id, r.state])).toEqual([[run.id, "stopped"]]);
+    expect(kinds()).toEqual(["elevation", "agent_stopped"]);
+    await approve();
+    const { run: next } = await restart(run);
+    expect(next.permissions?.elevation?.sets).toEqual(["mail"]);
+    expect(items()).toEqual([]);
+  });
+
+  test("the sandbox gone while the agent is killed: needs_sandbox, and the run is the person's", async () => {
+    const run = await elevated();
+    whileKilled(() =>
+      store.setGlobal({ ...GLOBAL, agents: { ...GLOBAL.agents, reviewer: { argv: ["claude"] } } }),
+    );
+    expect(await codeOf(restart(run))).toBe("needs_sandbox");
+    expect(store.runs().map((r) => r.state)).toEqual(["stopped"]);
+    expect(kinds()).toEqual(["agent_stopped"]);
+  });
+
+  test("a set the config no longer defines: unknown_permission_set, never to approve", async () => {
+    const run = await elevated();
+    store.setGlobal({ ...GLOBAL, permissions: { registries: SETS?.registries ?? {} } });
+    const error = await restart(run).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "unknown_permission_set",
+      message:
+        "DASH-1 can't start again now: the config defines no permission set mail; remove it from the ticket, or define it in the config",
+      details: { sets: ["mail"] },
+    });
+    expect(store.run(run.id)?.ended_at).toBeNull();
+    expect(runtime.callsOf("kill")).toEqual([]);
+    expect(items()).toEqual([]);
+    await setPermissions(["registries"]);
+    expect((await restart(run)).run.permissions?.elevation?.sets).toEqual(["registries"]);
+  });
+
   test("the inbox names the sets a restart grants again", async () => {
     const run = await elevated();
     await store.updateRun(run.id, (r) => ({
