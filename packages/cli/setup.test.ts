@@ -14,6 +14,12 @@ import { ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
 import { Progress } from "./progress.ts";
+import {
+  type FakeTailscale,
+  fakeTailscale,
+  RUNNING,
+  TAILNET_NAME,
+} from "./setup/fake-tailscale.test-helpers.ts";
 import { tunnelServiceFile } from "./setup/files.ts";
 
 /**
@@ -105,6 +111,8 @@ async function setup(
     prompts?: string[];
     fetch?: typeof fetch;
     progress?: Progress;
+    /** Answers a script instead of the machine's shell. */
+    script?: (input: string) => ExecResult | undefined;
   } = {},
 ) {
   const out: string[] = [];
@@ -122,6 +130,8 @@ async function setup(
     startPollMs: 20,
     platform: "linux",
     exec: async (argv, opts = {}) => {
+      const faked = answers.script?.(opts.input ?? "");
+      if (faked) return faked;
       if (argv[0] === "sh") return runIn(home, opts.input);
       expect(argv.slice(-3)).toEqual(["homelab", "sh", "-s"]);
       return runIn(node, opts.input);
@@ -807,3 +817,335 @@ function workerUnit(host = "homelab"): string {
     "board nodes add worker",
   );
 }
+
+describe("board setup --tailscale-serve", () => {
+  const WEB = `https://${TAILNET_NAME}`;
+  const SERVE = (port: number, https = 443) =>
+    `serve --bg --https=${https} http://127.0.0.1:${port}`;
+  const other = (port: number) =>
+    JSON.stringify({
+      TCP: { [port]: { HTTPS: true } },
+      Web: {
+        [`${TAILNET_NAME}:${port}`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } },
+      },
+    });
+  const config = () => read(join(configDir, "config.toml"));
+
+  describe("the engine here", () => {
+    let port: number;
+    let tailscale: FakeTailscale;
+    let args: string[];
+
+    beforeEach(async () => {
+      port = freePort();
+      tailscale = await fakeTailscale(fakeBin, home);
+      args = ["--engine", "here", "--bind", `127.0.0.1:${port}`, "--tailscale-serve"];
+    });
+
+    /** Whether the running engine takes a sign-in from the tailnet's address. */
+    async function signsIn(): Promise<number> {
+      const token = (await read(join(configDir, "token"))).trim();
+      const response = await fetch(`http://127.0.0.1:${port}/v1/session`, {
+        method: "POST",
+        headers: { Host: TAILNET_NAME, Origin: WEB },
+        body: JSON.stringify({ token }),
+      });
+      return response.status;
+    }
+
+    test("a new engine starts with it; each command is shown and asked; a second run changes nothing", async () => {
+      const t = await setup(args);
+      expect(t.out).not.toContain("err:");
+      expect(t.code).toBe(0);
+      expect(t.asked.slice(0, 3)).toEqual([
+        "Create it?",
+        "Run it on this machine?",
+        `Add it to ${join(configDir, "config.toml")} on this machine?`,
+      ]);
+      expect(t.asked.join()).not.toContain("Restart");
+      expect(t.out).toContain(`    tailscale ${SERVE(port)}`);
+      expect(t.out).toContain(`    web_url = "${WEB}"`);
+      expect(await tailscale.changes()).toEqual([SERVE(port)]);
+      expect(await config()).toContain(`web_url = "${WEB}"`);
+      expect(await config()).toContain(`bind = "127.0.0.1:${port}"`);
+      expect(t.out).toContain(`The web board is at ${WEB} for your tailnet`);
+      expect(await signsIn()).toBe(200);
+
+      const before = await config();
+      const again = await setup(args);
+      expect(again.code).toBe(0);
+      expect(again.asked).toEqual([]);
+      expect(again.out).not.toContain("left to do");
+      expect(await config()).toBe(before);
+      expect(await tailscale.changes()).toHaveLength(1);
+      expect(runtime.callsOf("start")).toHaveLength(1);
+    });
+
+    test("an engine that runs already is restarted with a yes, and asked again after a no", async () => {
+      await setup(args.slice(0, -1).concat("--reach", "tunnel"));
+      runtime.program(ENGINE_TERMINAL_NAME, {
+        start: async () => {
+          engine = await startEngine({
+            update: false,
+            home,
+            configDir,
+            runtime: () => runtime,
+            nodeCheckInterval: 3_600_000,
+            store: { commitInterval: 3_600_000, watchDebounce: 20 },
+          });
+        },
+      });
+      const no = await setup(args, { ask: (q) => !q.startsWith("Restart") });
+      expect(no.code).toBe(0);
+      expect(no.asked.at(-1)).toContain("Restart the engine on this machine to read web_url?");
+      expect(no.out).toContain("hc kill board-engine, then board engine start");
+      expect(await signsIn()).toBe(403);
+
+      // The fake terminal's engine is in this process: its hang-up is this.
+      const running = engine;
+      const kill = runtime.kill.bind(runtime);
+      runtime.kill = async (address) => {
+        await running?.stop();
+        return kill(address);
+      };
+      const yes = await setup(args);
+      expect(yes.out).not.toContain("Failed");
+      expect(yes.code).toBe(0);
+      expect(yes.asked).toEqual([
+        "Restart the engine on this machine to read web_url? Agent runs keep going.",
+      ]);
+      expect(await signsIn()).toBe(200);
+      expect(await tailscale.changes()).toHaveLength(1);
+    });
+
+    test("a no to tailscale serve changes nothing, and the engine starts without it", async () => {
+      const t = await setup(args, { ask: (q) => q !== "Run it on this machine?" });
+      expect(t.code).toBe(0);
+      expect(t.out).toContain(`on this machine: tailscale ${SERVE(port)}`);
+      expect(await tailscale.changes()).toEqual([]);
+      expect(await config()).not.toContain("web_url");
+      expect(runtime.callsOf("start")).toHaveLength(1);
+    });
+
+    test("a port served to something else, or to the internet by Funnel, is left alone", async () => {
+      await tailscale.write("serve.json", other(443));
+      const taken = await setup(args);
+      expect(taken.code).toBe(1);
+      expect(taken.out).toContain("serves something else on port 443 already; it is left as it is");
+      expect(taken.out).toContain(`web_url = "${WEB}:8443"`);
+      await tailscale.write(
+        "serve.json",
+        JSON.stringify({
+          ...JSON.parse(other(443)),
+          AllowFunnel: { [`${TAILNET_NAME}:443`]: true },
+        }),
+      );
+      const funnel = await setup(args);
+      expect(funnel.code).toBe(1);
+      expect(funnel.out).toContain("on the public internet through Tailscale Funnel");
+      expect(await tailscale.changes()).toEqual([]);
+      expect(await config()).not.toContain("web_url");
+    });
+
+    test("a port in web_url is used beside what is served already; another machine's name is refused", async () => {
+      await tailscale.write("serve.json", other(443));
+      await mkdir(configDir, { recursive: true });
+      const text = `# mine\nbind = "127.0.0.1:${port}" # here\nweb_url = "${WEB}:8443"\n`;
+      await writeFile(join(configDir, "config.toml"), text);
+      const t = await setup(args);
+      expect(t.code).toBe(0);
+      expect(await tailscale.changes()).toEqual([SERVE(port, 8443)]);
+      expect(await config()).toBe(text);
+
+      await writeFile(
+        join(configDir, "config.toml"),
+        text.replace(TAILNET_NAME, "server.tailnet.example"),
+      );
+      const wrong = await setup(args);
+      expect(wrong.code).toBe(1);
+      expect(wrong.out).toContain(`the machine's name on the tailnet is ${TAILNET_NAME}`);
+      expect(await tailscale.changes()).toHaveLength(1);
+    });
+
+    test.each([
+      [{ ...RUNNING, BackendState: "NeedsLogin" }, "isn't connected (NeedsLogin); sign in"],
+      [{ ...RUNNING, BackendState: "Stopped" }, "isn't connected (Stopped)"],
+      [{ ...RUNNING, BackendState: "NeedsMachineAuth" }, "an admin of the tailnet must approve"],
+      [{ ...RUNNING, CertDomains: null }, "HTTPS certificates are off for the tailnet"],
+    ])("a Tailscale that can't serve is said with what to do (%#)", async (status, message) => {
+      await tailscale.write("status.json", JSON.stringify(status));
+      const t = await setup(args);
+      expect(t.code).toBe(1);
+      expect(t.out).toContain(message);
+      expect(t.out).toContain("run board setup again with --tailscale-serve");
+      expect(await tailscale.changes()).toEqual([]);
+      expect(await config()).not.toContain("web_url");
+      // The engine is set up all the same.
+      expect(runtime.callsOf("start")).toHaveLength(1);
+    });
+
+    test("no tailscale command, and a daemon that doesn't answer", async () => {
+      const missing = await setup(args, {
+        script: (input) =>
+          input.includes("command -v tailscale")
+            ? { code: 0, stdout: "\n", stderr: "" }
+            : undefined,
+      });
+      expect(missing.code).toBe(1);
+      expect(missing.out).toContain("Tailscale isn't installed on this machine");
+      await tailscale.write(
+        "down",
+        "failed to connect to local tailscaled; it doesn't appear to be running\n",
+      );
+      const down = await setup(args);
+      expect(down.code).toBe(1);
+      expect(down.out).toContain("doesn't answer: failed to connect to local tailscaled");
+    });
+
+    test("a serve that is refused, or ends without serving, sets no web_url", async () => {
+      await tailscale.write(
+        "fail",
+        "Access denied: serve config denied\n\nUse 'sudo tailscale serve'.\n",
+      );
+      const denied = await setup(args);
+      expect(denied.code).toBe(1);
+      expect(denied.out).toContain("Access denied: serve config denied");
+      await rm(join(home, ".tailscale", "fail"));
+      await tailscale.write("noop", "Serve is not enabled on your tailnet.\n");
+      const noop = await setup(args);
+      expect(noop.code).toBe(1);
+      expect(noop.out).toContain("ended without serving the engine: Serve is not enabled");
+      expect(await config()).not.toContain("web_url");
+    });
+
+    test("needs an engine on 127.0.0.1 without TLS", async () => {
+      const bind = await setup([
+        "--engine",
+        "here",
+        "--bind",
+        "100.64.0.5:7317",
+        "--tailscale-serve",
+      ]);
+      expect(bind.code).toBe(2);
+      expect(bind.out).toContain("--tailscale-serve needs an engine on 127.0.0.1");
+      await mkdir(configDir, { recursive: true });
+      await writeFile(
+        join(configDir, "config.toml"),
+        `bind = "127.0.0.1:${port}"\ntls_cert = "cert.pem"\ntls_key = "key.pem"\n`,
+      );
+      const tls = await setup(args);
+      expect(tls.code).toBe(1);
+      expect(tls.out).toContain("serves HTTPS itself (tls_cert)");
+      expect(await tailscale.calls()).toEqual([]);
+    });
+
+    test("without --reach, tunnels ask for it", async () => {
+      const t = await setup(["--engine", "here", "--bind", `127.0.0.1:${port}`], {
+        prompts: ["tunnel", "yes"],
+      });
+      expect(t.code).toBe(0);
+      expect(await tailscale.changes()).toEqual([SERVE(port)]);
+    });
+  });
+
+  describe("the engine on another machine", () => {
+    const ARGS = ["--engine", "homelab", "--tailscale-serve"];
+    const NODE_CONFIG = '# homelab\nbind = "127.0.0.1:7317"\n\n[update]\nchannel = "off" # mine\n';
+    const nodeConfig = () => read(join(node, ".config", "herdr-board", "config.toml"));
+    let tailscale: FakeTailscale;
+    /** The `web_url` the pretend engine there runs with. */
+    let running: string | null;
+
+    beforeEach(async () => {
+      tailscale = await fakeTailscale(fakeBin, node);
+      running = null;
+      await mkdir(join(node, ".config", "herdr-board"), { recursive: true });
+      await mkdir(join(node, ".local", "bin"), { recursive: true });
+      await writeFile(join(node, ".config", "herdr-board", "config.toml"), NODE_CONFIG);
+      await writeFile(
+        join(node, ".local", "bin", "board-engine-start"),
+        '#!/bin/sh\necho restarted >> "$HOME/restarts"\necho "board-engine listening on http://127.0.0.1:7317/"\n',
+      );
+      await mkdir(configDir, { recursive: true });
+      await writeFile(join(configDir, "token"), "secret\n");
+      await writeFile(
+        join(configDir, "client.toml"),
+        '# Written by board engine install --on homelab (spec §4.5, §12.4).\nurl = "http://127.0.0.1:7317"\n',
+      );
+    });
+
+    const engineThere = (known = true) =>
+      (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith("/v1/settings/schema")) {
+          return Response.json({ settings: [{ setting: known ? "web_url" : "public_url" }] });
+        }
+        if (url.endsWith("/v1/settings")) {
+          const file = /web_url = "([^"]+)"/.exec(await nodeConfig())?.[1] ?? null;
+          if ((await read(join(node, "restarts"))) !== "") running = file;
+          return Response.json({
+            restart_pending: file === running ? [] : [{ setting: "web_url", running, file }],
+          });
+        }
+        return Response.json({});
+      }) as typeof fetch;
+
+    test("adds it to an engine that is set up already, restarts it, and changes nothing again", async () => {
+      const t = await setup(ARGS, { fetch: engineThere() });
+      expect(t.out).not.toContain("Failed");
+      expect(t.code).toBe(0);
+      expect(t.asked.slice(-3)).toEqual([
+        "Run it on homelab?",
+        "Add it to ~/.config/herdr-board/config.toml on homelab?",
+        "Restart the engine on homelab to read web_url? Agent runs keep going.",
+      ]);
+      expect(await tailscale.changes()).toEqual([SERVE(7317)]);
+      // The rest of the file, comments included, stays.
+      expect((await nodeConfig()).replace(`web_url = "${WEB}"\n`, "")).toBe(NODE_CONFIG);
+      expect(await nodeConfig()).toContain(`web_url = "${WEB}"`);
+      expect(await read(join(node, "restarts"))).toBe("restarted\n");
+      // Nothing of it here: no config, and no call of a tailscale on this machine.
+      expect(await config()).toBe("");
+      expect(await read(join(home, ".tailscale", "log"))).toBe("");
+
+      const before = await nodeConfig();
+      const again = await setup(ARGS, { fetch: engineThere() });
+      expect(again.code).toBe(0);
+      expect(again.asked).toEqual([]);
+      expect(await nodeConfig()).toBe(before);
+      expect(await tailscale.changes()).toHaveLength(1);
+      expect(await read(join(node, "restarts"))).toBe("restarted\n");
+    });
+
+    test("a port already served there is left alone", async () => {
+      await tailscale.write("serve.json", other(443));
+      const t = await setup(ARGS, { fetch: engineThere() });
+      expect(t.code).toBe(1);
+      expect(t.out).toContain("tailscale serve on homelab serves something else on port 443");
+      expect(await tailscale.changes()).toEqual([]);
+      expect(await nodeConfig()).toBe(NODE_CONFIG);
+    });
+
+    test("an engine from before web_url is updated first; one on another address is refused", async () => {
+      const old = await setup(ARGS, { fetch: engineThere(false) });
+      expect(old.code).toBe(1);
+      expect(old.out).toContain("update the engine on homelab (board engine update)");
+      expect(await tailscale.calls()).toEqual([]);
+      await writeFile(
+        join(node, ".config", "herdr-board", "config.toml"),
+        'bind = "100.64.0.5:7317"\n',
+      );
+      const bound = await setup(ARGS, { fetch: engineThere() });
+      expect(bound.code).toBe(1);
+      expect(bound.out).toContain("listens on 100.64.0.5:7317, not on 127.0.0.1");
+      expect(await tailscale.calls()).toEqual([]);
+    });
+
+    test("an engine this machine doesn't reach leaves it to do", async () => {
+      await rm(join(configDir, "client.toml"));
+      const t = await setup(ARGS, { ask: () => false });
+      expect(t.out).toContain("tailscale serve isn't set up yet: once the engine on homelab runs");
+      expect(await tailscale.calls()).toEqual([]);
+    });
+  });
+});

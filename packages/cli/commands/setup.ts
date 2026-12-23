@@ -14,6 +14,10 @@
  *   `client.toml` names there already, which answers, isn't installed again
  *   (`board engine update` updates it).
  *
+ * With `--tailscale-serve`, an engine on `127.0.0.1` also gets Tailscale's
+ * HTTPS proxy in front of its web board (`setup/serve.ts`), and is restarted
+ * when it runs without the `web_url` that needs.
+ *
  * Workers come next, one `board nodes add` each. Every change (keys and
  * `known_hosts` entries included) is shown first and made only with a yes
  * (`--yes` agrees to all); run again with nothing changed, it asks nothing.
@@ -24,10 +28,10 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { CONFIG_DEFAULTS } from "@herdr-board/core";
+import { CONFIG_DEFAULTS, type RestartPending } from "@herdr-board/core";
 import { expandHome, loadGlobalConfig, resolveBind } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
-import { CliError, engineToken } from "../client.ts";
+import { CliError, engineToken, engineUrl } from "../client.ts";
 import type { CliContext } from "../context.ts";
 import { execFor, progressFor } from "../progress.ts";
 import { type Asker, askerFor } from "../setup/ask.ts";
@@ -53,20 +57,23 @@ import {
   SshHost,
   writeFileScript,
 } from "../setup/hosts.ts";
+import { setUpServe } from "../setup/serve.ts";
 import { type ClearWay, loginWorked, replaceHandMade } from "../setup/services.ts";
-import { engineCommand, initCommand } from "./engine.ts";
+import { engineCommand, initCommand, restartEngineHere } from "./engine.ts";
 import {
+  CONFIG,
   checkNodeName,
   clientNode,
   engineInstall,
   HEALTH_TIMEOUT_MS,
+  START_SCRIPT,
   shQuote,
   why,
 } from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
 
 export const SETUP_GUIDE_USAGE = `Usage: board setup [--engine here|<ssh-host>] [--reach network|tailscale|tunnel]
-                   [--bind <ip:port>] [--bin <path>] [--yes]
+                   [--bind <ip:port>] [--bin <path>] [--tailscale-serve] [--yes]
 
 Sets up the engine, guided (spec §4.7). It asks where the engine runs and how
 workers and this machine reach it, then installs and starts it and writes
@@ -83,6 +90,20 @@ change is shown first and made only if you agree.
           SSH tunnel to it).
 --bind    Where the engine listens (default: from --reach).
 --bin     The engine binary for the machine (see board engine install).
+--tailscale-serve
+          Also open the web board to your tailnet at
+          https://<machine>.<tailnet>.ts.net, through tailscale serve on the
+          engine's machine; the engine stays on 127.0.0.1 (--reach tunnel, the
+          default with this option) and workers keep their tunnels. Needs
+          HTTPS certificates turned on for the tailnet. Everyone the tailnet
+          lets reach the machine can open the sign-in page; signing in still
+          takes the human token. What the port serves already is left alone,
+          and Tailscale Funnel (the public internet) is never used. Run it
+          again on an engine that is set up to add this. To turn it off:
+          tailscale serve --https=443 off on that machine, remove web_url
+          from its config.toml and restart the engine.
+          With --reach tailscale instead, the engine itself listens on the
+          machine's Tailscale address, for workers too, without tunnels.
 --yes     Make every change without asking.`;
 
 const COMMAND = "board setup";
@@ -97,6 +118,7 @@ export async function setupCommand(argv: readonly string[], context: CliContext)
     reach: "string",
     bind: "string",
     bin: "path",
+    "tailscale-serve": "boolean",
     yes: "boolean",
   });
   positionals(args, [], SETUP_GUIDE_USAGE);
@@ -112,22 +134,36 @@ export async function setupCommand(argv: readonly string[], context: CliContext)
     "here";
   const here = where === "here";
   if (!here) checkNodeName(where, "--engine");
+  let serve = args.booleans.has("tailscale-serve");
   const reachAnswer =
     args.strings.get("reach") ??
+    (serve ? "tunnel" : undefined) ??
     (await asker.text(
       `How do workers${here ? "" : " and this machine"} reach it? network, tailscale or tunnel [${here ? "network" : "tunnel"}]:`,
       here ? "network" : "tunnel",
     ));
   const reach = REACHES.find((r) => r === reachAnswer);
   if (!reach) throw new UsageError(`--reach is network, tailscale or tunnel, not ${reachAnswer}`);
+  if (!serve && reach === "tunnel" && !args.strings.has("reach")) {
+    const answer = await asker.text(
+      "Open the web board to your tailnet with tailscale serve? yes or no [no]:",
+      "no",
+    );
+    serve = /^y(es)?$/i.test(answer ?? "");
+  }
   const host: Host = here
     ? new LocalHost(execFor(context, spawnExec))
     : new SshHost(where, execFor(context, spawnExec));
   const bind = await chooseBind(args.strings.get("bind"), reach, host, here, asker, context);
+  if (serve && !/^(127\.0\.0\.1|localhost):/.test(bind)) {
+    throw new UsageError(
+      `--tailscale-serve needs an engine on 127.0.0.1 (--reach tunnel), not on ${bind}`,
+    );
+  }
   say(`The engine: ${here ? "this machine" : where}, listening on ${bind} (${reach})`);
 
   const code = here
-    ? await setUpHere(bind, reach, asker, context)
+    ? await setUpHere(bind, reach, serve, host, asker, context)
     : await setUpThere(
         where,
         host as SshHost,
@@ -138,6 +174,7 @@ export async function setupCommand(argv: readonly string[], context: CliContext)
         context,
       );
   if (code !== 0) return code;
+  if (serve && !here) await serveThere(where, host, asker, context);
   say(
     `\nNext, add each worker: board nodes add <name> ${reach === "tunnel" ? "--tunnel (run it on the worker, or with --ssh <worker>)" : "--ssh <worker>"}; then check everything with board doctor.`,
   );
@@ -191,6 +228,8 @@ async function chooseBind(
 async function setUpHere(
   bind: string,
   reach: Reach,
+  serve: boolean,
+  host: Host,
   asker: Asker,
   context: CliContext,
 ): Promise<number> {
@@ -227,6 +266,17 @@ async function setUpHere(
 
   let code = await initCommand([], { ...context, json: false, out: say });
   if (code !== 0) return code;
+  // Before the engine starts, so a new one reads web_url at once.
+  const engineAt = `http://${bind}`;
+  let webUrl: string | undefined;
+  if (serve && (await takesWebUrl(engineAt, "this machine", asker, context))) {
+    webUrl = await setUpServe({
+      host,
+      config: shQuote(configPath),
+      configName: configPath,
+      asker,
+    });
+  }
   code = await progressFor(context).step(
     "Starting board-engine on this machine",
     () => engineCommand(["start"], { ...context, json: false, out: say }),
@@ -234,6 +284,7 @@ async function setUpHere(
     { usualMs: 20_000, waitingFor: "board-engine to answer", failed: (exit) => exit !== 0 },
   );
   if (code !== 0) return code;
+  if (webUrl !== undefined) await useWebUrl(webUrl, engineAt, host, asker, context);
 
   // client.toml: only when the engine isn't at the default address.
   if (bind !== CONFIG_DEFAULTS.bind) {
@@ -262,6 +313,124 @@ async function setUpHere(
     );
   }
   return 0;
+}
+
+/** `tailscale serve` in front of the engine on another machine, once this machine reaches it. */
+async function serveThere(
+  node: string,
+  host: Host,
+  asker: Asker,
+  context: CliContext,
+): Promise<void> {
+  if (!(await installedThere(node, undefined, context))) {
+    const rest = `once the engine on ${node} runs and this machine reaches it, run board setup again with --tailscale-serve`;
+    asker.todo.push(rest);
+    asker.say(`tailscale serve isn't set up yet: ${rest}.`);
+    return;
+  }
+  const engineAt = await engineUrl(context);
+  if (!(await takesWebUrl(engineAt, node, asker, context))) return;
+  const webUrl = await setUpServe({
+    host,
+    config: `"$HOME/${CONFIG}"`,
+    configName: `~/${CONFIG}`,
+    asker,
+  });
+  if (webUrl !== undefined) await useWebUrl(webUrl, engineAt, host, asker, context);
+}
+
+/** Asks the engine at `url` with this machine's token; `undefined` when it doesn't answer. */
+async function askEngine<T>(
+  url: string,
+  path: string,
+  context: CliContext,
+): Promise<T | undefined> {
+  try {
+    const response = await (context.fetch ?? fetch)(`${url}${path}`, {
+      headers: { authorization: `Bearer ${await engineToken(context)}` },
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+    });
+    return response.ok ? ((await response.json()) as T) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether the engine may be given a `web_url`: one from before that setting
+ * would refuse its config at its next start. One that doesn't answer isn't
+ * running yet.
+ */
+async function takesWebUrl(
+  url: string,
+  machine: string,
+  asker: Asker,
+  context: CliContext,
+): Promise<boolean> {
+  const schema = await askEngine<{ settings: { setting: string }[] }>(
+    url,
+    "/v1/settings/schema",
+    context,
+  );
+  if (!schema || schema.settings.some((s) => s.setting === "web_url")) return true;
+  const rest = `update the engine on ${machine} (board engine update), then run board setup again with --tailscale-serve`;
+  asker.fail(rest);
+  asker.say(
+    `Failed: the engine on ${machine} is from before web_url, so tailscale serve isn't set up: ${rest}.`,
+  );
+  return false;
+}
+
+/** Offers to restart an engine that runs without the `web_url` its config has. */
+async function useWebUrl(
+  webUrl: string,
+  engineAt: string,
+  host: Host,
+  asker: Asker,
+  context: CliContext,
+): Promise<void> {
+  const settings = await askEngine<{ restart_pending: RestartPending[] }>(
+    engineAt,
+    "/v1/settings",
+    context,
+  );
+  if (settings?.restart_pending.some((p) => p.setting === "web_url") ?? true) {
+    const byHand = host.local
+      ? "restart the engine here: hc kill board-engine, then board engine start"
+      : `ssh ${host.name} ${START_SCRIPT}`;
+    if (
+      !(await asker.confirm(
+        `Restart the engine on ${host.name} to read web_url? Agent runs keep going.`,
+        undefined,
+        byHand,
+      ))
+    ) {
+      return;
+    }
+    const restarted = await asker.attempt(
+      `restarting the engine on ${host.name}`,
+      byHand,
+      async () => {
+        if (host.local) {
+          await progressFor(context).step(
+            "Restarting board-engine on this machine",
+            () => restartEngineHere({ ...context, json: false, out: asker.say }),
+            { usualMs: 20_000, waitingFor: "board-engine to answer" },
+          );
+        } else {
+          const out = await host.sh(`sh "$HOME/${START_SCRIPT}"\n`, "restarting the engine", {
+            timeoutMs: 120_000,
+          });
+          asker.say(out.trim() || "Restarted the engine.");
+        }
+        return true;
+      },
+    );
+    if (restarted === undefined) return;
+  }
+  asker.say(
+    `The web board is at ${webUrl} for your tailnet; sign in with the human token (~/.config/herdr-board/token).`,
+  );
 }
 
 /** The engine on another machine: this machine's tunnel to it, then `board engine install`. */

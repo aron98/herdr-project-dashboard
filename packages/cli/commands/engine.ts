@@ -221,6 +221,36 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
 }
 
 /**
+ * Restarts the engine on this machine, for a setting it reads at its start:
+ * hangs its terminal up, waits until it has let go of the data folder (it
+ * commits what is pending first), and starts the same program again. Agent
+ * runs are other terminals and go on.
+ */
+export async function restartEngineHere(context: CliContext): Promise<void> {
+  const global = await loadGlobalConfig(context.configDir);
+  const runtime = runtimeFor(context, Topology.fromConfig(global));
+  const live = (await engineTerminals(runtime).catch(runtimeError)).filter(
+    (t) => t.state === "live",
+  );
+  if (live.length === 0) {
+    throw new CliError(
+      "the engine doesn't run in a terminal board engine start made; restart it the way it was started",
+    );
+  }
+  for (const terminal of live) {
+    await runtime.kill(terminal.address).catch(runtimeError);
+    await runtime.remove(terminal.address).catch(() => {});
+  }
+  const until = Date.now() + (context.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS);
+  while (holdsDataFolder(dataDirOf(global, context))) {
+    if (Date.now() >= until) throw new CliError("the engine was told to stop, but still runs");
+    await Bun.sleep(context.startPollMs ?? DEFAULT_START_POLL_MS);
+  }
+  const bin = live[0]?.argv[0];
+  await engineStart(parseArgs(bin ? ["--bin", bin] : [], { bin: "path" }), context);
+}
+
+/**
  * Whether the engine in `terminal` holds the data folder. An engine takes
  * the lock (§5.6) as it opens the folder, moments after it starts; a terminal
  * younger than the start timeout is given until then to take it, so a second
