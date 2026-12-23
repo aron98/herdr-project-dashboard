@@ -6,7 +6,13 @@
  * engine, and hold no board token: the sidecar adds the run's.
  */
 import { readFile } from "node:fs/promises";
-import { type TryResult, type UpdatingTimes, UpdatingWait } from "./updating.ts";
+import {
+  MAY_BE_DONE,
+  neverSent,
+  type TryResult,
+  type UpdatingTimes,
+  UpdatingWait,
+} from "./updating.ts";
 
 export const USAGE = `Usage: board [--json] <command> …   (board-bridge, inside an omac sandbox)
 
@@ -155,18 +161,20 @@ export class BridgeClient {
     if (this.facadeToken) headers["x-omac-facade-token"] = this.facadeToken;
     if (body !== undefined) headers["content-type"] = "application/json";
     let response: Response;
+    let text: string;
     try {
       response = await this.fetcher(`${this.base}${path}`, {
         method,
         headers,
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
+      text = await response.text();
     } catch (error) {
+      const doubt = method === "GET" || neverSent(error) ? "" : `; ${MAY_BE_DONE}`;
       throw new ClientError(
-        `can't reach board-bridge at ${this.base}: ${error instanceof Error ? error.message : error}`,
+        `can't reach board-bridge at ${this.base}: ${error instanceof Error ? error.message : error}${doubt}`,
       );
     }
-    const text = await response.text();
     let json: unknown;
     try {
       json = text === "" ? {} : JSON.parse(text);

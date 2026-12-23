@@ -238,6 +238,8 @@ export const UpdateHealthSchema = z.strictObject({
   /** Whether this engine switches its binary by itself (§4.6). */
   can_switch: z.boolean(),
   state: z.enum(["idle", "checking", "downloading", "ready", "blocked", "switching"]),
+  /** Changing requests are refused with `updating` for now. */
+  changes_held: z.boolean().optional(),
   /** The newest verified release, when it is newer and not installed. */
   available: z.string().nullable(),
   /** The version kept as `board-engine.previous`. */

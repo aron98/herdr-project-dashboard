@@ -4,7 +4,8 @@
  * 503 `updating`, and is then gone for a moment. A request that got that
  * answer is tried again for up to {@link UPDATING_RETRY_MS}, counted from
  * the first such answer, also while the engine can't be reached; one that
- * never got it fails as ever.
+ * never got it fails as ever. A change is only tried again when the engine
+ * can't have taken it.
  */
 
 /** Longer than the switch, the new engine's probation and a rollback together. */
@@ -15,6 +16,21 @@ export interface UpdatingTimes {
   retryMs?: number;
   pollMs?: number;
 }
+
+/**
+ * The errors of `fetch` that only come up before anything is sent: a refused
+ * connection, and a host name that isn't found. After any other (a reset, a
+ * timeout) the other side may have taken the request. The `board` CLI has the
+ * same list (`packages/cli/client.ts`).
+ */
+const NOT_SENT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "EAI_AGAIN"]);
+
+export function neverSent(error: unknown): boolean {
+  return NOT_SENT.has(String((error as { code?: unknown } | null)?.code));
+}
+
+/** Added to the error of a change that may have been taken without an answer. */
+export const MAY_BE_DONE = "it may have been done: check before you run it again";
 
 /** How one try went: the engine is updating, can't be reached, or answered. */
 export type TryResult = "updating" | "unreachable" | "answered";

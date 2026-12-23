@@ -19,6 +19,11 @@ export class WriteGate {
     return this.active;
   }
 
+  /** Whether changing requests are refused now. */
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
   /** Refuses changing requests from now on; those under way go on. */
   close(): void {
     this.closed = true;

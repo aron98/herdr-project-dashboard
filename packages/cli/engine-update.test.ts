@@ -300,16 +300,17 @@ test("board engine update says when the switch was undone", async () => {
 test("a change made while the engine updates is taken once it is back (§4.6)", async () => {
   const updating = () =>
     Response.json({ error: { code: "updating", message: "updating" } }, { status: 503 });
-  const gone = () => {
-    throw new TypeError("connection refused");
+  const failing = (code: string) => () => {
+    throw Object.assign(new TypeError(code), { code });
   };
-  const run = async (answers: (() => Response)[]) => {
+  const gone = failing("ECONNREFUSED");
+  const run = async (answers: (() => Response)[], argv = ["inbox", "dismiss", "x"]) => {
     let calls = 0;
     const fetcher = (async () => {
       const answer = answers[Math.min(calls++, answers.length - 1)] as () => Response;
       return answer();
     }) as unknown as typeof fetch;
-    const result = await board(["inbox", "dismiss", "x"], "http://127.0.0.1:1", {
+    const result = await board(argv, "http://127.0.0.1:1", {
       fetch: fetcher,
       updatingRetryMs: 100,
       updatingPollMs: 1,
@@ -325,6 +326,18 @@ test("a change made while the engine updates is taken once it is back (§4.6)", 
   expect(never.code).toBe(1);
   expect(never.err).toContain("(updating)");
   expect(await run([gone, dismissed])).toMatchObject({ code: 1, calls: 1 });
+  // A change the engine may have taken is never sent again, and the person is told.
+  const cut = () =>
+    new Response(new ReadableStream({ pull: (c) => c.error(new TypeError("cut off")) }));
+  for (const broken of [failing("ECONNRESET"), failing("TimeoutError"), cut]) {
+    const doubt = await run([updating, broken, dismissed]);
+    expect(doubt).toMatchObject({ code: 1, calls: 2 });
+    expect(doubt.err).toContain("This may have been done");
+  }
+  // One that only reads is.
+  const items = () => Response.json({ items: [] });
+  const read = await run([updating, failing("ECONNRESET"), items], ["inbox"]);
+  expect(read).toMatchObject({ code: 0, calls: 3 });
   // The 409 of a second install isn't one to wait for.
   const second = () =>
     Response.json({ error: { code: "updating", message: "under way" } }, { status: 409 });
@@ -350,6 +363,9 @@ test("engine status names the version kept, the channel and the last update's re
     "Update channel: stable",
     "Last update: v0.14.0 was rolled back to v0.13.0 at 2026-12-10T08:00:00.000Z: it ended",
   ]);
-  expect(lines({ state: "switching", last: null })[1]).toContain("switching now");
+  expect(lines({ state: "switching", changes_held: true, last: null })[1]).toContain(
+    "changes are taken once the new engine is healthy",
+  );
+  expect(lines({ state: "switching", last: null })[1]).toContain("changes are taken already");
   expect(updateLines({} as never)).toEqual([]);
 });

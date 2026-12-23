@@ -239,6 +239,8 @@ export interface ApiContext {
   sync?: SyncService | undefined;
   /** The update check (§4.6): `/v1/engine/update`, `/v1/health` and the update items. */
   updater?: UpdateService | undefined;
+  /** Holds changing requests back (§4.6); `/v1/health` says whether it does. */
+  gate?: WriteGate | undefined;
   /** The engine's parts that act by themselves: those that didn't start (§4.6), for `/v1/health`. */
   parts?: Pick<EngineParts, "problems"> | undefined;
 }
@@ -540,6 +542,7 @@ export function startServer(options: ServerOptions): EngineServer {
     sync: options.sync,
     updater: options.updater,
     parts: options.parts,
+    gate: options.gate,
   });
   const handle = createHandler(
     router,

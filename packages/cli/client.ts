@@ -89,8 +89,23 @@ export async function engineToken(context: CliContext): Promise<string> {
 export const UPDATING_RETRY_MS = 10 * 60_000;
 const UPDATING_POLL_MS = 2_000;
 
-/** The engine can't be reached at all; {@link EngineClient.call} may try again. */
+/**
+ * The engine didn't do the request: it couldn't be connected to, or the
+ * request only reads. {@link EngineClient.call} may try again.
+ */
 class UnreachableError extends CliError {}
+
+/**
+ * The errors of `fetch` that only come up before anything is sent: a refused
+ * connection, and a host name that isn't found. After any other (a reset, a
+ * timeout) the engine may have taken the request. board-bridge has the same
+ * list (`omac/board-bridge/src/updating.ts`).
+ */
+const NOT_SENT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "EAI_AGAIN"]);
+
+function neverSent(error: unknown): boolean {
+  return NOT_SENT.has(String((error as { code?: unknown } | null)?.code));
+}
 
 /** A 503 `updating`; a 409 with that code (`/v1/engine/update`) isn't one. */
 class UpdatingError extends CliError {}
@@ -150,7 +165,9 @@ export class EngineClient {
    * that says which side is older and how to update it.
    *
    * An engine that is updating (a 503 `updating`) is asked again for up to
-   * {@link UPDATING_RETRY_MS}, also while it is gone after such an answer.
+   * {@link UPDATING_RETRY_MS}, also while it is gone after such an answer. A
+   * change that it may have taken (the connection broke after it was sent) is
+   * never repeated: the error says that it may have been done.
    */
   async call<T>(
     method: string,
@@ -182,6 +199,7 @@ export class EngineClient {
     options: CallOptions,
   ): Promise<T> {
     let response: Response;
+    let text: string;
     try {
       response = await this.fetcher(`${this.url}${path}`, {
         method,
@@ -194,13 +212,20 @@ export class EngineClient {
         // Bun gives up on a silent answer after 5 minutes otherwise.
         ...(options.slow ? { timeout: false } : {}),
       } as RequestInit);
+      text = await response.text();
     } catch (error) {
+      const reason = error instanceof Error ? error.message : error;
+      if (method !== "GET" && !neverSent(error)) {
+        throw new CliError(
+          `the connection to the engine at ${this.url} broke before it answered: ${reason}\n` +
+            "This may have been done: check before you run it again",
+        );
+      }
       throw new UnreachableError(
-        `can't reach the engine at ${this.url}: ${error instanceof Error ? error.message : error}\n` +
+        `can't reach the engine at ${this.url}: ${reason}\n` +
           "Is it running? Start it with: board engine start",
       );
     }
-    const text = await response.text();
     let json: unknown;
     try {
       json = text === "" ? {} : JSON.parse(text);

@@ -265,3 +265,18 @@ test("an engine that updates for too long, or is only unreachable, is an error",
   expect(await down.board("submit", "DASH-1", "--summary", "x")).toBe(1);
   expect(down.calls).toHaveLength(1);
 });
+
+test("a change the engine may have taken isn't sent again, and the agent is told", async () => {
+  const answers = [refusal(503, "updating"), refusal(502, "engine_no_answer")];
+  const s = sandbox(() => answers.shift() as Response);
+  expect(await s.board("submit", "DASH-1", "--summary", "x")).toBe(1);
+  expect(s.calls).toHaveLength(2);
+  // The same between the sandbox and the sidecar.
+  const reset = sandbox(() => {
+    throw Object.assign(new TypeError("reset"), { code: "ECONNRESET" });
+  });
+  expect(await reset.board("submit", "DASH-1", "--summary", "x")).toBe(1);
+  expect(reset.err.join("\n")).toContain("may have been done");
+  expect(await reset.board("ticket", "show", "DASH-1")).toBe(1);
+  expect(reset.err.at(-1)).not.toContain("may have been done");
+});

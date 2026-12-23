@@ -552,7 +552,11 @@ export function updateLines(health: Health): string[] {
       (update.previous ? `; previous version kept: v${update.previous}` : ""),
   ];
   if (update.state === "switching") {
-    lines.push("Update: switching now; changes are taken once the new engine is healthy");
+    lines.push(
+      update.changes_held
+        ? "Update: switching now; changes are taken once the new engine is healthy"
+        : "Update: the new engine has yet to prove healthy; changes are taken already",
+    );
   }
   const { last } = update;
   if (last) {

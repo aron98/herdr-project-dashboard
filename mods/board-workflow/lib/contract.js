@@ -1081,6 +1081,7 @@
  * @property {"stable" | "off"} channel
  * @property {boolean} can_switch
  * @property {"idle" | "checking" | "downloading" | "ready" | "blocked" | "switching"} state
+ * @property {boolean} [changes_held]
  * @property {string | null} available
  * @property {string | null} previous
  * @property {Array<string>} failed
