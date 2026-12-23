@@ -13,7 +13,10 @@
  * the API names them. Node and profile names are ids, so they hold no dot.
  */
 
-import { BUILTIN_AGENT_PROFILES, BUILTIN_PROFILES } from "./lib/contract.js";
+import { poolOrderWith, poolOrderWithout } from "./lib/account-views.js";
+import { BUILTIN_AGENT_PROFILES, BUILTIN_PROFILES, TIERS } from "./lib/contract.js";
+
+export { ACCOUNTS_PATH, accountRows, clearAccountPath } from "./lib/account-views.js";
 
 /**
  * One entry of `GET /v1/settings/schema` (§13.3).
@@ -45,7 +48,7 @@ export const projectPath = (slug) => `/v1/projects/${encodeURIComponent(slug)}`;
 // ── Pages ─────────────────────────────────────────────────────────────────────
 
 /**
- * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "project"; slug: string }} Page
+ * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "project"; slug: string }} Page
  */
 
 /** The pages in the side list before the projects. */
@@ -53,6 +56,7 @@ export const GLOBAL_PAGES = /** @type {const} */ ([
   { kind: "engine", title: "Engine" },
   { kind: "nodes", title: "Nodes" },
   { kind: "profiles", title: "Agent profiles" },
+  { kind: "accounts", title: "Accounts" },
 ]);
 
 /**
@@ -69,7 +73,7 @@ export function pageFromProps(p) {
     return { kind: "project", slug: project.trim() };
   }
   const page = props?.page;
-  if (page === "nodes" || page === "profiles") return { kind: page };
+  if (page === "nodes" || page === "profiles" || page === "accounts") return { kind: page };
   return { kind: "engine" };
 }
 
@@ -151,9 +155,53 @@ export function parseValue(text, type) {
           .filter((s) => s !== ""),
       };
     }
+    case "env": {
+      const env = parseEnv(trimmed);
+      return env === null
+        ? { ok: false, message: 'must be NAME=value, NAME=value or {"NAME": "value"}' }
+        : { ok: true, value: env };
+    }
     default:
       return { ok: true, value: trimmed };
   }
+}
+
+/** @param {string} text @returns {Record<string, string> | null} */
+function parseEnv(text) {
+  if (text.startsWith("{")) {
+    try {
+      const table = JSON.parse(text);
+      return isTable(table) && Object.values(table).every((v) => typeof v === "string")
+        ? table
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  /** @type {Record<string, string>} */
+  const env = {};
+  for (const part of text.split(",")) {
+    if (part.trim() === "") continue;
+    const at = part.indexOf("=");
+    if (at < 1) return null;
+    env[part.slice(0, at).trim()] = part.slice(at + 1).trim();
+  }
+  return env;
+}
+
+/**
+ * A field's value as the person types it ({@link parseValue}): an account's
+ * `env` as `NAME=value, NAME=value` (JSON when a value has a comma), the
+ * rest as {@link formatValue}.
+ *
+ * @param {unknown} value
+ * @param {string} type The schema's `type`.
+ */
+export function editText(value, type) {
+  if (type !== "env" || !isTable(value)) return formatValue(value);
+  const entries = Object.entries(/** @type {Record<string, unknown>} */ (value));
+  if (entries.some(([, v]) => String(v).includes(","))) return formatValue(value);
+  return entries.map(([name, v]) => `${name}=${v}`).join(", ");
 }
 
 /** @param {unknown} a @param {unknown} b */
@@ -513,6 +561,7 @@ export const SOURCE_TEXT = /** @type {const} */ ({
 /**
  * The schema's settings of a file without a `<name>` in them: the engine's
  * own settings (or a project's), `[review]` and `[inbox.weights]` included.
+ * `[pool]` stands on the Accounts page.
  *
  * @param {readonly SettingInfo[]} schema
  * @param {"global" | "project"} file
@@ -520,17 +569,22 @@ export const SOURCE_TEXT = /** @type {const} */ ({
  */
 export function plainFields(schema, file) {
   return schema
-    .filter((info) => (info.file === file || info.file === "both") && !info.setting.includes("<"))
+    .filter(
+      (info) =>
+        (info.file === file || info.file === "both") &&
+        !info.setting.includes("<") &&
+        !info.setting.startsWith("pool."),
+    )
     .map((info) => ({ path: info.setting, info }));
 }
 
 /**
- * The fields of one node or profile: the schema's `nodes.<name>.*` or
- * `agents.<name>.*` of that file, `<name>` filled in.
+ * The fields of one node, profile or account: the schema's `nodes.<name>.*`,
+ * `agents.<name>.*` or `accounts.<name>.*` of that file, `<name>` filled in.
  *
  * @param {readonly SettingInfo[]} schema
  * @param {"global" | "project"} file
- * @param {"nodes" | "agents"} table
+ * @param {"nodes" | "agents" | "accounts" | `tiers.${string}`} table
  * @param {string} name
  * @returns {Field[]}
  */
@@ -742,6 +796,92 @@ export function cloneNodes(editor, globalEffective) {
       for (const name of Object.keys(/** @type {object} */ (table))) names.add(name);
   }
   return /** @type {string[]} */ ([...names]);
+}
+
+// ── Accounts (§7.11) ──────────────────────────────────────────────────────────
+
+/**
+ * The accounts the Accounts page lists, as edited: in `[pool] order`, then
+ * any the order leaves out.
+ *
+ * @param {SettingsEditor} editor The global editor.
+ * @returns {string[]}
+ */
+export function accountNames(editor) {
+  const accounts = editor.draft.accounts;
+  const names = isTable(accounts) ? Object.keys(/** @type {object} */ (accounts)) : [];
+  const order = getPath(editor.draft, "pool.order");
+  const listed = Array.isArray(order) ? order.filter((name) => names.includes(name)) : [];
+  return [...new Set([...listed, ...names])];
+}
+
+/**
+ * Adds an account, last in `[pool] order`, which lists every account once.
+ *
+ * @param {SettingsEditor} editor
+ * @param {string} name
+ * @returns {{ ok: true; editor: SettingsEditor } | { ok: false; message: string }}
+ */
+export function addAccount(editor, name) {
+  const id = name.trim();
+  if (!ID.test(id)) {
+    return { ok: false, message: "an account's name is an id: a-z, 0-9, - and _" };
+  }
+  if (accountNames(editor).includes(id)) {
+    return { ok: false, message: `there is an account ${id} already` };
+  }
+  const added = setSetting(editor, `accounts.${id}`, {
+    provider: "anthropic",
+    kind: "subscription",
+    harness: "claude",
+  });
+  const order = poolOrderWith(
+    getPath(editor.draft, "pool.order"),
+    id,
+    getPath(editor.base.settings, "pool.order"),
+  );
+  return { ok: true, editor: setSetting(added, "pool.order", order) };
+}
+
+/**
+ * Takes an account out of the file and of `[pool] order`; the last one takes
+ * `[pool]` with it.
+ *
+ * @param {SettingsEditor} editor
+ * @param {string} name
+ */
+export function removeAccount(editor, name) {
+  const order = poolOrderWithout(getPath(editor.draft, "pool.order"), name);
+  const removed = setSetting(editor, `accounts.${name}`, undefined);
+  return setSetting(removed, "pool.order", order.length > 0 ? order : undefined);
+}
+
+/**
+ * The model and effort of each tier, for every provider of the accounts (as
+ * edited) and those a tier names already.
+ *
+ * @param {readonly SettingInfo[]} schema
+ * @param {SettingsEditor} editor
+ * @returns {{ tier: string; fields: Field[] }[]}
+ */
+export function tierFields(schema, editor) {
+  /** @type {Set<string>} */
+  const providers = new Set();
+  for (const name of accountNames(editor)) {
+    const provider = getPath(editor.draft, `accounts.${name}.provider`);
+    if (typeof provider === "string" && ID.test(provider)) providers.add(provider);
+  }
+  for (const tier of TIERS) {
+    const entries = getPath(editor.draft, `tiers.${tier}`);
+    if (isTable(entries))
+      for (const p of Object.keys(/** @type {object} */ (entries))) providers.add(p);
+  }
+  return TIERS.map((/** @type {string} */ tier) => ({
+    tier,
+    fields: [...providers]
+      .sort()
+      .flatMap((provider) => namedFields(schema, "global", `tiers.${tier}`, provider)),
+  }));
 }
 
 /**

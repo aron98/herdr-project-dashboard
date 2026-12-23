@@ -14,6 +14,9 @@
  *   (`c`), as `inboxRunActions` says. Take over and Cancel run ask first,
  *   in the same place (Enter or Esc keeps the run). The engine's refusals
  *   are shown with their reason.
+ * - The selected `accounts_exhausted` line shows under it the earliest reset
+ *   and what waits (§7.11): each ticket opens on a click, and a planning
+ *   run, which has no ticket, offers Cancel run (it asks first).
  * - New items of the kinds in §3.2 are posted as toasts whose action opens
  *   the ticket as a tab (D54; `followInboxToasts`, which the pulse drawer
  *   runs too, so toasts don't need an open inbox); an item without a
@@ -43,6 +46,7 @@ import {
   theme,
 } from "herdr";
 import {
+  accountWaits,
   age,
   agentRouteWithoutTicket,
   canGoToAgent,
@@ -94,6 +98,28 @@ const STATUS_TEXT = {
   stopped: "Stopped",
 };
 
+/** What `herdr-app check` draws: the pool's item with a ticket and a planning run (§7.11). */
+const CHECK_ITEM = {
+  id: "accounts_exhausted",
+  kind: "accounts_exhausted",
+  project: null,
+  ticket: null,
+  title: null,
+  reason: "2 runs wait",
+  since: "2026-12-01T08:00:00Z",
+  rank: 1,
+  until: "2999-01-01T00:00:00Z",
+  waiting: [
+    { ticket: "CHECK-1", title: "Check", run_kind: "implement", run: null, handoff: false },
+    { ticket: null, title: null, run_kind: "plan", run: "r_check", handoff: true },
+  ].map((wait) => ({
+    project: "check",
+    until: "2999-01-01T00:00:00Z",
+    since: "2026-12-01T08:00:00Z",
+    ...wait,
+  })),
+};
+
 export default class BoardInbox extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -111,9 +137,9 @@ export default class BoardInbox extends View {
     this.message = null;
     /** @type {string | null} What the last run action did. */
     this.done = null;
-    /** @type {{ item: string; action: RunAction } | null} The run action that asks first. */
+    /** @type {{ item: string; run: string; action: RunAction } | null} The run action that asks first. */
     this.confirming = null;
-    /** @type {string | null} The item whose run action is under way. */
+    /** @type {string | null} The run whose action is under way. */
     this.acting = null;
     /** @type {string | null} Why dismissing isn't possible with this engine. */
     this.noDismiss = null;
@@ -130,7 +156,11 @@ export default class BoardInbox extends View {
     startBoardClient(this.client, cx, this.onUpdate);
 
     if (this.overlay !== null) this.handle.focus();
-    if (checking()) return;
+    if (checking()) {
+      // There is no engine: the pool's item, so the check draws what waits.
+      this.inbox.data = { items: [CHECK_ITEM] };
+      return;
+    }
     if (this.overlay === null) this.reuseOpenTab(cx);
     // Ages move on.
     cx.timer.every(60_000, (cx) => {
@@ -179,10 +209,17 @@ export default class BoardInbox extends View {
     const opened = openProps(item);
     // An update item shows its details under its line (below) instead.
     if (opened === null && updateDetails(item) !== null) return;
+    // So does the pool's item, with what waits (§7.11).
+    if (opened === null && item.kind === "accounts_exhausted") return;
     if (opened === null) {
       this.message = `${subject(item)} opens with the board; there is no ticket to show.`;
       return;
     }
+    this.openDialog(opened);
+  }
+
+  /** @param {{ ticket: string; tab: string } | { draft: string }} opened */
+  openDialog(opened) {
     if (this.overlay !== null) closeOverlay(this.overlay);
     openOverlay({
       mod: TICKET_MOD,
@@ -268,18 +305,28 @@ export default class BoardInbox extends View {
    */
   act(item, action, cx, confirmed = false) {
     const run = item.run;
-    if (typeof run !== "string" || this.acting !== null) return;
-    if (!inboxRunActions(item).includes(action)) return;
+    if (typeof run !== "string" || !inboxRunActions(item).includes(action)) return;
+    this.actOn({ item: item.id, run, subject: subject(item) }, action, cx, confirmed);
+  }
+
+  /**
+   * @param {{ item: string; run: string; subject: string }} target The run, and the item it is shown under.
+   * @param {RunAction} action
+   * @param {any} cx
+   * @param {boolean} confirmed
+   */
+  actOn(target, action, cx, confirmed) {
+    const { item, run, subject: who } = target;
+    if (this.acting !== null) return;
     if (asksFirst(action) && !confirmed) {
-      this.confirming = { item: item.id, action };
+      this.confirming = { item, run, action };
       cx.notify();
       return;
     }
     this.confirming = null;
-    this.acting = item.id;
+    this.acting = run;
     this.message = null;
     this.done = null;
-    const who = subject(item);
     cx.spawn(async (cx) => {
       try {
         const said = runActionDone(
@@ -373,7 +420,9 @@ export default class BoardInbox extends View {
                       ? [this.line(t, item, i), this.runActions(t, item)]
                       : i === this.selected && updateDetails(item) !== null
                         ? [this.line(t, item, i), this.details(t, item)]
-                        : [this.line(t, item, i)],
+                        : i === this.selected && item.kind === "accounts_exhausted"
+                          ? [this.line(t, item, i), this.waiting(t, item)]
+                          : [this.line(t, item, i)],
                   ),
                 ),
       )
@@ -503,7 +552,7 @@ export default class BoardInbox extends View {
           .truncate()
           .text_size(12)
           .text_color(t.muted)
-          .child(why(item)),
+          .child(why(item, this.now)),
       )
       .child(
         div()
@@ -573,6 +622,99 @@ export default class BoardInbox extends View {
   }
 
   /**
+   * What the pool's item lists under the selected line (§3.1, §7.11).
+   *
+   * @param {any} t
+   * @param {InboxEntry} item
+   */
+  waiting(t, item) {
+    const waits = accountWaits(item, this.now);
+    return v_flex()
+      .id(`waiting-${item.id}`)
+      .flex_none()
+      .pl(32)
+      .pr(6)
+      .pb(4)
+      .gap(2)
+      .text_size(12)
+      .child(
+        div()
+          .text_color(t.muted)
+          .child(waits?.reset ?? ""),
+      )
+      .children((waits?.lines ?? []).map((line) => this.waitLine(t, item, line)));
+  }
+
+  /**
+   * @param {any} t
+   * @param {InboxEntry} item
+   * @param {import("./lib/account-views.js").WaitLine} line
+   */
+  waitLine(t, item, line) {
+    const { ticket, cancel } = line;
+    const target = cancel === null ? null : { item: item.id, run: cancel, subject: line.subject };
+    if (target !== null && this.confirming?.run === cancel) {
+      return this.question(t, h_flex().gap(6).items_center(), target, this.confirming.action);
+    }
+    return h_flex()
+      .id(`wait-${line.id}`)
+      .gap(8)
+      .px(4)
+      .py(2)
+      .rounded(4)
+      .items_center()
+      .when(ticket !== null, (el) =>
+        el
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            if (ticket !== null) this.openDialog({ ticket, tab: line.tab });
+          }),
+      )
+      .child(div().flex_none().font_semibold().child(line.subject))
+      .child(div().flex_1().min_w(0).truncate().child(line.title))
+      .child(div().flex_none().text_color(t.muted).child(line.text))
+      .when(target !== null, (el) =>
+        el.child(
+          this.actionButton(
+            t,
+            `cancel-${cancel}`,
+            this.acting === cancel ? "Sending…" : RUN_ACTION_LABELS.cancel,
+            false,
+            (cx) => {
+              if (target !== null) this.actOn(target, "cancel", cx, false);
+            },
+          ),
+        ),
+      );
+  }
+
+  /**
+   * The question before an action that asks first, with its two answers.
+   *
+   * @param {any} t
+   * @param {any} row
+   * @param {{ item: string; run: string; subject: string }} target
+   * @param {RunAction} action
+   */
+  question(t, row, target, action) {
+    const question = runActionQuestion(action, target.subject);
+    return row
+      .child(div().flex_1().min_w(0).text_color(t.foreground).child(question.text))
+      .child(
+        this.actionButton(t, `keep-${target.run}`, `${question.keep} (Esc)`, false, () => {
+          this.confirming = null;
+        }),
+      )
+      .child(
+        this.actionButton(t, `confirm-${target.run}`, question.act, true, (cx) =>
+          this.actOn(target, action, cx, true),
+        ),
+      );
+  }
+
+  /**
    * The run actions under the selected line (§7.8), or the question before
    * one that asks first.
    *
@@ -590,22 +732,11 @@ export default class BoardInbox extends View {
       .items_center()
       .text_size(12);
     const confirming = this.confirming?.item === item.id ? this.confirming.action : null;
-    if (confirming !== null) {
-      const question = runActionQuestion(confirming, subject(item));
-      return row
-        .child(div().flex_1().min_w(0).text_color(t.foreground).child(question.text))
-        .child(
-          this.actionButton(t, `keep-${item.id}`, `${question.keep} (Esc)`, false, () => {
-            this.confirming = null;
-          }),
-        )
-        .child(
-          this.actionButton(t, `confirm-${item.id}`, question.act, true, (cx) =>
-            this.act(item, confirming, cx, true),
-          ),
-        );
+    if (confirming !== null && typeof item.run === "string") {
+      const target = { item: item.id, run: item.run, subject: subject(item) };
+      return this.question(t, row, target, confirming);
     }
-    const busy = this.acting === item.id;
+    const busy = this.acting !== null && this.acting === item.run;
     return row
       .children(
         inboxRunActions(item).map((action) =>

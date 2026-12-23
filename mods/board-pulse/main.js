@@ -9,6 +9,9 @@
  *
  * - Clicking a row opens the project's board; clicking `⚑` opens the inbox
  *   filtered to the project; clicking the header opens the whole inbox.
+ * - With an account pool (§7.11), an Accounts row under the Inbox row shows
+ *   the accounts marked after a usage limit and when each is available
+ *   again; clicking it opens the settings view's Accounts page.
  * - The Dock badge shows the open inbox items, or `?` while the engine is
  *   unreachable or refuses the token; `close()` clears it.
  * - New inbox items of the kinds in §3.2 are posted as toasts
@@ -32,11 +35,15 @@ import {
   startBoardClient,
 } from "./lib/board-io.js";
 import {
+  ACCOUNTS_PATH,
+  accountsAffects,
   badgeText,
   edgeSide,
   engineColour,
   engineNote,
   inboxOverlay,
+  markedAccounts,
+  openAccountsCommand,
   openBoardCommand,
   rowViews,
   updateNote,
@@ -52,6 +59,12 @@ const BAR_W = 72;
 const PERCENT_W = 34;
 const COUNT_W = 34;
 const SCHEDULE_W = 96;
+const CLOCK_MS = 30_000;
+
+/** What `herdr-app check` draws the Accounts row from. */
+const CHECK_ACCOUNTS = {
+  accounts: [{ name: "check", mark: { until: "2999-01-01T00:00:00Z", reason: "session" } }],
+};
 
 export default class Pulse extends View {
   init(_props, cx) {
@@ -63,6 +76,8 @@ export default class Pulse extends View {
     this.health = this.client.resource("/v1/health", {
       affects: (change) => change.kind === "inbox",
     });
+    /** The accounts, for the Accounts row (§7.11). */
+    this.accounts = this.client.resource(ACCOUNTS_PATH, { affects: accountsAffects });
     /** Project names, for the spaces of run terminals. */
     this.projects = this.client.resource("/v1/projects", {
       affects: (change) => change.kind === "project",
@@ -73,6 +88,15 @@ export default class Pulse extends View {
     // The drawer is always shown, so it posts the inbox toasts (§3.2); the
     // inbox view posts them too while open, and each goes out once.
     startBoardClient(this.client, cx, followInboxToasts(this.client));
+    if (checking()) {
+      // There is no engine: a marked account, so the check draws the row.
+      this.accounts.data = CHECK_ACCOUNTS;
+      return;
+    }
+    // A mark ends by itself, without a change in the feed: the row follows.
+    cx.timer.every(CLOCK_MS, (cx) => {
+      if ((this.accounts.data?.accounts ?? []).some((a) => a.mark !== null)) cx.notify();
+    });
   }
 
   async close() {
@@ -98,7 +122,8 @@ export default class Pulse extends View {
     const update = problem === null ? updateNote(this.health.data, new Date()) : null;
     const note = problem ?? update?.text ?? null;
     const noteColour = problem !== null || update?.failed ? t.blocked : t.muted;
-    if (side === "none") return this.strip(t, rows, note, noteColour);
+    const marked = markedAccounts(this.accounts.data, new Date());
+    if (side === "none") return this.strip(t, rows, note, noteColour, marked);
 
     const header = this.row(t, side, {
       id: "pulse-inbox",
@@ -120,6 +145,25 @@ export default class Pulse extends View {
           .child(note ?? countText(rows.length, "project")),
       ],
     });
+
+    const accounts =
+      marked.length === 0
+        ? null
+        : this.row(t, side, {
+            id: "pulse-accounts",
+            onClick: openAccounts,
+            edge: [
+              div()
+                .flex_1()
+                .when(side === "right", (el) => el.text_right())
+                .text_color(t.blocked)
+                .child(`⏸ ${marked.length}`),
+            ],
+            body: [
+              div().font_semibold().child("Accounts"),
+              div().flex_1().min_w(0).truncate().text_color(t.muted).child(accountsText(marked)),
+            ],
+          }).tooltip(accountsText(marked));
 
     const list =
       rows.length === 0 && this.pulse.data !== undefined
@@ -170,6 +214,7 @@ export default class Pulse extends View {
       .text_size(TEXT)
       .text_color(t.foreground)
       .child(header)
+      .when(accounts !== null, (el) => el.child(accounts))
       .when(list.length > 0, (el) =>
         el.child(div().h(1).bg(t.border)).child(v_flex().py(2).children(list)),
       );
@@ -206,7 +251,7 @@ export default class Pulse extends View {
   }
 
   /** Along the top or bottom edge: one compact cell per project, side by side. */
-  strip(t, rows, note, noteColour) {
+  strip(t, rows, note, noteColour, marked) {
     return h_flex()
       .id("pulse")
       .text_size(TEXT)
@@ -239,6 +284,19 @@ export default class Pulse extends View {
             ),
           ),
       )
+      .when(marked.length > 0, (el) =>
+        el.child(
+          h_flex()
+            .id("pulse-accounts")
+            .px(6)
+            .py(4)
+            .rounded(4)
+            .text_color(t.muted)
+            .hover((s) => s.bg(t.hover))
+            .on_click(openAccounts)
+            .child(accountsText(marked)),
+        ),
+      )
       .children(
         rows.map((r) =>
           h_flex()
@@ -265,6 +323,16 @@ export default class Pulse extends View {
 function openBoard(project) {
   const command = openBoardCommand(project);
   run(command.name, command.args);
+}
+
+function openAccounts() {
+  const command = openAccountsCommand();
+  run(command.name, command.args);
+}
+
+/** `⏸ company 15:00   ⏸ personal Fri 09:00` */
+function accountsText(marked) {
+  return marked.map((m) => m.text).join("   ");
 }
 
 function dot(colour) {

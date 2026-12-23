@@ -6,7 +6,9 @@
  * - Pages in a side list: **Engine** (status and problems, the restart
  *   notice, the global settings other than nodes and profiles), **Nodes**
  *   (each node's state, **Check now**, **Add node**, per node its settings
- *   and **Remove**), **Agent profiles** (add, edit, remove) and one page per
+ *   and **Remove**), **Agent profiles** (add, edit, remove), **Accounts**
+ *   (§7.11: the pool in order, each account's usage-limit mark with
+ *   **Clear**, the accounts, `[pool]` and `[tiers.*]`) and one page per
  *   project (its settings, clones and profiles, with **Override for this
  *   project** and **Remove override**).
  * - The fields come from the engine's schema (`GET /v1/settings/schema`).
@@ -23,7 +25,7 @@
  * - Unsaved edits are kept while the tab is open (across pages); Close asks
  *   inside the tab before dropping them.
  *
- * Props: `{ "project"?: "<slug>", "page"?: "nodes" | "profiles", "client_toml"?: "/path/client.toml" }`.
+ * Props: `{ "project"?: "<slug>", "page"?: "nodes" | "profiles" | "accounts", "client_toml"?: "/path/client.toml" }`.
  */
 
 import { h_flex, Input, InputState, v_flex } from "gpui-base";
@@ -32,18 +34,24 @@ import { checking, focused, notify, panes, props, readTextFile, run, theme } fro
 import { createBoardClient, startBoardClient } from "./lib/board-io.js";
 import { CONFIG_DEFAULTS, SETTINGS } from "./lib/contract.js";
 import {
+  ACCOUNTS_PATH,
+  accountNames,
+  accountRows,
+  addAccount,
   addNode,
   addProfile,
   afterSave,
   builtinBelow,
   changeLine,
   chipOn,
+  clearAccountPath,
   cloneNodes,
   closeAction,
   confirmText,
   createEditor,
   editField,
   editorKey,
+  editText,
   fieldValue,
   followFile,
   formatValue,
@@ -79,6 +87,7 @@ import {
   readRefusal,
   rebase,
   rebaseOnConflict,
+  removeAccount,
   removeNode,
   restartNotice,
   revertEditor,
@@ -90,6 +99,7 @@ import {
   stayInFilesText,
   TAKES_EFFECT_TEXT,
   takeTheirs,
+  tierFields,
   toggled,
   writeBody,
 } from "./settings.js";
@@ -149,6 +159,11 @@ export default class SettingsViewMod extends View {
     this.nodes = this.client.resource(NODES_PATH, {
       affects: (c) => c.kind === "nodes" || c.kind === "settings",
     });
+    /** @type {import("./lib/board-client.js").Resource<any>} The accounts' marks and runs (§7.11). */
+    this.accounts = this.client.resource(ACCOUNTS_PATH, {
+      // A run that starts or ends changes its ticket or project.
+      affects: (c) => ["accounts", "settings", "ticket", "project", "inbox"].includes(c.kind),
+    });
     /** @type {import("./lib/board-client.js").Resource<any>} */
     this.health = this.client.resource(HEALTH_PATH, {
       affects: (c) => c.kind === "settings" || c.kind === "nodes" || c.kind === "project",
@@ -169,10 +184,12 @@ export default class SettingsViewMod extends View {
     this.files = {};
     /** @type {{ key: string; path: string; type: string } | null} The field being typed into. */
     this.editing = null;
-    /** @type {"node" | "profile" | null} What the name field adds. */
+    /** @type {"node" | "profile" | "account" | null} What the name field adds. */
     this.adding = null;
     this.asking = false;
     this.checkingNodes = false;
+    /** @type {string | null} The account whose mark is being cleared. */
+    this.clearing = null;
     /** @type {{ text: string; error: boolean } | null} */
     this.notice = null;
     /** @type {Record<string, { version: string | null; text: string | null }>} The files' text, by path. */
@@ -193,6 +210,10 @@ export default class SettingsViewMod extends View {
       return;
     }
     startBoardClient(this.client, cx, () => this.sync());
+    // A mark ends by itself, without a change in the feed: the page follows.
+    cx.timer.every(30_000, (cx) => {
+      if (this.page.kind === "accounts") cx.notify();
+    });
     // The files' text, for the line of a setting that stays in files (§12.5):
     // read again when a file's version changes. Only an engine on this
     // machine has files here; elsewhere the view names the file only.
@@ -233,6 +254,16 @@ export default class SettingsViewMod extends View {
         max_agents: 3,
         nodes: effective.nodes,
         agents: { coder: { argv: ["claude"], sandbox: "omac" } },
+        accounts: {
+          check: {
+            provider: "anthropic",
+            kind: "subscription",
+            harness: "claude",
+            env: { CLAUDE_CONFIG_DIR: "~/.claude-check" },
+          },
+        },
+        pool: { order: ["check"] },
+        tiers: { light: { anthropic: { model: "check" } } },
       },
       effective,
       sources: {},
@@ -243,6 +274,20 @@ export default class SettingsViewMod extends View {
         { node: "self", reachable: true, ready: true, running_agents: 1, check_pending: false },
         { node: "gpu-box", state: "unknown", reachable: false, check_pending: false },
       ],
+    };
+    this.accounts.data = {
+      accounts: [
+        {
+          name: "check",
+          provider: "anthropic",
+          kind: "subscription",
+          harness: "claude",
+          family: "anthropic",
+          running: ["r_check"],
+          mark: { until: "2999-01-01T00:00:00Z", reason: "session", message: "Check" },
+        },
+      ],
+      problem: "Check",
     };
     this.health.data = {
       status: "degraded",
@@ -259,7 +304,7 @@ export default class SettingsViewMod extends View {
     global = rebase(global, {
       ...this.settings.data,
       version: "check-2",
-      settings: { max_agents: 4 },
+      settings: { ...this.settings.data.settings, max_agents: 4 },
     });
     this.editors.global = global;
     this.editors["project:check"] = createEditor("project", this.project.data);
@@ -399,7 +444,7 @@ export default class SettingsViewMod extends View {
   startEdit(key, field, current, cx) {
     this.commitEdit(cx);
     this.editing = { key, path: field.path, type: field.info.type };
-    this.input.set_value(formatValue(current));
+    this.input.set_value(editText(current, field.info.type));
     this.input.focus();
     cx.notify();
   }
@@ -437,7 +482,7 @@ export default class SettingsViewMod extends View {
     cx?.notify();
   }
 
-  /** @param {"node" | "profile"} what */
+  /** @param {"node" | "profile" | "account"} what */
   startAdding(what, cx) {
     this.adding = what;
     this.nameInput.set_value("");
@@ -452,7 +497,9 @@ export default class SettingsViewMod extends View {
     const result =
       what === "node"
         ? addNode(editor, this.nameInput.value())
-        : addProfile(editor, this.nameInput.value());
+        : what === "account"
+          ? addAccount(editor, this.nameInput.value())
+          : addProfile(editor, this.nameInput.value());
     if (!result.ok) {
       this.notice = { text: result.message, error: true };
       cx.notify();
@@ -741,6 +788,27 @@ export default class SettingsViewMod extends View {
     });
   }
 
+  /** **Clear** (§7.11): the account is available again before its reset. */
+  clearMark(name, cx) {
+    if (this.clearing !== null || checking()) return;
+    this.clearing = name;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.client.request("POST", clearAccountPath(name));
+        this.notice = { text: `Cleared ${name}: it is available again`, error: false };
+      } catch (error) {
+        this.notice = {
+          text: `Couldn't clear ${name}: ${/** @type {any} */ (error)?.message ?? error}`,
+          error: true,
+        };
+      }
+      await this.accounts.reload();
+      this.clearing = null;
+      cx.notify();
+    });
+  }
+
   // ── Closing ────────────────────────────────────────────────────────────────
 
   requestClose(cx) {
@@ -958,6 +1026,8 @@ export default class SettingsViewMod extends View {
         return this.nodesPage(t, key, editor, state);
       case "profiles":
         return this.profilesPage(t, key, editor, state);
+      case "accounts":
+        return this.accountsPage(t, key, editor, state);
       case "project":
         return this.projectPage(t, key, editor, state);
     }
@@ -1180,6 +1250,144 @@ export default class SettingsViewMod extends View {
       );
   }
 
+  /** The account pool (§7.11): the accounts in order with their marks, and the tiers. */
+  accountsPage(t, key, editor, state) {
+    const schema = this.schemaSettings();
+    const names = accountNames(editor);
+    const rows = accountRows(this.accounts.data, new Date());
+    const order = schema.find((info) => info.setting === "pool.order");
+    const tiers = tierFields(schema, editor);
+    const own = (/** @type {Field} */ field) =>
+      this.fieldRow(t, key, editor, state, field, builtinBelow(field.path, field.info));
+    const exact = (/** @type {string} */ path) =>
+      problemsFor(state.problems, path)
+        .filter((p) => p.field === path)
+        .map((p) => problemLine(t, p.message));
+    return v_flex()
+      .gap(12)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(heading(t, "Accounts"))
+          .child(div().flex_1())
+          .child(
+            button(t, "add-account", "Add account", (_e, cx) => this.startAdding("account", cx)),
+          ),
+      )
+      .when(this.adding === "account", (el) => el.child(this.addBar(t, "Add account", "account")))
+      .when(names.length === 0, (el) =>
+        el.child(
+          div()
+            .text_size(SMALL)
+            .text_color(t.dim)
+            .child(
+              "No account pool: runs use their profiles as they are. Add an account to start one.",
+            ),
+        ),
+      )
+      .children(
+        [this.accounts.error?.message, this.accounts.data?.problem]
+          .filter((text) => typeof text === "string")
+          .map((text) => problemLine(t, text)),
+      )
+      .child(
+        this.pageHeader(t, editor, state, [
+          "pool.order",
+          ...names.map((n) => `accounts.${n}`),
+          ...(names.length > 0 ? tiers.map(({ tier }) => `tiers.${tier}`) : []),
+        ]),
+      )
+      .when(names.length > 0 && order !== undefined, (el) =>
+        el.child(own({ path: "pool.order", info: /** @type {SettingInfo} */ (order) })),
+      )
+      .children(
+        names.map((name) =>
+          this.accountCard(
+            t,
+            name,
+            rows.find((r) => r.name === name),
+          )
+            .children(exact(`accounts.${name}`))
+            .children(namedFields(schema, "global", "accounts", name).map(own)),
+        ),
+      )
+      .when(names.length > 0, (el) =>
+        el.child(heading(t, "Models by tier")).children(
+          tiers.map(({ tier, fields }) =>
+            v_flex()
+              .gap(6)
+              .child(subheading(t, tier))
+              .children(exact(`tiers.${tier}`))
+              .children(fields.map(own)),
+          ),
+        ),
+      );
+  }
+
+  /**
+   * An account's card without its fields: its state and Clear, and Remove.
+   *
+   * @param {string} name
+   * @param {import("./lib/account-views.js").AccountRow | undefined} row Undefined until it is saved.
+   */
+  accountCard(t, name, row) {
+    const mark = row?.mark ?? null;
+    return card(t, `account-${name}`)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(div().font_semibold().child(name))
+          .child(
+            div()
+              .text_size(SMALL)
+              .text_color(t.muted)
+              .child(row === undefined ? "not saved yet" : `${row.about} · ${row.running}`),
+          )
+          .child(div().flex_1())
+          .child(
+            button(
+              t,
+              `remove-account-${name}`,
+              "Remove",
+              (_e, cx) => this.change((e) => removeAccount(e, name), cx),
+              { danger: true },
+            ),
+          ),
+      )
+      .when(mark !== null, (el) =>
+        el.child(
+          h_flex()
+            .gap(8)
+            .items_center()
+            .child(
+              div()
+                .id(`mark-${name}`)
+                .text_size(SMALL)
+                .text_color(t.blocked)
+                .when(row?.message != null, (el) => el.tooltip(row?.message ?? ""))
+                .child(`⏸ ${mark}`),
+            )
+            .child(
+              button(
+                t,
+                `clear-account-${name}`,
+                this.clearing === name ? "Clearing…" : "Clear",
+                (_e, cx) => this.clearMark(name, cx),
+                {
+                  disabled: this.clearing !== null,
+                  tooltip: "Make the account available again before its reset",
+                },
+              ),
+            ),
+        ),
+      )
+      .when(row !== undefined && mark === null, (el) =>
+        el.child(div().text_size(SMALL).text_color(t.done).child("available")),
+      );
+  }
+
   projectPage(t, key, editor, state) {
     const schema = this.schemaSettings();
     const global = this.globalSettings();
@@ -1391,7 +1599,8 @@ export default class SettingsViewMod extends View {
     if (this.editing?.key === key && this.editing.path === path) {
       return div().w(320).child(Input.new(this.input));
     }
-    const text = current.own ? formatValue(current.value) : formatValue(current.value) || "not set";
+    const shown = editText(current.value, info.type);
+    const text = current.own ? shown : shown || "not set";
     return div()
       .id(`edit-${path}`)
       .min_w(160)
@@ -1408,7 +1617,7 @@ export default class SettingsViewMod extends View {
       .child(text === "" ? "(empty)" : text);
   }
 
-  /** @param {string} title @param {"node" | "profile"} what */
+  /** @param {string} title @param {"node" | "profile" | "account"} what */
   addBar(t, title, what) {
     return h_flex()
       .gap(8)
@@ -1601,10 +1810,13 @@ function isBuiltinName(name) {
   return ["implementer", "reviewer", "planner"].includes(name);
 }
 
-/** A field's label: its path without the node's or profile's part. */
+/** A field's label: its path without the node's, profile's or account's part. */
 function labelOf(/** @type {string} */ path) {
   const parts = path.split(".");
-  return parts[0] === "agents" || parts[0] === "nodes" ? parts.slice(2).join(".") : path;
+  if (parts[0] === "tiers") return parts.slice(2).join(" ");
+  return ["agents", "nodes", "accounts"].includes(/** @type {string} */ (parts[0]))
+    ? parts.slice(2).join(".")
+    : path;
 }
 
 /**

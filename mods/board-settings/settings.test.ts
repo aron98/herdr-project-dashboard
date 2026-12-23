@@ -8,6 +8,8 @@ import { type Engine, startEngine } from "@herdr-board/engine/main";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { BoardApiError, BoardClient } from "./lib/board-client.js";
 import {
+  accountNames,
+  addAccount,
   addNode,
   addProfile,
   afterSave,
@@ -24,6 +26,7 @@ import {
   editedPaths,
   editField,
   editorKey,
+  editText,
   fieldValue,
   followFile,
   formatValue,
@@ -53,6 +56,7 @@ import {
   readRefusal,
   rebase,
   rebaseOnConflict,
+  removeAccount,
   removeNode,
   restartNotice,
   revertEditor,
@@ -68,6 +72,7 @@ import {
   sha256Hex,
   stayInFilesText,
   takeTheirs,
+  tierFields,
   toggled,
   writeBody,
 } from "./settings.js";
@@ -408,6 +413,56 @@ describe("where a value comes from", () => {
   });
 });
 
+describe("accounts (§7.11)", () => {
+  const POOL = {
+    accounts: { personal: { provider: "anthropic" }, api: { provider: "openai" } },
+    pool: { order: ["personal", "api"] },
+  };
+
+  test("the inbox's item and the pulse's row open their page", () => {
+    expect(pageFromProps({ page: "accounts" })).toEqual({ kind: "accounts" });
+  });
+
+  test("are listed in [pool] order, which adding and removing one keeps", () => {
+    const editor = createEditor("global", view(POOL));
+    expect(accountNames(editor)).toEqual(["personal", "api"]);
+    const added = addAccount(editor, " company ");
+    if (!added.ok) throw new Error(added.message);
+    expect(accountNames(added.editor)).toEqual(["personal", "api", "company"]);
+    expect(buildPatch(added.editor)).toEqual({
+      accounts: { company: { provider: "anthropic", kind: "subscription", harness: "claude" } },
+      pool: { order: ["personal", "api", "company"] },
+    });
+    // One removed and added again is in its old place.
+    const back = addAccount(removeAccount(editor, "personal"), "personal");
+    if (!back.ok) throw new Error(back.message);
+    expect(accountNames(back.editor)).toEqual(["personal", "api"]);
+    expect(addAccount(editor, "api").ok).toBe(false);
+    expect(addAccount(editor, "My account").ok).toBe(false);
+  });
+
+  test("each tier has a model and effort per provider of the pool", () => {
+    const tiers = tierFields(schema, createEditor("global", view(POOL)));
+    expect(tiers.map((t) => t.tier)).toEqual(["light", "standard", "strong"]);
+    expect(tiers[0]?.fields.map((f) => f.path)).toEqual([
+      "tiers.light.anthropic.model",
+      "tiers.light.anthropic.effort",
+      "tiers.light.openai.model",
+      "tiers.light.openai.effort",
+    ]);
+  });
+
+  test("env is typed as NAME=value, or JSON when a value has a comma", () => {
+    const env = { CLAUDE_CONFIG_DIR: "~/.claude-company", A: "1" };
+    expect(editText(env, "env")).toBe("CLAUDE_CONFIG_DIR=~/.claude-company, A=1");
+    expect(parseValue(editText(env, "env"), "env")).toEqual({ ok: true, value: env });
+    const comma = { LIST: "a,b" };
+    expect(parseValue(editText(comma, "env"), "env")).toEqual({ ok: true, value: comma });
+    expect(parseValue("nothing", "env").ok).toBe(false);
+    expect(parseValue('{"A": 1}', "env").ok).toBe(false);
+  });
+});
+
 describe("nodes", () => {
   const effective = { nodes: { self: { roles: ["control", "worker"] } } };
 
@@ -739,6 +794,11 @@ human = "risk"   # ask when risky
 network = ["registry.npmjs.org"]
 `;
 
+/** Whether a setting is of the account pool (§7.11). */
+function isPoolSetting({ setting }: SettingInfo): boolean {
+  return /^(accounts|pool|tiers)\./.test(setting);
+}
+
 /** A valid value for a setting that differs from what applies now, for the dry run of each one. */
 function sampleValue(entry: SettingInfo, path: string, editor: SettingsEditor): unknown {
   const now = getPath(editor.draft, path) ?? getPath(editor.base.effective, path) ?? entry.default;
@@ -1009,7 +1069,8 @@ describe("each setting can be edited through the engine", () => {
 
   test("every editable setting of the schema takes an edit (a dry run)", async () => {
     const globalSettings = (await globalView()).settings;
-    const editable = schema.filter((s) => s.editable);
+    // The pool's settings only hold together: they have a test of their own below.
+    const editable = schema.filter((s) => s.editable && !isPoolSetting(s));
     expect(editable.length).toBeGreaterThan(30);
     const checked: string[] = [];
     for (const entry of editable) {
@@ -1053,6 +1114,54 @@ describe("each setting can be edited through the engine", () => {
         : [`${e.file}:${e.setting}`],
     );
     expect(checked).toEqual(expected);
+  });
+
+  test("the account pool: added as a whole, and then each of its settings takes an edit", async () => {
+    let editor = createEditor("global", await globalView());
+    for (const name of ["company", "personal"]) {
+      const added = addAccount(editor, name);
+      if (!added.ok) throw new Error(added.message);
+      editor = added.editor;
+    }
+    for (const tier of ["light", "standard", "strong"]) {
+      editor = editField(editor, `tiers.${tier}.anthropic.model`, "claude-sonnet-5-5");
+    }
+    const { saved } = await save(editor);
+    expect(getPath(saved.settings, "pool.order")).toEqual(["company", "personal"]);
+
+    const samples: Record<string, unknown> = {
+      "accounts.<name>": { provider: "anthropic", kind: "api", harness: "claude" },
+      "accounts.<name>.provider": "openai",
+      "accounts.<name>.kind": "api",
+      "accounts.<name>.harness": "opencode",
+      "accounts.<name>.family": "other",
+      "accounts.<name>.models": ["claude-sonnet-5-5"],
+      "accounts.<name>.limits": ["1h"],
+      "accounts.<name>.use_extra_usage": true,
+      "accounts.<name>.env": { CLAUDE_CONFIG_DIR: "~/.claude-personal" },
+      "pool.order": ["personal", "company"],
+    };
+    const entries = schema.filter(isPoolSetting);
+    expect(entries.length).toBe(16);
+    for (const entry of entries) {
+      const name = entry.setting.startsWith("tiers.") ? "anthropic" : "personal";
+      const path = entry.setting.replace("<name>", name);
+      const value =
+        samples[entry.setting] ?? (path.endsWith(".effort") ? "high" : "claude-opus-5-5");
+      const edited = editField(createEditor("global", await globalView()), path, value);
+      const answer = await dryRun(edited, SETTINGS_PATH);
+      if ("problems" in answer) throw new Error(`${path}: ${JSON.stringify(answer.problems)}`);
+      if (!answer.changes.some((c) => c.setting.startsWith(path))) {
+        throw new Error(`${path}: not in ${JSON.stringify(answer.changes)}`);
+      }
+    }
+
+    // The last account takes [pool] with it.
+    editor = removeAccount(createEditor("global", await globalView()), "personal");
+    editor = removeAccount(editor, "company");
+    const { saved: without } = await save(editor);
+    expect(without.settings.accounts).toBeUndefined();
+    expect(without.settings.pool).toBeUndefined();
   });
 
   /** A dry run as the view sends it: confirming what the engine asks to once. */
