@@ -61,8 +61,11 @@ export function contractRefusal(client: number, engine: EngineContract): string 
   );
 }
 
-/** Refuses a request whose `Board-Contract` the engine doesn't serve (or that isn't a number). */
-export function checkRequestContract(request: Request, engine: EngineContract): void {
+/**
+ * Refuses a request whose `Board-Contract` the engine doesn't serve (or that
+ * isn't a number); returns the client's contract.
+ */
+export function checkRequestContract(request: Request, engine: EngineContract): number {
   const header = request.headers.get(CONTRACT_HEADER);
   const client = parseContractHeader(header);
   if (client === undefined) {
@@ -71,6 +74,7 @@ export function checkRequestContract(request: Request, engine: EngineContract): 
     });
   }
   checkContract(client, engine);
+  return client;
 }
 
 /** Refuses a client of contract `client` that the engine doesn't serve. */

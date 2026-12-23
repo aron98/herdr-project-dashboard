@@ -812,6 +812,7 @@
  * @property {string} [handed_off_to]
  * @property {"" | string} [expected_head]
  * @property {true} [diverged]
+ * @property {number} [bridge_contract]
  * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at
