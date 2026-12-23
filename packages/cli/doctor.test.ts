@@ -612,3 +612,103 @@ describe("board doctor against the engine", () => {
     expect(result.out).toContain("Usage: board doctor");
   });
 });
+
+describe("board doctor, the web board's outside address (web_url)", () => {
+  const URL_HERE = "http://127.0.0.1:7317";
+  const WEB = "https://homelab.tailnet.example";
+  const answer = (status: number, engine?: string) => () =>
+    new Response("{}", { status, headers: engine ? { "Board-Engine-Id": engine } : {} });
+
+  /** Doctor's lines about `web_url`, and its exit code; `web` is what the address does. */
+  async function check(
+    web: () => Response,
+    options: { webUrl?: string | null; pending?: boolean; remote?: boolean } = {},
+  ) {
+    if (options.remote) {
+      await writeFile(
+        join(configDir, "client.toml"),
+        `# Written by board engine install --on homelab (spec §4.5, §12.4).\nurl = "${URL_HERE}"\n`,
+      );
+    }
+    const webUrl = options.webUrl === undefined ? WEB : options.webUrl;
+    const out: string[] = [];
+    const outside: string[] = [];
+    const code = await main(["doctor"], {
+      home,
+      configDir,
+      env: {},
+      out: (t) => out.push(t),
+      err: (t) => out.push(`err: ${t}`),
+      platform: "linux",
+      exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (!url.startsWith(URL_HERE)) {
+          // Whatever answers there is never sent the token.
+          expect(JSON.stringify([...new Headers(init?.headers)]) + init?.body).not.toContain(
+            "secret",
+          );
+          expect(new Headers(init?.headers).get("origin")).toBe(WEB);
+          outside.push(`${init?.method} ${url}`);
+          return web();
+        }
+        if (url.endsWith("/v1/health")) return Response.json(health());
+        if (url.endsWith("/v1/settings")) {
+          return Response.json({
+            settings: webUrl === null ? {} : { web_url: webUrl },
+            restart_pending: options.pending
+              ? [{ setting: "web_url", running: null, file: WEB }]
+              : [],
+          });
+        }
+        if (url.endsWith("/v1/session")) return answer(400, "id-1")();
+        if (url.endsWith("/v1/nodes/check")) {
+          return Response.json({ checked_at: "", running_agents_error: null, nodes: [] });
+        }
+        return new Response("{}", { status: 404 });
+      }) as typeof fetch,
+    });
+    return { code, lines: out.filter((l) => l.includes("web")), outside };
+  }
+
+  test("answers and leads to this engine: ✓", async () => {
+    const t = await check(answer(400, "id-1"));
+    expect(t.lines).toEqual([`✓ the web board answers at ${WEB}`]);
+    expect(t.outside).toEqual([`POST ${WEB}/v1/session`]);
+    expect(t.code).toBe(0);
+  });
+
+  test("without web_url nothing is asked or said", async () => {
+    expect(await check(answer(400), { webUrl: null })).toEqual({ code: 0, lines: [], outside: [] });
+  });
+
+  test("doesn't answer: a problem on the engine's machine, a warning on one that may be off the tailnet", async () => {
+    const down = () => {
+      throw new Error("Unable to connect");
+    };
+    const here = await check(down);
+    expect(here.lines).toEqual([
+      `✗ the web board's address ${WEB} (web_url) doesn't answer (Unable to connect); see tailscale serve status on this machine, and set it up again: board setup --engine here --tailscale-serve`,
+    ]);
+    expect(here.code).toBe(1);
+    const there = await check(down, { remote: true });
+    expect(there.lines[0]).toStartWith("! ");
+    expect(there.lines[0]).toContain("is this machine on the tailnet?");
+    expect(there.lines[0]).toContain("board setup --engine homelab --tailscale-serve");
+    expect(there.code).toBe(0);
+  });
+
+  test.each([
+    [answer(502), {}, "answers, but reaches no engine (502)"],
+    [answer(200), {}, "leads to something that isn't this engine (it answered 200)"],
+    [answer(400, "id-2"), {}, "leads to another engine"],
+    [answer(403, "id-1"), { pending: true }, "the engine doesn't use web_url"],
+    [answer(403, "id-1"), {}, "signing in there is refused: the proxy"],
+  ])("leads elsewhere, or isn't in use: a problem (%#)", async (web, options, message) => {
+    const t = await check(web, options);
+    expect(t.lines).toHaveLength(1);
+    expect(t.lines[0]).toStartWith("✗ ");
+    expect(t.lines[0]).toContain(message);
+    expect(t.code).toBe(1);
+  });
+});
