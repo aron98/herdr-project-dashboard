@@ -692,7 +692,7 @@ function accountText(run: Run): string {
   return parts.join(" · ");
 }
 
-/** The lines on a run's hand-offs (§7.11). `runs` are the ticket's, to name the other's account. */
+/** The lines on a run's hand-offs (§7.11), a refused one (§7.12) included. `runs` are the ticket's, to name the other's account. */
 function handoffTexts(run: ListedRun, runs: readonly Run[]): string[] {
   const other = (id: string) => {
     const account = runs.find((r) => r.id === id)?.account;
@@ -710,6 +710,9 @@ function handoffTexts(run: ListedRun, runs: readonly Run[]): string[] {
         ? "waiting for its hand-off to start"
         : `waiting for an account until ${shortTime(until)}`,
     );
+  }
+  if (run.handoff_refused !== undefined) {
+    lines.push(`its hand-off was refused: ${run.handoff_refused}`);
   }
   return lines;
 }

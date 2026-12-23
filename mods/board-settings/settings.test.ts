@@ -1184,6 +1184,22 @@ describe("each setting can be edited through the engine", () => {
     const { saved } = await save(editor);
     expect(getPath(saved.settings, "pool.order")).toEqual(["company", "personal"]);
 
+    // An account and a permission set edited together: only the set is confirmed, both are saved.
+    let mixed = createEditor("global", saved);
+    mixed = editField(mixed, "accounts.company.family", "other");
+    mixed = editField(mixed, "permissions.registries.network", ["crates.io"]);
+    const refusal = await save(mixed).then(
+      () => null,
+      (error) => readRefusal(error),
+    );
+    expect(refusal).toEqual({ kind: "confirm", settings: ["permissions.registries"] });
+    const { saved: together } = await save(mixed, SETTINGS_PATH, ["permissions.registries"]);
+    expect(getPath(together.settings, "accounts.company.family")).toBe("other");
+    expect(getPath(together.settings, "permissions.registries.network")).toEqual(["crates.io"]);
+    expect(getPath(together.settings, "pool.order")).toEqual(["company", "personal"]);
+    mixed = editField(createEditor("global", together), "accounts.company.family", undefined);
+    await save(mixed);
+
     const samples: Record<string, unknown> = {
       "accounts.<name>": { provider: "anthropic", kind: "api", harness: "claude" },
       "accounts.<name>.provider": "openai",

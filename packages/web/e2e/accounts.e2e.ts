@@ -194,6 +194,68 @@ test("the accounts_exhausted item lists what waits; a planning run is cancelled 
   await expect.poll(() => cancelled).toEqual(["/v1/runs/r_9/cancel"]);
 });
 
+test("Home keeps the pool's item, a sign-off and a restart with sets apart", async ({ page }) => {
+  const since = "2026-12-01T08:00:00.000Z";
+  const ticket = { project: "dash", since, title: "Make it go" };
+  const wait = { ...ticket, until: UNTIL, title: null, ticket: null, run_kind: "plan" };
+  const items = [
+    {
+      ...ticket,
+      id: "elevation:dash:DASH-1",
+      kind: "elevation",
+      ticket: "DASH-1",
+      rank: 1,
+      elevation: { sets: [], marks: [], refusal: null },
+    },
+    {
+      id: "accounts_exhausted",
+      kind: "accounts_exhausted",
+      project: null,
+      ticket: null,
+      title: null,
+      until: UNTIL,
+      since,
+      rank: 2,
+      waiting: [{ ...wait, run: "r_9", handoff: true }],
+    },
+    {
+      ...ticket,
+      id: "agent_stopped:r_3",
+      kind: "agent_stopped",
+      ticket: "DASH-3",
+      rank: 3,
+      run: "r_3",
+      run_kind: "implement",
+      state_category: "active",
+      restart_sets: ["mail"],
+    },
+  ];
+  await page.route("**/v1/inbox", (route) => route.fulfill({ json: { items } }));
+  const posts: string[] = [];
+  await page.route("**/v1/runs/**", (route) => {
+    posts.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ json: { run: { id: "r_next", node: "self" }, previous: null } });
+  });
+  await signIn(page);
+  await page.getByTestId("toasts").evaluate((stack: HTMLElement) => {
+    stack.style.display = "none";
+  });
+  const lines = page.getByTestId("inbox").locator(":scope > li");
+  await expect(lines).toHaveCount(3);
+  await expect(page.getByTestId("elevation")).toHaveCount(1);
+  await expect(lines.nth(0).getByTestId("elevation")).toBeVisible();
+  await expect(lines.nth(1).getByTestId("accounts-waiting")).toContainText("Earliest reset:");
+  await expectNoSidewaysScroll(page);
+
+  await lines.nth(2).getByRole("button", { name: "Restart" }).click();
+  const question = page.getByRole("alertdialog");
+  await expect(question).toHaveCount(1);
+  await expect(question).toContainText("This approves mail again for the new run.");
+  expect(posts).toEqual([]);
+  await question.getByRole("button", { name: "Restart" }).click();
+  await expect.poll(() => posts).toEqual(["/v1/runs/r_3/restart"]);
+});
+
 test("the Runs tab shows each run's account, model, tier and hand-offs", async ({
   page,
   request,
@@ -214,6 +276,13 @@ test("the Runs tab shows each run's account, model, tier and hand-offs", async (
         effort: "high",
         tier: "strong",
         handed_off_to: "r_next",
+        // Its permission sets (§7.12) stand next to its account.
+        permissions: {
+          sets: ["mail"],
+          pre_approved: [],
+          enforced: true,
+          elevation: { sets: ["mail"], how: "approval" },
+        },
       },
       { ...run, id: "r_next", account: "personal", handed_off_from: run?.id },
       { ...run, id: "r_review", kind: "review", handoff_wait: { until: UNTIL } },
@@ -230,6 +299,8 @@ test("the Runs tab shows each run's account, model, tier and hand-offs", async (
     /^handed off from company/,
     "handed off to personal (run r_next)",
   ]);
+  const both = page.locator(".runs li", { hasText: "tier strong" });
+  await expect(both.locator(".run-sets")).toHaveText("sets: mail (approved by you)");
   // A review run whose hand-off waits can be cancelled here only (§3.1).
   const review = page.locator(".runs li", { hasText: "waiting for an account" });
   await expect(review.locator(".run-actions button")).toHaveText(["Cancel run"]);

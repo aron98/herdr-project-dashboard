@@ -385,6 +385,10 @@ describe("runs tab", () => {
       "waiting for an account until 2026-12-01 15:00",
     ]);
     expect(waiting(null)).toEqual(["waiting for its hand-off to start"]);
+    // One refused for its permission sets doesn't wait any more (§7.12).
+    expect(runText({ ...old, handed_off_to: undefined, handoff_refused: "no sandbox" })).toEqual(
+      expect.objectContaining({ handoffs: ["its hand-off was refused: no sandbox"] }),
+    );
   });
 
   test("a run's line: profile, node, state, start and end", () => {

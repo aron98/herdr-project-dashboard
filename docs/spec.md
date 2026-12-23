@@ -373,8 +373,9 @@ Tabs:
    and its `cleanup` effect removes the ticket's worktrees.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
    and end time; with an account pool, its account, model and tier, the
-   run it was handed off from or to, and "waiting for an account until
-   <time>" on a stopped run whose hand-off waits, §7.11) with a button to
+   run it was handed off from or to, "waiting for an account until
+   <time>" on a stopped run whose hand-off waits, §7.11, and why a
+   hand-off was refused, §7.12) with a button to
    focus or peek the terminal. The ticket's
    latest implementation run (§7.8) offers Restart, Take over and Cancel run
    while the ticket is in an `active` state, and only Cancel run otherwise,
