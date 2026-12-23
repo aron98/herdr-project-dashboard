@@ -69,7 +69,8 @@ board doctor                             # what's wrong, one line each
    starts the engine (`board engine install` for another machine) and
    writes `client.toml`; with tunnels, it also keeps one from this computer
    to the engine (a systemd user unit or a launchd agent, with a key that
-   may only reach the engine's port).
+   may only reach the engine's port). To open the web board from your phone
+   too, see [the web board on your tailnet](#the-web-board-on-your-tailnet).
 2. **`board nodes add <name>`** once per worker: with `--ssh <target>` for a
    worker the control node reaches, with `--tunnel` for one it can't (run it
    on the worker, or add `--ssh` to do it from here). On the worker it puts
@@ -87,6 +88,44 @@ board doctor                             # what's wrong, one line each
 
 `--yes` makes every change without asking (for scripts); every command takes
 `--help`.
+
+### The web board on your tailnet
+
+With [Tailscale](https://tailscale.com) there are two ways to open the web
+board from your other devices:
+
+- **The engine on the Tailscale address** (`board setup --reach tailscale`):
+  every worker is on the tailnet and reaches the engine there, without
+  tunnels. The board is at `http://<tailscale-ip>:7317`.
+- **`tailscale serve` in front of the engine** (`board setup
+  --tailscale-serve`): the engine stays on `127.0.0.1` and workers keep their
+  SSH tunnels, so they needn't be on the tailnet. The board is at
+  `https://<machine>.<tailnet>.ts.net`, with a real certificate.
+
+To add `tailscale serve` to an engine that is already set up, run the same
+command for it; it changes nothing else:
+
+```sh
+board setup --engine homelab --tailscale-serve   # or --engine here
+board doctor                                     # the address answers and leads to this engine
+```
+
+It needs Tailscale signed in on the engine's machine, and MagicDNS and HTTPS
+certificates turned on for the tailnet (the DNS page of Tailscale's admin
+console). If that user may not change Tailscale's settings, run `sudo
+tailscale set --operator=$USER` there once. A port that already serves
+something else is left alone; to use another one, put `web_url =
+"https://<machine>.<tailnet>.ts.net:8443"` at the top of the engine's
+`config.toml` and run the command again.
+
+**Everyone your tailnet lets reach that machine can open the sign-in page.**
+Signing in still takes the human token; the tailnet's access rules narrow who
+gets that far. Never put the board behind Tailscale Funnel, which is the
+public internet.
+
+To turn it off, on the engine's machine: `tailscale serve --https=443 off`,
+remove `web_url` from `~/.config/herdr-board/config.toml`, and restart the
+engine.
 
 ### By hand
 
