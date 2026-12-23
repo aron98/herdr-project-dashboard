@@ -6,7 +6,7 @@
  * the mods (bundled into their `lib/`), the web board and the CLI share it.
  */
 import type { InboxKind } from "../model/inbox.ts";
-import type { Run, RunKind } from "../model/run.ts";
+import type { ListedRun, Run, RunKind } from "../model/run.ts";
 import type { StateCategory } from "../model/workflow.ts";
 
 export const RUN_ACTIONS = ["restart", "take-over", "cancel"] as const;
@@ -130,15 +130,22 @@ export interface RunTabOffer {
  * if it can't be loaded, the line says why, and only Cancel run, which
  * doesn't depend on the state, is offered.
  *
+ * A review run whose hand-off waits offers Cancel run whatever the ticket's
+ * state (§3.1, §7.11): no inbox item stands for it.
+ *
  * @param ticketActive Whether the ticket's state is `active`; null until the workflow is loaded.
  * @param workflowProblem Why the workflow couldn't be loaded, if it couldn't.
  */
 export function runTabOffer(
-  run: Pick<Run, "id" | "state" | "terminal">,
+  run: Pick<ListedRun, "id" | "state" | "terminal"> &
+    Partial<Pick<ListedRun, "kind" | "handoff_wait">>,
   latest: Pick<Run, "id"> | undefined,
   ticketActive: boolean | null,
   workflowProblem: string | null = null,
 ): RunTabOffer {
+  if (run.kind === "review" && run.handoff_wait !== undefined) {
+    return { actions: ["cancel"], note: null, error: false };
+  }
   if (ticketActive !== null) {
     return { actions: runTabActions(run, latest, ticketActive), note: null, error: false };
   }
@@ -161,6 +168,7 @@ export const RUN_ACTION_REFUSALS: Readonly<Record<string, string>> = Object.free
   cannot_take_over: "it can't be taken over",
   at_capacity: "there is no room for another agent now",
   not_latest: "it is no longer the ticket's latest run",
+  accounts_exhausted: "no account of the pool is available yet",
   not_cancellable: "the run is already over",
   run_starting: "the run is still starting; try again in a moment",
   no_target: "the workflow has no state to take it back to",

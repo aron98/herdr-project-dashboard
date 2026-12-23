@@ -318,6 +318,33 @@ describe("runs tab", () => {
     ended_at: null,
   };
 
+  test("with an account pool: the account, model and tier, and its hand-offs (§7.11)", () => {
+    const old = {
+      ...run,
+      id: "r_old",
+      state: "stopped" as const,
+      account: "company",
+      model: "claude-opus-5-5",
+      effort: "high",
+      tier: "strong" as const,
+      handed_off_to: "r_new",
+    };
+    const next = { ...run, id: "r_new", account: "personal", handed_off_from: "r_old" };
+    expect(runText(old, [old, next])).toMatchObject({
+      account: "company · claude-opus-5-5, high effort · tier strong",
+      handoffs: ["handed off to personal (run r_new)"],
+    });
+    expect(runText(next, [old, next])).toMatchObject({
+      account: "personal",
+      handoffs: ["handed off from company (run r_old)"],
+    });
+    const waiting = (until: string | null) => runText({ ...run, handoff_wait: { until } }).handoffs;
+    expect(waiting("2026-12-01T15:00:00")).toEqual([
+      "waiting for an account until 2026-12-01 15:00",
+    ]);
+    expect(waiting(null)).toEqual(["waiting for its hand-off to start"]);
+  });
+
   test("a run's line: profile, node, state, start and end", () => {
     expect(runText(run)).toEqual({
       glyph: "●",
@@ -326,6 +353,8 @@ describe("runs tab", () => {
       state: "working",
       when: "2026-12-01 09:00",
       note: "",
+      account: "",
+      handoffs: [],
     });
     const ended = {
       ...run,

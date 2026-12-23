@@ -5847,8 +5847,9 @@ with the author `human`:
 - `GET /v1/settings/schema` answers `{ settings }`, one entry per setting
   of §12.1 and §12.2: `{ setting, file, type, values?, default, takes_effect,
   editable, why_not?, elevated }`, `file` being `global`, `project` or
-  `both`, `setting` its dotted path with `<name>` for a node or profile
-  (`nodes.<name>.roles`), and `why_not` the reason a setting stays in files.
+  `both`, `setting` its dotted path with `<name>` for a node, profile,
+  account or a tier's provider (`nodes.<name>.roles`,
+  `tiers.light.<name>.model`), and `why_not` the reason a setting stays in files.
   The views build their forms from it, so a setting the engine gains shows
   up in them.
 - `POST /v1/nodes/check` (human token only) takes no body, checks every
@@ -5991,7 +5992,10 @@ with the author `human`:
   deleted: true }`; the tickets it created stay. A new or changed schedule
   starts from the time of the write (§10).
 - `GET /v1/tickets/:key/runs` answers `{ runs }`, the ticket's runs in the
-  order they started; an unknown ticket is a 404.
+  order they started; an unknown ticket is a 404. A run that stopped at a
+  usage limit and whose hand-off waits (§7.11) has `handoff_wait: { until }`:
+  the time an account that fits is available again, as the dispatcher last
+  found it, or `null` when the hand-off isn't waiting for an account.
 - The run actions (§7.8), human token only, take no body. `restart` answers
   `{ run, previous }`: the new run, which may already have `failed` (with
   `error`, as from the dispatcher), and the replaced one. `cancel` answers

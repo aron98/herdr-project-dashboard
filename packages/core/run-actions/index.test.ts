@@ -246,3 +246,25 @@ describe("runActionFailed", () => {
     );
   });
 });
+
+describe("runTabOffer: a review run whose hand-off waits (§7.11)", () => {
+  const waiting = {
+    id: "r_review",
+    kind: "review",
+    state: "stopped",
+    terminal: null,
+    handoff_wait: { until: null },
+  } as const;
+  const latest = { id: "r_1" };
+
+  test("offers Cancel run, whatever the ticket's state or while the workflow loads", () => {
+    for (const active of [true, false, null]) {
+      expect(runTabOffer(waiting, latest, active).actions).toEqual(["cancel"]);
+    }
+  });
+
+  test("a stopped review run that doesn't wait offers nothing", () => {
+    const { handoff_wait: _, ...over } = waiting;
+    expect(runTabOffer(over, latest, true).actions).toEqual([]);
+  });
+});

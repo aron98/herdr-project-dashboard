@@ -39,6 +39,10 @@ Mods can't import from outside their folder at run time, so every mod folder
   on a run (§7.8) from `packages/core/run-actions`: which actions an item
   offers, the question asked first, and what the engine's answer or refusal
   says. The ticket dialog gets the same rules in `lib/ticket-dialog.js`.
+- `lib/account-views.js` (`board-pulse`, `board-inbox` and
+  `board-settings`): how the account pool (§7.11) reads, from
+  `packages/core/accounts/views.ts`: the pulse's Accounts row, the Accounts
+  page's lines and what an `accounts_exhausted` item lists.
 - `lib/ticket-dialog.js` (only `board-ticket`): the ticket dialog's and the
   draft view's rules from `packages/core/ticket-dialog` (the form and the
   change an edit makes, the engine's problems, the dependency graph, review

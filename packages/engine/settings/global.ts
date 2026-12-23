@@ -151,6 +151,7 @@ export class GlobalSettings {
     await removeTempFilesOf(await linkTarget(settings.file));
     settings.text = await readOptional(settings.file);
     settings.config = options.running;
+    await dropRemovedMarks(options.store, options.running);
     await options.store.writeConfigCopy(settings.text, "manual");
     if (options.watch ?? true) {
       settings.watcher = new FolderWatcher({
@@ -356,6 +357,7 @@ export class GlobalSettings {
     const { store, topology, nodes } = this.options;
     const applied = this.withRunning(config);
     store.setGlobal(applied);
+    await dropRemovedMarks(store, applied);
     this.options.onApplied?.();
     const checking = topology.replace(applied);
     if (nodes && checking.length > 0) nodes.recheck(checking).catch(this.onError);
@@ -412,6 +414,11 @@ export class GlobalSettings {
     this.queue = run.catch(() => {});
     return run;
   }
+}
+
+/** A removed account's usage-limit mark goes with it; the others' are kept (§12.5). */
+async function dropRemovedMarks(store: Store, config: GlobalConfig): Promise<void> {
+  await store.accounts?.keepOnly(new Set(Object.keys(config.accounts ?? {})));
 }
 
 /**

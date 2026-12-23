@@ -153,3 +153,17 @@ export const RunSchema = z
     }
   });
 export type Run = z.infer<typeof RunSchema>;
+
+/**
+ * A run as `GET /v1/tickets/:key/runs` lists it (§13.3): with
+ * `handoff_wait` while it stopped at a usage limit and its hand-off waits
+ * (§7.11).
+ */
+export type ListedRun = Run & {
+  /**
+   * `until`: when an account that fits is available again; `null` when the
+   * hand-off isn't waiting for an account (it starts with the dispatcher's
+   * next pass, or something else holds it back, such as its node).
+   */
+  handoff_wait?: { until: string | null } | undefined;
+};

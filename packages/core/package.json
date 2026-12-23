@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./index.ts",
+    "./account-views": "./accounts/views.ts",
     "./contract": "./contract/index.ts",
     "./run-actions": "./run-actions/index.ts",
     "./settings-editor": "./settings/edit.ts",

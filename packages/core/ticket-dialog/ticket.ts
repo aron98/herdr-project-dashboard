@@ -9,7 +9,7 @@
  * filter) stays in `mods/board-ticket/ticket.js`.
  */
 import type { Decision, DecisionKind, Finding, Review, Severity } from "../model/review.ts";
-import type { Run, RunKind, RunState } from "../model/run.ts";
+import type { ListedRun, Run, RunKind, RunState } from "../model/run.ts";
 import type { Ticket } from "../model/ticket.ts";
 import {
   AGENT_POLICIES,
@@ -624,13 +624,53 @@ export interface RunLine {
   state: string;
   when: string;
   note: string;
+  /** With an account pool, the account, model and tier (§7.11); else empty. */
+  account: string;
+  /** Its hand-offs, and one that waits (§7.11); empty when there are none. */
+  handoffs: string[];
+}
+
+/** `company · claude-opus-5-5, high effort · tier strong`; empty for a run without an account. */
+function accountText(run: Run): string {
+  if (run.account === undefined) return "";
+  const parts = [run.account];
+  if (run.model !== undefined) {
+    parts.push(run.effort === undefined ? run.model : `${run.model}, ${run.effort} effort`);
+  }
+  if (run.tier !== undefined) parts.push(`tier ${run.tier}`);
+  return parts.join(" · ");
+}
+
+/** The lines on a run's hand-offs (§7.11). `runs` are the ticket's, to name the other's account. */
+function handoffTexts(run: ListedRun, runs: readonly Run[]): string[] {
+  const other = (id: string) => {
+    const account = runs.find((r) => r.id === id)?.account;
+    return account === undefined ? `run ${id}` : `${account} (run ${id})`;
+  };
+  const lines: string[] = [];
+  if (run.handed_off_from !== undefined) {
+    lines.push(`handed off from ${other(run.handed_off_from)}`);
+  }
+  if (run.handed_off_to !== undefined) lines.push(`handed off to ${other(run.handed_off_to)}`);
+  if (run.handoff_wait !== undefined) {
+    const { until } = run.handoff_wait;
+    lines.push(
+      until === null
+        ? "waiting for its hand-off to start"
+        : `waiting for an account until ${shortTime(until)}`,
+    );
+  }
+  return lines;
 }
 
 /**
  * One line of the Runs tab (§3.1): profile, node, state, start and end
- * time, and what the run said or why it failed.
+ * time, what the run said or why it failed, and with an account pool its
+ * account, model, tier and hand-offs.
+ *
+ * @param runs The ticket's runs, to name the accounts of its hand-offs.
  */
-export function runText(run: Run): RunLine {
+export function runText(run: ListedRun, runs: readonly Run[] = []): RunLine {
   const started = shortTime(run.started_at);
   const ended = run.ended_at === null ? "" : shortTime(run.ended_at);
   // The end on the same day shows only its time.
@@ -642,6 +682,8 @@ export function runText(run: Run): RunLine {
     state: run.state,
     when: end === "" ? started : `${started} – ${end}`,
     note: run.error ?? run.summary ?? "",
+    account: accountText(run),
+    handoffs: handoffTexts(run, runs),
   };
 }
 
@@ -651,7 +693,7 @@ export function runText(run: Run): RunLine {
  *
  * @param answer `GET /v1/tickets/:key/runs`
  */
-export function runsNewestFirst(answer: unknown): Run[] {
+export function runsNewestFirst(answer: unknown): ListedRun[] {
   const runs = (answer as { runs?: unknown } | null | undefined)?.runs;
-  return Array.isArray(runs) ? ([...runs].reverse() as Run[]) : [];
+  return Array.isArray(runs) ? ([...runs].reverse() as ListedRun[]) : [];
 }
