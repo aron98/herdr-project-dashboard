@@ -197,7 +197,8 @@ export interface FieldChange {
  * - `take`: the issue's value goes to the ticket;
  * - `restore`: the issue gets its side of the base back;
  * - `conflict`: it waits for the person.
- * `refused` says that someone else's change is put back by it.
+ * `refused` says that someone else's change is put back by it: with `take`,
+ * the ticket takes the value put back, the one the person was shown.
  */
 export interface FieldDecision {
   action: "none" | "agree" | "push" | "take" | "restore" | "conflict";
@@ -212,9 +213,9 @@ export function decideField(change: FieldChange): FieldDecision {
   const refused = github && by.who === "other";
   if (waiting) {
     if (choice === "board") return as("push", refused);
-    // Someone else's value isn't the one the person chose: theirs goes first.
-    if (refused) return as("restore", true);
-    return choice === "github" ? as("take") : as("none");
+    // Someone else's value isn't the one the person chose: the earlier one is.
+    if (choice === "github") return as("take", refused);
+    return refused ? as("restore", true) : as("none");
   }
   if (refused) return as(board ? "push" : "restore", true);
   // The board's own write that its base missed (a stop in between).
@@ -230,6 +231,8 @@ export interface SetMerge<T> {
   remove: T[];
   /** What the issue's set is to be. */
   issue: T[];
+  /** The issue's side with the person's changes alone: neither the board's nor those put back. */
+  agreed: T[];
   /** Changes by anyone else, put back. */
   refused: { item: T; added: boolean; login: string | null }[];
 }
@@ -247,7 +250,7 @@ export function mergeSet<T>(input: {
   exportOnly: boolean;
 }): SetMerge<T> {
   const { boardWas, board, githubWas, github } = input;
-  const result: SetMerge<T> = { add: [], remove: [], issue: [], refused: [] };
+  const result: SetMerge<T> = { add: [], remove: [], issue: [], agreed: [], refused: [] };
   const issue = new Set(githubWas);
   for (const item of github) {
     if (githubWas.includes(item)) continue;
@@ -269,6 +272,7 @@ export function mergeSet<T>(input: {
       result.refused.push({ item, added: false, login: by.login });
     }
   }
+  result.agreed = [...issue];
   for (const item of board) if (!boardWas.includes(item)) issue.add(item);
   for (const item of boardWas) if (!board.includes(item)) issue.delete(item);
   result.issue = [...issue];

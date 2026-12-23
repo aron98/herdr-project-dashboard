@@ -56,8 +56,12 @@ describe("what a field's changes lead to (§14.5)", () => {
     expect(decide({ waiting: true, same: true }).action).toBe("agree");
     expect(decide({ waiting: true, choice: "board" }).action).toBe("push");
     expect(decide({ waiting: true, choice: "github" }).action).toBe("take");
-    // Taking a value someone else wrote meanwhile isn't what was chosen.
+    // A value someone else wrote meanwhile isn't what was chosen: the earlier one is taken.
     expect(decide({ waiting: true, choice: "github", github: true, by: other })).toEqual({
+      action: "take",
+      refused: true,
+    });
+    expect(decide({ waiting: true, github: true, by: other })).toEqual({
       action: "restore",
       refused: true,
     });
@@ -111,6 +115,7 @@ describe("labels as a set (§14.5)", () => {
       exportOnly: false,
     });
     expect(merge.issue.sort()).toEqual(["a", "left", "new"]);
+    expect(merge.agreed.sort()).toEqual(["a", "left"]);
     expect(merge.add).toEqual([]);
     expect(merge.remove).toEqual([]);
     expect(merge.refused).toEqual([
