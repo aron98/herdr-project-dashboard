@@ -33,7 +33,9 @@ import { Topology } from "../nodes/topology.ts";
 import type { ExecResult } from "../runtime/types.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { board } from "../views/board.ts";
 import { inboxItems } from "../views/inbox.ts";
+import { ticketDetail } from "../views/tickets.ts";
 import { GitHubAppService } from "./github/credentials.ts";
 import { patchLines } from "./github/pulls.ts";
 import { PUSH_TOKEN_ENV } from "./github/push.ts";
@@ -65,10 +67,16 @@ let server: EngineServer | undefined;
 /** The App's pushes as the node ran them. */
 let pushes: { argv: string[]; env: Record<string, string> | undefined }[];
 let personToken: string | undefined;
+/** How often the query of single checks was refused (see `checksRefused`). */
+let checksAsked = 0;
 /** While set, GitHub answers every request about the repository with its rate limit (429). */
 let limited: boolean;
 /** While set, GitHub answers GraphQL with its `RATE_LIMITED` error (200), the budget reset then. */
 let graphqlLimited: Date | undefined;
+/** While set, GitHub answers the query of a pull request's single checks with this status. */
+let checksRefused: 429 | 502 | undefined;
+/** Runs once, while a poll waits for GitHub's answer about the next pull request's single checks. */
+let duringChecks: (() => Promise<void>) | undefined;
 /** Sees each request to GitHub's API first; its answer, if any, is given instead of the fake's. */
 let intercept: ((method: string, path: string) => Response | undefined) | undefined;
 
@@ -214,6 +222,21 @@ async function openStore(
         return new Response(JSON.stringify({ message: "secondary rate limit" }), {
           status: 429,
           headers: { "Content-Type": "application/json", "Retry-After": "120" },
+        });
+      }
+      if (duringChecks !== undefined && String(init?.body).includes("BoardPullRequestChecks")) {
+        const act = duringChecks;
+        duringChecks = undefined;
+        // What GitHub answers is what it had when asked.
+        const answer = await github.fetch(input, init);
+        await act();
+        return answer;
+      }
+      if (checksRefused !== undefined && String(init?.body).includes("BoardPullRequestChecks")) {
+        checksAsked += 1;
+        return new Response(JSON.stringify({ message: "refused" }), {
+          status: checksRefused,
+          headers: checksRefused === 429 ? { "Retry-After": "120" } : {},
         });
       }
       if (graphqlLimited !== undefined && url.pathname === "/graphql") {
@@ -362,6 +385,8 @@ beforeEach(async () => {
   personToken = undefined;
   limited = false;
   graphqlLimited = undefined;
+  checksRefused = undefined;
+  duringChecks = undefined;
   intercept = undefined;
   root = await realpath(await tempDir());
   home = join(root, "home");
@@ -1049,6 +1074,506 @@ describe("rework from the forge (§8.5)", () => {
     );
   });
 
+  test("the ticket and its card show the pull request, its checks and merge state (§3.1, §13.3)", async () => {
+    await openStore("refined");
+    await toMerging();
+    if (!server) await serve();
+    const read = async (path: string) => {
+      const response = await fetch(new URL(path, server?.url), {
+        headers: { Authorization: `Bearer ${TOKEN}` },
+      });
+      return (await response.json()) as Record<string, unknown>;
+    };
+    const card = async () => {
+      const board = (await read("/v1/projects/dash/board")) as {
+        lanes: { cells: Record<string, { key: string; pr: unknown }[]> }[];
+      };
+      return board.lanes
+        .flatMap((l) => Object.values(l.cells).flat())
+        .find((c) => c.key === "DASH-1")?.pr;
+    };
+
+    github.setCheckRuns(REPO, 1, [
+      { name: "test", required: true, conclusion: null, url: "https://ci.example/test" },
+      { name: "lint", required: true, conclusion: "SUCCESS" },
+      { name: "coverage", required: false, conclusion: "FAILURE" },
+    ]);
+    tick();
+    await follower.pollNow();
+    const url = "https://github.com/example/dash/pull/1";
+    expect((await read("/v1/tickets/DASH-1")).pr).toEqual({
+      forge: "github",
+      repo: REPO,
+      number: 1,
+      url,
+      state: "ready",
+      auto_merge: true,
+      head: pull().head_sha,
+      checks: [
+        { name: "test", required: true, state: "pending", url: "https://ci.example/test" },
+        { name: "lint", required: true, state: "passing", url: null },
+        { name: "coverage", required: false, state: "failing", url: null },
+      ],
+      merge: "blocked",
+      blocked_reason: "required checks pending: test",
+      polled_at: clock.toISOString(),
+      error: null,
+    });
+    expect(await card()).toEqual({
+      number: 1,
+      url,
+      state: "ready",
+      checks: "failing",
+      merge: "blocked",
+    });
+
+    // The next poll reads the checks again.
+    github.setCheckRuns(REPO, 1, [
+      { name: "test", required: true, conclusion: "SUCCESS", url: "https://ci.example/test" },
+      { name: "lint", required: true, conclusion: "SUCCESS" },
+      { name: "slow", required: false, conclusion: null },
+    ]);
+    tick();
+    await follower.pollNow();
+    const detail = (await read("/v1/tickets/DASH-1")).pr as { checks: { state: string }[] };
+    expect(detail.checks.map((c) => c.state)).toEqual(["passing", "passing", "pending"]);
+    expect(await card()).toMatchObject({ checks: "pending" });
+
+    // Merged: the card says so, and the ticket is done.
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "SUCCESS" }]);
+    tick();
+    await follower.pollNow();
+    expect(ticket().status).toBe("done");
+    expect(await card()).toMatchObject({ state: "merged", checks: "passing" });
+  });
+
+  const shown = () => ticketDetail(store, project(), ticket()).pr;
+  const shownOnCard = () =>
+    board(store, project(), clock)
+      .lanes.flatMap((l) => Object.values(l.cells).flat())
+      .find((c) => c.key === "DASH-1")?.pr;
+
+  test("a draft GitHub reports BLOCKED isn't blocked, nor one that waits for Approve (§8.5)", async () => {
+    personToken = "person";
+    await writeFile(join(root, "person-token"), "person\n", { mode: 0o600 });
+    github.personToken("person", "someone");
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    pull().needs_approval = true;
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "SUCCESS" }]);
+    for (const state of ["BLOCKED", "DRAFT", "CLEAN"] as const) {
+      github.draftMergeState = state;
+      tick();
+      await follower.pollNow();
+      expect(record()).toMatchObject({ draft: true, merge_state: state });
+      expect(shown()).toMatchObject({ state: "draft", merge: "draft", blocked_reason: null });
+      expect(shownOnCard()).toMatchObject({ state: "draft", checks: "passing", merge: "draft" });
+    }
+
+    // Human review: ready, and the approval is the one Approve posts.
+    await review("pass");
+    await follower.pass();
+    expect(ticket().status).toBe("human_review");
+    expect(shown()).toMatchObject({ state: "ready", merge: "unknown" });
+    tick();
+    await follower.pollNow();
+    expect(record()).toMatchObject({ draft: false, merge_state: "BLOCKED" });
+    expect(shown()).toMatchObject({
+      merge: "waiting",
+      blocked_reason: "waits for your decision: Approve posts your approval on it",
+    });
+    expect(shownOnCard()).toMatchObject({ merge: "waiting" });
+
+    // Approved while a check runs again: what was read before no longer holds.
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: null }]);
+    await decide("approve");
+    expect(ticket().status).toBe("merging");
+    expect(shown()).toMatchObject({ merge: "unknown", blocked_reason: null });
+    // Another approval still missing once it integrates is something the board can't do.
+    pull().needs_approval = true;
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "SUCCESS" }]);
+    tick();
+    await follower.pollNow();
+    expect(shown()?.merge).toBe("blocked");
+    expect(shown()?.blocked_reason).toStartWith("waits for something the board can't do");
+    expect(items()).toEqual(["pr_blocked"]);
+  });
+
+  test("checks of an earlier head are never shown for a new one", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "FAILURE" }]);
+    tick();
+    await follower.pollNow();
+    const first = pull().head_sha;
+    expect(shown()).toMatchObject({ head: first, checks: [{ name: "test", state: "failing" }] });
+
+    // A second submission; before a poll, nothing of the first head's shows.
+    await implement("feature.txt", "hello again\n");
+    await follower.pass();
+    const second = git("rev-parse", "refs/heads/board/DASH-1");
+    expect(second).not.toBe(first);
+    expect(shown()).toMatchObject({ head: second, checks: null });
+    expect(shownOnCard()?.checks).toBeNull();
+
+    // Its checks run, but can't be read one by one.
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: null }]);
+    checksRefused = 502;
+    tick();
+    await follower.pollNow();
+    expect(record()).toMatchObject({ head: second, polled_head: second, checks: "PENDING" });
+    expect(record()?.check_runs).toBeUndefined();
+    expect(shown()).toMatchObject({ checks: null, polled_at: clock.toISOString() });
+    expect(shownOnCard()?.checks).toBe("pending");
+
+    checksRefused = undefined;
+    tick();
+    await follower.pollNow();
+    expect(shown()?.checks).toMatchObject([{ name: "test", state: "pending" }]);
+  });
+
+  /** Polls a minute later, and gives the single checks as the ticket shows them. */
+  async function polledChecks(): Promise<Record<string, string> | null> {
+    tick();
+    await follower.pollNow();
+    expect(shown()?.polled_at).toBe(clock.toISOString());
+    const checks = shown()?.checks ?? null;
+    return checks && Object.fromEntries(checks.map((c) => [c.name, c.state]));
+  }
+
+  const RED = { name: "coverage", required: false, conclusion: "FAILURE" };
+  const check = (name: string, conclusion: string | null, required = true) => ({
+    name,
+    required,
+    conclusion,
+  });
+
+  test("a check that finishes beside a failed one shows at the next poll (§8.5)", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    expect(ticket().status).toBe("human_review");
+    // GitHub's rollup is FAILURE from the first failed check to the last.
+    github.setCheckRuns(REPO, 1, [RED, check("test", null)]);
+    expect(await polledChecks()).toEqual({ coverage: "failing", test: "pending" });
+    expect(shown()?.blocked_reason).toBe("required checks pending: test");
+
+    github.setCheckRuns(REPO, 1, [RED, check("test", "SUCCESS")]);
+    expect(await polledChecks()).toEqual({ coverage: "failing", test: "passing" });
+    expect(shown()?.blocked_reason).toStartWith("waits for your decision");
+    expect(shownOnCard()).toMatchObject({ checks: "failing", merge: "waiting" });
+
+    github.setCheckRuns(REPO, 1, [RED, check("test", "FAILURE")]);
+    expect(await polledChecks()).toEqual({ coverage: "failing", test: "failing" });
+    expect(shown()?.blocked_reason).toBe("required checks failing: test");
+    expect(record()).toMatchObject({ checks: "FAILURE", blocked: { checks: ["test"] } });
+  });
+
+  test("finished checks that run again, are added or become required, at the same head and rollup", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    github.setCheckRuns(REPO, 1, [RED, check("test", "FAILURE")]);
+    expect(await polledChecks()).toEqual({ coverage: "failing", test: "failing" });
+    const rollup = () => record()?.checks;
+
+    // Run again: pending, then passing.
+    github.setCheckRuns(REPO, 1, [RED, check("test", null)]);
+    expect(await polledChecks()).toEqual({ coverage: "failing", test: "pending" });
+    github.setCheckRuns(REPO, 1, [RED, check("test", "SUCCESS")]);
+    expect(await polledChecks()).toEqual({ coverage: "failing", test: "passing" });
+    // Both run again and finished between two polls, the other way round.
+    github.setCheckRuns(REPO, 1, [check("coverage", "SUCCESS", false), check("test", "FAILURE")]);
+    expect(await polledChecks()).toEqual({ coverage: "passing", test: "failing" });
+    // Added later.
+    github.setCheckRuns(REPO, 1, [RED, check("test", "SUCCESS"), check("scan", null)]);
+    expect(await polledChecks()).toEqual({ coverage: "failing", test: "passing", scan: "pending" });
+    // The base branch's rules now require it.
+    github.setCheckRuns(REPO, 1, [{ ...RED, required: true }, check("test", "SUCCESS")]);
+    await polledChecks();
+    expect(shown()?.checks?.map((c) => c.required)).toEqual([true, true]);
+    expect(record()?.blocked).toMatchObject({ checks: ["coverage"] });
+    expect(rollup()).toBe("FAILURE");
+
+    // Added and finished between two polls, all passing.
+    github.setCheckRuns(REPO, 1, [check("test", "SUCCESS")]);
+    expect(await polledChecks()).toEqual({ test: "passing" });
+    github.setCheckRuns(REPO, 1, [check("test", "SUCCESS"), check("scan", "SUCCESS")]);
+    expect(await polledChecks()).toEqual({ test: "passing", scan: "passing" });
+    expect(rollup()).toBe("SUCCESS");
+  });
+
+  test("the merge state and a conflict follow each poll at the same head", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    github.setCheckRuns(REPO, 1, [check("test", "FAILURE")]);
+    github.setMergeable(REPO, 1, "CONFLICTING");
+    await polledChecks();
+    expect(shown()?.merge).toBe("conflict");
+    expect(record()?.blocked).toMatchObject({ reason: "conflict" });
+
+    // Resolved by a change of the base, while the single checks can't be read.
+    github.setMergeable(REPO, 1, "MERGEABLE");
+    checksRefused = 502;
+    expect(await polledChecks()).toBeNull();
+    expect(shown()?.merge).toBe("draft");
+    expect(record()?.blocked).toBeNull();
+    checksRefused = undefined;
+    await polledChecks();
+    expect(record()?.blocked).toMatchObject({ reason: "checks", checks: ["test"] });
+  });
+
+  test("checks not read for the rate budget aren't shown as the last poll's (§8.5)", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    github.setCheckRuns(REPO, 1, [check("test", null), check("lint", "SUCCESS")]);
+    expect(await polledChecks()).toEqual({ test: "pending", lint: "passing" });
+
+    // Under 10 %, a pending pull request's checks aren't read: lint may run again by now.
+    github.budget.remaining = 400;
+    github.setCheckRuns(REPO, 1, [check("test", null), check("lint", null)]);
+    expect(await polledChecks()).toBeNull();
+    expect(record()?.check_runs).toBeUndefined();
+    expect(shown()).toMatchObject({
+      merge: "blocked",
+      blocked_reason: "checks pending; which ones hasn't been read yet",
+    });
+    expect(shownOnCard()?.checks).toBe("pending");
+
+    // With the budget back, they are.
+    github.budget.remaining = 5000;
+    tick(3_600_000);
+    expect(await polledChecks()).toEqual({ test: "pending", lint: "pending" });
+  });
+
+  /** DASH-2 with a pull request of its own, beside DASH-1's. */
+  async function second(): Promise<void> {
+    await store.createTicket("dash", (key) => ({ ...ticket(), key }), "human");
+    const other = { ...pull(), number: 2, node_id: "PR_2", head: "board/DASH-2" };
+    github.pulls.get(REPO)?.push(other);
+    await store.prs.update("dash", "DASH-2", () => ({
+      ...(record() as NonNullable<ReturnType<typeof record>>),
+      number: 2,
+      id: "PR_2",
+      check_runs: undefined,
+    }));
+  }
+
+  test("single checks are read within the rate budget, and not after a refusal (§8.5)", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: null }]);
+    await second();
+    expect(follower.followed()).toHaveLength(2);
+    const reads = async () => {
+      const [pages, asked] = [github.checkPages, checksAsked];
+      await follower.pollNow();
+      return github.checkPages - pages + (checksAsked - asked);
+    };
+    tick();
+    expect(await reads()).toBe(2);
+
+    // The first refusal ends the reads, and nothing is sent until the wait is over.
+    checksRefused = 429;
+    tick();
+    expect(await reads()).toBe(1);
+    checksRefused = undefined;
+    const sent = github.requests.length;
+    tick();
+    await follower.pollNow();
+    expect(github.requests.length).toBe(sent);
+    tick(61_000);
+    expect(await reads()).toBe(2);
+
+    // The poll's own request used the budget up.
+    github.budget.remaining = 1;
+    tick();
+    expect(await reads()).toBe(0);
+    expect(follower.problems()[0]?.message).toContain("rate limit");
+
+    // Under 10 % of it only failing checks are read, for the fix request.
+    github.budget.remaining = 400;
+    tick(3_600_000);
+    expect(await reads()).toBe(0);
+    github.setCheckRuns(REPO, 1, [{ name: "test", required: true, conclusion: "FAILURE" }]);
+    tick(3_600_000);
+    expect(await reads()).toBe(1);
+
+    // The first read of single checks used it up: the second isn't sent.
+    github.setCheckRuns(REPO, 2, [{ name: "test", required: true, conclusion: "FAILURE" }]);
+    github.setCheckRuns(REPO, 1, [
+      { name: "test", required: true, conclusion: "FAILURE" },
+      { name: "slow", required: true, conclusion: null },
+    ]);
+    await implement("feature.txt", "hello again\n");
+    await follower.pass();
+    github.budget.remaining = 2;
+    tick(3_600_000);
+    expect(await reads()).toBe(1);
+  });
+
+  describe("what is done to the pull request while a poll reads its checks stays (§8.5)", () => {
+    /** In human review, with `conclusion` for its one required check. */
+    async function inReview(conclusion: string | null): Promise<void> {
+      await openStore("refined");
+      await implement();
+      await follower.pass();
+      await review("pass");
+      await follower.pass();
+      expect(ticket().status).toBe("human_review");
+      github.setCheckRuns(REPO, 1, [check("test", conclusion)]);
+      await serve();
+    }
+
+    /** Polls, with `act` done during the checks query. */
+    async function pollDuring(act: () => Promise<unknown>): Promise<void> {
+      let acted = false;
+      duringChecks = async () => {
+        await act();
+        acted = true;
+      };
+      tick();
+      await follower.pollNow();
+      expect(acted).toBe(true);
+    }
+
+    test("Approve: auto-merge is on in the record, and no reason from before it shows", async () => {
+      await inReview(null);
+      await pollDuring(() => decide("approve"));
+      expect(ticket().status).toBe("merging");
+      expect(pull().auto_merge).not.toBeNull();
+      expect(record()).toMatchObject({ auto_merge: true, state: "open" });
+      expect(record()?.merge_state).toBeUndefined();
+      expect(shown()).toMatchObject({
+        auto_merge: true,
+        merge: "unknown",
+        blocked_reason: null,
+        checks: [{ name: "test", state: "pending" }],
+      });
+      expect(items()).toEqual([]);
+    });
+
+    test("Approve, then Request changes: auto-merge ends off at the forge", async () => {
+      await inReview(null);
+      await pollDuring(() => decide("approve"));
+      expect(pull().auto_merge).not.toBeNull();
+      await decide("changes", "Not yet.");
+      await follower.pass();
+      expect(pull().auto_merge).toBeNull();
+      expect(record()?.auto_merge).toBe(false);
+    });
+
+    test("a push: the new head stays, without the old one's checks", async () => {
+      await inReview("FAILURE");
+      const first = pull().head_sha;
+      await decide("changes", "Louder.");
+      await follower.pass();
+      await pollDuring(async () => {
+        await implement("feature.txt", "hello again\n");
+        await follower.pass();
+      });
+      const second = git("rev-parse", "refs/heads/board/DASH-1");
+      expect(second).not.toBe(first);
+      expect(record()?.head).toBe(second);
+      expect(shown()).toMatchObject({ head: second, checks: null, merge: "unknown" });
+      expect(shownOnCard()?.checks).toBeNull();
+    });
+
+    test("an Approve that merges at once: it stays merged", async () => {
+      await inReview("SUCCESS");
+      await pollDuring(() => decide("approve"));
+      expect(pull().state).toBe("closed");
+      expect(record()?.state).toBe("merged");
+      expect(shown()?.state).toBe("merged");
+      expect(ticket().status).toBe("done");
+      expect(items()).toEqual([]);
+    });
+
+    test("Cancel: it stays closed, by the board", async () => {
+      await inReview(null);
+      await pollDuring(async () => {
+        await decide("cancel", "Not needed.");
+        await follower.pass();
+      });
+      expect(pull().state).toBe("closed");
+      expect(record()).toMatchObject({ state: "closed", closed_by_board: true });
+      expect(ticket().status).toBe("cancelled");
+      expect(items()).toEqual([]);
+    });
+
+    test("Request changes: the board doesn't merge a pull request the poll found ready", async () => {
+      await inReview(null);
+      // The board merges by itself where auto-merge isn't allowed.
+      github.repo(REPO).allow_auto_merge = false;
+      await decide("approve");
+      expect(record()?.merge_when_ready).toBe(true);
+      github.setCheckRuns(REPO, 1, [check("test", "SUCCESS")]);
+      await pollDuring(() => decide("changes", "Not yet."));
+      expect(pull().state).toBe("open");
+      expect(ticket().status).toBe("in_progress");
+      expect(items()).toEqual([]);
+    });
+
+    test("a pull request closed on the forge is followed before the others' checks are read", async () => {
+      await inReview(null);
+      await second();
+      github.setCheckRuns(REPO, 2, [check("test", null)]);
+      const { all } = store.prs;
+      store.prs.all = () => all.call(store.prs).reverse();
+      pull().state = "closed";
+      let before: string[] = [];
+      await pollDuring(async () => {
+        before = items();
+      });
+      expect(before).toContain("pr_closed");
+    });
+
+    test("Approve while the poll reads another pull request's checks", async () => {
+      await inReview(null);
+      // DASH-2's are read first: DASH-1's own come later in the same poll.
+      await second();
+      github.setCheckRuns(REPO, 2, [check("test", null)]);
+      const { all } = store.prs;
+      store.prs.all = () => all.call(store.prs).reverse();
+      expect(follower.followed().map((f) => f.ticket.key)).toEqual(["DASH-2", "DASH-1"]);
+      await pollDuring(() => decide("approve"));
+      expect(pull().auto_merge).not.toBeNull();
+      expect(record()?.auto_merge).toBe(true);
+      expect(items()).toEqual([]);
+    });
+  });
+
+  test("a budget used up between pages of checks waits for its reset (§8.5)", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    github.setCheckRuns(
+      REPO,
+      1,
+      Array.from({ length: 130 }, (_, i) => ({
+        name: `check-${i}`,
+        required: true,
+        conclusion: "FAILURE",
+      })),
+    );
+    github.budget.remaining = 2;
+    github.checkPages = 0;
+    tick();
+    await follower.pollNow();
+    expect(github.checkPages).toBe(1);
+    expect(record()?.check_runs).toBeUndefined();
+    expect(follower.problems()[0]?.message).toContain("rate limit");
+  });
+
   test("a failing check that isn't required starts no fix run", async () => {
     await openStore("refined");
     await toMerging();
@@ -1061,6 +1586,13 @@ describe("rework from the forge (§8.5)", () => {
     expect(ticket().status).toBe("merging");
     expect(fixes()).toEqual([]);
     expect(pull().auto_merge).not.toBeNull();
+
+    // The required one fails after it: the rollup stays, the fix request comes.
+    github.setCheckRuns(REPO, 1, [check("test", "FAILURE"), RED]);
+    tick();
+    await follower.pollNow();
+    expect(fixes().map((f) => f.checks.map((c) => c.name))).toEqual([["test"]]);
+    expect(ticket().status).toBe("in_progress");
   });
 
   test("max_fix_runs stops the loop: human review with pr_blocked, and Approve counts afresh", async () => {

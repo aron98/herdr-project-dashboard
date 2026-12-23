@@ -3,7 +3,8 @@
  * The ticket dialog without the app (spec §3.1 Ticket dialog). Its rules
  * (the tabs, the form's fields and the change an edit makes, the engine's
  * validation problems, the dependency graph, the review rounds and
- * decisions, the runs and their actions, and the history lines) are shared with the web
+ * decisions, the pull request and its fix requests, the runs and their
+ * actions, and the history lines) are shared with the web
  * board's Ticket page, so they live in `packages/core/ticket-dialog` and
  * reach the mod bundled in `lib/ticket-dialog.js`; this module re-exports
  * them. What is about the app only is here: the props, Esc, the Diff
@@ -16,6 +17,7 @@ import { TABS } from "./lib/ticket-dialog.js";
 export {
   asksFirst,
   buildPatch,
+  CHECK_GLYPHS,
   CHOICE_FIELDS,
   CHOICES,
   changesField,
@@ -33,6 +35,7 @@ export {
   fieldText,
   fieldValue,
   findingPlace,
+  fixLines,
   historyPath,
   historyText,
   latestImplementationRun,
@@ -40,6 +43,7 @@ export {
   NODE_GLYPHS,
   pendingEdits,
   problemsAfterEdit,
+  pullRequestView,
   RUN_ACTION_LABELS,
   RUN_COLOURS,
   RUN_GLYPHS,
@@ -68,6 +72,8 @@ export {
 /** @typedef {import("./lib/ticket-dialog.js").DecisionKind} DecisionKind */
 /** @typedef {import("./lib/ticket-dialog.js").Run} Run */
 /** @typedef {import("./lib/ticket-dialog.js").RunAction} RunAction */
+/** @typedef {import("./lib/ticket-dialog.js").PullRequestView} PullRequestView */
+/** @typedef {import("./lib/ticket-dialog.js").FixLine} FixLine */
 
 /**
  * The tab to open on: the `tab` prop when it names one (a toast's `details`,

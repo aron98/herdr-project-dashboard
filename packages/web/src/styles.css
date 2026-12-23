@@ -685,6 +685,10 @@ code {
   --glyph: var(--accent);
 }
 
+.card.state-merging {
+  --glyph: var(--muted);
+}
+
 .card.state-done {
   --glyph: var(--done);
 }
@@ -791,6 +795,25 @@ code {
 .badge.tone-dim {
   color: var(--idle);
   border-style: dashed;
+}
+
+.card {
+  flex-wrap: wrap;
+}
+
+.card-pr {
+  flex-basis: 100%;
+  display: flex;
+  padding: 0 0.4rem 0.3rem;
+  font-size: 0.75rem;
+}
+
+.card-pr-link {
+  text-decoration: none;
+}
+
+.card-pr-link:hover {
+  text-decoration: underline;
 }
 
 .page .card-menu-button {

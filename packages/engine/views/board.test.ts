@@ -110,3 +110,46 @@ describe("node warning", () => {
     expect(c.get("OPS-2")?.node_warning).toBeNull();
   });
 });
+
+describe("merging (⧗, §3.1)", () => {
+  test("a review state that integrates, after done, blocked, working and deferred (D45)", async () => {
+    await ticket("OPS-1", "merging", "");
+    await ticket("OPS-2", "human_review", "");
+    await ticket("OPS-3", "agent_review", "");
+    // Neither open dependencies nor a date ahead count in a review state.
+    await ticket("OPS-4", "merging", "not_before: 2027-01-01\ndepends_on: [OPS-2]\n");
+    await ticket("OPS-5", "merging", "");
+    await ticket("OPS-6", "merging", "");
+    await ticket("OPS-7", "done", "");
+    store = await Store.open({ dataDir: dir, commitInterval: 3_600_000, watch: false });
+    for (const [key, state] of [
+      ["OPS-5", "working"],
+      ["OPS-6", "blocked"],
+    ] as const) {
+      await store.writeRun({
+        id: `r_${key}`,
+        kind: "implement",
+        project: "ops",
+        ticket: key,
+        profile: "implementer",
+        node: "self",
+        terminal: "self/t1",
+        worktree: null,
+        branch: `board/${key}`,
+        state,
+        started_at: "2026-12-01T08:00:00Z",
+        ended_at: null,
+      });
+    }
+    const c = await cards(new Date(MIDNIGHT));
+    expect(Object.fromEntries([...c].map(([key, card]) => [key, card.state]))).toEqual({
+      "OPS-1": "merging",
+      "OPS-2": "review",
+      "OPS-3": "review",
+      "OPS-4": "merging",
+      "OPS-5": "working",
+      "OPS-6": "blocked",
+      "OPS-7": "done",
+    });
+  });
+});

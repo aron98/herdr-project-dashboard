@@ -42,7 +42,8 @@ Mods can't import from outside their folder at run time, so every mod folder
 - `lib/ticket-dialog.js` (only `board-ticket`): the ticket dialog's and the
   draft view's rules from `packages/core/ticket-dialog` (the form and the
   change an edit makes, the engine's problems, the dependency graph, review
-  rounds and decisions, runs and their actions, history, the draft tree and Accept), which the
+  rounds and decisions, the pull request and its fix requests, runs and their
+  actions, history, the draft tree and Accept), which the
   web board's Ticket and Draft pages share. `ticket.js` and `draft.js`
   re-export them next to what is about the app only (props, Esc, the Diff
   command, the live reload's filters).
@@ -73,6 +74,17 @@ export default class Pulse extends View {
   }
 }
 ```
+
+## Rows of virtual lists
+
+The app throws when a row of a virtual list (`v_virtual_list`,
+`h_virtual_list`, `uniform_list`, `list`) registers a handler, and
+`herdr-app check` doesn't notice, as it never draws the rows. Put the handler
+on the list (`on_item_click`) or on an element around it that works out what
+is under the pointer, as `board-view` does for cards and their badges.
+`virtual-lists.test.ts` draws the rows with a stand-in for the app
+(`fake-app.ts`) and fails on such a handler; a mod that starts to use a
+lazy list needs its drawings there.
 
 ## Installing
 
