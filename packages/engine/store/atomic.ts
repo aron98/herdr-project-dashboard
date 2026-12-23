@@ -4,7 +4,7 @@
  * engine after a crash, see either the old file or the new one, never a part.
  */
 import { randomBytes } from "node:crypto";
-import { lstat, open, readdir, readlink, rename, rm, stat } from "node:fs/promises";
+import { copyFile, lstat, open, readdir, readlink, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 /** Suffix of temporary files; a crash can leave them behind, so start-up removes them. */
@@ -128,4 +128,27 @@ export async function fileMode(path: string): Promise<number | undefined> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+/**
+ * Copies `source` to `target` through a temporary file next to it, flushed
+ * to disk, so a copy cut short is never taken for a whole one.
+ */
+export async function copyFileWhole(source: string, target: string): Promise<void> {
+  const dir = dirname(target);
+  const temp = join(dir, `.${basename(target)}.${randomBytes(6).toString("hex")}${TEMP_SUFFIX}`);
+  try {
+    await copyFile(source, temp);
+    const file = await open(temp, "r");
+    try {
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+  await syncDir(dir);
 }
