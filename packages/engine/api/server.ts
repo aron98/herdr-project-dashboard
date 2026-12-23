@@ -74,6 +74,7 @@ import { nodesRoutes } from "./nodes.ts";
 import { permissionRoutes } from "./permissions.ts";
 import { readRoutes } from "./read.ts";
 import { type Caller, type Match, Router } from "./router.ts";
+import { answerForRun } from "./run-answer.ts";
 import { runRoutes } from "./runs.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import {
@@ -276,7 +277,7 @@ export function humanAuth(token: string | HumanAuth): HumanAuth {
  * directly; {@link startServer} uses it. A request carries the human token,
  * the web board's session cookie or, when `runOf` is given, a run token
  * (§13.2), which may only use the routes marked for it, for its own ticket
- * and project. A request with the cookie that changes something must come
+ * and project, and is answered through {@link answerForRun}. A request with the cookie that changes something must come
  * from the engine's own origin. Paths outside `/v1` go to `web`, the web
  * board, which needs no token (§3.4); without it they are 404. After its
  * credential, a request whose `Board-Contract` the engine doesn't serve is
@@ -297,6 +298,7 @@ export function createHandler(
   const own = authRoutes(auth);
   return async (request, keepOpen) => {
     let isWeb = false;
+    let byRun = false;
     try {
       const url = new URL(request.url);
       if (url.pathname !== API_PREFIX && !url.pathname.startsWith(`${API_PREFIX}/`)) {
@@ -316,15 +318,17 @@ export function createHandler(
         );
       }
       const caller = authenticate(request, url, auth, runOf);
+      byRun = caller.type === "run";
       if (!isContractExempt(request.method, url.pathname)) checkRequestContract(request, contract);
       const { handler, params, runToken } = matchRoute(own, router, request.method, url.pathname);
       if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
-      return await handler({ request, url, params, caller, keepOpen });
+      const response = await handler({ request, url, params, caller, keepOpen });
+      return byRun ? await answerForRun(response) : response;
     } catch (error) {
       const known = storeError(error);
-      if (known) return errorResponse(known);
-      if (!(error instanceof ApiError)) onError(error, request);
-      const response = errorResponse(error);
+      if (!known && !(error instanceof ApiError)) onError(error, request);
+      const response = errorResponse(known ?? error);
+      if (byRun) return answerForRun(response);
       return isWeb ? withSecurityHeaders(response) : response;
     }
   };

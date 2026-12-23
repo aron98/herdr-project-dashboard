@@ -2,6 +2,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  type GlobalConfig,
   type InboxItem,
   type Run,
   type SyncRecord,
@@ -12,7 +13,8 @@ import {
 import { appKeyPair, FakeGitHub, type FakeIssue } from "../../../test/fake-github/github.ts";
 import type { FakeComment, IssueEdit, IssueSeed } from "../../../test/fake-github/issues.ts";
 import { DEFAULT_FEED_OPTIONS } from "../api/events.ts";
-import { apiRouter, createHandler } from "../api/server.ts";
+import type { Router } from "../api/router.ts";
+import { type ApiContext, apiRouter, createHandler } from "../api/server.ts";
 import { GitHubAppService } from "../forge/github/credentials.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
@@ -41,6 +43,12 @@ export class SyncHarness {
   intercept: ((method: string, path: string) => Response | undefined) | undefined;
   /** Requests GitHub acts on, but whose answer never comes. */
   loseAnswer: ((method: string, path: string) => boolean) | undefined;
+  /** The machine's settings, and what else the API gets; set before {@link setUp}. */
+  global: GlobalConfig | undefined;
+  api: Partial<ApiContext> = {};
+  router!: Router;
+  /** What comes instead of a lost answer: nothing, a 502, or a success that can't be read. */
+  lostAs: "lost" | "502" | "unreadable" = "lost";
   private handle!: ReturnType<typeof createHandler>;
 
   private constructor(readonly dir: string) {
@@ -96,7 +104,11 @@ export class SyncHarness {
 
   /** Opens the data folder, as an engine start does. */
   async open(options: Partial<SyncServiceOptions> = {}): Promise<void> {
-    this.store = await Store.open({ dataDir: join(this.dir, "data"), watch: false });
+    this.store = await Store.open({
+      dataDir: join(this.dir, "data"),
+      watch: false,
+      ...(this.global ? { global: this.global } : {}),
+    });
     this.app = new GitHubAppService({
       config: () => ({ app_id: 42, private_key_file: join(this.dir, "github-app.pem") }),
       home: this.dir,
@@ -107,6 +119,8 @@ export class SyncHarness {
         if (answer) return answer;
         const lost = this.loseAnswer?.(request.method, new URL(request.url).pathname);
         const real = await this.github.fetch(request);
+        if (lost && this.lostAs === "502") return Response.json({}, { status: 502 });
+        if (lost && this.lostAs === "unreadable") return new Response('{"id": 1', { status: 201 });
         if (lost) throw new Error("the connection broke");
         return real;
       }) as typeof fetch,
@@ -120,15 +134,17 @@ export class SyncHarness {
       retryFirstMs: 60_000,
       ...options,
     });
+    this.router = apiRouter({
+      store: this.store,
+      startedAt: new Date(),
+      feed: DEFAULT_FEED_OPTIONS,
+      github: this.app,
+      sync: this.sync,
+      now: () => this.clock,
+      ...this.api,
+    });
     this.handle = createHandler(
-      apiRouter({
-        store: this.store,
-        startedAt: new Date(),
-        feed: DEFAULT_FEED_OPTIONS,
-        github: this.app,
-        sync: this.sync,
-        now: () => this.clock,
-      }),
+      this.router,
       TOKEN,
       () => {},
       (token) => (token === RUN_TOKEN ? this.run : undefined),

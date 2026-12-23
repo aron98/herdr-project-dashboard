@@ -30,6 +30,7 @@ const FENCE = /^[ \t]*(`{3,}|~{3,})/;
 const CLOSING_FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
 const TIME = /\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?/;
 const GITHUB_MARK = /<!-- github-comment: (\d+)( outside)? -->/;
+const OUTSIDE_MARK = /<!-- github-comment: \d+ outside -->/;
 const RUN_MARK = /<!-- board-run: (\S+) -->/;
 
 /** The hidden end of the `###` line of an entry that is a GitHub comment (§14.4). */
@@ -146,11 +147,20 @@ export function withPostedMark(body: string, entry: CommentEntry, id: number): s
  * comments from outside `[sync] people`.
  */
 export function withoutOutsideComments(body: string): string {
-  const outside = commentEntries(body).filter((e) => e.outside);
-  if (outside.length === 0) return body;
+  if (!OUTSIDE_MARK.test(body)) return body;
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const outside = commentEntries(body).filter((e) => e.outside);
   for (const entry of outside.reverse()) lines.splice(entry.start, entry.end - entry.start);
-  return lines.join("\n");
+  // One that isn't an entry any more, as after a fence someone left open
+  // above it, or in a text that quotes a ticket's: its line and its quote.
+  const kept: string[] = [];
+  let dropping = false;
+  for (const line of lines) {
+    if (OUTSIDE_MARK.test(line)) dropping = true;
+    else if (dropping && !/^\s*(>|$)/.test(line)) dropping = false;
+    if (!dropping) kept.push(line);
+  }
+  return kept.join("\n");
 }
 
 /**
@@ -178,6 +188,14 @@ const POSTED_FIRST = /^_Written on the board by [^\n]*_\n+/;
  */
 export function postedComment(entry: Pick<CommentEntry, "text" | "at">, person: string): string {
   return `_Written on the board by ${person}_\n\n${entry.text}\n\n<!-- herdr-board-comment: ${postedId(entry)} -->`;
+}
+
+/**
+ * The comment on a deleted ticket's issue (§14.5), with the hidden line `id`
+ * that says it was made: closing the issue may fail after it.
+ */
+export function deletedComment(key: string, id: string): string {
+  return `${key} was deleted on the board.\n\n<!-- herdr-board-comment: ${id} -->`;
 }
 
 /** What {@link postedComment}'s hidden line names an entry by: its time and its text. */

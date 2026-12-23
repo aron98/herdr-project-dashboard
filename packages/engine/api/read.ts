@@ -12,7 +12,6 @@ import {
   profileNames,
   type Ticket,
   type TicketType,
-  withoutOutsideComments,
 } from "@herdr-board/core";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { type Integration, integrationOf } from "../forge/integration.ts";
@@ -111,13 +110,9 @@ export function readRoutes(router: Router, context: ApiContext): void {
 
   router.get(
     "/v1/tickets/:key",
-    ({ params, caller }) => {
-      const { project: p, ticket: found } = findTicket(params.key);
-      // An agent doesn't read what someone outside `people` wrote: neither their
-      // comments (§14.4) nor the values left on GitHub.
-      const run = caller?.type === "run";
-      const ticket = run ? { ...found, body: withoutOutsideComments(found.body) } : found;
-      const sync = run ? undefined : context.sync?.ticketSync(p.slug, ticket.key);
+    ({ params }) => {
+      const { project: p, ticket } = findTicket(params.key);
+      const sync = context.sync?.ticketSync(p.slug, ticket.key);
       return json({ ...ticketDetail(store, p, ticket), ...(sync ? { sync } : {}) });
     },
     { runToken: true },
