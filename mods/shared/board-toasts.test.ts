@@ -40,6 +40,16 @@ describe("subject", () => {
     expect(subject(item("agent_blocked", { ticket: null, run: "r1" }))).toBe("dash planning");
     expect(subject(item("agent_blocked", { ticket: null }))).toBe("dash");
   });
+
+  test("tells the pool's item from the engine's own", () => {
+    const pool = item("accounts_exhausted", { ticket: null, project: null, title: null });
+    expect(subject(pool)).toBe("accounts");
+    expect(subject({ ...pool, kind: "update_failed" })).toBe("board-engine");
+    // Its title has the reason; the body doesn't repeat it.
+    const toast = toastFor({ ...pool, reason: "2 runs wait" });
+    expect(toast.title).toBe("No account of the pool is free: 2 runs wait");
+    expect(toast.body).toBeUndefined();
+  });
 });
 
 describe("ticketTab", () => {
@@ -95,9 +105,27 @@ describe("toastFor", () => {
       "DASH-41: the review rounds ran out",
       "DASH-41: due soon",
       "DASH-41: its pull request was closed without merging",
+      "No account of the pool is free: runs wait",
       "DASH-41: its pull request can't merge",
       "DASH-41: changed on both the board and GitHub",
+      "DASH-41: an update check failed",
     ]);
+  });
+
+  test("says which update failed, for the engine's own items (§4.6)", () => {
+    const update = {
+      ...item("update_failed", { reason: "v0.14.0 was refused (checksum): …" }),
+      project: null,
+      ticket: null,
+      version: "0.14.0",
+      title: null,
+    };
+    expect(toastFor(update)).toMatchObject({
+      title: "board-engine: the update to v0.14.0 failed",
+      body: "v0.14.0 was refused (checksum): …",
+      level: "warning",
+      action: { name: "tab.new", args: { name: "Inbox", mod: "board-inbox", props: {} } },
+    });
   });
 
   test("uses the engine's reason where it says more", () => {

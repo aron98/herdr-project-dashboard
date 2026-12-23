@@ -752,13 +752,21 @@ function DecisionBox({
     setDeciding(kind);
     setMessage(null);
     try {
-      const answer = await send<{ ticket?: DecidedTicket }>(
+      const answer = await send<{ ticket?: DecidedTicket; warnings?: { message: string }[] }>(
         "POST",
         decisionPath(ticketKey),
         request.body,
       );
       setComment("");
-      setMessage(decisionMessage(kind, null, answer?.ticket?.status, answer?.ticket?.agent));
+      setMessage(
+        decisionMessage(
+          kind,
+          null,
+          answer?.ticket?.status,
+          answer?.ticket?.agent,
+          answer?.warnings,
+        ),
+      );
       await reload();
     } catch (error) {
       setMessage(decisionMessage(kind, error));

@@ -19,6 +19,11 @@
  * | `sync_failed` | a notice, of the project | the engine drops it: the sync works again |
  * | `sync_refused`, `sync_unlinked` | a notice | it isn't dismissed |
  * | `schedule_skipped` | a notice | the schedule's open ticket isn't done or cancelled |
+ * | `accounts_exhausted` | runs, hand-offs and ready tickets waiting for an account (§7.11), one item for the pool | something waits |
+ *
+ * A run that stopped at a usage limit (it records its `limit`, §7.11)
+ * raises no `agent_stopped`: its hand-off, or the `accounts_exhausted` item
+ * while that waits, stands for it.
  *
  * A stopped or failed run of a ticket stays in the inbox while it is the
  * ticket's latest run and the ticket is still in an `active` or `review`
@@ -35,6 +40,7 @@ import { unblockCounts } from "../graph/index.ts";
 import { durationMs } from "../model/common.ts";
 import type { Draft } from "../model/draft.ts";
 import {
+  type AccountWait,
   DEFAULT_INBOX_WEIGHTS,
   DISMISSIBLE_INBOX_KINDS,
   type InboxConflict,
@@ -45,6 +51,7 @@ import {
   type InboxNotice,
   isSyncNotice,
   TOAST_INBOX_KINDS,
+  type UpdateInboxKind,
 } from "../model/inbox.ts";
 import { isLaterRun } from "../model/latest-run.ts";
 import type { Review } from "../model/review.ts";
@@ -76,7 +83,7 @@ export interface InboxTicketSync {
 
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
-  Partial<Pick<Run, "error">>;
+  Partial<Pick<Run, "error" | "limit">>;
 
 /** The review fields the inbox reads; a full `Review` fits. */
 export type InboxReview = Pick<Review, "ticket" | "round" | "verdict" | "submitted">;
@@ -112,16 +119,60 @@ export interface InboxInput {
   notices?: readonly InboxNotice[] | undefined;
   /** Dismissals from `runtime/inbox.json`. */
   dismissed?: readonly InboxDismissal[] | undefined;
+  /**
+   * The engine's open update items (§4.6), which have no project; the engine
+   * keeps them and their dismissals itself, so these are already open.
+   */
+  updates?: readonly InboxUpdate[] | undefined;
   /** `[inbox.weights]` (§11); kinds left out keep their default weight. */
   weights?: Partial<Record<InboxKind, number | undefined>> | undefined;
+  /**
+   * What waits for an account of the pool (§7.11), as the engine's
+   * dispatcher last found it; the `accounts_exhausted` item lists it.
+   */
+  accountWaits?: readonly AccountWait[] | undefined;
   now: Date;
 }
+
+/** An open update item (§4.6), as the engine keeps it. */
+export interface InboxUpdate {
+  id: string;
+  kind: UpdateInboxKind;
+  version: string | null;
+  reason?: string | undefined;
+  since: string;
+}
+
+/** The id of the one `accounts_exhausted` item, so it toasts once while open (§3.2). */
+export const ACCOUNTS_EXHAUSTED_ITEM = "accounts_exhausted";
 
 /** An item before ranking, with what ranking needs. */
 interface Candidate {
   item: Omit<InboxItem, "rank">;
   unblock: number;
   since: number;
+}
+
+/** What the engine's own update items (§4.6) are about: they have no project. */
+export const ENGINE_SUBJECT = "board-engine";
+
+/** What the pool's `accounts_exhausted` item is about (§7.11). */
+export const ACCOUNTS_SUBJECT = "accounts";
+
+/**
+ * What an item is about, as every client names it: the ticket's key, else
+ * the project's draft or planning run, else the engine (its update items).
+ * The web board and the mods, which can't import this module, have the same.
+ */
+export function inboxSubject(
+  item: Pick<InboxItem, "kind" | "project" | "ticket" | "draft" | "run">,
+): string {
+  if (item.ticket !== null) return item.ticket;
+  if (item.kind === "accounts_exhausted") return ACCOUNTS_SUBJECT;
+  if (item.project === null) return ENGINE_SUBJECT;
+  if (item.draft != null) return `${item.project} draft`;
+  if (item.run != null) return `${item.project} planning`;
+  return item.project;
 }
 
 /** The weight of each kind: the defaults with `[inbox.weights]` on top (§11). */
@@ -173,7 +224,58 @@ function candidates(input: InboxInput): Candidate[] {
       if (!byId.has(c.item.id)) byId.set(c.item.id, c);
     }
   }
+  for (const update of input.updates ?? []) {
+    if (byId.has(update.id)) continue;
+    byId.set(update.id, {
+      item: {
+        id: update.id,
+        kind: update.kind,
+        project: null,
+        ticket: null,
+        version: update.version,
+        ...(update.reason !== undefined && { reason: update.reason }),
+        since: update.since,
+      },
+      unblock: 0,
+      since: Date.parse(update.since),
+    });
+  }
+  const exhausted = accountsExhausted(input.accountWaits ?? []);
+  if (exhausted) byId.set(exhausted.item.id, exhausted);
   return [...byId.values()];
+}
+
+/**
+ * The `accounts_exhausted` item (§11): one for the pool, without a project
+ * or ticket, giving the earliest reset and what waits; as old as the longest
+ * wait. `undefined` when nothing waits.
+ */
+function accountsExhausted(waits: readonly AccountWait[]): Candidate | undefined {
+  if (waits.length === 0) return undefined;
+  const earliest = (values: string[]) =>
+    values.reduce((a, b) => (Date.parse(b) < Date.parse(a) ? b : a));
+  const until = earliest(waits.map((w) => w.until));
+  const since = earliest(waits.map((w) => w.since));
+  const waiting = [...waits].sort(
+    (a, b) =>
+      Date.parse(a.since) - Date.parse(b.since) ||
+      `${a.project}/${a.ticket ?? a.run}`.localeCompare(`${b.project}/${b.ticket ?? b.run}`),
+  );
+  const count = waits.length;
+  return {
+    item: {
+      id: ACCOUNTS_EXHAUSTED_ITEM,
+      kind: "accounts_exhausted",
+      project: null,
+      ticket: null,
+      reason: `${count} ${count === 1 ? "run waits" : "runs wait"} for an account until ${until}`,
+      until,
+      waiting,
+      since,
+    },
+    unblock: 0,
+    since: Date.parse(since),
+  };
 }
 
 function projectCandidates(
@@ -315,6 +417,8 @@ function projectCandidates(
         run.started_at,
       );
     } else if (run.state === "stopped" || run.state === "failed") {
+      // Its hand-off, or the accounts_exhausted item while that waits, stands for it (§7.11).
+      if (run.limit !== undefined) continue;
       if (ticket) {
         if (latestRun.get(ticket.key) !== run) continue;
         const c = category(ticket);

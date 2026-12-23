@@ -16,7 +16,7 @@ import { ticketCapacity } from "../dispatch/placement.ts";
 import { followIntegration } from "../forge/pull-requests.ts";
 import { Topology } from "../nodes/topology.ts";
 import type { Author } from "../store/commits.ts";
-import type { Store } from "../store/store.ts";
+import type { Store, WriteProblem } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
 import { ApiError, notFound } from "./errors.ts";
 import type { ApiContext } from "./server.ts";
@@ -25,9 +25,15 @@ import type { ApiContext } from "./server.ts";
 export type MoveContext = Pick<ApiContext, "store"> &
   Partial<Pick<ApiContext, "capacity" | "nodes" | "runtime" | "github">>;
 
+/** The integration's warning, if any (`push_base`, §8.5), as an answer's `warnings`. */
+export interface Warned {
+  warnings?: WriteProblem[];
+}
+
 /**
  * Moves a ticket to `to` as the person, written by `author`; throws a 409
- * `transition_rejected` with the reasons, or `integration_failed`.
+ * `transition_rejected` with the reasons, or `integration_failed`. Resolves
+ * with the ticket and the integration's warning, if any.
  */
 export async function personMove(
   context: MoveContext,
@@ -36,7 +42,7 @@ export async function personMove(
   to: string,
   author: Author,
   at: Date,
-): Promise<Ticket> {
+): Promise<{ ticket: Ticket } & Warned> {
   const { store } = context;
   const project = (): Project => {
     const p = store.project(slug);
@@ -80,9 +86,10 @@ export async function personMove(
     const p = project();
     const before = store.ticket(p.slug, key);
     let integrated: string | undefined;
+    let warned: Warned = {};
     if (before && hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
       checked(before);
-      await integrateFirst(context, store, p, before, at, false);
+      warned = await integrateFirst(context, store, p, before, at, false);
       integrated = before.status;
     }
     const moved = await store.updateTicket(
@@ -101,7 +108,8 @@ export async function personMove(
     );
     // Under merge and none a ticket passes through a state that
     // integrates at once; under pr it waits for its pull request (§6.4).
-    return (await followIntegration(store, slug, key, at, context.runtime)) ?? moved;
+    const ticket = (await followIntegration(store, slug, key, at, context.runtime)) ?? moved;
+    return { ticket, ...warned };
   });
 }
 
@@ -109,7 +117,8 @@ export async function personMove(
  * Integrates `before`'s branch ahead of the person's move or decision into
  * a state with an `integrate` effect (§8.5). Throws a 503 `unavailable`
  * without a node runtime, and a 409 `integration_failed` (raising the inbox
- * item) when the branch doesn't integrate.
+ * item) when the branch doesn't integrate. Resolves with what the answer
+ * says besides the ticket: the integration's warning, if any (`push_base`).
  */
 export async function integrateFirst(
   context: MoveContext,
@@ -118,7 +127,7 @@ export async function integrateFirst(
   before: Ticket,
   at: Date,
   approval: boolean,
-): Promise<void> {
+): Promise<Warned> {
   const options = integrateOptions(store, context.runtime, context.nodes?.topology, context.github);
   if (!options) {
     throw new ApiError(
@@ -128,7 +137,9 @@ export async function integrateFirst(
     );
   }
   const outcome = await integrateTicket(options, store, project, before, { approval, now: at });
-  if (outcome.ok) return;
+  if (outcome.ok) {
+    return outcome.warning === undefined ? {} : { warnings: [{ message: outcome.warning }] };
+  }
   const key = before.key;
   const stays = store.ticket(project.slug, key)?.status ?? before.status;
   await raiseIntegrationFailed(store, project.slug, key, stays, outcome.reason, at);

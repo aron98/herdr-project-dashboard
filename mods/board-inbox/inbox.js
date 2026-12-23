@@ -37,6 +37,10 @@ export const GLYPHS = Object.freeze(
     sync_refused: "⊘",
     sync_failed: "⇣",
     sync_unlinked: "⊖",
+    update_available: "⇡",
+    update_failed: "↯",
+    update_done: "↥",
+    accounts_exhausted: "⏸",
   }),
 );
 
@@ -62,6 +66,10 @@ const WHY = Object.freeze(
     sync_refused: "a change from GitHub wasn't taken",
     sync_failed: "the issue sync fails",
     sync_unlinked: "its issue is gone from GitHub",
+    update_available: "a newer release is available",
+    update_failed: "an update failed",
+    update_done: "updated",
+    accounts_exhausted: "runs wait for an account of the pool",
   }),
 );
 
@@ -121,6 +129,20 @@ export function openProps(item) {
 }
 
 /**
+ * What an update item (§4.6) shows under its line when selected, as it has
+ * no ticket to open: its release and the whole reason, which names the
+ * command to run. Null for any other item.
+ *
+ * @param {{ kind: InboxKind; project: string | null; version?: string | null | undefined; reason?: string | undefined }} item
+ * @returns {string | null}
+ */
+export function updateDetails(item) {
+  if (item.project !== null || item.kind === "accounts_exhausted") return null;
+  const text = item.reason ?? WHY[item.kind];
+  return item.version != null && !text.includes(item.version) ? `v${item.version}: ${text}` : text;
+}
+
+/**
  * How urgent a kind looks: `blocked` (something is stuck), `needs` (waits on
  * the person) or `info`. The view uses the theme's `blocked`, `done` and
  * `muted` colours for them, as the pulse does for its rows.
@@ -134,7 +156,8 @@ export function tone(kind) {
     kind === "agent_stopped" ||
     kind === "integration_failed" ||
     kind === "pr_failed" ||
-    kind === "sync_failed"
+    kind === "sync_failed" ||
+    kind === "update_failed"
   ) {
     return "blocked";
   }

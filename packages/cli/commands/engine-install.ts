@@ -8,7 +8,8 @@
  * 2. Copies the compiled engine to `~/.local/bin/board-engine` there, unless
  *    the same binary is there already; a new one is tried (`--version`)
  *    before it replaces the old.
- * 3. Creates the node's global config if it is missing.
+ * 3. Creates the node's global config if it is missing, with the update
+ *    channel (`--update`, or asked; §4.6).
  * 4. Writes `~/.local/bin/board-engine-start` there, which starts the engine
  *    as a kept herdr-core terminal, and a startup entry that runs it at boot
  *    (a systemd user unit on Linux, a launchd agent on macOS).
@@ -27,10 +28,13 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
   CONFIG_DEFAULTS,
+  editTomlReport,
   type GlobalConfig,
   type Health,
   parseGlobalConfig,
   SELF_NODE,
+  UPDATE_CHANNELS,
+  type UpdateChannel,
   versionOfOutput,
 } from "@herdr-board/core";
 import { ENGINE_VERSION } from "@herdr-board/engine";
@@ -40,9 +44,11 @@ import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts"
 import { CliError } from "../client.ts";
 import type { CliContext, Exec, ExecResult } from "../context.ts";
 import { execFor, labelOf, progressFor } from "../progress.ts";
+import { terminalAsk } from "./mods.ts";
 import { spawnExec } from "./nodes.ts";
 
 export const INSTALL_USAGE = `Usage: board engine install --on <node> [--bin <path>] [--bind <ip:port>] [--url <url>]
+                            [--update stable|off]
 
 Installs the engine on an always-on node over SSH (spec §4.5) and makes this
 machine a client of it: copies the binary to ~/.local/bin/board-engine there,
@@ -60,7 +66,12 @@ with a newer binary to upgrade: the engine restarts, agent runs keep going.
         Tailscale or, with TLS, private address; spec §13.1). With a
         config, only the bind it already has is taken.
 --url   The engine's address from this machine; default: the config's
-        public_url, else its bind address.`;
+        public_url, else its bind address.
+--update  Whether the engine may install newer releases by itself (stable)
+        or only says there is one (off; spec §4.6). No engine installs them
+        by itself yet: until one can, stable only says so too. Asked for a node without a
+        config; without a terminal it gets off. A config's channel is kept:
+        change [update] channel there.`;
 
 /** The SSH options for every call: never ask for a password (spike S6). */
 const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
@@ -224,13 +235,53 @@ export function launchdAgent(home: string): string {
 }
 
 /** The global config `install` creates on a node without one (§12.1). */
-export function nodeConfig(bind: string): string {
+export function nodeConfig(bind: string, channel: UpdateChannel): string {
   return (
     "# The board's global config (spec §12.1), written by board engine install.\n" +
     "# Every other setting has its default.\n" +
     `data_dir = ${JSON.stringify(CONFIG_DEFAULTS.data_dir)}\n` +
-    `bind = ${JSON.stringify(bind)}\n`
+    `bind = ${JSON.stringify(bind)}\n\n` +
+    "# Whether the engine installs newer releases by itself: stable or off (spec §4.6).\n" +
+    `[update]\nchannel = ${JSON.stringify(channel)}\n`
   );
+}
+
+/** `--update`'s channel, if it was given. */
+export function updateFlag(args: ParsedArgs): UpdateChannel | undefined {
+  const given = args.strings.get("update");
+  if (given === undefined) return undefined;
+  const channel = UPDATE_CHANNELS.find((c) => c === given);
+  if (!channel) {
+    throw new UsageError(
+      `--update ${JSON.stringify(given)} isn't a channel: ${UPDATE_CHANNELS.join(" or ")}`,
+    );
+  }
+  return channel;
+}
+
+/**
+ * The update channel of a node that gets its config now (§4.6): `--update`,
+ * else the person's answer, else `off`, saying so.
+ */
+async function newNodeChannel(
+  name: string,
+  given: UpdateChannel | undefined,
+  context: CliContext,
+): Promise<UpdateChannel> {
+  if (given !== undefined) return given;
+  const ask = context.ask ?? (process.stdin.isTTY ? terminalAsk(context) : undefined);
+  const answer = await ask?.(
+    `No engine installs newer releases by itself yet. Let the one on ${name} do so once it can ` +
+      "(update channel stable)?",
+  );
+  if (answer === undefined) {
+    // Said with --json too, on standard error.
+    (context.json ? context.err : context.out)(
+      `Update channel: off, since nobody could be asked; for stable, pass --update stable or set ` +
+        `[update] channel in ~/${CONFIG} on ${name} later`,
+    );
+  }
+  return answer ? "stable" : "off";
 }
 
 /** How long a script on the node may run, unless the call names another time. */
@@ -348,7 +399,13 @@ async function probe(node: Node): Promise<NodeFacts> {
 }
 
 export async function engineInstall(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { on: "string", bin: "path", bind: "string", url: "string" });
+  const args = parseArgs(argv, {
+    on: "string",
+    bin: "path",
+    bind: "string",
+    url: "string",
+    update: "string",
+  });
   positionals(args, [], INSTALL_USAGE);
   const name = args.strings.get("on");
   if (!name) throw new UsageError(`engine install needs --on <node>\n\n${INSTALL_USAGE}`);
@@ -398,6 +455,8 @@ export async function prepareNode(
   say: (text: string) => void,
 ): Promise<PreparedNode> {
   const node = new Node(name, execFor(context, spawnExec));
+  const update = updateFlag(args);
+  const bind = args.strings.get("bind");
 
   // 1. The node.
   const facts = await probe(node);
@@ -422,6 +481,9 @@ export async function prepareNode(
   say(`${name}: ${target}, herdr-core at ${facts.hc}`);
   const pathNote = sshPathNote(name, facts);
   if (pathNote) say(`Note: ${pathNote}`);
+  // Asked before the long steps. Without --bind a new node is refused below.
+  const channel =
+    facts.configExists || bind === undefined ? update : await newNodeChannel(name, update, context);
 
   // 2. The binary; one compiled here is removed once it is on the node.
   const { bin, outdir } = await engineBinary(args, context, target);
@@ -434,8 +496,10 @@ export async function prepareNode(
   }
 
   // 3. The node's config.
-  const global = await nodeGlobalConfig(node, facts, args.strings.get("bind"));
-  if (!facts.configExists) say(`Created ~/${CONFIG} on ${name}`);
+  const { global, channelSet } = await nodeGlobalConfig(node, facts, bind, channel);
+  const shown = global.update?.channel ?? CONFIG_DEFAULTS.update.channel;
+  if (!facts.configExists) say(`Created ~/${CONFIG} on ${name} (update channel ${shown})`);
+  else if (channelSet) say(`Set the update channel to ${shown} in ~/${CONFIG} on ${name}`);
   const url = clientUrl(name, global, args.strings.get("url"));
   say(agentsNote(name, global));
 
@@ -615,6 +679,7 @@ export function installSummary(
         : "copied"
       : "unchanged",
     config: prepared.facts.configExists ? "kept" : "created",
+    update: prepared.global.update?.channel ?? CONFIG_DEFAULTS.update.channel,
     startup: prepared.startup,
     engine: engine.engine,
     url: prepared.url,
@@ -672,12 +737,18 @@ export async function compileEngine(
   return path;
 }
 
-/** Reads the node's config, or creates it with `--bind`. */
+/**
+ * Reads the node's config, or creates it with `--bind` and the update
+ * channel. A config that names a channel keeps it, and another `channel` is
+ * refused; one that names none (from before §4.6) is `off`, and gets
+ * `channel` only when the person asked for another (`channelSet`).
+ */
 async function nodeGlobalConfig(
   node: Node,
   facts: NodeFacts,
   bind: string | undefined,
-): Promise<GlobalConfig> {
+  channel: UpdateChannel | undefined,
+): Promise<{ global: GlobalConfig; channelSet: boolean }> {
   let text: string;
   if (facts.configExists) {
     text = await node.sh(`cat "$HOME/${CONFIG}"\n`, `reading ~/${CONFIG}`);
@@ -694,7 +765,7 @@ async function nodeGlobalConfig(
     } catch (error) {
       throw new CliError(error instanceof Error ? error.message : String(error));
     }
-    text = nodeConfig(bind);
+    text = nodeConfig(bind, channel ?? CONFIG_DEFAULTS.update.channel);
     // Created only if it is still missing.
     await node.sh(
       `mkdir -p "$HOME/.config/herdr-board"\n` +
@@ -716,7 +787,31 @@ async function nodeGlobalConfig(
         "set bind in it instead of --bind",
     );
   }
-  return parsed.value;
+  const global = parsed.value;
+  if (!facts.configExists || channel === undefined) return { global, channelSet: false };
+  const current = global.update?.channel;
+  if (channel === (current ?? CONFIG_DEFAULTS.update.channel)) return { global, channelSet: false };
+  if (current !== undefined) {
+    throw new CliError(
+      `~/${CONFIG} on ${node.name} exists already with [update] channel = ` +
+        `${JSON.stringify(current)}; change it there instead of --update`,
+    );
+  }
+  const wanted: GlobalConfig = { ...global, update: { ...global.update, channel } };
+  const edited = editTomlReport(text, wanted);
+  if (edited.rewritten) {
+    throw new CliError(
+      `can't add the update channel to ~/${CONFIG} on ${node.name} without rewriting the file; ` +
+        `set channel = ${JSON.stringify(channel)} under [update] there instead of --update`,
+    );
+  }
+  // Written through the file, so a link and its permissions stay.
+  await node.sh(
+    `set -e\nf="$HOME/${CONFIG}"\n(umask 077; printf %s ${shQuote(edited.text)} > "$f.new")\n` +
+      `cat "$f.new" > "$f"\nrm -f "$f.new"\n`,
+    `setting the update channel in ~/${CONFIG}`,
+  );
+  return { global: wanted, channelSet: true };
 }
 
 /** The engine's address from this machine: `--url`, else `public_url`, else `bind`. */

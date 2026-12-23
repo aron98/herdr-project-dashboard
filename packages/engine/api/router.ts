@@ -23,6 +23,11 @@ export interface RouteContext {
   params: Params;
   /** The human when left out (tests calling a handler directly). */
   caller?: Caller;
+  /**
+   * Lets this request take as long as it needs: without it the server closes
+   * a connection that is silent for its idle timeout. Absent without a server.
+   */
+  keepOpen?: (() => void) | undefined;
 }
 
 export interface RouteOptions {

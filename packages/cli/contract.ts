@@ -34,12 +34,7 @@ export function skewMessage(skew: ContractSkew, engine: EngineVersion, url: stri
       "or a build from a checkout of that version (bun run build:binaries)."
     );
   }
-  return (
-    `${theirs} is older than ${mine}.\n` +
-    // `board engine update` comes with M13.3 (D132); until then the person
-    // starts a newer board-engine themselves.
-    "Update the engine: board engine update (from M13.3; until then, start a newer board-engine)."
-  );
+  return `${theirs} is older than ${mine}.\nUpdate the engine: board engine update.`;
 }
 
 /** The skew between this `board` and an engine's `/v1/health`, if they don't share a contract. */

@@ -14,7 +14,7 @@ import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import { ENGINE_LABEL, ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
 import { SH_TIMEOUT_MS } from "./commands/engine-install.ts";
-import { absolutePaths, COPY_TIMEOUT_MS } from "./commands/engine-move.ts";
+import { absolutePaths, COPY_TIMEOUT_MS, planNodeConfig } from "./commands/engine-move.ts";
 import type { ExecResult } from "./context.ts";
 import { type CliOptions, main } from "./main.ts";
 import { Progress } from "./progress.ts";
@@ -79,6 +79,7 @@ beforeEach(async () => {
     start: async (terminal) => {
       try {
         engine = await startEngine({
+          update: false,
           home,
           configDir,
           runtime: () => runtime,
@@ -214,6 +215,7 @@ async function move(...extra: string[]): Promise<Result> {
   return board(["engine", "move", "--to", "homelab", "--bin", bin, ...extra], {
     exec,
     fetch: nodeFetch,
+    ask: async () => undefined,
   });
 }
 
@@ -223,6 +225,7 @@ async function moveJson(): Promise<Result> {
   return board(["--json", "engine", "move", "--to", "homelab", "--bin", bin], {
     exec,
     fetch: nodeFetch,
+    ask: async () => undefined,
   });
 }
 
@@ -289,6 +292,14 @@ async function contents(dir: string) {
 }
 
 describe("board engine move --to <node>", () => {
+  test("--update answers for the node's channel, as for install (spec §4.6)", async () => {
+    await singleNode();
+    const result = await move("--bind", "100.64.0.5:7317", "--update", "stable");
+    expect(result.code).toBe(0);
+    const text = await readFile(node(".config/herdr-board/config.toml"), "utf8");
+    expect(text).toContain('[update]\nchannel = "stable"');
+  });
+
   test("moves a single-node setup without losing tickets, runs or history", async () => {
     await singleNode();
     const result = await move("--bind", "100.64.0.5:7317");
@@ -448,6 +459,8 @@ describe("board engine move --to <node>", () => {
       agents: { fast: { argv: ["claude", "--fast"] } },
       inbox: { weights: { agent_blocked: 9 } },
       nodes: { self: { roles: ["control", "worker"] }, "gpu-box": { roles: ["worker"] } },
+      // The node's own, as install wrote it.
+      update: { channel: "off" },
     });
     // The file install wrote is kept beside it.
     expect(await readFile(node(".config/herdr-board/config.toml.before-move"), "utf8")).toContain(
@@ -511,7 +524,7 @@ describe("board engine move --to <node>", () => {
         "--bind",
         "100.64.0.5:7317",
       ],
-      { exec: timed, fetch: nodeFetch },
+      { exec: timed, fetch: nodeFetch, ask: async () => undefined },
     );
     expect(result.err).toBe("");
     expect(timeouts).toEqual([COPY_TIMEOUT_MS]);
@@ -639,6 +652,61 @@ describe("board engine move --to <node>", () => {
     const result = await move("--bind", "100.64.0.5:7317");
     expect(result.code).toBe(1);
     expect(result.err).toContain("nothing to move");
+  });
+});
+
+describe("[update] is the node's own (§4.5, §4.6)", () => {
+  const stable = { channel: "stable", source: "https://mirror.example/board" } as const;
+
+  test("isn't carried to a node without it, which stays off", () => {
+    expect(planNodeConfig({ update: stable }, { bind: "100.64.0.5:7317" })).toEqual({
+      action: "same",
+    });
+    const plan = planNodeConfig({ update: stable, max_agents: 5 }, { bind: "100.64.0.5:7317" });
+    expect(plan).toMatchObject({
+      action: "carry",
+      config: { bind: "100.64.0.5:7317", max_agents: 5 },
+      keys: ["max_agents"],
+    });
+    if (plan.action !== "carry") throw new Error(plan.action);
+    expect(plan.config.update).toBeUndefined();
+  });
+
+  test("on the node, it neither refuses the move nor is lost", () => {
+    const node = { bind: "100.64.0.5:7317", update: { channel: "off", interval: "1d" } } as const;
+    expect(planNodeConfig({ update: stable }, node)).toEqual({ action: "same" });
+    const plan = planNodeConfig({ update: stable, max_agents: 5 }, node);
+    if (plan.action !== "carry") throw new Error(plan.action);
+    // What the node then reads, not only the object.
+    expect(parseGlobalConfig(plan.text)).toEqual({ ok: true, value: { ...node, max_agents: 5 } });
+    expect(plan.text).toContain("tls_key, [update]");
+  });
+
+  test("a move keeps the node's and leaves this machine's behind", async () => {
+    await singleNode();
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"\nbind = "127.0.0.1:${port}"\nmax_agents = 5\n[update]\nchannel = "stable"\n`,
+    );
+    await mkdir(node(".config/herdr-board"), { recursive: true });
+    await writeFile(
+      node(".config/herdr-board/config.toml"),
+      'bind = "100.64.0.5:7317"\n[update]\nchannel = "off"\ninterval = "1d"\n',
+    );
+    const result = await move();
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    const there = parseGlobalConfig(
+      await readFile(node(".config/herdr-board/config.toml"), "utf8"),
+    );
+    expect(there).toEqual({
+      ok: true,
+      value: {
+        bind: "100.64.0.5:7317",
+        max_agents: 5,
+        update: { channel: "off", interval: "1d" },
+      },
+    });
   });
 });
 

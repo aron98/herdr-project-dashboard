@@ -154,6 +154,8 @@ export interface SyncServiceOptions {
   moves?: Omit<MoveContext, "store" | "github">;
   /** The first wait before a failed step is tried again; tests shorten it. */
   retryFirstMs?: number;
+  /** Told what a move from GitHub warns of, such as a local base that didn't follow a push (§8.5). */
+  onWarning?: (message: string) => void;
 }
 
 interface Job {
@@ -1029,8 +1031,12 @@ export class SyncService {
         if (job.cancelled) throw new LinkCancelled();
         await this.records.write(slug, record);
       },
-      move: (key, to, author) =>
-        personMove({ ...moves, store, github }, slug, key, to, author, this.now()),
+      move: async (key, to, author) => {
+        const context = { ...moves, store, github };
+        const { ticket, warnings } = await personMove(context, slug, key, to, author, this.now());
+        for (const { message } of warnings ?? []) this.options.onWarning?.(`${key}: ${message}`);
+        return ticket;
+      },
       notice: (kind, key, reason) => raiseSyncNotice(store, kind, slug, key, reason, this.now()),
       gate,
       retryAfterMs: (failures) => this.retryAfterMs(failures),

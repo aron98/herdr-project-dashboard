@@ -60,6 +60,61 @@ describe("release workflow: signing", () => {
     expect(publish).toContain("dist/SHA256SUMS*.minisig");
   });
 
+  describe("a pre-release tag is never published as the latest release (spec §4.6)", () => {
+    /** Runs the publish step with a fake `gh`; returns the calls that change something. */
+    async function published(tag: string, exists: boolean): Promise<string[]> {
+      const folder = await mkdtemp(join(tmpdir(), "release-publish-"));
+      try {
+        const parsed = Bun.YAML.parse(text) as {
+          jobs: { publish: { steps: { name?: string; run?: string }[] } };
+        };
+        const step = parsed.jobs.publish.steps.find((s) => s.name === "Publish release");
+        const gh = `#!/bin/sh\nif [ "$2" = view ]; then exit ${exists ? 0 : 1}; fi\necho "$*" >> "${folder}/log"\n`;
+        await writeFile(join(folder, "gh"), gh, { mode: 0o755 });
+        // As GitHub runs a step without \`shell\`: bash -e.
+        const ran = Bun.spawnSync(["bash", "-e", "-c", step?.run ?? "exit 9"], {
+          cwd: folder,
+          env: { PATH: `${folder}:/usr/bin:/bin`, GITHUB_REF_NAME: tag },
+        });
+        expect(ran.stderr.toString()).toBe("");
+        expect(ran.exitCode).toBe(0);
+        return readFileSync(join(folder, "log"), "utf8").trim().split("\n");
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    }
+
+    test.each([
+      ["v0.14.0", false],
+      ["v0.14.0+build-1", false],
+      ["v0.14.0-rc.1", true],
+      ["v0.14.0-rc.1+build", true],
+    ])("%s: --prerelease is %p", async (tag, pre) => {
+      const created = await published(tag, false);
+      expect(created).toHaveLength(1);
+      expect(created[0]).toStartWith(`release create ${tag} dist/`);
+      expect(created[0]?.includes("--prerelease")).toBe(pre);
+      // One that is there already is marked before its assets are uploaded.
+      const uploaded = await published(tag, true);
+      expect(uploaded.map((l) => l.split(" ").slice(0, 3).join(" "))).toEqual([
+        ...(pre ? [`release edit ${tag}`] : []),
+        `release upload ${tag}`,
+      ]);
+      if (pre) expect(uploaded[0]).toEndWith("--prerelease");
+    });
+  });
+
+  test("builds board-mods.tar.gz into SHA256SUMS and publishes it (spec §4.6)", () => {
+    const archive = build.indexOf("tar -czf dist/board-mods.tar.gz");
+    expect(archive).toBeGreaterThan(0);
+    expect(archive).toBeLessThan(build.indexOf("sha256sum board-* > SHA256SUMS"));
+    expect(publish).toContain("dist/board-mods.tar.gz");
+  });
+
+  test("the smoke test reads the version from the first word of --version", () => {
+    expect(build).toContain(`version="$("$bin" --version | cut -d' ' -f1)"`);
+  });
+
   describe("a release in the workflow's format verifies", () => {
     let folder: string;
     beforeEach(async () => {

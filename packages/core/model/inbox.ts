@@ -8,6 +8,30 @@ import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
 import { RunKindSchema } from "./run.ts";
 import { StateCategorySchema } from "./workflow.ts";
 
+/**
+ * Something that waits because no account of the pool fits it now (§7.11):
+ * a ready ticket's run that can't start, a review or rework run, or a
+ * hand-off after a usage limit. The `accounts_exhausted` item lists them.
+ */
+export const AccountWaitSchema = z.strictObject({
+  project: IdSchema,
+  /** `null` for a planning run's hand-off. */
+  ticket: TicketKeySchema.nullable(),
+  /** The ticket's title; `null` without a ticket. */
+  title: z.string().nullable(),
+  /** The kind of run that waits. */
+  run_kind: RunKindSchema,
+  /** For a hand-off: the run that stopped at the limit, which the person can act on. */
+  run: z.string().min(1).nullable(),
+  /** Whether it waits for a hand-off (`true`) or to start (`false`). */
+  handoff: z.boolean(),
+  /** When an account that fits it is available again. */
+  until: DateTimeSchema,
+  /** Since when it waits. */
+  since: DateTimeSchema,
+});
+export type AccountWait = z.infer<typeof AccountWaitSchema>;
+
 export const INBOX_KINDS = [
   "agent_blocked",
   "human_review",
@@ -28,6 +52,10 @@ export const INBOX_KINDS = [
   "sync_failed",
   "sync_refused",
   "sync_unlinked",
+  "update_available",
+  "update_failed",
+  "update_done",
+  "accounts_exhausted",
 ] as const;
 export const InboxKindSchema = z.enum(INBOX_KINDS);
 export type InboxKind = z.infer<typeof InboxKindSchema>;
@@ -44,6 +72,7 @@ export const DEFAULT_INBOX_WEIGHTS: Readonly<Record<InboxKind, number>> = {
   pr_blocked: 75,
   pr_failed: 70,
   pr_merged: 70,
+  accounts_exhausted: 65,
   due: 60,
   draft: 50,
   triage: 40,
@@ -53,7 +82,21 @@ export const DEFAULT_INBOX_WEIGHTS: Readonly<Record<InboxKind, number>> = {
   sync_failed: 70,
   sync_refused: 30,
   sync_unlinked: 10,
+  update_failed: 30,
+  update_available: 10,
+  update_done: 1,
 };
+
+/**
+ * The engine's own updates (§4.6): items without a ticket or project, shown
+ * in the unfiltered inbox only (§11).
+ */
+export const UPDATE_INBOX_KINDS = ["update_available", "update_failed", "update_done"] as const;
+export type UpdateInboxKind = (typeof UPDATE_INBOX_KINDS)[number];
+
+export function isUpdateInboxKind(kind: InboxKind): kind is UpdateInboxKind {
+  return (UPDATE_INBOX_KINDS as readonly InboxKind[]).includes(kind);
+}
 
 /** Only informational kinds can be dismissed (§3.1). */
 export const DISMISSIBLE_INBOX_KINDS: readonly InboxKind[] = [
@@ -62,6 +105,7 @@ export const DISMISSIBLE_INBOX_KINDS: readonly InboxKind[] = [
   "state_removed",
   "sync_refused",
   "sync_unlinked",
+  ...UPDATE_INBOX_KINDS,
 ];
 
 /** New items of these kinds are also shown as a toast; the others are only counted (§3.2, D32). */
@@ -72,8 +116,10 @@ export const TOAST_INBOX_KINDS: readonly InboxKind[] = [
   "review_exhausted",
   "due",
   "pr_closed",
+  "accounts_exhausted",
   "pr_blocked",
   "sync_conflict",
+  "update_failed",
 ];
 
 /** A field of a linked ticket that waits as a conflict (§14.5), with both sides' values. */
@@ -88,7 +134,8 @@ export const InboxItemSchema = z
   .strictObject({
     id: z.string().min(1),
     kind: InboxKindSchema,
-    project: IdSchema,
+    /** `null` only for the engine's update items (§4.6) and `accounts_exhausted`, one item for the whole pool (§11). */
+    project: IdSchema.nullable(),
     /**
      * Absent for items about a project rather than a ticket: a draft, or a
      * planning run that is blocked or stopped (it names its run), or its
@@ -111,14 +158,50 @@ export const InboxItemSchema = z
     state_category: StateCategorySchema.nullish(),
     draft: z.string().min(1).nullish(),
     schedule: IdSchema.nullish(),
+    /** The release an update item is about (§4.6). */
+    version: z.string().min(1).nullish(),
     /** Why the item is here, such as "node unreachable" (§7.3). */
     reason: z.string().optional(),
     /** On a `sync_conflict` item: the fields that wait (§14.5). */
     conflicts: z.array(InboxConflictSchema).optional(),
+    /** For `accounts_exhausted`: the earliest time an account that fits is available again. */
+    until: DateTimeSchema.optional(),
+    /** For `accounts_exhausted`: what waits for an account (§7.11). */
+    waiting: z.array(AccountWaitSchema).optional(),
     since: DateTimeSchema,
     rank: z.number(),
   })
   .superRefine((item, ctx) => {
+    if (isUpdateInboxKind(item.kind)) {
+      if (item.project !== null || item.ticket !== null) {
+        ctx.addIssue({
+          code: "custom",
+          message: `a ${item.kind} item has no project or ticket`,
+          path: ["project"],
+        });
+      }
+      return;
+    }
+    if ((item.project === null) !== (item.kind === "accounts_exhausted")) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          item.kind === "accounts_exhausted"
+            ? "an accounts_exhausted item is about the pool, not a project"
+            : `a ${item.kind} item names its project`,
+        path: ["project"],
+      });
+    }
+    if (item.kind === "accounts_exhausted") {
+      if (item.waiting === undefined || item.until === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: "an accounts_exhausted item says what waits and until when",
+          path: ["waiting"],
+        });
+      }
+      return;
+    }
     if (item.kind === "draft" && item.draft == null) {
       ctx.addIssue({ code: "custom", message: "a draft item names its draft", path: ["draft"] });
     }

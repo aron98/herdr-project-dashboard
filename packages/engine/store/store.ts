@@ -48,6 +48,7 @@ import {
   type Workflow,
   type WorkflowFile,
 } from "@herdr-board/core";
+import { AccountMarks } from "./accounts.ts";
 import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
 import { type Author, History } from "./commits.ts";
@@ -265,6 +266,11 @@ export class Store {
    * §8.5). Replaced by the file's records as the store opens.
    */
   prs!: PrRecords;
+  /**
+   * The accounts marked after a usage limit (`runtime/accounts.json`,
+   * §7.11), and what waits for an account.
+   */
+  accounts!: AccountMarks;
   private watcher: FolderWatcher | undefined;
   /** Watches `runtime/` for a hand fix of an invalid `inbox.json`. */
   private runtimeWatcher: FolderWatcher | undefined;
@@ -414,6 +420,12 @@ export class Store {
       // A change of a ticket's pull request is a change of its project's ticket (§8.5).
       store.prs = await PrRecords.load(folder.prs, (project, key) =>
         opened.changes.record({ kind: "ticket", project, key }),
+      );
+      store.accounts = await AccountMarks.load(
+        folder.accounts,
+        () => opened.changes.record({ kind: "accounts" }),
+        // The accounts_exhausted item changed (§11).
+        () => opened.changes.record({ kind: "inbox" }),
       );
       for (const p of problems) store.addProblem(p);
       for (const loaded of projects.values()) store.learn(loaded.texts);
@@ -591,6 +603,10 @@ export class Store {
     }
     const prs = this.prs?.problem();
     if (prs !== undefined) all.push({ path: this.rel(this.folder.prs), message: prs });
+    const accounts = this.accounts?.problem();
+    if (accounts !== undefined) {
+      all.push({ path: this.rel(this.folder.accounts), message: accounts });
+    }
     if (this.enteredError !== undefined) {
       all.push({
         path: this.rel(this.folder.entered),

@@ -28,7 +28,13 @@ describe("inbox", () => {
       "state_removed",
       "sync_refused",
       "sync_unlinked",
+      "update_available",
+      "update_failed",
+      "update_done",
     ]);
+    expect(DEFAULT_INBOX_WEIGHTS.update_failed).toBe(30);
+    expect(DEFAULT_INBOX_WEIGHTS.update_available).toBe(10);
+    expect(DEFAULT_INBOX_WEIGHTS.update_done).toBe(1);
     expect(DEFAULT_INBOX_WEIGHTS.state_removed).toBe(70);
     expect(DEFAULT_INBOX_WEIGHTS.integration_failed).toBe(70);
   });
@@ -65,6 +71,7 @@ describe("inbox", () => {
   test("toasts only for the kinds of §3.2 (D32)", () => {
     expect([...TOAST_INBOX_KINDS].sort() as string[]).toEqual(
       [
+        "accounts_exhausted",
         "agent_blocked",
         "agent_stopped",
         "due",
@@ -73,6 +80,7 @@ describe("inbox", () => {
         "pr_closed",
         "review_exhausted",
         "sync_conflict",
+        "update_failed",
       ].sort(),
     );
     for (const kind of TOAST_INBOX_KINDS) expect(INBOX_KINDS.includes(kind)).toBe(true);

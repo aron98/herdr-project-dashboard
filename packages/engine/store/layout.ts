@@ -16,6 +16,8 @@ export const INBOX_FILE = "inbox.json";
 export const ENTERED_FILE = "entered.json";
 /** Each ticket's pull request as the engine last saw it (§8.5). */
 export const PRS_FILE = "prs.json";
+/** Accounts marked unavailable after a usage limit (§7.11). */
+export const ACCOUNTS_FILE = "accounts.json";
 /** What the scheduler last did for each schedule (§10). */
 export const SCHEDULE_RUNS_FILE = "schedules.json";
 /** The line `.gitignore` must contain so `runtime/` is never committed. */
@@ -76,6 +78,9 @@ export class DataFolder {
   }
   get prs(): string {
     return join(this.root, RUNTIME_DIR, PRS_FILE);
+  }
+  get accounts(): string {
+    return join(this.root, RUNTIME_DIR, ACCOUNTS_FILE);
   }
   get scheduleRuns(): string {
     return join(this.root, RUNTIME_DIR, SCHEDULE_RUNS_FILE);

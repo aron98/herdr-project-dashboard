@@ -11,6 +11,7 @@ import {
 import {
   CapabilitiesSchema,
   DurationSchema,
+  durationMs,
   IdSchema,
   KeyPrefixSchema,
   NonBlankStringSchema,
@@ -209,11 +210,13 @@ export const CONFIG_DEFAULTS = {
   due_warning: "2d",
   max_discovered_per_run: 5,
   review: { human: "risk", max_rounds: 3 },
-  integrate: { mode: "pr", merge_method: "squash", max_fix_runs: 2 },
+  integrate: { mode: "pr", merge_method: "squash", max_fix_runs: 2, push_base: false },
   /** How long a done or cancelled ticket keeps its worktree (`cleanup`, §6.3). */
   keep_worktrees: "7d",
   /** When a done or cancelled ticket's finished terminals go (`cleanup`, §6.3). */
   cleanup: { terminals: "at_close" },
+  /** Self-update (§4.6): `off` without `[update]`; checks every 6 h. */
+  update: { channel: "off", interval: "6h" },
 } as const;
 
 /** Settings the global config sets and each project may override (§12). */
@@ -253,6 +256,35 @@ export const GitHubConfigSchema = z.strictObject({
 });
 export type GitHubConfig = z.infer<typeof GitHubConfigSchema>;
 
+// ── Self-update (§4.6, §12.1) ───────────────────────────────────────────────
+
+/** `[update] channel`: `stable` installs new releases by itself, `off` only says so (§4.6). */
+export const UPDATE_CHANNELS = ["stable", "off"] as const;
+export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
+
+/** The shortest `[update] interval` (§4.6). */
+export const MIN_UPDATE_INTERVAL = "1h";
+
+/**
+ * `[update]`: the node's self-update (§4.6). A config without it is
+ * channel `off`, so an engine installed earlier never starts to update by
+ * itself.
+ */
+export const UpdateConfigSchema = z.strictObject({
+  channel: z.enum(UPDATE_CHANNELS).optional(),
+  /** How often to check; 6 h by default, at least 1 h. */
+  interval: DurationSchema.refine((d) => durationMs(d) >= durationMs(MIN_UPDATE_INTERVAL), {
+    message: `must be at least ${MIN_UPDATE_INTERVAL}`,
+  }).optional(),
+  /**
+   * Another release server with the same paths as the project's GitHub
+   * releases (a mirror); HTTPS only. The pinned key is checked whatever the
+   * source.
+   */
+  source: z.url({ protocol: /^https$/ }).optional(),
+});
+export type UpdateConfig = z.infer<typeof UpdateConfigSchema>;
+
 // ── Global config: ~/.config/herdr-board/config.toml (§12.1) ──────────────────
 
 export const GlobalConfigSchema = z
@@ -290,6 +322,8 @@ export const GlobalConfigSchema = z
     accounts: z.record(IdSchema, AccountSchema).optional(),
     pool: PoolSchema.optional(),
     tiers: TiersSchema.optional(),
+    /** Self-update (§4.6); without it, channel `off`. */
+    update: UpdateConfigSchema.optional(),
   })
   .superRefine((config, ctx) => {
     checkPermissionSets(config, ctx);
@@ -505,6 +539,8 @@ export const ProjectConfigSchema = z.strictObject({
       merge_method: MergeMethodSchema.optional(),
       /** Fix requests from failing checks or conflicts before the person is asked (§8.5). */
       max_fix_runs: z.int().nonnegative().optional(),
+      /** `merge`: also push the squash commit to the remote's `base_branch` (§8.5). */
+      push_base: z.boolean().optional(),
     })
     .optional(),
   cleanup: z.strictObject({ terminals: CleanupTerminalsSchema.optional() }).optional(),

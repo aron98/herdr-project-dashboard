@@ -65,7 +65,7 @@ import { inboxItems, prunedInbox, pruneStoredInbox } from "../views/inbox.ts";
 import { ticketDetail, transitionContext } from "../views/tickets.ts";
 import { checkTicket, invalid } from "./check-ticket.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
-import { afterIntegration, integrateFirst, personMove } from "./move.ts";
+import { afterIntegration, integrateFirst, personMove, type Warned } from "./move.ts";
 import { findTicketOr404, settings, workflowView } from "./read.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
@@ -301,8 +301,8 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       throw badRequest("invalid_request", "the target state is required", { field: "to" });
     }
     const key = params.key as string;
-    const ticket = await personMove(context, project.slug, key, to, "human", now());
-    return json(detail(store, project.slug, ticket));
+    const { ticket, ...warned } = await personMove(context, project.slug, key, to, "human", now());
+    return json({ ...detail(store, project.slug, ticket), ...warned });
   });
 
   router.post("/v1/tickets/:key/decision", async ({ params, request }) => {
@@ -363,10 +363,11 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       const p = projectOr404(store, project.slug);
       const before = store.ticket(p.slug, key);
       let integrated: { from: string; to: string } | undefined;
+      let warned: Warned = {};
       if (before) {
         const to = decided(before).status;
         if (hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
-          await integrateFirst(context, store, p, before, at, kind === "approve");
+          warned = await integrateFirst(context, store, p, before, at, kind === "approve");
           integrated = { from: before.status, to };
         }
       }
@@ -399,7 +400,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       );
       const after =
         (await followIntegration(store, project.slug, key, at, context.runtime)) ?? ticket;
-      return json({ ...detail(store, project.slug, after), decision });
+      return json({ ...detail(store, project.slug, after), decision, ...warned });
     });
   });
 
@@ -407,6 +408,13 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     const id = params.id as string;
     const at = now();
     let dismissedAt = at.toISOString();
+    // The engine's update items keep their dismissals with them (§4.6).
+    const updater = context.updater;
+    if (updater?.has(id)) {
+      const dismissed = await updater.dismiss(id, at);
+      if (dismissed === undefined) throw notFound(`no open inbox item ${id}`, { id });
+      return json({ id, dismissed_at: dismissed });
+    }
     // The dismissal and the pruning it allows are one write, so open views
     // get one `inbox` change (§13.1).
     await store.updateInbox(async (current) => {

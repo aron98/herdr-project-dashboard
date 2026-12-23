@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Sonnet 5.6 · Claude subscription
+ ▝▝   ▝▝   ~/work
+
+
+❯ Do the task.
+
+● Agent(Look around)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+∷ API Error: Server is temporarily limiting requests (not your usage limit) · Number of requests has
+  exceeded your rate limit. Please try again later.
+
+✻ Waiting for 1 background agent to finish
+
+● Agent "Look around" failed: Agent terminated early due to an API error: API Error: Server is temporarily
+  limiting requests (not your usage limit) · Number of requests has exceeded your rate limit. Please try again
+  later. (error type rate_limit, HTTP 429, model sent to the API: claude-sonnet-5-6)
+
+∷ API Error: Server is temporarily limiting requests (not your usage limit) · Number of requests has
+  exceeded your rate limit. Please try again later.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle) · ↓ to manage
+
+  ● main
+  ◯ general-purpose  Look around                                                                 failed · 3s
