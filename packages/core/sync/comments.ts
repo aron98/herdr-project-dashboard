@@ -185,6 +185,11 @@ export function postedId(entry: Pick<CommentEntry, "text" | "at">): string {
   return textHash(`${entry.at}\n${entry.text}`);
 }
 
+/** The hash of a comment the App posted, as its entry has it ({@link CommentEntry.hash}). */
+export function postedHash(body: string): string {
+  return textHash(readPostedComment(body).text.replace(/^\n+/, ""));
+}
+
 /** A comment the App posted, read back: the entry's text, and the id of its hidden line. */
 export function readPostedComment(body: string): { text: string; posted?: string } {
   const text = body.replace(/\r\n?/g, "\n");
@@ -212,7 +217,8 @@ export function writerOf(author: string): EntryWriter {
  * The entries the sync has seen after a write of `body` by `by`: those it
  * knew, and each new one with who wrote it. One of the person's without a
  * hidden id is to be `post`ed; a posted one whose text the person changed
- * is to be updated. Returns `seen` itself when nothing is new.
+ * is to be updated, and keeps what GitHub has as `was`. Returns `seen`
+ * itself when nothing is new.
  */
 export function seeEntries(
   seen: readonly SeenEntry[],
@@ -228,9 +234,12 @@ export function seeEntries(
       } else if (known.hash !== entry.hash) {
         // Only the person's own comment is the App's to edit.
         const post = by === "person" && known.by === "person" && !entry.outside;
-        const { post: _, ...rest } = known;
+        const { post: _, was, ...rest } = known;
+        const theirs = was ?? known.hash;
         next = next.map((s) =>
-          s === known ? { ...rest, hash: entry.hash, ...(post ? { post: true } : {}) } : s,
+          s === known
+            ? { ...rest, hash: entry.hash, ...(post ? { post: true, was: theirs } : {}) }
+            : s,
         );
       }
       continue;

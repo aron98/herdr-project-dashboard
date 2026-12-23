@@ -602,7 +602,12 @@ describe("the rate limits and failures (§14.6)", () => {
     for (let i = 0; i < 400 && h.issue("DASH-1").title !== "B"; i++) await Bun.sleep(5);
     await h.sync.pass("dash");
     expect(h.issue("DASH-1").labels).toContain("status:refined");
-    expect(h.writes(from)).toHaveLength(1);
+    const path = "/repos/octo/dash/issues/1";
+    expect(h.writes(from)).toEqual([
+      `PATCH ${path}`,
+      `POST ${path}/labels`,
+      `DELETE ${path}/labels/status%3Atodo`,
+    ]);
   });
 });
 

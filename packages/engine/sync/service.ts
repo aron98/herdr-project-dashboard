@@ -46,7 +46,7 @@ import {
   PROJECTS_PERMISSION,
 } from "../forge/github/app.ts";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
-import { GitHubIssues, type OrgProject, stateField } from "../forge/github/issues.ts";
+import { GitHubIssues, IssueChanged, type OrgProject, stateField } from "../forge/github/issues.ts";
 import { LOW_BUDGET, WritePacer } from "../forge/github/limits.ts";
 import { projectGitHubRepo, repoName } from "../forge/github/remote.ts";
 import {
@@ -1105,11 +1105,18 @@ export class SyncService {
         await (await this.preparePass(project, job, record)).resolve(key, choice);
       } catch (error) {
         if (error instanceof ApiError && !(error.cause instanceof GitHubError)) throw error;
-        if (error instanceof SyncWaits || error instanceof GitHubError || error instanceof ApiError)
+        if (
+          error instanceof SyncWaits ||
+          error instanceof GitHubError ||
+          error instanceof IssueChanged ||
+          error instanceof ApiError
+        )
           throw new ApiError(503, "unavailable", `GitHub: ${error.message}`);
         throw error;
+      } finally {
+        // Also when it still waits: GitHub's value may be another one now.
+        store.changes.record({ kind: "inbox" });
       }
-      store.changes.record({ kind: "inbox" });
     });
     job.passes = work.catch(() => {});
     await work;

@@ -242,6 +242,30 @@ export class SyncHarness {
     this.github.issues.edit(this.github.knownRepo(this.repo), number, login, change);
   }
 
+  /**
+   * `login` changes an issue in this very second: no time goes on, so GitHub
+   * gives the change the same `updated_at` as anything else done now.
+   */
+  editNow(number: number, change: IssueEdit, login: string | null = PERSON): void {
+    this.github.issues.edit(this.github.knownRepo(this.repo), number, login, change);
+  }
+
+  /**
+   * Does `act` once, right before GitHub acts on the first request that
+   * `matches`. Answers whether it happened.
+   */
+  before(matches: (method: string, path: string) => boolean, act: () => void): () => boolean {
+    let done = false;
+    this.intercept = (method, path) => {
+      if (!done && matches(method, path)) {
+        done = true;
+        act();
+      }
+      return undefined;
+    };
+    return () => done;
+  }
+
   /** Someone opens an issue. */
   opened(seed: IssueSeed): FakeIssue {
     this.tick(5);

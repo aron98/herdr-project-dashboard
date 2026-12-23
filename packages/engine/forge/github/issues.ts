@@ -30,6 +30,8 @@ export interface RestIssue {
   created_at: string;
   updated_at: string;
   pull_request?: unknown;
+  /** When GitHub answered with it, by its own clock; only for an issue read by itself. */
+  read_at?: string | undefined;
 }
 
 /** An issue's comment as the REST API gives it. */
@@ -69,14 +71,31 @@ export interface IssueDetails extends IssueProvenance {
   blockedBy: IssueRef[];
   /** Each project item's `Status` option, by project node id. */
   projectStatus: Record<string, string | null>;
-  /** Its `updated_at` when these were read, to tell a change made since the issue was. */
+  /** The issue itself as these say it, to tell a change made since it was read ({@link agrees}). */
   updatedAt: string | null;
+  content: IssueContent;
   /** Who made each change the timeline tells of (§14.5). */
   history: IssueHistory;
 }
 
 /** An actor's login; `null` when GitHub doesn't say. */
 export type Login = string | null;
+
+/** What the sync writes of an issue itself. */
+export type IssueContent = Pick<
+  RestIssue,
+  "title" | "body" | "state" | "state_reason" | "labels"
+> & {
+  type?: RestIssue["type"];
+};
+
+/** One change GitHub's timeline tells of: who made it, when, and the value it set. */
+export interface IssueEvent<T = string | null> {
+  id: string;
+  actor: Login;
+  at: string;
+  value: T;
+}
 
 /** An issue's changes by who made them (§14.5): the latest of each kind. */
 export interface IssueHistory {
@@ -93,15 +112,22 @@ export interface IssueHistory {
   parentRemoved: Readonly<Record<number, Login>>;
   blockerAdded: Readonly<Record<number, Login>>;
   blockerRemoved: Readonly<Record<number, Login>>;
+  /** Each rename with the new title, each closing, reopening and change of type; oldest first. */
+  renames: IssueEvent<string>[];
+  /** `open`, `closed:completed` or `closed:not_planned`. */
+  states: IssueEvent<string>[];
+  types: IssueEvent[];
+  /** Every event read of the timeline, oldest first. */
+  events: { id: string; at: string }[];
   /** The body's edits read, oldest first. */
-  edits: { editor: Login; at: string }[];
+  edits: { id: string; editor: Login; at: string }[];
   /**
    * Since when {@link edits} are all of them: `""` for always, `null` when
    * that can't be told (more edits than were read).
    */
   editsSince: string | null;
   /** Changes of its projects' `Status` field, oldest first, by project node id. */
-  statusField: Readonly<Record<string, { actor: Login; at: string }[]>>;
+  statusField: Readonly<Record<string, IssueEvent[]>>;
   /** The project field's value: who wrote it and when, by project node id. */
   fieldValue: Readonly<Record<string, { writer: Login; at: string }>>;
 }
@@ -150,11 +176,14 @@ export function stateField(fields: readonly ProjectField[], states: readonly str
   return fields.find(covers);
 }
 
-/** What an issue is created or changed with. */
+/**
+ * What an issue is changed with. Its labels aren't among it: sent as a list
+ * they would take off one someone added meanwhile, so they are added and
+ * removed one by one ({@link GitHubIssues.addLabels}).
+ */
 export interface IssueWrite {
   title?: string;
   body?: string;
-  labels?: string[];
   /** The issue type's name; `null` clears it. */
   type?: string | null;
   state?: "open" | "closed";
@@ -167,6 +196,22 @@ export interface GitHubIssuesOptions {
   /** Called while a write waits its turn: throws to call it off. */
   cancelled?: () => void;
 }
+
+/**
+ * An issue isn't as it was read, so the write worked out from that read
+ * wasn't sent: it is worked out again (§14.5). `cause` is GitHub's refusal,
+ * when that is how it was found out.
+ */
+export class IssueChanged extends Error {
+  constructor(number: number, cause?: GitHubError) {
+    super(`issue #${number} is being changed on GitHub${cause ? ` (${cause.message})` : ""}`);
+    this.name = "IssueChanged";
+    this.cause = cause;
+  }
+}
+
+/** Runs right before a write is sent, after it waited its turn: throws to hold it back. */
+export type BeforeWrite = () => Promise<void>;
 
 export class GitHubIssues {
   readonly name: string;
@@ -185,8 +230,14 @@ export class GitHubIssues {
   }
 
   /** A write, in its turn; `create` for one that makes an issue or a comment. */
-  private async write<T>(method: string, path: string, body: unknown, create = false): Promise<T> {
+  private async write<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    { create = false, before }: { create?: boolean; before?: BeforeWrite | undefined } = {},
+  ): Promise<T> {
     await this.options.pacer?.turn(create, this.options.cancelled);
+    await before?.();
     return this.app.request<T>(this.repo, method, path, body);
   }
 
@@ -244,22 +295,53 @@ export class GitHubIssues {
   }
 
   async get(number: number): Promise<RestIssue> {
-    return this.app.request<RestIssue>(this.repo, "GET", this.path(`/issues/${number}`));
+    const page = await this.app.requestPage<RestIssue>(this.repo, this.path(`/issues/${number}`));
+    return { ...page.body, read_at: page.date };
   }
 
-  async create(write: IssueWrite & { title: string }): Promise<RestIssue> {
-    return this.write<RestIssue>("POST", this.path("/issues"), clean(write), true);
+  async create(write: IssueWrite & { title: string; labels?: string[] }): Promise<RestIssue> {
+    return this.write<RestIssue>("POST", this.path("/issues"), clean(write), { create: true });
   }
 
-  async update(number: number, write: IssueWrite): Promise<RestIssue> {
-    return this.write<RestIssue>("PATCH", this.path(`/issues/${number}`), clean(write));
+  /**
+   * Changes an issue by what `make` makes of it as it is read right before:
+   * GitHub has no conditional update of an issue, so this is as short as the
+   * time between a read and its write gets (§14.5). `make` may throw to hold
+   * the write back; without anything to write the issue read is the answer.
+   */
+  async change(
+    number: number,
+    make: (fresh: RestIssue) => IssueWrite | undefined,
+  ): Promise<RestIssue> {
+    await this.options.pacer?.turn(false, this.options.cancelled);
+    const fresh = await this.get(number);
+    const write = clean(make(fresh) ?? {});
+    if (Object.keys(write).length === 0) return fresh;
+    return this.app.request<RestIssue>(this.repo, "PATCH", this.path(`/issues/${number}`), write);
   }
 
-  /** Makes `child` (its REST id) a sub-issue of `parent`, replacing a parent it has. */
+  /** Puts labels on an issue; the others stay. */
+  async addLabels(number: number, labels: readonly string[], before?: BeforeWrite): Promise<void> {
+    await this.write("POST", this.path(`/issues/${number}/labels`), { labels }, { before });
+  }
+
+  /** Takes one label off an issue; the others stay. One that is off already is no error. */
+  async removeLabel(number: number, label: string, before?: BeforeWrite): Promise<void> {
+    const path = this.path(`/issues/${number}/labels/${encodeURIComponent(label)}`);
+    try {
+      await this.write("DELETE", path, undefined, { before });
+    } catch (error) {
+      if (!(error instanceof GitHubError) || error.status !== 404) throw error;
+    }
+  }
+
+  /**
+   * Makes `child` (its REST id) a sub-issue of `parent`. GitHub refuses it
+   * (422) when the child has a parent, so one set meanwhile isn't replaced.
+   */
   async addSubIssue(parent: number, childId: number): Promise<void> {
     await this.write("POST", this.path(`/issues/${parent}/sub_issues`), {
       sub_issue_id: childId,
-      replace_parent: true,
     });
   }
 
@@ -332,19 +414,33 @@ export class GitHubIssues {
   }
 
   async postComment(number: number, body: string): Promise<RestComment> {
-    return this.write<RestComment>("POST", this.path(`/issues/${number}/comments`), { body }, true);
+    return this.write<RestComment>(
+      "POST",
+      this.path(`/issues/${number}/comments`),
+      { body },
+      { create: true },
+    );
   }
 
-  async updateComment(id: number, body: string): Promise<RestComment> {
-    return this.write<RestComment>("PATCH", this.path(`/issues/comments/${id}`), { body });
+  async comment(id: number): Promise<RestComment> {
+    return this.app.request<RestComment>(this.repo, "GET", this.path(`/issues/comments/${id}`));
+  }
+
+  async updateComment(id: number, body: string, before?: BeforeWrite): Promise<RestComment> {
+    return this.write<RestComment>(
+      "PATCH",
+      this.path(`/issues/comments/${id}`),
+      { body },
+      { before },
+    );
   }
 
   /**
-   * Who edited these comments (their node ids), by id (§14.4). An edit too
-   * far back to be listed counts as one by nobody known.
+   * The edits of these comments (their node ids), oldest first, by id
+   * (§14.4). One too far back to be listed counts as made by nobody known.
    */
-  async commentEditors(ids: readonly string[]): Promise<Map<string, Login[]>> {
-    const editors = new Map<string, Login[]>();
+  async commentEdits(ids: readonly string[]): Promise<Map<string, IssueHistory["edits"]>> {
+    const found = new Map<string, IssueHistory["edits"]>();
     for (let i = 0; i < ids.length; i += 50) {
       const data = await this.app.graphql<{
         nodes: ({ id?: string; userContentEdits?: RawEdits | null } | null)[];
@@ -354,7 +450,7 @@ export class GitHubIssues {
   nodes(ids: $ids) {
     ... on IssueComment {
       id
-      userContentEdits(first: ${EDITS_READ}) { totalCount nodes { editedAt editor { login } } }
+      userContentEdits(first: ${EDITS_READ}) { totalCount nodes { id editedAt editor { login } } }
     }
   }
 }`,
@@ -365,10 +461,10 @@ export class GitHubIssues {
       for (const node of data.nodes) {
         if (!node?.id) continue;
         const { edits, cut } = editsOf(node.userContentEdits);
-        editors.set(node.id, [...edits.map((e) => e.editor), ...(cut ? [null] : [])]);
+        found.set(node.id, [...(cut ? [{ id: "", editor: null, at: "" }] : []), ...edits]);
       }
     }
-    return editors;
+    return found;
   }
 
   /**
@@ -490,30 +586,36 @@ ${fields}
 fragment BoardIssue on Issue {
   number
   id
+  title
+  body
+  state
+  stateReason
+  issueType { name }
+  labels(first: 100) { nodes { name } }
   author { login }
   lastEditedAt
   updatedAt
-  userContentEdits(first: ${EDITS_READ}) { totalCount nodes { editedAt editor { login } } }
-  otherEndEdits: userContentEdits(last: 1) { nodes { editedAt editor { login } } }
+  userContentEdits(first: ${EDITS_READ}) { totalCount nodes { id editedAt editor { login } } }
+  otherEndEdits: userContentEdits(last: 1) { nodes { id editedAt editor { login } } }
   parent { number repository { nameWithOwner } }
   subIssues(first: 100) { nodes { number repository { nameWithOwner } } }
   blockedBy(first: 100) { nodes { number repository { nameWithOwner } } }
   timelineItems(last: 250, itemTypes: [${TIMELINE_ITEMS.join(", ")}]) {
     nodes {
       __typename
-      ... on LabeledEvent { actor { login } label { name } createdAt }
-      ... on UnlabeledEvent { actor { login } label { name } createdAt }
-      ... on IssueTypeAddedEvent { actor { login } issueType { name } createdAt }
-      ... on IssueTypeChangedEvent { actor { login } issueType { name } createdAt }
-      ... on IssueTypeRemovedEvent { actor { login } createdAt }
-      ... on RenamedTitleEvent { actor { login } createdAt }
-      ... on ClosedEvent { actor { login } closer { __typename } createdAt }
-      ... on ReopenedEvent { actor { login } createdAt }
-      ... on ParentIssueAddedEvent { actor { login } parent { number repository { nameWithOwner } } createdAt }
-      ... on ParentIssueRemovedEvent { actor { login } parent { number repository { nameWithOwner } } createdAt }
-      ... on BlockedByAddedEvent { actor { login } blockingIssue { number repository { nameWithOwner } } createdAt }
-      ... on BlockedByRemovedEvent { actor { login } blockingIssue { number repository { nameWithOwner } } createdAt }
-      ... on ProjectV2ItemStatusChangedEvent { actor { login } project { id } createdAt }
+      ... on LabeledEvent { id actor { login } label { name } createdAt }
+      ... on UnlabeledEvent { id actor { login } label { name } createdAt }
+      ... on IssueTypeAddedEvent { id actor { login } issueType { name } createdAt }
+      ... on IssueTypeChangedEvent { id actor { login } issueType { name } createdAt }
+      ... on IssueTypeRemovedEvent { id actor { login } createdAt }
+      ... on RenamedTitleEvent { id actor { login } currentTitle createdAt }
+      ... on ClosedEvent { id actor { login } closer { __typename } stateReason createdAt }
+      ... on ReopenedEvent { id actor { login } createdAt }
+      ... on ParentIssueAddedEvent { id actor { login } parent { number repository { nameWithOwner } } createdAt }
+      ... on ParentIssueRemovedEvent { id actor { login } parent { number repository { nameWithOwner } } createdAt }
+      ... on BlockedByAddedEvent { id actor { login } blockingIssue { number repository { nameWithOwner } } createdAt }
+      ... on BlockedByRemovedEvent { id actor { login } blockingIssue { number repository { nameWithOwner } } createdAt }
+      ... on ProjectV2ItemStatusChangedEvent { id actor { login } project { id } status createdAt }
     }
   }
   projectItems(first: 20) {
@@ -579,12 +681,14 @@ fragment BoardIssue on Issue {
 
   /**
    * Puts an issue (its node id) into a project and sets its field to an
-   * option, or, with `null`, to none (§14.3).
+   * option, or, with `null`, to none (§14.3). `check` gets the option the
+   * field has right before it is written, and may throw to hold it back.
    */
   async setProjectOption(
     project: OrgProject,
     issueNodeId: string,
     optionId: string | null,
+    check?: (option: string | null) => void,
   ): Promise<void> {
     if (!project.field) throw new Error("the project has no field for the states");
     await this.options.pacer?.turn(false, this.options.cancelled);
@@ -597,6 +701,24 @@ fragment BoardIssue on Issue {
     );
     const item = added.addProjectV2ItemById.item.id;
     await this.options.pacer?.turn(false, this.options.cancelled);
+    if (check) {
+      const read = await this.app.graphql<{
+        node: { fieldValueByName: { name?: string } | null } | null;
+      }>(
+        this.repo,
+        `query BoardProjectItemOption($item: ID!) {
+  node(id: $item) {
+    ... on ProjectV2Item {
+      fieldValueByName(name: ${JSON.stringify(project.field.name)}) {
+        ... on ProjectV2ItemFieldSingleSelectValue { name }
+      }
+    }
+  }
+}`,
+        { item },
+      );
+      check(read.node?.fieldValueByName?.name ?? null);
+    }
     if (optionId === null) {
       await this.app.graphql(
         this.repo,
@@ -672,9 +794,47 @@ export function snapshotOf(issue: RestIssue): IssueSnapshot {
   };
 }
 
+/** Text as GitHub may give it either way: line ends, and no text for an empty one. */
+function plain(text: string | null | undefined): string {
+  return (text ?? "").replace(/\r\n?/g, "\n").trimEnd();
+}
+
+/** An issue's state with the only reason that matters (§14.3). */
+function stateOf(state: string, reason: string | null | undefined): string {
+  if (state.toLowerCase() !== "closed") return "open";
+  return reason?.toLowerCase() === "not_planned" ? "closed:not_planned" : "closed:completed";
+}
+
+/** Whether two reads say the same of an issue's own fields; GitHub's labels ignore case. */
+export function sameContent(a: IssueContent, b: IssueContent): boolean {
+  const key = (i: IssueContent) =>
+    JSON.stringify([
+      i.title.trim(),
+      plain(i.body),
+      stateOf(i.state, i.state_reason),
+      i.type?.name?.toLowerCase() ?? null,
+      labelNames(i)
+        .map((l) => l.toLowerCase())
+        .sort(),
+    ]);
+  return key(a) === key(b);
+}
+
+/**
+ * Whether an issue and its details, two requests, are of the same moment.
+ * `updated_at` alone doesn't say: it has whole seconds (§14.6).
+ */
+export function agrees(issue: RestIssue, details: IssueDetails): boolean {
+  return (
+    (details.updatedAt === null ||
+      Date.parse(details.updatedAt) === Date.parse(issue.updated_at)) &&
+    sameContent(issue, details.content)
+  );
+}
+
 interface RawEdits {
   totalCount?: number;
-  nodes: { editedAt: string; editor: { login: string } | null }[];
+  nodes: { id: string; editedAt: string; editor: { login: string } | null }[];
 }
 
 interface RawRef {
@@ -684,6 +844,11 @@ interface RawRef {
 
 interface RawEvent {
   __typename: string;
+  id: string;
+  currentTitle?: string;
+  stateReason?: string | null;
+  /** The option a project's `Status` field was set to. */
+  status?: string | null;
   actor?: { login: string } | null;
   createdAt?: string;
   label?: { name: string } | null;
@@ -697,6 +862,12 @@ interface RawEvent {
 interface RawDetails {
   number: number;
   id: string;
+  title: string;
+  body: string | null;
+  state: string;
+  stateReason?: string | null;
+  issueType?: { name: string } | null;
+  labels?: { nodes: { name: string }[] } | null;
   author: { login: string } | null;
   lastEditedAt: string | null;
   updatedAt?: string | null;
@@ -720,12 +891,15 @@ interface RawDetails {
 
 /** Edits oldest first, whichever way GitHub lists them, and whether some weren't listed. */
 function editsOf(raw: RawEdits | null | undefined): {
-  edits: { editor: Login; at: string }[];
+  edits: IssueHistory["edits"];
   cut: boolean;
 } {
-  const nodes = raw?.nodes ?? [];
+  const nodes = [...(raw?.nodes ?? [])];
+  // Edits of one second keep their order: GitHub's is newest first.
+  const ends = [nodes[0], nodes.at(-1)].map((e) => Date.parse(e?.editedAt ?? ""));
+  if (!((ends[0] as number) < (ends[1] as number))) nodes.reverse();
   const edits = nodes
-    .map((e) => ({ editor: e.editor?.login ?? null, at: e.editedAt }))
+    .map((e) => ({ id: e.id, editor: e.editor?.login ?? null, at: e.editedAt }))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return { edits, cut: (raw?.totalCount ?? nodes.length) > nodes.length };
 }
@@ -737,7 +911,11 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
   const parentRemoved: Record<number, Login> = {};
   const blockerAdded: Record<number, Login> = {};
   const blockerRemoved: Record<number, Login> = {};
-  const statusField: Record<string, { actor: Login; at: string }[]> = {};
+  const statusField: Record<string, IssueEvent[]> = {};
+  const renames: IssueEvent<string>[] = [];
+  const states: IssueEvent<string>[] = [];
+  const types: IssueEvent[] = [];
+  const events: IssueHistory["events"] = [];
   let issueTypeActor: Login = null;
   let issueType: Login = null;
   let title: Login = null;
@@ -747,6 +925,9 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
   };
   for (const event of raw.timelineItems?.nodes ?? []) {
     const actor = event.actor?.login ?? null;
+    const at = event.createdAt ?? "";
+    const change = <T>(value: T): IssueEvent<T> => ({ id: event.id, actor, at, value });
+    events.push({ id: event.id, at });
     switch (event.__typename) {
       case "LabeledEvent":
         if (event.label) labelActors[event.label.name] = actor;
@@ -759,19 +940,24 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
       case "IssueTypeAddedEvent":
       case "IssueTypeChangedEvent":
         issueTypeActor = issueType = actor;
+        types.push(change(event.issueType?.name ?? null));
         break;
       case "IssueTypeRemovedEvent":
         issueTypeActor = null;
         issueType = actor;
+        types.push(change(null));
         break;
       case "RenamedTitleEvent":
         title = actor;
+        renames.push(change(event.currentTitle ?? ""));
         break;
       case "ClosedEvent":
         state = { actor, byPullRequest: event.closer?.__typename === "PullRequest" };
+        states.push(change(stateOf("closed", event.stateReason)));
         break;
       case "ReopenedEvent":
         state = { actor, byPullRequest: false };
+        states.push(change("open"));
         break;
       case "ParentIssueAddedEvent":
         put(parentAdded, event.parent, actor);
@@ -789,7 +975,7 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
         const id = event.project?.id;
         if (!id) break;
         const changes = statusField[id] ?? [];
-        changes.push({ actor, at: event.createdAt ?? "" });
+        changes.push(change(event.status || null));
         statusField[id] = changes;
         break;
       }
@@ -822,7 +1008,19 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
       items.map((n) => [n.project.id, n.fieldValueByName?.name ?? null]),
     ),
     updatedAt: raw.updatedAt ?? null,
+    content: {
+      title: raw.title,
+      body: raw.body,
+      state: raw.state.toLowerCase() === "closed" ? "closed" : "open",
+      state_reason: raw.stateReason?.toLowerCase() ?? null,
+      labels: raw.labels?.nodes ?? [],
+      type: raw.issueType ?? null,
+    },
     history: {
+      renames,
+      states,
+      types,
+      events,
       title,
       unlabeled,
       issueType,
@@ -853,6 +1051,6 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
   };
 }
 
-function clean(write: IssueWrite): Record<string, unknown> {
+function clean(write: object): Record<string, unknown> {
   return Object.fromEntries(Object.entries(write).filter(([, v]) => v !== undefined));
 }

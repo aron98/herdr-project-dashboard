@@ -41,9 +41,11 @@ import {
   resolveRelations,
   SYNCED_FIELDS,
   type SyncConfig,
+  type SyncedField,
   type SyncImport,
   type SyncRecord,
   type SyncTarget,
+  sameField,
   sameValue,
   splitHiddenLine,
   stateOptionName,
@@ -55,10 +57,21 @@ import {
   takenFields,
   withHiddenLine,
 } from "@herdr-board/core";
-import type { IssueDetails, OrgProject, RestIssue } from "../forge/github/issues.ts";
-import { type GitHubIssues, snapshotOf } from "../forge/github/issues.ts";
+import { GitHubError } from "../forge/github/app.ts";
+import {
+  agrees,
+  type GitHubIssues,
+  IssueChanged,
+  type IssueDetails,
+  type IssueWrite,
+  type OrgProject,
+  type RestIssue,
+  snapshotOf,
+} from "../forge/github/issues.ts";
 import type { Author } from "../store/commits.ts";
 import type { Store } from "../store/store.ts";
+import { unsettle, writeLine } from "./issue-writer.ts";
+import { seenOf } from "./seen.ts";
 
 /** A `[sync]` with every value filled in, as the link uses it. */
 export type FullSyncConfig = {
@@ -179,10 +192,18 @@ export async function planLink(
   const byNumber = new Map(listed.map((i) => [i.number, i]));
   const tickets = store.tickets(project.slug);
   const details = new Map<number, IssueDetails>();
+  const field = target.project?.field?.name;
   const fetchDetails = async (numbers: Iterable<number>) => {
     const missing = [...new Set(numbers)].filter((n) => byNumber.has(n) && !details.has(n));
-    for (const [n, d] of await issues.details(missing, target.project?.field?.name)) {
-      details.set(n, d);
+    for (const [n, read] of await issues.details(missing, field)) {
+      // Changed since the list was read: who changed what must fit what is taken.
+      let d: IssueDetails | undefined = read;
+      for (let i = 0; d && !agrees(byNumber.get(n) as RestIssue, d); i++) {
+        if (i === 3) throw new IssueChanged(n);
+        byNumber.set(n, await issues.get(n));
+        d = (await issues.details([n], field)).get(n);
+      }
+      if (d) details.set(n, d);
     }
   };
 
@@ -202,10 +223,11 @@ export async function planLink(
   const withLine = listed.filter((i) => splitHiddenLine(i.body).key !== undefined);
   await fetchDetails(withLine.map((i) => i.number));
   const lines = new Map<string, number[]>();
-  for (const issue of withLine) {
-    const key = splitHiddenLine(issue.body).key as string;
-    const d = details.get(issue.number);
-    if (!d || !hiddenLineTrusted(d.author, d.lastEditor, ours)) continue;
+  for (const { number } of withLine) {
+    const issue = byNumber.get(number) as RestIssue;
+    const { key } = splitHiddenLine(issue.body);
+    const d = details.get(number);
+    if (key === undefined || !d || !hiddenLineTrusted(d.author, d.lastEditor, ours)) continue;
     lines.set(key, [...(lines.get(key) ?? []), issue.number]);
   }
   const refused: RefusedMatch[] = [];
@@ -322,8 +344,7 @@ export async function planLink(
     const theirs = issueValues(snapshotFor(issue, details.get(n), target), target);
     const mine = issueValuesOf(ticket, project.workflow, target);
     for (const field of SYNCED_FIELDS) {
-      if (!sameValue(theirs[field], mine[field]))
-        left.push({ issue: n, field, github: theirs[field] });
+      if (!sameSide(field, theirs, mine)) left.push({ issue: n, field, github: theirs[field] });
     }
   }
 
@@ -485,8 +506,11 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     let issue = plan.issues.get(n) as RestIssue;
     const ticket = await setExternal(store, slug, key, externalOf(target.repo, issue), now);
     // Its hidden line, if it lacks it (an import cut short before writing it).
+    // The base stays with the issue as the plan read it: a change made since
+    // is one the first pass finds (§14.5).
+    let line: RestIssue | undefined;
     if (splitHiddenLine(issue.body).key !== key) {
-      issue = await issues.update(n, { body: withHiddenLine(issue.body ?? "", key) });
+      line = await writeLine(issues, issue, (body) => withHiddenLine(body, key));
     }
     if (resumed.has(n)) {
       record.tickets[key] ??= importedBase(project, target, plan, ticket, issue, now);
@@ -500,6 +524,11 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
       }
     } else {
       record.tickets[key] = matchedBase(project, settings, target, plan, ticket, issue, now);
+    }
+    const base = record.tickets[key];
+    if (base) {
+      unsettle(base, base.unsettled === "written" ? "written" : "line", line?.updated_at);
+      base.sub_issues ??= subIssuesHere(plan.details.get(n), target);
     }
   }
   await options.save(record);
@@ -538,8 +567,11 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     );
     keyOf.set(n, ticket.key);
     // The only change the import makes on GitHub: the issue's hidden line.
-    const written = await issues.update(n, { body: withHiddenLine(issue.body ?? "", ticket.key) });
-    record.tickets[ticket.key] = importedBase(project, target, plan, ticket, written, now);
+    const written = await writeLine(issues, issue, (body) => withHiddenLine(body, ticket.key));
+    const base = importedBase(project, target, plan, ticket, issue, now);
+    unsettle(base, "line", written.updated_at);
+    base.sub_issues = subIssuesHere(plan.details.get(n), target);
+    record.tickets[ticket.key] = base;
     await options.save(record);
     progress.imported++;
     options.progress?.({ ...progress });
@@ -612,6 +644,7 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
     // Every field the issue has is the ticket's: the two sides agree. It has
     // no relationships yet: they are set below.
     const base = emptyBase(issue, linked, now);
+    unsettle(base, "written");
     base.board.parent = null;
     base.board.depends_on = [];
     record.tickets[key] = base;
@@ -686,7 +719,8 @@ export async function exportTicket(
 /**
  * An exported issue's state and project field, after it is made: closed if
  * its ticket is, and its project field set (§14.3). `details`, if given, is
- * told the field's new value.
+ * told the field's new value. Answers the issue as this leaves it, without
+ * what anyone else changed on it meanwhile.
  */
 async function settleIssue(
   issues: GitHubIssues,
@@ -699,10 +733,14 @@ async function settleIssue(
   let issue = made;
   const state = issueStateOf(project.workflow, ticket.status);
   if (state !== "open" && issue.state === "open") {
-    issue = await issues.update(issue.number, {
+    const close: IssueWrite = {
       state: "closed",
       state_reason: state === "closed:not_planned" ? "not_planned" : "completed",
-    });
+    };
+    const { updated_at } = await issues.change(issue.number, (fresh) =>
+      fresh.state === "open" ? close : undefined,
+    );
+    issue = { ...made, ...(close as Partial<RestIssue>), updated_at };
   }
   if (target.status === "project" && target.project?.field) {
     const name = stateOptionName(project.workflow, ticket.status);
@@ -762,11 +800,17 @@ export function boardBase(ticket: Ticket): BoardBase {
   };
 }
 
-export function emptyBase(issue: RestIssue, ticket: Ticket, now: () => Date): TicketBase {
+export function emptyBase(
+  issue: RestIssue,
+  ticket: Ticket,
+  now: () => Date,
+  details?: IssueDetails,
+): TicketBase {
   return {
     issue: issue.number,
     updated_at: issue.updated_at ?? null,
     synced_at: now().toISOString(),
+    seen: seenOf(issue, details),
     board: boardBase(ticket),
     github: {},
     left: [],
@@ -785,11 +829,11 @@ function importedBase(
   issue: RestIssue,
   now: () => Date,
 ): TicketBase {
-  const base = emptyBase(issue, ticket, now);
+  const base = emptyBase(issue, ticket, now, plan.details.get(issue.number));
   const theirs = issueValues(snapshotFor(issue, plan.details.get(issue.number), target), target);
   const mine = issueValuesOf(ticket, project.workflow, target);
   for (const field of SYNCED_FIELDS) {
-    if (!sameValue(theirs[field], mine[field])) {
+    if (!sameSide(field, theirs, mine)) {
       (base.github as Record<string, unknown>)[field] = theirs[field];
       base.left.push(field);
     }
@@ -800,6 +844,19 @@ function importedBase(
   if (plan.relations.workedOut.has(n)) base.worked_out = true;
   // Its relationships are set by `relationshipBase` once every issue is in.
   return base;
+}
+
+/** Whether both sides show a field alike; a body's end doesn't count (§14.3). */
+function sameSide(field: SyncedField, a: IssueValues, b: IssueValues): boolean {
+  return field === "body" ? sameField("body", a.body, b.body) : sameValue(a[field], b[field]);
+}
+
+/** An issue's sub-issues in the linked repository: those there when linking stay as they are. */
+function subIssuesHere(details: IssueDetails | undefined, target: LinkTarget): number[] {
+  return (details?.subIssues ?? [])
+    .filter((r) => sameRepoName(r.repo, target.repo))
+    .map((r) => r.number)
+    .sort((a, b) => a - b);
 }
 
 function githubOnly(plan: LinkPlan, n: number): GitHubOnly[] {
@@ -822,7 +879,7 @@ export function matchedBase(
   issue: RestIssue,
   now: () => Date,
 ): TicketBase {
-  const base = emptyBase(issue, ticket, now);
+  const base = emptyBase(issue, ticket, now, plan.details.get(issue.number));
   const ours = oursMatcher(settings.sync.people, target.appSlug);
   const snapshot = snapshotFor(issue, plan.details.get(issue.number), target);
   const theirs = issueValues(snapshot, target);
@@ -835,9 +892,9 @@ export function matchedBase(
     target,
   );
   for (const field of SYNCED_FIELDS) {
-    if (sameValue(theirs[field], mine[field])) continue;
+    if (sameSide(field, theirs, mine)) continue;
     (base.github as Record<string, unknown>)[field] = theirs[field];
-    if (sameValue(wouldTake[field], theirs[field])) base.conflicts.push(field);
+    if (sameSide(field, wouldTake, theirs)) base.conflicts.push(field);
     else base.left.push(field);
   }
   // Relationships (set by `relationshipBase`): those in other repositories are listed.
@@ -887,6 +944,18 @@ export async function relationshipBase(input: RelationshipInput): Promise<void> 
   delete base.github.parent;
   delete base.github.depends_on;
   const pending: ("parent" | "depends_on")[] = [];
+  // One GitHub refuses may be there already, or another one, since the plan
+  // was read: the next pass reads the issue again and settles it (§14.5).
+  const tryToWrite = async (write: () => Promise<void>): Promise<boolean> => {
+    unsettle(base, "written");
+    try {
+      await write();
+      return true;
+    } catch (error) {
+      if (error instanceof GitHubError && [404, 422].includes(error.status)) return false;
+      throw error;
+    }
+  };
 
   // The parent: GitHub's in this repository, or another repository's.
   const theirs = details?.parent ?? null;
@@ -902,8 +971,7 @@ export async function relationshipBase(input: RelationshipInput): Promise<void> 
   } else if (wanted !== undefined && theirsHere === wanted) {
     parent = want;
   } else if (wanted !== undefined && theirs === null && canWrite(want)) {
-    await issues.addSubIssue(wanted, idOf.get(n) as number);
-    parent = want;
+    if (await tryToWrite(() => issues.addSubIssue(wanted, idOf.get(n) as number))) parent = want;
   } else if (wanted === undefined && theirs === null) {
     pending.push("parent");
   } else {
@@ -918,21 +986,23 @@ export async function relationshipBase(input: RelationshipInput): Promise<void> 
   const wants = ticket.depends_on ?? [];
   const reachable = wants.filter((k) => numberOf.has(k));
   if (reachable.length < wants.length) pending.push("depends_on");
+  const unwritten = new Set<string>();
   for (const key of reachable) {
     const b = numberOf.get(key) as number;
     if (!blockers.has(b) && canWrite(key)) {
-      await issues.addBlockedBy(n, idOf.get(b) as number);
-      blockers.add(b);
+      if (await tryToWrite(() => issues.addBlockedBy(n, idOf.get(b) as number))) blockers.add(b);
+      else unwritten.add(key);
     }
   }
-  const mine = new Set(reachable.map((k) => numberOf.get(k) as number));
+  const written = reachable.filter((k) => !unwritten.has(k));
+  const mine = new Set(written.map((k) => numberOf.get(k) as number));
   if (mine.size !== blockers.size || [...blockers].some((b) => !mine.has(b))) {
     base.github.depends_on = [...blockers].sort((a, b) => a - b);
     left.push("depends_on");
   }
 
   base.board.parent = parent;
-  base.board.depends_on = reachable;
+  base.board.depends_on = written;
   base.left = left;
   if (pending.length > 0) base.pending = pending;
   else delete base.pending;

@@ -3,6 +3,7 @@ import {
   commentEntries,
   entriesToPost,
   postedComment,
+  postedHash,
   postedId,
   readPostedComment,
   seeEntries,
@@ -90,7 +91,12 @@ describe("which entries are the person's (§14.4)", () => {
     const mine: SeenEntry[] = [{ at: AT, hash: first.hash, by: "person", github: 9 }];
     expect(seeEntries(mine, posted, "github")).toBe(mine);
     const edited = posted.replace("Mine", "Better");
-    expect(posts(edited, seeEntries(mine, edited, "person"))).toEqual(["Better"]);
+    const once = seeEntries(mine, edited, "person");
+    expect(posts(edited, once)).toEqual(["Better"]);
+    // What GitHub has is kept until the comment is updated, over several edits.
+    const twice = seeEntries(once, posted.replace("Mine", "Best"), "person");
+    expect(twice[0]).toMatchObject({ post: true, was: first.hash });
+    expect(postedHash(postedComment(first, "octo"))).toBe(first.hash);
     const theirs = mine.map((s) => ({ ...s, by: "github" as const }));
     expect(posts(edited, seeEntries(theirs, edited, "person"))).toEqual([]);
   });

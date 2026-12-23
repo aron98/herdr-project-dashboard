@@ -103,6 +103,8 @@ export interface Page<T> {
   body: T;
   next: string | undefined;
   etag: string | undefined;
+  /** When GitHub answered, by its own clock (the `Date` header). */
+  date?: string | undefined;
 }
 
 /** An answer of GitHub's that isn't a success, or no answer. */
@@ -506,7 +508,12 @@ export class GitHubApp {
       response,
       async () => (await this.answer(response, `GET ${path}`)) as T,
     );
-    return { body, next, etag: response.headers.get("etag") ?? undefined };
+    return {
+      body,
+      next,
+      etag: response.headers.get("etag") ?? undefined,
+      date: response.headers.get("date") ?? undefined,
+    };
   }
 
   private async call(

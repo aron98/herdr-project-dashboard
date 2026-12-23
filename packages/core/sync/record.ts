@@ -63,12 +63,29 @@ export const GitHubOnlySchema = z.strictObject({
 });
 export type GitHubOnly = z.infer<typeof GitHubOnlySchema>;
 
+/**
+ * The latest of an issue's timeline events, or of its body's edits, that the
+ * sync has read (§14.5). GitHub's times are whole seconds, so those of the
+ * latest second are kept by id: another one may still come in it.
+ */
+export const SeenMarkSchema = z.strictObject({
+  at: DateTimeSchema,
+  ids: z.array(z.string()),
+});
+export type SeenMark = z.infer<typeof SeenMarkSchema>;
+
 /** A linked ticket's base (§14.5). */
 export const TicketBaseSchema = z.strictObject({
   /** Its issue's number. */
   issue: z.int().positive(),
   /** The issue's `updated_at` when last read or written. */
   updated_at: DateTimeSchema.nullable(),
+  /**
+   * Why `updated_at` may stand for more than the sync has read (§14.6): the
+   * issue was `written`, or got its hidden `line`, after it was read, or was
+   * `read` in the very second it changed. The next poll reads it again.
+   */
+  unsettled: z.enum(["read", "line", "written"]).optional(),
   /** When the ticket was last synced. */
   synced_at: DateTimeSchema,
   board: BoardBaseSchema,
@@ -93,10 +110,15 @@ export const TicketBaseSchema = z.strictObject({
    * sync writes them as the board's change once the other ticket has one.
    */
   pending: z.array(z.enum(["parent", "depends_on"])).optional(),
-  /** The latest edit of the issue's body the sync has read (§14.5). */
-  body_edited_at: DateTimeSchema.optional(),
-  /** The latest change of its project field the sync has read (§14.5). */
-  field_changed_at: DateTimeSchema.optional(),
+  /** Up to where the sync has read the issue's timeline and its body's edits (§14.5). */
+  seen: z.strictObject({ events: SeenMarkSchema, edits: SeenMarkSchema }).optional(),
+  /**
+   * The same as of a write of the issue's fields under way: still there after
+   * one cut short, so what it wrote over is told from what it had read (§14.5).
+   */
+  writing: z.strictObject({ events: SeenMarkSchema, edits: SeenMarkSchema }).optional(),
+  /** Its sub-issues when last read: a new one without a ticket is imported (§14.3). */
+  sub_issues: z.array(z.int().positive()).optional(),
   /** What the board took off a new issue: labels and an issue type nobody in `people` set (§14.5). */
   removed: z.array(z.string()).optional(),
 });
@@ -133,6 +155,8 @@ export const SeenEntrySchema = z.strictObject({
   github: z.int().positive().optional(),
   /** The person's, to be posted, or updated, on GitHub. */
   post: z.boolean().optional(),
+  /** A hash of the comment's text on GitHub, while it isn't the entry's (§14.4). */
+  was: z.string().optional(),
 });
 export type SeenEntry = z.infer<typeof SeenEntrySchema>;
 
@@ -179,6 +203,8 @@ export const SyncRecordSchema = z.strictObject({
   unlinked: z.array(TicketKeySchema).optional(),
   /** Tickets being exported, listed before their issue is made. */
   exporting: z.array(TicketKeySchema).optional(),
+  /** Issues linked whose existing comments are still to come in (§14.4). */
+  comments_due: z.array(z.int().positive()).optional(),
   /** Issues to read again at the next sync: what they changed isn't settled yet. */
   again: z.array(z.int().positive()).optional(),
   /**

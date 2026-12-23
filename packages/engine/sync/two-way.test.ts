@@ -20,7 +20,7 @@ const TODO: Tickets = {
 };
 
 describe("the board's changes go to the issue", () => {
-  test("every field, in one update, and the next pass finds nothing to do", async () => {
+  test("every field, the labels one by one, and the next pass finds nothing to do", async () => {
     await h.setUp(TODO);
     await h.link();
     await h.patch("DASH-1", {
@@ -35,7 +35,14 @@ describe("the board's changes go to the issue", () => {
     const from = h.github.requests.length;
     await h.pass();
     const { number } = h.issue("DASH-1");
-    expect(h.writes(from)).toEqual([`PATCH /repos/octo/dash/issues/${number}`]);
+    const path = `/repos/octo/dash/issues/${number}`;
+    expect(h.writes(from)).toEqual([
+      `PATCH ${path}`,
+      `POST ${path}/labels`,
+      `DELETE ${path}/labels/ui`,
+      `DELETE ${path}/labels/type%3Atask`,
+      `DELETE ${path}/labels/status%3Atodo`,
+    ]);
     const issue = h.issue("DASH-1");
     expect(issue.title).toBe("Sign in");
     expect(issue.body).toBe("New.\n\n<!-- herdr-board: DASH-1 -->");

@@ -923,6 +923,13 @@
  * @property {"person" | "run" | "github" | "system"} by
  * @property {number} [github]
  * @property {boolean} [post]
+ * @property {string} [was]
+ */
+
+/**
+ * @typedef {object} SeenMark
+ * @property {DateTime} at
+ * @property {Array<string>} ids
  */
 
 /**
@@ -973,6 +980,7 @@
  * @property {Partial<Record<TicketKey, Array<SeenEntry>>>} [entries]
  * @property {Array<TicketKey>} [unlinked]
  * @property {Array<TicketKey>} [exporting]
+ * @property {Array<number>} [comments_due]
  * @property {Array<number>} [again]
  * @property {"label" | "project" | "none"} [status]
  * @property {DateTime} [swept_at]
@@ -1009,6 +1017,7 @@
  * @typedef {object} TicketBase
  * @property {number} issue
  * @property {DateTime | null} updated_at
+ * @property {"read" | "line" | "written"} [unsettled]
  * @property {DateTime} synced_at
  * @property {BoardBase} board
  * @property {GitHubSide} github
@@ -1019,8 +1028,9 @@
  * @property {Array<string>} outside
  * @property {boolean} [worked_out]
  * @property {Array<"parent" | "depends_on">} [pending]
- * @property {DateTime} [body_edited_at]
- * @property {DateTime} [field_changed_at]
+ * @property {{ events: SeenMark; edits: SeenMark }} [seen]
+ * @property {{ events: SeenMark; edits: SeenMark }} [writing]
+ * @property {Array<number>} [sub_issues]
  * @property {Array<string>} [removed]
  */
 
