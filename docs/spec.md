@@ -6005,8 +6005,13 @@ with the author `human`:
   takes an optional `{ export: [keys] }`, to export again tickets whose
   issue is gone (§14.5), or a closed ticket that never had one, and answers `202 { sync }`; on a project that
   isn't linked it is a 409 `not_linked`. `POST /v1/tickets/:key/sync/resolve`
-  answers `{ ticket }` once the chosen value is written; a field that
-  doesn't wait is a 409 `no_conflict`, taking GitHub's state when the
+  answers `{ ticket }` once the chosen value is written, and never without
+  it: when someone outside `people` changed the issue's value since, it is
+  put back and the earlier one, which the person was shown, is taken. A field that
+  doesn't wait, or GitHub's value under `export` (§14.2), is a 409
+  `no_conflict`; keeping the board's value when the person has written
+  another one on GitHub since is a 409 `conflict_changed`, and the field
+  waits with that one; taking GitHub's state when the
   workflow refuses that transition, or another value the ticket can't have,
   a 409 `transition_refused` with its reasons, and a GitHub that can't be
   reached a 503 `unavailable`; the field then goes on waiting. `GET /v1/tickets/:key` gives a linked ticket's `sync`: `{ issue:
@@ -6589,7 +6594,8 @@ least to the state. The first import of a repository's existing issues
   `<!-- github-comment: <id> -->`, then the text quoted with `> `, so
   nothing in it changes the ticket's own sections or acceptance criteria.
   A comment edited on GitHub replaces its entry's text. The comments an
-  issue has when it is linked come in too.
+  issue has when it is linked come in too; the sync record lists the issue
+  until they all have, so a pass cut short doesn't lose them.
 - **Comments from outside `people`** (§14.5): a comment written by an
   account not in `[sync] people`, or edited by one (the comment's
   `userContentEdits`, as for the body, §14.5), is kept on the ticket, but
@@ -6619,7 +6625,10 @@ least to the state. The first import of a repository's existing issues
   run's), nor does rewriting it alone (the id holds it back).
 - **From the board:** an entry of the person's is posted as a comment by
   the board's App, whose first line names the person as its writer, and
-  the entry gets the hidden id. An edit of the entry updates the comment.
+  the entry gets the hidden id. An edit of the entry updates the comment,
+  unless the comment was edited on GitHub since: then each side keeps its
+  own text until one of them is changed again, and a `sync_refused` notice
+  says so.
   The comment ends with a hidden `<!-- herdr-board-comment: <id> -->` made
   from the entry, so one posted just before the engine stopped is found
   and not posted again.
@@ -6641,6 +6650,30 @@ who wrote each (§14.4), and the project's poll cursor, in
 - **A sync of a ticket** compares, field by field, the ticket, the issue
   and the base. A field changed on one side only is written to the other;
   a field changed on both sides to the same value just moves the base.
+- **Changes made while the sync works** are neither lost nor written over,
+  but for the limit below:
+  - Right before each write, once it has waited its turn (§14.6), the
+    engine reads the issue again. When it isn't as the write was worked out
+    from, nothing is written: the ticket's sync is worked out again from
+    what the issue is now, up to five times, then at the next poll.
+  - Labels, sub-issues and blockers are added and removed one by one, never
+    sent as a whole list. A parent is taken off the issue it was read with
+    and set only while there is none, both of which GitHub refuses when
+    someone else was faster.
+  - The base keeps what the engine read and wrote, never what the answer to
+    a write shows beyond that. An issue that was written, or was read in
+    the second it changed, is read again at the next poll (§14.6).
+  - **The limit:** GitHub has no conditional update for an issue's title,
+    body, state or type, for a project field or for a comment. An edit of
+    the same field that reaches GitHub between that last read and the write
+    sent right after it (one request apart) is written over. The engine
+    finds it afterwards in the issue's timeline and edit history, and a
+    `sync_refused` notice says whose it was and what it said (for a body or
+    a comment, that it is in GitHub's edit history). For a project field
+    other than `Status`, GitHub keeps no history, so there such an edit
+    can't be found. The record says up to where the history was read before
+    a write starts, so this also holds after one cut short. A label taken off and put back in that instant isn't
+    either.
 - **Labels** are a set: labels added or removed on either side are added
   or removed on the other, so they never conflict. GitHub's labels ignore
   case, so two spellings are one label. A ticket's blockers (`depends_on`)
@@ -6806,7 +6839,15 @@ who wrote each (§14.4), and the project's poll cursor, in
 - **The board's changes** go to GitHub within 10 s of being made, a
   ticket's burst of changes (an agent's moves) as one update of its issue.
   Each write updates the base, so the poll that reads it back finds
-  nothing to do.
+  nothing to do. The issue's fields go in one request, its labels in one
+  for those added and one for each removed, with a read before each.
+- **`updated_at` has whole seconds,** so two changes in one second share
+  it. The engine takes it as seen only from a read that GitHub answered at
+  least two seconds later (by the answer's `Date`). After its own write, or
+  a read sooner than that, the base says that the issue isn't settled, and the
+  next poll reads it again whatever its `updated_at`. The timeline's events and
+  the body's edits already read are told from new ones of the same second
+  by their ids.
 - **Rate limits:** the forge's budget is shared with the pull requests and
   handled as §8.5 says. Pull request steps go first, then the sync's
   writes, then its reads: with less than 5 % of the budget left the sync
