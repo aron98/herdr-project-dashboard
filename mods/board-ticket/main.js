@@ -88,6 +88,7 @@ import {
   FIELD_NAMES,
   fieldText,
   findingPlace,
+  fixLines,
   historyPath,
   historyText,
   inActiveState,
@@ -97,6 +98,7 @@ import {
   NODE_GLYPHS,
   pendingEdits,
   problemsAfterEdit,
+  pullRequestView,
   RUN_ACTION_LABELS,
   restartedSets,
   reviewRounds,
@@ -701,6 +703,7 @@ export default class BoardTicket extends View {
       .child(this.inputRow(t, "title"))
       .child(this.choiceRow(t, ticket, "type"))
       .child(this.row(t, "Status", div().text_color(t.muted).child(ticket.status)))
+      .children(this.pullRequestRow(t, detail))
       .child(this.inputRow(t, "parent"))
       .child(this.inputRow(t, "labels"))
       .child(this.choiceRow(t, ticket, "priority"))
@@ -710,6 +713,51 @@ export default class BoardTicket extends View {
       .child(this.inputRow(t, "due"))
       .when(this.hasSets(detail), (el) => el.child(this.setsRow(t, detail.permissions)))
       .child(this.bodySection(t, ticket));
+  }
+
+  /**
+   * The Pull request line (§3.1, under `pr`): its link, draft or ready and
+   * auto-merge, its merge state (and why it is blocked), each required
+   * check with its state and link, when it was last polled, and a step
+   * that fails (`pr_failed`). Live: the change feed reloads the ticket when
+   * the engine's record of it changes.
+   */
+  pullRequestRow(t, detail) {
+    const pr = pullRequestView(detail);
+    if (pr === null) return [];
+    const tone = { ok: t.done, muted: t.muted, bad: t.blocked };
+    const control = v_flex()
+      .gap(2)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(linkText(t, "pr-link", pr.label, pr.url))
+          .child(div().child(pr.summary))
+          .child(div().text_size(SMALL).text_color(t.dim).child(pr.polled)),
+      )
+      .when(pr.merge !== "", (el) =>
+        el.child(div().text_size(SMALL).text_color(tone[pr.mergeTone]).child(pr.merge)),
+      )
+      .children(
+        pr.checks.map((c, i) =>
+          h_flex()
+            .gap(6)
+            .text_size(SMALL)
+            .child(div().w(14).flex_none().text_color(tone[c.tone]).child(c.glyph))
+            .child(
+              c.url === null ? div().child(c.name) : linkText(t, `pr-check-${i}`, c.name, c.url),
+            )
+            .child(div().text_color(t.dim).child(c.state)),
+        ),
+      )
+      .when(pr.others !== "", (el) =>
+        el.child(div().text_size(SMALL).text_color(t.dim).child(pr.others)),
+      )
+      .when(pr.error !== null, (el) =>
+        el.child(div().text_size(SMALL).text_color(t.blocked).child(`⚠ ${pr.error}`)),
+      );
+    return [this.row(t, "Pull request", control)];
   }
 
   /** A label, the control, and the engine's problems with that field under it. */
@@ -1027,6 +1075,7 @@ export default class BoardTicket extends View {
   reviewTab(t, detail) {
     const rounds = reviewRounds(detail);
     const decisions = decisionLines(detail);
+    const fixes = fixLines(detail);
     const [latest, ...earlier] = rounds;
     return v_flex()
       .gap(14)
@@ -1061,6 +1110,49 @@ export default class BoardTicket extends View {
                             .raw_html(false)
                             .selectable(true),
                         ),
+                    ),
+                  ),
+              ),
+            ),
+        ),
+      )
+      .when(fixes.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .gap(4)
+            .child(div().text_color(t.muted).child("Fix requests from the pull request"))
+            .children(
+              fixes.map((f) =>
+                v_flex()
+                  .id(`fix-${f.number}`)
+                  .gap(2)
+                  .child(
+                    h_flex()
+                      .gap(10)
+                      .child(
+                        div().w(120).flex_none().text_size(SMALL).text_color(t.dim).child(f.when),
+                      )
+                      .child(div().flex_1().min_w(0).child(f.what))
+                      .child(
+                        div()
+                          .flex_none()
+                          .text_size(SMALL)
+                          .text_color(t.dim)
+                          .child(f.head.slice(0, 7)),
+                      ),
+                  )
+                  .children(
+                    f.checks.map((c, i) =>
+                      h_flex()
+                        .pl(130)
+                        .gap(6)
+                        .text_size(SMALL)
+                        .child(
+                          c.url === null
+                            ? div().child(c.name)
+                            : linkText(t, `fix-${f.number}-check-${i}`, c.name, c.url),
+                        )
+                        .child(div().text_color(t.blocked).child(c.conclusion)),
                     ),
                   ),
               ),
@@ -1620,6 +1712,17 @@ export default class BoardTicket extends View {
         : `${STATUS_TEXT[state.status] ?? state.status}${state.error ? `: ${state.error}` : ""}`);
     return note(t, text, error !== undefined || state.status !== "live");
   }
+}
+
+/** Text that opens `url` in the browser when clicked (a pull request, a check). */
+function linkText(t, id, text, url) {
+  return div()
+    .id(id)
+    .text_color(t.accent)
+    .cursor_pointer()
+    .hover((el) => el.underline())
+    .on_click((_e, cx) => cx.open_url(url))
+    .child(text);
 }
 
 function note(t, text, error = false) {

@@ -8,7 +8,7 @@
  * Every test makes its own project, so tests running at once don't meet.
  */
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
-import { isPhone, quietInbox } from "./support.ts";
+import { isPhone, quietInbox, seed } from "./support.ts";
 import { E2E_TOKEN } from "./token.ts";
 
 const AUTH = { Authorization: `Bearer ${E2E_TOKEN}` };
@@ -163,6 +163,23 @@ test.describe("desktop", () => {
     await expect(card).toContainText("Draw the rows");
     await expect(card.getByRole("link")).toHaveAttribute("href", `/tickets/${f.task}`);
     await expect(cell(page, "(no parent)", "todo").getByTestId(`card-${f.loose}`)).toBeVisible();
+  });
+
+  test("an approved ticket waiting for its pull request shows ⧗ (§3.1)", async ({
+    page,
+    request,
+  }) => {
+    const f = await fixture(request);
+    await seed(request, "run", {
+      project: f.slug,
+      key: f.task,
+      state: "failed",
+      status: "merging",
+    });
+    await openBoard(page, f.slug);
+    const card = cell(page, f.story, "merging").getByTestId(`card-${f.task}`);
+    await expect(card).toContainText("⧗");
+    await expect(card).toContainText("approved, waiting for its pull request to merge");
   });
 
   test("dragging a card to an allowed column moves it", async ({ page, request }) => {
