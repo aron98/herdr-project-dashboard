@@ -5718,6 +5718,13 @@ them as the person would (§14).
   and its messages as they are typed in), attaches to nothing and acts on
   no run. A token that
   is neither the human token nor an unfinished run's is a 401.
+- **What a run is answered** passes one filter, whichever endpoint made the
+  answer, errors included, since an agent doesn't read what an account
+  outside `[sync] people` wrote on GitHub (§14.7). It takes out the comments
+  from outside (§14.4), every `sync` (a ticket's, with the values left or
+  waiting on GitHub, and a project's settings), the `sync_conflict` and
+  `sync_refused` inbox items, and the reason of a `triage` item, which names
+  the labels the board took off the issue.
 - **Web sessions:** the web board's sign-in page posts the human token to
   `POST /v1/session` (`{"token": "…"}`), which must come from the engine's
   own origin. The engine answers with a session cookie (`HttpOnly`,
@@ -5827,7 +5834,7 @@ with the author `human`:
   in use, each `{ setting, running, file }`. A missing `config.toml` reads as empty, with
   the version `null`. With a project, `GET /v1/projects/:slug` answers the
   same fields for its `project.toml` beside `project` (`sources` then also
-  name `project`); a run token reads `project` only.
+  name `project`); a run token reads `project` only, without its `[sync]`.
 - `PATCH /v1/settings` takes `{ patch, version, confirm?, dry_run? }`:
   `patch` is a JSON merge patch of the settings, in which a profile
   (`agents.<name>`) or a node (`nodes.<name>`) given as an object replaces
@@ -6079,8 +6086,8 @@ with the author `human`:
   on GitHub (§14.5), `pending` the relationships (`parent`, `depends_on`)
   not yet on GitHub because the other ticket has no issue (§14.5), `held` saying that a discovered ticket waits in
   triage before it is exported, and `local_comments` counting its `## Comments`
-  entries that stay on the board (§14.4). A run token gets the ticket without
-  its `sync` and without the comments from outside `people` (§14.4). A `PATCH` of `external` is a 400
+  entries that stay on the board (§14.4). No answer to a run token has any of
+  that, or a comment from outside `people` (§13.2). A `PATCH` of `external` is a 400
   `invalid_ticket`.
 - Planning runs and drafts (§9.1): `POST /v1/projects/:slug/plan` takes
   `{ prompt }` (not blank) and answers `201 { run }`, a run that failed to
@@ -6690,8 +6697,9 @@ least to the state. The first import of a repository's existing issues
   own text until one of them is changed again, and a `sync_refused` notice
   says so.
   The comment ends with a hidden `<!-- herdr-board-comment: <id> -->` made
-  from the entry, so one posted just before the engine stopped is found
-  and not posted again.
+  from the entry, so one posted just before the engine stopped, or whose
+  post got no clear answer (§14.6), is found and not posted again; if the
+  person changed the entry meanwhile, that comment is updated.
 - **Comments written by runs stay local**, by the rule above: agent text
   doesn't reach GitHub without the person. To publish what a run wrote,
   the person writes it in an entry of their own.
@@ -6845,6 +6853,8 @@ who wrote each (§14.4), and the project's poll cursor, in
   been on GitHub isn't exported unless `[sync] export_closed = true`.
 - **A deleted ticket** (its file removed, §5.6): its issue is closed as
   *not planned*, with a comment that the ticket was deleted on the board.
+  The comment has a hidden id as §14.4's do, so it is made once, also when
+  closing the issue fails after it and is tried again.
 - **An issue that is gone** (deleted, transferred to another repository,
   or no longer readable): a deleted issue never shows in the lists the
   poll reads, so the engine finds out from any read or write of the issue
@@ -6926,6 +6936,15 @@ who wrote each (§14.4), and the project's poll cursor, in
   listed in `/v1/health`. What GitHub refuses of a single ticket (a title
   it finds too long, say) is a failure that names the ticket: that ticket is
   tried again, and the others go on syncing.
+- **No clear answer:** after a timeout, a connection that breaks, a 5xx or
+  an answer that can't be read, GitHub may have made what it was asked for.
+  The engine looks before it asks again, at the next try as after a restart:
+  for an issue by the hidden line of its ticket, for a comment by its hidden
+  id. Labels, sub-issues, blockers and the project's item are read
+  with their issue before each sync of it, so only what is missing is
+  written; adding an issue to a project it is in changes nothing. An issue
+  made whose export couldn't be finished (GitHub refuses to close it, say)
+  stays in the record as being exported until it is, and no other is made.
 - **The first import,** when linking: the repository's issues (not pull
   requests), in number order. `--import open` (the default) takes open
   issues, `all` closed ones too (*completed* into the first `done` state,
@@ -6987,7 +7006,8 @@ who wrote each (§14.4), and the project's poll cursor, in
   aren't taken (§14.5); a new issue keeps only the labels and type a
   login in `people` set, so an outsider can't give it a risk or priority;
   and comments from accounts not in `people` are kept on the ticket but
-  left out of `.board/ticket.md` and every prompt (§14.4). So no one else
+  left out of `.board/ticket.md`, every prompt (§14.4) and every answer to
+  a run token, as are the values left on GitHub (§13.2). So no one else
   can change what an accepted ticket asks for, its risk (which steers
   human review, §8.4) or its state, take it through a transition only
   `human` may take (accepting it, approving it), or add instructions to
