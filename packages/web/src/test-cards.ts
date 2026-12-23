@@ -22,6 +22,7 @@ export function card(fields: Partial<Card> = {}): Card {
     no_criteria: false,
     run: null,
     node_warning: null,
+    pr: null,
     ...fields,
   };
 }

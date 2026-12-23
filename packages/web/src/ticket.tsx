@@ -17,6 +17,8 @@
  * which the ticket mod gets too), imported rather than copied, so the
  * dialog and the page agree.
  */
+
+import type { FixRequest, TicketPr } from "@herdr-board/core";
 import {
   buildPatch,
   type CHOICE_FIELDS,
@@ -35,6 +37,7 @@ import {
   type Field,
   fieldText,
   findingPlace,
+  fixLines,
   type GraphNode,
   historyPath,
   historyText,
@@ -43,6 +46,7 @@ import {
   NODE_GLYPHS,
   pendingEdits,
   problemsAfterEdit,
+  pullRequestView,
   type Review,
   type ReviewRound,
   type Run,
@@ -62,6 +66,7 @@ import { type ApiFailure, send } from "./api.ts";
 import { useCrumbFacts } from "./breadcrumb.tsx";
 import { CANCEL_QUESTION, type DecidedTicket } from "./decision.ts";
 import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
+import { safeHref } from "./markdown.ts";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
 import { agentPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
@@ -90,6 +95,10 @@ export interface TicketDetail {
   decisions?: Decision[];
   /** Why its run waits for a node (§7.3); `null` when nothing holds it back. */
   node_warning?: string | null;
+  /** Its pull request under `pr` (§8.5), or `null`. */
+  pr?: TicketPr | null;
+  /** The fix requests from its pull request (§8.5), oldest first. */
+  fixes?: FixRequest[];
 }
 
 type Edits = Partial<Record<Field, string>>;
@@ -459,6 +468,7 @@ function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
             <span class="hint">changes only through a transition, on the board</span>
           </div>
         </div>
+        <PullRequestField detail={detail} />
         <TextField form={form} field="parent" placeholder="a key, such as DASH-3" />
         <TextField form={form} field="labels" placeholder="comma-separated" />
         <ChoiceField form={form} field="priority" />
@@ -490,6 +500,62 @@ function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
             {problem}
           </p>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A check's name, linked to its details when the forge gave an address the
+ * page may link to: whichever app reports the check sets it.
+ */
+function CheckName({ check }: { check: { name: string; url: string | null } }) {
+  const href = check.url === null ? null : safeHref(check.url);
+  if (href === null) return <>{check.name}</>;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {check.name}
+    </a>
+  );
+}
+
+/**
+ * The Pull request line (§3.1, under `pr`): its link, draft or ready and
+ * auto-merge, its merge state (and why it is blocked), each required check
+ * with its state and link, when it was last polled, and a step that fails.
+ */
+function PullRequestField({ detail }: { detail: TicketDetail }) {
+  const pr = pullRequestView(detail);
+  if (pr === null) return null;
+  return (
+    <div class="field" data-testid="pull-request">
+      <span class="label">Pull request</span>
+      <div class="field-input pull-request">
+        <span>
+          <a href={pr.url} target="_blank" rel="noopener noreferrer" class="readonly">
+            {pr.label}
+          </a>{" "}
+          <span>{pr.summary}</span> <span class="hint">{pr.polled}</span>
+        </span>
+        {pr.merge !== "" && <span class={`pr-merge tone-${pr.mergeTone}`}>{pr.merge}</span>}
+        {pr.checks.length > 0 && (
+          <ul class="pr-checks">
+            {pr.checks.map((c, i) => (
+              <li key={i} class={`tone-${c.tone}`}>
+                <span class="glyph" aria-hidden="true">
+                  {c.glyph}
+                </span>{" "}
+                <CheckName check={c} /> <span class="hint">{c.state}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {pr.others !== "" && <span class="hint">{pr.others}</span>}
+        {pr.error !== null && (
+          <span class="field-problem" role="alert">
+            ⚠ {pr.error}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -589,6 +655,7 @@ function ReviewTab({
 }) {
   const rounds = reviewRounds(detail);
   const decisions = decisionLines(detail);
+  const fixes = fixLines(detail);
   const [latest, ...earlier] = rounds;
   return (
     <div class="review">
@@ -628,6 +695,30 @@ function ReviewTab({
                 <span class="when">{d.when}</span>
                 <span class="what">{d.what}</span>
                 {d.comment !== "" && <Markdown source={d.comment} class="comment" />}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {fixes.length > 0 && (
+        <div class="decisions fixes" data-testid="fixes">
+          <h2>Fix requests from the pull request</h2>
+          <ul>
+            {fixes.map((f) => (
+              <li key={f.number}>
+                <span class="when">{f.when}</span>
+                <span class="what">{f.what}</span>
+                <span class="hint">at {f.head.slice(0, 7)}</span>
+                {f.checks.length > 0 && (
+                  <span class="comment">
+                    {f.checks.map((c, i) => (
+                      <span key={i}>
+                        {i > 0 && ", "}
+                        <CheckName check={c} /> ({c.conclusion})
+                      </span>
+                    ))}
+                  </span>
+                )}
               </li>
             ))}
           </ul>

@@ -1,8 +1,9 @@
 /**
  * The Ticket page (§3.4, §3.1 Ticket dialog): Details with Save, Revert and
  * the engine's problems under their fields; the markdown body without raw
- * HTML; Dependencies; the Review tab's rounds and decisions, an approval
- * among them; Runs and History; live updates; the phone layout.
+ * HTML; the Pull request line; Dependencies; the Review tab's rounds,
+ * decisions and fix requests, an approval among them; Runs and History;
+ * live updates; the phone layout.
  */
 import { expect, type Page, test } from "@playwright/test";
 import {
@@ -646,4 +647,94 @@ test("a page that fails to draw says so, and other pages still work", async ({ p
   await page.goBack();
   await expect(page.getByTestId(`card-${key}`)).toBeVisible();
   await expect(page.getByTestId("page-failed")).toHaveCount(0);
+});
+
+test("the pull request on the card, the Details tab and its fix requests, live (§3.1, §8.5)", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Open a pull request", body: "Body" });
+  const url = "https://github.com/example/dash/pull/42";
+  const record = {
+    repo: "example/dash",
+    number: 42,
+    url,
+    id: "PR_42",
+    state: "open",
+    draft: false,
+    reviews_posted: 0,
+    decisions_posted: 0,
+    auto_merge: true,
+    head: "9e8d7b6",
+    polled_head: "9e8d7b6",
+    mergeable: "MERGEABLE",
+    merge_state: "BLOCKED",
+    checks: "FAILURE",
+    blocked: { reason: "checks", checks: ["test"], head: "9e8d7b6" },
+    check_runs: [
+      { name: "test", required: true, state: "failing", url: "https://ci.example/test" },
+      { name: "lint", required: true, state: "passing" },
+      { name: "lint", required: true, state: "failing" },
+      { name: "scan", required: true, state: "passing", url: "javascript:alert(1)" },
+      { name: "coverage", required: false, state: "pending" },
+    ],
+    polled_at: new Date().toISOString(),
+  };
+  await seed(request, "pr", { project: slug, key, record, fixes: [["test"]] });
+  await signIn(page);
+
+  // The card: number, state, checks and why it can't merge; a link to it.
+  await open(page, `/projects/${slug}`);
+  if (isPhone(page)) await page.getByTestId("tab-todo").click();
+  const badge = page.getByTestId(`pr-${key}`);
+  await expect(badge).toHaveText("#42 ready ✕ blocked");
+  await expect(badge).toHaveAttribute("href", url);
+  await expect(badge).toHaveAttribute("target", "_blank");
+
+  // The Details tab's Pull request line.
+  await open(page, `/tickets/${key}`);
+  const line = page.getByTestId("pull-request");
+  await expect(line.getByRole("link", { name: "#42" })).toHaveAttribute("href", url);
+  await expect(line).toContainText("ready, auto-merge on");
+  await expect(line).toContainText("blocked: required checks failing: test, lint");
+  await expect(line.getByRole("link", { name: "test" })).toHaveAttribute(
+    "href",
+    "https://ci.example/test",
+  );
+  // Two checks of the same name (from two apps) both show, each with its state.
+  await expect(line.getByRole("listitem").filter({ hasText: "lint" })).toHaveText([
+    /lint\s*passing/,
+    /lint\s*failing/,
+  ]);
+  // An address the page may not link to is shown without a link.
+  await expect(line).toContainText("scan");
+  await expect(line.getByRole("link", { name: "scan" })).toHaveCount(0);
+  await expect(line).toContainText("1 other check, 1 pending");
+
+  // Live from the change feed: a poll that didn't read the single checks.
+  const { check_runs: _, ...unread } = record;
+  await seed(request, "pr", { project: slug, key, record: unread });
+  await expect(line).toContainText("single checks not known right now");
+  await expect(line).toContainText("which ones hasn't been read yet");
+  await expect(line.getByRole("listitem")).toHaveCount(0);
+
+  // Merged.
+  await seed(request, "pr", {
+    project: slug,
+    key,
+    record: { ...record, state: "merged", checks: "SUCCESS", blocked: null },
+  });
+  await expect(line).toContainText("merged");
+  await expect(line).not.toContainText("blocked:");
+
+  // The Review tab lists the fix request with its failing check.
+  await page.getByRole("link", { name: "Review" }).click();
+  const fixes = page.getByTestId("fixes");
+  await expect(fixes).toContainText("Failing checks: test");
+  await expect(fixes.getByRole("link", { name: "test" })).toHaveAttribute(
+    "href",
+    "https://ci.example/test",
+  );
+  await expectNoSidewaysScroll(page);
 });

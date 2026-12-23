@@ -12,6 +12,7 @@ import {
   RiskSchema,
   TicketTypeSchema,
 } from "./common.ts";
+import { CardPrSchema } from "./pr.ts";
 import { StateCategorySchema } from "./workflow.ts";
 
 // ── Pulse (§3.1 Level 0) ──────────────────────────────────────────────────────
@@ -73,14 +74,16 @@ export type Pulse = z.infer<typeof PulseSchema>;
  * (✓) or `cancelled` for closed states; `blocked` (⛔) for a blocked run, or
  * for a ticket in a `todo` or `active` state whose dependencies aren't done;
  * `working` (●) for a run in progress; `deferred` (⏲) for a `todo` ticket
- * whose `not_before` hasn't passed; `review` (◐) in a `review` state; `ready`
- * (◌) otherwise.
+ * whose `not_before` hasn't passed; `merging` (⧗) in a `review` state with the
+ * `integrate` effect; `review` (◐) in another `review` state; `ready` (◌)
+ * otherwise.
  */
 export const CARD_STATES = [
   "ready",
   "working",
   "blocked",
   "review",
+  "merging",
   "deferred",
   "done",
   "cancelled",
@@ -123,6 +126,11 @@ export const CardSchema = z.strictObject({
    * while its inbox item is open: a warning badge. Null otherwise.
    */
   node_warning: z.string().nullable(),
+  /**
+   * Its pull request's badge under `pr` (§3.1, §8.5): number, draft, ready
+   * or merged, its checks and whether it can merge; `null` without one.
+   */
+  pr: CardPrSchema.nullable(),
 });
 export type Card = z.infer<typeof CardSchema>;
 

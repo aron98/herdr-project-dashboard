@@ -15,6 +15,7 @@ import {
   type Card,
   type CardState,
   type Column,
+  cardPr,
   dispatchOrder,
   dueTime,
   extractAcceptanceCriteria,
@@ -32,6 +33,7 @@ import {
 } from "@herdr-board/core";
 import { isNodeNoticeReason } from "../dispatch/placement.ts";
 import type { Store } from "../store/store.ts";
+import { prContext } from "./pr.ts";
 
 export function board(store: Store, project: Project, now: Date): Board {
   const { workflow } = project;
@@ -77,12 +79,25 @@ export function board(store: Store, project: Project, now: Date): Board {
     });
   }
 
+  const merging = new Set(
+    workflow.states
+      .filter((s) => (s.on_enter ?? []).some((e) => e.effect === "integrate"))
+      .map((s) => s.id),
+  );
   for (const column of columns) {
+    const context = prContext(store, project, column.id);
     const inColumn = leaves.filter((t) => t.status === column.id);
     for (const ticket of dispatchOrder(inColumn, tickets, isDone)) {
       const waiting = unfinishedDependencies(ticket, tickets, isDone);
       const run = runs.get(ticket.key);
-      const state = cardState(column.category, waiting.length > 0, run, ticket, now);
+      const state = cardState(
+        column.category,
+        merging.has(column.id),
+        waiting.length > 0,
+        run,
+        ticket,
+        now,
+      );
       const node = (ticket.labels ?? []).find((l) => l.startsWith(NODE_LABEL_PREFIX));
       lanes.get(ticket.parent ?? null)?.cells[column.id]?.push({
         key: ticket.key,
@@ -104,6 +119,7 @@ export function board(store: Store, project: Project, now: Date): Board {
         no_criteria: extractAcceptanceCriteria(ticket.body) === null,
         run: run?.id ?? null,
         node_warning: nodeWarnings.get(ticket.key) ?? null,
+        pr: cardPr(store.prs?.get(project.slug, ticket.key), context),
       });
     }
   }
@@ -112,6 +128,7 @@ export function board(store: Store, project: Project, now: Date): Board {
 
 function cardState(
   category: StateCategory,
+  integrates: boolean,
   depsOpen: boolean,
   run: Run | undefined,
   ticket: Ticket,
@@ -123,7 +140,7 @@ function cardState(
   if (depsOpen && (category === "todo" || category === "active")) return "blocked";
   if (run) return "working";
   if (category === "todo" && !notBeforePassed(ticket.not_before, now)) return "deferred";
-  if (category === "review") return "review";
+  if (category === "review") return integrates ? "merging" : "review";
   return "ready";
 }
 

@@ -140,10 +140,20 @@
  * @property {boolean} no_criteria
  * @property {string | null} run
  * @property {string | null} node_warning
+ * @property {CardPr | null} pr
  */
 
 /**
- * @typedef {"ready" | "working" | "blocked" | "review" | "deferred" | "done" | "cancelled"} CardState
+ * @typedef {object} CardPr
+ * @property {number} number
+ * @property {string} url
+ * @property {"draft" | "ready" | "merged" | "closed"} state
+ * @property {("pending" | "passing" | "failing") | null} checks
+ * @property {"mergeable" | "behind" | "conflict" | "draft" | "waiting" | "blocked" | "unknown"} merge
+ */
+
+/**
+ * @typedef {"ready" | "working" | "blocked" | "review" | "merging" | "deferred" | "done" | "cancelled"} CardState
  */
 
 /**
@@ -612,6 +622,14 @@
  */
 
 /**
+ * @typedef {object} PrCheck
+ * @property {string} name
+ * @property {boolean} required
+ * @property {"pending" | "passing" | "failing"} state
+ * @property {string | null} url
+ */
+
+/**
  * @typedef {object} PrRecord
  * @property {string} repo
  * @property {number} [number]
@@ -637,6 +655,8 @@
  * @property {string} [merge_state]
  * @property {string | null} [checks]
  * @property {{ reason: "checks" | "conflict"; checks?: Array<string>; head: string } | null} [blocked]
+ * @property {string} [polled_head]
+ * @property {Array<{ name: string; required: boolean; state: "pending" | "passing" | "failing"; url?: string }>} [check_runs]
  * @property {{ from: string; base?: string; asked_at: string } | null} [update]
  * @property {Array<{ head: string; from: string }>} [own_heads]
  * @property {string} [polled_at]
@@ -1061,6 +1081,22 @@
  */
 
 /**
+ * @typedef {object} TicketPr
+ * @property {"github"} forge
+ * @property {string} repo
+ * @property {number} number
+ * @property {string} url
+ * @property {"draft" | "ready" | "merged" | "closed"} state
+ * @property {boolean} auto_merge
+ * @property {string | null} head
+ * @property {Array<PrCheck> | null} checks
+ * @property {"mergeable" | "behind" | "conflict" | "draft" | "waiting" | "blocked" | "unknown"} merge
+ * @property {string | null} blocked_reason
+ * @property {string | null} polled_at
+ * @property {string | null} error
+ */
+
+/**
  * @typedef {"epic" | "story" | "task" | "bug"} TicketType
  */
 
@@ -1219,6 +1255,7 @@ export const CARD_STATES = deepFreeze([
   "working",
   "blocked",
   "review",
+  "merging",
   "deferred",
   "done",
   "cancelled"
@@ -1800,10 +1837,30 @@ export const PROMPT_PLACEHOLDERS = deepFreeze([
   "pr.fix",
   "board.submit"
 ]);
+export const PR_CHECK_STATES = deepFreeze([
+  "pending",
+  "passing",
+  "failing"
+]);
+export const PR_MERGE_STATES = deepFreeze([
+  "mergeable",
+  "behind",
+  "conflict",
+  "draft",
+  "waiting",
+  "blocked",
+  "unknown"
+]);
 export const PR_STATES = deepFreeze([
   "open",
   "closed",
   "merged"
+]);
+export const PR_VIEW_STATES = deepFreeze([
+  "draft",
+  "ready",
+  "merged",
+  "closed"
 ]);
 export const PULSE_STATES = deepFreeze([
   "blocked",

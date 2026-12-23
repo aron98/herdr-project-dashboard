@@ -12,4 +12,5 @@ export type { Run } from "../model/run.ts";
 export type { Ticket } from "../model/ticket.ts";
 export * from "../run-actions/index.ts";
 export * from "./draft.ts";
+export * from "./pr.ts";
 export * from "./ticket.ts";

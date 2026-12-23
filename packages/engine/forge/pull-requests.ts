@@ -31,6 +31,7 @@
  */
 import {
   ANY_STATE,
+  checksRollup,
   type Decision,
   durationMs,
   extractAcceptanceCriteria,
@@ -64,6 +65,7 @@ import {
   GitHubPulls,
   type PullCheck,
   type PullRequest,
+  type RateLimit,
   type ReviewComment,
 } from "./github/pulls.ts";
 import { type NodeExec, originIsRepo, pushWithAppToken } from "./github/push.ts";
@@ -534,6 +536,8 @@ export async function integratePullRequest(
         ? { state: "merged" as const, merged_at: options.now.toISOString(), closed_at: null }
         : {}),
       auto_merge: outcome === "enabled",
+      // Read before the approval: the next poll says what still holds it.
+      merge_state: undefined,
       ...(outcome === "not_allowed" ? { merge_when_ready: true } : { merge_when_ready: false }),
       closed_by_board: false,
       ...(options.approval ? { approval_posted: true } : {}),
@@ -589,6 +593,14 @@ export interface PullRequestFollowerOptions {
   onError?: (error: unknown) => void;
 }
 
+/** A pull request the polls read, with its ticket and record as they were before the poll. */
+interface Followed {
+  project: Project;
+  ticket: Ticket;
+  record: PrRecord;
+  repo: GitHubRepo;
+}
+
 /** A step of the lifecycle that the follower does for a ticket. */
 type Step =
   | "push"
@@ -624,6 +636,16 @@ const STEP_TEXT: Record<Step, string> = {
   update: "updating the pull request's branch from its base",
 };
 
+/** A check as the ticket's record keeps it, for the views (§8.5). */
+function checkRun(check: PullCheck): NonNullable<PrRecord["check_runs"]>[number] {
+  return {
+    name: check.name,
+    required: check.required,
+    state: check.state,
+    ...(check.url !== undefined ? { url: check.url } : {}),
+  };
+}
+
 /** The `pr_failed` reason of a step that failed. */
 const failedText = (step: Step, why: string) => `${STEP_TEXT[step]} failed: ${why}`;
 
@@ -657,8 +679,6 @@ export class PullRequestFollower {
   private readonly failing = new Map<string, Set<Step>>();
   /** Steps the forge's rate limit cut short (`project/key:step`), until when they wait. */
   private readonly held = new Map<string, number>();
-  /** The checks last read per pull request (id), by the head and rollup they were read at. */
-  private readonly checksRead = new Map<string, { at: string; failing: PullCheck[] }>();
   /** Runs cancelled while still starting (a merge by hand): run id to when, to end their agent. */
   private readonly endOnStart = new Map<string, number>();
   /** Per repository: until when it waits (rate limit), and since when its polls fail. */
@@ -669,6 +689,8 @@ export class PullRequestFollower {
       failingSince?: number | undefined;
       error?: string | undefined;
       nextAt?: number | undefined;
+      /** Requests the poll under way has made, for spreading what is left of the budget. */
+      requests?: number;
     }
   >();
   private readonly now: () => Date;
@@ -1037,7 +1059,10 @@ export class PullRequestFollower {
     ) {
       const ok = await this.step(project, ticket, "ready", repo, async () => {
         await pulls.markReady(current.id as string);
-        await store.prs.update(slug, key, (r) => (r === undefined ? r : { ...r, draft: false }));
+        await store.prs.update(slug, key, (r) =>
+          // What the poll saw of the draft doesn't hold for a ready one.
+          r === undefined ? r : { ...r, draft: false, merge_state: undefined },
+        );
         this.changed();
       });
       if (!ok) return;
@@ -1452,9 +1477,9 @@ export class PullRequestFollower {
    * `done` and `cancelled`, and of those whose pull request the last poll
    * saw open.
    */
-  followed(): { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo }[] {
+  followed(): Followed[] {
     const { store } = this.options;
-    const result: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo }[] = [];
+    const result: Followed[] = [];
     for (const { project: slug, ticket: key, record } of store.prs.all()) {
       if (record.id === undefined || record.number === undefined) continue;
       const project = store.project(slug);
@@ -1475,7 +1500,7 @@ export class PullRequestFollower {
   private async poll(): Promise<void> {
     // Writes go before reads (§8.5): the pass under way ends first.
     await this.running?.catch(() => {});
-    const byRepo = new Map<string, ReturnType<PullRequestFollower["followed"]>>();
+    const byRepo = new Map<string, Followed[]>();
     for (const entry of this.followed()) {
       const name = repoName(entry.repo).toLowerCase();
       byRepo.set(name, [...(byRepo.get(name) ?? []), entry]);
@@ -1502,53 +1527,105 @@ export class PullRequestFollower {
       status.error = undefined;
       status.waitUntil = undefined;
       status.nextAt = undefined;
-      const limit = answer.rateLimit;
-      if (limit !== undefined) {
-        const left = limit.resetAt.getTime() - now;
-        if (limit.remaining <= 0) status.waitUntil = limit.resetAt.getTime();
-        else if (limit.remaining < limit.limit / 10 && left > 0) {
-          // Under 10 % of the budget: spread the rest evenly until the reset.
-          status.nextAt = now + Math.max(this.pollIntervalMs(), left / limit.remaining);
-        }
-      }
-      for (const pull of answer.pulls) {
+      status.requests = 1;
+      this.budget(repo, answer.rateLimit);
+      const seen = answer.pulls.flatMap((pull) => {
         const entry = entries.find((e) => e.record.id === pull.id);
-        if (entry !== undefined) await this.seen(entry, pull);
+        return entry === undefined ? [] : [{ entry, pull }];
+      });
+      const polledAt = this.now();
+      const open = seen.filter(({ pull }) => pull.state === "open");
+      // Each is recorded before anything else is sent: what the engine does to
+      // one while the poll goes on is newer than this answer, and stays.
+      for (const { entry, pull } of open) await this.recordSeen(entry, pull, polledAt);
+      // A merge or a close needs no checks and shows as news only once: its
+      // ticket follows at once, before the others' reads can fail or stop.
+      for (const { entry, pull } of seen) {
+        if (pull.state === "open") continue;
+        await this.recordSeen(entry, pull, polledAt);
+        await this.seen(entry, pull, polledAt);
       }
+      for (const { entry, pull } of open) await this.seen(entry, pull, polledAt);
     }
   }
 
-  /** What a poll saw of a pull request reaches its record and its ticket. */
-  private async seen(
-    entry: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo },
-    pull: PullRequest,
-  ): Promise<void> {
-    const { store, runtime } = this.options;
+  /**
+   * What an answer says is left of the forge's budget (§8.5): used up,
+   * nothing is sent until its reset; under 10 % of it, the rest is spread
+   * evenly until then, over polls of as many requests as this one took.
+   */
+  private budget(repo: GitHubRepo, limit: RateLimit | undefined): void {
+    if (limit === undefined) return;
+    const status = this.repoStatus(repo);
+    const now = this.now().getTime();
+    const left = limit.resetAt.getTime() - now;
+    if (limit.remaining <= 0) status.waitUntil = limit.resetAt.getTime();
+    else if (limit.remaining < limit.limit / 10 && left > 0) {
+      const share = (left * (status.requests ?? 1)) / limit.remaining;
+      status.nextAt = now + Math.max(this.pollIntervalMs(), share);
+    }
+  }
+
+  /**
+   * The poll's answer about a pull request reaches its record. Its single
+   * checks are read afterwards ({@link recordChecks}): until then the record
+   * keeps the ones of the poll before with that one's `polled_at`, unless
+   * the head moved.
+   */
+  private async recordSeen(entry: Followed, pull: PullRequest, now: Date): Promise<void> {
     const { project, ticket, record, repo } = entry;
-    const slug = project.slug;
-    const key = ticket.key;
-    const now = this.now();
     const merged = pull.state === "merged" && record.state !== "merged";
-    const closed = pull.state === "closed" && record.state !== "closed";
+    const open = pull.state === "open";
     // A merge is recorded with the ticket's move still to follow, so a move
     // that fails is tried again rather than lost (step 0 of a pass).
-    await store.prs.update(slug, key, (r) =>
+    await this.options.store.prs.update(project.slug, ticket.key, (r) =>
       r === undefined
         ? r
         : {
             ...r,
             ...recordFields(repo, pull),
-            ...(pull.mergeable !== undefined ? { mergeable: pull.mergeable } : {}),
-            ...(pull.merge_state !== undefined ? { merge_state: pull.merge_state } : {}),
+            mergeable: pull.mergeable,
+            merge_state: pull.merge_state,
             checks: pull.checks ?? null,
+            check_runs: open && r.polled_head === pull.head ? r.check_runs : undefined,
+            polled_head: pull.head,
             // The time the engine saw it, when the forge gives none.
             merged_at: pull.state === "merged" ? (pull.merged_at ?? now.toISOString()) : null,
             closed_at: pull.state === "closed" ? (pull.closed_at ?? now.toISOString()) : null,
-            ...(pull.state !== "open" ? { merge_when_ready: false } : {}),
+            ...(open ? {} : { merge_when_ready: false, polled_at: now.toISOString() }),
             ...(merged ? { move_pending: true } : {}),
-            polled_at: now.toISOString(),
           },
     );
+  }
+
+  /**
+   * The single checks a poll read (`undefined`: it couldn't, and the ones of
+   * an earlier poll would pass for this one's), unless the engine moved the
+   * head meanwhile: they belong to the polled one.
+   */
+  private async recordChecks(
+    slug: string,
+    key: string,
+    pull: PullRequest,
+    checks: PullCheck[] | undefined,
+    now: Date,
+  ): Promise<void> {
+    await this.options.store.prs.update(slug, key, (r) =>
+      r === undefined || r.head !== pull.head
+        ? r
+        : { ...r, check_runs: checks?.map(checkRun), polled_at: now.toISOString() },
+    );
+  }
+
+  /** What a poll saw of a pull request, once recorded, reaches its ticket. */
+  private async seen(entry: Followed, pull: PullRequest, polledAt: Date): Promise<void> {
+    const { store, runtime } = this.options;
+    const now = this.now();
+    const { project, ticket, record, repo } = entry;
+    const slug = project.slug;
+    const key = ticket.key;
+    const merged = pull.state === "merged" && record.state !== "merged";
+    const closed = pull.state === "closed" && record.state !== "closed";
     if (pull.state === "open") {
       try {
         await this.settleUpdate(slug, key, repo, pull);
@@ -1560,6 +1637,18 @@ export class PullRequestFollower {
           this.onError(error);
         }
       }
+    }
+    const checks = pull.state === "open" ? await this.readChecks(repo, pull) : undefined;
+    if (pull.state === "open") await this.recordChecks(slug, key, pull, checks, polledAt);
+    // The person or the engine acted on it since the poll's answer, which says
+    // nothing about what is there now: the next poll does.
+    const present = store.prs.get(slug, key);
+    if (pull.state !== "merged" && present?.state !== pull.state) return;
+    if (
+      pull.state === "open" &&
+      (present?.head !== pull.head || store.ticket(slug, key)?.status !== ticket.status)
+    ) {
+      return;
     }
     const state = project.workflow.states.find((s) => s.id === ticket.status);
     const category = state?.category;
@@ -1592,7 +1681,8 @@ export class PullRequestFollower {
       return;
     }
     // Rework from the forge (§8.5).
-    if (pull.state === "open" && (await this.followBlocked(entry, pull, integrates))) return;
+    if (pull.state === "open" && (await this.followBlocked(entry, pull, checks, integrates)))
+      return;
     // A repository that doesn't allow auto-merge: merge once it can (§8.5).
     const current = store.prs.get(slug, key);
     if (
@@ -1627,39 +1717,52 @@ export class PullRequestFollower {
   }
 
   /**
+   * The checks at an open pull request's head (§8.5), for the views and the
+   * fix requests, read anew at each poll: neither the head nor the rollup
+   * says that a check finished beside a failed one, ran again or was added.
+   * Nothing is sent while the forge asks for a wait, or once an earlier read
+   * of the poll used the budget up; with little of it left, only failing
+   * checks are read, which a fix request needs. `[]` without checks;
+   * `undefined` when they can't be read now.
+   */
+  private async readChecks(repo: GitHubRepo, pull: PullRequest): Promise<PullCheck[] | undefined> {
+    if (pull.checks == null) return [];
+    if (this.waiting(repo)) return undefined;
+    const status = this.repoStatus(repo);
+    const low = status.nextAt !== undefined && this.now().getTime() < status.nextAt;
+    if (low && checksRollup(pull.checks) !== "failing") return undefined;
+    try {
+      const pulls = new GitHubPulls(await this.app(), repo);
+      const { head, checks, requests, rateLimit } = await pulls.checks(pull.id);
+      status.requests = (status.requests ?? 1) + requests;
+      this.budget(repo, rateLimit);
+      // Another head, or no answer about the pull request.
+      return head === pull.head ? checks : undefined;
+    } catch (error) {
+      if (error instanceof GitHubError && error.waitUntil !== undefined) {
+        status.waitUntil = error.waitUntil.getTime();
+      } else {
+        this.onError(error);
+      }
+      return undefined;
+    }
+  }
+
+  /**
    * Why the pull request can't merge as it is (§8.5): a conflict, or
-   * required checks that failed at its head (read again only when its head
-   * or its checks' rollup changed). `null` when neither; `undefined` when
+   * required checks that failed at its head (`checks`, as
+   * {@link readChecks} read them). `null` when neither; `undefined` when
    * its checks can't be read now.
    */
-  private async blockedBy(
-    repo: GitHubRepo,
+  private blockedBy(
     pull: PullRequest,
-  ): Promise<Blocked | null | undefined> {
+    checks: PullCheck[] | undefined,
+  ): Blocked | null | undefined {
     if (pull.mergeable === "CONFLICTING") return { reason: "conflict", checks: [] };
-    if (pull.checks !== "FAILURE" && pull.checks !== "ERROR") {
-      this.checksRead.delete(pull.id);
-      return null;
-    }
-    const at = `${pull.head}:${pull.checks}`;
-    let read = this.checksRead.get(pull.id);
-    if (read?.at !== at) {
-      try {
-        const pulls = new GitHubPulls(await this.app(), repo);
-        const { head, checks } = await pulls.checks(pull.id);
-        if (head !== "" && pull.head !== "" && head !== pull.head) return undefined;
-        read = { at, failing: checks.filter((c) => c.required && c.state === "failing") };
-        this.checksRead.set(pull.id, read);
-      } catch (error) {
-        if (error instanceof GitHubError && error.waitUntil !== undefined) {
-          this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
-        } else {
-          this.onError(error);
-        }
-        return undefined;
-      }
-    }
-    return read.failing.length > 0 ? { reason: "checks", checks: read.failing } : null;
+    if (pull.checks !== "FAILURE" && pull.checks !== "ERROR") return null;
+    if (checks === undefined) return undefined;
+    const failing = checks.filter((c) => c.required && c.state === "failing");
+    return failing.length > 0 ? { reason: "checks", checks: failing } : null;
   }
 
   /**
@@ -1673,16 +1776,25 @@ export class PullRequestFollower {
    * ticket was handled (nothing else to do for it in this poll).
    */
   private async followBlocked(
-    entry: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo },
+    entry: Followed,
     pull: PullRequest,
+    checks: PullCheck[] | undefined,
     integrates: boolean,
   ): Promise<boolean> {
     const { store } = this.options;
     const { project, ticket, repo } = entry;
     const slug = project.slug;
     const key = ticket.key;
-    const blocked = await this.blockedBy(repo, pull);
-    if (blocked === undefined) return false;
+    const blocked = this.blockedBy(pull, checks);
+    if (blocked === undefined) {
+      // Which checks fail isn't known now, but a conflict is gone.
+      if (pull.mergeable === "MERGEABLE") {
+        await store.prs.update(slug, key, (r) =>
+          r?.blocked?.reason === "conflict" ? { ...r, blocked: null } : r,
+        );
+      }
+      return false;
+    }
     await store.prs.update(slug, key, (r) =>
       r === undefined
         ? r
