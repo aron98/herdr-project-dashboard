@@ -705,6 +705,7 @@ export async function main(argv: readonly string[], options: EngineOptions = {})
             version,
             id: rest[0] ?? "",
             reason,
+            ran: rest[1] === "ran",
             ...(dataFormat !== undefined ? { dataFormat } : {}),
           }),
         );

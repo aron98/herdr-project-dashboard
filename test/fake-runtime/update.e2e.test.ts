@@ -237,7 +237,7 @@ class Node {
     } catch (error) {
       reason = `it ended: ${(error as Error).message}`;
     }
-    await this.goBack(id, reason);
+    await this.goBack(id, reason, true);
   }
 
   /** The fake start script without arguments: it finds the switch nobody finished. */
@@ -245,7 +245,7 @@ class Node {
     await this.goBack((await this.state()).switching, "the update was cut short");
   }
 
-  private async goBack(id: string, reason: string): Promise<void> {
+  private async goBack(id: string, reason: string, ran = false): Promise<void> {
     await this.stop();
     await writeFile(this.path("board-engine"), await readFile(this.path("board-engine.previous")));
     await switchBack({
@@ -253,6 +253,7 @@ class Node {
       version: OLD,
       id,
       reason,
+      ran,
       log: () => {},
       ...(this.world.migrates ? { dataFormat: 1 } : {}),
     });
@@ -450,6 +451,26 @@ test("a rollback across a migration restores the data folder and names the branc
   expect(await git(node.dataDir, ["show", `${branch}:migrated.txt`])).toBe("yes\n");
   const failed = (await node.inbox()).find((i) => i.kind === "update_failed");
   expect(failed?.reason).toContain(branch);
+});
+
+test("a rollback across a migration keeps a ticket edited by hand meanwhile, and says so", async () => {
+  const node = await Node.make({ migrates: true, withinMs: 1500 });
+  await node.start();
+  await node.workingRun();
+  sabotage(UpdateService, "healthy", Infinity, () => node.started.at(-1) === NEW);
+  expect((await node.api("POST", "/v1/engine/update")).status).toBe(202);
+  await waitFor(() => node.started.length === 2 && node.engine !== undefined, "the new engine");
+  // Its probation: `board engine status` says that changes are held.
+  expect(await node.update()).toMatchObject({ state: "switching", changes_held: true });
+  const ticket = join(node.dataDir, "projects/dash/tickets/DASH-1.md");
+  const text = await readFile(ticket, "utf8");
+  await writeFile(ticket, text.replace("Add it.", "Edited by hand."));
+  await node.switched();
+  expect(node.started).toEqual([OLD, NEW, OLD]);
+  expect(await readFile(ticket, "utf8")).toContain("Edited by hand.");
+  expect((await node.update()).last?.reason).toContain(
+    "carried back: projects/dash/tickets/DASH-1.md",
+  );
 });
 
 test("a start script that doesn't end the engine: the switch is undone and the engine goes on", async () => {

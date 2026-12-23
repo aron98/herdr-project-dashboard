@@ -1,13 +1,19 @@
 /** The way back from a switch (spec §4.6), and the state file the start script reads. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { git } from "../store/git.ts";
 import type { Migration } from "../store/migrate.ts";
 import { rollbackBranch } from "../store/rollback.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
-import { readUpdateState, switchId, unfinishedSwitch, writeUpdateState } from "./state.ts";
+import {
+  readUpdateState,
+  type SwitchRecord,
+  switchId,
+  unfinishedSwitch,
+  writeUpdateState,
+} from "./state.ts";
 import { cleanReason, keepSwitched, switchBack } from "./switch-back.ts";
 
 const AT = "2026-12-10T08:00:00.000Z";
@@ -38,7 +44,7 @@ async function record(head: string | null): Promise<void> {
 }
 
 const back = (options: Partial<Parameters<typeof switchBack>[0]> = {}) =>
-  switchBack({ stateFile, version: "0.13.0", id: ID, reason: "boom", log, ...options });
+  switchBack({ stateFile, version: "0.13.0", id: ID, reason: "boom", ran: true, log, ...options });
 
 /** A step that changes a tracked file and one under `runtime/`. */
 function step(from: number): Migration {
@@ -100,6 +106,125 @@ describe("switch back", () => {
     expect(await git(data, ["status", "--porcelain"])).toBe("");
     // The previous engine opens it.
     await open(1);
+  });
+
+  describe("hand edits made after the migration", () => {
+    const branch = rollbackBranch("0.14.0");
+    const file = (name: string) => join(data, "projects", name);
+    const text = (name: string) => readFile(file(name), "utf8").catch(() => undefined);
+
+    /** A folder migrated from `before`; resolves with the new engine's store, still open. */
+    async function migrated(): Promise<Store> {
+      await writeFile(file("note.md"), "format 1\n");
+      await writeFile(file("mine.md"), "mine\n");
+      await writeFile(file("gone.md"), "gone\n");
+      await open(1);
+      await record(await head());
+      return Store.open({
+        dataDir: data,
+        watch: false,
+        dataFormat: { newest: 2, migrations: [step(1)] },
+      });
+    }
+
+    test("are carried back where the migration left the file alone, else named", async () => {
+      const store = await migrated();
+      await writeFile(file("mine.md"), "edited\n");
+      await writeFile(file("new.md"), "new\n");
+      await rm(file("gone.md"));
+      await writeFile(file("note.md"), "format 2, edited\n");
+      await store.close();
+
+      const message = await back({ dataFormat: 1 });
+      expect(await text("mine.md")).toBe("edited\n");
+      expect(await text("new.md")).toBe("new\n");
+      expect(await text("gone.md")).toBeUndefined();
+      // Of the new format: the previous engine couldn't read it.
+      expect(await text("note.md")).toBe("format 1\n");
+      expect(await git(data, ["show", `${branch}:projects/note.md`])).toBe("format 2, edited\n");
+      expect(message).toContain(
+        "edited by hand while v0.14.0 ran, and carried back: projects/gone.md, projects/mine.md, projects/new.md",
+      );
+      expect(message).toContain("not carried back (find it on that branch): projects/note.md");
+      const state = await readUpdateState(stateFile, log);
+      expect(message).toEndWith(state.last?.reason as string);
+      expect(state.items[0]?.reason).toContain("projects/note.md");
+      expect(await git(data, ["status", "--porcelain"])).toBe("");
+      expect(await git(data, ["log", "-1", "--format=%b"])).toContain("projects/mine.md: manual");
+    });
+
+    test("that nobody committed are only named: it isn't known whose they are", async () => {
+      await (await migrated()).close();
+      await writeFile(file("mine.md"), "edited\n");
+      const message = await back({ dataFormat: 1 });
+      expect(await text("mine.md")).toBe("mine\n");
+      expect(await git(data, ["show", `${branch}:projects/mine.md`])).toBe("edited\n");
+      expect(message).toContain("not carried back (find it on that branch): projects/mine.md");
+    });
+
+    test("stay, and are named again, when the way back was cut short after them", async () => {
+      const store = await migrated();
+      await writeFile(file("mine.md"), "edited\n");
+      await store.close();
+      const before = await readFile(stateFile, "utf8");
+      const message = await back({ dataFormat: 1 });
+      const at = await head();
+      await writeFile(stateFile, before);
+      await writeFile(file("new.md"), "made since\n");
+      expect(await back({ dataFormat: 1 })).toBe(message);
+      expect(await head()).toBe(at);
+      expect(await text("mine.md")).toBe("edited\n");
+      expect(await text("new.md")).toBe("made since\n");
+    });
+  });
+
+  describe("a version that never ran isn't marked failed", () => {
+    test("after a power cut before the binaries were swapped", async () => {
+      await open(1);
+      await record(await head());
+      const message = await back({ ran: false, reason: "the update was cut short" });
+      expect(message).toBe("the switch to v0.14.0 didn't happen; v0.13.0 goes on");
+      const state = await readUpdateState(stateFile, log);
+      expect(unfinishedSwitch(state)).toBeUndefined();
+      expect(state.failed).toEqual([]);
+      expect(state.last).toMatchObject({ result: "refused", reason: "the update was cut short" });
+      expect(state.items.map((item) => item.reason)).toEqual([
+        "the switch to v0.14.0 didn't happen: the update was cut short",
+      ]);
+    });
+
+    test("after an undo that couldn't put the binary back, whose reason stays", async () => {
+      await open(1);
+      await record(await head());
+      const undone = await readUpdateState(stateFile, log);
+      const last = {
+        result: "refused" as const,
+        from: "0.13.0",
+        to: "0.14.0",
+        at: "2026-12-10T08:01:00.000Z",
+        reason: "herdr-core is gone",
+      };
+      await writeUpdateState(stateFile, { ...undone, last });
+      await back({ ran: false, reason: "the update was cut short" });
+      const state = await readUpdateState(stateFile, log);
+      expect(unfinishedSwitch(state)).toBeUndefined();
+      expect(state).toMatchObject({ failed: [], items: [], last });
+    });
+
+    test("but one that recorded that it started, or migrated the folder, is", async () => {
+      await open(1);
+      await record(await head());
+      const state = await readUpdateState(stateFile, log);
+      const switched = { ...(state.switch as SwitchRecord), ran: true };
+      await writeUpdateState(stateFile, { ...state, switch: switched });
+      await back({ ran: false });
+      expect((await readUpdateState(stateFile, log)).failed).toHaveLength(1);
+
+      await record(await head());
+      await open(2);
+      await back({ ran: false, dataFormat: 1 });
+      expect((await readUpdateState(stateFile, log)).failed).toHaveLength(1);
+    });
   });
 
   test("refuses another switch's id, and a binary the switch didn't begin from", async () => {

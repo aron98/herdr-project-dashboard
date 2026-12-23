@@ -96,6 +96,9 @@ export class DataFormatError extends Error {
 /** How the subject of every commit made before a step begins; a rollback looks for it (`rollback.ts`). */
 export const BEFORE_STEP_PREFIX = "Before data format step ";
 
+/** How the subject of every step's own commit begins. */
+export const STEP_PREFIX = "Data format step ";
+
 /** The subject of the commit made before a step; {@link newerFormatError} looks for it. */
 export function beforeStepSubject(from: number): string {
   return `${BEFORE_STEP_PREFIX}${from} to ${from + 1}`;
@@ -104,7 +107,7 @@ export function beforeStepSubject(from: number): string {
 function stepCommitSubject(step: Migration, before: boolean): string {
   return before
     ? `${beforeStepSubject(step.from)}: ${step.name}`
-    : `Data format step ${step.from} to ${step.from + 1}: ${step.name}`;
+    : `${STEP_PREFIX}${step.from} to ${step.from + 1}: ${step.name}`;
 }
 
 /**

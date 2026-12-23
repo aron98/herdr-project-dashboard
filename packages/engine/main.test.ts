@@ -532,7 +532,7 @@ describe("main", () => {
       });
       return { code: await child.exited, out: await new Response(child.stdout).text() };
     };
-    expect(await run("--switch-back", id)).toEqual({
+    expect(await run("--switch-back", id, "ran")).toEqual({
       code: 0,
       out: `v99.0.0 was rolled back to v${ENGINE_VERSION}: it ended: bind refused\n`,
     });

@@ -1340,6 +1340,26 @@ describe("a switch that was undone", () => {
     await undoing;
   });
 
+  test("fails again: another reason is a new item, the same one isn't", async () => {
+    let now = NOW;
+    const service = await open({ now: () => now });
+    const fail = async (reason: string) => {
+      now = new Date(now.getTime() + 60_000);
+      await service.switchFailed("0.14.0", reason);
+      return service.items().map((item) => item.reason);
+    };
+    expect(await fail("no script")).toEqual(["the switch to v0.14.0 didn't happen: no script"]);
+    // Open: the new reason takes its place.
+    const full = "the switch to v0.14.0 didn't happen: the disk is full";
+    expect(await fail("the disk is full")).toEqual([full]);
+    const dismissed = service.items()[0]?.id as string;
+    await service.dismiss(dismissed, now);
+    expect(await fail("the disk is full")).toEqual([]);
+    expect(await fail("no script")).toEqual(["the switch to v0.14.0 didn't happen: no script"]);
+    // Views that remember the ones they showed take it for another one.
+    expect(service.items()[0]?.id).not.toBe(dismissed);
+  });
+
   test("holds when update.json can't be written, and is written later", async () => {
     const service = await open({ saveRetryMs: 20 });
     await service.recordSwitch(record);
@@ -1393,6 +1413,8 @@ describe("the engine a switch started", () => {
     const service = await open({ version: "0.14.0" });
     expect(service.probation()?.id).toBe(id);
     expect(service.health()).toMatchObject({ state: "switching", previous: "0.13.0", last: null });
+    // A way back that begins without the start script's word knows that it ran.
+    expect(JSON.parse(await readFile(stateFile(), "utf8")).switch).toMatchObject({ id, ran: true });
     await service.healthy();
     const state = JSON.parse(await readFile(stateFile(), "utf8"));
     expect(state.switched).toBe(id);

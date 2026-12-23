@@ -54,7 +54,7 @@ case "$1" in
   --switch-back)
     n=$(cat "$HOME/busy" 2>/dev/null || echo 0)
     if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$HOME/busy"; echo "the data folder is locked"; exit 1; fi
-    { echo "${version} back $2"; cat; } >> "$HOME/switch-back"
+    { echo "${version} back $2\${3:+ ($3)}"; cat; } >> "$HOME/switch-back"
     grep -v switching "$state" > "$state.new"; mv "$state.new" "$state"; exit 0 ;;
   --keep-switched) echo "${version}" >> "$HOME/keep"; grep -v switching "$state" > "$state.new"; mv "$state.new" "$state"; exit 0 ;;
 esac
@@ -122,7 +122,7 @@ test("--update goes back when the new engine ends, with its output as the reason
   expect(result.stdout).toContain("board-engine 0.13.0 listening on");
   expect(await read("ran")).toBe("0.14.0 rules=1\n0.13.0 rules=1\n");
   const back = await read("switch-back");
-  expect(back).toStartWith(`0.13.0 back ${ID}\n`);
+  expect(back).toStartWith(`0.13.0 back ${ID} (ran)\n`);
   expect(back).toContain("it ended: cannot read the config");
   expect(await Bun.file(bin("board-engine.previous")).exists()).toBe(false);
 });
@@ -143,6 +143,20 @@ test("--update goes back from an engine that says it is healthy and then ends", 
   await unfinished();
   expect((await run("--update")).code).toBe(0);
   expect(await read("switch-back")).toContain("it ended");
+});
+
+test("--update that herdr-core can't start the new engine for says that it never ran", async () => {
+  await engine("0.13.0", "board-engine.previous");
+  await engine("0.14.0");
+  await unfinished();
+  const hc = FAKE_HC.replace(
+    "  run)\n",
+    '  run)\n    [ -f "$d/tried" ] || { touch "$d/tried"; exit 1; }\n',
+  );
+  await writeFile(join(home, "hc"), hc, { mode: 0o755 });
+  expect((await run("--update")).code).toBe(0);
+  expect(await read("switch-back")).toBe(`0.13.0 back ${ID}\nherdr-core couldn't start it\n`);
+  expect(await read("ran")).toBe("0.13.0 rules=1\n");
 });
 
 test("--update without a switch to finish touches nothing", async () => {
@@ -175,7 +189,7 @@ test("a power cut before the binaries were swapped: an older .previous stays whe
   await engine("0.13.0");
   await unfinished();
   expect((await run()).stdout).toContain("board-engine 0.13.0 listening on");
-  expect(await read("switch-back")).toStartWith(`0.13.0 back ${ID}`);
+  expect(await read("switch-back")).toStartWith(`0.13.0 back ${ID}\n`);
 });
 
 test("install's start (--installed) keeps the binary it put there", async () => {

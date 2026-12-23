@@ -229,7 +229,8 @@ output() {
   "$HC" read board-engine --lines 30 2>&1 | tail -n 30
 }
 
-# Goes back from the switch $1 ("<from> <to> <when>"), for the reason $2.
+# Goes back from the switch $1 ("<from> <to> <when>"), for the reason $2; $3 is
+# "ran" when this script started the new engine.
 switch_back() {
   from=\${1%% *}
   stop_engine
@@ -243,7 +244,7 @@ switch_back() {
   fi
   # The engine that just ended may hold the data folder a moment longer.
   tries=0
-  until why=$(printf '%s\\n' "$2" | "$BIN" --switch-back "$1" 2>&1); do
+  until why=$(printf '%s\\n' "$2" | "$BIN" --switch-back "$1" $3 2>&1); do
     tries=$((tries + 1))
     if [ "$tries" -ge 10 ]; then
       printf '%s\\n' "$why" >&2
@@ -255,14 +256,17 @@ switch_back() {
   printf '%s\\n' "$why" >&2
 }
 
-# Starts the new engine and waits until it is healthy; else sets $reason.
+# Starts the new engine and waits until it is healthy; else sets $reason, and
+# $ran once it was started.
 try_new() {
+  ran=
   sleep ${handoverS}
   stop_engine
   if ! run_engine; then
     reason="herdr-core couldn't start it"
     return 1
   fi
+  ran=ran
   i=0
   while [ "$i" -lt ${healthyS} ]; do
     sleep 1
@@ -287,7 +291,7 @@ if [ "$1" = --update ]; then
     echo "board-engine was updated ($switching)"
     exit 0
   fi
-  switch_back "$switching" "$reason" || exit 1
+  switch_back "$switching" "$reason" "$ran" || exit 1
 else
   # An update's own run of this script must not go on next to this one.
   "$HC" keep ${UPDATE_TERMINAL_NAME} --off >/dev/null 2>&1

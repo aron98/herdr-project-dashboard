@@ -3,16 +3,24 @@
  * start script ends the new engine and moves `board-engine.previous` back
  * into place, then has that binary do what a shell script can't do safely:
  *
- * - `board-engine --switch-back "<id>"`: puts the data folder back if the
- *   new engine migrated it, marks the version failed and raises the item.
- *   The reason (the new engine's last output) comes on standard input;
+ * - `board-engine --switch-back "<id>" [ran]`: puts the data folder back if
+ *   the new engine migrated it, marks the version failed and raises the item.
+ *   The reason (the new engine's last output) comes on standard input, and
+ *   `ran` says that the script started the new engine. A version that never
+ *   ran isn't marked failed;
  * - `board-engine --keep-switched`: forgets an unfinished switch, for a
  *   binary that `board engine install` put in place meanwhile.
  *
  * No engine runs while either does its work.
  */
-import { restoreBeforeMigration } from "../store/rollback.ts";
-import { endSwitch, readUpdateState, unfinishedSwitch, writeUpdateState } from "./state.ts";
+import { type DataRollback, restoreBeforeMigration } from "../store/rollback.ts";
+import {
+  endSwitch,
+  readUpdateState,
+  unfinishedSwitch,
+  withSwitchFailure,
+  writeUpdateState,
+} from "./state.ts";
 
 /** The most of the new engine's output that is kept as the reason. */
 const MAX_REASON = 2_000;
@@ -24,6 +32,8 @@ export interface SwitchBackOptions {
   /** The switch's id, as the script read it. */
   id: string;
   reason: string;
+  /** The script started the new engine; without it, the switch's record and the data folder say so. */
+  ran?: boolean;
   now?: Date;
   log?: (message: string) => void;
   /** The newest data format this engine understands; tests pass their own. */
@@ -59,13 +69,24 @@ export async function switchBack(options: SwitchBackOptions): Promise<string> {
     ...(options.dataFormat !== undefined ? { format: options.dataFormat } : {}),
   });
   const why = cleanReason(options.reason) || "it didn't come up healthy";
-  const reason = data?.branch
-    ? `${why}; the data folder is back as it was before the migration, and its migrated state is on the branch ${data.branch}`
-    : why;
+  const reason = data ? `${why}${describeRestore(data, record.to)}` : why;
+  const ran = options.ran || record.ran || state.switched === record.id || data !== undefined;
   endSwitch(state);
   delete state.switched;
   // Moved back into place, so it isn't kept as the previous one any more.
   delete state.previous;
+  if (!ran) {
+    // Nothing is known against the version. When the engine undid the switch
+    // but for its binary, it said why; that stays the reason.
+    const { last } = state;
+    if (last?.result !== "refused" || last.to !== record.to || last.at < record.at) {
+      const failure = { from: record.from, to: record.to, at, reason };
+      state.last = { result: "refused", ...failure };
+      state.items = withSwitchFailure(state.items, failure);
+    }
+    await writeUpdateState(options.stateFile, state);
+    return `the switch to v${record.to} didn't happen; v${record.from} goes on`;
+  }
   state.last = { result: "rolled_back", from: record.from, to: record.to, at, reason };
   state.failed = [
     ...state.failed.filter((f) => f.version !== record.to),
@@ -84,6 +105,23 @@ export async function switchBack(options: SwitchBackOptions): Promise<string> {
   ];
   await writeUpdateState(options.stateFile, state);
   return `v${record.to} was rolled back to v${record.from}: ${reason}`;
+}
+
+/** What became of a migrated data folder, to go after a reason. */
+function describeRestore(data: DataRollback, version: string): string {
+  if (data.branch === undefined) return "";
+  let text =
+    "; the data folder is back as it was before the migration, and its migrated state is on " +
+    `the branch ${data.branch}`;
+  if (data.carried.length > 0) {
+    text += `; edited by hand while v${version} ran, and carried back: ${data.carried.join(", ")}`;
+  }
+  if (data.setAside.length > 0) {
+    text +=
+      `; changed while v${version} ran, and not carried back (find it on that branch): ` +
+      data.setAside.join(", ");
+  }
+  return text;
 }
 
 /** Forgets an unfinished switch: the binary there now was put there by hand. */

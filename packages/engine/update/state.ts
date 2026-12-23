@@ -60,6 +60,8 @@ export interface SwitchRecord {
   data_dir: string;
   /** Its last commit before the switch; `null` when it had none. */
   head: string | null;
+  /** The new engine started; it records that itself, before it is healthy. */
+  ran?: boolean;
 }
 
 export interface UpdateState {
@@ -88,6 +90,25 @@ export function unfinishedSwitch(state: UpdateState): SwitchRecord | undefined {
   return state.switch !== undefined && state.switching === state.switch.id
     ? state.switch
     : undefined;
+}
+
+/**
+ * The items with one for a switch that didn't happen. There is one per
+ * version: it stays as it is, dismissed or not, while the reason is the same;
+ * another reason is a new item in its place.
+ */
+export function withSwitchFailure(
+  items: readonly StoredItem[],
+  failure: { from: string; to: string; at: string; reason: string },
+): StoredItem[] {
+  const { from, to, at } = failure;
+  const id = `update_failed:v${to}:switch@`;
+  const reason = `the switch to v${to} didn't happen: ${failure.reason}`;
+  if (items.some((item) => item.id.startsWith(id) && item.reason === reason)) return [...items];
+  return [
+    ...items.filter((item) => !item.id.startsWith(id)),
+    { id: `${id}${at}`, kind: "update_failed", version: to, reason, since: at, running: from },
+  ];
 }
 
 /** Drops the unfinished mark; the record itself stays. */

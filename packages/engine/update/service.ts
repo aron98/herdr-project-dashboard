@@ -58,6 +58,7 @@ import {
   type SwitchRecord,
   switchId,
   unfinishedSwitch,
+  withSwitchFailure,
   writeUpdateState,
 } from "./state.ts";
 
@@ -676,25 +677,15 @@ export class UpdateService {
    * whoever reads the result finds it running as before. Never rejects.
    */
   async switchFailed(version: string, reason: string): Promise<void> {
-    const at = this.now();
+    const at = this.now().toISOString();
+    const from = this.options.version;
     await this.settle((file) => {
-      file.last = {
-        result: "refused",
-        from: this.options.version,
-        to: version,
-        at: at.toISOString(),
-        reason,
-      };
+      file.last = { result: "refused", from, to: version, at, reason };
+      file.items = withSwitchFailure(file.items, { from, to: version, at, reason });
     });
+    this.log(`board-engine: the switch to v${version} didn't happen: ${reason}`);
     this.waitingQuiet = false;
     this.stateValue = this.ready ? "ready" : "idle";
-    await this.raise(
-      "update_failed",
-      `update_failed:v${version}:switch`,
-      version,
-      `the switch to v${version} didn't begin: ${reason}`,
-      at,
-    );
     this.options.onItemsChanged?.();
   }
 
@@ -1414,9 +1405,14 @@ export class UpdateService {
     const before = JSON.stringify(this.file);
     const { version } = this.options;
     const record = unfinishedSwitch(this.file);
-    if (this.probation()) {
+    const switched = this.probation();
+    if (switched) {
       // Nothing is checked, and nothing dropped, until this engine is healthy.
       this.stateValue = "switching";
+      // For a way back that begins without the script that started this one.
+      await this.settle((file) => {
+        file.switch = { ...switched, ran: true };
+      });
       return;
     }
     // A version put there by hand meanwhile: neither side of the switch.
