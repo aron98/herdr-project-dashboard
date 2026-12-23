@@ -1014,6 +1014,7 @@ function RunsTab({
                 <RunActions
                   run={run.id}
                   subject={ticketKey}
+                  hasTicket
                   actions={offer.actions}
                   onMessage={setActed}
                   reload={reload}

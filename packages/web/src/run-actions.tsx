@@ -24,6 +24,8 @@ export interface RunActionsProps {
   run: string;
   /** The ticket's key, or what names a planning run. */
   subject: string;
+  /** Whether the run has a ticket; a planning run has none. */
+  hasTicket: boolean;
   actions: readonly RunAction[];
   /** What happened, or why not; the caller shows it, since the item may go. */
   onMessage: (message: RunActionMessage) => void;
@@ -36,6 +38,7 @@ export interface RunActionsProps {
 export function RunActions({
   run,
   subject,
+  hasTicket,
   actions,
   onMessage,
   reload,
@@ -72,7 +75,7 @@ export function RunActions({
   };
 
   if (asking !== null) {
-    const question = runActionQuestion(asking, subject);
+    const question = runActionQuestion(asking, subject, hasTicket);
     return (
       <div class="run-actions">
         <RunConfirm

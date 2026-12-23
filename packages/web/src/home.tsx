@@ -243,6 +243,7 @@ function InboxList({ items, project, now, reload, onSessionEnded }: InboxListPro
                   <RunActions
                     run={item.run}
                     subject={subject(item)}
+                    hasTicket={item.ticket !== null}
                     actions={runActions}
                     onMessage={setActed}
                     reload={reload}
@@ -295,6 +296,7 @@ function Waiting({
               <RunActions
                 run={line.cancel}
                 subject={line.subject}
+                hasTicket={line.ticket !== null}
                 actions={["cancel"]}
                 onMessage={onMessage}
                 reload={reload}

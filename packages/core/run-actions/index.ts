@@ -40,11 +40,13 @@ export function asksFirst(action: RunAction): boolean {
  * The question before an action that asks first, and its two answers: the
  * first keeps things as they are (Enter and Esc pick it), the second acts.
  *
- * @param subject The ticket's key, or the run's id for a planning run.
+ * @param subject The ticket's key, or what names a planning run.
+ * @param hasTicket Whether the run has a ticket; a planning run has none.
  */
 export function runActionQuestion(
   action: RunAction,
   subject: string,
+  hasTicket: boolean,
 ): { text: string; keep: string; act: string } {
   if (action === "take-over") {
     return {
@@ -54,7 +56,7 @@ export function runActionQuestion(
     };
   }
   return {
-    text: `Cancel the run of ${subject}? Its agent is ended and the run is cancelled; the ticket stays where it is.`,
+    text: `Cancel the run of ${subject}? Its agent is ended and the run is cancelled${hasTicket ? "; the ticket stays where it is" : ""}.`,
     keep: "Keep the run",
     act: "Cancel run",
   };

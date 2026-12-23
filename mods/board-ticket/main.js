@@ -1491,7 +1491,7 @@ export default class BoardTicket extends View {
     const asking = this.runConfirming?.run === r.id ? this.runConfirming.action : null;
     const acting = this.runActing?.run === r.id ? this.runActing.action : null;
     if (asking !== null && actions.includes(asking)) {
-      const question = runActionQuestion(asking, this.key ?? r.id);
+      const question = runActionQuestion(asking, this.key ?? r.id, true);
       return row
         .p(8)
         .rounded(6)

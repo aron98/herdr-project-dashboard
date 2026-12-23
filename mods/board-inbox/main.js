@@ -652,7 +652,10 @@ export default class BoardInbox extends View {
    */
   waitLine(t, item, line) {
     const { ticket, cancel } = line;
-    const target = cancel === null ? null : { item: item.id, run: cancel, subject: line.subject };
+    const target =
+      cancel === null
+        ? null
+        : { item: item.id, run: cancel, subject: line.subject, hasTicket: ticket !== null };
     if (target !== null && this.confirming?.run === cancel) {
       return this.question(t, h_flex().gap(6).items_center(), target, this.confirming.action);
     }
@@ -695,11 +698,11 @@ export default class BoardInbox extends View {
    *
    * @param {any} t
    * @param {any} row
-   * @param {{ item: string; run: string; subject: string }} target
+   * @param {{ item: string; run: string; subject: string; hasTicket: boolean }} target
    * @param {RunAction} action
    */
   question(t, row, target, action) {
-    const question = runActionQuestion(action, target.subject);
+    const question = runActionQuestion(action, target.subject, target.hasTicket);
     return row
       .child(div().flex_1().min_w(0).text_color(t.foreground).child(question.text))
       .child(
@@ -733,7 +736,12 @@ export default class BoardInbox extends View {
       .text_size(12);
     const confirming = this.confirming?.item === item.id ? this.confirming.action : null;
     if (confirming !== null && typeof item.run === "string") {
-      const target = { item: item.id, run: item.run, subject: subject(item) };
+      const target = {
+        item: item.id,
+        run: item.run,
+        subject: subject(item),
+        hasTicket: item.ticket !== null,
+      };
       return this.question(t, row, target, confirming);
     }
     const busy = this.acting !== null && this.acting === item.run;

@@ -199,11 +199,17 @@ test("paths and questions", () => {
   expect(asksFirst("restart")).toBe(false);
   expect(asksFirst("take-over")).toBe(true);
   expect(asksFirst("cancel")).toBe(true);
-  expect(runActionQuestion("take-over", "DASH-4")).toMatchObject({
+  expect(runActionQuestion("take-over", "DASH-4", true)).toMatchObject({
     keep: "Keep the agent",
     act: "Take over",
   });
-  expect(runActionQuestion("cancel", "DASH-4").text).toContain("Cancel the run of DASH-4?");
+  expect(runActionQuestion("cancel", "DASH-4", true).text).toBe(
+    "Cancel the run of DASH-4? Its agent is ended and the run is cancelled; the ticket stays where it is.",
+  );
+  // A planning run has no ticket.
+  expect(runActionQuestion("cancel", "dash planning", false).text).toBe(
+    "Cancel the run of dash planning? Its agent is ended and the run is cancelled.",
+  );
 });
 
 describe("runActionDone", () => {
