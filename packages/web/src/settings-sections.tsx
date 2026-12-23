@@ -1,7 +1,7 @@
 /**
  * The parts of the settings pages that hold named tables (§12.5): the agent
- * profiles (global and a project's), the nodes of `config.toml`, and a
- * project's clones. A profile or node is written as a whole; each of its
+ * profiles (global and a project's), the nodes and permission sets of
+ * `config.toml`, and a project's clones. A profile or node is written as a whole; each of its
  * settings is a field of its own.
  */
 import type { SettingInfo } from "@herdr-board/core";
@@ -11,7 +11,7 @@ import { useEffect, useState } from "preact/hooks";
 import { addedNames, Field, type SettingsEditor } from "./settings-editor.tsx";
 import { pathFor, sourceText } from "./settings-form.ts";
 
-/** A profile or node name, as config.toml takes one (an id). */
+/** A profile's, node's or permission set's name, as config.toml takes one (an id). */
 const NAME = /^[a-z0-9][a-z0-9_-]*$/;
 
 function tableOf(value: unknown): Record<string, unknown> {
@@ -19,7 +19,7 @@ function tableOf(value: unknown): Record<string, unknown> {
 }
 
 /**
- * The tables of a section (`agents`, `nodes`) in use, each with its fields,
+ * The tables of a section (`agents`, `nodes`, `permissions`) in use, each with its fields,
  * where it comes from, Remove, and Add.
  */
 export function NamedTables({
@@ -30,8 +30,8 @@ export function NamedTables({
   fresh,
 }: {
   editor: SettingsEditor;
-  section: "agents" | "nodes";
-  /** "profile" or "node". */
+  section: "agents" | "nodes" | "permissions";
+  /** "profile", "node" or "permission set". */
   noun: string;
   fields: SettingInfo[];
   /** A new table's first value. */
@@ -73,7 +73,7 @@ export function NamedTables({
           const added = edit !== undefined && own === undefined && !removed;
           // A profile the file doesn't set, copied whole by an edit (§12.5).
           const copied = added && Object.hasOwn(inUse, n);
-          const source = data.sources[unit] ?? (section === "nodes" ? "global" : undefined);
+          const source = data.sources[unit] ?? (section === "agents" ? undefined : "global");
           const here = editor.file === "global" ? "config.toml" : "project.toml";
           return (
             <li

@@ -1031,6 +1031,11 @@ and reviewer profiles use `sandbox = "omac"` (spec §7.12, §12).
       --no-permission registries`): no `elevation` item comes back, and the
       run starts with `net-extra`. On another, adding a set after Approve
       brings the item back. `[M16-b]`
+- [ ] A run that failed, on a ticket the person then gives `net-extra`:
+      Restart is refused with `needs_sign_off`, the inbox shows an
+      `elevation` item next to the `agent_stopped` one, in the mod and on
+      the web board; after Approve, Restart starts a run with `net-extra`.
+      `[M16-b]`
 - [ ] The review run's sandbox mounts the worktree read-only: writing a
       file there fails, and it submits its `review.json` from its scratch
       folder. A ticket asking for `net-extra` doesn't give its review run

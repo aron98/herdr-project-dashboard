@@ -52,6 +52,7 @@ export const INBOX_KINDS = [
   "update_failed",
   "update_done",
   "accounts_exhausted",
+  "elevation",
 ] as const;
 export const InboxKindSchema = z.enum(INBOX_KINDS);
 export type InboxKind = z.infer<typeof InboxKindSchema>;
@@ -77,6 +78,7 @@ export const DEFAULT_INBOX_WEIGHTS: Readonly<Record<InboxKind, number>> = {
   update_failed: 30,
   update_available: 10,
   update_done: 1,
+  elevation: 85,
 };
 
 /**
@@ -109,6 +111,7 @@ export const TOAST_INBOX_KINDS: readonly InboxKind[] = [
   "accounts_exhausted",
   "pr_blocked",
   "update_failed",
+  "elevation",
 ];
 
 export const InboxItemSchema = z

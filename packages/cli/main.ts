@@ -73,6 +73,7 @@ Commands:
   review submit <KEY> --file …  Submit a review (a review run's agent)
   mods install | uninstall   Put the board's mods into the Herdr app; take them out
   permissions                The permission sets: what each adds, who pre-approves it
+  permissions approve | refuse <KEY>  Sign off the sets a ticket asks for
   token rotate               Replace the human token; end every web session
 
 Every command takes --json to print the engine's answer as JSON.
@@ -168,7 +169,11 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   review: { usage: REVIEW_USAGE, subcommands: subs(["submit"], REVIEW_USAGE) },
   mods: { usage: MODS_USAGE, subcommands: subs(["install", "uninstall"], MODS_USAGE) },
   token: { usage: TOKEN_USAGE, subcommands: subs(["rotate"], TOKEN_USAGE) },
-  permissions: { usage: PERMISSIONS_USAGE, bare: true },
+  permissions: {
+    usage: PERMISSIONS_USAGE,
+    bare: true,
+    subcommands: subs(["approve", "refuse", "request"], PERMISSIONS_USAGE),
+  },
 };
 
 /** The usage of `board <name> [sub]`: the subcommand's if it has one, else the command's. */

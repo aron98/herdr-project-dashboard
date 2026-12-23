@@ -15,11 +15,13 @@
 import { TABS } from "./lib/ticket-dialog.js";
 
 export {
+  askedBy,
   asksFirst,
   buildPatch,
   CHECK_GLYPHS,
   CHOICE_FIELDS,
   CHOICES,
+  changeSet,
   changesField,
   choiceLabel,
   commitOf,
@@ -44,19 +46,24 @@ export {
   pendingEdits,
   problemsAfterEdit,
   pullRequestView,
+  REQUEST_STATES,
   RUN_ACTION_LABELS,
   RUN_COLOURS,
   RUN_GLYPHS,
+  restartedSets,
   reviewRounds,
   runActionDone,
   runActionFailed,
   runActionPath,
   runActionQuestion,
+  runSetsText,
   runsNewestFirst,
   runTabActions,
   runTabOffer,
   runText,
   saveProblems,
+  setAdds,
+  setsChange,
   shortTime,
   TAB_NAMES,
   TABS,
@@ -72,6 +79,8 @@ export {
 /** @typedef {import("./lib/ticket-dialog.js").DecisionKind} DecisionKind */
 /** @typedef {import("./lib/ticket-dialog.js").Run} Run */
 /** @typedef {import("./lib/ticket-dialog.js").RunAction} RunAction */
+/** @typedef {import("./lib/ticket-dialog.js").RequestedSet} RequestedSet */
+/** @typedef {import("./lib/ticket-dialog.js").TicketPermissionsView} TicketPermissionsView */
 /** @typedef {import("./lib/ticket-dialog.js").PullRequestView} PullRequestView */
 /** @typedef {import("./lib/ticket-dialog.js").FixLine} FixLine */
 

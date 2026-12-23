@@ -417,6 +417,18 @@
  */
 
 /**
+ * @typedef {object} Grant
+ * @property {Array<PermissionSetName>} sets
+ * @property {Array<PermissionSetName>} requested
+ * @property {DateTime} approved_at
+ * @property {Array<{ set: PermissionSetName; by: PermissionRequester; reason?: string }>} asked
+ */
+
+/**
+ * @typedef {Partial<Record<Id, Partial<Record<TicketKey, Grant>>>>} GrantsFile
+ */
+
+/**
  * @typedef {"deps_done" | "not_before_passed" | "capacity" | "has_submission" | "review_passed" | "review_failed" | "review_exhausted" | "low_risk" | "not_low_risk" | "auto_done_allowed" | "not_auto_done_allowed" | "agent_allowed" | "integrated" | "pr_merged" | "pr_closed" | "pr_fix_needed" | "pr_fix_exhausted"} Guard
  */
 
@@ -475,7 +487,7 @@
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "update_available" | "update_failed" | "update_done" | "accounts_exhausted"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "update_available" | "update_failed" | "update_done" | "accounts_exhausted" | "elevation"} InboxKind
  */
 
 /**
@@ -831,6 +843,7 @@
  * @property {RunLimit} [limit]
  * @property {string} [handed_off_from]
  * @property {string} [handed_off_to]
+ * @property {string} [handoff_refused]
  * @property {"" | string} [expected_head]
  * @property {true} [diverged]
  * @property {string} [error]
@@ -1308,7 +1321,8 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "auto_done": 5,
   "update_failed": 30,
   "update_available": 10,
-  "update_done": 1
+  "update_done": 1,
+  "elevation": 85
 });
 export const DEFAULT_PERMISSION_SET = "default";
 export const DEFAULT_PRIORITY = 3;
@@ -1620,6 +1634,10 @@ export const EFFECTS = deepFreeze([
   "integrate",
   "cleanup"
 ]);
+export const ELEVATION_ACTION_LABELS = deepFreeze({
+  "approve": "Approve",
+  "refuse": "Refuse"
+});
 export const ENGINE_SUBJECT = "board-engine";
 export const ENGINE_URL_PATTERN = /^https?:\/\/[^/\s?#]+\/*$/;
 export const FINISHED_RUN_STATES = deepFreeze([
@@ -1705,7 +1723,8 @@ export const INBOX_KINDS = deepFreeze([
   "update_available",
   "update_failed",
   "update_done",
-  "accounts_exhausted"
+  "accounts_exhausted",
+  "elevation"
 ]);
 export const INTEGRATE_MODES = deepFreeze([
   "pr",
@@ -1786,6 +1805,8 @@ export const PROMPT_PLACEHOLDERS = deepFreeze([
   "human.comment",
   "handoff",
   "pr.fix",
+  "elevation",
+  "permissions",
   "board.submit"
 ]);
 export const PR_CHECK_STATES = deepFreeze([
@@ -1828,6 +1849,12 @@ export const PULSE_STATE_COLOURS = deepFreeze({
 export const RATE_LIMIT_MS = 900000;
 export const READONLY_PERMISSION_SET = "readonly";
 export const REQUEST_FILE = ".board/request.md";
+export const REQUEST_STATES = deepFreeze({
+  "pre_approved": "pre-approved",
+  "approved": "approved for the next run",
+  "needs_sign_off": "needs your sign-off",
+  "unknown": "unknown permission set"
+});
 export const RISKS = deepFreeze([
   "low",
   "med",
@@ -2365,6 +2392,15 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.elevation",
+    "file": "global",
+    "type": "number",
+    "default": 85,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "slug",
     "file": "project",
     "type": "id",
@@ -2814,7 +2850,8 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "pr_closed",
   "accounts_exhausted",
   "pr_blocked",
-  "update_failed"
+  "update_failed",
+  "elevation"
 ]);
 export const UNKNOWN_PERMISSION_SET = "unknown permission set";
 export const UPDATE_CHANNELS = deepFreeze([

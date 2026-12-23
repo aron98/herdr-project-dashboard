@@ -1,0 +1,52 @@
+/* A ticket's permission sets (§7.12): Home's elevation items, the Ticket and Draft pages. */
+.inbox-item .elevation {
+  grid-column: 2 / -1;
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.sets {
+  list-style: none;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.sets .requested-set {
+  margin: 0.25rem 0;
+}
+
+.sets .adds,
+.sets .asked,
+.runs .run-sets {
+  display: block;
+  flex-basis: 100%;
+  font-size: 0.85rem;
+}
+
+.sets .set-state {
+  font-size: 0.85rem;
+  margin: 0 0.5rem;
+}
+
+.sets .set-state.needs {
+  color: var(--accent);
+}
+
+.page .sets button {
+  font-size: 0.8rem;
+  padding: 0 0.5rem;
+}
+
+.sets-mark {
+  color: var(--blocked);
+  overflow-wrap: anywhere;
+}
+
+.draft-row .sets {
+  margin-left: 1.75rem;
+}
+
+#field-permissions {
+  max-width: 100%;
+}

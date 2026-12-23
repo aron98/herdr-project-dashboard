@@ -108,6 +108,7 @@ describe("toastFor", () => {
       "No account of the pool is free: runs wait",
       "DASH-41: its pull request can't merge",
       "DASH-41: an update check failed",
+      "DASH-41 asks for permission sets that need your sign-off",
     ]);
   });
 

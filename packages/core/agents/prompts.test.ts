@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   checkTemplate,
+  elevationText,
   handoffText,
   humanCommentText,
   PROMPT_PLACEHOLDERS,
+  type PromptPermission,
   type PromptValues,
+  permissionsText,
   prFixText,
   promptValues,
   REQUEST_FILE,
@@ -23,6 +26,8 @@ const values: PromptValues = {
   handoff: "",
   "human.comment": "",
   "pr.fix": "",
+  elevation: "",
+  permissions: "",
   "board.submit": 'board submit DASH-42 --summary "<one line>"',
 };
 
@@ -44,6 +49,8 @@ review.findings=F
 human.comment=C
 handoff=H
 pr.fix=
+elevation=
+permissions=
 board.submit=board submit DASH-42 --summary "<one line>"`);
     expect(renderTemplate("{{ ticket.key }} {{ticket.key  }}", values)).toBe("DASH-42 DASH-42");
   });
@@ -201,6 +208,8 @@ describe("promptValues", () => {
       "human.comment": "## Requested changes\n\n> Please rename it.",
       handoff: "",
       "pr.fix": "",
+      elevation: "",
+      permissions: "",
       "board.submit": 'board submit DASH-42 --summary "<one line>"',
     });
   });
@@ -323,5 +332,55 @@ describe("prFixText (§8.5, §12.3)", () => {
       fix: { ...base, reason: "conflict", checks: [] },
     });
     expect(values["pr.fix"]).toStartWith("## Fix requested by the pull request");
+  });
+});
+
+describe("permissionsText and elevationText (§7.12, §12.3)", () => {
+  const set = (name: string, fields: Partial<PromptPermission> = {}): PromptPermission => ({
+    name,
+    description: "",
+    network: [],
+    read: [],
+    write: [],
+    skills: [],
+    secrets: [],
+    git_push: false,
+    ...fields,
+  });
+  const registries = set("registries", { description: "Packages", network: ["npm.example"] });
+
+  test("an implementation run: its sets, what it can't do, and how to ask for more", () => {
+    const text = permissionsText(
+      "implement",
+      [set("default"), registries],
+      [registries, set("mail")],
+    );
+    expect(text).toContain("- `registries`: Packages; network: npm.example");
+    expect(text).toContain("the board and the hosts above");
+    expect(text).toContain("and no pushing.");
+    expect(text).toContain("- `mail`\n");
+    expect(text).toContain('board permissions request <set> --reason "<why>"');
+  });
+
+  test("nothing to ask for without other sets; git_push may push", () => {
+    const text = permissionsText("implement", [set("default"), set("push", { git_push: true })]);
+    expect(text).toContain("You may push the ticket's branch yourself, over SSH only.");
+    expect(text).not.toContain("board permissions request");
+  });
+
+  test("a review run is told it is read-only and can't ask", () => {
+    const text = permissionsText("review", [set("readonly")], [registries]);
+    expect(text).toContain("It is read-only");
+    expect(text).not.toContain("registries");
+    expect(permissionsText("review", [])).toBe("");
+  });
+
+  test("a run that continues a request is told what it was granted and what not", () => {
+    expect(elevationText(undefined)).toBe("");
+    const text = elevationText({ granted: ["mail"], refused: ["push"], reason: "To\nsend" });
+    expect(text).toContain("ended to ask for `mail` and `push`");
+    expect(text).toContain("> To\n> send");
+    expect(text).toContain("This run has `mail`.");
+    expect(text).toContain("This run doesn't have `push`: do the work without.");
   });
 });

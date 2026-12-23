@@ -63,7 +63,12 @@ export const TEXT_FIELDS = Object.freeze([
 export const CHOICE_FIELDS = Object.freeze(["type", "priority", "risk", "agent"] as const);
 
 export type ChoiceField = (typeof CHOICE_FIELDS)[number];
-export type Field = (typeof TEXT_FIELDS)[number] | ChoiceField;
+/**
+ * `permissions` is edited set by set, and its text is the change, not the
+ * list: `+mail -push` (`changeSet`). So a set an agent asks for while the
+ * form is open is never dropped by a save that didn't mean it.
+ */
+export type Field = (typeof TEXT_FIELDS)[number] | ChoiceField | "permissions";
 
 /**
  * The values a choice field offers; `""` is "not set" (the workflow or the
@@ -95,6 +100,7 @@ export const FIELD_NAMES: Readonly<Record<Field, string>> = Object.freeze({
   agent: "Agent policy",
   not_before: "Not before",
   due: "Due",
+  permissions: "Permission sets",
   body: "Description",
 });
 
@@ -109,6 +115,8 @@ export function fieldText(ticket: Ticket, field: Field): string {
       return (ticket[field] ?? []).join(", ");
     case "priority":
       return String(ticket.priority ?? DEFAULT_PRIORITY);
+    case "permissions":
+      return "";
     default: {
       const value = ticket[field];
       return value === undefined || value === null ? "" : String(value);
@@ -149,6 +157,43 @@ export function fieldValue(field: Field, text: string): unknown {
   }
 }
 
+// ── The ticket's permission sets (§7.12) ─────────────────────────────────────
+
+/** The sets a `permissions` edit adds and removes. */
+export function setsChange(text: string): { add: string[]; remove: string[] } {
+  const parts = text.split(/\s+/).filter((part) => /^[+-]./.test(part));
+  const of = (sign: string) =>
+    parts.filter((part) => part.startsWith(sign)).map((part) => part.slice(1));
+  return { add: of("+"), remove: of("-") };
+}
+
+/**
+ * The `permissions` edit after the person wants `set` asked for, or not.
+ *
+ * @param asked Whether the ticket asks for it as it is saved.
+ */
+export function changeSet(text: string, set: string, want: boolean, asked: boolean): string {
+  const others = text.split(/\s+/).filter((part) => part !== "" && part.slice(1) !== set);
+  return [...others, ...(want === asked ? [] : [`${want ? "+" : "-"}${set}`])].join(" ");
+}
+
+/** The change as `PATCH /v1/tickets/:key` takes it, without what the ticket already has. */
+function setsPatch(ticket: Ticket, text: string): Record<string, unknown> {
+  const asked = (ticket.permissions ?? []).map((p) => (typeof p === "string" ? p : p.set));
+  const change = setsChange(text);
+  const add = change.add.filter((set) => !asked.includes(set));
+  const remove = change.remove.filter((set) => asked.includes(set));
+  return {
+    ...(add.length > 0 && { permissions_add: add }),
+    ...(remove.length > 0 && { permissions_remove: remove }),
+  };
+}
+
+/** The form's field a key of a change is about. */
+function patchField(key: string): string {
+  return key === "permissions_add" || key === "permissions_remove" ? "permissions" : key;
+}
+
 /** The form's text, by field. */
 export type Edits = Partial<Record<Field, string>>;
 
@@ -165,6 +210,10 @@ export function buildPatch(ticket: Ticket, edits: Edits): Record<string, unknown
   for (const [name, text] of Object.entries(edits)) {
     if (text === undefined) continue;
     const field = name as Field;
+    if (field === "permissions") {
+      Object.assign(patch, setsPatch(ticket, text));
+      continue;
+    }
     const value = fieldValue(field, text);
     const current = fieldValue(field, fieldText(ticket, field));
     if (JSON.stringify(value) !== JSON.stringify(current)) patch[field] = value;
@@ -177,7 +226,7 @@ export function buildPatch(ticket: Ticket, edits: Edits): Record<string, unknown
  * would send (`buildPatch`), so `a,b` for the labels `[a, b]` is no change.
  */
 export function changesField(ticket: Ticket, field: Field, text: string): boolean {
-  return field in buildPatch(ticket, { [field]: text });
+  return Object.keys(buildPatch(ticket, { [field]: text })).length > 0;
 }
 
 /**
@@ -185,10 +234,10 @@ export function changesField(ticket: Ticket, field: Field, text: string): boolea
  * matches (someone else made the same change, or it was saved) is dropped.
  */
 export function pendingEdits(ticket: Ticket, edits: Edits): Edits {
-  const patch = buildPatch(ticket, edits);
+  const changed = new Set(Object.keys(buildPatch(ticket, edits)).map(patchField));
   const left: Edits = {};
   for (const [field, text] of Object.entries(edits)) {
-    if (field in patch) left[field as Field] = text;
+    if (changed.has(field)) left[field as Field] = text;
   }
   return left;
 }
@@ -253,9 +302,10 @@ export function saveProblems(error: unknown, sent: Record<string, unknown> = {})
   for (const p of problemsOf(error)) {
     const message = typeof p?.message === "string" ? p.message : String(p);
     const field = typeof p?.field === "string" ? p.field : null;
-    const [root = "", ...rest] = field === null ? [] : field.split(".");
+    const [key = "", ...rest] = field === null ? [] : field.split(".");
+    const root = patchField(key);
     if (field !== null && root in FIELD_NAMES) {
-      const text = rest.length === 0 ? message : `${entryName(sent[root], rest)}: ${message}`;
+      const text = rest.length === 0 ? message : `${entryName(sent[key], rest)}: ${message}`;
       fields.set(root, [...(fields.get(root) ?? []), text]);
     } else {
       other.push(field === null ? message : `${field}: ${message}`);
@@ -313,6 +363,7 @@ export const FIELD_TABS: Readonly<Record<Field, TabId>> = Object.freeze({
   agent: "details",
   not_before: "details",
   due: "details",
+  permissions: "details",
   body: "details",
 });
 

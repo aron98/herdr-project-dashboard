@@ -2,8 +2,8 @@
  * The draft view's rules (spec §9.1), shared by the ticket mod's draft view
  * and the web board's Draft page (§3.4): a planning run's breakdown as a
  * tree with a checkbox per proposed ticket, whose titles, bodies and
- * dependencies the person edits before Accept (`POST /v1/drafts/:id/accept`
- * with the edited `tickets`) or Discard (`DELETE /v1/drafts/:id`).
+ * dependencies the person edits, and whose permission sets they can drop,
+ * before Accept (`POST /v1/drafts/:id/accept` with the edited `tickets`) or Discard (`DELETE /v1/drafts/:id`).
  *
  * What only the Herdr app needs (props, the view's resource and the change
  * feed's filter) stays in `mods/board-ticket/draft.js`.
@@ -122,6 +122,19 @@ export function setDraftField(
     const refs = parseRefs(text);
     const { depends_on: _old, ...rest } = t;
     return refs.length === 0 ? rest : { ...rest, depends_on: refs };
+  });
+}
+
+/** The tree without a permission set one of its tickets asks for (§7.12). */
+export function dropDraftSet(
+  tickets: readonly DraftTicket[],
+  ref: string,
+  set: string,
+): DraftTicket[] {
+  return updateTicket(tickets, ref, (t) => {
+    const { permissions = [], ...rest } = t;
+    const left = permissions.filter((p) => p.set !== set);
+    return left.length === 0 ? rest : { ...rest, permissions: left };
   });
 }
 

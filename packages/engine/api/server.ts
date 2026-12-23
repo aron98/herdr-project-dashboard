@@ -47,6 +47,7 @@ import {
   isContractExempt,
 } from "./contract.ts";
 import { draftRoutes } from "./drafts.ts";
+import { elevationRoutes } from "./elevation.ts";
 import {
   ApiError,
   badRequest,
@@ -268,6 +269,7 @@ export function apiRouter(context: ApiContext): Router {
   draftRoutes(router, context);
   permissionRoutes(router, context);
   engineUpdateRoutes(router, context);
+  elevationRoutes(router, context);
   return router;
 }
 

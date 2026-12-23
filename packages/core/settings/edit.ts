@@ -6,7 +6,9 @@
  *
  * An edit is kept per *unit*: a setting's dotted path, except that a
  * profile (`agents.<name>`), and in `config.toml` a node (`nodes.<name>`),
- * is one unit, since a write replaces it as a whole (§12.2, §13.3).
+ * is one unit, since a write replaces it as a whole (§12.2, §13.3). A
+ * permission set (`permissions.<name>` of `config.toml`) is one unit too,
+ * as it is confirmed as one (§12.5); its patch clears each field taken out.
  *
  * It imports nothing at run time, so the web board's bundle takes it
  * without the schemas (`@herdr-board/core/settings-editor`).
@@ -34,7 +36,8 @@ export type SettingEdits = Readonly<Record<string, SettingEdit>>;
 /** The unit a setting's dotted path is edited as. */
 export function editUnit(file: SettingsFile, path: string): string {
   const parts = path.split(".");
-  if (parts.length >= 2 && (parts[0] === "agents" || (file === "global" && parts[0] === "nodes"))) {
+  const named = file === "global" ? ["agents", "nodes", "permissions"] : ["agents"];
+  if (parts.length >= 2 && named.includes(parts[0] as string)) {
     return `${parts[0]}.${parts[1]}`;
   }
   return path;
@@ -130,7 +133,13 @@ export function editedUnits(edits: SettingEdits): string[] {
 export function editsPatch(edits: SettingEdits): Record<string, unknown> {
   let patch: Record<string, unknown> = {};
   for (const unit of editedUnits(edits)) {
-    const value = edits[unit]?.value;
+    const { base, value: edited } = edits[unit] as SettingEdit;
+    let value = edited;
+    if (/^permissions\.[^.]+$/.test(unit) && isTable(base) && isTable(edited)) {
+      // A set merges field by field: a field taken out is null.
+      const cleared = Object.keys(base).filter((key) => edited[key] === undefined);
+      value = { ...edited, ...Object.fromEntries(cleared.map((key) => [key, null])) };
+    }
     patch = withValueAt(patch, unit, value === undefined ? null : value) as Record<string, unknown>;
   }
   return patch;
