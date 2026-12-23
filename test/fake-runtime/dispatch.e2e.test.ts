@@ -77,6 +77,7 @@ async function setup(commits: number, programs: (runtime: FakeRuntime) => void):
 
   let runtime: FakeRuntime | undefined;
   const engine = await startEngine({
+    update: false,
     home,
     configDir,
     bind: `127.0.0.1:${port}`,

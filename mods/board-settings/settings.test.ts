@@ -803,6 +803,7 @@ describe("each setting can be edited through the engine", () => {
     }
     await writeFile(join(configDir, "config.toml"), CONFIG);
     engine = await startEngine({
+      update: false,
       home,
       configDir,
       bind: "127.0.0.1:0",

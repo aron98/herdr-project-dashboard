@@ -1,0 +1,14 @@
+ ▝▝   ▝▝   ~/work
+
+
+❯ Do the task.
+
+  Ran 1 shell command
+  ⎿  You've hit your weekly limit · resets Dec 28, 12:21pm
+     (Europe/Berlin)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  What do you want to do?
+
+  ❯ 1. Stop and wait for limit to reset
+
+  enter to confirm · esc to cancel

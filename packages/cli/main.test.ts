@@ -43,6 +43,7 @@ beforeEach(async () => {
       }
       try {
         engine = await startEngine({
+          update: false,
           home,
           configDir,
           runtime: () => runtime,
@@ -316,6 +317,7 @@ describe("board engine start", () => {
       start: async () => {
         await slow;
         engine = await startEngine({
+          update: false,
           home,
           configDir,
           runtime: () => runtime,

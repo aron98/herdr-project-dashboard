@@ -604,6 +604,9 @@ describe("card notices", () => {
     expect(
       cardNoticesKey({ items: [...inbox.items, stopped("DASH-5", "node unreachable")] }),
     ).not.toBe(cardNoticesKey(inbox));
+    // Nor does an update item, which has no project or ticket (§4.6).
+    const update = { kind: "update_failed", project: null, ticket: null, reason: "refused" };
+    expect(cardNoticesKey({ items: [...inbox.items, update] })).toBe(cardNoticesKey(inbox));
     expect(cardNoticesKey(undefined)).toBeNull();
     expect(cardNoticesKey({ items: [] })).toBe("");
   });

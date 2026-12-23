@@ -15,9 +15,10 @@ import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
-import { AccountsExhaustedError, type Unroutable } from "./accounts.ts";
+import { AccountsExhaustedError, type PendingWait, type Unroutable } from "./accounts.ts";
 import { restartRun } from "./actions.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
+import { pendingHandoffs, startHandoff } from "./handoff.ts";
 import { integrateOptions } from "./integrate.ts";
 import { planDispatch, raiseNodeUnreachable } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
@@ -55,8 +56,13 @@ export interface DispatcherOptions {
   delivery?: StartRunOptions["delivery"];
   /** The board's GitHub App (§8.6), for pushes when a review closes a ticket. */
   github?: GitHubAppService | undefined;
-  /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
+  /**
+   * The accounts marked unavailable after a usage limit (§7.11); the store's
+   * (`runtime/accounts.json`) by default.
+   */
   accountMarks?: () => readonly AccountMark[];
+  /** Runs one pass may start per project of each kind; 100 by default. */
+  maxStartsPerPass?: number;
 }
 
 export class Dispatcher {
@@ -83,12 +89,17 @@ export class Dispatcher {
   private readonly cleanupRetries = new CleanupRetries();
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
-  /** The runs reported as unroutable, by project, ticket and kind, with the reason ({@link reportUnroutable}). */
+  /** The runs and hand-offs reported as unable to start, with the reason ({@link reportOnce}). */
   private readonly unroutable = new Map<string, string>();
+
+  /** The accounts' marks for routing (§7.11). */
+  private readonly accountMarks: () => readonly AccountMark[];
 
   constructor(private readonly options: DispatcherOptions) {
     this.now = options.now ?? (() => new Date());
     this.onError = options.onError ?? ((error) => console.error("dispatcher:", error));
+    this.accountMarks =
+      options.accountMarks ?? (() => options.store.accounts?.marks(this.now()) ?? []);
   }
 
   /** Runs a pass now, after every change, and every `intervalMs`, until {@link stop}. */
@@ -209,6 +220,11 @@ export class Dispatcher {
     const { store, nodes } = this.options;
     const results: StartRunResult[] = [];
     const reachability = await this.reachability();
+    // What waits for an account this pass, for the accounts_exhausted item (§11).
+    const waits: PendingWait[] = [];
+    // Projects where a loop stopped at the cap: their earlier waits are kept.
+    const cutShort = new Set<string>();
+    const max = this.options.maxStartsPerPass ?? MAX_STARTS_PER_PASS;
     for (const listed of store.projects()) {
       // Review runs whose ticket has left review end first, freeing their slot (§8.2).
       const current = store.project(listed.slug);
@@ -220,9 +236,19 @@ export class Dispatcher {
         }
         // A review stored without its move (the engine stopped between the two).
         this.settle(current);
+        // Hand-offs after a usage limit come before anything new (§7.11).
+        await this.startHandoffs(current, reachability, waits, results);
       }
       // Rework runs (§8.3) come before new tickets: they finish work under way.
-      for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
+      let lastRework: PendingWait[] = [];
+      for (let i = 0; ; i++) {
+        if (i >= max) {
+          // Stopped at the cap: the last plan's waits stand, and the earlier ones.
+          waits.push(...lastRework);
+          cutShort.add(listed.slug);
+          break;
+        }
+        if (this.stopped) break;
         const project = store.project(listed.slug);
         if (!project) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
@@ -235,7 +261,12 @@ export class Dispatcher {
         });
         await this.raiseWaiting(project, waiting);
         this.reportUnroutable(project.slug, routing.unroutable);
-        if (!next) break;
+        // The last plan, which found nothing more to start, saw every wait.
+        if (!next) {
+          waits.push(...routing.accountWaits);
+          break;
+        }
+        lastRework = routing.accountWaits;
         const result = await this.startPlanned(() =>
           startReworkRun(this.startOptions(), project, next),
         );
@@ -246,7 +277,15 @@ export class Dispatcher {
         else if ("error" in result)
           this.onError(new Error(`run ${result.run.id}: ${result.error}`));
       }
-      for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
+      let lastNew: PendingWait[] = [];
+      for (let i = 0; ; i++) {
+        if (i >= max) {
+          // Stopped at the cap: the last plan's waits stand, and the earlier ones.
+          waits.push(...lastNew);
+          cutShort.add(listed.slug);
+          break;
+        }
+        if (this.stopped) break;
         const project = store.project(listed.slug);
         if (!project) break;
         const routing = this.accounts();
@@ -257,7 +296,11 @@ export class Dispatcher {
         });
         this.reportUnroutable(project.slug, routing.unroutable);
         const next = plan.next;
-        if (!next) break;
+        if (!next) {
+          waits.push(...routing.accountWaits);
+          break;
+        }
+        lastNew = routing.accountWaits;
         const result = await this.startPlanned(() => startRun(this.startOptions(), project, next));
         // No account fits it any more: it stays where it is, as when planned so.
         if (result === undefined) continue;
@@ -267,7 +310,15 @@ export class Dispatcher {
           this.onError(new Error(`run ${result.run.id}: ${result.error}`));
       }
       // Review runs (§8.2), from their own limit, `max_reviewers` (§7.4).
-      for (let i = 0; i < MAX_STARTS_PER_PASS && !this.stopped; i++) {
+      let lastReview: PendingWait[] = [];
+      for (let i = 0; ; i++) {
+        if (i >= max) {
+          // Stopped at the cap: the last plan's waits stand, and the earlier ones.
+          waits.push(...lastReview);
+          cutShort.add(listed.slug);
+          break;
+        }
+        if (this.stopped) break;
         const project = store.project(listed.slug);
         if (!project) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
@@ -280,7 +331,11 @@ export class Dispatcher {
         });
         await this.raiseWaiting(project, waiting);
         this.reportUnroutable(project.slug, routing.unroutable);
-        if (!next) break;
+        if (!next) {
+          waits.push(...routing.accountWaits);
+          break;
+        }
+        lastReview = routing.accountWaits;
         const result = await this.startPlanned(() =>
           startReviewRun(this.startOptions(), project, next),
         );
@@ -306,7 +361,59 @@ export class Dispatcher {
         await cleanupWorktrees(cleanup, closed, this.onError);
       }
     }
+    if (!this.stopped) store.accounts?.setWaiting(waits, this.now(), cutShort);
     return results;
+  }
+
+  /**
+   * Starts the project's waiting hand-offs (§7.11), the longest-waiting
+   * first. One for which no account fits waits, noted in `waits`; one that
+   * can't start for another reason (its node, the limits, no account that
+   * could ever take it) is reported and tried again by the next pass.
+   */
+  private async startHandoffs(
+    project: Project,
+    reachability: NodesResponse | undefined,
+    waits: PendingWait[],
+    results: StartRunResult[],
+  ): Promise<void> {
+    for (const run of pendingHandoffs(this.options.store, project)) {
+      if (this.stopped) return;
+      const current = this.options.store.project(project.slug) ?? project;
+      let outcome: Awaited<ReturnType<typeof startHandoff>>;
+      try {
+        outcome = await startHandoff({ ...this.startOptions(), reachability }, current, run);
+      } catch (error) {
+        this.onError(error);
+        continue;
+      }
+      // Cancelled, taken over or moved on while another hand-off started.
+      if ("dropped" in outcome) continue;
+      if ("waits" in outcome) {
+        waits.push({
+          project: project.slug,
+          ticket: run.ticket,
+          title: outcome.ticket?.title ?? null,
+          run_kind: run.kind,
+          run: run.id,
+          handoff: true,
+          until: outcome.waits,
+        });
+      } else if ("started" in outcome) {
+        const result = outcome.started;
+        results.push(result);
+        if (result.started) this.track(result.delivered);
+        else if ("error" in result)
+          this.onError(new Error(`run ${result.run.id}: ${result.error}`));
+      } else {
+        // Its run raises no agent_stopped (§11), so this is the only word of it.
+        this.reportOnce(
+          `handoff/${run.id}`,
+          outcome.held,
+          `${run.ticket ?? project.slug}: the hand-off of its ${run.kind} run ${run.id} can't start: ${outcome.held}`,
+        );
+      }
+    }
   }
 
   /**
@@ -369,11 +476,16 @@ export class Dispatcher {
    */
   private accounts(): {
     now: Date;
-    accountMarks?: readonly AccountMark[];
+    accountMarks: readonly AccountMark[];
     unroutable: Unroutable[];
+    accountWaits: PendingWait[];
   } {
-    const marks = this.options.accountMarks?.();
-    return { now: this.now(), ...(marks ? { accountMarks: marks } : {}), unroutable: [] };
+    return {
+      now: this.now(),
+      accountMarks: this.accountMarks(),
+      unroutable: [],
+      accountWaits: [],
+    };
   }
 
   /**
@@ -383,15 +495,23 @@ export class Dispatcher {
    */
   private reportUnroutable(project: string, unroutable: readonly Unroutable[]): void {
     for (const { ticket, kind, message } of unroutable) {
-      const key = `${project}/${ticket}/${kind}`;
-      if (this.unroutable.get(key) === message) continue;
-      this.unroutable.set(key, message);
-      this.onError(new Error(`${ticket}: its ${kind} run can't start: ${message}`));
+      this.reportOnce(
+        `${project}/${ticket}/${kind}`,
+        message,
+        `${ticket}: its ${kind} run can't start: ${message}`,
+      );
     }
   }
 
+  /** Reports why the run of `key` can't start, unless `reason` was its last one reported. */
+  private reportOnce(key: string, reason: string, text: string): void {
+    if (this.unroutable.get(key) === reason) return;
+    this.unroutable.set(key, reason);
+    this.onError(new Error(text));
+  }
+
   private startOptions(): StartRunOptions {
-    const { store, runtime, nodes, configDir, engineUrl, delivery, accountMarks } = this.options;
+    const { store, runtime, nodes, configDir, engineUrl, delivery } = this.options;
     return {
       store,
       runtime,
@@ -400,7 +520,7 @@ export class Dispatcher {
       engineUrl,
       now: this.now,
       ...(delivery ? { delivery } : {}),
-      ...(accountMarks ? { accountMarks } : {}),
+      accountMarks: this.accountMarks,
     };
   }
 

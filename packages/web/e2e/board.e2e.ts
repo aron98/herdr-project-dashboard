@@ -356,6 +356,35 @@ test("a move the engine rejects after Move to… leaves the card and says why", 
   expect(await columnOf(page, f.loose)).toBe("todo");
 });
 
+test("a move that went through with a warning says it in a toast (§8.5)", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  await quietInbox(page);
+  // The move is the engine's own; the warning is one of `push_base`, which needs a node.
+  await page.route(`**/v1/tickets/${f.loose}/transition`, async (route) => {
+    const response = await route.fetch();
+    const answer = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: {
+        ...answer,
+        warnings: [{ message: "the local main has commits of its own" }, { message: "look there" }],
+      },
+    });
+  });
+  await openBoard(page, f.slug);
+  await page.getByRole("button", { name: `Actions for ${f.loose}` }).click();
+  await page.getByRole("menuitem", { name: "Refined" }).click();
+  const toast = page.getByTestId("toasts").locator(".toast", { hasText: f.loose });
+  await expect(toast).toHaveClass(/warning/);
+  await expect(toast).toContainText(`${f.loose} moved to Refined`);
+  await expect(toast).toContainText("the local main has commits of its own; look there");
+  await showColumn(page, "refined");
+  expect(await columnOf(page, f.loose)).toBe("refined");
+});
+
 test("the board follows changes live", async ({ page, request }) => {
   const f = await fixture(request);
   await openBoard(page, f.slug);

@@ -670,3 +670,39 @@ export function projectPoolProblems(
   }
   return problems;
 }
+
+// ── Usage limits (§7.11) ──────────────────────────────────────────────────────
+
+/**
+ * Why an account is out: a session limit (Claude Code's 5-hour window, or a
+ * limit message that names no window), a weekly limit, or a rate limit (an
+ * API error with status 429).
+ */
+export const LIMIT_REASONS = ["session", "weekly", "rate"] as const;
+export const LimitReasonSchema = z.enum(LIMIT_REASONS);
+export type LimitReason = z.infer<typeof LimitReasonSchema>;
+
+/**
+ * An account marked unavailable after a usage limit (§7.11), as
+ * `runtime/accounts.json` keeps it: the account, until when, why, and the
+ * run that saw it.
+ */
+export const AccountMarkRecordSchema = z.strictObject({
+  account: IdSchema,
+  /** ISO time from which the account is available again. */
+  until: z.iso.datetime({ offset: true }),
+  reason: LimitReasonSchema,
+  /** The harness's own message line that showed the limit. */
+  message: z.string().optional(),
+  /** The run whose terminal showed it. */
+  run: z.string().min(1).optional(),
+  /** When the engine saw it. */
+  at: z.iso.datetime({ offset: true }),
+});
+export type AccountMarkRecord = z.infer<typeof AccountMarkRecordSchema>;
+
+/** `runtime/accounts.json` (§5.1): the accounts marked unavailable, one mark each. */
+export const AccountsFileSchema = z.strictObject({
+  marks: z.array(AccountMarkRecordSchema),
+});
+export type AccountsFile = z.infer<typeof AccountsFileSchema>;

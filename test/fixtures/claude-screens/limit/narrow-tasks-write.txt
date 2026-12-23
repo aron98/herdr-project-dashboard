@@ -1,0 +1,50 @@
+
+           Claude Code v2.1.355
+ ▐▛███▛█   Sonnet 5.6
+▝▜██████▀  Claude subscription
+ ▝▝   ▝▝   ~/work
+
+
+❯ Do the task.
+
+● I'll plan it.
+
+● Writing.
+
+● Write(a.txt)
+  ⎿  Wrote 3 lines to a.txt
+      1 a
+      2 b
+      3 c
+  ⎿  You've hit your 5-hour limit · resets
+     3:18pm (Europe/Berlin)
+
+∷ Usage limit reached · set to
+  continue automatically at 3:18pm
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  0/3 tasks done · 1 in progress
+  ◼ Write the parser
+  ◻ Add the tests
+  ◻ Update the docs
+
+────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────
+  ⚠ Usage limit reached · limit resets
+  3:18pm
+    Continuing automatically at 3:18pm ·
+    esc to cancel
+  ⏵⏵ accept edits on (shift+tab to cycle)

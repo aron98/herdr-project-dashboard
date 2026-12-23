@@ -8,6 +8,8 @@ You are breaking a request down into tickets for the project
 Run `board --version`. If the command isn't found or fails, you couldn't submit your draft: say
 so here in the terminal at once, and wait, instead of starting.
 
+{{handoff}}
+
 ## Your task
 
 1. Read `{{ticket.file}}`: the person's request. It describes what they want;

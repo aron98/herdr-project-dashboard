@@ -323,7 +323,13 @@ async function setUpThere(
     `installing the engine on ${node}`,
     `board engine install ${install.join(" ")}`,
     async () => {
-      const code = await engineInstall(install, { ...context, json: false, out: asker.say });
+      const code = await engineInstall(install, {
+        ...context,
+        json: false,
+        out: asker.say,
+        // --yes asks nothing: the node's update channel is then off (§4.6).
+        ...(asker.yes ? { ask: async () => undefined } : {}),
+      });
       if (code !== 0) throw new CliError(`board engine install exited with ${code}`);
     },
   );

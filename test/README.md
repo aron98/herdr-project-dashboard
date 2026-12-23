@@ -1,9 +1,14 @@
 # Shared test support
 
-- `fixtures/`: sample data folders. The large performance fixture is
-  generated instead (`packages/engine/perf/fixture.ts`).
+- `fixtures/`: sample data folders, and real screens of Claude Code at a
+  usage limit (`fixtures/claude-screens/README.md`). The large performance
+  fixture is generated instead (`packages/engine/perf/fixture.ts`).
 - `fake-runtime/`: a fake node runtime (and `hc` binary) for integration tests
   (`fake-runtime/README.md`).
+- `fake-github/`: a fake of GitHub's API for the board's GitHub App
+  (`fake-github/README.md`).
+- `fake-release/`: a fake release server for the self-update and
+  `board mods install` (`fake-release/README.md`).
 - `docs/`: tests of the repository's documents (`AGENTS.md` links, commands
   and paths).
 

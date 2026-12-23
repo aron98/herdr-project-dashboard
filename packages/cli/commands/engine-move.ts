@@ -11,8 +11,8 @@
  *    holds this history (an earlier move). The node's global config must
  *    hold this machine's settings (agent profiles, `[review]`, limits,
  *    `[nodes.*]` …), or none, so they are carried over; only where the
- *    engine is reached and its data folder are the node's own
- *    ({@link planNodeConfig}).
+ *    engine is reached, its data folder and its self-update (`[update]`)
+ *    are the node's own ({@link planNodeConfig}).
  * 3. Stops the engine here (its terminal is hung up, and it commits what is
  *    pending as it stops), then opens the data folder once to commit what
  *    changed while nothing watched (§5.6), which also shows that no engine
@@ -71,6 +71,7 @@ import {
 } from "./engine-install.ts";
 
 export const MOVE_USAGE = `Usage: board engine move --to <node> [--bin <path>] [--bind <ip:port>] [--url <url>]
+                         [--update stable|off]
 
 Moves the engine from this machine to an always-on node (spec §4.5): installs
 it there as board engine install does, stops the engine here, copies the data
@@ -87,7 +88,8 @@ kept as it was.
         this checkout.
 --bind  Where the engine listens, when the node has no config yet.
 --url   The engine's address from this machine; default: the node config's
-        public_url, else its bind address.`;
+        public_url, else its bind address.
+--update  The node's update channel, as for board engine install.`;
 
 /** Where the copy waits on the node, from its home folder. */
 const STAGING = ".cache/herdr-board/move";
@@ -116,7 +118,13 @@ export type NodeDataState =
   | "other";
 
 export async function engineMove(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, { to: "string", bin: "path", bind: "string", url: "string" });
+  const args = parseArgs(argv, {
+    to: "string",
+    bin: "path",
+    bind: "string",
+    url: "string",
+    update: "string",
+  });
   positionals(args, [], MOVE_USAGE);
   const name = args.strings.get("to");
   if (!name) throw new UsageError(`engine move needs --to <node>\n\n${MOVE_USAGE}`);
@@ -156,7 +164,7 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
   if (config.action === "differs") {
     throw new CliError(
       `~/${CONFIG} on ${name} has other settings than ${configPath} (${config.keys.join(", ")}); ` +
-        `make them the same (only ${NODE_OWN.join(", ")} may differ) and run board engine move again`,
+        `make them the same (only ${NODE_OWN_NAMES} may differ) and run board engine move again`,
     );
   }
 
@@ -186,7 +194,7 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
       prepared.global = config.config;
       say(
         `Carried the settings of ${configPath} (${config.keys.join(", ")}) over to ~/${CONFIG} on ` +
-          `${name}; ${NODE_OWN.join(", ")} are the node's own` +
+          `${name}; ${NODE_OWN_NAMES} are the node's own` +
           ` (the file it replaced is ~/${CONFIG}${BEFORE_MOVE})`,
       );
       if (absolute.length > 0) {
@@ -253,8 +261,8 @@ export async function engineMove(argv: readonly string[], context: CliContext): 
 
 /**
  * Settings that are the node's own: where its engine listens and is reached,
- * and its data folder. Every other setting of the global config is carried
- * over.
+ * its data folder, and whether and from where it updates itself (`[update]`,
+ * §4.6). Every other setting of the global config is carried over.
  */
 export const NODE_OWN = [
   "data_dir",
@@ -263,7 +271,11 @@ export const NODE_OWN = [
   "allow_public_bind",
   "tls_cert",
   "tls_key",
+  "update",
 ] as const satisfies readonly (keyof GlobalConfig)[];
+
+/** {@link NODE_OWN} as `config.toml` writes them, for messages. */
+const NODE_OWN_NAMES = NODE_OWN.map((key) => (key === "update" ? "[update]" : key)).join(", ");
 
 /** Where a file the move replaced on the node is kept, after its name. */
 const BEFORE_MOVE = ".before-move";
@@ -296,7 +308,7 @@ export function planNodeConfig(local: GlobalConfig, node: GlobalConfig): NodeCon
   const config = { ...own, ...localSettings } as GlobalConfig;
   const text =
     "# The board's global config (spec §12.1). board engine move carried its settings\n" +
-    `# over from the machine the engine ran on before; ${NODE_OWN.join(", ")}\n` +
+    `# over from the machine the engine ran on before; ${NODE_OWN_NAMES}\n` +
     "# are this node's own.\n" +
     formatGlobalConfig(config);
   const parsed = parseGlobalConfig(text);

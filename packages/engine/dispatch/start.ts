@@ -35,7 +35,15 @@ import type { NodeRuntime, TerminalInfo } from "../runtime/types.ts";
 import { requireOmac, runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
-import { type AccountRouting, accountEnv, requireAccount, routingRecord } from "./accounts.ts";
+import {
+  type AccountRouting,
+  accountEnv,
+  handoffNote,
+  handoffOf,
+  linkHandoff,
+  requireAccount,
+  routingRecord,
+} from "./accounts.ts";
 import { killAgent } from "./actions.ts";
 import { briefFor } from "./brief.ts";
 import { prepareCheckout } from "./checkout.ts";
@@ -190,6 +198,88 @@ export interface StartRunOptions {
   restart?: boolean;
   /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
   accountMarks?: () => readonly AccountMark[];
+  /**
+   * Why the recorded run may no longer start, or `undefined` while it may: a
+   * hand-off the person dropped (§7.11). Asked again after every step of the
+   * start ({@link whileDue}); none by default.
+   */
+  dropped?: (run: Run) => string | undefined;
+}
+
+/** Thrown inside a start whose run may no longer start (`StartRunOptions.dropped`). */
+export class StartDropped extends Error {}
+
+/**
+ * Awaits a step of a run's start, then throws {@link StartDropped} when the
+ * run was dropped meanwhile, so nothing after the step happens.
+ */
+export async function whileDue<T>(
+  options: Pick<StartRunOptions, "dropped">,
+  run: Run,
+  step: Promise<T>,
+): Promise<T> {
+  const result = await step;
+  const reason = options.dropped?.(run);
+  if (reason !== undefined) throw new StartDropped(reason);
+  return result;
+}
+
+/**
+ * Starts a run's terminal and records it (`working`). The run may be dropped
+ * until the very call that starts it; one dropped while that call was under
+ * way has its agent killed again before {@link StartDropped} is thrown.
+ */
+export async function launch(
+  options: StartRunOptions,
+  run: Run,
+  node: string,
+  argv: string[],
+  start: { cwd: string; env: Promise<Record<string, string>> },
+): Promise<Run> {
+  const { store, runtime } = options;
+  const env = await whileDue(options, run, start.env);
+  const terminal: TerminalInfo = await runtime.start(node, argv, {
+    cwd: start.cwd,
+    labels: runLabels(run),
+    env,
+  });
+  const reason = options.dropped?.(run);
+  const started = await store.updateRun(run.id, (current) => ({
+    ...current,
+    terminal: terminal.address,
+    // The tracker (§7.8) may have seen it already.
+    state: current.state === "starting" ? "working" : current.state,
+  }));
+  if (reason !== undefined) {
+    await killAgent(runtime, started);
+    throw new StartDropped(reason);
+  }
+  return started;
+}
+
+/**
+ * Ends a run whose start didn't go through: `cancelled` when it was dropped
+ * (also when a step failed after that), else `failed`. One whose agent was
+ * started and couldn't be killed is `failed`, so the person sees it.
+ */
+export async function endStart(
+  options: Pick<StartRunOptions, "store" | "now" | "dropped">,
+  run: Run,
+  error: unknown,
+): Promise<StartRunResult> {
+  const message = error instanceof Error ? error.message : String(error);
+  const launched = (options.store.run(run.id) ?? run).terminal !== null;
+  const dropped =
+    error instanceof StartDropped ? message : launched ? undefined : options.dropped?.(run);
+  const ended = await options.store.updateRun(run.id, ({ error: _, ...current }) => ({
+    ...current,
+    state: dropped !== undefined ? "cancelled" : "failed",
+    ended_at: options.now().toISOString(),
+    ...(dropped !== undefined ? {} : { error: message }),
+  }));
+  return dropped !== undefined
+    ? { started: false, run: ended, reason: dropped }
+    : { started: false, run: ended, error: message };
 }
 
 /**
@@ -210,7 +300,10 @@ export async function routedEnv(
 export type StartRunResult =
   /** The ticket moved and the terminal runs; `delivered` settles once a `send` task is in. */
   | { started: true; run: Run; delivered: Promise<void> }
-  /** The ticket couldn't move (it changed since it was planned): the run was cancelled. */
+  /**
+   * The ticket couldn't move (it changed since it was planned), or the
+   * hand-off was dropped during its start (§7.11): the run was cancelled.
+   */
   | { started: false; run: Run; reason: string }
   /** The ticket moved, but the run failed before its agent got the task. */
   | { started: false; run: Run; error: string };
@@ -245,10 +338,15 @@ export async function startRun(
      * routes before it ends the runs it replaces); routed here by default.
      */
     routing?: AccountRouting;
+    /**
+     * The run this one takes over from after a usage limit (§7.11): the new
+     * run records it, and its task and `.board/ticket.md` carry the note.
+     */
+    handoff?: Run;
   },
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
-  const { ticket, to, node } = candidate;
+  const { ticket, to, node, handoff } = candidate;
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
   const resolved = resolveProfile(profileName, store.global, project);
   const routing =
@@ -276,6 +374,7 @@ export async function startRun(
       branch: null,
       state: "starting",
       ...routingRecord(routing),
+      ...(handoff !== undefined ? { handed_off_from: handoff.id } : {}),
       started_at: now().toISOString(),
       ended_at: null,
       // Its sets as the ticket asks for them now; they never change while it runs (§7.12).
@@ -288,14 +387,7 @@ export async function startRun(
     },
     storedCredential(credential),
   );
-  const end = async (state: "failed" | "cancelled", error?: string): Promise<Run> =>
-    store.updateRun(run.id, (current) => ({
-      ...current,
-      state,
-      ended_at: now().toISOString(),
-      ...(error !== undefined ? { error } : {}),
-    }));
-
+  if (handoff !== undefined) await linkHandoff(store, handoff, run);
   // 2. The ticket moves first, so nothing else starts a run for it.
   let moved: Ticket;
   // The sets as the ticket asks for them when it moves, worked out with the
@@ -330,8 +422,7 @@ export async function startRun(
         );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    run = await end("cancelled");
-    return { started: false, run, reason };
+    return endStart(options, run, new StartDropped(reason));
   }
   // A restart doesn't move the ticket: its sets as it asks for them now.
   granted ??= grantedPermissions(
@@ -345,23 +436,26 @@ export async function startRun(
     run = await store.updateRun(run.id, (current) => ({ ...current, permissions: granted }));
   }
 
+  const due = <T>(step: Promise<T>) => whileDue(options, run, step);
   try {
     const engineUrl =
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
     const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
-    const task = await renderTask(profile, promptContext(store, project, moved), options.configDir);
-    await checkSandbox(runtime, profile, node.name);
+    const task = await due(
+      renderTask(profile, promptContext(store, project, moved, handoff), options.configDir),
+    );
+    await due(checkSandbox(runtime, profile, node.name));
 
     // 3. The checkout, without an agent of an earlier run still in it.
-    await endRestingAgents(options, run);
+    await due(endRestingAgents(options, run));
     const checkout = await prepareCheckout(runtime, {
       node: node.name,
       aliases: nodeAliases(options.topology, node, chooseNode(moved, project, store.global).node),
       project,
       ticket: moved.key,
       worktreeRoot: store.global?.worktree_root,
-      brief: briefFor(store, project, moved),
+      brief: briefFor(store, project, moved, handoff && handoffNote(handoff)),
       fresh: startsAfresh(store, project.slug, moved.key),
     });
     run = await store.updateRun(run.id, (current) => ({
@@ -373,30 +467,17 @@ export async function startRun(
     }));
 
     // 4. The terminal; an omac run's bridge code is spendable from here (§7.9).
-    await grantBridgeCode(store, run, credential, now());
-    const terminal: TerminalInfo = await runtime.start(
-      node.name,
-      runCommand(profile, task, checkout.worktree),
-      {
-        cwd: checkout.worktree,
-        labels: runLabels(run),
-        env: await routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
-      },
-    );
-    run = await store.updateRun(run.id, (current) => ({
-      ...current,
-      terminal: terminal.address,
-      // The tracker (§7.8) may have seen it already.
-      state: current.state === "starting" ? "working" : current.state,
-    }));
+    await due(grantBridgeCode(store, run, credential, now()));
+    run = await launch(options, run, node.name, runCommand(profile, task, checkout.worktree), {
+      cwd: checkout.worktree,
+      env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
+    });
 
     // 5. The task.
-    const delivered = deliver(options, run, profile, task, terminal.address);
+    const delivered = deliver(options, run, profile, task, run.terminal as string);
     return { started: true, run, delivered };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    run = await end("failed", message);
-    return { started: false, run, error: message };
+    return endStart(options, run, error);
   }
 }
 
@@ -469,7 +550,12 @@ export function deliver(
  * when it is the latest word on the ticket, and the pull request's fix
  * request (§8.5) while it is.
  */
-function promptContext(store: Store, project: Project, ticket: Ticket): PromptContext {
+function promptContext(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  handoff: Run | undefined,
+): PromptContext {
   const latest = latestReview(store.reviews(project.slug), ticket.key);
   const decision = latestDecision(store.decisions(project.slug), ticket.key);
   const comment = requestedChanges(ticket.key, latest, decision, store.runs());
@@ -488,6 +574,7 @@ function promptContext(store: Store, project: Project, ticket: Ticket): PromptCo
       ? { review: { round: latest.round, findings: latest.findings, criteria: latest.criteria } }
       : {}),
     ...(comment ? { comment } : {}),
+    ...(handoff !== undefined ? { handoff: handoffOf(handoff) } : {}),
     ...(fix ? { fix } : {}),
   };
 }

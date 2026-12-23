@@ -136,6 +136,7 @@ function dispatcher(
   runtime: FakeRuntime,
   marks: AccountMark[] = [],
   onError: (error: unknown) => void = () => {},
+  maxStartsPerPass?: number,
 ): Dispatcher {
   return new Dispatcher({
     store,
@@ -147,6 +148,7 @@ function dispatcher(
     onError,
     delivery: { timeoutMs: 200 },
     accountMarks: () => marks,
+    ...(maxStartsPerPass === undefined ? {} : { maxStartsPerPass }),
   });
 }
 
@@ -455,20 +457,20 @@ describe("implementation runs on the pool (§7.11)", () => {
 });
 
 describe("review runs on the pool (§7.11, §8.1)", () => {
-  async function implementedBy(account: string | undefined): Promise<void> {
+  async function implementedBy(account: string | undefined, ticket = "DASH-1"): Promise<void> {
     await store.writeRun({
-      id: "r_impl",
+      id: ticket === "DASH-1" ? "r_impl" : `r_impl_${ticket}`,
       kind: "implement",
       project: "dash",
-      ticket: "DASH-1",
+      ticket,
       profile: "implementer",
       node: "self",
       terminal: "t9",
-      worktree: "/home/dev/wt/DASH-1",
-      branch: "board/DASH-1",
+      worktree: `/home/dev/wt/${ticket}`,
+      branch: `board/${ticket}`,
       state: "submitted",
       submitted_at: "2026-12-18T11:00:00Z",
-      head: "board/DASH-1@9e8d7b6",
+      head: `board/${ticket}@9e8d7b6`,
       ...(account ? { account } : {}),
       started_at: "2026-12-18T10:00:00Z",
       ended_at: "2026-12-18T11:01:00Z",
@@ -508,6 +510,30 @@ describe("review runs on the pool (§7.11, §8.1)", () => {
     const runtime = fakeRuntime();
     expect(await dispatcher(runtime, marked("openai-api")).pass()).toEqual([]);
     expect(store.runs().filter((r) => r.kind === "review")).toEqual([]);
+  });
+
+  test("a pass that stops at its cap keeps what waits for an account", async () => {
+    await open(
+      { "DASH-1": ["status: agent_review"], "DASH-2": ["status: agent_review"] },
+      withAgents({ reviewer: omac }, { review: { model_family: "different" } }),
+    );
+    // DASH-1's review needs openai-api, which is out; DASH-2's can start.
+    await implementedBy("company");
+    await implementedBy("openai-api", "DASH-2");
+    const runtime = fakeRuntime();
+    const marks = marked("openai-api");
+    const [started] = await dispatcher(runtime, marks, () => {}, 1).pass();
+    expect(started?.run).toMatchObject({ kind: "review", ticket: "DASH-2" });
+    const waiting = store.accounts?.waiting() ?? [];
+    expect(waiting.map((w) => [w.ticket, w.run_kind])).toEqual([["DASH-1", "review"]]);
+    const since = waiting[0]?.since as string;
+
+    // Another pass cut short at the cap merges: the earlier wait and its since stay.
+    store.accounts?.setWaiting([], NOW, new Set(["dash"]));
+    expect(store.accounts?.waiting().map((w) => [w.ticket, w.since])).toEqual([["DASH-1", since]]);
+    // A whole pass replaces.
+    store.accounts?.setWaiting([], NOW);
+    expect(store.accounts?.waiting()).toEqual([]);
   });
 
   test("a review no account could ever take is reported once, and nothing starts", async () => {

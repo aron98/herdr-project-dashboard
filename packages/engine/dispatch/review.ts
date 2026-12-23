@@ -30,16 +30,19 @@ import {
 import { followIntegration, raiseAutoDone } from "../forge/pull-requests.ts";
 import { canTakeRuns, type NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec, Topology } from "../nodes/topology.ts";
-import type { TerminalInfo } from "../runtime/types.ts";
 import { runCommand } from "../sandbox/omac.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
 import {
+  type AccountRouting,
   accountWait,
+  handoffNote,
+  handoffOf,
+  linkHandoff,
   noteUnroutable,
+  type RoutingNotes,
   requireAccount,
   routingRecord,
-  type Unroutable,
 } from "./accounts.ts";
 import { endRun, killAgent } from "./actions.ts";
 import { prepareReviewCheckout, ticketBranch } from "./checkout.ts";
@@ -51,6 +54,7 @@ import {
   integrationPlan,
   moveTurn,
   raiseIntegrationFailed,
+  warnOnAutoDone,
 } from "./integrate.ts";
 import {
   capacityFor,
@@ -63,16 +67,18 @@ import { renderTask } from "./prompts.ts";
 import {
   checkSandbox,
   deliver,
+  endStart,
   grantBridgeCode,
+  launch,
   newCredential,
   newRunId,
   nodeAliases,
   routedEnv,
   runEnv,
-  runLabels,
   type StartRunOptions,
   type StartRunResult,
   storedCredential,
+  whileDue,
 } from "./start.ts";
 import { SubmitError } from "./submit.ts";
 
@@ -84,7 +90,7 @@ export interface ReviewCandidate {
   node: NodeSpec;
 }
 
-export interface ReviewPlanOptions {
+export interface ReviewPlanOptions extends RoutingNotes {
   topology: Topology;
   /** The latest node check; without one no node is known to be reachable. */
   reachability: NodesResponse | undefined;
@@ -97,8 +103,6 @@ export interface ReviewPlanOptions {
   now?: Date | undefined;
   /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
   accountMarks?: readonly AccountMark[] | undefined;
-  /** Collects the runs no account could ever take (§7.11); the caller reports them. */
-  unroutable?: Unroutable[] | undefined;
 }
 
 /**
@@ -112,7 +116,7 @@ export function waitsForAccount(
   ticket: Ticket,
   kind: "implement" | "review",
   profile: string,
-  options: Pick<ReviewPlanOptions, "now" | "accountMarks" | "unroutable">,
+  options: Pick<ReviewPlanOptions, "now" | "accountMarks" | "unroutable" | "accountWaits">,
 ): boolean {
   const refused = accountWait(store, project, {
     kind,
@@ -121,7 +125,7 @@ export function waitsForAccount(
     now: options.now ?? new Date(),
     marks: options.accountMarks,
   });
-  return noteUnroutable(options.unroutable, ticket.key, kind, refused) !== undefined;
+  return noteUnroutable(options, project.slug, ticket, kind, refused) !== undefined;
 }
 
 /**
@@ -294,6 +298,8 @@ export function reviewBrief(
   project: Project,
   ticket: Ticket,
   diff: { base: string; head: string },
+  /** The hand-off note of a run that took over after a usage limit (§7.11). */
+  handoff?: string,
 ): string {
   return ticketBrief({
     ticket,
@@ -305,6 +311,7 @@ export function reviewBrief(
     }),
     review: null,
     diff,
+    ...(handoff ? { handoff } : {}),
   });
 }
 
@@ -325,20 +332,28 @@ export function reviewBrief(
 export async function startReviewRun(
   options: StartRunOptions,
   project: Project,
-  candidate: ReviewCandidate,
+  candidate: ReviewCandidate & {
+    /** The commit to review; the submitted one ({@link submittedCommit}) by default. */
+    commit?: string;
+    /** The account, already chosen (a hand-off routes before it starts); routed here by default. */
+    routing?: AccountRouting;
+    /** The review run this one takes over from after a usage limit (§7.11). */
+    handoff?: Run;
+  },
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
-  const { ticket, node, profile: profileName } = candidate;
+  const { ticket, node, profile: profileName, handoff } = candidate;
   const resolved = resolveProfile(profileName, store.global, project);
   const routing =
-    resolved &&
-    requireAccount(store, project, {
-      kind: "review",
-      ticket,
-      profile: resolved,
-      now: now(),
-      marks: options.accountMarks?.(),
-    });
+    candidate.routing ??
+    (resolved &&
+      requireAccount(store, project, {
+        kind: "review",
+        ticket,
+        profile: resolved,
+        now: now(),
+        marks: options.accountMarks?.(),
+      }));
   const credential = newCredential(resolved?.sandbox);
   const sandbox = resolved?.sandbox;
   let run: Run = await store.writeRun(
@@ -354,6 +369,7 @@ export async function startReviewRun(
       branch: null,
       state: "starting",
       ...routingRecord(routing),
+      ...(handoff !== undefined ? { handed_off_from: handoff.id } : {}),
       started_at: now().toISOString(),
       ended_at: null,
       // Review runs are always read-only, whatever the ticket asks for (§7.12).
@@ -361,29 +377,34 @@ export async function startReviewRun(
     },
     storedCredential(credential),
   );
+  if (handoff !== undefined) await linkHandoff(store, handoff, run);
+  const due = <T>(step: Promise<T>) => whileDue(options, run, step);
   try {
     const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
-    const task = await renderTask(
-      profile,
-      {
-        kind: "review",
-        ticket: { key: ticket.key, title: ticket.title },
-        project: { name: project.name },
-      },
-      options.configDir,
+    const task = await due(
+      renderTask(
+        profile,
+        {
+          kind: "review",
+          ticket: { key: ticket.key, title: ticket.title },
+          project: { name: project.name },
+          ...(handoff !== undefined ? { handoff: handoffOf(handoff) } : {}),
+        },
+        options.configDir,
+      ),
     );
-    await checkSandbox(runtime, profile, node.name);
+    await due(checkSandbox(runtime, profile, node.name));
 
-    await endEarlierReviews(options, run);
+    await due(endEarlierReviews(options, run));
     const checkout = await prepareReviewCheckout(runtime, {
       node: node.name,
       aliases: nodeAliases(options.topology, node, reviewNode(store, project, ticket)),
       project,
       ticket: ticket.key,
       worktreeRoot: store.global?.worktree_root,
-      brief: (diff) => reviewBrief(store, project, ticket, diff),
-      commit: submittedCommit(store, project, ticket),
+      brief: (diff) => reviewBrief(store, project, ticket, diff, handoff && handoffNote(handoff)),
+      commit: candidate.commit ?? submittedCommit(store, project, ticket),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,
@@ -393,42 +414,17 @@ export async function startReviewRun(
       head: `${checkout.branch}@${checkout.head}`,
     }));
 
-    await grantBridgeCode(store, run, credential, now());
-    const terminal: TerminalInfo = await runtime.start(
-      node.name,
-      runCommand(profile, task, checkout.worktree),
-      {
-        cwd: checkout.worktree,
-        labels: runLabels(run),
-        env: await routedEnv(
-          runtime,
-          node.name,
-          routing,
-          runEnv(
-            run,
-            credential,
-            typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl,
-            node,
-          ),
-        ),
-      },
-    );
-    run = await store.updateRun(run.id, (current) => ({
-      ...current,
-      terminal: terminal.address,
-      state: current.state === "starting" ? "working" : current.state,
-    }));
-    const delivered = deliver(options, run, profile, task, terminal.address);
+    await due(grantBridgeCode(store, run, credential, now()));
+    const engineUrl =
+      typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
+    run = await launch(options, run, node.name, runCommand(profile, task, checkout.worktree), {
+      cwd: checkout.worktree,
+      env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
+    });
+    const delivered = deliver(options, run, profile, task, run.terminal as string);
     return { started: true, run, delivered };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    run = await store.updateRun(run.id, (current) => ({
-      ...current,
-      state: "failed",
-      ended_at: now().toISOString(),
-      error: message,
-    }));
-    return { started: false, run, error: message };
+    return endStart(options, run, error);
   }
 }
 
@@ -600,6 +596,7 @@ async function moveAfterReviewNow(
 
   let to = planned;
   let failure: string | undefined;
+  let warning: string | undefined;
   let integrated = false;
   if (hasEffect(p.workflow, planned, "integrate") && integrationPlan(store, p, current)) {
     const outcome = integrate
@@ -610,6 +607,7 @@ async function moveAfterReviewNow(
       to = integrationFallback(p.workflow, current.status);
     } else {
       integrated = outcome.result !== "skipped";
+      warning = outcome.warning;
     }
   }
 
@@ -648,6 +646,7 @@ async function moveAfterReviewNow(
   // the pull request merged (followIntegration).
   const category = p.workflow.states.find((s) => s.id === moved.status)?.category;
   if (category === "done") await raiseAutoDone(store, p.slug, key, moved.status, now);
+  if (warning !== undefined) await warnOnAutoDone(store, p.slug, key, warning, now);
   return moved;
 }
 

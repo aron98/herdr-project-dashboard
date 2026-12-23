@@ -67,8 +67,8 @@ import {
   type RateLimit,
   type ReviewComment,
 } from "./github/pulls.ts";
-import { pushWithAppToken } from "./github/push.ts";
-import { type GitHubRepo, parseGitHubRepo, repoName, sameRepo } from "./github/remote.ts";
+import { type NodeExec, originIsRepo, pushWithAppToken } from "./github/push.ts";
+import { type GitHubRepo, repoName } from "./github/remote.ts";
 import { currentRecord, latestSubmission, maxFixRuns, mergeMethod, prRepo } from "./integration.ts";
 
 /** How often the follower looks at every ticket besides after changes. */
@@ -1189,8 +1189,9 @@ export class PullRequestFollower {
     const worktree = run.worktree;
     const expected = run.expected_head ?? record?.pushed ?? "";
     const app = await this.app();
+    const exec: NodeExec = (argv, execOptions) => runtime.exec(run.node, argv, execOptions);
     const pushOver = (head: string) =>
-      pushWithAppToken(app, (argv, execOptions) => runtime.exec(run.node, argv, execOptions), {
+      pushWithAppToken(app, exec, {
         repo,
         clone: worktree,
         refspec: `${sha}:refs/heads/${branch}`,
@@ -1219,11 +1220,7 @@ export class PullRequestFollower {
     if (!pushed.ok) throw new Error(pushed.reason);
     // The push went to the HTTPS address: move the clone's origin/<branch>
     // when `origin` is that repository, so it shows what was pushed.
-    const origin = await runtime
-      .exec(run.node, ["git", "-C", worktree, "remote", "get-url", "origin"])
-      .catch(() => undefined);
-    const originRepo = origin ? parseGitHubRepo(origin.stdout) : undefined;
-    if (originRepo !== undefined && sameRepo(originRepo, repo)) {
+    if (await originIsRepo(exec, worktree, repo)) {
       await runtime
         .exec(run.node, ["git", "-C", worktree, "update-ref", `refs/remotes/origin/${branch}`, sha])
         .catch(() => undefined);

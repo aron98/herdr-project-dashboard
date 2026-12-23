@@ -4,7 +4,15 @@
  */
 
 import { relative } from "node:path";
-import { type Project, profileNames, type Ticket, type TicketType } from "@herdr-board/core";
+import {
+  CONTRACT_HEADER,
+  PROJECTLESS_ITEMS_CONTRACT,
+  type Project,
+  parseContractHeader,
+  profileNames,
+  type Ticket,
+  type TicketType,
+} from "@herdr-board/core";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { type Integration, integrationOf } from "../forge/integration.ts";
 import { Topology } from "../nodes/topology.ts";
@@ -28,16 +36,28 @@ export function readRoutes(router: Router, context: ApiContext): void {
   const { store } = context;
   const now = () => context.now?.() ?? new Date();
 
-  router.get("/v1/pulse", () => {
+  /**
+   * The inbox, for the client that asks: one older than items without a
+   * project (the update items, the pool's `accounts_exhausted`) breaks on
+   * them and gets none (§4.6).
+   */
+  const itemsFor = (request: Request, at: Date) => {
+    const items = inboxItems(store, at, context.updater?.items());
+    const contract = parseContractHeader(request.headers.get(CONTRACT_HEADER)) ?? 1;
+    return contract >= PROJECTLESS_ITEMS_CONTRACT ? items : items.filter((i) => i.project !== null);
+  };
+
+  router.get("/v1/pulse", ({ request }) => {
     const at = now();
     const nextRunOf = context.nextRunOf ?? context.scheduler?.nextRunOf ?? (() => null);
-    return json(pulse(store, inboxItems(store, at), nextRunOf, at));
+    return json(pulse(store, itemsFor(request, at), nextRunOf, at));
   });
 
-  router.get("/v1/inbox", ({ url }) => {
+  router.get("/v1/inbox", ({ request, url }) => {
     const slug = url.searchParams.get("project");
     if (slug !== null) project(slug);
-    const items = inboxItems(store, now()).filter((i) => slug === null || i.project === slug);
+    // Items without a project are in the unfiltered inbox only (§11).
+    const items = itemsFor(request, now()).filter((i) => slug === null || i.project === slug);
     return json({ items: inboxEntries(items, store) });
   });
 

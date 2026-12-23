@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BOARD_CONTRACT, BOARD_MIN_CONTRACT, type Health, type InboxFile } from "@herdr-board/core";
+import {
+  BOARD_CONTRACT,
+  BOARD_MIN_CONTRACT,
+  CONTRACT_HEADER,
+  type Health,
+  type InboxFile,
+} from "@herdr-board/core";
+import { FakeReleaseServer } from "../../test/fake-release/release-server.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { CONTENT_SECURITY_POLICY } from "./api/web.ts";
@@ -15,6 +22,7 @@ import {
   startEngine,
 } from "./main.ts";
 import type { Topology } from "./nodes/topology.ts";
+import { RuntimeError } from "./runtime/types.ts";
 import { git } from "./store/git.ts";
 import { DATA_FORMAT } from "./store/migrate.ts";
 import { removeDir, tempDir } from "./store/test-support.test-helpers.ts";
@@ -235,6 +243,79 @@ describe("startEngine", () => {
     );
   });
 
+  test("logs a usage-limit check that couldn't read the terminal or end the agent (§7.11)", async () => {
+    const { home: h, configDir } = await home();
+    const data = join(h, "data");
+    await mkdir(join(data, "projects/dash"), { recursive: true });
+    await cp(join(FIXTURE, "projects/dash/project.toml"), join(data, "projects/dash/project.toml"));
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"
+[accounts.personal]
+provider = "anthropic"
+kind = "subscription"
+harness = "claude"
+[pool]
+order = ["personal"]
+[tiers.light]
+anthropic = { model = "claude-haiku-5-5" }
+[tiers.standard]
+anthropic = { model = "claude-sonnet-5-5" }
+[tiers.strong]
+anthropic = { model = "claude-opus-5-5" }
+`,
+    );
+    const fake = withFake({ home: h, configDir, bind: "127.0.0.1:0" });
+    const engine = await startEngine(fake.options);
+    cleanups.push(() => engine.stop());
+    const runtime = fake.runtime() as FakeRuntime;
+    const [node] = (await engine.nodes.check()).nodes;
+    const logged: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+    try {
+      const { address } = await runtime.start(node?.node as string, ["claude"], {
+        labels: { "board.run": "r_1", "board.project": "dash" },
+      });
+      await engine.store.writeRun({
+        id: "r_1",
+        kind: "plan",
+        project: "dash",
+        ticket: null,
+        profile: "planner",
+        node: node?.node as string,
+        terminal: address,
+        worktree: null,
+        branch: null,
+        state: "working",
+        account: "personal",
+        prompt: "Add a health page",
+        started_at: new Date().toISOString(),
+        ended_at: null,
+      });
+      const rest = async () => {
+        runtime.terminal(address).status("working").status("idle");
+        await runtime.settle();
+        await engine.tracker.idle();
+      };
+      runtime.failNext("read", new RuntimeError("unavailable", "can't read it"));
+      await rest();
+      expect(logged.filter((l) => l.includes("usage limit"))).toEqual([
+        expect.stringMatching(/^usage limit check of run r_1: .*can't read it/),
+      ]);
+
+      runtime.terminal(address).print("❯ Plan it.\n  ⎿  5-hour limit reached ∙ resets 3pm");
+      runtime.failNext("kill", new RuntimeError("unavailable", "can't end it"));
+      await rest();
+      expect(engine.store.run("r_1")?.limit?.account).toBe("personal");
+      expect(logged.filter((l) => l.includes("usage limit"))[1]).toMatch(
+        /^usage limit check of run r_1: .*can't end it/,
+      );
+    } finally {
+      console.error = error;
+    }
+  });
+
   test("moves tickets out of removed states and prunes the inbox at start-up", async () => {
     const { home: h, configDir } = await home();
     const data = join(h, "data");
@@ -270,7 +351,9 @@ describe("main", () => {
     } finally {
       console.log = log;
     }
-    expect(logged).toEqual([`${ENGINE_VERSION} contract ${BOARD_MIN_CONTRACT}-${BOARD_CONTRACT}`]);
+    expect(logged).toEqual([
+      `${ENGINE_VERSION} contract ${BOARD_MIN_CONTRACT}-${BOARD_CONTRACT} data-format ${DATA_FORMAT}`,
+    ]);
   });
 
   test("a hang-up (SIGHUP, as hc kill sends) stops the engine and commits what is pending", async () => {
@@ -312,6 +395,117 @@ describe("main", () => {
     expect(Number(await commits())).toBeGreaterThan(Number(before));
     expect(await git(dataDir, ["status", "--porcelain"])).toBe("");
     expect(await git(dataDir, ["ls-files", "projects/dash/tickets"])).toContain(`${id}.md`);
+  });
+
+  test("a stalled update download doesn't keep a stop from committing what is pending", async () => {
+    const { home: h, configDir } = await home();
+    const releases = new FakeReleaseServer();
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"\ncommit_interval = "1h"\n[update]\nchannel = "stable"\nsource = "${releases.source}"\n`,
+    );
+    await cp(FIXTURE, join(h, "data"), { recursive: true });
+    releases.release("99.0.0", { "board-engine-linux-x64": "never sent" });
+    let reached = () => {};
+    const stalled = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const engine = await startEngine(
+      withFake({
+        home: h,
+        configDir,
+        bind: "127.0.0.1:0",
+        update: {
+          canSwitch: { ok: true },
+          platform: "linux-x64",
+          keys: [releases.key.publicKey],
+          firstCheckMs: 1,
+          fetch: async (url, init) => {
+            if (!url.includes("/download/v99.0.0/")) return releases.fetch(url, init);
+            reached();
+            return new Response(new ReadableStream({}));
+          },
+        },
+      }).options,
+    );
+    await stalled;
+    const dataDir = join(h, "data");
+    await writeFile(join(dataDir, "projects/dash/notes.md"), "pending\n");
+    const stopped = engine.stop().then(() => "stopped");
+    expect(await Promise.race([stopped, Bun.sleep(3000).then(() => "still waiting")])).toBe(
+      "stopped",
+    );
+    expect(await git(dataDir, ["status", "--porcelain"])).toBe("");
+  });
+
+  test("a stalled update check holds up no dismissal, status read, settings write or stop", async () => {
+    const { home: h, configDir } = await home();
+    await writeFile(
+      join(configDir, "config.toml"),
+      'data_dir = "~/data"\n[update]\nsource = "https://releases.test/board"\ninterval = "30d"\n',
+    );
+    // An item from an earlier check, still open.
+    const stateFile = join(h, "update.json");
+    const item = {
+      id: "update_available:v99.0.0",
+      kind: "update_available",
+      version: "99.0.0",
+      reason: "v99.0.0 is available",
+      since: "2026-12-01T08:00:00Z",
+    };
+    await writeFile(stateFile, JSON.stringify({ failed: [], items: [item] }));
+    let reached = () => {};
+    const stalled = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const engine = await start({
+      home: h,
+      configDir,
+      bind: "127.0.0.1:0",
+      update: {
+        // As every installed engine until M13.4.
+        canSwitch: { ok: false, reason: "no switch yet" },
+        stateFile,
+        firstCheckMs: 1,
+        fetch: async () => {
+          reached();
+          return new Response(new ReadableStream({}));
+        },
+      },
+    });
+    await stalled;
+    const token = (await readFile(join(configDir, "token"), "utf8")).trim();
+    // Each must answer long before the check's deadline or the idle timeout.
+    const call = async (method: string, path: string, body?: unknown) => {
+      const response = await fetch(new URL(path, engine.server.url), {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          [CONTRACT_HEADER]: String(BOARD_CONTRACT),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(3000),
+      });
+      expect([path, response.status]).toEqual([path, 200]);
+      return (await response.json()) as Record<string, unknown>;
+    };
+    const items = async () =>
+      ((await call("GET", "/v1/inbox")).items as { id: string }[]).map((i) => i.id);
+
+    expect(await items()).toContain(item.id);
+    await call("POST", `/v1/inbox/${encodeURIComponent(item.id)}/dismiss`);
+    expect(await items()).not.toContain(item.id);
+    expect(JSON.parse(await readFile(stateFile, "utf8")).items[0].dismissed_at).toBeString();
+    expect((await call("GET", "/v1/health")).update).toMatchObject({ state: "checking" });
+    expect((await call("GET", "/v1/engine/update")).checked_at).toBeNull();
+    const { version } = await call("GET", "/v1/settings");
+    await call("PATCH", "/v1/settings", { version, patch: { update: { interval: "2h" } } });
+    expect(engine.updater?.nextCheckInMs()).toBeLessThanOrEqual(2 * 3_600_000);
+    const stopped = engine.stop().then(() => "stopped");
+    expect(await Promise.race([stopped, Bun.sleep(3000).then(() => "still waiting")])).toBe(
+      "stopped",
+    );
   });
 
   test("an unknown argument exits with 2", async () => {

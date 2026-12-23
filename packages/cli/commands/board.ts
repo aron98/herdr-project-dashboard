@@ -9,12 +9,14 @@ import {
   BUILTIN_PROFILES,
   CONFIG_DEFAULTS,
   type Health,
+  inboxSubject,
   loadWorkflow,
   type Project,
   permissionRequests,
   type Ticket,
   type Workflow,
 } from "@herdr-board/core";
+import type { InboxEntry } from "@herdr-board/engine";
 import { loadGlobalConfig } from "@herdr-board/engine/main";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
@@ -86,16 +88,6 @@ interface TicketRow {
   type: string;
   priority?: number;
   title: string;
-}
-
-interface InboxEntry {
-  id: string;
-  kind: string;
-  project: string;
-  ticket: string | null;
-  rank: number;
-  title: string | null;
-  dismissible?: boolean;
 }
 
 export async function projectCommand(
@@ -299,12 +291,13 @@ async function ticketMove(argv: readonly string[], context: CliContext): Promise
   const [key, to] = positionals(args, ["the ticket's key", "the state"], TICKET_USAGE);
   const client = await EngineClient.connect(context);
   const before = await client.get<TicketDetail>(`/v1/tickets/${encodeURIComponent(key as string)}`);
-  const detail = await client.post<TicketDetail>(
+  const detail = await client.post<TicketDetail & { warnings?: { message: string }[] }>(
     `/v1/tickets/${encodeURIComponent(key as string)}/transition`,
     { to },
   );
   print(context, detail, [
     `${detail.ticket.key}: ${before.ticket.status} → ${detail.ticket.status}`,
+    ...(detail.warnings ?? []).map((w) => `! ${w.message}`),
   ]);
   return 0;
 }
@@ -368,7 +361,13 @@ export async function inboxCommand(argv: readonly string[], context: CliContext)
   const result = await client.get<{ items: InboxEntry[] }>(
     `/v1/inbox${project === undefined ? "" : `?project=${encodeURIComponent(project)}`}`,
   );
-  const rows = result.items.map((i) => [i.kind, i.ticket ?? i.project, i.title ?? "", i.id]);
+  // An item without a title (an update, a planning run) says why it is here.
+  const rows = result.items.map((i) => [
+    i.kind,
+    inboxSubject(i),
+    (i.title ?? i.reason ?? "").replace(/\s+/g, " ").trim(),
+    i.id,
+  ]);
   print(
     context,
     result,

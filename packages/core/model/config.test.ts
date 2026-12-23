@@ -62,6 +62,7 @@ const globalExample = {
     },
   },
   inbox: { weights: { agent_blocked: 100 } },
+  update: { channel: "stable", interval: "6h" },
 };
 
 /** The example of §12.2. */
@@ -128,8 +129,21 @@ describe("global config", () => {
     ],
     ["a profile's capability with a comma", { agents: { a: { argv: ["a"], requires: ["a,b"] } } }],
     ["a bad profile name", { agents: { Reviewer: { argv: ["x"] } } }],
+    ["an unknown update channel", { update: { channel: "beta" } }],
+    ["an update interval under an hour", { update: { interval: "59m" } }],
+    ["an update source over plain HTTP", { update: { source: "http://mirror.example" } }],
+    ["an unknown [update] key", { update: { channels: "off" } }],
   ])("rejects %s", (_, value) => {
     expect(GlobalConfigSchema.safeParse(value).success).toBe(false);
+  });
+
+  test("[update] takes a channel, an interval of an hour or more and an HTTPS source (§4.6)", () => {
+    expect(
+      messages(GlobalConfigSchema, {
+        update: { channel: "off", interval: "1h", source: "https://mirror.example/herdr-board" },
+      }),
+    ).toEqual([]);
+    expect(messages(GlobalConfigSchema, { update: {} })).toEqual([]);
   });
 
   test("needs exactly one control node", () => {

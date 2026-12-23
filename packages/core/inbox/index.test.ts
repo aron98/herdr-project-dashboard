@@ -224,6 +224,61 @@ describe("inbox kinds", () => {
     ]);
   });
 
+  test("agent_stopped: never for a run that stopped at a usage limit (§7.11)", () => {
+    const ended = "2026-11-30T11:00:00Z";
+    const limit = { account: "company", reason: "session" as const, until: "2026-12-01T15:00:00Z" };
+    const items = inbox([
+      project({
+        tickets: [ticket("DASH-1", "in_progress")],
+        runs: [
+          run("r1", "DASH-1", { state: "stopped", ended_at: ended, limit }),
+          run("r2", null, { state: "stopped", ended_at: ended, limit }),
+        ],
+      }),
+    ]);
+    expect(items).toEqual([]);
+  });
+
+  test("accounts_exhausted: one item for the pool, with the earliest reset and what waits (§11)", () => {
+    const waits = [
+      {
+        project: "dash",
+        ticket: "DASH-2",
+        title: "Two",
+        run_kind: "implement" as const,
+        run: null,
+        handoff: false,
+        until: "2026-12-01T15:00:00Z",
+        since: "2026-12-01T11:00:00Z",
+      },
+      {
+        project: "web",
+        ticket: "WEB-1",
+        title: "One",
+        run_kind: "implement" as const,
+        run: "r9",
+        handoff: true,
+        until: "2026-12-01T14:00:00Z",
+        since: "2026-12-01T10:00:00Z",
+      },
+    ];
+    const items = inbox([project()], { accountWaits: waits });
+    expect(items).toEqual([
+      {
+        id: "accounts_exhausted",
+        kind: "accounts_exhausted",
+        project: null,
+        ticket: null,
+        reason: "2 runs wait for an account until 2026-12-01T14:00:00Z",
+        until: "2026-12-01T14:00:00Z",
+        waiting: [...waits].reverse(),
+        since: "2026-12-01T10:00:00Z",
+        rank: DEFAULT_INBOX_WEIGHTS.accounts_exhausted,
+      },
+    ]);
+    expect(inbox([project()], { accountWaits: [] })).toEqual([]);
+  });
+
   test("a run's item names the run's kind (§7.8)", () => {
     const ended = "2026-11-30T11:00:00Z";
     const items = inbox([
@@ -422,6 +477,50 @@ describe("inbox kinds", () => {
         "state_removed:dash/DASH-1@2026-11-30T11:00:00Z",
       ]);
     });
+  });
+});
+
+describe("update items (§4.6)", () => {
+  const update = {
+    id: "update_failed:v0.14.0:checksum",
+    kind: "update_failed" as const,
+    version: "0.14.0",
+    reason: "v0.14.0 was refused (checksum)",
+    since: T0,
+  };
+
+  test("have no project or ticket, and rank by their kind", () => {
+    const items = inbox([project({ tickets: [ticket("DASH-1", "backlog")] })], {
+      updates: [
+        update,
+        { id: "update_available:v0.14.0", kind: "update_available", version: "0.14.0", since: T0 },
+      ],
+    });
+    expect(items.map((i) => [i.kind, i.project, i.ticket, i.version, i.rank])).toEqual([
+      ["update_failed", null, null, "0.14.0", 30],
+      ["update_available", null, null, "0.14.0", 10],
+    ]);
+    expect(items[0]?.reason).toBe("v0.14.0 was refused (checksum)");
+  });
+
+  test("can be dismissed, and are toasted when they fail", () => {
+    const items = inbox([], { updates: [update] });
+    expect(dismissInboxItem(items, [], update.id, NOW).ok).toBe(true);
+    expect(newToastItems([], items).map((i) => i.id)).toEqual([update.id]);
+  });
+
+  test("an item of a project must name it, and an update item must not", () => {
+    const base = { id: "x", ticket: null, since: T0, rank: 1 };
+    expect(InboxItemSchema.safeParse({ ...base, kind: "update_done", project: null }).success).toBe(
+      true,
+    );
+    expect(
+      InboxItemSchema.safeParse({ ...base, kind: "update_done", project: "dash" }).success,
+    ).toBe(false);
+    expect(
+      InboxItemSchema.safeParse({ ...base, kind: "agent_blocked", project: null, run: "r_1" })
+        .success,
+    ).toBe(false);
   });
 });
 

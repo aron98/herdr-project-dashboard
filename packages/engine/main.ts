@@ -25,8 +25,10 @@ import { type EngineServer, startServer } from "./api/server.ts";
 import { HumanAuth, SESSIONS_FILE } from "./api/session.ts";
 import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
+import { accountEnvPaths } from "./dispatch/accounts.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { agentEngineUrl } from "./dispatch/engine-url.ts";
+import { checkLimit } from "./dispatch/handoff.ts";
 import { RunTracker, type RunTrackerOptions } from "./dispatch/tracker.ts";
 import { GitHubAppService, type GitHubAppServiceOptions } from "./forge/github/credentials.ts";
 import { PullRequestFollower } from "./forge/pull-requests.ts";
@@ -37,8 +39,16 @@ import type { NodeRuntime } from "./runtime/types.ts";
 import { Scheduler } from "./schedule/scheduler.ts";
 import { GlobalSettings } from "./settings/global.ts";
 import { isNotFound } from "./store/keys.ts";
+import { DATA_FORMAT } from "./store/migrate.ts";
 import { Store, type StoreOptions } from "./store/store.ts";
 import { SyncService, type SyncServiceOptions } from "./sync/service.ts";
+import { PINNED_KEYS } from "./update/keys.ts";
+import {
+  defaultUpdateStateFile,
+  switchAbility,
+  UpdateService,
+  type UpdateServiceOptions,
+} from "./update/service.ts";
 import { pruneStoredInbox } from "./views/inbox.ts";
 import { embeddedWebBundle } from "./web-bundle.ts" with { type: "macro" };
 
@@ -118,6 +128,26 @@ export interface EngineOptions {
   pullRequestInterval?: number;
   /** Issue sync timings, for tests (the gap between creates, the first retry). */
   sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs">;
+  /**
+   * The update check (§4.6), for tests: a fake release server's `fetch`,
+   * test keys, whether the engine may switch, the first check's delay.
+   * `false` starts no checks.
+   */
+  update?:
+    | false
+    | Partial<
+        Pick<
+          UpdateServiceOptions,
+          | "fetch"
+          | "keys"
+          | "canSwitch"
+          | "platform"
+          | "firstCheckMs"
+          | "binDir"
+          | "stateFile"
+          | "runVersion"
+        >
+      >;
 }
 
 export interface Engine {
@@ -134,6 +164,8 @@ export interface Engine {
   pullRequests: PullRequestFollower;
   /** The issue sync (§14). */
   sync: SyncService;
+  /** The update check (§4.6); absent when the options turned it off. */
+  updater?: UpdateService | undefined;
   stop(): Promise<void>;
 }
 
@@ -164,6 +196,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
   });
   let nodes: NodesService | undefined;
   let settings: GlobalSettings | undefined;
+  let updater: UpdateService | undefined;
   const scheduler = new Scheduler({ store, now });
   try {
     // Workflows changed while the engine was stopped (§6.4), then notices
@@ -182,6 +215,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     nodes = new NodesService(topology, runtime, {
       now,
       omac: (spec) => omacCanRunOn(store, spec),
+      // Account env folders missing on a worker are warnings (§7.11).
+      accountPaths: () => accountEnvPaths(store.global),
       agentCheck: {
         worktreeRoot: global.worktree_root ?? CONFIG_DEFAULTS.worktree_root,
         agents: agentCommands(global),
@@ -196,6 +231,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       topology,
       nodes,
       running: global,
+      // A changed `[update] interval` moves the next check at once (§12.5).
+      onApplied: () => updater?.configChanged(),
       watch: options.store?.watch ?? true,
       ...(options.store?.watchDebounce !== undefined
         ? { watchDebounce: options.store.watchDebounce }
@@ -211,6 +248,34 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     await github.state();
     // The issue sync (§14): links a project to a repository's issues.
     const sync = new SyncService({ store, github, now, ...options.sync });
+    // The update check (§4.6): `[update]` as config.toml has it now.
+    if (options.update !== false) {
+      const binDir = options.update?.binDir ?? join(home, ".local", "bin");
+      updater = await UpdateService.open({
+        version: ENGINE_VERSION,
+        config: () => store.global?.update,
+        canSwitch:
+          options.update?.canSwitch ??
+          switchAbility({
+            version: ENGINE_VERSION,
+            env: process.env,
+            execPath: process.execPath,
+            binDir,
+          }),
+        binDir,
+        stateFile: options.update?.stateFile ?? defaultUpdateStateFile(home),
+        keys: options.update?.keys ?? PINNED_KEYS,
+        // Update items have no project; open views reload the inbox (§13.1).
+        onItemsChanged: () => store.changes.record({ kind: "inbox" }),
+        ...(options.onWarning ? { log: options.onWarning } : {}),
+        ...(options.update?.fetch ? { fetch: options.update.fetch } : {}),
+        ...(options.update?.platform ? { platform: options.update.platform } : {}),
+        ...(options.update?.firstCheckMs !== undefined
+          ? { firstCheckMs: options.update.firstCheckMs }
+          : {}),
+        ...(options.update?.runVersion ? { runVersion: options.update.runVersion } : {}),
+      });
+    }
     let url: URL | undefined;
     const dispatcher = new Dispatcher({
       github,
@@ -236,11 +301,27 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         ? { intervalMs: options.pullRequestInterval }
         : {}),
     });
+    const limits = nodes;
     const tracker = new RunTracker({
       store,
       runtime,
       topology,
       now,
+      // A usage limit ends the run for its hand-off, which the dispatcher starts at once (§7.11).
+      limitCheck: async (run, terminal, seen) =>
+        (await checkLimit(
+          {
+            store,
+            runtime,
+            now,
+            utcOffset: (node) => limits.utcOffset(node),
+            onLimit: () => dispatcher.poke(),
+            onError: (error) => console.error(`usage limit check of run ${run.id}:`, error),
+          },
+          run,
+          terminal,
+          seen,
+        )) !== undefined,
       ...(options.tracker ?? {}),
     });
     const server = startServer({
@@ -256,6 +337,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       github,
       pullRequests,
       sync,
+      updater,
       web: WEB_BUNDLE,
       ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
@@ -263,6 +345,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     url = server.url;
     // Only once the server is up: a refused bind starts no checks.
     nodes.start(options.nodeCheckInterval);
+    // The first check a minute after the engine listens, then every interval (§4.6).
+    updater?.start();
     // Projects that run unsandboxed while sets are configured (§7.12).
     const warn = options.onWarning ?? ((message: string) => console.warn(message));
     for (const warning of store.permissionWarnings()) warn(`warning: ${warning.message}`);
@@ -290,8 +374,10 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       scheduler,
       tracker,
       pullRequests,
+      updater,
       sync,
       stop: async () => {
+        await updater?.stop();
         await sync.stop();
         await scheduler.stop();
         await dispatcher.stop();
@@ -304,6 +390,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       },
     };
   } catch (error) {
+    await updater?.stop();
     nodes?.stop();
     await settings?.close();
     await scheduler.stop();
@@ -360,7 +447,7 @@ async function readOptional(path: string): Promise<string | null> {
 export async function main(argv: readonly string[], options: EngineOptions = {}): Promise<number> {
   const [first, ...rest] = argv;
   if (first === "--version" || first === "-v") {
-    console.log(engineVersionLine(ENGINE_VERSION, ENGINE_CONTRACT));
+    console.log(engineVersionLine(ENGINE_VERSION, ENGINE_CONTRACT, DATA_FORMAT));
     return 0;
   }
   if (first === "--help" || first === "-h") {

@@ -10,6 +10,7 @@ import { ENGINE_VERSION } from "@herdr-board/engine";
 import { defaultConfigDir } from "@herdr-board/engine/main";
 import { UsageError } from "./args.ts";
 import { CliError } from "./client.ts";
+import { ACCOUNTS_USAGE, accountsCommand } from "./commands/accounts.ts";
 import { ATTACH_USAGE, attachCommand } from "./commands/attach.ts";
 import {
   INBOX_USAGE,
@@ -26,6 +27,7 @@ import { DRAFT_USAGE, draftCommand, PLAN_USAGE, planCommand } from "./commands/d
 import { ENGINE_USAGE, engineCommand, INIT_USAGE, initCommand } from "./commands/engine.ts";
 import { INSTALL_USAGE } from "./commands/engine-install.ts";
 import { MOVE_USAGE } from "./commands/engine-move.ts";
+import { UPDATE_USAGE } from "./commands/engine-update.ts";
 import { MODS_USAGE, modsCommand } from "./commands/mods.ts";
 import { NODES_USAGE, nodesCommand } from "./commands/nodes.ts";
 import { ADD_USAGE } from "./commands/nodes-add.ts";
@@ -51,6 +53,7 @@ Commands:
   engine start | status      Run the engine as a herdr-core terminal; report on it
   engine install --on <node> Put the engine on an always-on node; connect to it
   engine move --to <node>    Move the engine and its data to an always-on node
+  engine update [--check]    Install the newest engine release now, or check
   project add <slug> …       Create a project
   ticket new | show | list | edit | move
   inbox [dismiss <id>]       The ranked inbox
@@ -62,6 +65,7 @@ Commands:
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
   attach <KEY>               The ticket's agent terminal here (ctrl+\\ detaches)
   run restart | cancel | take-over <run|KEY>  Act on a run, or a ticket's latest
+  accounts [clear <name>]    The account pool and its usage-limit marks; clear one
   nodes add <name> --ssh <target> | --tunnel  Add a worker, guided
   nodes check                What this machine's agents lack (login, trust)
   nodes connect              Show the workers' agents in the Herdr app here
@@ -92,6 +96,7 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   submit: submitCommand,
   attach: attachCommand,
   run: runCommand,
+  accounts: accountsCommand,
   nodes: nodesCommand,
   doctor: doctorCommand,
   plan: planCommand,
@@ -127,6 +132,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
       ...subs(["start", "status"], ENGINE_USAGE),
       install: INSTALL_USAGE,
       move: MOVE_USAGE,
+      update: UPDATE_USAGE,
     },
   },
   project: { usage: PROJECT_USAGE, subcommands: subs(["add"], PROJECT_USAGE) },
@@ -147,6 +153,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   submit: { usage: SUBMIT_USAGE },
   attach: { usage: ATTACH_USAGE },
   run: { usage: RUN_USAGE, subcommands: subs(["restart", "cancel", "take-over"], RUN_USAGE) },
+  accounts: { usage: ACCOUNTS_USAGE, subcommands: subs(["clear"], ACCOUNTS_USAGE), bare: true },
   nodes: {
     usage: NODES_USAGE,
     subcommands: { add: ADD_USAGE, check: CHECK_USAGE, connect: NODES_USAGE, setup: SETUP_USAGE },
@@ -210,6 +217,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.arch !== undefined ? { arch: options.arch } : {}),
     ...(options.execPath !== undefined ? { execPath: options.execPath } : {}),
     ...(options.cloneWaitMs !== undefined ? { cloneWaitMs: options.cloneWaitMs } : {}),
+    ...(options.releaseKeys !== undefined ? { releaseKeys: options.releaseKeys } : {}),
     ...(options.exec ? { exec: options.exec } : {}),
     ...(options.spawnBuild ? { spawnBuild: options.spawnBuild } : {}),
     ...(options.compiled !== undefined ? { compiled: options.compiled } : {}),
@@ -276,6 +284,7 @@ export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set([
   "--no-comments",
   "--export-closed",
   "--dry-run",
+  "--check",
 ]);
 
 /**

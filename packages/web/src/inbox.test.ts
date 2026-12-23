@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { DISMISSIBLE_INBOX_KINDS, INBOX_KINDS, TOAST_INBOX_KINDS } from "@herdr-board/core";
+import {
+  DISMISSIBLE_INBOX_KINDS,
+  INBOX_KINDS,
+  inboxSubject,
+  TOAST_INBOX_KINDS,
+} from "@herdr-board/core";
+import { specInboxGlyphs } from "../../../test/docs/inbox-glyphs.test-helpers.ts";
 import {
   age,
   agentLink,
@@ -36,8 +42,9 @@ describe("kinds", () => {
     expect([...DISMISSIBLE_KINDS].sort()).toEqual([...DISMISSIBLE_INBOX_KINDS].sort());
   });
 
-  test("every kind has its glyph (§3.1)", () => {
-    for (const kind of INBOX_KINDS) expect(GLYPHS[kind]).toBeTruthy();
+  test("every kind has the glyph of the spec's table (§3.1)", async () => {
+    expect(Object.keys(GLYPHS).sort()).toEqual([...INBOX_KINDS].sort());
+    expect(await specInboxGlyphs()).toMatchObject(GLYPHS);
     expect(GLYPHS.human_review).toBe("◐");
     expect(GLYPHS.agent_blocked).toBe("⛔");
   });
@@ -83,6 +90,11 @@ describe("links", () => {
     );
   });
 
+  test("an update item opens the Settings page, which shows the engine's update state", () => {
+    const update = item({ kind: "update_available", project: null, ticket: null });
+    expect(openPath(update)).toBe("/settings");
+  });
+
   test("Go to agent only for a blocked agent that names its run", () => {
     expect(agentLink(item({ kind: "agent_blocked", run: "r1" }))).toBe("/runs/r1/agent");
     expect(agentLink(item({ kind: "agent_blocked" }))).toBeNull();
@@ -99,10 +111,52 @@ describe("links", () => {
     expect(subject(item())).toBe("DASH-41");
     expect(subject(item({ ticket: null, draft: "d1", kind: "draft" }))).toBe("dash draft");
     expect(subject(item({ ticket: null, run: "r1", kind: "agent_stopped" }))).toBe("dash planning");
+    expect(subject(item({ ticket: null, project: null, kind: "update_done" }))).toBe(
+      "board-engine",
+    );
+    expect(subject(item({ ticket: null, project: null, kind: "accounts_exhausted" }))).toBe(
+      "accounts",
+    );
+  });
+
+  test("subjects are the core's (inboxSubject), for every shape of item", () => {
+    for (const over of [
+      {},
+      { ticket: null, draft: "d1" },
+      { ticket: null, run: "r1" },
+      { ticket: null },
+      { ticket: null, project: null },
+      { ticket: null, project: null, kind: "accounts_exhausted" as const },
+    ]) {
+      expect(subject(item(over))).toBe(inboxSubject(item(over)));
+    }
   });
 });
 
 describe("noticeFor", () => {
+  test("a failed update names the engine and version, and says why (§4.6)", () => {
+    const update = item({
+      id: "update_failed:v0.14.0:checksum",
+      kind: "update_failed",
+      project: null,
+      ticket: null,
+      title: null,
+      version: "0.14.0",
+      reason: "v0.14.0 was refused (checksum)",
+    });
+    expect(noticeFor(update)).toEqual({
+      id: "update_failed:v0.14.0:checksum",
+      title: "board-engine: the update to v0.14.0 failed",
+      body: "v0.14.0 was refused (checksum)",
+      level: "warning",
+      href: "/settings",
+    });
+    expect(noticeFor({ ...update, version: null }).title).toBe(
+      "board-engine: an update check failed",
+    );
+    expect(agentLink(update)).toBeNull();
+  });
+
   test("is worded as the mods' toasts (§3.2)", () => {
     expect(noticeFor(item())).toEqual({
       id: "human_review:dash:DASH-41",

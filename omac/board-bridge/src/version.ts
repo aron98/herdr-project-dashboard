@@ -8,7 +8,7 @@
 export const BRIDGE_VERSION = "0.12.0";
 
 /** The contract of the source the bridge was built from: `BOARD_CONTRACT` in `packages/core`. */
-export const BRIDGE_CONTRACT = 1;
+export const BRIDGE_CONTRACT = 2;
 
 /** The header the contract goes in (`CONTRACT_HEADER` in `packages/core`). */
 export const CONTRACT_HEADER = "Board-Contract";

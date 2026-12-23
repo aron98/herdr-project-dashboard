@@ -352,6 +352,14 @@ describe("every move goes through the engine", () => {
     expect(await columnOf("DASH-12")).toBe("refined");
   });
 
+  test("a move with a warning in its answer (§8.5) passes it on", async () => {
+    const answers = { request: async () => ({ warnings: [{ message: "main stays" }] }) };
+    expect(await requestMove(answers, "DASH-12", "done")).toEqual({
+      ok: true,
+      warning: "main stays",
+    });
+  });
+
   test("a rejected drop changes nothing and says why", async () => {
     const before = await columnOf("DASH-5");
     const result = await requestMove(client, "DASH-5", "in_progress");
