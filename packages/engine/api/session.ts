@@ -275,6 +275,30 @@ function cookieHeader(
 }
 
 /**
+ * The address a request was sent to, as the browser sees it (§13.2): the
+ * request's URL, or, when its `Host` is that of `webUrl` (`web_url`, the web
+ * board's address behind an HTTPS proxy such as `tailscale serve`), the same
+ * path on that origin. Only `Host` is read: a page can't choose it, and
+ * `X-Forwarded-*` and Tailscale's headers are ignored.
+ */
+export function requestUrl(request: Request, webUrl?: URL): URL {
+  const url = new URL(request.url);
+  if (webUrl === undefined) return url;
+  // As written in the header: `request.url` is `http:`, so it drops a port 80
+  // and keeps a 443, the other way round from an HTTPS origin.
+  const host = request.headers.get("host") ?? url.host;
+  let sentTo: URL;
+  try {
+    sentTo = new URL(`https://${host}`);
+  } catch {
+    return url;
+  }
+  return sentTo.host === webUrl.host
+    ? new URL(`${webUrl.origin}${url.pathname}${url.search}`)
+    : url;
+}
+
+/**
  * Whether a request comes from the engine's own origin: its `Origin` header
  * is the scheme, host and port the request was sent to. Browsers set
  * `Origin` themselves; pages can't change it.

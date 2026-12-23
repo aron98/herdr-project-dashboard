@@ -98,6 +98,30 @@ function messages(
 }
 
 describe("global config", () => {
+  test("web_url is an HTTPS origin and nothing more", () => {
+    const ok = (web_url: string) => GlobalConfigSchema.safeParse({ web_url }).success;
+    for (const url of [
+      "https://homelab.tailnet.example",
+      "https://homelab.tailnet.example/",
+      "https://homelab.tailnet.example:8443",
+    ]) {
+      expect(ok(url)).toBe(true);
+    }
+    for (const url of [
+      "http://homelab.tailnet.example",
+      "https://homelab.tailnet.example/board",
+      "https://homelab.tailnet.example/?a",
+      "https://homelab.tailnet.example#a",
+      "https://user@homelab.tailnet.example",
+      "https://homelab.tailnet.example:99999",
+      "https://",
+      "homelab.tailnet.example",
+      "",
+    ]) {
+      expect(ok(url)).toBe(false);
+    }
+  });
+
   test("accepts the spec's example and an empty file", () => {
     expect(messages(GlobalConfigSchema, globalExample)).toEqual([]);
     expect(messages(GlobalConfigSchema, {})).toEqual([]);

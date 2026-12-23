@@ -78,6 +78,7 @@ import { scheduleRoutes } from "./schedules.ts";
 import {
   clearSessionCookies,
   HumanAuth,
+  requestUrl,
   requireOwnOrigin,
   sessionCookie,
   setSessionCookie,
@@ -96,6 +97,13 @@ export const API_PREFIX = "/v1";
 /** Web sign-in and sign-out (§13.2). */
 export const SESSION_PATH = "/v1/session";
 
+/**
+ * On every answer of `POST /v1/session`: an id the engine makes at each start,
+ * so `board doctor` can tell, without sending a token, that two addresses lead
+ * to the same engine (§4.7).
+ */
+export const ENGINE_ID_HEADER = "Board-Engine-Id";
+
 /** Replaces the human token (`board token rotate`, §13.2). */
 export const ROTATE_PATH = "/v1/token/rotate";
 
@@ -109,6 +117,8 @@ export interface ServerOptions {
   allowPublicBind?: boolean;
   /** `tls_cert` and `tls_key` (§13.1): serve HTTPS when both are set. */
   tls?: TlsPaths;
+  /** `web_url` (§13.2): the HTTPS origin a proxy in front of the engine answers at. */
+  webUrl?: string;
   /** Called with start-up warnings (a public bind). Logs to stderr by default. */
   onWarning?: (message: string) => void;
   /** The nodes and their reachability (§4.3); without it there is no `/v1/nodes`. */
@@ -275,7 +285,8 @@ export function humanAuth(token: string | HumanAuth): HumanAuth {
  * the web board's session cookie or, when `runOf` is given, a run token
  * (§13.2), which may only use the routes marked for it, for its own ticket
  * and project. A request with the cookie that changes something must come
- * from the engine's own origin. Paths outside `/v1` go to `web`, the web
+ * from the engine's own origin: the address it was sent to, or `webUrl`
+ * (`web_url`) for a request sent to that host. Paths outside `/v1` go to `web`, the web
  * board, which needs no token (§3.4); without it they are 404. After its
  * credential, a request whose `Board-Contract` the engine doesn't serve is
  * refused before anything else (§4.6), except `GET /v1/health` and
@@ -290,13 +301,20 @@ export function createHandler(
   web?: WebHandler,
   bridge?: BridgeExchange,
   contract: EngineContract = ENGINE_CONTRACT,
+  webUrl?: URL,
 ): (request: Request, keepOpen?: () => void) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
+  const engineId = crypto.randomUUID();
   return async (request, keepOpen) => {
     let isWeb = false;
+    let isSignIn = false;
+    const answer = (response: Response): Response => {
+      if (isSignIn) response.headers.set(ENGINE_ID_HEADER, engineId);
+      return isWeb ? withSecurityHeaders(response) : response;
+    };
     try {
-      const url = new URL(request.url);
+      const url = requestUrl(request, webUrl);
       if (url.pathname !== API_PREFIX && !url.pathname.startsWith(`${API_PREFIX}/`)) {
         if (!web) throw notFound(`no such endpoint: ${url.pathname}`);
         isWeb = true;
@@ -304,7 +322,8 @@ export function createHandler(
       }
       // Sign-in carries the token in its body (§13.2).
       if (request.method === "POST" && url.pathname === SESSION_PATH) {
-        return await signIn(request, url, auth, contract);
+        isSignIn = true;
+        return answer(await signIn(request, url, auth, contract));
       }
       // An omac run's sidecar carries the run's one-time code in its body (§7.9, §13.2).
       const bridgeRun = bridge ? bridgeRunId(request.method, url.pathname) : undefined;
@@ -322,8 +341,7 @@ export function createHandler(
       const known = storeError(error);
       if (known) return errorResponse(known);
       if (!(error instanceof ApiError)) onError(error, request);
-      const response = errorResponse(error);
-      return isWeb ? withSecurityHeaders(response) : response;
+      return answer(errorResponse(error));
     }
   };
 }
@@ -494,6 +512,7 @@ export function startServer(options: ServerOptions): EngineServer {
   if (address.scope === "public") {
     (options.onWarning ?? logWarning)(publicBindWarning(options.bind, address));
   }
+  const webUrl = options.webUrl === undefined ? undefined : new URL(options.webUrl);
   const feed: FeedOptions = { ...DEFAULT_FEED_OPTIONS, ...options.feed };
   const auth = humanAuth(options.humanToken);
   const router = apiRouter({
@@ -523,6 +542,7 @@ export function startServer(options: ServerOptions): EngineServer {
     options.web ? webHandler(options.web, options.contract?.version) : undefined,
     bridgeExchange(options.store, options.now ?? (() => new Date())),
     options.contract,
+    webUrl,
   );
   const open = new Set<ServerWebSocket<SocketData>>();
   const sockets = webSockets(
@@ -547,7 +567,7 @@ export function startServer(options: ServerOptions): EngineServer {
     fetch: (request, server) => {
       // WebSockets authenticate with their first message, not a header, or
       // with the web board's session cookie (§13.2).
-      const url = new URL(request.url);
+      const url = requestUrl(request, webUrl);
       const isFeed = isFeedUpgrade(request, url.pathname);
       const runId = isFeed ? undefined : attachUpgrade(request, url.pathname);
       if (isFeed || runId !== undefined) {

@@ -101,6 +101,44 @@ describe("loadGlobalConfig", () => {
 });
 
 describe("startEngine", () => {
+  test("web_url: the web board signs in from it; an invalid one stops the engine; an edit waits for a restart", async () => {
+    const { home: h, configDir } = await home();
+    const config = join(configDir, "config.toml");
+    await writeFile(config, 'web_url = "http://homelab.tailnet.example"\n');
+    const error = await startEngine(withFake({ home: h, configDir }).options).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as Error).message).toContain("web_url: must be an HTTPS origin");
+
+    await writeFile(config, 'web_url = "https://homelab.tailnet.example"\n');
+    const engine = await start({ home: h, configDir, bind: "127.0.0.1:0" });
+    const token = (await readFile(join(configDir, "token"), "utf8")).trim();
+    const signIn = (host: string) =>
+      fetch(new URL("/v1/session", engine.server.url), {
+        method: "POST",
+        headers: { Host: host, Origin: `https://${host}` },
+        body: JSON.stringify({ token }),
+      });
+    expect((await signIn("homelab.tailnet.example")).status).toBe(200);
+
+    await writeFile(config, 'web_url = "https://server.tailnet.example"\n');
+    const view = (await (
+      await fetch(new URL("/v1/settings", engine.server.url), {
+        headers: { authorization: `Bearer ${token}` },
+      })
+    ).json()) as { restart_pending: unknown[] };
+    expect(view.restart_pending).toEqual([
+      {
+        setting: "web_url",
+        running: "https://homelab.tailnet.example",
+        file: "https://server.tailnet.example",
+      },
+    ]);
+    expect((await signIn("homelab.tailnet.example")).status).toBe(200);
+    expect((await signIn("server.tailnet.example")).status).toBe(403);
+  });
+
   test("opens the data folder from the config, creates the token and serves the API", async () => {
     const { home: h, configDir } = await home();
     await writeFile(

@@ -66,6 +66,7 @@ export const RESTART_SETTINGS = [
   "bind",
   "tls_cert",
   "tls_key",
+  "web_url",
   "data_dir",
   "worktree_root",
 ] as const;
@@ -202,7 +203,11 @@ export class GlobalSettings {
     const file = effectiveGlobal(config).effective;
     return RESTART_SETTINGS.filter(
       (s) => JSON.stringify(running[s]) !== JSON.stringify(file[s]),
-    ).map((setting) => ({ setting, running: running[setting], file: file[setting] }));
+    ).map((setting) => ({
+      setting,
+      running: running[setting] ?? null,
+      file: file[setting] ?? null,
+    }));
   }
 
   /** Reads a hand edit of `config.toml` (the watcher calls this). */

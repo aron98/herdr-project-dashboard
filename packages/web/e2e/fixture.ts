@@ -10,6 +10,16 @@ export function fixturePort(port: number): number {
   return port + 1;
 }
 
+/**
+ * The port of the HTTPS proxy in front of the engine on `port`, and the
+ * engine's `web_url` (§13.2): the web board as `tailscale serve` shows it.
+ */
+export function proxyPort(port: number): number {
+  return port + 3;
+}
+
+export const PROXY_URL = `https://localhost:${proxyPort(E2E_PORT)}`;
+
 export const FIXTURE_URL = `http://127.0.0.1:${fixturePort(E2E_PORT)}`;
 
 /** A run the fixture made: its id and its terminal's address. */
