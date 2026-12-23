@@ -230,7 +230,7 @@ describe("board engine install --on <node>", () => {
     );
     // Started as a kept terminal without a parent, labelled as `board engine start` does.
     expect(await hcLog()).toContain(
-      `run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd ${nodeHome} -- ${nodeHome}/.local/bin/board-engine`,
+      `run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd ${nodeHome} -- env BOARD_ENGINE_UPDATE_RULES=1 ${nodeHome}/.local/bin/board-engine`,
     );
     // The startup entry: a systemd user unit, enabled, running the start script.
     const unit = await readFile(node(".config/systemd/user/board-engine.service"), "utf8");
@@ -275,6 +275,18 @@ describe("board engine install --on <node>", () => {
     expect(again.text()).toContain("Kept");
   });
 
+  test("an engine an older start script started is restarted by the new one (§4.6)", async () => {
+    const bin = await engineBinary("1.2.3");
+    expect(await cli(["--bin", bin, "--bind", "100.64.0.5:7317"]).run()).toBe(0);
+    await writeFile(node(".local/bin/board-engine-start"), "#!/bin/sh\n# an older one\n");
+    const t = cli(["--bin", bin, "--json"]);
+    expect(await t.run()).toBe(0);
+    expect(JSON.parse(t.out.at(-1) as string)).toMatchObject({
+      binary: "unchanged",
+      engine: "restarted",
+    });
+  });
+
   test("an upgrade replaces the binary and restarts only the engine's terminal", async () => {
     expect(
       await cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]).run(),
@@ -293,13 +305,19 @@ describe("board engine install --on <node>", () => {
     expect((await readFile(node(".hc/engine"), "utf8")).trim()).toBe("1.3.0");
     // Agent runs are other terminals: nothing but board-engine is kept off, killed or removed.
     const commands = (await hcLog()).slice(before.length).trim().split("\n");
-    expect(commands.slice(0, 3)).toEqual([
+    expect(commands.slice(0, 6)).toEqual([
+      // The start script of an update that is still under way (§4.6).
+      "keep board-update --off",
+      "kill board-update",
+      "rm board-update",
       "keep board-engine --off",
       "kill board-engine",
       "rm board-engine",
     ]);
     expect(
-      commands.filter((c) => /^(kill|rm|keep|send|keys) /.test(c) && !c.includes("board-engine")),
+      commands.filter(
+        (c) => /^(kill|rm|keep|send|keys) /.test(c) && !/ board-(engine|update)\b/.test(c),
+      ),
     ).toEqual([]);
   });
 
@@ -597,8 +615,7 @@ describe("board engine install --on <node>", () => {
       expect(await t.run()).toBe(0);
       expect(t.asked).toHaveLength(1);
       expect(t.asked[0]).toContain("homelab");
-      // Not a promise: no engine switches by itself until M13.4.
-      expect(t.asked[0]).toContain("No engine installs newer releases by itself yet");
+      expect(t.asked[0]).toContain("install newer releases by itself");
       expect(await channelOf()).toBe(channel);
     });
 
@@ -745,7 +762,7 @@ describe("the start script, run on the node (board-engine-start)", () => {
     await writeFile(node(".local/bin/board-engine"), engine, { mode: 0o755 });
     await writeFile(
       node(".local/bin/board-engine-start"),
-      startScript(join(fakeBin, "hc"), waitS),
+      startScript(join(fakeBin, "hc"), waitS === undefined ? {} : { waitS }),
       {
         mode: 0o755,
       },

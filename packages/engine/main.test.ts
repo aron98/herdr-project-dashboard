@@ -25,7 +25,9 @@ import type { Topology } from "./nodes/topology.ts";
 import { RuntimeError } from "./runtime/types.ts";
 import { git } from "./store/git.ts";
 import { DATA_FORMAT } from "./store/migrate.ts";
+import { Store } from "./store/store.ts";
 import { removeDir, tempDir } from "./store/test-support.test-helpers.ts";
+import { defaultUpdateStateFile, switchId, writeUpdateState } from "./update/state.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -463,8 +465,8 @@ describe("main", () => {
       configDir,
       bind: "127.0.0.1:0",
       update: {
-        // As every installed engine until M13.4.
-        canSwitch: { ok: false, reason: "no switch yet" },
+        // As an engine an old start script started.
+        canSwitch: { ok: false, reason: "an old start script" },
         stateFile,
         firstCheckMs: 1,
         fetch: async () => {
@@ -506,6 +508,39 @@ describe("main", () => {
     expect(await Promise.race([stopped, Bun.sleep(3000).then(() => "still waiting")])).toBe(
       "stopped",
     );
+  });
+
+  test("--switch-back records a rollback in its home's update.json, for the start script", async () => {
+    const { home: h } = await home();
+    const dataDir = join(h, "data");
+    await (await Store.open({ dataDir, watch: false })).close();
+    const at = "2026-12-10T08:00:00.000Z";
+    const id = switchId(ENGINE_VERSION, "99.0.0", at);
+    const stateFile = defaultUpdateStateFile(h);
+    await writeUpdateState(stateFile, {
+      failed: [],
+      items: [],
+      switch: { id, from: ENGINE_VERSION, to: "99.0.0", at, data_dir: dataDir, head: null },
+      switching: id,
+    });
+    const run = async (...args: string[]) => {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "bin.ts"), ...args], {
+        env: { PATH: process.env.PATH, HOME: h },
+        stdin: new TextEncoder().encode("it ended: bind refused\n"),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { code: await child.exited, out: await new Response(child.stdout).text() };
+    };
+    expect(await run("--switch-back", id)).toEqual({
+      code: 0,
+      out: `v99.0.0 was rolled back to v${ENGINE_VERSION}: it ended: bind refused\n`,
+    });
+    const state = JSON.parse(await readFile(stateFile, "utf8"));
+    expect(state.failed).toMatchObject([{ version: "99.0.0", rolled_back: true }]);
+    expect(state.switching).toBeUndefined();
+    expect((await run("--switch-back", "x")).code).toBe(1);
+    expect((await run("--keep-switched")).code).toBe(0);
   });
 
   test("an unknown argument exits with 2", async () => {

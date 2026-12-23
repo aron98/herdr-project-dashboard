@@ -20,6 +20,7 @@ import {
 import type { WebBundle } from "@herdr-board/web/bundle";
 import { type ResolvedBind, resolveBind } from "./api/bind.ts";
 import { ENGINE_CONTRACT } from "./api/contract.ts";
+import { WriteGate } from "./api/gate.ts";
 import { ENGINE_VERSION } from "./api/health.ts";
 import { type EngineServer, startServer } from "./api/server.ts";
 import { HumanAuth, SESSIONS_FILE } from "./api/session.ts";
@@ -42,13 +43,17 @@ import { isNotFound } from "./store/keys.ts";
 import { DATA_FORMAT } from "./store/migrate.ts";
 import { Store, type StoreOptions } from "./store/store.ts";
 import { SyncService, type SyncServiceOptions } from "./sync/service.ts";
+import { waitingClients } from "./update/contracts.ts";
 import { PINNED_KEYS } from "./update/keys.ts";
+import { askSelf, type ProbationTimes, probation } from "./update/probation.ts";
 import {
   defaultUpdateStateFile,
   switchAbility,
   UpdateService,
   type UpdateServiceOptions,
 } from "./update/service.ts";
+import { type EngineWork, Switcher, type SwitcherOptions } from "./update/switch.ts";
+import { keepSwitched, switchBack } from "./update/switch-back.ts";
 import { pruneStoredInbox } from "./views/inbox.ts";
 import { embeddedWebBundle } from "./web-bundle.ts" with { type: "macro" };
 
@@ -106,6 +111,8 @@ export interface EngineOptions {
   configDir?: string;
   /** The home folder, for `~` in paths; the real one by default. */
   home?: string;
+  /** The engine's version; this build's by default. Tests run two versions. */
+  version?: string;
   /** Overrides the config's `bind` (tests use port 0). */
   bind?: string;
   /** Start-up warnings; stderr by default. */
@@ -135,7 +142,7 @@ export interface EngineOptions {
    */
   update?:
     | false
-    | Partial<
+    | (Partial<
         Pick<
           UpdateServiceOptions,
           | "fetch"
@@ -147,7 +154,11 @@ export interface EngineOptions {
           | "stateFile"
           | "runVersion"
         >
-      >;
+      > & {
+        /** The switch's and the probation's timings. */
+        switching?: Pick<SwitcherOptions, "quietPollMs" | "handoverMs">;
+        probation?: ProbationTimes;
+      });
 }
 
 export interface Engine {
@@ -166,6 +177,11 @@ export interface Engine {
   sync: SyncService;
   /** The update check (§4.6); absent when the options turned it off. */
   updater?: UpdateService | undefined;
+  /**
+   * Settles once a new engine's probation after a switch is over (§4.6);
+   * at once for any other start.
+   */
+  probation: Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -174,8 +190,10 @@ export interface Engine {
  * states, inbox), human token, node checks, API server, dispatcher.
  */
 export async function startEngine(options: EngineOptions = {}): Promise<Engine> {
+  const startedAt = performance.now();
   const home = options.home ?? homedir();
   const now = options.now ?? (() => new Date());
+  const version = options.version ?? ENGINE_VERSION;
   const configDir = options.configDir ?? defaultConfigDir(home);
   const global = await loadGlobalConfig(configDir);
   const topology = Topology.fromConfig(global);
@@ -197,13 +215,59 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
   let nodes: NodesService | undefined;
   let settings: GlobalSettings | undefined;
   let updater: UpdateService | undefined;
+  let switcher: Switcher | undefined;
+  const gate = new WriteGate();
+  const ending = new AbortController();
   const scheduler = new Scheduler({ store, now });
   try {
+    // The update check (§4.6): `[update]` as config.toml has it now.
+    if (options.update !== false) {
+      const binDir = options.update?.binDir ?? join(home, ".local", "bin");
+      updater = await UpdateService.open({
+        version,
+        config: () => store.global?.update,
+        canSwitch:
+          options.update?.canSwitch ??
+          switchAbility({ version, env: process.env, execPath: process.execPath, binDir }),
+        binDir,
+        stateFile: options.update?.stateFile ?? defaultUpdateStateFile(home),
+        keys: options.update?.keys ?? PINNED_KEYS,
+        // Update items have no project; open views reload the inbox (§13.1).
+        onItemsChanged: () => store.changes.record({ kind: "inbox" }),
+        now,
+        switchTo: async (ready, context) => {
+          if (!switcher) throw new Error("the engine is still starting");
+          await switcher.switchTo(ready, context);
+        },
+        waitingFor: (ready) =>
+          waitingClients(ready, ready.version, {
+            nodes: nodes?.latest(),
+            contractsOf: (node) => nodes?.contractsOf(node),
+            // Runs of a removed project are no longer followed (§7.8).
+            runs: store.runs().filter((run) => store.project(run.project) !== undefined),
+          }),
+        ...(options.onWarning ? { log: options.onWarning } : {}),
+        ...(options.update?.fetch ? { fetch: options.update.fetch } : {}),
+        ...(options.update?.platform ? { platform: options.update.platform } : {}),
+        ...(options.update?.firstCheckMs !== undefined
+          ? { firstCheckMs: options.update.firstCheckMs }
+          : {}),
+        ...(options.update?.runVersion ? { runVersion: options.update.runVersion } : {}),
+      });
+    }
+    const onProbation = updater?.probation() !== undefined;
+    // A new engine that migrated the data folder changes nothing in it until
+    // it is healthy, so going back has nothing to carry over (§4.6).
+    const held = onProbation && store.migration.before !== undefined;
+    if (held) gate.close();
     // Workflows changed while the engine was stopped (§6.4), then notices
     // that no longer hold, the moves' included (§11).
-    const at = now();
-    await store.remapRemovedStates(at);
-    await pruneStoredInbox(store, at);
+    const housekeeping = async () => {
+      const at = now();
+      await store.remapRemovedStates(at);
+      await pruneStoredInbox(store, at);
+    };
+    if (!held) await housekeeping();
     const tokenFile = join(configDir, "token");
     const humanToken = await HumanAuth.open({
       token: await loadOrCreateHumanToken(tokenFile),
@@ -223,6 +287,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       },
       // A check after a node's change, or one asked for, is named on the feed (§13.1).
       onChecking: () => store.changes.record({ kind: "nodes" }),
+      // An update that waits for the workers' clients looks again (§4.6).
+      onChecked: () => void updater?.reconsider(),
     });
     // config.toml, read and written through the API and watched (§12.5).
     settings = await GlobalSettings.open({
@@ -233,6 +299,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       running: global,
       // A changed `[update] interval` moves the next check at once (§12.5).
       onApplied: () => updater?.configChanged(),
+      holdCopy: held,
       watch: options.store?.watch ?? true,
       ...(options.store?.watchDebounce !== undefined
         ? { watchDebounce: options.store.watchDebounce }
@@ -248,34 +315,6 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     await github.state();
     // The issue sync (§14): links a project to a repository's issues.
     const sync = new SyncService({ store, github, now, ...options.sync });
-    // The update check (§4.6): `[update]` as config.toml has it now.
-    if (options.update !== false) {
-      const binDir = options.update?.binDir ?? join(home, ".local", "bin");
-      updater = await UpdateService.open({
-        version: ENGINE_VERSION,
-        config: () => store.global?.update,
-        canSwitch:
-          options.update?.canSwitch ??
-          switchAbility({
-            version: ENGINE_VERSION,
-            env: process.env,
-            execPath: process.execPath,
-            binDir,
-          }),
-        binDir,
-        stateFile: options.update?.stateFile ?? defaultUpdateStateFile(home),
-        keys: options.update?.keys ?? PINNED_KEYS,
-        // Update items have no project; open views reload the inbox (§13.1).
-        onItemsChanged: () => store.changes.record({ kind: "inbox" }),
-        ...(options.onWarning ? { log: options.onWarning } : {}),
-        ...(options.update?.fetch ? { fetch: options.update.fetch } : {}),
-        ...(options.update?.platform ? { platform: options.update.platform } : {}),
-        ...(options.update?.firstCheckMs !== undefined
-          ? { firstCheckMs: options.update.firstCheckMs }
-          : {}),
-        ...(options.update?.runVersion ? { runVersion: options.update.runVersion } : {}),
-      });
-    }
     let url: URL | undefined;
     const dispatcher = new Dispatcher({
       github,
@@ -338,6 +377,10 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       pullRequests,
       sync,
       updater,
+      gate,
+      ...(options.version !== undefined
+        ? { contract: { ...ENGINE_CONTRACT, version: options.version } }
+        : {}),
       web: WEB_BUNDLE,
       ...serveSettings(global, home, options.bind),
       ...(options.onWarning ? { onWarning: options.onWarning } : {}),
@@ -345,27 +388,98 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     url = server.url;
     // Only once the server is up: a refused bind starts no checks.
     nodes.start(options.nodeCheckInterval);
-    // The first check a minute after the engine listens, then every interval (§4.6).
-    updater?.start();
     // Projects that run unsandboxed while sets are configured (§7.12).
     const warn = options.onWarning ?? ((message: string) => console.warn(message));
     for (const warning of store.permissionWarnings()) warn(`warning: ${warning.message}`);
     const started = nodes;
     const watched = settings;
-    // Runs left from before are reconciled before new ones start (§7.8).
-    try {
-      await tracker.start();
-    } catch (error) {
-      await tracker.stop();
-      await server.stop();
-      throw error;
+    const startWork = async () => {
+      dispatcher.start();
+      pullRequests.start();
+      // The first check makes the runs missed while the engine was stopped (§10).
+      scheduler.start();
+      // Links cut short by a stop go on (§14.6).
+      await sync.start();
+    };
+    const work: EngineWork = {
+      busy: () => {
+        if (store.runs().some((run) => run.state === "starting")) return "a run is starting";
+        if (store.awaitsBridge(now())) return "a run's board-bridge is starting";
+        if (dispatcher.busy) return "the dispatcher is at work";
+        if (pullRequests.busy) return "pull requests are being followed";
+        return undefined;
+      },
+      hold: async () => {
+        await Promise.all([dispatcher.stop(), pullRequests.stop(), scheduler.stop(), sync.stop()]);
+      },
+      release: startWork,
+    };
+    if (updater) {
+      const service = updater;
+      switcher = new Switcher({
+        version,
+        binDir:
+          options.update === false ? "" : (options.update?.binDir ?? join(home, ".local", "bin")),
+        home,
+        store,
+        runtime,
+        gate,
+        work,
+        updater: () => service,
+        now,
+        log: warn,
+        ...(options.update ? options.update.switching : {}),
+      });
+      // A run that held an update back may have ended (§4.6).
+      store.changes.subscribe(() => void service.reconsider());
     }
-    dispatcher.start();
-    pullRequests.start();
-    // The first check makes the runs missed while the engine was stopped (§10).
-    scheduler.start();
-    // Links cut short by a stop go on (§14.6).
-    await sync.start();
+    // Runs left from before are reconciled before new ones start (§7.8).
+    const startAll = async () => {
+      await tracker.start();
+      await startWork();
+    };
+    if (!held) {
+      try {
+        await tracker.start();
+      } catch (error) {
+        await tracker.stop();
+        await server.stop();
+        throw error;
+      }
+      await startWork();
+    }
+    // The first check a minute after the engine listens, then every interval
+    // (§4.6); after a switch, once this engine is healthy.
+    const onHealthy = async () => {
+      if (held) {
+        await housekeeping();
+        await watched.writeCopy();
+        await startAll();
+        gate.open();
+      }
+      updater?.start();
+    };
+    const probationOver =
+      updater && onProbation
+        ? endProbation(
+            updater,
+            {
+              startedAt,
+              check: async () => {
+                await askSelf(server.url, humanToken.current);
+                await runtime.machines();
+              },
+              signal: ending.signal,
+              ...(options.update ? options.update.probation : {}),
+            },
+            warn,
+          )
+            .then((healthy) => (healthy && !ending.signal.aborted ? onHealthy() : undefined))
+            .catch((error: unknown) => {
+              if (!ending.signal.aborted) warn(`board-engine: after the update: ${String(error)}`);
+            })
+        : Promise.resolve();
+    if (!onProbation) updater?.start();
     return {
       store,
       server,
@@ -376,7 +490,11 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       pullRequests,
       updater,
       sync,
+      probation: probationOver,
       stop: async () => {
+        ending.abort();
+        await probationOver;
+        await switcher?.stop();
         await updater?.stop();
         await sync.stop();
         await scheduler.stop();
@@ -390,12 +508,46 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       },
     };
   } catch (error) {
+    ending.abort();
     await updater?.stop();
     nodes?.stop();
     await settings?.close();
     await scheduler.stop();
     await store.close();
     throw error;
+  }
+}
+
+/**
+ * A new engine's probation (§4.6): resolves with whether it is healthy,
+ * recorded in `update.json` for the start script. One that isn't in time
+ * says why and runs on, reading only if it migrated: the script goes back
+ * to the previous engine.
+ */
+async function endProbation(
+  updater: UpdateService,
+  options: Parameters<typeof probation>[0],
+  log: (message: string) => void,
+): Promise<boolean> {
+  const problem = await probation(options).catch((error: unknown) => {
+    if (options.signal.aborted) return "the engine is stopping";
+    throw error;
+  });
+  if (options.signal.aborted) return false;
+  if (problem !== undefined) {
+    log(`board-engine: not healthy in time after the update: ${problem}`);
+    return false;
+  }
+  for (;;) {
+    try {
+      await updater.healthy();
+      return true;
+    } catch (error) {
+      // Without the record the script goes back, so it is worth trying again.
+      log(`board-engine: can't record that the update succeeded: ${String(error)}`);
+      await Bun.sleep(1_000);
+      if (options.signal.aborted) return false;
+    }
   }
 }
 
@@ -446,13 +598,38 @@ async function readOptional(path: string): Promise<string | null> {
  */
 export async function main(argv: readonly string[], options: EngineOptions = {}): Promise<number> {
   const [first, ...rest] = argv;
+  const version = options.version ?? ENGINE_VERSION;
   if (first === "--version" || first === "-v") {
-    console.log(engineVersionLine(ENGINE_VERSION, ENGINE_CONTRACT, DATA_FORMAT));
+    console.log(engineVersionLine(version, ENGINE_CONTRACT, DATA_FORMAT));
     return 0;
   }
   if (first === "--help" || first === "-h") {
     console.log(USAGE);
     return 0;
+  }
+  // The start script's (§4.6): not for people, so not in the usage.
+  if (first === "--switch-back" || first === "--keep-switched") {
+    const stateFile = defaultUpdateStateFile(options.home ?? homedir());
+    try {
+      if (first === "--keep-switched") await keepSwitched(stateFile);
+      else {
+        const reason = await Bun.stdin.text();
+        const dataFormat = options.store?.dataFormat?.newest;
+        console.log(
+          await switchBack({
+            stateFile,
+            version,
+            id: rest[0] ?? "",
+            reason,
+            ...(dataFormat !== undefined ? { dataFormat } : {}),
+          }),
+        );
+      }
+      return 0;
+    } catch (error) {
+      console.error(`board-engine: ${error instanceof Error ? error.message : String(error)}`);
+      return 1;
+    }
   }
   if (first !== undefined || rest.length > 0) {
     console.error(`board-engine: unknown argument ${first}\n\n${USAGE}`);
@@ -465,7 +642,7 @@ export async function main(argv: readonly string[], options: EngineOptions = {})
     console.error(`board-engine: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
   }
-  console.log(`board-engine ${ENGINE_VERSION} listening on ${engine.server.url.href}`);
+  console.log(`board-engine ${version} listening on ${engine.server.url.href}`);
   const signal = await new Promise<string>((resolve) => {
     process.once("SIGINT", () => resolve("SIGINT"));
     process.once("SIGTERM", () => resolve("SIGTERM"));

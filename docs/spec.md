@@ -1043,7 +1043,9 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    start left and starts the engine as `board engine start` does, since the
    node has no `board`) and a startup entry that runs it at boot (a systemd
    user unit on Linux, enabled; a launchd agent on macOS, which runs at
-   login). If the same version answers already, nothing is restarted. The
+   login). If the same version answers already, and the start
+   script there was this one, nothing is restarted. The same script finishes
+   a self-update (`--update`, §4.6). The
    script waits until the engine says it listens (up to 30 s) and prints
    that line; if the engine ends first, as on a config error, it prints the
    engine's output and exits with 1. An engine still starting after 30 s
@@ -1137,21 +1139,22 @@ tag, §6 of the plan). The start script names the version of the update rules
 it follows (it starts the engine with `BOARD_ENGINE_UPDATE_RULES=<n>` in its
 environment; a script without it predates them); an engine whose script is older (written before this section)
 doesn't update itself, and its `update_available` item says to run
-`board engine install --on <node>` once. The switch and the start script
-that sets the variable come together in M13.4 (#161): until then no script
-sets it, so an installed engine checks and verifies the signed
-`SHA256SUMS`, but doesn't download by itself, and its item and the
+`board engine install --on <node>` once (it restarts the engine when it
+replaced the start script). Until then such an engine checks and verifies the
+signed `SHA256SUMS`, but doesn't download by itself, and its item and the
 `cannot_switch` message say how to update by hand (download the platform's
 `board-engine`, check it as in
 [release signing](release-signing.md#checking-a-release-by-hand), and run
-`board engine install --on <node> --bin <file>`). An engine started with
+`board engine install --on <node> --bin <file>`, which also writes the start
+script). An engine started with
 `board engine start` on the person's own computer, or a build that isn't a
 release (`bun run build:binaries` from a checkout), checks too but never
 switches; it raises `update_available` and nothing else. The same holds for
 every engine that can't switch (`update.can_switch` `false` in
 `/v1/health`), an installed one with an older start script included: where
 this section says a failure raises `update_failed`, such an engine raises
-no item and no toast. `GET /v1/engine/update` and its log give the
+no item and no toast, and neither the pulse note nor Settings calls an
+update failed for an old mark. `GET /v1/engine/update` and its log give the
 reason. A newer release without an engine for its platform is an
 `update_available` there, saying so.
 
@@ -1352,7 +1355,8 @@ range:
    (`~/.local/bin/.board-engine-<version>.download`, mode `0755`), so the
    switch is a rename on one file system.
 2. The engine waits for a quiet moment: no run `starting`, no write request
-   or integration in progress. It then refuses changing requests with a 503
+   or integration in progress, and no `omac` run whose bridge has yet to
+   exchange its code (§7.9). It then stops starting anything new, refuses changing requests with a 503
    `updating`, commits what is pending (as on SIGHUP, §4.5), and records the
    switch in `~/.local/state/herdr-board/update.json` (from, to, when).
 3. It keeps the running binary as `~/.local/bin/board-engine.previous`
@@ -1362,18 +1366,26 @@ range:
    terminal. The script ends the engine terminal, which commits and exits as
    on SIGHUP, and starts the new engine as it always does.
 
+If a step fails, or the script hasn't ended the engine within 60 s, the
+engine puts its binary back and runs on: the switch's result is `refused`
+with the reason, `update_failed` is raised, the version isn't marked failed,
+and the next check tries again.
+
 Agent runs are separate terminals: they keep running while the engine
 restarts, and the new engine reconciles them (§7.8), as after any restart.
 Clients lose the change feed and attached terminals for the restart and
 reconnect; the feed answers their old cursor with `reset: true` (§13.1).
-The clients agents use, `board` and the `board-bridge` sidecar, retry a
+The clients agents use, `board` and `board-bridge` (its sidecar for the
+code exchange, its in-sandbox `board` for everything else), retry a
 request answered with a 503 `updating`, and one that can't connect after
 such an answer, for up to 10 minutes counted from the first such answer
 (longer than the probation's limit of 3 minutes plus 60 s, a previous
 engine's start after a rollback, and the switch itself) before they fail as
 before, so a submit made during a switch or a probation (below) goes
-through once the engine takes it; the CLI does the same for the person, and the mods and the web
-board say the engine is updating and retry when it answers again. On
+through once the engine takes it; the CLI does the same for the person. The mods and the web
+board don't repeat a change by themselves: they show the refusal, which says
+the engine is updating, and load again when it answers again; the pulse
+note says so too. On
 macOS the downloaded file has no quarantine attribute (it doesn't come from
 a browser); if the system refuses to run it anyway, step 4 of Trust fails
 and nothing is switched.
@@ -1401,15 +1413,21 @@ smoke tests and the `--version` try (Trust) are what stand against such a
 binary (D106).
 
 When it doesn't come in time, or the engine exits first, the script ends
-the new engine's terminal, moves `board-engine.previous` back into place,
-restores the data folder if a migration ran (below), records the version as
-**failed** in `update.json` with the reason (the new engine's last output
-lines), and starts the previous engine. A reboot or a crash of the script
+the new engine's terminal and moves `board-engine.previous` back into place.
+That previous binary, not the shell script and not the new one, then
+(`board-engine --switch-back`) restores the data folder if a migration ran
+(below) and records the version as **failed** in `update.json` with the
+reason (the new engine's last output lines); the script starts it. If the
+data folder can't be restored, no engine starts, the script says why, and
+its next start tries again. A reboot or a crash of the script
 during the probation counts as a failure: at its next start, the script
-finds the unfinished switch in `update.json` and switches back. A failed
-version is never tried again by itself; the engine waits for a newer
+finds the unfinished switch in `update.json` and switches back. The start
+`board engine install` makes doesn't: the binary it just put there stays. A
+failed version is never tried again by itself; the engine waits for a newer
 release. `board engine update` installs it on request, which clears the
-mark, and so does `install` with that version.
+mark once that version runs, and so does `install` with that version. A
+version whose binary was only refused (never run) loses its mark as soon as
+the binary verifies.
 
 **Version contract.** `GET /v1/health` reports the engine's `version` and
 its **contract**: `contract`, an integer raised with every change of the API
@@ -1536,7 +1554,7 @@ in the unfiltered inbox only (§11):
 | `update_done` | The engine runs a new version after a switch | Until dismissed, for at most 24 h |
 
 `update_failed` also posts a toast (§3.2). The pulse drawer's Inbox row
-names the update state in its note: an update available, one waiting for
+names the update state in its note: a switch under way, an update available, one waiting for
 workers' `board` or `board-bridge`, the version an update failed for, or
 for 24 h the version just installed; and, from the version contract, mods
 or engine too old.
@@ -2976,8 +2994,11 @@ following omac's skill contract (`SKILL.md` plus `omac.yaml`):
   `board-bridge --version` prints it. The engine records the contract the
   sidecar sent with the exchange on the run, and a self-update waits for
   the runs whose bridge the new engine wouldn't serve (§4.6). The bridge's
-  routes aren't exempt from the contract check. Like `board`, the sidecar
-  retries a request the engine answers with a 503 `updating` (§4.6).
+  routes aren't exempt from the contract check. While the engine answers
+  with a 503 `updating` (§4.6), the sidecar retries the code exchange (the
+  refusal comes before the code is looked at), and the in-sandbox `board`
+  retries its commands: the sidecar passes the refusal on at once, so no
+  request has to outlast omac's facade.
 - The skill's sidecar and its in-sandbox `board` are one binary compiled with
   Bun by the skill's install script; the person builds it before
   `omac register board-bridge`.
@@ -6067,7 +6088,8 @@ with the author `human`:
   `update_refused` with the step, a check that failed (network, a server
   error, the engine's own disk) a 503 `check_failed`, a switch already under
   way a 409 `updating`. While the engine switches, and during a probation after a
-  migration (§4.6), changing requests are a 503 `updating`.
+  migration (§4.6), changing requests are a 503 `updating`, except these
+  endpoints and signing in and out of the web board (`/v1/session`).
 - The changing endpoints that take the human token refuse a run token
   with a 403 `run_token_refused` unless §13.2 lists them for it; `GET
   /v1/settings`, `GET /v1/settings/schema`, `POST /v1/nodes/check` and

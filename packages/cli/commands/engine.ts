@@ -492,6 +492,7 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
     lines.push(
       `Engine: ${health.status} at ${url}, version ${health.version} (contract ${range}), since ${health.started_at}`,
     );
+    lines.push(...updateLines(health));
     lines.push(`This board: version ${ENGINE_VERSION} (contract ${BOARD_CONTRACT})`);
     if (skew !== undefined) {
       lines.push(
@@ -537,6 +538,29 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
     lines,
   );
   return health ? 0 : 1;
+}
+
+/** The version kept, the channel, and how the last update went (spec §4.6). */
+export function updateLines(health: Health): string[] {
+  const { update } = health;
+  if (!update) return [];
+  const lines = [
+    `Update channel: ${update.channel}` +
+      (update.previous ? `; previous version kept: v${update.previous}` : ""),
+  ];
+  if (update.state === "switching") {
+    lines.push("Update: switching now; changes are taken once the new engine is healthy");
+  }
+  const { last } = update;
+  if (last) {
+    const result = {
+      updated: `updated from v${last.from} to v${last.to}`,
+      rolled_back: `v${last.to} was rolled back to v${last.from}`,
+      refused: `the switch from v${last.from} to v${last.to} didn't happen`,
+    }[last.result];
+    lines.push(`Last update: ${result} at ${last.at}${last.reason ? `: ${last.reason}` : ""}`);
+  }
+  return lines;
 }
 
 function report(context: CliContext, json: unknown, lines: readonly string[]): void {

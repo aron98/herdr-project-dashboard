@@ -1,0 +1,255 @@
+/**
+ * The switch to a verified binary (spec §4.6, Switching), up to the moment
+ * the start script takes over: waits for a quiet moment, holds back what
+ * would change something, commits, records the switch, keeps the running
+ * binary as `board-engine.previous`, puts the new one in its place, and
+ * starts the start script with `--update` in a terminal of its own. That
+ * script ends this engine and watches the new one (`probation.ts`), or goes
+ * back (`switch-back.ts`).
+ *
+ * Whatever goes wrong before the script ends this engine is undone here, so
+ * the engine runs on as it was.
+ */
+import { access, copyFile, link, readFile, rename, rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { WriteGate } from "../api/gate.ts";
+import type { NodeRuntime } from "../runtime/types.ts";
+import { git } from "../store/git.ts";
+import type { Store } from "../store/store.ts";
+import { sha256Hex } from "./release.ts";
+import { START_SCRIPT_NAME, UPDATE_LABEL, UPDATE_TERMINAL_NAME } from "./rules.ts";
+import {
+  previousPath,
+  type ReadyBinary,
+  runVersion,
+  type SwitchContext,
+  type UpdateService,
+  UpdateStoppedError,
+} from "./service.ts";
+
+/** How often the engine looks for a quiet moment. */
+export const QUIET_POLL_MS = 250;
+/**
+ * How long this engine waits for the script to end it. One that still runs
+ * then has a script that does nothing: the switch is undone.
+ */
+export const HANDOVER_MS = 60_000;
+
+/** The engine's own work, as a switch sees it. */
+export interface EngineWork {
+  /** What is under way that a switch would cut short, or `undefined` in a quiet moment. */
+  busy(): string | undefined;
+  /** Stops starting anything new; resolves once what is under way is done. */
+  hold(): Promise<void>;
+  /** Goes on after a switch that didn't happen. */
+  release(): Promise<void>;
+}
+
+export interface SwitcherOptions {
+  /** The running engine's version. */
+  version: string;
+  /** The folder of the installed binary and the start script (`~/.local/bin`). */
+  binDir: string;
+  /** The folder the script's terminal starts in. */
+  home: string;
+  store: Store;
+  runtime: NodeRuntime;
+  gate: WriteGate;
+  work: EngineWork;
+  updater: () => Pick<UpdateService, "recordSwitch" | "switchFailed">;
+  now?: () => Date;
+  log?: (message: string) => void;
+  /** Runs `<path> --version`; tests replace it. */
+  runVersion?: (path: string) => Promise<string>;
+  quietPollMs?: number;
+  handoverMs?: number;
+}
+
+export class Switcher {
+  private stopped = false;
+  /** The switch being begun; for {@link stop}. */
+  private beginning: Promise<void> | undefined;
+  private handover: ReturnType<typeof setTimeout> | undefined;
+  private readonly log: (message: string) => void;
+
+  constructor(private readonly options: SwitcherOptions) {
+    this.log = options.log ?? ((message) => console.warn(message));
+  }
+
+  /** Begins the switch (`UpdateServiceOptions.switchTo`); resolves once the start script runs. */
+  switchTo(ready: ReadyBinary, context: SwitchContext): Promise<void> {
+    const beginning = this.begin(ready, context);
+    this.beginning = beginning;
+    return beginning;
+  }
+
+  /**
+   * The engine stops: a switch still waiting for its moment is given up,
+   * and one being begun is first begun or undone.
+   */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    clearTimeout(this.handover);
+    await this.beginning?.catch(() => {});
+    clearTimeout(this.handover);
+  }
+
+  private async begin(ready: ReadyBinary, context: SwitchContext): Promise<void> {
+    const { gate, work } = this.options;
+    for (;;) {
+      await this.quiet(context);
+      // From here on nothing that changes something gets in, and nothing new
+      // starts; what slipped in since the look above ends first.
+      gate.close();
+      context.phase("switching");
+      try {
+        await work.hold();
+        const busy = work.busy();
+        if (busy === undefined) {
+          context.recheck();
+          await this.swap(ready);
+          return;
+        }
+      } catch (error) {
+        await this.goOn();
+        throw error;
+      }
+      await this.goOn();
+      await Bun.sleep(this.options.quietPollMs ?? QUIET_POLL_MS);
+    }
+  }
+
+  /** Resolves in a moment when nothing is under way. */
+  private async quiet(context: SwitchContext): Promise<void> {
+    const { gate, work } = this.options;
+    for (;;) {
+      if (this.stopped) throw new UpdateStoppedError();
+      if (gate.inFlight === 0 && work.busy() === undefined) return;
+      context.phase("waiting");
+      await Bun.sleep(this.options.quietPollMs ?? QUIET_POLL_MS);
+    }
+  }
+
+  /** The engine runs on: its work starts again, and changing requests are let in. */
+  private async goOn(): Promise<void> {
+    if (!this.stopped) await this.options.work.release();
+    this.options.gate.open();
+  }
+
+  private async swap(ready: ReadyBinary): Promise<void> {
+    const { version, binDir, home, store, runtime } = this.options;
+    const now = this.options.now ?? (() => new Date());
+    const script = join(binDir, START_SCRIPT_NAME);
+    await access(script).catch(() => {
+      throw new Error(`there is no start script at ${script}; run board engine install again`);
+    });
+    await this.checkBinaries(ready);
+    // Pending changes are committed now, as on a stop (§4.5): this commit is
+    // where the way back begins to look for a migration.
+    await store.commit();
+    // Being stopped by someone else, who starts the engine that is there now.
+    if (this.stopped) throw new UpdateStoppedError();
+    const head = await git(store.dataDir, ["rev-parse", "HEAD"]).catch(() => "");
+    await this.options.updater().recordSwitch({
+      from: version,
+      to: ready.version,
+      at: now().toISOString(),
+      data_dir: store.dataDir,
+      head: head.trim() === "" ? null : head.trim(),
+    });
+    let replaced = false;
+    try {
+      await this.replaceBinary(ready);
+      replaced = true;
+      await this.endScriptTerminals();
+      await runtime.start("self", ["sh", script, "--update"], {
+        name: UPDATE_TERMINAL_NAME,
+        labels: { [UPDATE_LABEL]: "1" },
+        cwd: home,
+      });
+    } catch (error) {
+      if (replaced) {
+        // Should it have started after all, it must not end this engine now.
+        await this.endScriptTerminals().catch(() => {});
+        await this.putBack(ready);
+      }
+      throw error;
+    }
+    this.log(`board-engine: switching from v${version} to v${ready.version}`);
+    this.handover = setTimeout(() => {
+      this.beginning = this.notHandedOver(ready).catch((error) => {
+        this.log(`board-engine: undoing the switch to v${ready.version}: ${String(error)}`);
+      });
+    }, this.options.handoverMs ?? HANDOVER_MS);
+    this.handover.unref?.();
+  }
+
+  /** Both binaries are what they should be: the new one as verified, the old one this engine's. */
+  private async checkBinaries(ready: ReadyBinary): Promise<void> {
+    const { version, binDir } = this.options;
+    if (sha256Hex(new Uint8Array(await readFile(ready.path))) !== ready.sha256) {
+      throw new Error(`${ready.path} changed since it was verified`);
+    }
+    const installed = join(binDir, "board-engine");
+    const printed = await (this.options.runVersion ?? runVersion)(installed);
+    const found = printed.trim().split(/\s/)[0];
+    if (found !== version) {
+      throw new Error(
+        `${installed} is v${found}, not the running v${version}: it was replaced meanwhile`,
+      );
+    }
+  }
+
+  /** Keeps the running binary, then renames the new one over it: there is one at every moment. */
+  private async replaceBinary(ready: ReadyBinary): Promise<void> {
+    const { binDir } = this.options;
+    const installed = join(binDir, "board-engine");
+    const previous = previousPath(binDir);
+    const temporary = `${previous}.new`;
+    await linkOrCopy(installed, temporary);
+    await rename(temporary, previous);
+    await rename(ready.path, installed);
+  }
+
+  /** Undoes {@link replaceBinary}: the new binary waits again where it did. */
+  private async putBack(ready: ReadyBinary): Promise<void> {
+    const { binDir } = this.options;
+    const installed = join(binDir, "board-engine");
+    await linkOrCopy(installed, ready.path);
+    await rename(previousPath(binDir), installed);
+  }
+
+  /** Ends and removes the start script's terminals, so its name is free. */
+  private async endScriptTerminals(): Promise<void> {
+    const { runtime } = this.options;
+    for (const terminal of await runtime.list("self", { [UPDATE_LABEL]: "1" })) {
+      if (terminal.state === "live") await runtime.kill(terminal.address);
+      await runtime.remove(terminal.address).catch(() => {});
+    }
+  }
+
+  /** The script didn't end this engine in time: it is ended, and the switch undone. */
+  private async notHandedOver(ready: ReadyBinary): Promise<void> {
+    await this.endScriptTerminals();
+    if (this.stopped) return; // It did end this engine, just now.
+    await this.putBack(ready);
+    await this.options
+      .updater()
+      .switchFailed(
+        ready.version,
+        `the start script (${START_SCRIPT_NAME} --update) didn't end the running engine within ` +
+          `${Math.round((this.options.handoverMs ?? HANDOVER_MS) / 1000)} s`,
+      );
+    await this.goOn();
+  }
+}
+
+/** A second name for a file, or a copy where the file system has no links. */
+async function linkOrCopy(source: string, target: string): Promise<void> {
+  await rm(target, { force: true });
+  try {
+    await link(source, target);
+  } catch {
+    await copyFile(source, target);
+  }
+}

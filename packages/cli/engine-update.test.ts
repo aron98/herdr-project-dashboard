@@ -14,6 +14,7 @@ import {
 } from "@herdr-board/engine";
 import { FakeReleaseServer, fakeEngineBinary } from "../../test/fake-release/release-server.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
+import { updateLines } from "./commands/engine.ts";
 import { type CliOptions, main } from "./main.ts";
 
 const TOKEN = "test-token-0123456789";
@@ -248,3 +249,107 @@ test.each([
     }
   },
 );
+
+/** An engine whose health is `healths[n]` at the nth look, the last one from then on. */
+function scripted(healths: object[]) {
+  let looks = 0;
+  return (async (input: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      return Response.json({ from: "0.13.0", to: "0.14.0" }, { status: 202 });
+    }
+    expect(new URL(input).pathname).toBe("/v1/health");
+    return Response.json(healths[Math.min(looks++, healths.length - 1)]);
+  }) as unknown as typeof fetch;
+}
+
+const last = (result: string, reason: string | null = null) => ({
+  result,
+  from: "0.13.0",
+  to: "0.14.0",
+  at: "2026-12-10T08:00:00.000Z",
+  reason,
+});
+
+test("board engine update isn't done before the new engine is healthy", async () => {
+  const fetcher = scripted([
+    { version: "0.13.0", update: { last: null } },
+    { version: "0.14.0", update: { last: null } },
+    { version: "0.13.0", update: { last: last("rolled_back", "herdr-core doesn't answer") } },
+  ]);
+  const result = await board(["engine", "update"], "http://127.0.0.1:1", {
+    fetch: fetcher,
+    startPollMs: 1,
+  });
+  expect(result.code).toBe(1);
+  expect(result.out).toContain("rolled back: the engine runs v0.13.0 again");
+});
+
+test("board engine update says when the switch was undone", async () => {
+  const fetcher = scripted([
+    { version: "0.13.0", update: { last: null } },
+    { version: "0.13.0", update: { last: last("refused", "the script hung") } },
+  ]);
+  const result = await board(["engine", "update"], "http://127.0.0.1:1", {
+    fetch: fetcher,
+    startPollMs: 1,
+  });
+  expect(result.code).toBe(1);
+  expect(result.out).toContain("didn't happen: the engine still runs v0.13.0 (the script hung)");
+});
+
+test("a change made while the engine updates is taken once it is back (§4.6)", async () => {
+  const updating = () =>
+    Response.json({ error: { code: "updating", message: "updating" } }, { status: 503 });
+  const gone = () => {
+    throw new TypeError("connection refused");
+  };
+  const run = async (answers: (() => Response)[]) => {
+    let calls = 0;
+    const fetcher = (async () => {
+      const answer = answers[Math.min(calls++, answers.length - 1)] as () => Response;
+      return answer();
+    }) as unknown as typeof fetch;
+    const result = await board(["inbox", "dismiss", "x"], "http://127.0.0.1:1", {
+      fetch: fetcher,
+      updatingRetryMs: 100,
+      updatingPollMs: 1,
+    });
+    return { ...result, calls };
+  };
+  const dismissed = () => Response.json({ id: "x", dismissed_at: "2026-12-10T08:00:00.000Z" });
+  const taken = await run([updating, gone, gone, updating, dismissed]);
+  expect(taken).toMatchObject({ code: 0, out: "Dismissed x", calls: 5 });
+  expect(taken.err).toBe("The engine is updating; waiting until it takes this…");
+  // Not for ever, and not for an engine that never said it is updating.
+  const never = await run([updating]);
+  expect(never.code).toBe(1);
+  expect(never.err).toContain("(updating)");
+  expect(await run([gone, dismissed])).toMatchObject({ code: 1, calls: 1 });
+  // The 409 of a second install isn't one to wait for.
+  const second = () =>
+    Response.json({ error: { code: "updating", message: "under way" } }, { status: 409 });
+  expect(await run([second])).toMatchObject({ code: 1, calls: 1 });
+});
+
+test("engine status names the version kept, the channel and the last update's result", () => {
+  const update = {
+    channel: "stable",
+    can_switch: true,
+    state: "idle",
+    available: null,
+    previous: "0.13.0",
+    failed: [],
+    last: last("updated"),
+  };
+  const lines = (more: object) => updateLines({ update: { ...update, ...more } } as never);
+  expect(lines({})).toEqual([
+    "Update channel: stable; previous version kept: v0.13.0",
+    "Last update: updated from v0.13.0 to v0.14.0 at 2026-12-10T08:00:00.000Z",
+  ]);
+  expect(lines({ previous: null, last: last("rolled_back", "it ended") })).toEqual([
+    "Update channel: stable",
+    "Last update: v0.14.0 was rolled back to v0.13.0 at 2026-12-10T08:00:00.000Z: it ended",
+  ]);
+  expect(lines({ state: "switching", last: null })[1]).toContain("switching now");
+  expect(updateLines({} as never)).toEqual([]);
+});

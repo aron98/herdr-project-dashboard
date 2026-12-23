@@ -40,6 +40,11 @@ import {
 import { ENGINE_VERSION } from "@herdr-board/engine";
 import type { BuildOptions } from "@herdr-board/engine/build";
 import { expandHome, resolveBind } from "@herdr-board/engine/main";
+import {
+  UPDATE_RULES,
+  UPDATE_RULES_ENV,
+  UPDATE_TERMINAL_NAME,
+} from "@herdr-board/engine/update/rules";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
 import type { CliContext, Exec, ExecResult } from "../context.ts";
@@ -68,8 +73,7 @@ with a newer binary to upgrade: the engine restarts, agent runs keep going.
 --url   The engine's address from this machine; default: the config's
         public_url, else its bind address.
 --update  Whether the engine may install newer releases by itself (stable)
-        or only says there is one (off; spec §4.6). No engine installs them
-        by itself yet: until one can, stable only says so too. Asked for a node without a
+        or only says there is one (off; spec §4.6). Asked for a node without a
         config; without a terminal it gets off. A config's channel is kept:
         change [update] channel there.`;
 
@@ -79,6 +83,8 @@ const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
 export const BIN = ".local/bin/board-engine";
 export const START_SCRIPT = ".local/bin/board-engine-start";
 export const CONFIG = ".config/herdr-board/config.toml";
+/** Where the engine and the start script keep an update's state (`defaultUpdateStateFile`). */
+const UPDATE_STATE = ".local/state/herdr-board/update.json";
 const TOKEN = ".config/herdr-board/token";
 const SYSTEMD_UNIT = ".config/systemd/user/board-engine.service";
 const SYSTEMD_WANTS = ".config/systemd/user/default.target.wants/board-engine.service";
@@ -134,8 +140,24 @@ export const STOP_ENGINE = `"$HC" keep board-engine --off >/dev/null 2>&1
 "$HC" rm board-engine >/dev/null 2>&1
 `;
 
+/** Its times, in seconds. */
+export interface StartScriptTimes {
+  /** How long it waits for the engine to say it listens. */
+  waitS?: number;
+  /** With `--update`: how long the new engine has to record that it is healthy. */
+  healthyS?: number;
+  /** With `--update`: how long the running engine may still answer whoever asked for the update. */
+  handoverS?: number;
+}
+
 /** How long the start script waits for the engine to say it listens, in seconds. */
 export const START_WAIT_S = 30;
+/**
+ * How long a new engine has to record that it is healthy: the 3 minutes and
+ * the 60 s of its probation (spec §4.6), and a little for its start.
+ */
+export const HEALTHY_WAIT_S = 255;
+const HANDOVER_S = 2;
 
 /**
  * The node's start script: ends the engine terminal an earlier start left
@@ -149,8 +171,20 @@ export const START_WAIT_S = 30;
  * script at boot, and a slow start must not mark it failed while the engine
  * keeps running. It is also how to restart the engine on the node after
  * changing its config.
+ *
+ * It is also the half of a self-update that outlives the engine (§4.6). The
+ * engine runs it with `--update` once the new binary is in place: it then
+ * starts that one and waits until it records in `update.json` that it is
+ * healthy, else goes back to `board-engine.previous`. A start that finds a
+ * switch nobody finished (a reboot in the middle) goes back too, except
+ * `board engine install`'s (`--installed`), which just put a binary in place.
+ * What needs more than a shell, the previous binary does (`--switch-back`,
+ * packages/engine/update/switch-back.ts).
  */
-export function startScript(hc: string, waitS = START_WAIT_S): string {
+export function startScript(hc: string, times: StartScriptTimes = {}): string {
+  const waitS = times.waitS ?? START_WAIT_S;
+  const healthyS = times.healthyS ?? HEALTHY_WAIT_S;
+  const handoverS = times.handoverS ?? HANDOVER_S;
   return `#!/bin/sh
 # Written by \`board engine install\` (spec §4.5), which replaces it on every
 # install; the startup entry runs it at boot. Starts board-engine as a kept
@@ -160,10 +194,117 @@ export function startScript(hc: string, waitS = START_WAIT_S): string {
 # restart the engine, for example after changing its config. It waits until
 # the engine listens, or prints why it ended (exit 1); an engine still
 # starting after ${waitS} s runs on (exit 0, with a note).
+#
+# The engine runs it with --update to switch to a newer binary (spec §4.6): it
+# goes back to board-engine.previous unless the new engine is healthy in time.
+# A start that finds a switch nobody finished goes back too. --installed is
+# for board engine install, whose binary stays.
 PATH="$HOME/.local/bin:$PATH"
 export PATH
 HC=${shQuote(hc)}
-${STOP_ENGINE}"$HC" run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd "$HOME" -- "$HOME/${BIN}" >/dev/null || exit 1
+BIN="$HOME/${BIN}"
+STATE="$HOME/${UPDATE_STATE}"
+
+# A top-level string of update.json, which has each on a line of its own.
+value() {
+  sed -n 's/^  "'"$1"'": "\\([^"]*\\)",\\{0,1\\}$/\\1/p' "$STATE" 2>/dev/null | head -n 1
+}
+version_of() {
+  "$1" --version 2>/dev/null | head -n 1 | cut -d ' ' -f 1
+}
+stop_engine() {
+  ${STOP_ENGINE.trimEnd().replaceAll("\n", "\n  ")}
+}
+# The variable names the update rules this script follows.
+run_engine() {
+  "$HC" run --bg --keep --no-parent --name board-engine --label board.engine=1 --cwd "$HOME" -- env ${UPDATE_RULES_ENV}=${UPDATE_RULES} "$BIN" >/dev/null
+}
+engine_ended() {
+  "$HC" ls --all --label board.engine=1 --json 2>/dev/null | grep -q '"state": *"finished"'
+}
+engine_live() {
+  "$HC" ls --all --label board.engine=1 --json 2>/dev/null | grep -q '"state": *"live"' && ! engine_ended
+}
+output() {
+  "$HC" read board-engine --lines 30 2>&1 | tail -n 30
+}
+
+# Goes back from the switch $1 ("<from> <to> <when>"), for the reason $2.
+switch_back() {
+  from=\${1%% *}
+  stop_engine
+  if [ "$(version_of "$BIN.previous")" = "$from" ]; then
+    mv -f "$BIN.previous" "$BIN" || return 1
+  fi
+  if [ "$(version_of "$BIN")" != "$from" ]; then
+    echo "board-engine $from, which ran before the update, isn't there any more; starting the one that is" >&2
+    "$BIN" --keep-switched
+    return 0
+  fi
+  # The engine that just ended may hold the data folder a moment longer.
+  tries=0
+  until why=$(printf '%s\\n' "$2" | "$BIN" --switch-back "$1" 2>&1); do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 10 ]; then
+      printf '%s\\n' "$why" >&2
+      echo "going back to board-engine $from failed; run this script again to retry" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  printf '%s\\n' "$why" >&2
+}
+
+# Starts the new engine and waits until it is healthy; else sets $reason.
+try_new() {
+  sleep ${handoverS}
+  stop_engine
+  if ! run_engine; then
+    reason="herdr-core couldn't start it"
+    return 1
+  fi
+  i=0
+  while [ "$i" -lt ${healthyS} ]; do
+    sleep 1
+    i=$((i + 1))
+    if engine_ended; then
+      reason="it ended: $(output)"
+      return 1
+    fi
+    if [ "$(value switched)" = "$1" ] && engine_live; then return 0; fi
+  done
+  reason="it wasn't healthy within ${healthyS} s: $(output)"
+  return 1
+}
+
+switching=$(value switching)
+if [ "$1" = --update ]; then
+  if [ -z "$switching" ]; then
+    echo "$STATE has no update to finish" >&2
+    exit 1
+  fi
+  if try_new "$switching"; then
+    echo "board-engine was updated ($switching)"
+    exit 0
+  fi
+  switch_back "$switching" "$reason" || exit 1
+else
+  # An update's own run of this script must not go on next to this one.
+  "$HC" keep ${UPDATE_TERMINAL_NAME} --off >/dev/null 2>&1
+  "$HC" kill ${UPDATE_TERMINAL_NAME} >/dev/null 2>&1
+  "$HC" rm ${UPDATE_TERMINAL_NAME} >/dev/null 2>&1
+  switching=$(value switching)
+  if [ -n "$switching" ]; then
+    if [ "$1" = --installed ]; then
+      "$BIN" --keep-switched
+    else
+      switch_back "$switching" "the update was cut short (a reboot, or a restart by hand) before the new engine was healthy" || exit 1
+    fi
+  fi
+fi
+
+stop_engine
+run_engine || exit 1
 i=0
 while [ "$i" -lt ${waitS} ]; do
   out=$("$HC" read board-engine --lines 30 2>/dev/null)
@@ -171,17 +312,17 @@ while [ "$i" -lt ${waitS} ]; do
     printf '%s\\n' "$out" | grep 'listening on' | tail -n 1
     exit 0
   fi
-  if "$HC" ls --all --label board.engine=1 --json 2>/dev/null | grep -q '"state": *"finished"'; then
+  if engine_ended; then
     echo "board-engine ended:" >&2
-    "$HC" read board-engine --lines 30 2>&1 | tail -n 30 >&2
+    output >&2
     exit 1
   fi
   sleep 1
   i=$((i + 1))
 done
-if "$HC" ls --all --label board.engine=1 --json 2>/dev/null | grep -q '"state": *"finished"'; then
+if engine_ended; then
   echo "board-engine ended:" >&2
-  "$HC" read board-engine --lines 30 2>&1 | tail -n 30 >&2
+  output >&2
   exit 1
 fi
 echo "board-engine is still starting after ${waitS} s (it runs on; a large data folder takes longer); look at its terminal: hc read board-engine --lines 30" >&2
@@ -271,8 +412,8 @@ async function newNodeChannel(
   if (given !== undefined) return given;
   const ask = context.ask ?? (process.stdin.isTTY ? terminalAsk(context) : undefined);
   const answer = await ask?.(
-    `No engine installs newer releases by itself yet. Let the one on ${name} do so once it can ` +
-      "(update channel stable)?",
+    `Let the engine on ${name} install newer releases by itself, once their signature is ` +
+      "checked (update channel stable)?",
   );
   if (answer === undefined) {
     // Said with --json too, on standard error.
@@ -435,6 +576,8 @@ export interface PreparedNode {
   /** The installed engine's version. */
   version: string;
   binaryChanged: boolean;
+  /** Whether the start script there was another one, or none. */
+  scriptChanged: boolean;
   /** The node's global config. */
   global: GlobalConfig;
   /** The engine's address from this machine. */
@@ -505,13 +648,24 @@ export async function prepareNode(
 
   // 4. Start script and startup entry.
   const startup = facts.os === "Darwin" ? LAUNCHD_AGENT : SYSTEMD_UNIT;
-  await node.sh(startupFiles(facts), "writing the start script and startup entry");
+  const wrote = await node.sh(startupFiles(facts), "writing the start script and startup entry");
+  const scriptChanged = wrote.includes(SCRIPT_CHANGED);
   say(
     facts.os === "Darwin"
       ? `Startup entry: ~/${startup} (a launchd agent; it runs at login, so keep ${name} logged in)`
       : `Startup entry: ~/${startup} (a systemd user unit, enabled)`,
   );
-  return { node, facts, target, version, binaryChanged, global, url, startup: `~/${startup}` };
+  return {
+    node,
+    facts,
+    target,
+    version,
+    binaryChanged,
+    scriptChanged,
+    global,
+    url,
+    startup: `~/${startup}`,
+  };
 }
 
 /**
@@ -616,10 +770,16 @@ export async function startOnNode(
         { usualMs: 2_000, waitingFor: `the engine at ${url} to answer` },
       )
     : undefined;
-  const restart = options.restart || prepared.binaryChanged || answering?.version !== version;
+  // An engine that runs since before its start script changed was started by
+  // the old one, which may not let it update itself (§4.6).
+  const restart =
+    options.restart ||
+    prepared.binaryChanged ||
+    prepared.scriptChanged ||
+    answering?.version !== version;
   if (restart) {
     // The script waits until the engine listens, or says why it ended.
-    const started = await node.run(`sh "$HOME/${START_SCRIPT}"\n`, {
+    const started = await node.run(`sh "$HOME/${START_SCRIPT}" --installed\n`, {
       timeoutMs: SH_TIMEOUT_MS + START_WAIT_S * 1000,
       step: `${answering ? "Restarting" : "Starting"} board-engine on ${node.name}`,
       usualMs: 20_000,
@@ -863,6 +1023,9 @@ export function clientUrl(node: string, global: GlobalConfig, given: string | un
   return `${https ? "https" : "http"}://${shown}:${port}`;
 }
 
+/** What {@link startupFiles} prints when the start script there was another one. */
+const SCRIPT_CHANGED = "start-script-changed";
+
 function startupFiles(facts: NodeFacts): string {
   const lines = [
     "set -e",
@@ -870,6 +1033,7 @@ function startupFiles(facts: NodeFacts): string {
     `cat > "$HOME/${START_SCRIPT}.new" <<'BOARD_EOF'`,
     `${startScript(facts.hc)}BOARD_EOF`,
     `chmod 755 "$HOME/${START_SCRIPT}.new"`,
+    `cmp -s "$HOME/${START_SCRIPT}.new" "$HOME/${START_SCRIPT}" || echo ${SCRIPT_CHANGED}`,
     `mv -f "$HOME/${START_SCRIPT}.new" "$HOME/${START_SCRIPT}"`,
   ];
   if (facts.os === "Darwin") {

@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compareVersions, type UpdateConfig } from "@herdr-board/core";
 import { FakeReleaseServer, fakeEngineBinary } from "../../../test/fake-release/release-server.ts";
+import type { WaitingClients } from "./contracts.ts";
 import type { ReleaseFetch } from "./fetch.ts";
 import { makeTestKey, signMinisign } from "./minisign.test-helpers.ts";
+import { sha256Hex } from "./release.ts";
 import {
   downloadPath,
   FAILED_CHECKS_FOR_ITEM,
@@ -49,8 +51,8 @@ async function open(
     channel?: UpdateConfig["channel"];
     canSwitch?: SwitchAbility;
     version?: string;
-    now?: Date;
-  } & Partial<UpdateServiceOptions> = {},
+    now?: Date | (() => Date);
+  } & Omit<Partial<UpdateServiceOptions>, "now"> = {},
 ): Promise<UpdateService> {
   const { channel = "stable", version = "0.13.0", now = NOW, canSwitch, ...rest } = options;
   return UpdateService.open({
@@ -62,7 +64,7 @@ async function open(
     stateFile: stateFile(),
     keys: [server.key.publicKey],
     fetch: server.fetch,
-    now: () => now,
+    now: typeof now === "function" ? now : () => now,
     log: () => {},
     ...rest,
   });
@@ -93,7 +95,13 @@ describe("the update check (spec §4.6)", () => {
       reason: null,
     });
     const path = downloadPath(binDir(), "0.14.0");
-    expect(service.readyBinary()).toEqual({ version: "0.14.0", path });
+    expect(service.readyBinary()).toEqual({
+      version: "0.14.0",
+      path,
+      sha256: sha256Hex(new TextEncoder().encode(fakeEngineBinary("0.14.0"))),
+      contract: 1,
+      min_contract: 1,
+    });
     expect(service.health()).toMatchObject({ state: "ready", available: "0.14.0", failed: [] });
     expect((await stat(path)).mode & 0o777).toBe(0o755);
     expect(await readFile(path, "utf8")).toBe(fakeEngineBinary("0.14.0"));
@@ -1248,6 +1256,155 @@ describe("a switch under way", () => {
   });
 });
 
+describe("a binary that agents' clients can't talk to (Workers' board first)", () => {
+  const waiting: WaitingClients = {
+    workers: [{ node: "gpu-box", client: "board", contract: 1, fix: "update it" }],
+    runs: [],
+  };
+
+  /** An engine whose `gpu-box` holds the switch back until `blocked` is `false`. */
+  async function blocked(channel: "stable" | "off" = "stable") {
+    publish();
+    const world = { blocked: true, switches: [] as string[] };
+    const service = await open({
+      channel,
+      waitingFor: () => (world.blocked ? waiting : undefined),
+      switchTo: async (ready) => void world.switches.push(ready.version),
+    });
+    return { service, world };
+  }
+
+  test("waits, says for whom, and switches by itself once they are in range", async () => {
+    const { service, world } = await blocked();
+    expect(await service.check()).toMatchObject({
+      latest: "0.14.0",
+      verified: true,
+      would_install: false,
+      reason: "contract_blocked",
+      workers: waiting.workers,
+      runs: [],
+    });
+    expect(service.health()).toMatchObject({ state: "blocked", available: "0.14.0", failed: [] });
+    expect(service.items()).toMatchObject([{ kind: "update_available", version: "0.14.0" }]);
+    expect(service.items()[0]?.reason).toContain("board on gpu-box (contract 1): update it");
+    // On request neither.
+    await expect(service.install()).rejects.toMatchObject({
+      code: "contract_blocked",
+      details: { workers: waiting.workers },
+    });
+    await service.reconsider();
+    expect(world.switches).toEqual([]);
+
+    // The request changed nothing about the channel wanting it.
+    world.blocked = false;
+    await service.reconsider();
+    await Bun.sleep(0);
+    expect(world.switches).toEqual(["0.14.0"]);
+    expect(service.items()).toEqual([]);
+  });
+
+  test("with the channel off a request that was blocked must be made again", async () => {
+    const { service, world } = await blocked("off");
+    await expect(service.install()).rejects.toMatchObject({ code: "contract_blocked" });
+    world.blocked = false;
+    await service.reconsider();
+    expect(world.switches).toEqual([]);
+    expect(service.result()).toMatchObject({ reason: "channel_off" });
+    expect(await service.install()).toEqual({ from: "0.13.0", to: "0.14.0" });
+  });
+});
+
+describe("the engine a switch started", () => {
+  const at = "2026-12-10T07:59:00.000Z";
+  const id = `0.13.0 0.14.0 ${at}`;
+
+  async function switched(more: object = {}): Promise<void> {
+    await mkdir(join(stateFile(), ".."), { recursive: true });
+    await writeFile(
+      stateFile(),
+      JSON.stringify({
+        failed: [{ version: "0.14.0", reason: "an earlier try", at, rolled_back: true }],
+        items: [
+          {
+            id: "update_failed:v0.14.0:x",
+            kind: "update_failed",
+            version: "0.14.0",
+            reason: "an earlier try",
+            since: at,
+            running: "0.13.0",
+          },
+        ],
+        previous: "0.13.0",
+        switch: { id, from: "0.13.0", to: "0.14.0", at, data_dir: "/data", head: null },
+        switching: id,
+        ...more,
+      }),
+    );
+  }
+
+  test("is on probation until it records that it is healthy; then the mark and item go", async () => {
+    await switched();
+    const service = await open({ version: "0.14.0" });
+    expect(service.probation()?.id).toBe(id);
+    expect(service.health()).toMatchObject({ state: "switching", previous: "0.13.0", last: null });
+    await service.healthy();
+    const state = JSON.parse(await readFile(stateFile(), "utf8"));
+    expect(state.switched).toBe(id);
+    expect(state.switching).toBeUndefined();
+    expect(service.probation()).toBeUndefined();
+    expect(service.health()).toMatchObject({
+      state: "idle",
+      failed: [],
+      last: { result: "updated", from: "0.13.0", to: "0.14.0", at: NOW.toISOString() },
+    });
+    expect(service.items().map((i) => i.kind)).toEqual(["update_done"]);
+  });
+
+  test("raises update_done for 24 h", async () => {
+    await switched();
+    let now = NOW;
+    const clocked = await open({ version: "0.14.0", now: () => now });
+    await clocked.healthy();
+    now = new Date(NOW.getTime() + 23 * 3_600_000);
+    expect(clocked.items()).toHaveLength(1);
+    now = new Date(NOW.getTime() + 25 * 3_600_000);
+    expect(clocked.items()).toEqual([]);
+  });
+
+  test("another version than the switch's isn't on probation", async () => {
+    await switched();
+    expect((await open({ version: "0.13.0" })).probation()).toBeUndefined();
+    expect((await open({ version: "0.15.0" })).probation()).toBeUndefined();
+  });
+});
+
+describe("failed marks", () => {
+  async function marked(rolled_back?: true): Promise<UpdateService> {
+    publish();
+    await mkdir(join(stateFile(), ".."), { recursive: true });
+    const mark = { version: "0.14.0", reason: "version: it printed nothing", at: NOW };
+    await writeFile(
+      stateFile(),
+      JSON.stringify({ failed: [{ ...mark, ...(rolled_back && { rolled_back }) }], items: [] }),
+    );
+    return open({ channel: "off" });
+  }
+
+  test("a refusal's goes once the binary verifies on request", async () => {
+    const service = await marked();
+    await service.prepareInstall();
+    expect(service.health().failed).toEqual([]);
+  });
+
+  test("a rollback's stays until the version runs", async () => {
+    const service = await marked(true);
+    await service.prepareInstall();
+    expect(service.health().failed).toEqual(["0.14.0"]);
+    await service.stop();
+    expect((await open({ version: "0.14.0" })).health().failed).toEqual([]);
+  });
+});
+
 describe("which engines switch by themselves", () => {
   const bin = "/home/me/.local/bin";
   const env = { [UPDATE_RULES_ENV]: "1" };
@@ -1285,7 +1442,6 @@ describe("which engines switch by themselves", () => {
       binDir: bin,
     });
     expect(old).toMatchObject({ ok: false });
-    // Nothing sets the rules until M13.4: the message says what works today.
     expect(old.ok ? "" : old.reason).toContain("To update by hand: download board-engine-");
     expect(old.ok ? "" : old.reason).toContain("board engine install --on <node> --bin <file>");
     expect(

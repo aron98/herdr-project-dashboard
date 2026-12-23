@@ -124,6 +124,11 @@ export class Dispatcher {
     await this.settled();
   }
 
+  /** Whether a pass, a move of a reviewed ticket or a task's delivery is under way (§4.6). */
+  get busy(): boolean {
+    return this.running !== undefined || this.settling.size > 0 || this.deliveries.size > 0;
+  }
+
   /** Asks for a pass; one under way is followed by one more. */
   poke(): void {
     if (this.stopped) return;

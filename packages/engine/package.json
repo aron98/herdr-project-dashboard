@@ -6,7 +6,8 @@
   "exports": {
     ".": "./index.ts",
     "./main": "./main.ts",
-    "./build": "./build.ts"
+    "./build": "./build.ts",
+    "./update/rules": "./update/rules.ts"
   },
   "dependencies": {
     "@herdr-board/core": "workspace:*",

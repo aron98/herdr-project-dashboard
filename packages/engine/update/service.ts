@@ -4,17 +4,17 @@
  * latest release's signed `SHA256SUMS`, and, when the release is newer and
  * the engine installs by itself, downloads its platform's binary to a
  * temporary file next to the running one, checks its SHA-256 and the
- * version it prints, and keeps it ready for the switch (M13.4). Everything
- * that goes wrong raises an inbox item and never touches the running
+ * version it prints, and begins the switch to it (`switch.ts`) unless a
+ * client of agent runs isn't ready for it (`contracts.ts`). Everything that
+ * goes wrong raises an inbox item and never touches the running
  * binary.
  *
  * What it remembers across restarts (the versions marked failed, its inbox
  * items and their dismissals) is in `~/.local/state/herdr-board/update.json`,
- * not the data folder: it is the node's, as the binary is. Keys it doesn't
- * know are kept, for the switch's records.
+ * not the data folder: it is the node's, as the binary is (`state.ts`).
  */
 import { realpathSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   CONFIG_DEFAULTS,
@@ -28,6 +28,7 @@ import {
   type UpdateHealth,
   type UpdateInboxKind,
 } from "@herdr-board/core";
+import { describeWaiting, type WaitingClients } from "./contracts.ts";
 import {
   abortable,
   DEFAULT_RELEASE_SOURCE,
@@ -49,6 +50,19 @@ import {
   type VerifiedRelease,
   verifyRelease,
 } from "./release.ts";
+import { UPDATE_RULES, UPDATE_RULES_ENV } from "./rules.ts";
+import {
+  readUpdateState,
+  type UpdateState as StateFile,
+  type StoredItem,
+  type SwitchRecord,
+  switchId,
+  unfinishedSwitch,
+  writeUpdateState,
+} from "./state.ts";
+
+export { UPDATE_RULES, UPDATE_RULES_ENV } from "./rules.ts";
+export { defaultUpdateStateFile } from "./state.ts";
 
 /** The engine first checks this long after it starts to listen (spec §4.6). */
 export const FIRST_CHECK_MS = 60_000;
@@ -58,6 +72,8 @@ export const FAILED_CHECKS_FOR_ITEM = 3;
 export const STALE_RELEASE_MS = 90 * 86_400_000;
 /** How long the new binary has to print its version (spec §4.6, Trust step 4). */
 export const VERSION_TRY_MS = 10_000;
+/** `update_done` and the pulse's note about it stay this long (spec §4.6). */
+export const UPDATE_DONE_MS = 86_400_000;
 /** A check, its download included, is given up after this long (spec §4.6). */
 export const CHECK_DEADLINE_MS = 30 * 60_000;
 /** The longest delay one timer takes; a longer one overflows and fires at once. */
@@ -86,9 +102,9 @@ function downloadVersion(name: string): string | undefined {
   return /^\.board-engine-(.+)\.download$/.exec(name)?.[1];
 }
 
-/** `~/.local/state/herdr-board/update.json`. */
-export function defaultUpdateStateFile(home: string): string {
-  return join(home, ".local", "state", "herdr-board", "update.json");
+/** Where the binary a switch replaces is kept (spec §4.6, Switching step 3). */
+export function previousPath(binDir: string): string {
+  return join(binDir, "board-engine.previous");
 }
 
 /** What the update is doing (`GET /v1/health`'s `update.state`, §13.3). */
@@ -99,6 +115,7 @@ export type UpdateReason =
   | "channel_off"
   | "marked_failed"
   | "cannot_switch"
+  | "contract_blocked"
   | "up_to_date"
   | "pre_release"
   | "stale_release"
@@ -118,6 +135,10 @@ export interface UpdateCheckResult {
   /** The reason in words, for a person. */
   message: string | null;
   checked_at: string | null;
+  /** With `contract_blocked`: the workers' clients to update first. */
+  workers?: WaitingClients["workers"];
+  /** With `contract_blocked`: the `omac` runs it waits for. */
+  runs?: WaitingClients["runs"];
 }
 
 /** Whether this engine may switch its binary by itself (spec §4.6, Which engines update themselves). */
@@ -127,7 +148,12 @@ export type SwitchAbility = { ok: true } | { ok: false; reason: string };
 export class UpdateRefusedError extends Error {
   override name = "UpdateRefusedError";
   constructor(
-    readonly code: "up_to_date" | "cannot_switch" | "update_refused" | "updating",
+    readonly code:
+      | "up_to_date"
+      | "cannot_switch"
+      | "contract_blocked"
+      | "update_refused"
+      | "updating",
     message: string,
     readonly details: Record<string, unknown> = {},
   ) {
@@ -151,33 +177,28 @@ export class UpdateStoppedError extends Error {
   }
 }
 
+/** Clients that a switch must wait for turned up as it was about to begin (spec §4.6). */
+export class ClientsWaitError extends Error {
+  override name = "ClientsWaitError";
+}
+
 /** A binary verified and waiting for the switch. */
 export interface ReadyBinary {
   version: string;
   path: string;
+  /** Its SHA-256, checked once more as the switch begins. */
+  sha256: string;
+  /** The contracts it serves. */
+  contract: number;
+  min_contract: number;
 }
 
-interface StoredItem {
-  id: string;
-  kind: UpdateInboxKind;
-  version: string | null;
-  reason: string;
-  since: string;
-  /** The version that ran when it was raised: a later one means an update succeeded. */
-  running?: string;
-  dismissed_at?: string;
-}
-
-interface FailedMark {
-  version: string;
-  reason: string;
-  at: string;
-}
-
-interface StateFile {
-  failed: FailedMark[];
-  items: StoredItem[];
-  [other: string]: unknown;
+/** What a switch asks and tells the service while it begins. */
+export interface SwitchContext {
+  /** `waiting` for a quiet moment (`update.state` `ready`), or `switching`. */
+  phase(phase: "waiting" | "switching"): void;
+  /** Throws a {@link ClientsWaitError} when a client now holds the switch back. */
+  recheck(): void;
 }
 
 export interface UpdateServiceOptions {
@@ -212,11 +233,16 @@ export interface UpdateServiceOptions {
   /** Logs what goes wrong; stderr by default. */
   log?: (message: string) => void;
   /**
-   * Switches to a verified binary (spec §4.6, Switching; M13.4). Without
-   * it, an install on request is refused with `cannot_switch` and the
-   * binary waits.
+   * Switches to a verified binary (spec §4.6, Switching): resolves once the
+   * start script runs, which then ends this engine. Without it, an install
+   * on request is refused with `cannot_switch` and the binary waits.
    */
-  switchTo?: (ready: ReadyBinary) => Promise<void>;
+  switchTo?: (ready: ReadyBinary, context: SwitchContext) => Promise<void>;
+  /**
+   * The clients of agent runs that a binary wouldn't serve (spec §4.6,
+   * Workers' `board` first), `undefined` when there are none. None by default.
+   */
+  waitingFor?: (ready: ReadyBinary) => WaitingClients | undefined;
 }
 
 /** The ids of `stale_release` items begin with this, then the signed version. */
@@ -259,6 +285,12 @@ export class UpdateService {
   private queue: Promise<unknown> = Promise.resolve();
   /** Writes of `update.json`, one after the other; never waits for the network. */
   private writes: Promise<unknown> = Promise.resolve();
+  /** The switch under way still waits for a quiet moment. */
+  private waitingQuiet = false;
+  /** The ready binary is blocked for a check that would install it by itself, not a request. */
+  private blockedByItself = false;
+  /** Begins a switch without a request, after the check that found it; for {@link stop}. */
+  private switchBegun: Promise<void> | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   /**
    * The interval being waited, and when it began (`performance.now()`);
@@ -355,6 +387,7 @@ export class UpdateService {
     this.checking?.abort(new UpdateStoppedError());
     await this.running?.catch(() => {});
     await this.queue.catch(() => {});
+    await this.switchBegun;
     await this.writes.catch(() => {});
   }
 
@@ -386,11 +419,11 @@ export class UpdateService {
     return {
       channel: this.channel(),
       can_switch: this.options.canSwitch.ok,
-      state: this.stateValue,
+      state: this.waitingQuiet ? "ready" : this.stateValue,
       available: this.available,
-      previous: null,
+      previous: this.file.previous ?? null,
       failed: this.file.failed.map((f) => f.version),
-      last: null,
+      last: this.file.last ?? null,
     };
   }
 
@@ -444,9 +477,12 @@ export class UpdateService {
    */
   check(): Promise<UpdateCheckResult> {
     if (this.running) return this.running;
-    const run = this.serial(async () =>
-      this.stateValue === "switching" ? this.result() : this.runCheck(false),
-    ).finally(() => {
+    const run = this.serial(async () => {
+      if (this.stateValue === "switching") return this.result();
+      const result = await this.runCheck(false);
+      if (result.would_install) this.switchByItself();
+      return result;
+    }).finally(() => {
       this.running = undefined;
     });
     this.running = run;
@@ -478,7 +514,12 @@ export class UpdateService {
       this.refuseWhileSwitching();
       const result = await this.runCheck(true);
       const ready =
-        this.ready && result.latest === this.ready.version ? { ...this.ready } : undefined;
+        this.ready &&
+        result.latest === this.ready.version &&
+        // Verified, but agents' clients would be left behind (§4.6).
+        result.reason !== "contract_blocked"
+          ? { ...this.ready }
+          : undefined;
       if (ready && begin) this.stateValue = "switching";
       return { result, ready };
     });
@@ -497,6 +538,13 @@ export class UpdateService {
         },
       );
     }
+    if (result.reason === "contract_blocked") {
+      throw new UpdateRefusedError("contract_blocked", result.message ?? "workers must update", {
+        latest: result.latest,
+        workers: result.workers ?? [],
+        runs: result.runs ?? [],
+      });
+    }
     if (result.reason === "check_failed") {
       throw new UpdateCheckFailedError(`the update check failed: ${result.message}`);
     }
@@ -514,8 +562,8 @@ export class UpdateService {
 
   /**
    * Installs the newest release on request (`POST /v1/engine/update`):
-   * verifies it as {@link prepareInstall} does and begins the switch.
-   * Resolves with the versions once the switch has begun.
+   * verifies it as {@link prepareInstall} does and begins the switch in the
+   * next quiet moment. Resolves with the versions once the switch has begun.
    */
   async install(): Promise<{ from: string; to: string }> {
     const { switchTo } = this.options;
@@ -528,13 +576,226 @@ export class UpdateService {
         { ready: ready.version },
       );
     }
-    try {
-      await switchTo(ready);
-    } catch (error) {
-      this.stateValue = this.ready ? "ready" : "idle";
-      throw error;
+    const problem = await this.beginSwitch(ready, false);
+    if (problem instanceof ClientsWaitError) {
+      throw new UpdateRefusedError("contract_blocked", problem.message, {
+        latest: ready.version,
+        workers: this.lastResult.workers ?? [],
+        runs: this.lastResult.runs ?? [],
+      });
+    }
+    if (problem instanceof UpdateStoppedError) throw problem;
+    if (problem !== undefined) {
+      throw new UpdateRefusedError("update_refused", problem.message, {
+        step: "switch",
+        latest: ready.version,
+      });
     }
     return { from: this.options.version, to: ready.version };
+  }
+
+  /** Begins the switch to the ready binary in the background; the state is `switching` at once. */
+  private switchByItself(): void {
+    const ready = this.ready;
+    if (!this.options.switchTo || !ready || this.stopped) return;
+    this.stateValue = "switching";
+    this.switchBegun = this.beginSwitch({ ...ready }, true).then(() => {
+      this.switchBegun = undefined;
+    });
+  }
+
+  /**
+   * Runs `switchTo` with the state at `switching`; resolves with why it
+   * didn't begin, having put the state back and recorded the refusal.
+   */
+  private async beginSwitch(ready: ReadyBinary, byItself: boolean): Promise<Error | undefined> {
+    try {
+      await this.options.switchTo?.(ready, {
+        phase: (phase) => {
+          const waiting = phase === "waiting";
+          if (this.waitingQuiet === waiting) return;
+          this.waitingQuiet = waiting;
+          this.options.onItemsChanged?.();
+        },
+        recheck: () => {
+          const waiting = this.options.waitingFor?.(ready);
+          if (waiting) throw new ClientsWaitError(describeWaiting(ready.version, ready, waiting));
+        },
+      });
+      return undefined;
+    } catch (thrown) {
+      const error = thrown instanceof Error ? thrown : new Error(String(thrown));
+      if (error instanceof ClientsWaitError) {
+        this.stateValue = "ready";
+        await this.checkClients(ready, byItself);
+      } else if (!(error instanceof UpdateStoppedError)) {
+        await this.switchFailed(ready.version, error.message);
+      }
+      return error;
+    } finally {
+      this.waitingQuiet = false;
+    }
+  }
+
+  /** Records that a switch is about to replace the binary (spec §4.6, step 2). Throws if it can't. */
+  async recordSwitch(record: Omit<SwitchRecord, "id">): Promise<void> {
+    const before = { ...this.file };
+    const id = switchId(record.from, record.to, record.at);
+    this.file.switch = { id, ...record };
+    this.file.switching = id;
+    this.file.previous = record.from;
+    delete this.file.switched;
+    try {
+      await this.writing(() => this.writeState());
+    } catch (error) {
+      this.file = before;
+      throw error;
+    }
+  }
+
+  /**
+   * A switch that didn't happen, this engine still running (its start script
+   * is missing or didn't do its work): the binary stays ready, and is tried
+   * again at the next check.
+   */
+  async switchFailed(version: string, reason: string): Promise<void> {
+    const at = this.now();
+    this.waitingQuiet = false;
+    this.stateValue = this.ready ? "ready" : "idle";
+    this.file.last = {
+      result: "refused",
+      from: this.options.version,
+      to: version,
+      at: at.toISOString(),
+      reason,
+    };
+    if (unfinishedSwitch(this.file)) {
+      delete this.file.switching;
+      // What was kept is this engine's own binary, moved back into place.
+      delete this.file.previous;
+    }
+    await this.keep();
+    await this.raise(
+      "update_failed",
+      `update_failed:v${version}:switch`,
+      version,
+      `the switch to v${version} didn't begin: ${reason}`,
+      at,
+    );
+    this.options.onItemsChanged?.();
+  }
+
+  /** The switch this engine was started by, while its probation lasts (spec §4.6). */
+  probation(): SwitchRecord | undefined {
+    const record = unfinishedSwitch(this.file);
+    return record?.to === this.options.version ? { ...record } : undefined;
+  }
+
+  /**
+   * Records that this engine is healthy, which the start script waits for:
+   * the switch is done, `update_done` is raised and the version's failed
+   * mark goes. Throws when `update.json` can't be written.
+   */
+  async healthy(): Promise<void> {
+    const record = this.probation();
+    if (!record) return;
+    const at = this.now().toISOString();
+    const { version } = this.options;
+    const before = { ...this.file };
+    this.file.last = { result: "updated", from: record.from, to: version, at, reason: null };
+    this.file.switched = record.id;
+    delete this.file.switching;
+    this.file.failed = this.file.failed.filter((f) => compareVersions(f.version, version) > 0);
+    this.file.items = [
+      ...this.file.items.filter((item) => !this.spent(item) && item.kind !== "update_done"),
+      {
+        id: `update_done:v${version}@${at}`,
+        kind: "update_done",
+        version,
+        reason: `the engine was updated from v${record.from} to v${version}`,
+        since: at,
+        running: version,
+      },
+    ];
+    try {
+      await this.writing(() => this.writeState());
+    } catch (error) {
+      this.file = before;
+      throw error;
+    }
+    this.stateValue = "idle";
+    this.options.onItemsChanged?.();
+  }
+
+  /**
+   * Looks again at the clients a blocked binary waits for (spec §4.6): after
+   * every node check and whenever a run ends. Once every one is in range it
+   * switches, if it was the channel that wanted it; one only asked for waits
+   * to be asked for again.
+   */
+  reconsider(): Promise<void> {
+    if (this.stateValue !== "blocked" || this.stopped) return Promise.resolve();
+    return this.serial(async () => {
+      const { ready } = this;
+      if (this.stateValue !== "blocked" || !ready || this.stopped) return;
+      const byItself = this.blockedByItself && this.channel() === "stable";
+      if (await this.checkClients(ready, this.blockedByItself)) return;
+      const { workers: _, runs: __, ...rest } = this.lastResult;
+      const failed = this.file.failed.find((f) => f.version === ready.version);
+      if (byItself) this.lastResult = { ...rest, would_install: true, reason: null, message: null };
+      else if (failed) {
+        const message = `v${ready.version} is marked failed: ${failed.reason}`;
+        this.lastResult = { ...rest, reason: "marked_failed", message };
+      } else {
+        const message = this.offMessage(ready.version);
+        this.lastResult = { ...rest, reason: "channel_off", message };
+      }
+      this.options.onItemsChanged?.();
+      if (byItself) this.switchByItself();
+    });
+  }
+
+  /**
+   * Whether clients of agent runs hold `ready` back: then the state is
+   * `blocked`, the last result names them and `update_available` is open
+   * with them; else that item goes, unless dismissed.
+   */
+  private async checkClients(ready: ReadyBinary, byItself: boolean): Promise<boolean> {
+    const waiting = this.options.waitingFor?.(ready);
+    const id = `update_available:v${ready.version}:clients`;
+    if (!waiting) {
+      if (this.stateValue === "blocked") this.stateValue = "ready";
+      const open = this.file.items.some((i) => i.id === id && i.dismissed_at === undefined);
+      if (open) {
+        this.file.items = this.file.items.filter((i) => i.id !== id);
+        await this.keep();
+        this.options.onItemsChanged?.();
+      }
+      return false;
+    }
+    const message = describeWaiting(ready.version, ready, waiting);
+    const changed = this.stateValue !== "blocked";
+    this.stateValue = "blocked";
+    // A request while it waits doesn't undo that the channel wants it.
+    this.blockedByItself = byItself || (!changed && this.blockedByItself);
+    this.lastResult = {
+      ...this.lastResult,
+      latest: ready.version,
+      verified: true,
+      would_install: false,
+      reason: "contract_blocked",
+      message,
+      ...waiting,
+    };
+    const item = this.file.items.find((i) => i.id === id);
+    if (!item) await this.raise("update_available", id, ready.version, message, this.now());
+    else if (item.reason !== message) {
+      item.reason = message;
+      await this.keep();
+      this.options.onItemsChanged?.();
+    }
+    if (changed) this.options.onItemsChanged?.();
+    return true;
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -724,12 +985,34 @@ export class UpdateService {
       if (!(await this.keepDownloaded(release, asset, signal))) {
         await this.download(release, asset, source, signal);
       }
+      await this.forgetRefusal(latest);
     } catch (error) {
       if (!(error instanceof ReleaseError)) throw error;
       await this.markFailed(latest, error, at);
       return { ...verified, would_install: false, reason: error.check, message: error.message };
     }
+    const ready = this.ready;
+    if (ready && (await this.checkClients(ready, !force))) {
+      return { ...this.lastResult, ...base };
+    }
     return { ...verified, would_install: true, reason: null, message: null };
+  }
+
+  /**
+   * A version whose binary verifies now: the mark of an earlier refusal
+   * goes, and its item (spec §4.6). A mark for a rollback stays until the
+   * version is installed.
+   */
+  private async forgetRefusal(version: string): Promise<void> {
+    const mark = this.file.failed.find((f) => f.version === version);
+    if (!mark || mark.rolled_back) return;
+    this.file.failed = this.file.failed.filter((f) => f !== mark);
+    const step = mark.reason.split(":")[0];
+    this.file.items = this.file.items.filter(
+      (item) => item.id !== `update_failed:v${version}:${step}`,
+    );
+    await this.keep();
+    this.options.onItemsChanged?.();
   }
 
   /** Fetches and verifies the latest release's `SHA256SUMS` and signature. */
@@ -766,7 +1049,8 @@ export class UpdateService {
     signal: AbortSignal,
   ): Promise<boolean> {
     const path = downloadPath(this.options.binDir, release.version);
-    const known = this.ready?.version === release.version;
+    const known = this.ready?.version === release.version ? this.ready : undefined;
+    let ready: ReadyBinary;
     let size: number;
     try {
       size = (await stat(path)).size;
@@ -777,9 +1061,12 @@ export class UpdateService {
     try {
       if (size > MAX_ASSET_BYTES) throw new Error(`${path} is too large`);
       checkAsset(release, asset, new Uint8Array(await readFile(path)));
-      if (!known) {
+      const sha256 = release.sums.get(asset) as string;
+      if (known?.sha256 === sha256) ready = known;
+      else {
         await chmod(path, 0o755);
-        await this.tryVersion(path, release.version, signal);
+        const range = await this.tryVersion(path, release.version, signal);
+        ready = { version: release.version, path, sha256, ...range };
       }
     } catch {
       signal.throwIfAborted();
@@ -787,8 +1074,9 @@ export class UpdateService {
       await rm(path, { force: true });
       return false;
     }
-    this.ready = { version: release.version, path };
-    this.stateValue = "ready";
+    this.ready = ready;
+    // Still blocked until the clients are looked at again.
+    if (this.stateValue !== "blocked") this.stateValue = "ready";
     return true;
   }
 
@@ -816,7 +1104,9 @@ export class UpdateService {
         await rm(join(this.options.binDir, name), { force: true });
         if (this.ready?.version === version) {
           this.ready = undefined;
-          if (this.stateValue === "ready") this.stateValue = "checking";
+          if (this.stateValue === "ready" || this.stateValue === "blocked") {
+            this.stateValue = "checking";
+          }
         }
       } catch (error) {
         this.log(`board-engine: can't delete the old download ${name}: ${String(error)}`);
@@ -837,6 +1127,7 @@ export class UpdateService {
     const path = downloadPath(this.options.binDir, release.version);
     this.stateValue = "downloading";
     await mkdir(this.options.binDir, { recursive: true });
+    let range: { contract: number; min_contract: number };
     try {
       const found = await fetchToFile(
         this.fetcher,
@@ -855,17 +1146,25 @@ export class UpdateService {
       }
       await chmod(path, 0o755);
       checkAsset(release, asset, new Uint8Array(await readFile(path)));
-      await this.tryVersion(path, release.version, signal);
+      range = await this.tryVersion(path, release.version, signal);
     } catch (error) {
       await rm(path, { force: true });
       throw error;
     }
-    this.ready = { version: release.version, path };
+    const sha256 = release.sums.get(asset) as string;
+    this.ready = { version: release.version, path, sha256, ...range };
     this.stateValue = "ready";
   }
 
-  /** Runs the downloaded binary with `--version` (spec §4.6, Trust step 4). */
-  private async tryVersion(path: string, version: string, signal: AbortSignal): Promise<void> {
+  /**
+   * Runs the downloaded binary with `--version` (spec §4.6, Trust step 4);
+   * resolves with the contracts it serves.
+   */
+  private async tryVersion(
+    path: string,
+    version: string,
+    signal: AbortSignal,
+  ): Promise<{ contract: number; min_contract: number }> {
     let printed: string;
     try {
       printed = await abortable((this.options.runVersion ?? runVersion)(path, signal), signal);
@@ -886,6 +1185,7 @@ export class UpdateService {
           `not "${version} contract <min>-<contract> data-format <n>"`,
       );
     }
+    return { contract: parsed.contract, min_contract: parsed.min_contract };
   }
 
   private async checkFailed(error: unknown, at: Date): Promise<UpdateCheckResult> {
@@ -1044,12 +1344,15 @@ export class UpdateService {
    * Whether an item still holds (spec §4.6). One about a newer release goes
    * once an engine of that version or newer runs; an `update_failed` without
    * a version, or for a frozen source, once a later update succeeded, so a
-   * newer engine runs than the one that raised it.
+   * newer engine runs than the one that raised it; `update_done` after 24 h.
    */
   private holds(item: StoredItem): boolean {
     const current = this.options.version;
+    if (item.kind === "update_done") {
+      return this.now().getTime() - Date.parse(item.since) < UPDATE_DONE_MS;
+    }
     if (item.version !== null && !item.id.startsWith(STALE_ID)) {
-      return item.kind === "update_done" || compareVersions(item.version, current) > 0;
+      return compareVersions(item.version, current) > 0;
     }
     return item.running === undefined || compareVersions(current, item.running) <= 0;
   }
@@ -1073,31 +1376,28 @@ export class UpdateService {
   }
 
   private async load(): Promise<void> {
-    let text: string;
-    try {
-      text = await readFile(this.options.stateFile, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        this.log(`board-engine: can't read ${this.options.stateFile}: ${String(error)}`);
-      }
+    this.file = await readUpdateState(this.options.stateFile, this.log);
+    const before = JSON.stringify(this.file);
+    const { version } = this.options;
+    const record = unfinishedSwitch(this.file);
+    if (this.probation()) {
+      // Nothing is checked, and nothing dropped, until this engine is healthy.
+      this.stateValue = "switching";
       return;
     }
-    try {
-      const parsed = JSON.parse(text) as Partial<StateFile>;
-      this.file = {
-        ...parsed,
-        failed: Array.isArray(parsed.failed) ? parsed.failed.filter(isFailedMark) : [],
-        items: Array.isArray(parsed.items) ? parsed.items.filter(isStoredItem) : [],
-      };
-    } catch (error) {
-      this.log(
-        `board-engine: ${this.options.stateFile} is not valid JSON, starting afresh: ${error}`,
+    // A version put there by hand meanwhile: neither side of the switch.
+    if (record && record.from !== version) delete this.file.switching;
+    if (this.file.previous !== undefined) {
+      const kept = await stat(previousPath(this.options.binDir)).then(
+        () => true,
+        () => false,
       );
-      return;
+      if (!kept) delete this.file.previous;
     }
-    const before = this.file.items.length;
+    // Installed by now, however it got there (spec §4.6).
+    this.file.failed = this.file.failed.filter((f) => compareVersions(f.version, version) > 0);
     this.file.items = this.file.items.filter((item) => !this.spent(item));
-    if (this.file.items.length !== before) await this.keep();
+    if (JSON.stringify(this.file) !== before) await this.keep();
   }
 
   /**
@@ -1114,11 +1414,7 @@ export class UpdateService {
 
   /** Writes `update.json`; only inside {@link writing}. */
   private async writeState(): Promise<void> {
-    const path = this.options.stateFile;
-    await mkdir(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(this.file, null, 2)}\n`, { mode: 0o600 });
-    await rename(temporary, path);
+    await writeUpdateState(this.options.stateFile, this.file);
   }
 }
 
@@ -1134,30 +1430,6 @@ export function isRelease(version: string): boolean {
  */
 export function isReleaseBuild(version: string): boolean {
   return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version) && version !== "0.0.0";
-}
-
-function isFailedMark(value: unknown): value is FailedMark {
-  const v = value as FailedMark;
-  return (
-    typeof v === "object" &&
-    v !== null &&
-    typeof v.version === "string" &&
-    typeof v.reason === "string" &&
-    typeof v.at === "string"
-  );
-}
-
-function isStoredItem(value: unknown): value is StoredItem {
-  const v = value as StoredItem;
-  return (
-    typeof v === "object" &&
-    v !== null &&
-    typeof v.id === "string" &&
-    (v.kind === "update_available" || v.kind === "update_failed" || v.kind === "update_done") &&
-    (v.version === null || typeof v.version === "string") &&
-    typeof v.reason === "string" &&
-    typeof v.since === "string"
-  );
 }
 
 /**
@@ -1191,11 +1463,6 @@ export async function runVersion(path: string, signal?: AbortSignal): Promise<st
   }
   return stdout;
 }
-
-/** The variable the start script names the update rules it follows in (spec §4.6). */
-export const UPDATE_RULES_ENV = "BOARD_ENGINE_UPDATE_RULES";
-/** The update rules this engine follows; a start script naming fewer predates them. */
-export const UPDATE_RULES = 1;
 
 /**
  * `path` with its folder's symlinks resolved, as `process.execPath` has them.
@@ -1233,9 +1500,10 @@ export function switchAbility(options: {
     return {
       ok: false,
       reason:
-        "this engine can't switch binaries by itself yet. To update by hand: download " +
-        `${engineAsset(enginePlatform())} from the release, check it (docs/release-signing.md) and run ` +
-        "board engine install --on <node> --bin <file>",
+        "this engine wasn't started by a start script that can switch binaries. To update by hand: " +
+        `download ${engineAsset(enginePlatform())} from the release, check it ` +
+        "(docs/release-signing.md) and run board engine install --on <node> --bin <file>, which " +
+        "also writes the start script that lets the engine update itself",
     };
   }
   const installed = join(options.binDir, "board-engine");

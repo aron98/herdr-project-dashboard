@@ -683,6 +683,11 @@ export class PullRequestFollower {
     await this.settled();
   }
 
+  /** Whether a pass or a poll is under way: it may be merging (§4.6). */
+  get busy(): boolean {
+    return this.running !== undefined || this.polling !== undefined;
+  }
+
   /** Resolves once the pass and poll under way are done; for tests. */
   async settled(): Promise<void> {
     while (this.running !== undefined || this.polling !== undefined) {
