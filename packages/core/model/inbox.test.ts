@@ -75,6 +75,7 @@ describe("inbox", () => {
         "agent_blocked",
         "agent_stopped",
         "due",
+        "elevation",
         "human_review",
         "pr_blocked",
         "pr_closed",

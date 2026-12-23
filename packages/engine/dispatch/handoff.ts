@@ -8,13 +8,15 @@
  * ({@link pendingHandoffs}, {@link startHandoff}): a run of the same kind
  * for the same ticket, on the same node, with the same profile, routed again
  * (the marked account is skipped), in the same worktree, with a hand-off
- * note. While no account fits, the hand-off waits.
+ * note, keeping the sets the person approved for the run (§7.12). While no
+ * account fits, the hand-off waits.
  */
 import {
   type AccountMark,
   accountPool,
   type DetectedLimit,
   detectLimit,
+  handoffElevation,
   isRunInProgress,
   LIMIT_READ_LINES,
   latestDecision,
@@ -22,8 +24,10 @@ import {
   latestImplementationRun,
   latestReview,
   type Project,
+  permissionWait,
   RATE_LIMIT_MS,
   type Run,
+  type RunElevation,
   resolveProfile,
   reviewProfile,
   reworkNeeded,
@@ -36,6 +40,7 @@ import type { Store } from "../store/store.ts";
 import { effectiveSettings } from "../views/settings.ts";
 import { type AccountRouting, routeRun } from "./accounts.ts";
 import { killAgent } from "./actions.ts";
+import { refusalOf } from "./elevation.ts";
 import { capacityFor } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
 import { reviewSince, startReviewRun } from "./review.ts";
@@ -164,6 +169,8 @@ export function waitsForHandoff(
   by?: Pick<Run, "id">,
 ): boolean {
   if (run.state !== "stopped" || run.limit === undefined) return false;
+  // Refused for its sets (§7.12): the run is the person's to restart or cancel.
+  if (run.handoff_refused !== undefined) return false;
   if (run.handed_off_to !== undefined && run.handed_off_to !== by?.id) return false;
   const others = store.runs().filter((r) => r.id !== by?.id);
   // A run that took over is written before the link back to it: if the engine
@@ -223,7 +230,12 @@ export type HandoffOutcome =
   /** It can't start now for another reason (its node, the limits), or ever: the dispatcher reports why. */
   | { held: string }
   /** The person dropped it since it was listed (§7.11): nothing was recorded or started. */
-  | { dropped: true };
+  | { dropped: true }
+  /**
+   * Its elevated sets can't be granted any more (§7.12): recorded on the
+   * stopped run, whose `agent_stopped` item shows, and never tried again.
+   */
+  | { refused: string };
 
 /**
  * The marks a hand-off is routed with (§7.11): the accounts' own, and one for
@@ -283,6 +295,22 @@ export async function startHandoff(
   // stays in the inbox with its reset, also when it couldn't start anyway.
   const ticket = from.ticket === null ? null : (store.ticket(project.slug, from.ticket) ?? null);
   if (from.kind !== "plan" && ticket === null) return { held: `${from.ticket} no longer exists` };
+  // The run's elevated sets go on with its work, never dropped silently (§7.12).
+  let elevation: RunElevation | undefined;
+  if (from.kind === "implement") {
+    const asking = ticket as Ticket;
+    const grant = store.grants.get(project.slug, asking.key);
+    elevation = handoffElevation(from, grant, asking, store.global, project);
+    const refusal = refusalOf(store, project, elevation?.sets ?? [], from.profile);
+    if (refusal !== undefined) {
+      await store.grants.set(project.slug, asking.key, undefined);
+      await store.updateRun(from.id, (run) => ({ ...run, handoff_refused: refusal.message }));
+      return { refused: refusal.message };
+    }
+    // Another set asked for since: the elevation item asks for it.
+    const wait = permissionWait(asking, store.global, project, elevation?.sets);
+    if (wait !== undefined) return { held: wait };
+  }
   const resolved = resolveProfile(from.profile, store.global, project);
   let routing: AccountRouting | undefined;
   let unroutable: string | undefined;
@@ -315,6 +343,7 @@ export async function startHandoff(
           profile: from.profile,
           ...routed,
           handoff: from,
+          ...(elevation !== undefined ? { elevation } : {}),
         }),
       };
     case "review":

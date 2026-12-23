@@ -5,6 +5,7 @@ import {
   confirmationText,
   fieldGroups,
   nodeFields,
+  permissionFields,
   profileFields,
   sourceOf,
   sourceText,
@@ -23,6 +24,9 @@ describe("the forms from the schema", () => {
       "agents.<name>.sandbox",
     );
     expect(nodeFields(SETTINGS, "global").map((f) => f.setting)).toContain("nodes.<name>.roles");
+    expect(permissionFields(SETTINGS).map((f) => f.setting)).toContain(
+      "permissions.<name>.network",
+    );
   });
 
   test("a project's settings, with [integrate], [review] and its clones", () => {
@@ -117,5 +121,24 @@ describe("writeRefusal", () => {
   test("what an elevated setting allows", () => {
     expect(confirmationText("allow_public_bind")).toContain("beyond the private network");
     expect(confirmationText("agents.yolo.sandbox")).toContain("profile yolo");
+    expect(
+      confirmationText(
+        "permissions.mail",
+        { network: ["mail.example.com"], secrets: ["MAIL"], git_push: true },
+        ["dash", "gateway"],
+      ),
+    ).toBe(
+      "The permission set mail adds network: mail.example.com; secrets: MAIL; pushes to the project's remote. Pre-approved by: dash and gateway, whose tickets get it without sign-off.",
+    );
+    expect(confirmationText("permissions.mail", undefined, [])).toBe(
+      "The permission set mail is removed: no ticket can ask for it any more.",
+    );
+    expect(confirmationText("permissions.default", { read: ["/opt/x"] })).toContain(
+      "Every implementation run gets it.",
+    );
+    expect(confirmationText("permissions.approved", ["mail"])).toBe(
+      "This project's tickets get mail without sign-off, whoever asks, agents included.",
+    );
+    expect(confirmationText("permissions.approved", undefined)).toContain("needs your sign-off");
   });
 });

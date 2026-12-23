@@ -239,6 +239,21 @@ describe("inbox kinds", () => {
     expect(items).toEqual([]);
   });
 
+  test("agent_stopped: a run whose hand-off was refused is the person's (§7.12)", () => {
+    const ended = "2026-11-30T11:00:00Z";
+    const limit = { account: "company", reason: "session" as const, until: "2026-12-01T15:00:00Z" };
+    const handoff_refused = "needs sandboxed profiles: reviewer (review) runs without one";
+    const items = inbox([
+      project({
+        tickets: [ticket("DASH-1", "in_progress")],
+        runs: [run("r1", "DASH-1", { state: "stopped", ended_at: ended, limit, handoff_refused })],
+      }),
+    ]);
+    expect(items.map((i) => [i.kind, i.reason])).toEqual([
+      ["agent_stopped", `its hand-off can't start: ${handoff_refused}`],
+    ]);
+  });
+
   test("accounts_exhausted: one item for the pool, with the earliest reset and what waits (§11)", () => {
     const waits = [
       {
@@ -277,6 +292,65 @@ describe("inbox kinds", () => {
       },
     ]);
     expect(inbox([project()], { accountWaits: [] })).toEqual([]);
+  });
+
+  test("elevation: as the engine finds it, after the ticket's node notice (§7.12)", () => {
+    const since = "2026-11-30T09:00:00Z";
+    const elevations = [{ ticket: "DASH-1", sets: ["mail", "push"], since, subject: "r1" }];
+    const tickets = [ticket("DASH-1", "refined")];
+    expect(inbox([project({ tickets, elevations })])).toEqual([
+      {
+        id: "elevation:dash/r1",
+        kind: "elevation",
+        project: "dash",
+        ticket: "DASH-1",
+        reason: "asks for mail and push",
+        since,
+        rank: 85,
+      },
+    ]);
+  });
+
+  test("elevation: held back by a node notice, but not one a restart waits for", () => {
+    const since = "2026-11-30T09:00:00Z";
+    const status = "in_progress";
+    const notices = [
+      {
+        kind: "agent_stopped",
+        project: "dash",
+        ticket: "DASH-1",
+        status,
+        reason: "needs gpu",
+        since,
+      },
+    ] as const;
+    const of = (restart: boolean) => {
+      const elevations = [{ ticket: "DASH-1", sets: ["gpu"], since, subject: "r1", restart }];
+      const tickets = [ticket("DASH-1", status)];
+      return kinds(inbox([project({ tickets, elevations })], { notices: [...notices] }));
+    };
+    expect(of(false)).toEqual(["agent_stopped DASH-1"]);
+    expect(of(true).sort()).toEqual(["agent_stopped DASH-1", "elevation DASH-1"]);
+  });
+
+  test("agent_stopped: not for a run that ended to ask for sets, until they are refused", () => {
+    const asked = run("r1", "DASH-1", {
+      state: "stopped",
+      ended_at: "2026-11-30T11:00:00Z",
+      elevation_requested: { sets: ["mail"], reason: "Mail" },
+    });
+    const of = (permissions?: string[]) =>
+      kinds(
+        inbox([
+          project({
+            tickets: [ticket("DASH-1", "in_progress", permissions ? { permissions } : {})],
+            runs: [asked],
+            permissionSets: ["mail"],
+          }),
+        ]),
+      );
+    expect(of(["mail"])).toEqual([]);
+    expect(of()).toEqual(["agent_stopped DASH-1"]);
   });
 
   test("a run's item names the run's kind (§7.8)", () => {

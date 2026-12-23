@@ -10,16 +10,17 @@ import {
   combineRequirements,
   DEFAULT_PERMISSION_SET,
   deriveInbox,
+  latestReview,
   missingCapabilities,
   type NodeChoice,
   noticeItemId,
   type Project,
   permissionRequests,
   permissionSet,
-  permissionWait,
   type ReadyTicket,
   type Run,
   type RunKind,
+  readiness,
   readyTickets,
   resolveProfile,
   runCapacity,
@@ -32,6 +33,7 @@ import type { Store } from "../store/store.ts";
 import { inboxInput } from "../views/inbox.ts";
 import { effectiveSettings } from "../views/settings.ts";
 import { accountWait, noteUnroutable, type RoutingNotes } from "./accounts.ts";
+import { signOffWait, waitingRequests } from "./elevation.ts";
 import { DEFAULT_IMPLEMENTER, dispatchProfile } from "./start.ts";
 
 /** The reason of the inbox item for a ticket whose node can't be reached (§7.3). */
@@ -447,6 +449,7 @@ export async function planDispatch(
   } catch {
     // An invalid runtime/inbox.json; raising a notice below reports it.
   }
+  await raiseBeforeSignOff(store, project, options);
   const projectFull = capacityFor(store, topology, project, "implement", undefined);
   if (projectFull !== true) return { next: undefined, skipped, full: projectFull };
   const settings = effectiveSettings(store, project);
@@ -459,7 +462,7 @@ export async function planDispatch(
       now,
       maxRounds: settings.maxRounds,
       humanReview: settings.humanReview,
-      permissionWait: (ticket) => permissionWait(ticket, store.global, project),
+      permissionWait: (ticket) => signOffWait(store, project, ticket),
       reviewOf: (key) =>
         reviews
           .filter((r) => r.ticket === key)
@@ -520,6 +523,41 @@ export async function planDispatch(
     return { next: { ...candidate, node: placement.node }, skipped, full: undefined };
   }
   return { next: undefined, skipped, full: undefined };
+}
+
+/**
+ * Raises the node notice (§7.3) of each ticket that would be ready but for
+ * its sets' sign-off and that no node can take, so it waits for a node
+ * before the person is asked (§7.12).
+ */
+async function raiseBeforeSignOff(
+  store: Store,
+  project: Project,
+  options: PlanOptions,
+): Promise<void> {
+  const tickets = store.tickets(project.slug);
+  const waiting = tickets.filter((t) => waitingRequests(store, project, t).length > 0);
+  if (waiting.length === 0) return;
+  const settings = effectiveSettings(store, project);
+  const runs = store.runs().filter((r) => r.project === project.slug);
+  const reviews = store.reviews(project.slug);
+  for (const ticket of waiting) {
+    const ready = readiness(ticket, tickets, runs, {
+      workflow: project.workflow,
+      now: options.now,
+      maxRounds: settings.maxRounds,
+      humanReview: settings.humanReview,
+      reviewOf: (key) => latestReview(reviews, key) ?? null,
+    });
+    if (!ready.ready) continue;
+    const placement = placeTicket(options.topology, store, project, ticket, options.reachability);
+    if (placement.ok || placement.unchecked) continue;
+    try {
+      await raiseNodeUnreachable(store, project, ticket, options.now, placement.reason);
+    } catch {
+      // An invalid runtime/inbox.json: the ticket waits all the same.
+    }
+  }
 }
 
 /**

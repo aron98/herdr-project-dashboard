@@ -8,19 +8,24 @@
  * the person's comment and the fix request (§7.5, §7.7).
  */
 import {
+  awaitsElevation,
   isRunInProgress,
   latestDecision,
   latestFixRequest,
   latestReview,
+  latestRun,
   type Project,
   type Run,
+  requestableSets,
   resolveProfile,
   reworkNeeded,
+  type Ticket,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
 import { effectiveSettings } from "../views/settings.ts";
 import { requireAccount } from "./accounts.ts";
 import { killAgent } from "./actions.ts";
+import { SignOffError, signOffWait } from "./elevation.ts";
 import { capacityFor, type DispatchCandidate } from "./placement.ts";
 import { type ReviewPlanOptions, runNode, waitsForAccount } from "./review.ts";
 import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
@@ -38,7 +43,8 @@ export interface ReworkCandidate extends DispatchCandidate {
 
 /**
  * The project's next rework run (§8.3, §8.4): the first ticket, in key order, that
- * needs one ({@link reworkNeeded}) and has no other run under way, whose
+ * needs one ({@link reworkNeeded}, or a run that ended to ask for more
+ * sets, §7.12) and has no other run under way, whose
  * node (its latest implementation run's, §7.3 without one) is a reachable
  * worker with room (§7.4). An implementation agent resting after its
  * submission doesn't count: the rework run replaces it.
@@ -58,11 +64,12 @@ export function planRework(
     const latest = latestReview(reviews, ticket.key);
     const decision = latestDecision(decisions, ticket.key);
     const fix = latestFixRequest(fixes, ticket.key);
-    if (!reworkNeeded(ticket, project.workflow, runs, latest, settings.maxRounds, decision, fix)) {
+    if (
+      !reworkNeeded(ticket, project.workflow, runs, latest, settings.maxRounds, decision, fix) &&
+      !continuesRequest(store, project, ticket, runs)
+    ) {
       continue;
     }
-    // TODO(M16.3): wait while permissionWait(ticket, …) holds, as a new run
-    // does: a rework run never drops a set that needs sign-off (§7.12).
     const own = runs.filter((r) => r.ticket === ticket.key && isRunInProgress(r));
     const replaced = own.filter((r) => r.kind === "implement" && r.submitted_at !== undefined);
     // Another run under way (one not yet submitted, or one still starting) waits.
@@ -77,6 +84,8 @@ export function planRework(
     const ids = new Set(replaced.map((r) => r.id));
     const node = runNode(store, project, ticket, options, "implement", ids);
     if (!node) continue;
+    // Its node can take it: only now the person is asked for its sets (§7.12).
+    if (signOffWait(store, project, ticket) !== undefined) continue;
     if (capacityFor(store, topology, project, "implement", undefined, ids) !== true) continue;
     if (capacityFor(store, topology, project, "implement", node.name, ids) !== true) continue;
     const profile = implementation?.profile ?? dispatchProfile(project.workflow, ticket.status);
@@ -93,12 +102,32 @@ export function planRework(
 }
 
 /**
+ * Whether the ticket's latest run ended to ask for more sets (§7.12), so a
+ * new run continues it as a rework run would: same profile, node and
+ * worktree. It starts once the ticket's sets allow it, without another
+ * sign-off when all it lacked was pre-approved.
+ */
+function continuesRequest(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  runs: readonly Run[],
+): boolean {
+  const latest = latestRun(runs.filter((r) => r.ticket === ticket.key));
+  const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+  return (
+    latest !== undefined && awaitsElevation(latest, ticket, category, requestableSets(store.global))
+  );
+}
+
+/**
  * Starts a rework run (§8.3): routes it to an account (§7.11), ends the
  * implementation agents still resting in the worktree (as `submitted`), then
  * starts a run as for a restart (§7.8): the ticket is already in its
  * `active` state and doesn't move. When no account fits any more (one was
  * marked since the plan), {@link requireAccount} throws before anything is
- * ended, so the replaced runs stay as they were.
+ * ended, so the replaced runs stay as they were; so does a set asked for
+ * since that needs sign-off (a {@link SignOffError}).
  */
 export async function startReworkRun(
   options: StartRunOptions,
@@ -106,6 +135,9 @@ export async function startReworkRun(
   candidate: ReworkCandidate,
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
+  const current = store.ticket(project.slug, candidate.ticket.key) ?? candidate.ticket;
+  const wait = signOffWait(store, project, current);
+  if (wait !== undefined) throw new SignOffError(wait);
   const resolved = resolveProfile(candidate.profile, store.global, project);
   const routing =
     resolved &&

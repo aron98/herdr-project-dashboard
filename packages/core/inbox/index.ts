@@ -14,6 +14,7 @@
  * | `agent_stopped` | a `stopped` or `failed` run, or a notice ("node unreachable", §7.3) | see below |
  * | `due` | a ticket with `due` within `due_warning` (§10) | it isn't done or cancelled |
  * | `draft` | a draft (§9.1) | it is accepted or discarded |
+ * | `elevation` | a ticket whose next run, or the person's restart of its run, waits only for sets that need sign-off (§7.12), as the engine finds it | it waits for them |
  * | `state_removed`, `integration_failed`, `auto_done`, `pr_closed`, `pr_blocked`, `pr_failed`, `pr_merged` | a notice | the ticket has stayed in the notice's state since it was raised |
  * | `sync_conflict` | a linked ticket with fields that wait (§14.5) | one still waits |
  * | `sync_failed` | a notice, of the project | the engine drops it: the sync works again |
@@ -23,7 +24,7 @@
  *
  * A run that stopped at a usage limit (it records its `limit`, §7.11)
  * raises no `agent_stopped`: its hand-off, or the `accounts_exhausted` item
- * while that waits, stands for it.
+ * while that waits, stands for it, unless the hand-off was refused (§7.12).
  *
  * A stopped or failed run of a ticket stays in the inbox while it is the
  * ticket's latest run and the ticket is still in an `active` or `review`
@@ -58,10 +59,12 @@ import type { Review } from "../model/review.ts";
 import type { Run } from "../model/run.ts";
 import type { Ticket } from "../model/ticket.ts";
 import type { State, StateCategory, Workflow } from "../model/workflow.ts";
+import { awaitsElevation } from "../permissions/elevation.ts";
+import { setList } from "../permissions/views.ts";
 
 /** The ticket fields the inbox reads; a full `Ticket` fits. */
 export type InboxTicket = Pick<Ticket, "key" | "status" | "created" | "updated"> &
-  Partial<Pick<Ticket, "depends_on" | "due">> & {
+  Partial<Pick<Ticket, "depends_on" | "due" | "permissions" | "agent">> & {
     /**
      * When the ticket entered its current state, from its history. When left
      * out, `updated` stands in: any later change then counts as leaving the
@@ -83,7 +86,19 @@ export interface InboxTicketSync {
 
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
-  Partial<Pick<Run, "error" | "limit">>;
+  Partial<Pick<Run, "error" | "limit" | "handoff_refused" | "elevation_requested">>;
+
+/** A ticket whose next run waits for the person's sign-off (§7.12). */
+export interface InboxElevation {
+  ticket: string;
+  /** The sets that need it. */
+  sets: readonly string[];
+  since: string;
+  /** What the item's id names: the run it follows, so each time is its own item, else the ticket. */
+  subject: string;
+  /** Only the person's restart waits for it (§7.8): that needs no other node, so a node notice doesn't hold it back. */
+  restart?: boolean;
+}
 
 /** The review fields the inbox reads; a full `Review` fits. */
 export type InboxReview = Pick<Review, "ticket" | "round" | "verdict" | "submitted">;
@@ -102,6 +117,10 @@ export interface InboxProject {
   /** Review rounds; only each ticket's latest round matters. */
   reviews?: readonly InboxReview[] | undefined;
   drafts?: readonly InboxDraft[] | undefined;
+  /** The tickets that wait for the person's sign-off of their sets (§7.12). */
+  elevations?: readonly InboxElevation[] | undefined;
+  /** The permission sets the config defines, which a ticket may ask for (§7.12). */
+  permissionSets?: readonly string[] | undefined;
   /** `[review] max_rounds` (§8.3). */
   maxRounds: number;
   /** `due_warning`, such as `2d` (§10). */
@@ -418,11 +437,14 @@ function projectCandidates(
       );
     } else if (run.state === "stopped" || run.state === "failed") {
       // Its hand-off, or the accounts_exhausted item while that waits, stands for it (§7.11).
-      if (run.limit !== undefined) continue;
+      if (run.limit !== undefined && run.handoff_refused === undefined) continue;
       if (ticket) {
         if (latestRun.get(ticket.key) !== run) continue;
         const c = category(ticket);
         if (c !== "active" && c !== "review") continue;
+        // It ended to ask for more sets: the `elevation` item, or the run
+        // that continues it, stands for it (§7.12).
+        if (awaitsElevation(run, ticket, c, project.permissionSets ?? [])) continue;
       } else if (Date.parse(run.started_at) < latestPlan) {
         // A later planning run started: this one was restarted or replaced.
         continue;
@@ -440,11 +462,28 @@ function projectCandidates(
               ? run.error
                 ? `the run failed: ${run.error}`
                 : "the run failed"
-              : "the run stopped without submitting",
+              : run.handoff_refused !== undefined
+                ? `its hand-off can't start: ${run.handoff_refused}`
+                : "the run stopped without submitting",
         },
         run.ended_at ?? run.started_at,
       );
     }
+  }
+
+  // Elevations (§7.12). A ticket no node can take waits for that first (§7.3).
+  const nodeWaits = new Set(notices.filter((n) => n.kind === "agent_stopped").map((n) => n.ticket));
+  for (const { ticket, sets, since, subject, restart } of project.elevations ?? []) {
+    if (nodeWaits.has(ticket) && !restart) continue;
+    add(
+      {
+        id: itemId("elevation", project.slug, subject),
+        kind: "elevation",
+        ticket,
+        reason: `asks for ${setList(sets)}`,
+      },
+      since,
+    );
   }
 
   // Drafts (§9.1).

@@ -12,13 +12,15 @@ import {
   isRunInProgress,
   latestDecision,
   latestFixRequest,
+  latestImplementationRun,
   latestReview,
   type Project,
   type PromptContext,
   pendingFix,
-  permissionWait,
+  permissionSetViews,
   type ResolvedProfile,
   type Run,
+  type RunElevation,
   type RunPermissions,
   requestedChanges,
   resolveProfile,
@@ -47,6 +49,7 @@ import {
 import { killAgent } from "./actions.ts";
 import { briefFor } from "./brief.ts";
 import { prepareCheckout } from "./checkout.ts";
+import { SignOffError, type TakenElevation, takeElevation } from "./elevation.ts";
 import type { DispatchCandidate } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
 import { type DeliverOptions, deliverTask } from "./task.ts";
@@ -343,11 +346,17 @@ export async function startRun(
      * run records it, and its task and `.board/ticket.md` carry the note.
      */
     handoff?: Run;
+    /**
+     * What the run is elevated to, when it continues another's work (the
+     * person's restart, §7.8, or a hand-off, §7.11); the ticket's grant by default (§7.12).
+     */
+    elevation?: RunElevation;
   },
 ): Promise<StartRunResult> {
   const { store, runtime, now } = options;
   const { ticket, to, node, handoff } = candidate;
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
+  const asking = store.ticket(project.slug, ticket.key) ?? ticket;
   const resolved = resolveProfile(profileName, store.global, project);
   const routing =
     candidate.routing ??
@@ -361,6 +370,12 @@ export async function startRun(
       }));
   const credential = newCredential(resolved?.sandbox);
   const sandbox = resolved?.sandbox;
+  // A ticket that doesn't move takes its elevation before anything is
+  // recorded: a run cancelled for a missing sign-off would count as the
+  // rework done. One that moves takes it as it moves.
+  let taken: TakenElevation | undefined = options.restart
+    ? takeElevation(store, project, asking, profileName, candidate.elevation)
+    : undefined;
   let run: Run = await store.writeRun(
     {
       id: newRunId(store),
@@ -380,9 +395,10 @@ export async function startRun(
       // Its sets as the ticket asks for them now; they never change while it runs (§7.12).
       permissions: grantedPermissions(
         "implement",
-        store.ticket(project.slug, ticket.key) ?? ticket,
+        asking,
         project,
         setsEnforced(sandbox),
+        taken?.elevation,
       ),
     },
     storedCredential(credential),
@@ -413,15 +429,22 @@ export async function startRun(
             // Readiness saw the ticket as it was planned: a set asked for since
             // that needs sign-off (or is unknown) makes the run wait, never start
             // without it (§7.1 rule 5, §7.12).
-            const wait = permissionWait(current, store.global, p);
-            if (wait !== undefined) throw new TransitionRefused([wait]);
-            granted = grantedPermissions("implement", current, p, setsEnforced(sandbox));
+            taken = takeElevation(store, p, current, profileName);
+            granted = grantedPermissions(
+              "implement",
+              current,
+              p,
+              setsEnforced(sandbox),
+              taken.elevation,
+            );
             return { ...current, status: to, updated: now().toISOString() };
           },
           `agent:${run.id}`,
         );
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    taken?.giveBack();
+    const message = error instanceof Error ? error.message : String(error);
+    const reason = error instanceof SignOffError ? `the ticket can't move: ${message}` : message;
     return endStart(options, run, new StartDropped(reason));
   }
   // A restart doesn't move the ticket: its sets as it asks for them now.
@@ -430,7 +453,9 @@ export async function startRun(
     moved,
     store.project(project.slug) ?? project,
     setsEnforced(sandbox),
+    taken?.elevation,
   );
+  await store.grants.written();
   // They may have changed since the run was recorded.
   if (JSON.stringify(granted) !== JSON.stringify(run.permissions)) {
     run = await store.updateRun(run.id, (current) => ({ ...current, permissions: granted }));
@@ -443,7 +468,7 @@ export async function startRun(
     const profile = routing?.profile ?? resolved;
     if (!profile) throw new Error(`no agent profile named ${profileName}`);
     const task = await due(
-      renderTask(profile, promptContext(store, project, moved, handoff), options.configDir),
+      renderTask(profile, promptContext(store, project, moved, run, handoff), options.configDir),
     );
     await due(checkSandbox(runtime, profile, node.name));
 
@@ -548,12 +573,14 @@ export function deliver(
  * What the task prompt needs (§7.7): the ticket, the rejected review a
  * rework run fixes, the person's comment from "Request changes" (§8.4)
  * when it is the latest word on the ticket, and the pull request's fix
- * request (§8.5) while it is.
+ * request (§8.5) while it is; the sets the run is granted (§7.12) and, when
+ * it continues a run that ended to ask for more, that run's request.
  */
 function promptContext(
   store: Store,
   project: Project,
   ticket: Ticket,
+  run: Run,
   handoff: Run | undefined,
 ): PromptContext {
   const latest = latestReview(store.reviews(project.slug), ticket.key);
@@ -576,6 +603,43 @@ function promptContext(
     ...(comment ? { comment } : {}),
     ...(handoff !== undefined ? { handoff: handoffOf(handoff) } : {}),
     ...(fix ? { fix } : {}),
+    ...promptPermissions(store, run),
+    ...continuedRequest(store, run),
+  };
+}
+
+/** A run's granted sets, and those it may ask for, as its task prompt lists them (§12.3). */
+export function promptPermissions(
+  store: Store,
+  run: Pick<Run, "permissions">,
+): Pick<PromptContext, "permissions" | "requestable"> {
+  const views = permissionSetViews(store.global, []);
+  const sets = run.permissions?.sets ?? [];
+  return {
+    permissions: views.filter((view) => sets.includes(view.name)),
+    requestable: views.filter((view) => !view.builtin),
+  };
+}
+
+/**
+ * The request of the ticket's implementation run before `run`, when that
+ * one ended to ask for more (§7.12) and this one has some of it.
+ */
+function continuedRequest(store: Store, run: Run): Pick<PromptContext, "elevation"> {
+  const before = latestImplementationRun(
+    store
+      .runs()
+      .filter((r) => r.project === run.project && r.ticket === run.ticket && r.id !== run.id),
+  );
+  const request = before?.elevation_requested;
+  if (request === undefined) return {};
+  const has = run.permissions?.sets ?? [];
+  return {
+    elevation: {
+      granted: request.sets.filter((set) => has.includes(set)),
+      refused: request.sets.filter((set) => !has.includes(set)),
+      reason: request.reason,
+    },
   };
 }
 

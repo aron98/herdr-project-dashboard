@@ -125,6 +125,7 @@ export function toastFor(item) {
       item.version != null
         ? `${who}: the update to v${item.version} failed`
         : `${who}: an update check failed`,
+    elevation: `${who} asks for permission sets that need your sign-off`,
   };
   /** @type {Toast} */
   const toast = {

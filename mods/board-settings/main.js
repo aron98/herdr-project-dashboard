@@ -6,8 +6,8 @@
  * - Pages in a side list: **Engine** (status and problems, the restart
  *   notice, the global settings other than nodes and profiles), **Nodes**
  *   (each node's state, **Check now**, **Add node**, per node its settings
- *   and **Remove**), **Agent profiles** (add, edit, remove) and one page per
- *   project (its settings, clones and profiles, with **Override for this
+ *   and **Remove**), **Agent profiles** (add, edit, remove), **Permissions**
+ *   (the permission sets: add, edit, remove) and one page per project (its settings, clones and profiles, with **Override for this
  *   project** and **Remove override**).
  * - The fields come from the engine's schema (`GET /v1/settings/schema`).
  *   Each shows its value and where it comes from (built-in, global or
@@ -23,7 +23,7 @@
  * - Unsaved edits are kept while the tab is open (across pages); Close asks
  *   inside the tab before dropping them.
  *
- * Props: `{ "project"?: "<slug>", "page"?: "nodes" | "profiles", "client_toml"?: "/path/client.toml" }`.
+ * Props: `{ "project"?: "<slug>", "page"?: "nodes" | "profiles" | "permissions", "client_toml"?: "/path/client.toml" }`.
  */
 
 import { h_flex, Input, InputState, v_flex } from "gpui-base";
@@ -34,6 +34,7 @@ import { CONFIG_DEFAULTS, SETTINGS } from "./lib/contract.js";
 import {
   addNode,
   addProfile,
+  addSet,
   afterSave,
   builtinBelow,
   changeLine,
@@ -64,6 +65,7 @@ import {
   otherProblems,
   overrideProfile,
   ownTab,
+  PERMISSIONS_PATH,
   PROJECTS_PATH,
   pageFromProps,
   pageKey,
@@ -85,6 +87,7 @@ import {
   SCHEMA_PATH,
   SETTINGS_PATH,
   SOURCE_TEXT,
+  setNames,
   setSetting,
   settingLine,
   stayInFilesText,
@@ -157,6 +160,10 @@ export default class SettingsViewMod extends View {
     this.projects = this.client.resource(PROJECTS_PATH, {
       affects: (c) => c.kind === "project",
     });
+    /** @type {import("./lib/board-client.js").Resource<{ sets: { name: string; approved_by: string[] }[] }>} */
+    this.sets = this.client.resource(PERMISSIONS_PATH, {
+      affects: (c) => c.kind === "settings" || c.kind === "project",
+    });
     /** @type {import("./lib/board-client.js").Resource<SettingsView>} */
     this.project = this.client.resource(this.projectPathOf(this.page), {
       affects: (c) =>
@@ -169,7 +176,7 @@ export default class SettingsViewMod extends View {
     this.files = {};
     /** @type {{ key: string; path: string; type: string } | null} The field being typed into. */
     this.editing = null;
-    /** @type {"node" | "profile" | null} What the name field adds. */
+    /** @type {"node" | "profile" | "set" | null} What the name field adds. */
     this.adding = null;
     this.asking = false;
     this.checkingNodes = false;
@@ -233,6 +240,7 @@ export default class SettingsViewMod extends View {
         max_agents: 3,
         nodes: effective.nodes,
         agents: { coder: { argv: ["claude"], sandbox: "omac" } },
+        permissions: { registries: { network: ["registry.example.com"] } },
       },
       effective,
       sources: {},
@@ -248,6 +256,7 @@ export default class SettingsViewMod extends View {
       status: "degraded",
       problems: { unreachable_nodes: [{ node: "gpu-box", message: "unreachable" }] },
     };
+    this.sets.data = { sets: [{ name: "registries", approved_by: ["check"] }] };
     this.projects.data = { projects: [{ slug: "check", name: "Check" }] };
     this.project.data = {
       file: "projects/check/project.toml",
@@ -259,7 +268,10 @@ export default class SettingsViewMod extends View {
     global = rebase(global, {
       ...this.settings.data,
       version: "check-2",
-      settings: { max_agents: 4 },
+      settings: {
+        max_agents: 4,
+        permissions: { registries: { network: ["registry.example.com"] } },
+      },
     });
     this.editors.global = global;
     this.editors["project:check"] = createEditor("project", this.project.data);
@@ -270,7 +282,7 @@ export default class SettingsViewMod extends View {
       diff: "-max_agents = 3\n+max_agents = 5",
       warnings: [{ message: "Check" }],
     };
-    state.confirm = ["allow_public_bind"];
+    state.confirm = ["allow_public_bind", "permissions.registries"];
     state.reviewing = true;
     this.editing = { key: "global", path: "stop_grace", type: "duration" };
     this.adding = "node";
@@ -437,7 +449,7 @@ export default class SettingsViewMod extends View {
     cx?.notify();
   }
 
-  /** @param {"node" | "profile"} what */
+  /** @param {"node" | "profile" | "set"} what */
   startAdding(what, cx) {
     this.adding = what;
     this.nameInput.set_value("");
@@ -452,7 +464,9 @@ export default class SettingsViewMod extends View {
     const result =
       what === "node"
         ? addNode(editor, this.nameInput.value())
-        : addProfile(editor, this.nameInput.value());
+        : what === "set"
+          ? addSet(editor, this.nameInput.value())
+          : addProfile(editor, this.nameInput.value());
     if (!result.ok) {
       this.notice = { text: result.message, error: true };
       cx.notify();
@@ -958,6 +972,8 @@ export default class SettingsViewMod extends View {
         return this.nodesPage(t, key, editor, state);
       case "profiles":
         return this.profilesPage(t, key, editor, state);
+      case "permissions":
+        return this.permissionsPage(t, key, editor, state);
       case "project":
         return this.projectPage(t, key, editor, state);
     }
@@ -1178,6 +1194,88 @@ export default class SettingsViewMod extends View {
       .children(
         names.map((name) => this.profileCard(t, key, editor, state, schema, name, undefined)),
       );
+  }
+
+  /** The permission sets (§7.12): what each adds, and which projects pre-approve it. */
+  permissionsPage(t, key, editor, state) {
+    const names = setNames(editor);
+    return v_flex()
+      .gap(12)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(heading(t, "Permissions"))
+          .child(div().flex_1())
+          .child(button(t, "add-set", "Add set", (_e, cx) => this.startAdding("set", cx))),
+      )
+      .child(
+        div()
+          .text_size(SMALL)
+          .text_color(t.muted)
+          .child(
+            "What a ticket can ask for beyond its run's sandbox. A set needs your sign-off for each run, unless the ticket's project pre-approves it in its own settings; every implementation run gets the set named default.",
+          ),
+      )
+      .when(this.adding === "set", (el) => el.child(this.addBar(t, "Add set", "set")))
+      .child(
+        this.pageHeader(
+          t,
+          editor,
+          state,
+          names.map((n) => `permissions.${n}`),
+        ),
+      )
+      .when(names.length === 0, (el) =>
+        el.child(div().text_color(t.dim).child("No permission sets in config.toml")),
+      )
+      .children(names.map((name) => this.setCard(t, key, editor, state, name)));
+  }
+
+  /** One permission set: the projects that pre-approve it, its fields and Remove. */
+  setCard(t, key, editor, state, name) {
+    const path = `permissions.${name}`;
+    const projects = this.approvedBy(name);
+    return card(t, `set-${name}`)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(div().font_semibold().child(name))
+          .when(projects.length > 0, (el) =>
+            el.child(
+              div()
+                .text_size(SMALL)
+                .text_color(t.muted)
+                .child(`pre-approved by ${projects.join(", ")}`),
+            ),
+          )
+          .child(div().flex_1())
+          .child(
+            button(
+              t,
+              `remove-set-${name}`,
+              "Remove",
+              (_e, cx) => this.change((e) => setSetting(e, path, undefined), cx),
+              { danger: true },
+            ),
+          ),
+      )
+      .children(
+        problemsFor(state.problems, path)
+          .filter((p) => p.field === path)
+          .map((p) => problemLine(t, p.message)),
+      )
+      .children(
+        namedFields(this.schemaSettings(), "global", "permissions", name).map((field) =>
+          this.fieldRow(t, key, editor, state, field, builtinBelow(field.path, field.info)),
+        ),
+      );
+  }
+
+  /** The projects that pre-approve a permission set. @param {string} name */
+  approvedBy(name) {
+    return this.sets.data?.sets.find((s) => s.name === name)?.approved_by ?? [];
   }
 
   projectPage(t, key, editor, state) {
@@ -1408,7 +1506,7 @@ export default class SettingsViewMod extends View {
       .child(text === "" ? "(empty)" : text);
   }
 
-  /** @param {string} title @param {"node" | "profile"} what */
+  /** @param {string} title @param {"node" | "profile" | "set"} what */
   addBar(t, title, what) {
     return h_flex()
       .gap(8)
@@ -1541,7 +1639,18 @@ export default class SettingsViewMod extends View {
             .child(
               v_flex()
                 .child(div().font_semibold().child(`Confirm ${setting}`))
-                .child(div().text_size(SMALL).text_color(t.muted).child(confirmText(setting))),
+                .child(
+                  div()
+                    .text_size(SMALL)
+                    .text_color(t.muted)
+                    .child(
+                      confirmText(
+                        setting,
+                        getPath(this.editors[key]?.draft, setting),
+                        this.approvedBy(setting.replace(/^permissions\./, "")),
+                      ),
+                    ),
+                ),
             ),
         ),
       )
@@ -1601,10 +1710,11 @@ function isBuiltinName(name) {
   return ["implementer", "reviewer", "planner"].includes(name);
 }
 
-/** A field's label: its path without the node's or profile's part. */
+/** A field's label: its path without the node's, profile's or permission set's part. */
 function labelOf(/** @type {string} */ path) {
   const parts = path.split(".");
-  return parts[0] === "agents" || parts[0] === "nodes" ? parts.slice(2).join(".") : path;
+  const named = parts.length > 2 && ["agents", "nodes", "permissions"].includes(parts[0] ?? "");
+  return named ? parts.slice(2).join(".") : path;
 }
 
 /**

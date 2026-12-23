@@ -4,7 +4,7 @@
  * which new items are announced (§3.2, §3.4). Types only from the core, so
  * its schemas stay out of the page.
  */
-import type { InboxItem, InboxKind } from "@herdr-board/core";
+import type { ElevationView, InboxItem, InboxKind } from "@herdr-board/core";
 import {
   agentPath,
   draftPath,
@@ -15,7 +15,13 @@ import {
 } from "./routes.ts";
 
 /** An inbox item as `GET /v1/inbox` sends it, with the ticket's (or draft's) title. */
-export type InboxEntry = InboxItem & { title: string | null };
+export type InboxEntry = InboxItem & {
+  title: string | null;
+  /** For an `elevation` item: what the person signs off (§7.12). */
+  elevation?: ElevationView;
+  /** For an `agent_stopped` item: the sets a restart grants again (§7.12). */
+  restart_sets?: string[];
+};
 
 /** The glyph of each kind (§3.1). */
 export const GLYPHS: Readonly<Record<InboxKind, string>> = {
@@ -42,6 +48,7 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   update_failed: "↯",
   update_done: "↥",
   accounts_exhausted: "⏸",
+  elevation: "⚿",
 };
 
 /** Why an item is here, when the engine gives no reason of its own. */
@@ -69,6 +76,7 @@ const WHY: Readonly<Record<InboxKind, string>> = {
   update_failed: "an update failed",
   update_done: "updated",
   accounts_exhausted: "runs wait for an account of the pool",
+  elevation: "asks for permission sets that need your sign-off",
 };
 
 /** Only informational kinds can be dismissed (§3.1); as the core's `DISMISSIBLE_INBOX_KINDS`. */
@@ -95,6 +103,7 @@ export const NOTIFY_KINDS: readonly InboxKind[] = [
   "pr_blocked",
   "sync_conflict",
   "update_failed",
+  "elevation",
 ];
 
 export function isDismissible(kind: InboxKind): boolean {
@@ -218,6 +227,7 @@ export function noticeFor(item: InboxEntry): Notice {
       item.version != null
         ? `${who}: the update to v${item.version} failed`
         : `${who}: an update check failed`,
+    elevation: `${who} asks for permission sets that need your sign-off`,
   };
   return {
     id: item.id,

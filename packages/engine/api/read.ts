@@ -58,8 +58,9 @@ export function readRoutes(router: Router, context: ApiContext): void {
     const slug = url.searchParams.get("project");
     if (slug !== null) project(slug);
     // Items without a project are in the unfiltered inbox only (§11).
-    const items = itemsFor(request, now()).filter((i) => slug === null || i.project === slug);
-    return json({ items: inboxEntries(items, store) });
+    const at = now();
+    const items = itemsFor(request, at).filter((i) => slug === null || i.project === slug);
+    return json({ items: inboxEntries(items, store, at) });
   });
 
   router.get("/v1/projects", () =>

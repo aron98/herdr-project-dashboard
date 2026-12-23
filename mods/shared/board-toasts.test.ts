@@ -109,6 +109,7 @@ describe("toastFor", () => {
       "DASH-41: its pull request can't merge",
       "DASH-41: changed on both the board and GitHub",
       "DASH-41: an update check failed",
+      "DASH-41 asks for permission sets that need your sign-off",
     ]);
   });
 
