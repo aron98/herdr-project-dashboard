@@ -27,6 +27,11 @@ export class ChangeLog {
   private readonly entries: Change[] = [];
   private seq = 0;
   private readonly listeners = new Set<ChangeListener>();
+  /**
+   * The store's own listener, told before the clients: what it keeps in step
+   * with a change (a ticket's grant, §7.12) has settled when they look.
+   */
+  onRecord: ChangeListener | undefined;
 
   constructor(
     private readonly capacity: number = DEFAULT_CHANGE_LOG_CAPACITY,
@@ -53,7 +58,7 @@ export class ChangeLog {
     const change: Change = { ...subject, seq: this.seq, at: this.now().toISOString() };
     this.entries.push(change);
     if (this.entries.length > this.capacity) this.entries.shift();
-    for (const listener of [...this.listeners]) {
+    for (const listener of [...(this.onRecord ? [this.onRecord] : []), ...this.listeners]) {
       try {
         listener(change);
       } catch (error) {

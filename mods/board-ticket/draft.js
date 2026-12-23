@@ -2,7 +2,8 @@
 /**
  * The draft view without the app (spec §9.1): a planning run's breakdown as
  * a tree with a checkbox per proposed ticket, whose titles, bodies and
- * dependencies the person edits before Accept (`POST /v1/drafts/:id/accept`
+ * dependencies the person edits, and whose permission sets they can drop,
+ * before Accept (`POST /v1/drafts/:id/accept`
  * with the edited `tickets`) or Discard (`DELETE /v1/drafts/:id`). The
  * tree's rules are shared with the web board's Draft page, so they live in
  * `packages/core/ticket-dialog` and reach the mod bundled in
@@ -26,6 +27,8 @@ export {
   draftPath,
   draftProblems,
   draftRows,
+  draftSets,
+  dropDraftSet,
   isChecked,
   parseRefs,
   problemTicket,
@@ -94,6 +97,25 @@ export function draftViewState(resource, id) {
  */
 export function draftViewAffects(id) {
   return (change) => change.kind === "draft" && change.id === id;
+}
+
+/** The permission sets, with what each adds and which projects pre-approve it (§7.12). */
+export const PERMISSIONS_PATH = "/v1/permissions";
+
+/**
+ * The engine's problems with the last Accept after the person drops a
+ * permission set: those about the ticket's sets are gone with it.
+ *
+ * @param {ReadonlyMap<string, readonly string[]>} problems By ref, as `draftProblems` gives them.
+ * @param {string} ref
+ * @returns {Map<string, string[]>}
+ */
+export function draftProblemsAfterDrop(problems, ref) {
+  const next = new Map([...problems].map(([r, list]) => [r, [...list]]));
+  const left = (next.get(ref) ?? []).filter((text) => !text.startsWith("permissions"));
+  if (left.length === 0) next.delete(ref);
+  else next.set(ref, left);
+  return next;
 }
 
 /**

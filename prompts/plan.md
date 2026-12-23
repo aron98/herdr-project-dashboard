@@ -85,5 +85,7 @@ so here in the terminal at once, and wait, instead of starting.
 
    If it is refused, fix `draft.json` as the error says and submit again.
 
+{{permissions}}
+
 If the request is unclear in a way only the person can settle, ask your
 question here in the terminal and wait for the answer.

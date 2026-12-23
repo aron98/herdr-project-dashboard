@@ -52,5 +52,7 @@ so here in the terminal at once, and wait, instead of starting.
    {{board.submit}}
    ```
 
+{{permissions}}
+
 If you are stuck on a decision only the person can make, ask your question
 here in the terminal and wait for the answer.

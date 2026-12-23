@@ -50,7 +50,9 @@ import {
   type Review,
   type ReviewRound,
   type Run,
+  restartedSets,
   reviewRounds,
+  runSetsText,
   runsNewestFirst,
   runTabOffer,
   runText,
@@ -59,12 +61,14 @@ import {
   TAB_NAMES,
   TABS,
   type Ticket,
+  type TicketPermissionsView,
   ticketPath as ticketApiPath,
 } from "@herdr-board/core/ticket-dialog";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { type ApiFailure, send } from "./api.ts";
 import { useCrumbFacts } from "./breadcrumb.tsx";
 import { CANCEL_QUESTION, type DecidedTicket } from "./decision.ts";
+import { TicketSets } from "./elevation.tsx";
 import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
 import { safeHref } from "./markdown.ts";
 import { Markdown } from "./markdown-view.tsx";
@@ -95,6 +99,8 @@ export interface TicketDetail {
   decisions?: Decision[];
   /** Why its run waits for a node (§7.3); `null` when nothing holds it back. */
   node_warning?: string | null;
+  /** The permission sets it asks for (§7.12). */
+  permissions?: TicketPermissionsView;
   /** Its pull request under `pr` (§8.5), or `null`. */
   pr?: TicketPr | null;
   /** The fix requests from its pull request (§8.5), oldest first. */
@@ -239,6 +245,7 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
             ticketKey={ticketKey}
             active={workflow.data === null ? null : category === "active"}
             workflowProblem={workflow.data === null ? (workflow.error?.message ?? null) : null}
+            permissions={data.permissions}
             answer={runs.data}
             error={runs.error}
             reload={() => Promise.all([runs.reload(), detail.reload()]).then(() => {})}
@@ -454,6 +461,7 @@ function ChoiceField({ form, field }: { form: Form; field: (typeof CHOICE_FIELDS
 
 function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
   const [editingBody, setEditingBody] = useState(false);
+  const sets = detail.permissions;
   const bodyEdited = "body" in form.pending;
   const bodyProblems = form.problems?.get("body") ?? [];
   return (
@@ -476,6 +484,15 @@ function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
         <ChoiceField form={form} field="agent" />
         <TextField form={form} field="not_before" placeholder="YYYY-MM-DD" />
         <TextField form={form} field="due" placeholder="YYYY-MM-DD" />
+        {sets !== undefined && (sets.requests.length > 0 || sets.available.length > 0) && (
+          <FieldRow form={form} field="permissions">
+            <TicketSets
+              view={sets}
+              text={form.text("permissions")}
+              onText={(text) => form.edit("permissions", text)}
+            />
+          </FieldRow>
+        )}
       </div>
       <div class={`body-field${bodyEdited ? " edited" : ""}`}>
         <div class="body-head">
@@ -940,6 +957,7 @@ function RunsTab({
   ticketKey,
   active,
   workflowProblem,
+  permissions,
   answer,
   error,
   reload,
@@ -950,6 +968,8 @@ function RunsTab({
   active: boolean | null;
   /** Why the workflow couldn't be loaded, if it couldn't. */
   workflowProblem: string | null;
+  /** The ticket's sets: a restart approves the run's elevated ones again (§7.12). */
+  permissions: TicketPermissionsView | undefined;
   answer: { runs: Run[] } | null;
   error: ApiFailure | null;
   reload: () => Promise<void>;
@@ -976,6 +996,7 @@ function RunsTab({
         {runs.map((run) => {
           const line = runText(run);
           const offer = runTabOffer(run, latest, active, workflowProblem);
+          const sets = runSetsText(run);
           return (
             <li key={run.id} class={`run state-${run.state}`}>
               <span class="glyph" aria-hidden="true">
@@ -985,6 +1006,7 @@ function RunsTab({
               <span class="state">{line.state}</span>
               <span class="when muted">{line.when}</span>
               {line.note !== "" && <span class="note muted">{line.note}</span>}
+              {sets !== "" && <span class="run-sets muted">{sets}</span>}
               {reachable(run) && (
                 <a class="go" href={agentPath(run.id)}>
                   Go to agent
@@ -1004,6 +1026,7 @@ function RunsTab({
                   run={run.id}
                   subject={ticketKey}
                   actions={offer.actions}
+                  restartSets={restartedSets(run, permissions?.requests ?? [])}
                   onMessage={setActed}
                   reload={reload}
                   onSessionEnded={onSessionEnded}

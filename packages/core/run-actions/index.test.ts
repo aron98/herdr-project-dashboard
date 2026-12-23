@@ -232,6 +232,7 @@ describe("runActionFailed", () => {
     ["restart", "not_restartable", "it can't be restarted"],
     ["take-over", "cannot_take_over", "it can't be taken over"],
     ["restart", "at_capacity", "there is no room for another agent now"],
+    ["restart", "unknown_permission_set", "a permission set the config doesn't define"],
     ["cancel", "not_latest", "it is no longer the ticket's latest run"],
   ] as const)("%s refused with %s says why", (action, code, reason) => {
     const message = runActionFailed(action, "DASH-4", { code, message: "the engine's words" });

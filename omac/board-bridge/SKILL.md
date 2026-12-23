@@ -4,9 +4,10 @@ description: >-
   The board commands of the Herdr Project Dashboard inside an omac sandbox.
   Use it in an agent run the board engine started, whenever its task says to
   run board submit, board review submit, board draft submit,
-  board ticket new --discovered-from or board ticket show: finish an
-  implementation, submit a review or a planning draft, report a newly found
-  problem as a ticket, or read a ticket.
+  board ticket new --discovered-from, board ticket show or
+  board permissions request: finish an implementation, submit a review or a
+  planning draft, report a newly found problem as a ticket, read a ticket, or
+  ask for more permission sets.
 license: MIT
 compatibility: >-
   omac with sidecar approvals; Bun to build the binary (install/install.sh).
@@ -38,8 +39,9 @@ If `board` on your `PATH` fails to reach the engine, use this one instead.
 | `board submit <KEY> --summary "<one line>"` | Finish an implementation run: the ticket moves on to review |
 | `board review submit <KEY> --file review.json` | Submit a review (the JSON your task shows) |
 | `board draft submit --file draft.json` | Submit a planning run's draft |
-| `board ticket new [<project>] --discovered-from <KEY> --title <text> [--type <task\|bug\|…>] [--body <text> \| --body-file <path>] [--label <a,b>] [--priority <1-4>] [--risk <low\|medium\|high>]` | Report a problem you found that is outside your ticket; it goes to triage |
+| `board ticket new [<project>] --discovered-from <KEY> --title <text> [--type <task\|bug\|…>] [--body <text> \| --body-file <path>] [--label <a,b>] [--priority <1-4>] [--risk <low\|medium\|high>] [--permission <set,…> --reason "<why>"]` | Report a problem you found that is outside your ticket; it goes to triage |
 | `board ticket show <KEY>` | Read a ticket |
+| `board permissions request <set>… --reason "<why>"` | In an implementation run: ask for permission sets for your ticket. Commit first: unless you have them already, it ends your run, and a new run continues once they are approved |
 
 Add `--json` to print the engine's answer as JSON. Only these commands work;
 any other `board` command, and any other request to the sidecar, is refused
@@ -63,6 +65,7 @@ curl -sS -X POST -H "X-Omac-Facade-Token: $OMAC_FACADE_TOKEN" \
 | `POST /v1/tickets/<KEY>/submit` | `{ "summary": "…" }` |
 | `POST /v1/tickets/<KEY>/reviews` | the review JSON |
 | `POST /v1/projects/<project>/tickets` | ticket fields with `"discovered_from": "<KEY>"` |
+| `POST /v1/tickets/<KEY>/permissions/request` | `{ "sets": ["…"], "reason": "…" }` |
 | `POST /v1/drafts` | the draft JSON, `{ "tickets": [ … ] }` |
 
 ## When it fails

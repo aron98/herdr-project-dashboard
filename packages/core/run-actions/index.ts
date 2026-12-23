@@ -8,6 +8,9 @@
 import type { InboxKind } from "../model/inbox.ts";
 import type { Run, RunKind } from "../model/run.ts";
 import type { StateCategory } from "../model/workflow.ts";
+import { setList } from "../permissions/views.ts";
+
+export * from "../permissions/views.ts";
 
 export const RUN_ACTIONS = ["restart", "take-over", "cancel"] as const;
 export type RunAction = (typeof RUN_ACTIONS)[number];
@@ -31,9 +34,13 @@ export function runActionPath(run: string, action: RunAction): string {
   return `/v1/runs/${encodeURIComponent(run)}/${action}`;
 }
 
-/** Whether the action asks first: take over and cancel end the agent for good. */
-export function asksFirst(action: RunAction): boolean {
-  return action !== "restart";
+/**
+ * Whether the action asks first: take over and cancel end the agent for
+ * good, and a restart that grants permission sets again (`sets`) is the
+ * person's sign-off of them (§7.12).
+ */
+export function asksFirst(action: RunAction, sets: readonly string[] = []): boolean {
+  return action !== "restart" || sets.length > 0;
 }
 
 /**
@@ -41,11 +48,20 @@ export function asksFirst(action: RunAction): boolean {
  * first keeps things as they are (Enter and Esc pick it), the second acts.
  *
  * @param subject The ticket's key, or the run's id for a planning run.
+ * @param sets The permission sets a restart grants again (§7.12).
  */
 export function runActionQuestion(
   action: RunAction,
   subject: string,
+  sets: readonly string[] = [],
 ): { text: string; keep: string; act: string } {
+  if (action === "restart") {
+    return {
+      text: `Restart ${subject}?${sets.length > 0 ? ` This approves ${setList(sets)} again for the new run.` : ""}`,
+      keep: "Not now",
+      act: "Restart",
+    };
+  }
   if (action === "take-over") {
     return {
       text: `Take over ${subject}? Its agent is ended, and the ticket goes back to where agents pick it up, set to agent: never, so no agent takes it again until you change that.`,
@@ -164,6 +180,10 @@ export const RUN_ACTION_REFUSALS: Readonly<Record<string, string>> = Object.free
   not_cancellable: "the run is already over",
   run_starting: "the run is still starting; try again in a moment",
   no_target: "the workflow has no state to take it back to",
+  needs_sign_off: "its ticket asks for a permission set that needs your sign-off first",
+  unknown_permission_set: "its ticket asks for a permission set the config doesn't define",
+  needs_sandbox: "its approved permission sets need sandboxed profiles",
+  needs_ssh_remote: "its approved permission sets need an SSH remote",
   node_unavailable: "its node can't be reached",
   not_found: "the run is gone",
   unavailable: "the engine can't act on runs",
@@ -187,7 +207,7 @@ export function runActionDone(
   answer: unknown,
 ): RunActionMessage {
   const a = (answer ?? {}) as {
-    run?: { id?: unknown; node?: unknown };
+    run?: Partial<Pick<Run, "permissions">> & { id?: unknown; node?: unknown };
     error?: unknown;
     ticket?: { status?: unknown };
   };
@@ -200,7 +220,9 @@ export function runActionDone(
         error: true,
       };
     }
-    return { text: `Restarted ${subject}: a new run${id} started${node}.`, error: false };
+    const sets = a.run?.permissions?.elevation?.sets ?? [];
+    const again = sets.length > 0 ? ` It has ${setList(sets)}, approved by your restart.` : "";
+    return { text: `Restarted ${subject}: a new run${id} started${node}.${again}`, error: false };
   }
   if (action === "take-over") {
     const status = typeof a.ticket?.status === "string" ? ` in ${a.ticket.status}` : "";

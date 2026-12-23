@@ -1,5 +1,5 @@
 /**
- * The five operations the `board-bridge` sidecar forwards to the engine
+ * The six operations the `board-bridge` sidecar forwards to the engine
  * (spec §7.9): everything else is refused. Each is the engine's own route
  * (§13.3), so the sidecar is a filter in front of the API, not a second API.
  *
@@ -13,7 +13,13 @@ export const TICKET_KEY = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
 /** A project slug, as `ID_PATTERN` in packages/core/model/common.ts. */
 export const PROJECT_SLUG = /^[a-z0-9][a-z0-9_-]*$/;
 
-export type Operation = "submit" | "review_submit" | "ticket_new" | "draft_submit" | "ticket_show";
+export type Operation =
+  | "submit"
+  | "review_submit"
+  | "ticket_new"
+  | "draft_submit"
+  | "ticket_show"
+  | "permissions_request";
 
 export interface Route {
   operation: Operation;
@@ -36,6 +42,11 @@ export const ROUTES: readonly Route[] = [
   },
   { operation: "draft_submit", method: "POST", segments: ["v1", "drafts"] },
   { operation: "ticket_show", method: "GET", segments: ["v1", "tickets", TICKET_KEY] },
+  {
+    operation: "permissions_request",
+    method: "POST",
+    segments: ["v1", "tickets", TICKET_KEY, "permissions", "request"],
+  },
 ];
 
 export interface Match {

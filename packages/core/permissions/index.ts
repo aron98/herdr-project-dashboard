@@ -18,6 +18,10 @@ import {
 } from "../model/permissions.ts";
 import type { RunKind } from "../model/run.ts";
 import type { Workflow } from "../model/workflow.ts";
+import type { RunElevation } from "./elevation.ts";
+
+export * from "./elevation.ts";
+export * from "./views.ts";
 
 /** The profile of implementation runs unless a `dispatch` effect names another (§6.3). */
 const IMPLEMENTER = "implementer";
@@ -65,24 +69,43 @@ export function setsEnforced(_sandbox: string | undefined): boolean {
 /**
  * What a run is granted (§7.12): `readonly` for a review or planning run,
  * whatever the ticket asks for; for an implementation run `default` and each
- * set its ticket asks for that the project pre-approves, in the ticket's
- * order. `elevated` are sets the person approved for this run (§7.12, M16.3).
- * `enforced` is whether a sandbox holds the run to them.
+ * set its ticket asks for that the project pre-approves or the person
+ * approved for this run (`elevation`), in the ticket's order. `enforced` is
+ * whether a sandbox holds the run to them.
  */
 export function grantedPermissions(
   kind: RunKind,
   ticket: { permissions?: readonly PermissionRequestEntry[] | null | undefined } | undefined,
   project: Pick<ProjectConfig, "permissions">,
   enforced: boolean,
+  elevation?: RunElevation | undefined,
 ): RunPermissions {
   if (kind !== "implement") {
     return { sets: [READONLY_PERMISSION_SET], pre_approved: [], enforced };
   }
   const approved = new Set(approvedSets(project));
-  const preApproved = permissionRequests(ticket ?? {})
-    .map((r) => r.set)
-    .filter((set) => approved.has(set));
-  return { sets: [DEFAULT_PERMISSION_SET, ...preApproved], pre_approved: preApproved, enforced };
+  const asked = permissionRequests(ticket ?? {}).map((r) => r.set);
+  const preApproved = asked.filter((set) => approved.has(set));
+  const elevated = asked.filter((set) => !approved.has(set) && elevation?.sets.includes(set));
+  return {
+    sets: [
+      DEFAULT_PERMISSION_SET,
+      ...asked.filter((set) => approved.has(set) || elevated.includes(set)),
+    ],
+    pre_approved: preApproved,
+    ...(elevation !== undefined && elevated.length > 0
+      ? {
+          elevation: {
+            ...elevation,
+            sets: elevated,
+            ...(elevation.asked
+              ? { asked: elevation.asked.filter((a) => elevated.includes(a.set)) }
+              : {}),
+          },
+        }
+      : {}),
+    enforced,
+  };
 }
 
 /** The reason a ticket waits for a set the config doesn't define (§5.2). */
@@ -268,7 +291,12 @@ export function projectPermissionProblems(
 
 /** The mark of a project that runs unsandboxed (§7.12), naming each profile and role. */
 export function unsandboxedMessage(slug: string, profiles: readonly CodeProfile[]): string {
-  return `project ${slug} runs unsandboxed: ${profiles
+  return `project ${slug} ${unsandboxedMark(profiles)}`;
+}
+
+/** The same mark on something that is the project's already (a ticket, an inbox item). */
+export function unsandboxedMark(profiles: readonly CodeProfile[]): string {
+  return `runs unsandboxed: ${profiles
     .map((p) => `${p.profile} (${p.role}) runs this project's code without a sandbox`)
     .join("; ")}`;
 }

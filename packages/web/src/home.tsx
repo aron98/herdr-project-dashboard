@@ -7,6 +7,7 @@ import type { Pulse } from "@herdr-board/core";
 import { inboxRunActions } from "@herdr-board/core/run-actions";
 import { useState } from "preact/hooks";
 import { ApiFailure, post } from "./api.ts";
+import { Elevation } from "./elevation.tsx";
 import {
   age,
   agentLink,
@@ -198,6 +199,16 @@ function InboxList({ items, project, now, reload, onSessionEnded }: InboxListPro
                     run={item.run}
                     subject={subject(item)}
                     actions={runActions}
+                    restartSets={item.restart_sets}
+                    onMessage={setActed}
+                    reload={reload}
+                    onSessionEnded={onSessionEnded}
+                  />
+                )}
+                {item.elevation !== undefined && item.ticket !== null && (
+                  <Elevation
+                    ticket={item.ticket}
+                    view={item.elevation}
                     onMessage={setActed}
                     reload={reload}
                     onSessionEnded={onSessionEnded}

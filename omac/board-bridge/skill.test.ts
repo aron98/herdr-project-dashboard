@@ -50,7 +50,7 @@ test("the sidecar gets the run's URL, id and one-time code, never a token", () =
   expect(JSON.stringify(manifest)).not.toContain("BOARD_TOKEN");
 });
 
-test("exactly the five operations and /status run without a prompt", () => {
+test("exactly the six operations and /status run without a prompt", () => {
   const endpoints = manifest.sidecar.approvals.endpoints;
   expect(endpoints.every((e) => e.approval === "none")).toBe(true);
   expect(endpoints.map((e) => e.match)).toContain(`GET ${manifest.sidecar.health.path}`);
@@ -63,7 +63,14 @@ test("exactly the five operations and /status run without a prompt", () => {
       return matchRoute(method, path)?.operation ?? "none";
     });
   expect<string[]>(operations.sort()).toEqual(
-    ["draft_submit", "review_submit", "submit", "ticket_new", "ticket_show"].sort(),
+    [
+      "draft_submit",
+      "permissions_request",
+      "review_submit",
+      "submit",
+      "ticket_new",
+      "ticket_show",
+    ].sort(),
   );
 });
 

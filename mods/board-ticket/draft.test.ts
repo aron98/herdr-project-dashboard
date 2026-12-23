@@ -16,6 +16,7 @@ import {
   draftGone,
   draftPath,
   draftProblems,
+  draftProblemsAfterDrop,
   draftProblemsAfterEdit,
   draftViewAffects,
   draftViewState,
@@ -183,6 +184,19 @@ describe("after a refused Accept", () => {
     const { byRef } = draftProblems(error, TREE);
     expect(draftProblemsAfterEdit(byRef, "layout", "title").size).toBe(0);
   });
+});
+
+test("dropping a permission set drops the sets' problems of that ticket only", () => {
+  const problems = new Map([
+    ["a", ["permissions: unknown permission set", "title: too long"]],
+    ["b", ["permissions: unknown permission set"]],
+  ]);
+  const after = draftProblemsAfterDrop(problems, "a");
+  expect([...after]).toEqual([
+    ["a", ["title: too long"]],
+    ["b", ["permissions: unknown permission set"]],
+  ]);
+  expect(draftProblemsAfterDrop(after, "b").has("b")).toBe(false);
 });
 
 describe("the header's count", () => {
