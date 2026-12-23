@@ -28,6 +28,7 @@ import {
 } from "../store/store.ts";
 import type { SyncService } from "../sync/service.ts";
 import type { UpdateService } from "../update/service.ts";
+import type { EngineParts } from "../update/work.ts";
 import { accountRoutes } from "./accounts.ts";
 import {
   type AttachLogger,
@@ -144,6 +145,8 @@ export interface ServerOptions {
   idleTimeoutS?: number;
   /** The update check (§4.6). */
   updater?: UpdateService | undefined;
+  /** See {@link ApiContext}. */
+  parts?: Pick<EngineParts, "problems">;
   /**
    * Where attach sessions are logged (§7.10); by default
    * `runtime/attach.jsonl` in the data folder, and standard error.
@@ -236,6 +239,8 @@ export interface ApiContext {
   sync?: SyncService | undefined;
   /** The update check (§4.6): `/v1/engine/update`, `/v1/health` and the update items. */
   updater?: UpdateService | undefined;
+  /** The engine's parts that act by themselves: those that didn't start (§4.6), for `/v1/health`. */
+  parts?: Pick<EngineParts, "problems"> | undefined;
 }
 
 /** Forges that wait or fail (§8.5), as `/v1/health` lists them. */
@@ -534,6 +539,7 @@ export function startServer(options: ServerOptions): EngineServer {
     pullRequests: options.pullRequests,
     sync: options.sync,
     updater: options.updater,
+    parts: options.parts,
   });
   const handle = createHandler(
     router,

@@ -12,4 +12,9 @@ export const UPDATE_RULES = 1;
 export const START_SCRIPT_NAME = "board-engine-start";
 /** The start script's terminal during a switch, and its label. */
 export const UPDATE_TERMINAL_NAME = "board-update";
+/**
+ * The terminal of a plain start that a new engine asks for because its
+ * switch's script is gone. Another name: such a start ends `board-update`.
+ */
+export const GO_BACK_TERMINAL_NAME = "board-update-back";
 export const UPDATE_LABEL = "board.update";

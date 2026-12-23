@@ -5,19 +5,28 @@
  * script is a fake too: a program of that runtime which does what the real
  * one does (packages/cli/engine-start-script.test.ts runs that one).
  */
-import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Health, Run } from "../../packages/core/index.ts";
+import { Dispatcher } from "../../packages/engine/dispatch/dispatcher.ts";
+import { RunTracker } from "../../packages/engine/dispatch/tracker.ts";
+import { PullRequestFollower } from "../../packages/engine/forge/pull-requests.ts";
 import {
   defaultConfigDir,
   type Engine,
   type EngineOptions,
   startEngine,
 } from "../../packages/engine/main.ts";
+import { RuntimeError } from "../../packages/engine/runtime/types.ts";
+import { Scheduler } from "../../packages/engine/schedule/scheduler.ts";
+import { GlobalSettings } from "../../packages/engine/settings/global.ts";
 import { git } from "../../packages/engine/store/git.ts";
 import type { Migration } from "../../packages/engine/store/migrate.ts";
+import { Store } from "../../packages/engine/store/store.ts";
 import { removeDir, tempDir } from "../../packages/engine/store/test-support.test-helpers.ts";
+import { SyncService } from "../../packages/engine/sync/service.ts";
+import { UpdateService } from "../../packages/engine/update/service.ts";
 import { switchBack } from "../../packages/engine/update/switch-back.ts";
 import { FakeReleaseServer, fakeEngineBinary } from "../fake-release/release-server.ts";
 import { FakeRuntime, type FakeTerminal } from "./runtime.ts";
@@ -41,6 +50,10 @@ interface World {
   migrates?: boolean;
   /** The start script does nothing. */
   scriptHangs?: boolean;
+  /** The start script ends once it started the new engine, and never looks at it. */
+  scriptDies?: boolean;
+  /** Milliseconds the new engine has to get healthy. */
+  withinMs?: number;
   channel?: "stable" | "off";
 }
 
@@ -160,8 +173,15 @@ class Node {
         keys: [this.releases.key.publicKey],
         fetch: this.releases.fetch,
         firstCheckMs: 3_600_000,
+        partRetryMs: 100,
         switching: { quietPollMs: 5, handoverMs: this.world.scriptHangs ? 50 : 10_000 },
-        probation: { withinMs: isNew && this.world.unhealthy ? -1 : 5_000, forMs: 50, pollMs: 5 },
+        probation: {
+          withinMs: isNew && this.world.unhealthy ? -1 : (this.world.withinMs ?? 5_000),
+          forMs: 50,
+          pollMs: 5,
+          recordMs: 0,
+          goBackMs: this.world.scriptDies ? 100 : 60_000,
+        },
       },
     };
     this.engine = await startEngine(options);
@@ -193,6 +213,12 @@ class Node {
           this.scripts++;
           if (!this.world.scriptHangs) this.scriptDone = this.script();
         },
+      })
+      .program((argv) => argv.length === 2 && argv[1] === this.path("board-engine-start"), {
+        start: () => {
+          this.scripts++;
+          this.scriptDone = this.plainScript();
+        },
       });
   }
 
@@ -204,12 +230,22 @@ class Node {
     let reason = "";
     try {
       const engine = await this.start();
+      if (this.world.scriptDies) return;
       await engine.probation;
       if ((await this.state()).switched === id) return;
       reason = "it wasn't healthy in time";
     } catch (error) {
       reason = `it ended: ${(error as Error).message}`;
     }
+    await this.goBack(id, reason);
+  }
+
+  /** The fake start script without arguments: it finds the switch nobody finished. */
+  private async plainScript(): Promise<void> {
+    await this.goBack((await this.state()).switching, "the update was cut short");
+  }
+
+  private async goBack(id: string, reason: string): Promise<void> {
     await this.stop();
     await writeFile(this.path("board-engine"), await readFile(this.path("board-engine.previous")));
     await switchBack({
@@ -265,11 +301,21 @@ class Node {
   }
 }
 
+/**
+ * A port for both engines, one after the other. Not one the system picks
+ * (port 0): those are above 32767, where it may give it to another program
+ * in the moments when no engine listens.
+ */
 function freePort(): number {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
-  const { port } = server;
-  server.stop(true);
-  return port as number;
+  for (;;) {
+    const port = 10_000 + Math.floor(Math.random() * 20_000);
+    try {
+      Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response("") }).stop(true);
+      return port;
+    } catch {
+      // Taken; another one.
+    }
+  }
 }
 
 async function waitFor(check: () => boolean, what: string): Promise<void> {
@@ -412,18 +458,14 @@ test("a start script that doesn't end the engine: the switch is undone and the e
   const { run, agent } = await node.workingRun();
   expect((await node.api("POST", "/v1/engine/update")).status).toBe(202);
   await waitFor(() => node.engine?.updater?.health().last?.result === "refused", "the undo");
+  // Whoever reads that finds all of it done, on disk too: no need to wait.
   expect(await node.installed()).toBe(OLD);
   expect((await node.state()).switching).toBeUndefined();
   expect(await node.update()).toMatchObject({ state: "ready", failed: [], previous: null });
   await waitFor(() => agent.live, "the agent");
   // The hung script is gone, and changes are taken again.
   expect(node.runtime.allTerminals().filter((t) => t.live)).toEqual([agent]);
-  let status = 0;
-  for (let i = 0; i < 100 && status !== 200; i++) {
-    status = (await node.api("PATCH", "/v1/tickets/DASH-1", { title: "Changed" })).status;
-    if (status !== 200) await Bun.sleep(10);
-  }
-  expect(status).toBe(200);
+  expect((await node.api("PATCH", "/v1/tickets/DASH-1", { title: "Changed" })).status).toBe(200);
   await expectReconciled(node, run, agent);
 });
 
@@ -437,4 +479,188 @@ test("without a start script nothing is switched, and the engine says so", async
   });
   expect(await node.installed()).toBe(OLD);
   expect((await node.api("PATCH", "/v1/tickets/DASH-1", { title: "Changed" })).status).toBe(200);
+});
+
+/** Makes `method` throw its first `times` calls while `when` holds. */
+function sabotage(
+  // biome-ignore lint/suspicious/noExplicitAny: any class of the engine's.
+  type: { prototype: any },
+  method: string,
+  times: number,
+  when: () => boolean = () => true,
+): { failed: number } {
+  const original = type.prototype[method];
+  const count = { failed: 0 };
+  const spy = spyOn(type.prototype, method).mockImplementation(function (
+    this: unknown,
+    ...args: unknown[]
+  ) {
+    if (count.failed < times && when()) {
+      count.failed++;
+      throw new Error(`sabotaged ${method}`);
+    }
+    return original.apply(this, args);
+  });
+  cleanups.push(async () => void spy.mockRestore());
+  return count;
+}
+
+const patch = (node: Node) =>
+  node.api("PATCH", "/v1/tickets/DASH-1", { title: "Changed" }).then((answer) => answer.status);
+
+describe("a step that fails in the running engine leaves it working, and says so", () => {
+  const steps: [string, (node: Node) => unknown][] = [
+    ["stopping its work", () => sabotage(SyncService, "stop", 1)],
+    ["committing what is pending", () => sabotage(Store, "commit", 1)],
+    ["recording the switch", () => sabotage(UpdateService, "recordSwitch", 1)],
+    [
+      "keeping its binary",
+      async (node) => {
+        await mkdir(node.path("board-engine.previous/in-the-way"), { recursive: true });
+      },
+    ],
+    [
+      "listing the script's terminals",
+      (node) => node.runtime.failNext("list", new RuntimeError("unavailable", "sabotaged list")),
+    ],
+    [
+      "starting the script",
+      (node) => node.runtime.failNext("start", new RuntimeError("unavailable", "sabotaged start")),
+    ],
+  ];
+  test.each(steps)("%s", async (_, breakIt) => {
+    const node = await Node.make();
+    await node.start();
+    const { run, agent } = await node.workingRun();
+    await breakIt(node);
+    expect(await node.api("POST", "/v1/engine/update")).toMatchObject({
+      status: 409,
+      body: { error: { code: "update_refused" } },
+    });
+    expect(await node.installed()).toBe(OLD);
+    expect((await node.state()).switching).toBeUndefined();
+    expect(await node.update()).toMatchObject({
+      state: "ready",
+      failed: [],
+      last: { result: "refused", from: OLD, to: NEW },
+    });
+    expect((await node.inbox()).map((i) => i.kind)).toContain("update_failed");
+    expect(await patch(node)).toBe(200);
+
+    // It works as before: the same switch goes through once nothing is in its way.
+    await rm(node.path("board-engine.previous"), { recursive: true, force: true });
+    expect((await node.api("POST", "/v1/engine/update")).status).toBe(202);
+    await node.switched();
+    expect(await node.update()).toMatchObject({ last: { result: "updated" } });
+    await expectReconciled(node, run, agent);
+  });
+
+  test("ending a script that hangs", async () => {
+    const node = await Node.make({ scriptHangs: true });
+    await node.start();
+    const { run, agent } = await node.workingRun();
+    expect((await node.api("POST", "/v1/engine/update")).status).toBe(202);
+    node.runtime.failNext("list", new RuntimeError("unavailable", "sabotaged list"));
+    await waitFor(() => node.engine?.updater?.health().last?.result === "refused", "the undo");
+    expect(await node.installed()).toBe(OLD);
+    expect((await node.state()).switching).toBeUndefined();
+    expect(await patch(node)).toBe(200);
+    await expectReconciled(node, run, agent);
+  });
+});
+
+describe("a step that fails in a new engine that migrated the data folder", () => {
+  const before: [string, Parameters<typeof sabotage>[0], string][] = [
+    ["moving tickets out of removed states", Store, "remapRemovedStates"],
+    ["copying the config", GlobalSettings, "writeCopy"],
+    ["recording that it is healthy", UpdateService, "healthy"],
+  ];
+  const after: [string, Parameters<typeof sabotage>[0], string][] = [
+    ["the run tracker", RunTracker, "start"],
+    ["the dispatcher", Dispatcher, "start"],
+    ["the pull request follower", PullRequestFollower, "start"],
+    ["the scheduler", Scheduler, "start"],
+    ["the issue sync", SyncService, "start"],
+  ];
+
+  async function update(world: World, step: Parameters<typeof sabotage>[0], method: string, n = 1) {
+    const node = await Node.make({ migrates: true, ...world });
+    await node.start();
+    const { run, agent } = await node.workingRun();
+    const count = sabotage(step, method, n, () => node.started.at(-1) === NEW);
+    expect((await node.api("POST", "/v1/engine/update")).status).toBe(202);
+    await node.switched();
+    expect(count.failed).toBeGreaterThan(0);
+    return { node, run, agent };
+  }
+
+  test.each(before)("%s, for good: it is rolled back", async (_, step, method) => {
+    const { node, run, agent } = await update({ withinMs: 1500 }, step, method, Infinity);
+    expect(node.started).toEqual([OLD, NEW, OLD]);
+    expect(await node.update()).toMatchObject({
+      state: "idle",
+      failed: [NEW],
+      last: { result: "rolled_back" },
+    });
+    expect(await Bun.file(join(node.dataDir, "migrated.txt")).exists()).toBe(false);
+    expect(await patch(node)).toBe(200);
+    await expectReconciled(node, run, agent);
+  });
+
+  test.each(before)("%s, once: it is tried again", async (_, step, method) => {
+    const { node, run, agent } = await update({}, step, method);
+    expect(node.started).toEqual([OLD, NEW]);
+    expect(await node.update()).toMatchObject({ state: "idle", last: { result: "updated" } });
+    expect(await patch(node)).toBe(200);
+    await expectReconciled(node, run, agent);
+  });
+
+  test.each(after)(
+    "%s: changes are taken, health names it, and it starts later",
+    async (_, step, method) => {
+      const { node, run, agent } = await update({}, step, method);
+      expect(node.started).toEqual([OLD, NEW]);
+      const { body } = await node.api<Health>("GET", "/v1/health");
+      expect(body).toMatchObject({
+        status: "degraded",
+        update: { last: { result: "updated" } },
+        problems: { stopped_parts: [{ message: "sabotaged start" }] },
+      });
+      expect(await patch(node)).toBe(200);
+      const problems = async () =>
+        (await node.api<Health>("GET", "/v1/health")).body.problems.stopped_parts;
+      for (let i = 0; i < 200 && (await problems()) !== undefined; i++) await Bun.sleep(10);
+      expect(await problems()).toBeUndefined();
+      await expectReconciled(node, run, agent);
+    },
+  );
+});
+
+test("without a migration, work that doesn't start ends the new engine: it is rolled back", async () => {
+  const node = await Node.make();
+  await node.start();
+  const { run, agent } = await node.workingRun();
+  sabotage(Scheduler, "start", Infinity, () => node.started.at(-1) === NEW);
+  expect((await node.api("POST", "/v1/engine/update")).status).toBe(202);
+  await node.switched();
+  expect(node.started).toEqual([OLD, NEW, OLD]);
+  expect(await node.update()).toMatchObject({ last: { result: "rolled_back" } });
+  expect((await node.update()).last?.reason).toContain("sabotaged start");
+  expect(await patch(node)).toBe(200);
+  await expectReconciled(node, run, agent);
+});
+
+test("a new engine that isn't healthy, its script gone, goes back by itself", async () => {
+  const node = await Node.make({ migrates: true, unhealthy: true, scriptDies: true });
+  await node.start();
+  const { run, agent } = await node.workingRun();
+  expect((await node.api("POST", "/v1/engine/update")).status).toBe(202);
+  await waitFor(() => node.scripts === 2, "the plain start script");
+  await node.scriptDone;
+  // Not in the terminal that such a start ends first.
+  expect(node.runtime.callsOf("start").at(-1)?.options.name).toBe("board-update-back");
+  expect(node.started).toEqual([OLD, NEW, OLD]);
+  expect(await node.update()).toMatchObject({ failed: [NEW], last: { result: "rolled_back" } });
+  expect(await patch(node)).toBe(200);
+  await expectReconciled(node, run, agent);
 });

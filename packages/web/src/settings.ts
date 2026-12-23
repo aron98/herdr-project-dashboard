@@ -93,6 +93,9 @@ export function healthView(health: Health, now: Date): HealthView {
       return `${file.path}${where ? ` (${where})` : ""}: ${file.message}`;
     }),
     ...health.problems.unreachable_nodes.map((node) => `Node ${node.node}: ${node.message}`),
+    ...(health.problems.stopped_parts ?? []).map(
+      ({ part, message }) => `The engine's ${part} didn't start (it keeps trying): ${message}`,
+    ),
   ];
   const count = problems.length;
   return {

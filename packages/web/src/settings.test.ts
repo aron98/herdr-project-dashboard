@@ -59,16 +59,18 @@ describe("healthView", () => {
             { path: "config.toml", message: "not TOML" },
           ],
           unreachable_nodes: [{ node: "gpu-box", message: "machine gpu-box is unreachable" }],
+          stopped_parts: [{ part: "issue sync", message: "disk full" }],
         },
       }),
       NOW,
     );
     expect(view.tone).toBe("bad");
-    expect(view.status).toBe("Running with 3 problems");
+    expect(view.status).toBe("Running with 4 problems");
     expect(view.problems).toEqual([
       "projects/dash/tickets/DASH-7.md (field status, line 4): unknown state",
       "config.toml: not TOML",
       "Node gpu-box: machine gpu-box is unreachable",
+      "The engine's issue sync didn't start (it keeps trying): disk full",
     ]);
   });
 

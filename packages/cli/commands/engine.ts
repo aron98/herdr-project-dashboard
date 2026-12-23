@@ -517,6 +517,9 @@ async function engineStatus(args: ParsedArgs, context: CliContext): Promise<numb
           : `  node ${n.node} unreachable: ${n.message}`,
       );
     }
+    for (const p of health.problems.stopped_parts ?? []) {
+      lines.push(`  the engine's ${p.part} didn't start (it keeps trying): ${p.message}`);
+    }
   } else {
     lines.push(`Engine: not answering at ${url} (${engineError})`);
   }

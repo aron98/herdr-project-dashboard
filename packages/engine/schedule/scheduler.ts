@@ -133,6 +133,7 @@ export class Scheduler {
    */
   start(): void {
     this.stopped = false;
+    this.unsubscribe?.();
     this.unsubscribe = this.store.changes.subscribe((change) => {
       if (change.kind === "schedule" || change.kind === "project") this.wake();
     });

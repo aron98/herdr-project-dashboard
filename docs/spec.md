@@ -1367,9 +1367,16 @@ range:
    on SIGHUP, and starts the new engine as it always does.
 
 If a step fails, or the script hasn't ended the engine within 60 s, the
-engine puts its binary back and runs on: the switch's result is `refused`
-with the reason, `update_failed` is raised, the version isn't marked failed,
-and the next check tries again.
+engine undoes the switch and runs on: it puts its binary back, forgets the
+switch in `update.json`, takes changes again and starts its work again, in
+that order, and only then says so: the switch's result is `refused` with the
+reason, `update_failed` is raised, the version isn't marked failed, and the
+next check tries again. No step of the undo that fails keeps the engine from
+taking changes. Work that doesn't start again (the dispatcher, the
+scheduler…) is tried until it does, and `/v1/health` names it meanwhile
+(`problems.stopped_parts`, §13.3). When the binary can't be put back, the
+switch stays recorded and the reason says so: the engine tries again at the
+next switch, and its next start goes back (below).
 
 Agent runs are separate terminals: they keep running while the engine
 restarts, and the new engine reconciles them (§7.8), as after any restart.
@@ -1399,9 +1406,19 @@ node's herdr-core answers; and it then keeps running for 60 s more. A
 counts as healthy: it says nothing about the new binary. Until it is healthy
 (the **probation**), a new engine that migrated the data folder at this
 start changes nothing in it: changing requests are a 503 `updating`, no run
-or schedule starts, and it reconciles runs (§7.8) and raises inbox items
-only once it is healthy; it serves reads. So a rollback across a migration
-(below) has nothing to carry back. A switch without a migration needs no
+or schedule starts, and it reconciles runs (§7.8) only once it is healthy;
+it serves reads. The probation's last step, right before the engine records
+that it is healthy, is the housekeeping of every start: tickets move out of
+removed states (§6.4), the inbox is pruned (§11) and the copy of
+`config.toml` is brought up to date (§12.5). A new version that can't do
+that on the migrated data isn't healthy: it tries again until its time is up
+and is then rolled back. The previous engine does the same housekeeping at
+its own start, so a rollback across a migration (below) has nothing to carry
+back. Once it is recorded as healthy nothing goes back any more, so the
+engine takes changes at once and then starts its work, runs reconciled
+first; a part that doesn't start is tried until it does, and `/v1/health`
+names it (`problems.stopped_parts`). An engine that can't record it within
+10 s after the two times above stops trying, since the script goes back. A switch without a migration needs no
 such wait: both engines read the same format, so the previous one picks up
 the runs (their records and token hashes in `runtime/runs.jsonl`) and the
 committed ticket changes that the new one made. The engine records
@@ -1421,7 +1438,12 @@ reason (the new engine's last output lines); the script starts it. If the
 data folder can't be restored, no engine starts, the script says why, and
 its next start tries again. A reboot or a crash of the script
 during the probation counts as a failure: at its next start, the script
-finds the unfinished switch in `update.json` and switches back. The start
+finds the unfinished switch in `update.json` and switches back. A new engine
+that isn't healthy and still runs 6 minutes after its start has lost its
+script: it runs the start script itself, in a terminal of its own
+(`board-update-back`), which does the same, and again every minute until it
+is ended. A script that goes on after the engine undid the switch
+finds nothing to go back from, and marks nothing failed. The start
 `board engine install` makes doesn't: the binary it just put there stays. A
 failed version is never tried again by itself; the engine waits for a newer
 release. `board engine update` installs it on request, which clears the
@@ -1535,7 +1557,7 @@ start-up, before it serves requests:
   the failure), and puts back the `runtime/` files the steps copied, so the
   previous engine finds a format it understands. Nothing made after the
   migration is lost: the new engine changes nothing in the data folder
-  during its probation (above), so runs and ticket changes made while it
+  during its probation but the housekeeping at its end (above), so runs and ticket changes made while it
   ran are the ones made before the switch, kept by the restored commit and
   the restored `runtime/` files (the runs' records and token hashes in
   `runtime/runs.jsonl` included). Requests refused with `updating` during
@@ -6166,7 +6188,11 @@ reachable workers that aren't ready (§4.3), their `message` starting with
 waits for (a rate limit, with `until`), one that has failed for 10 minutes,
 and `[github]` settings it can't use (§8.5, §8.6): a `[github]` edit at
 once, its key files as the engine found them at most 10 s before, so that
-the views' polling doesn't look at them each time.
+the views' polling doesn't look at them each time. `stopped_parts`, left out
+when there are none, lists the parts of the engine (`part`, `message`) that
+didn't start after a switch or one that was undone and are tried again
+(§4.6): `run tracker` (the others wait for it), `dispatcher`,
+`pull request follower`, `scheduler` or `issue sync`.
 
 Read responses (D45), all JSON objects:
 - `/v1/pulse`: `{ rows, inbox }`, one row per project in slug order and the

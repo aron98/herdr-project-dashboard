@@ -13,6 +13,17 @@ export const HEALTHY_WITHIN_MS = 3 * 60_000;
 /** And then keep running this long. */
 export const HEALTHY_FOR_MS = 60_000;
 const POLL_MS = 1_000;
+/**
+ * How long after those two the engine may still record that it is healthy:
+ * the start script goes back a little later (`HEALTHY_WAIT_S`), and an
+ * engine that took changes by then would lose them.
+ */
+export const RECORD_WITHIN_MS = 10_000;
+/**
+ * An engine still running, and not healthy, this long after its start has a
+ * start script that is gone: it starts the script itself, to go back.
+ */
+export const GO_BACK_AFTER_MS = 6 * 60_000;
 /** How long one try of the engine or herdr-core may take. */
 const TRY_MS = 10_000;
 
@@ -20,6 +31,8 @@ export interface ProbationTimes {
   withinMs?: number;
   forMs?: number;
   pollMs?: number;
+  recordMs?: number;
+  goBackMs?: number;
 }
 
 export interface ProbationOptions extends ProbationTimes {
@@ -55,7 +68,7 @@ export async function probation(options: ProbationOptions): Promise<string | und
   }
 }
 
-function wait(ms: number, signal: AbortSignal): Promise<void> {
+export function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(signal.reason);

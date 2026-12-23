@@ -420,7 +420,7 @@
  * @property {DateTime} started_at
  * @property {"unknown" | "checked"} node_reachability
  * @property {DateTime | null} nodes_checked_at
- * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode>; forges?: Array<ForgeProblem> }} problems
+ * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode>; forges?: Array<ForgeProblem>; stopped_parts?: Array<StoppedPart> }} problems
  * @property {Array<RestartPending>} [restart_pending]
  */
 
@@ -931,6 +931,12 @@
  * @typedef {object} StateEntry
  * @property {Id} status
  * @property {DateTime} at
+ */
+
+/**
+ * @typedef {object} StoppedPart
+ * @property {string} part
+ * @property {string} message
  */
 
 /**

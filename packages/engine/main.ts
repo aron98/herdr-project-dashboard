@@ -45,7 +45,17 @@ import { Store, type StoreOptions } from "./store/store.ts";
 import { SyncService, type SyncServiceOptions } from "./sync/service.ts";
 import { waitingClients } from "./update/contracts.ts";
 import { PINNED_KEYS } from "./update/keys.ts";
-import { askSelf, type ProbationTimes, probation } from "./update/probation.ts";
+import {
+  askSelf,
+  GO_BACK_AFTER_MS,
+  HEALTHY_FOR_MS,
+  HEALTHY_WITHIN_MS,
+  type ProbationTimes,
+  probation,
+  RECORD_WITHIN_MS,
+  wait,
+} from "./update/probation.ts";
+import { GO_BACK_TERMINAL_NAME, START_SCRIPT_NAME, UPDATE_LABEL } from "./update/rules.ts";
 import {
   defaultUpdateStateFile,
   switchAbility,
@@ -54,6 +64,7 @@ import {
 } from "./update/service.ts";
 import { type EngineWork, Switcher, type SwitcherOptions } from "./update/switch.ts";
 import { keepSwitched, switchBack } from "./update/switch-back.ts";
+import { EngineParts } from "./update/work.ts";
 import { pruneStoredInbox } from "./views/inbox.ts";
 import { embeddedWebBundle } from "./web-bundle.ts" with { type: "macro" };
 
@@ -157,6 +168,8 @@ export interface EngineOptions {
       > & {
         /** The switch's and the probation's timings. */
         switching?: Pick<SwitcherOptions, "quietPollMs" | "handoverMs">;
+        /** Milliseconds before parts of the engine that didn't start are tried again. */
+        partRetryMs?: number;
         probation?: ProbationTimes;
       });
 }
@@ -216,13 +229,15 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
   let settings: GlobalSettings | undefined;
   let updater: UpdateService | undefined;
   let switcher: Switcher | undefined;
+  // The installed binary, the one kept and the start script (§4.5, §4.6).
+  const binDir =
+    (options.update ? options.update.binDir : undefined) ?? join(home, ".local", "bin");
   const gate = new WriteGate();
   const ending = new AbortController();
   const scheduler = new Scheduler({ store, now });
   try {
     // The update check (§4.6): `[update]` as config.toml has it now.
     if (options.update !== false) {
-      const binDir = options.update?.binDir ?? join(home, ".local", "bin");
       updater = await UpdateService.open({
         version,
         config: () => store.global?.update,
@@ -363,6 +378,34 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         )) !== undefined,
       ...(options.tracker ?? {}),
     });
+    const warn = options.onWarning ?? ((message: string) => console.warn(message));
+    const parts = new EngineParts(
+      [
+        // Runs left from before are reconciled before new ones start (§7.8).
+        {
+          name: "run tracker",
+          first: true,
+          start: () => tracker.start(),
+          stop: () => tracker.stop(),
+        },
+        { name: "dispatcher", start: () => dispatcher.start(), stop: () => dispatcher.stop() },
+        {
+          name: "pull request follower",
+          start: () => pullRequests.start(),
+          stop: () => pullRequests.stop(),
+        },
+        // The first check makes the runs missed while the engine was stopped (§10).
+        { name: "scheduler", start: () => scheduler.start(), stop: () => scheduler.stop() },
+        // Links cut short by a stop go on (§14.6).
+        { name: "issue sync", start: () => sync.start(), stop: () => sync.stop() },
+      ],
+      {
+        log: warn,
+        ...(options.update && options.update.partRetryMs !== undefined
+          ? { retryMs: options.update.partRetryMs }
+          : {}),
+      },
+    );
     const server = startServer({
       store,
       scheduler,
@@ -377,6 +420,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       pullRequests,
       sync,
       updater,
+      parts,
       gate,
       ...(options.version !== undefined
         ? { contract: { ...ENGINE_CONTRACT, version: options.version } }
@@ -389,18 +433,9 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     // Only once the server is up: a refused bind starts no checks.
     nodes.start(options.nodeCheckInterval);
     // Projects that run unsandboxed while sets are configured (§7.12).
-    const warn = options.onWarning ?? ((message: string) => console.warn(message));
     for (const warning of store.permissionWarnings()) warn(`warning: ${warning.message}`);
     const started = nodes;
     const watched = settings;
-    const startWork = async () => {
-      dispatcher.start();
-      pullRequests.start();
-      // The first check makes the runs missed while the engine was stopped (§10).
-      scheduler.start();
-      // Links cut short by a stop go on (§14.6).
-      await sync.start();
-    };
     const work: EngineWork = {
       busy: () => {
         if (store.runs().some((run) => run.state === "starting")) return "a run is starting";
@@ -409,17 +444,14 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         if (pullRequests.busy) return "pull requests are being followed";
         return undefined;
       },
-      hold: async () => {
-        await Promise.all([dispatcher.stop(), pullRequests.stop(), scheduler.stop(), sync.stop()]);
-      },
-      release: startWork,
+      hold: () => parts.hold(),
+      release: () => parts.resume(),
     };
     if (updater) {
       const service = updater;
       switcher = new Switcher({
         version,
-        binDir:
-          options.update === false ? "" : (options.update?.binDir ?? join(home, ".local", "bin")),
+        binDir,
         home,
         store,
         runtime,
@@ -433,32 +465,26 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       // A run that held an update back may have ended (§4.6).
       store.changes.subscribe(() => void service.reconsider());
     }
-    // Runs left from before are reconciled before new ones start (§7.8).
-    const startAll = async () => {
-      await tracker.start();
-      await startWork();
-    };
     if (!held) {
       try {
-        await tracker.start();
+        await parts.start();
       } catch (error) {
-        await tracker.stop();
+        await parts.stop().catch(() => {});
         await server.stop();
         throw error;
       }
-      await startWork();
     }
-    // The first check a minute after the engine listens, then every interval
-    // (§4.6); after a switch, once this engine is healthy.
+    // Once the switch is recorded as done nothing goes back any more, so from
+    // there on nothing may fail for good: changes are taken first, then the
+    // work starts, each part tried until it does. The first check comes a
+    // minute after the engine listens, then every interval (§4.6); after a
+    // switch, once this engine is healthy.
     const onHealthy = async () => {
-      if (held) {
-        await housekeeping();
-        await watched.writeCopy();
-        await startAll();
-        gate.open();
-      }
+      gate.open();
       updater?.start();
+      if (held) await parts.resume();
     };
+    const times = options.update ? options.update.probation : undefined;
     const probationOver =
       updater && onProbation
         ? endProbation(
@@ -470,15 +496,35 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
                 await runtime.machines();
               },
               signal: ending.signal,
-              ...(options.update ? options.update.probation : {}),
+              ...times,
+              // What can fail on migrated data comes before the record, while
+              // the start script still goes back.
+              prepare: async () => {
+                if (!held) return;
+                await housekeeping();
+                await watched.writeCopy();
+              },
             },
             warn,
           )
-            .then((healthy) => (healthy && !ending.signal.aborted ? onHealthy() : undefined))
-            .catch((error: unknown) => {
-              if (!ending.signal.aborted) warn(`board-engine: after the update: ${String(error)}`);
-            })
-        : Promise.resolve();
+        : Promise.resolve(false);
+    const probationDone = probationOver.then((healthy) =>
+      healthy && !ending.signal.aborted ? onHealthy() : undefined,
+    );
+    // Not healthy: the start script goes back; should it be gone, this does.
+    if (onProbation) {
+      void probationOver.then(async (healthy) => {
+        if (healthy) return;
+        await goBack({
+          runtime,
+          script: join(binDir, START_SCRIPT_NAME),
+          home,
+          at: startedAt + (times?.goBackMs ?? GO_BACK_AFTER_MS),
+          signal: ending.signal,
+          log: warn,
+        });
+      });
+    }
     if (!onProbation) updater?.start();
     return {
       store,
@@ -490,17 +536,13 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       pullRequests,
       updater,
       sync,
-      probation: probationOver,
+      probation: probationDone,
       stop: async () => {
         ending.abort();
-        await probationOver;
+        await probationDone;
         await switcher?.stop();
         await updater?.stop();
-        await sync.stop();
-        await scheduler.stop();
-        await dispatcher.stop();
-        await pullRequests.stop();
-        await tracker.stop();
+        await parts.stop();
         started.stop();
         await watched.close();
         await server.stop();
@@ -526,28 +568,70 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
  */
 async function endProbation(
   updater: UpdateService,
-  options: Parameters<typeof probation>[0],
+  options: Parameters<typeof probation>[0] & {
+    /** The last of the probation; may run more than once. */
+    prepare: () => Promise<void>;
+  },
   log: (message: string) => void,
 ): Promise<boolean> {
-  const problem = await probation(options).catch((error: unknown) => {
-    if (options.signal.aborted) return "the engine is stopping";
-    throw error;
-  });
+  const problem = await probation(options).catch(String);
   if (options.signal.aborted) return false;
   if (problem !== undefined) {
     log(`board-engine: not healthy in time after the update: ${problem}`);
     return false;
   }
+  // Without the record the script goes back, so it is worth trying again, but
+  // only while the script surely still waits for it.
+  const until =
+    options.startedAt +
+    (options.withinMs ?? HEALTHY_WITHIN_MS) +
+    (options.forMs ?? HEALTHY_FOR_MS) +
+    (options.recordMs ?? RECORD_WITHIN_MS);
   for (;;) {
     try {
+      await options.prepare();
+      if (options.signal.aborted) return false;
+      if (performance.now() > until) throw new Error("it took too long");
       await updater.healthy();
       return true;
     } catch (error) {
-      // Without the record the script goes back, so it is worth trying again.
-      log(`board-engine: can't record that the update succeeded: ${String(error)}`);
-      await Bun.sleep(1_000);
       if (options.signal.aborted) return false;
+      log(`board-engine: can't finish the update: ${String(error)}`);
+      if (performance.now() + (options.pollMs ?? 1_000) > until) return false;
+      await wait(options.pollMs ?? 1_000, options.signal).catch(() => {});
     }
+  }
+}
+
+/**
+ * The way back of an engine that isn't healthy and that nothing has ended by
+ * `at`: the script that should is gone (it crashed, or was ended by hand).
+ * Starts the start script as a plain start, which finds the unfinished
+ * switch, ends this engine and goes back; again every minute until it does.
+ */
+async function goBack(options: {
+  runtime: NodeRuntime;
+  script: string;
+  home: string;
+  /** When, as `performance.now()` has it. */
+  at: number;
+  signal: AbortSignal;
+  log: (message: string) => void;
+}): Promise<void> {
+  const { signal, log } = options;
+  let ms = Math.max(0, options.at - performance.now());
+  while (!signal.aborted) {
+    await wait(ms, signal).catch(() => {});
+    if (signal.aborted) return;
+    log("board-engine: the update wasn't finished or undone in time; going back now");
+    await options.runtime
+      .start("self", ["sh", options.script], {
+        name: GO_BACK_TERMINAL_NAME,
+        labels: { [UPDATE_LABEL]: "1" },
+        cwd: options.home,
+      })
+      .catch((error: unknown) => log(`board-engine: can't go back: ${String(error)}`));
+    ms = 60_000;
   }
 }
 
