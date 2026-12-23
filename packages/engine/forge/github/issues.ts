@@ -300,7 +300,10 @@ export class GitHubIssues {
   }
 
   async create(write: IssueWrite & { title: string; labels?: string[] }): Promise<RestIssue> {
-    return this.write<RestIssue>("POST", this.path("/issues"), clean(write), { create: true });
+    const path = this.path("/issues");
+    const made = await this.write<RestIssue>("POST", path, clean(write), { create: true });
+    if (typeof made.number !== "number") throw noAnswer(path);
+    return made;
   }
 
   /**
@@ -414,12 +417,10 @@ export class GitHubIssues {
   }
 
   async postComment(number: number, body: string): Promise<RestComment> {
-    return this.write<RestComment>(
-      "POST",
-      this.path(`/issues/${number}/comments`),
-      { body },
-      { create: true },
-    );
+    const path = this.path(`/issues/${number}/comments`);
+    const made = await this.write<RestComment>("POST", path, { body }, { create: true });
+    if (typeof made.id !== "number") throw noAnswer(path);
+    return made;
   }
 
   async comment(id: number): Promise<RestComment> {
@@ -1049,6 +1050,11 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
       ),
     },
   };
+}
+
+/** A create's answer that doesn't say what was made: whether it was isn't known. */
+function noAnswer(path: string): GitHubError {
+  return new GitHubError(`GitHub's answer to POST ${path} can't be read`, 0);
 }
 
 function clean(write: object): Record<string, unknown> {

@@ -5,7 +5,9 @@
  * writes nothing, and one cut short is made again from the record.
  */
 import {
+  type CommentEntry,
   commentEntries,
+  deletedComment,
   discoveryState,
   entriesToPost,
   hiddenLineTrusted,
@@ -29,6 +31,7 @@ import {
   type Ticket,
   TicketSchema,
   takenFields,
+  textHash,
   withGitHubComment,
   withHiddenLine,
   withPostedMark,
@@ -104,7 +107,7 @@ export class PassMemory {
   etags = new Map<string, string>();
   ids = new Map<number, number>();
   failures = new Map<string, TicketFailure>();
-  /** Tickets whose comments were looked through for ones posted before a stop. */
+  /** Tickets none of whose comments may be on GitHub without the record knowing (§14.4). */
   adopted = new Set<string>();
   /** Tickets waiting on an invalid file (§14.5). */
   invalid = new Set<string>();
@@ -575,7 +578,11 @@ export class SyncPass {
       try {
         const issue = await issues.get(number);
         if (this.isHere(issue)) {
-          await issues.postComment(number, `${key} was deleted on the board.`);
+          // Made by an earlier try that failed after it, or whose answer was lost.
+          const id = postedId({ at: "deleted", text: key });
+          if (!(await this.postedOn(number)).some((c) => c.posted === id)) {
+            await issues.postComment(number, deletedComment(key, id));
+          }
           await issues.change(number, (fresh) =>
             fresh.state === "open" ? { state: "closed", state_reason: "not_planned" } : undefined,
           );
@@ -915,49 +922,75 @@ export class SyncPass {
 
   // ── New tickets (§14.5) ────────────────────────────────────────────────────
 
-  /** An export cut short after its issue was made: the issue is found by the App's line. */
+  /**
+   * Exports cut short, or whose answer never came, after their issue was
+   * made: the issue is found by the App's line, and gets what it lacks. One
+   * that can't be finished yet stays listed, so no second issue is made.
+   */
   private async finishExports(): Promise<void> {
-    const { record, store, issues } = this.o;
-    const cut = (record.exporting ?? []).filter((k) => !record.tickets[k]);
-    if (cut.length > 0) {
-      const listed = await issues.list("all");
-      for (const key of cut) {
-        const ticket = store.ticket(this.slug, key);
-        const number = listed.find(
+    const { record, store, issues, memory, now } = this.o;
+    const cut = record.exporting ?? [];
+    if (cut.length === 0) return;
+    const listed = cut.some((k) => !record.tickets[k]) ? await issues.list("all") : [];
+    const waiting: string[] = [];
+    for (const key of cut) {
+      if (!store.ticket(this.slug, key)) continue;
+      if (!record.tickets[key]) {
+        const made = listed.find(
           (i) =>
             splitHiddenLine(i.body).key === key &&
             !this.keyOf.has(i.number) &&
             this.context.isApp(i.user?.login ?? null),
-        )?.number;
-        if (!ticket || number === undefined) continue;
-        const read = (await this.readIssues([number])).get(number);
-        if (!read) continue;
-        const { issue, details } = read;
-        await this.match(key, issue, details);
-        const base = record.tickets[key];
-        if (!base) continue;
-        // Made by the board: nothing on it is anyone's choice, so the ticket's
-        // values go to it, and its relationships are still to be written.
-        const fields = SYNCED_FIELDS.filter(
-          (f) => base.left.includes(f) || base.conflicts.includes(f),
         );
-        base.left = [];
-        base.conflicts = [...fields];
+        if (!made) continue;
+        const read = (await this.readIssues([made.number])).get(made.number);
+        if (!read) {
+          if (this.again.has(made.number)) waiting.push(key);
+          continue;
+        }
+        await this.match(key, read.issue, read.details);
+        const base = this.o.record.tickets[key];
+        if (!base) continue;
+        // Its relationships are still to be written.
         base.board.parent = null;
         base.board.depends_on = [];
         delete base.github.parent;
         delete base.github.depends_on;
-        for (const field of fields) {
-          await this.guarded(key, issue.number, () =>
-            syncTicket(this.context, key, issue, details, { field, take: "board" }),
-          );
-        }
       }
+      if ((memory.failures.get(key)?.retryAt ?? 0) > now().getTime()) {
+        waiting.push(key);
+        continue;
+      }
+      await this.finishExport(key);
+      if (memory.failures.has(key)) waiting.push(key);
     }
-    if (record.exporting) {
-      delete record.exporting;
-      await this.o.save();
+    this.exporting(waiting);
+    await this.o.save();
+  }
+
+  /** Gives an issue the board made the ticket's values: nothing on it is anyone's choice. */
+  private async finishExport(key: string): Promise<void> {
+    const { record } = this.o;
+    const base = record.tickets[key];
+    if (!base) return;
+    const fields = SYNCED_FIELDS.filter((f) => base.left.includes(f) || base.conflicts.includes(f));
+    base.left = [];
+    base.conflicts = [...fields];
+    await this.o.save();
+    if (fields.length === 0) return;
+    const read = (await this.readIssues([base.issue])).get(base.issue);
+    if (!read) return;
+    for (const field of fields) {
+      await this.guarded(key, base.issue, () =>
+        syncTicket(this.context, key, read.issue, read.details, { field, take: "board" }),
+      );
+      if (this.o.memory.failures.has(key)) return;
     }
+  }
+
+  private exporting(keys: readonly string[]): void {
+    if (keys.length > 0) this.o.record.exporting = [...keys];
+    else delete this.o.record.exporting;
   }
 
   private async exportTickets(
@@ -975,6 +1008,8 @@ export class SyncPass {
     for (const ticket of store.tickets(this.slug)) {
       const { key } = ticket;
       if (record.tickets[key] || unlinked.has(key) || refused.has(key)) continue;
+      // Its issue may be there already: the next pass looks for it first.
+      if (record.exporting?.includes(key)) continue;
       const number = linkedNumber(ticket, target.repo);
       if (number !== undefined) {
         await this.lostBase(ticket, number);
@@ -995,8 +1030,9 @@ export class SyncPass {
       await this.guarded(key, undefined, async () => {
         const ticket = store.ticket(this.slug, key);
         if (!ticket) return;
-        // Listed before the issue is made, so a stop in between makes no second one.
-        record.exporting = [key];
+        // Listed before the issue is made, and until it is recorded: a stop, or
+        // a failure once it was made, makes no second one.
+        this.exporting([...(record.exporting ?? []), key]);
         await this.o.save();
         const issue = await exportTicket(issues, project, target, ticket);
         this.o.memory.ids.set(issue.number, issue.id);
@@ -1013,7 +1049,7 @@ export class SyncPass {
         base.board.depends_on = [];
         base.github.status = issueValuesOf(ticket, project.workflow, target).status;
         record.tickets[key] = base;
-        delete record.exporting;
+        this.exporting((record.exporting ?? []).filter((k) => k !== key));
         this.know(key, issue.number);
         await this.o.save();
         made++;
@@ -1252,6 +1288,15 @@ export class SyncPass {
     return written;
   }
 
+  /** The comments the App posted on an issue, with their hidden ids (§14.4). */
+  private async postedOn(number: number): Promise<PostedOn[]> {
+    return (await this.o.issues.commentsOf(number)).flatMap((comment) => {
+      if (!this.context.isApp(comment.user?.login ?? null)) return [];
+      const { text, posted } = readPostedComment(comment.body ?? "");
+      return posted !== undefined ? [{ id: comment.id, text, posted }] : [];
+    });
+  }
+
   /** Posts the person's own entries, and their edits (§14.4). */
   private async commentsOut(): Promise<Date | undefined> {
     const { store, record, issues, memory, pacer, now, sync } = this.o;
@@ -1264,16 +1309,21 @@ export class SyncPass {
       if (posts.length === 0) continue;
       const failure = memory.failures.get(key);
       if (failure && failure.retryAt > now().getTime()) continue;
-      // Posted before a stop, and not marked yet: found by its hidden id.
-      const posted = new Map<string, number>();
+      // Posted before a stop, or without an answer, and not marked yet: found
+      // by its hidden id.
+      const known = new Set(entries.map((s) => s.github));
+      let posted: PostedOn[] = [];
       if (!memory.adopted.has(key)) {
-        for (const comment of await issues.commentsOf(number)) {
-          if (!this.context.isApp(comment.user?.login ?? null)) continue;
-          const id = readPostedComment(comment.body ?? "").posted;
-          if (id !== undefined) posted.set(id, comment.id);
-        }
-        memory.adopted.add(key);
+        posted = (await this.postedOn(number)).filter((c) => !known.has(c.id));
       }
+      // Until each entry is through: one whose answer is lost, or not reached
+      // before a failure or a wait, is looked up again (§14.4).
+      memory.adopted.delete(key);
+      const ids = new Set(posts.map(({ entry }) => postedId(entry)));
+      /** The comment an entry was posted as, also when the person has changed its text since. */
+      const postOf = (entry: CommentEntry) =>
+        posted.find((c) => c.posted === postedId(entry)) ??
+        posted.find((c) => !ids.has(c.posted) && c.posted === postedId({ ...entry, text: c.text }));
       for (const { entry, seen } of posts) {
         this.o.gate("write");
         const update = (change: Partial<typeof seen>) => {
@@ -1291,15 +1341,18 @@ export class SyncPass {
             await this.o.save();
             return;
           }
-          let id = posted.get(postedId(entry));
-          if (id === undefined) {
+          const found = postOf(entry);
+          let comment = found?.id;
+          if (comment === undefined) {
             wait = pacer.createWaitMs();
             if (wait > 0) return;
-            id = (await issues.postComment(number, postedComment(entry, person))).id;
+            comment = (await issues.postComment(number, postedComment(entry, person))).id;
           }
-          const comment = id;
+          posted = posted.filter((c) => c.id !== comment);
+          const id = comment;
           // Recorded before the ticket is written, so its mark isn't a new entry.
-          update({ github: comment });
+          const old = found && found.posted !== postedId(entry);
+          update({ github: id, ...(old ? { post: true, was: textHash(found.text) } : {}) });
           await this.o.save();
           await store.updateTicket(
             this.slug,
@@ -1308,18 +1361,24 @@ export class SyncPass {
               const now = commentEntries(current.body).find(
                 (e) => e.github === undefined && e.at === entry.at && e.hash === entry.hash,
               );
-              return now
-                ? { ...current, body: withPostedMark(current.body, now, comment) }
-                : current;
+              return now ? { ...current, body: withPostedMark(current.body, now, id) } : current;
             },
             "system",
           );
         });
         if (wait !== undefined && wait > 0) return new Date(now().getTime() + wait);
       }
+      memory.adopted.add(key);
     }
     return undefined;
   }
+}
+
+/** A comment the App posted: its own id, its entry's text and its hidden id. */
+interface PostedOn {
+  id: number;
+  text: string;
+  posted: string;
 }
 
 /** A comment's text on GitHub isn't the one the board wrote; `hash` is of what it is now. */

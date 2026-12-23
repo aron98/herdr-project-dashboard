@@ -92,8 +92,114 @@ describe("the board's changes go to the issue", () => {
     await h.store.processEdits([h.ticketPath("DASH-1")]);
     await h.pass();
     expect(h.issues()[0]).toMatchObject({ number, state: "closed", state_reason: "not_planned" });
-    expect(h.comments().map((c) => c.body)).toEqual(["DASH-1 was deleted on the board."]);
+    expect(h.comments().map((c) => c.body)).toEqual([
+      expect.stringMatching(
+        /^DASH-1 was deleted on the board\.\n\n<!-- herdr-board-comment: \w+ -->$/,
+      ),
+    ]);
     expect((await h.record()).tickets).toEqual({});
+    expect((await h.settled()).writes).toEqual([]);
+  });
+
+  test("a deleted ticket's issue gets its comment once, whatever fails afterwards", async () => {
+    await h.setUp(TODO);
+    await h.link();
+    await Bun.file(h.ticketPath("DASH-1")).delete();
+    await h.store.processEdits([h.ticketPath("DASH-1")]);
+    const failing = async () => {
+      h.tick(30_000);
+      await h.sync.pass("dash", { poll: true });
+      expect((await h.status()).state).toBe("failing");
+    };
+    // The comment is made, but its answer is lost; then closing fails.
+    h.loseAnswer = (method, path) => method === "POST" && path.endsWith("/comments");
+    await failing();
+    h.loseAnswer = undefined;
+    h.intercept = (method) =>
+      method === "PATCH" ? Response.json({ message: "Bad Gateway" }, { status: 502 }) : undefined;
+    await failing();
+    await failing();
+    expect(h.issues()[0]?.state).toBe("open");
+    h.intercept = undefined;
+    h.tick(30_000);
+    await h.restart();
+    expect(h.issues()[0]).toMatchObject({ state: "closed", state_reason: "not_planned" });
+    expect(h.comments()).toHaveLength(1);
+    expect((await h.settled()).writes).toEqual([]);
+  });
+
+  /** Passes that fail and then ones that work, with the engine running all along. */
+  async function failThenWork(): Promise<void> {
+    for (let i = 0; i < 3; i++) {
+      h.tick(30_000);
+      await h.sync.pass("dash", { poll: true });
+    }
+    h.loseAnswer = undefined;
+    h.intercept = undefined;
+    for (let i = 0; i < 3; i++) {
+      h.tick(30_000);
+      await h.pass();
+    }
+  }
+
+  for (const how of ["lost", "502", "unreadable"] as const) {
+    test(`an issue whose answer is ${how} isn't made again, without a restart`, async () => {
+      await h.setUp(TODO);
+      await h.link();
+      await h.ok("POST", "/v1/projects/dash/tickets", { type: "task", title: "Mine" });
+      h.lostAs = how;
+      h.loseAnswer = (method, path) => method === "POST" && path.endsWith("/issues");
+      await failThenWork();
+      expect(h.issues().map((i) => i.title)).toEqual(["Login", "Mine"]);
+      expect(h.ticket("DASH-2").external?.number).toBe(2);
+      expect((await h.settled()).writes).toEqual([]);
+    });
+  }
+
+  test("an issue made but not closed yet isn't made again when others are exported after it", async () => {
+    await h.setUp(TODO);
+    await h.link({ export_closed: true });
+    // Made, then GitHub refuses to close it: that ticket alone fails.
+    await h.ok("POST", "/v1/projects/dash/tickets", { type: "task", title: "Closed" });
+    await h.ok("POST", "/v1/projects/dash/tickets", { type: "task", title: "Open" });
+    await h.move("DASH-2", "cancelled");
+    h.intercept = (method, path) =>
+      method === "PATCH" && path.endsWith("/issues/2")
+        ? Response.json({ message: "Validation Failed" }, { status: 422 })
+        : undefined;
+    await failThenWork();
+    expect(h.issues().map((i) => i.title)).toEqual(["Login", "Closed", "Open"]);
+    expect(h.issue("DASH-2").state).toBe("closed");
+    expect((await h.settled()).writes).toEqual([]);
+  });
+
+  test("labels, sub-issues and blockers whose answers are lost are made once", async () => {
+    await h.setUp({
+      "DASH-1": [{ type: "epic", title: "Epic", status: "todo" }],
+      "DASH-2": [{ type: "story", title: "Story", status: "todo" }],
+      "DASH-3": [{ type: "task", title: "Task", status: "todo" }],
+    });
+    await h.link();
+    const from = h.github.requests.length;
+    await h.patch("DASH-2", { labels: ["new"], parent: "DASH-1", depends_on: ["DASH-3"] });
+    // The first answer to each is lost.
+    const lost = new Set<string>();
+    h.loseAnswer = (method, path) => {
+      if (method !== "POST" || !/\/(labels|sub_issues|blocked_by)$/.test(path)) return false;
+      if (lost.has(path)) return false;
+      lost.add(path);
+      return true;
+    };
+    for (let i = 0; i < 6; i++) {
+      h.tick(30_000);
+      await h.sync.pass("dash", { poll: true });
+    }
+    expect(lost.size).toBe(3);
+    const made = h.writes(from).filter((w) => /\/(labels|sub_issues|blocked_by)$/.test(w));
+    expect(made).toHaveLength(3);
+    expect(h.issue("DASH-2").labels).toContain("new");
+    expect(h.inbox("sync_refused")).toEqual([]);
+    expect(await h.base("DASH-2")).toMatchObject({ left: [], conflicts: [] });
     expect((await h.settled()).writes).toEqual([]);
   });
 

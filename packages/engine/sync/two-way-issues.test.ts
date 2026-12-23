@@ -341,6 +341,62 @@ describe("comments (§14.4)", () => {
     expect(h.ticket("DASH-1").body).toContain(`github-comment: ${h.comments()[0]?.id}`);
   });
 
+  /** Passes while GitHub acts but its answers to `matches` are lost, then as many without. */
+  async function withLostAnswers(how: "lost" | "502" | "unreadable", times = 2): Promise<void> {
+    const matches = (method: string, path: string) => method === "POST" && /comments$/.test(path);
+    h.loseAnswer = matches;
+    h.lostAs = how;
+    for (let i = 0; i < times; i++) {
+      h.tick(30_000);
+      await h.sync.pass("dash", { poll: true });
+      expect((await h.status()).state).toBe("failing");
+    }
+    h.loseAnswer = undefined;
+    for (let i = 0; i < 3; i++) {
+      h.tick(30_000);
+      await h.pass();
+    }
+  }
+
+  for (const how of ["lost", "502", "unreadable"] as const) {
+    test(`a post whose answer is ${how} isn't made again, without a restart`, async () => {
+      await h.setUp(ONE);
+      await h.link();
+      const body = `Text.\n\n## Comments\n\n${entry("2026-12-16T10:30:00Z", "One.")}`;
+      await h.patch("DASH-1", { body });
+      await h.pass();
+      // The first is posted and marked; the next one's answer is lost.
+      const more = `${h.ticket("DASH-1").body}\n${entry("2026-12-16T10:31:00Z", "Two.")}\n${entry("2026-12-16T10:32:00Z", "Three.")}`;
+      await h.patch("DASH-1", { body: more });
+      await withLostAnswers(how);
+      expect(h.comments().map((c) => /(One|Two|Three)\./.exec(c.body)?.[0])).toEqual([
+        "One.",
+        "Two.",
+        "Three.",
+      ]);
+      for (const { id } of h.comments()) {
+        expect(h.ticket("DASH-1").body).toContain(`<!-- github-comment: ${id} -->`);
+      }
+      expect((await h.settled()).writes).toEqual([]);
+    });
+  }
+
+  test("an entry changed after its post's answer was lost updates that comment", async () => {
+    await h.setUp(ONE);
+    await h.link();
+    const at = "2026-12-16T10:30:00Z";
+    await h.patch("DASH-1", { body: `Text.\n\n## Comments\n\n${entry(at, "Once.")}` });
+    h.loseAnswer = (method, path) => method === "POST" && path.endsWith("/comments");
+    h.tick();
+    await h.sync.pass("dash", { poll: true });
+    h.loseAnswer = undefined;
+    await h.patch("DASH-1", { body: `Text.\n\n## Comments\n\n${entry(at, "Twice.")}` });
+    for (let i = 0; i < 3; i++) await h.pass();
+    expect(h.comments()).toHaveLength(1);
+    expect(h.comments()[0]?.body).toContain("Twice.");
+    expect((await h.settled()).writes).toEqual([]);
+  });
+
   test("an entry added by hand while the engine is stopped is the person's", async () => {
     await h.setUp(ONE);
     await h.link();

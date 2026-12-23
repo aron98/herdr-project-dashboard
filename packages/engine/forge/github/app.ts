@@ -546,7 +546,10 @@ export class GitHubApp {
 
   /** The body of a successful answer; a plain error for any other. */
   private async answer(response: Response, doing: string): Promise<Record<string, unknown>> {
-    const text = await response.text();
+    const text = await response.text().catch((error: unknown) => {
+      const why = error instanceof Error ? error.message : String(error);
+      throw new GitHubError(`GitHub's answer broke off while ${doing} (${why})`, 0);
+    });
     let body: Record<string, unknown> = {};
     try {
       body = text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
