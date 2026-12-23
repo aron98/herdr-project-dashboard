@@ -6,6 +6,7 @@
  * engine, and hold no board token: the sidecar adds the run's.
  */
 import { readFile } from "node:fs/promises";
+import { type TryResult, type UpdatingTimes, UpdatingWait } from "./updating.ts";
 
 export const USAGE = `Usage: board [--json] <command> …   (board-bridge, inside an omac sandbox)
 
@@ -31,6 +32,8 @@ export interface ClientContext {
   err: (text: string) => void;
   fetch?: typeof fetch;
   readFile?: (path: string) => Promise<string>;
+  /** How long an engine that is updating is waited for (`updating.ts`). */
+  updating?: UpdatingTimes;
 }
 
 /** A command that failed: the message, and the exit code (2 for usage). */
@@ -104,6 +107,8 @@ export class BridgeClient {
     readonly base: string,
     private readonly facadeToken: string | undefined,
     private readonly fetcher: typeof fetch = fetch,
+    private readonly times: UpdatingTimes = {},
+    private readonly note: (text: string) => void = () => {},
   ) {}
 
   static fromEnv(context: ClientContext): BridgeClient {
@@ -118,10 +123,34 @@ export class BridgeClient {
       base.replace(/\/+$/, ""),
       context.env.OMAC_FACADE_TOKEN,
       context.fetch ?? fetch,
+      context.updating,
+      context.err,
     );
   }
 
+  /**
+   * Calls the sidecar, again and again while the engine is updating (§4.6).
+   * This side waits, not the sidecar: a request held open for minutes would
+   * have to outlast the facade between them.
+   */
   async call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    const updating = new UpdatingWait(this.times);
+    let noted = false;
+    for (;;) {
+      try {
+        return await this.once<T>(method, path, body);
+      } catch (error) {
+        const result = tryResult(error);
+        if (result === "updating" && !noted) {
+          noted = true;
+          this.note("The board engine is updating; waiting until it takes this…");
+        }
+        if (!(await updating.again(result))) throw error;
+      }
+    }
+  }
+
+  private async once<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
     const headers: Record<string, string> = {};
     if (this.facadeToken) headers["x-omac-facade-token"] = this.facadeToken;
     if (body !== undefined) headers["content-type"] = "application/json";
@@ -159,6 +188,14 @@ export class BridgeClient {
       json,
     );
   }
+}
+
+/** What a failed call says about the engine, from the sidecar's error code. */
+function tryResult(error: unknown): TryResult {
+  if (!(error instanceof ClientError)) return "answered";
+  const code = (error.body as { error?: { code?: unknown } } | undefined)?.error?.code;
+  if (code === "updating") return "updating";
+  return code === "engine_unreachable" ? "unreachable" : "answered";
 }
 
 interface TicketDetail {

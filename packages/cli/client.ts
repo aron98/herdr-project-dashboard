@@ -85,6 +85,24 @@ export async function engineToken(context: CliContext): Promise<string> {
   return token;
 }
 
+/** How long a request refused with `updating` is tried again, from the first refusal (§4.6). */
+export const UPDATING_RETRY_MS = 10 * 60_000;
+const UPDATING_POLL_MS = 2_000;
+
+/** The engine can't be reached at all; {@link EngineClient.call} may try again. */
+class UnreachableError extends CliError {}
+
+/** A 503 `updating`; a 409 with that code (`/v1/engine/update`) isn't one. */
+class UpdatingError extends CliError {}
+
+/** What an {@link EngineClient} does while the engine updates. */
+export interface UpdatingOptions {
+  retryMs?: number | undefined;
+  pollMs?: number | undefined;
+  /** Says once that it waits. */
+  note?: (text: string) => void;
+}
+
 export interface CallOptions {
   /** The engine may take many minutes to answer (it downloads a release first). */
   slow?: boolean;
@@ -96,6 +114,7 @@ export class EngineClient {
     readonly url: string,
     private readonly token: string,
     private readonly fetcher: typeof fetch = fetch,
+    private readonly updating: UpdatingOptions = {},
   ) {}
 
   static async connect(context: CliContext): Promise<EngineClient> {
@@ -103,6 +122,11 @@ export class EngineClient {
       await engineUrl(context),
       await engineToken(context),
       context.fetch ?? fetch,
+      {
+        retryMs: context.updatingRetryMs,
+        pollMs: context.updatingPollMs,
+        note: (text) => context.err(text),
+      },
     );
   }
 
@@ -124,12 +148,38 @@ export class EngineClient {
    * can't be reached is one that says so. An engine of another contract
    * (`contract_mismatch`), or an older one without the endpoint, is one
    * that says which side is older and how to update it.
+   *
+   * An engine that is updating (a 503 `updating`) is asked again for up to
+   * {@link UPDATING_RETRY_MS}, also while it is gone after such an answer.
    */
   async call<T>(
     method: string,
     path: string,
     body?: unknown,
     options: CallOptions = {},
+  ): Promise<T> {
+    let until: number | undefined;
+    for (;;) {
+      try {
+        return await this.once<T>(method, path, body, options);
+      } catch (error) {
+        const updating = error instanceof UpdatingError;
+        if (updating && until === undefined) {
+          until = performance.now() + (this.updating.retryMs ?? UPDATING_RETRY_MS);
+          this.updating.note?.("The engine is updating; waiting until it takes this…");
+        }
+        if (!updating && !(error instanceof UnreachableError)) throw error;
+        if (until === undefined || performance.now() >= until) throw error;
+        await Bun.sleep(this.updating.pollMs ?? UPDATING_POLL_MS);
+      }
+    }
+  }
+
+  private async once<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    options: CallOptions,
   ): Promise<T> {
     let response: Response;
     try {
@@ -145,7 +195,7 @@ export class EngineClient {
         ...(options.slow ? { timeout: false } : {}),
       } as RequestInit);
     } catch (error) {
-      throw new CliError(
+      throw new UnreachableError(
         `can't reach the engine at ${this.url}: ${error instanceof Error ? error.message : error}\n` +
           "Is it running? Start it with: board engine start",
       );
@@ -161,6 +211,9 @@ export class EngineClient {
     const parsed = ApiErrorBodySchema.safeParse(json);
     if (!parsed.success) {
       throw new CliError(`the engine at ${this.url} answered ${response.status}`);
+    }
+    if (response.status === 503 && parsed.data.error.code === "updating") {
+      throw new UpdatingError(describeApiError(parsed.data), 1, parsed.data);
     }
     const skew = this.skewOf(parsed.data);
     if (skew !== undefined) throw new CliError(skew, 1, parsed.data);

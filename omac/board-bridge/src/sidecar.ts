@@ -11,6 +11,7 @@
  * - names its own contract on everything it sends the engine (§4.6).
  */
 import { matchRoute } from "./routes.ts";
+import { type UpdatingTimes, UpdatingWait } from "./updating.ts";
 import { BRIDGE_CONTRACT, BRIDGE_VERSION, CONTRACT_HEADER } from "./version.ts";
 
 /** The largest request body the sidecar forwards (a review or a draft is far smaller). */
@@ -69,12 +70,16 @@ export interface ExchangeOptions {
    * keep the sidecar from serving, so the agent gets `bridge_unavailable`.
    */
   timeoutMs?: number;
+  /** How long an engine that is updating is waited for (`updating.ts`). */
+  updating?: UpdatingTimes;
 }
 
 /**
  * Exchanges the one-time code for the run token (`POST /v1/runs/:id/bridge`,
  * §13.3). Only a request that got no answer is tried again: one the engine
- * answered may have spent the code. A try that timed out may have reached
+ * answered may have spent the code. An engine that is updating refuses it
+ * before it looks at the code (a 503 `updating`, §4.6), so it is tried until
+ * the update is over. A try that timed out may have reached
  * the engine, so a refusal after it says the code may be spent already.
  */
 export async function exchangeCode(
@@ -91,10 +96,11 @@ export async function exchangeCode(
   // A try that timed out or was aborted may have reached the engine and
   // spent the code; one that couldn't connect (refused, no route) can't have.
   let unanswered: unknown;
-  for (let i = 0; i < attempts && response === undefined; i++) {
-    if (i > 0) await Bun.sleep(options.delayMs ?? 1000);
+  const updating = new UpdatingWait(options.updating);
+  let body: ExchangeAnswer | null = null;
+  for (let failed = 0; ; ) {
     try {
-      response = await fetcher(url, {
+      const answer = await fetcher(url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -103,19 +109,24 @@ export async function exchangeCode(
         body: JSON.stringify({ code }),
         signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
       });
+      body = (await answer.json().catch(() => null)) as ExchangeAnswer | null;
+      if (answer.status === 503 && body?.error?.code === "updating") {
+        if (await updating.again("updating")) continue;
+      }
+      response = answer;
+      break;
     } catch (error) {
       lastError = error;
       if (gotNoAnswer(error)) unanswered = error;
     }
+    if (await updating.again("unreachable")) continue;
+    if (++failed >= attempts) break;
+    await Bun.sleep(options.delayMs ?? 1000);
   }
   if (response === undefined) {
     const reason = lastError instanceof Error ? lastError.message : String(lastError);
     throw new BridgeError(`can't reach the board engine at ${engineUrl}: ${reason}`);
   }
-  const body = (await response.json().catch(() => null)) as {
-    token?: unknown;
-    error?: { code?: unknown; message?: unknown; details?: Record<string, unknown> };
-  } | null;
   if (response.status === 409 && body?.error?.code === "contract_mismatch") {
     throw new BridgeError(contractProblem(body.error.details ?? {}));
   }
@@ -133,6 +144,11 @@ export async function exchangeCode(
     throw new BridgeError("the board engine's answer to the bridge code has no token");
   }
   return body.token;
+}
+
+interface ExchangeAnswer {
+  token?: unknown;
+  error?: { code?: unknown; message?: unknown; details?: Record<string, unknown> };
 }
 
 /**

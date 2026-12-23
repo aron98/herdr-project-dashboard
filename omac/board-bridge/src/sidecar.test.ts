@@ -493,3 +493,28 @@ test("end to end: a refused code still starts the sidecar, which says why", asyn
   expect(code).toBe(1);
   expect(err.join("\n")).toContain("refused the bridge code (403: spent) (bridge_unavailable)");
 });
+
+test("exchangeCode waits out an engine update: the refusal didn't spend the code (§4.6)", async () => {
+  let calls = 0;
+  const updating = () => refused.clone() as Response;
+  const refused = Response.json({ error: { code: "updating", message: "" } }, { status: 503 });
+  const answers: (Response | Error)[] = [
+    updating(),
+    // Gone for longer than the usual tries.
+    ...Array.from({ length: 5 }, () => new TypeError("connection refused")),
+    updating(),
+    Response.json({ token: TOKEN }),
+  ];
+  const fetcher = (async () => {
+    const answer = answers[calls++];
+    if (answer instanceof Response) return answer;
+    throw answer;
+  }) as unknown as typeof fetch;
+  const options = { fetch: fetcher, delayMs: 0, updating: { retryMs: 1000, pollMs: 1 } };
+  expect(await exchangeCode(ENGINE, "r_1", "c", options)).toBe(TOKEN);
+  expect(calls).toBe(8);
+  const always = (async () => updating()) as unknown as typeof fetch;
+  await expect(
+    exchangeCode(ENGINE, "r_1", "c", { fetch: always, updating: { retryMs: 10, pollMs: 1 } }),
+  ).rejects.toThrow("503");
+});

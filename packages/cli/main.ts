@@ -210,6 +210,8 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.startTimeoutMs !== undefined ? { startTimeoutMs: options.startTimeoutMs } : {}),
     ...(options.startPollMs !== undefined ? { startPollMs: options.startPollMs } : {}),
+    ...(options.updatingRetryMs !== undefined ? { updatingRetryMs: options.updatingRetryMs } : {}),
+    ...(options.updatingPollMs !== undefined ? { updatingPollMs: options.updatingPollMs } : {}),
     ...(options.ask ? { ask: options.ask } : {}),
     ...(options.prompt ? { prompt: options.prompt } : {}),
     ...(options.herdrApp ? { herdrApp: options.herdrApp } : {}),
