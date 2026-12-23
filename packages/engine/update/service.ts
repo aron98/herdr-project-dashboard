@@ -76,6 +76,8 @@ export const VERSION_TRY_MS = 10_000;
 export const UPDATE_DONE_MS = 86_400_000;
 /** A check, its download included, is given up after this long (spec §4.6). */
 export const CHECK_DEADLINE_MS = 30 * 60_000;
+/** `update.json` that couldn't be written is tried again after this long. */
+const SAVE_RETRY_MS = 60_000;
 /** The longest delay one timer takes; a longer one overflows and fires at once. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -230,6 +232,8 @@ export interface UpdateServiceOptions {
   firstCheckMs?: number;
   /** Milliseconds a check may take; {@link CHECK_DEADLINE_MS} by default. */
   checkDeadlineMs?: number;
+  /** Milliseconds before `update.json` that couldn't be written is tried again. */
+  saveRetryMs?: number;
   /** Logs what goes wrong; stderr by default. */
   log?: (message: string) => void;
   /**
@@ -292,6 +296,8 @@ export class UpdateService {
   /** Begins a switch without a request, after the check that found it; for {@link stop}. */
   private switchBegun: Promise<void> | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Writes `update.json` again after it couldn't be. */
+  private saving: ReturnType<typeof setTimeout> | undefined;
   /**
    * The interval being waited, and when it began (`performance.now()`);
    * `undefined` before the first check.
@@ -382,6 +388,7 @@ export class UpdateService {
   async stop(): Promise<void> {
     this.stopped = true;
     clearTimeout(this.timer);
+    clearTimeout(this.saving);
     this.timer = undefined;
     this.waiting = undefined;
     this.checking?.abort(new UpdateStoppedError());
@@ -639,42 +646,48 @@ export class UpdateService {
 
   /** Records that a switch is about to replace the binary (spec §4.6, step 2). Throws if it can't. */
   async recordSwitch(record: Omit<SwitchRecord, "id">): Promise<void> {
-    const before = { ...this.file };
     const id = switchId(record.from, record.to, record.at);
-    this.file.switch = { id, ...record };
-    this.file.switching = id;
-    this.file.previous = record.from;
-    delete this.file.switched;
-    try {
-      await this.writing(() => this.writeState());
-    } catch (error) {
-      this.file = before;
-      throw error;
-    }
+    await this.change((file) => {
+      file.switch = { id, ...record };
+      file.switching = id;
+      file.previous = record.from;
+      delete file.switched;
+    });
+  }
+
+  /**
+   * Forgets a switch whose binary was put back, so no later start goes back
+   * from it. The state stays `switching` until {@link switchFailed}: the
+   * engine doesn't take changes again yet.
+   */
+  async switchUndone(): Promise<void> {
+    if (!unfinishedSwitch(this.file)) return;
+    await this.settle((file) => {
+      delete file.switching;
+      // What was kept is this engine's own binary, moved back into place.
+      delete file.previous;
+    });
   }
 
   /**
    * A switch that didn't happen, this engine still running (its start script
    * is missing or didn't do its work): the binary stays ready, and is tried
-   * again at the next check.
+   * again at the next check. Called once the engine takes changes again, so
+   * whoever reads the result finds it running as before. Never rejects.
    */
   async switchFailed(version: string, reason: string): Promise<void> {
     const at = this.now();
+    await this.settle((file) => {
+      file.last = {
+        result: "refused",
+        from: this.options.version,
+        to: version,
+        at: at.toISOString(),
+        reason,
+      };
+    });
     this.waitingQuiet = false;
     this.stateValue = this.ready ? "ready" : "idle";
-    this.file.last = {
-      result: "refused",
-      from: this.options.version,
-      to: version,
-      at: at.toISOString(),
-      reason,
-    };
-    if (unfinishedSwitch(this.file)) {
-      delete this.file.switching;
-      // What was kept is this engine's own binary, moved back into place.
-      delete this.file.previous;
-    }
-    await this.keep();
     await this.raise(
       "update_failed",
       `update_failed:v${version}:switch`,
@@ -701,28 +714,23 @@ export class UpdateService {
     if (!record) return;
     const at = this.now().toISOString();
     const { version } = this.options;
-    const before = { ...this.file };
-    this.file.last = { result: "updated", from: record.from, to: version, at, reason: null };
-    this.file.switched = record.id;
-    delete this.file.switching;
-    this.file.failed = this.file.failed.filter((f) => compareVersions(f.version, version) > 0);
-    this.file.items = [
-      ...this.file.items.filter((item) => !this.spent(item) && item.kind !== "update_done"),
-      {
-        id: `update_done:v${version}@${at}`,
-        kind: "update_done",
-        version,
-        reason: `the engine was updated from v${record.from} to v${version}`,
-        since: at,
-        running: version,
-      },
-    ];
-    try {
-      await this.writing(() => this.writeState());
-    } catch (error) {
-      this.file = before;
-      throw error;
-    }
+    await this.change((file) => {
+      file.last = { result: "updated", from: record.from, to: version, at, reason: null };
+      file.switched = record.id;
+      delete file.switching;
+      file.failed = file.failed.filter((f) => compareVersions(f.version, version) > 0);
+      file.items = [
+        ...file.items.filter((item) => !this.spent(item) && item.kind !== "update_done"),
+        {
+          id: `update_done:v${version}@${at}`,
+          kind: "update_done",
+          version,
+          reason: `the engine was updated from v${record.from} to v${version}`,
+          since: at,
+          running: version,
+        },
+      ];
+    });
     this.stateValue = "idle";
     this.options.onItemsChanged?.();
   }
@@ -809,6 +817,31 @@ export class UpdateService {
     const next = this.writes.then(work);
     this.writes = next.catch(() => {});
     return next;
+  }
+
+  /**
+   * Changes `update.json` and only then what the engine says of it, so
+   * nobody reads a state that a restart would find otherwise. Rejects, with
+   * nothing changed, when it can't be written. `edit` replaces what it
+   * changes, never edits the lists or their entries in place.
+   */
+  private change(edit: (file: StateFile) => void): Promise<void> {
+    return this.writing(async () => {
+      const next = { ...this.file };
+      edit(next);
+      await writeUpdateState(this.options.stateFile, next);
+      this.file = next;
+    });
+  }
+
+  /** {@link change} that holds even when it can't be written; it is then written later. */
+  private async settle(edit: (file: StateFile) => void): Promise<void> {
+    try {
+      await this.change(edit);
+    } catch (error) {
+      edit(this.file);
+      this.unsaved(error);
+    }
   }
 
   private async runCheck(force: boolean): Promise<UpdateCheckResult> {
@@ -1402,14 +1435,23 @@ export class UpdateService {
 
   /**
    * Saves what a check found. A disk that can't take it mustn't lose the
-   * item with it: it stays open in memory, and the next save writes it.
+   * item with it: it stays open in memory, and a later save writes it.
    */
   private async keep(): Promise<void> {
     try {
       await this.writing(() => this.writeState());
     } catch (error) {
-      this.log(`board-engine: can't write ${this.options.stateFile}: ${String(error)}`);
+      this.unsaved(error);
     }
+  }
+
+  /** `update.json` couldn't be written: says so, and tries again until it can. */
+  private unsaved(error: unknown): void {
+    this.log(`board-engine: can't write ${this.options.stateFile}: ${String(error)}`);
+    clearTimeout(this.saving);
+    if (this.stopped) return;
+    this.saving = setTimeout(() => void this.keep(), this.options.saveRetryMs ?? SAVE_RETRY_MS);
+    this.saving.unref?.();
   }
 
   /** Writes `update.json`; only inside {@link writing}. */

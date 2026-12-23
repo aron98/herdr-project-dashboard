@@ -8,7 +8,10 @@
  * back (`switch-back.ts`).
  *
  * Whatever goes wrong before the script ends this engine is undone here, so
- * the engine runs on as it was.
+ * the engine runs on as it was. The undo goes in this order, and no step
+ * that fails keeps the later ones from happening: the binary is put back,
+ * `update.json` forgets the switch, changes are taken again, the engine's
+ * work goes on, and only then the switch is reported as `refused`.
  */
 import { access, copyFile, link, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -56,7 +59,7 @@ export interface SwitcherOptions {
   runtime: NodeRuntime;
   gate: WriteGate;
   work: EngineWork;
-  updater: () => Pick<UpdateService, "recordSwitch" | "switchFailed">;
+  updater: () => Pick<UpdateService, "recordSwitch" | "switchUndone" | "switchFailed">;
   now?: () => Date;
   log?: (message: string) => void;
   /** Runs `<path> --version`; tests replace it. */
@@ -70,6 +73,8 @@ export class Switcher {
   /** The switch being begun; for {@link stop}. */
   private beginning: Promise<void> | undefined;
   private handover: ReturnType<typeof setTimeout> | undefined;
+  /** The binary now in this engine's place, once a switch replaced it. */
+  private replaced: ReadyBinary | undefined;
   private readonly log: (message: string) => void;
 
   constructor(private readonly options: SwitcherOptions) {
@@ -130,10 +135,17 @@ export class Switcher {
     }
   }
 
-  /** The engine runs on: its work starts again, and changing requests are let in. */
+  /**
+   * The engine runs on: changing requests are let in, and its work starts
+   * again. Never rejects, and the gate comes first: an engine whose work
+   * doesn't start still mustn't refuse every change.
+   */
   private async goOn(): Promise<void> {
-    if (!this.stopped) await this.options.work.release();
     this.options.gate.open();
+    if (this.stopped) return;
+    await this.options.work.release().catch((error: unknown) => {
+      this.log(`board-engine: going on after a switch that didn't happen: ${String(error)}`);
+    });
   }
 
   private async swap(ready: ReadyBinary): Promise<void> {
@@ -143,6 +155,11 @@ export class Switcher {
     await access(script).catch(() => {
       throw new Error(`there is no start script at ${script}; run board engine install again`);
     });
+    // An earlier undo that couldn't put this engine's binary back.
+    if (this.replaced) {
+      const left = await this.undo();
+      if (left !== undefined) throw new Error(left);
+    }
     await this.checkBinaries(ready);
     // Pending changes are committed now, as on a stop (§4.5): this commit is
     // where the way back begins to look for a migration.
@@ -157,10 +174,8 @@ export class Switcher {
       data_dir: store.dataDir,
       head: head.trim() === "" ? null : head.trim(),
     });
-    let replaced = false;
     try {
       await this.replaceBinary(ready);
-      replaced = true;
       await this.endScriptTerminals();
       await runtime.start("self", ["sh", script, "--update"], {
         name: UPDATE_TERMINAL_NAME,
@@ -168,12 +183,11 @@ export class Switcher {
         cwd: home,
       });
     } catch (error) {
-      if (replaced) {
-        // Should it have started after all, it must not end this engine now.
-        await this.endScriptTerminals().catch(() => {});
-        await this.putBack(ready);
-      }
-      throw error;
+      // Should it have started after all, it must not end this engine now.
+      if (this.replaced) await this.endScriptTerminals().catch(() => {});
+      const left = await this.undo();
+      if (left === undefined) throw error;
+      throw new Error(`${error instanceof Error ? error.message : String(error)}; ${left}`);
     }
     this.log(`board-engine: switching from v${version} to v${ready.version}`);
     this.handover = setTimeout(() => {
@@ -209,14 +223,42 @@ export class Switcher {
     await linkOrCopy(installed, temporary);
     await rename(temporary, previous);
     await rename(ready.path, installed);
+    this.replaced = ready;
   }
 
-  /** Undoes {@link replaceBinary}: the new binary waits again where it did. */
+  /**
+   * Undoes a switch: this engine's binary is put back and the switch
+   * forgotten. When the binary can't be, the switch stays unfinished, so the
+   * next start goes back from it; resolves with that, for the reason.
+   */
+  private async undo(): Promise<string | undefined> {
+    const { version, binDir } = this.options;
+    if (this.replaced) {
+      try {
+        await this.putBack(this.replaced);
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        return (
+          `v${version} runs on, but its binary couldn't be put back in ${binDir} (${why}): ` +
+          "the engine's next start goes back to it"
+        );
+      }
+    }
+    await this.options.updater().switchUndone();
+    return undefined;
+  }
+
+  /** Undoes {@link replaceBinary}: the new binary waits again where it did, if it can. */
   private async putBack(ready: ReadyBinary): Promise<void> {
     const { binDir } = this.options;
     const installed = join(binDir, "board-engine");
-    await linkOrCopy(installed, ready.path);
+    await linkOrCopy(installed, ready.path).catch(async (error: unknown) => {
+      // Only a download is lost: the next check makes it again.
+      this.log(`board-engine: can't keep v${ready.version} for later: ${String(error)}`);
+      await rm(ready.path, { force: true }).catch(() => {});
+    });
     await rename(previousPath(binDir), installed);
+    this.replaced = undefined;
   }
 
   /** Ends and removes the start script's terminals, so its name is free. */
@@ -230,17 +272,19 @@ export class Switcher {
 
   /** The script didn't end this engine in time: it is ended, and the switch undone. */
   private async notHandedOver(ready: ReadyBinary): Promise<void> {
-    await this.endScriptTerminals();
+    await this.endScriptTerminals().catch((error: unknown) => {
+      // It may still end this engine; the binary it then starts is this one's.
+      this.log(`board-engine: can't end the start script's terminal: ${String(error)}`);
+    });
     if (this.stopped) return; // It did end this engine, just now.
-    await this.putBack(ready);
+    const left = await this.undo();
+    await this.goOn();
+    const reason =
+      `the start script (${START_SCRIPT_NAME} --update) didn't end the running engine within ` +
+      `${Math.round((this.options.handoverMs ?? HANDOVER_MS) / 1000)} s`;
     await this.options
       .updater()
-      .switchFailed(
-        ready.version,
-        `the start script (${START_SCRIPT_NAME} --update) didn't end the running engine within ` +
-          `${Math.round((this.options.handoverMs ?? HANDOVER_MS) / 1000)} s`,
-      );
-    await this.goOn();
+      .switchFailed(ready.version, left === undefined ? reason : `${reason}; ${left}`);
   }
 }
 

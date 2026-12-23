@@ -1314,6 +1314,52 @@ describe("a binary that agents' clients can't talk to (Workers' board first)", (
   });
 });
 
+describe("a switch that was undone", () => {
+  const record = {
+    from: "0.13.0",
+    to: "0.14.0",
+    at: "2026-12-10T07:59:00.000Z",
+    data_dir: "/data",
+    head: null,
+  };
+  const onDisk = async () => JSON.parse(await readFile(stateFile(), "utf8"));
+
+  test("is shown as refused only once update.json says so", async () => {
+    const service = await open();
+    await service.recordSwitch(record);
+    const undoing = service.switchUndone().then(() => service.switchFailed("0.14.0", "no script"));
+    let looks = 0;
+    while (service.health().last === null) {
+      looks++;
+      await Bun.sleep(0);
+    }
+    const file = await onDisk();
+    expect(looks).toBeGreaterThan(0);
+    expect(file.switching).toBeUndefined();
+    expect(file.last).toMatchObject({ result: "refused", reason: "no script" });
+    await undoing;
+  });
+
+  test("holds when update.json can't be written, and is written later", async () => {
+    const service = await open({ saveRetryMs: 20 });
+    await service.recordSwitch(record);
+    // A folder in its place: nothing can be renamed over it.
+    await rm(stateFile());
+    await mkdir(join(stateFile(), "in-the-way"), { recursive: true });
+    await service.switchUndone();
+    await service.switchFailed("0.14.0", "no script");
+    expect(service.health()).toMatchObject({ previous: null, last: { result: "refused" } });
+    await expect(service.recordSwitch(record)).rejects.toThrow();
+    expect(service.health().last?.result).toBe("refused");
+    await rm(stateFile(), { recursive: true });
+    while (!(await Bun.file(stateFile()).exists())) await Bun.sleep(5);
+    const file = await onDisk();
+    expect(file.switching).toBeUndefined();
+    expect(file.last.result).toBe("refused");
+    await service.stop();
+  });
+});
+
 describe("the engine a switch started", () => {
   const at = "2026-12-10T07:59:00.000Z";
   const id = `0.13.0 0.14.0 ${at}`;

@@ -110,6 +110,15 @@ describe("switch back", () => {
     expect(unfinishedSwitch(await readUpdateState(stateFile, log))?.id).toBe(ID);
   });
 
+  test("does nothing for a switch the engine undid itself", async () => {
+    await open(1);
+    await record(await head());
+    await keepSwitched(stateFile, log);
+    const before = await readFile(stateFile, "utf8");
+    expect(await back()).toContain("already undone");
+    expect(await readFile(stateFile, "utf8")).toBe(before);
+  });
+
   test("a folder it can't restore leaves the switch unfinished", async () => {
     await open(3);
     await record(await head());

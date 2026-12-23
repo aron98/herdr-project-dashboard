@@ -42,6 +42,11 @@ export async function switchBack(options: SwitchBackOptions): Promise<string> {
   if (!record || record.id !== options.id) {
     throw new Error(`${options.stateFile} has no switch ${JSON.stringify(options.id)}`);
   }
+  // Neither unfinished nor just done: the engine undid it itself (its script
+  // went on after all), so there is nothing to go back from.
+  if (state.switching !== record.id && state.switched !== record.id) {
+    return `the switch to v${record.to} was already undone`;
+  }
   if (record.from !== options.version) {
     throw new Error(
       `this is v${options.version}, not v${record.from}, which ran before the switch`,
