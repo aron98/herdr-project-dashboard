@@ -203,7 +203,9 @@ wins.
 
 - **Check every mod** after each change:
   `herdr-app check mods/<board-name>`. It loads the mod once and reports what's
-  wrong. Fix every error before you finish.
+  wrong. Fix every error before you finish. It never draws the rows of a
+  virtual list, where handlers are forbidden: `mods/virtual-lists.test.ts`
+  does (`mods/README.md`).
 - **Never edit shipped mods or layouts.** The mods and layouts that come with
   Herdr (for example `~/.config/herdr-app/layouts/main.json`, `~/.config/herdr-app/mods/agents`) are
   Herdr's. Shipped layouts are read-only: to change one, clone it

@@ -133,6 +133,7 @@ const POLL_QUERY = `query BoardPullRequests($ids: [ID!]!) {
 }`;
 
 const CHECKS_QUERY = `query BoardPullRequestChecks($id: ID!, $after: String) {
+  rateLimit { limit remaining resetAt }
   node(id: $id) {
     ... on PullRequest {
       headRefOid
@@ -177,7 +178,20 @@ const CHECKS_QUERY = `query BoardPullRequestChecks($id: ID!, $after: String) {
 /** The most pages of check contexts read for one head (100 each). */
 const MAX_CHECK_PAGES = 20;
 
+/** `rateLimit` of a GraphQL answer. */
+interface RateLimitNode {
+  limit?: number;
+  remaining?: number;
+  resetAt?: string;
+}
+
+function rateLimitOf(node: RateLimitNode | undefined): RateLimit | undefined {
+  if (node?.limit === undefined || node.remaining === undefined || !node.resetAt) return undefined;
+  return { limit: node.limit, remaining: node.remaining, resetAt: new Date(node.resetAt) };
+}
+
 interface ChecksPage {
+  rateLimit?: RateLimitNode;
   node?: {
     headRefOid?: string;
     commits?: {
@@ -492,9 +506,18 @@ export class GitHubPulls {
   /**
    * The checks at the pull request's head (§8.5): each check run and
    * commit status, whether the base branch's rules require it, and how it
-   * stands; with the head they were read at.
+   * stands; with the head they were read at, the requests it took and the
+   * budget left. A budget used up between pages is a rate-limit error, since
+   * the rest can't be read before its reset.
    */
-  async checks(id: string): Promise<{ head: string; checks: PullCheck[] }> {
+  async checks(id: string): Promise<{
+    head: string;
+    checks: PullCheck[];
+    requests: number;
+    rateLimit: RateLimit | undefined;
+  }> {
+    let requests = 0;
+    let rateLimit: RateLimit | undefined;
     const checks: PullCheck[] = [];
     let head: string | undefined;
     let after: string | null = null;
@@ -504,10 +527,12 @@ export class GitHubPulls {
         id,
         after,
       });
+      requests += 1;
+      rateLimit = rateLimitOf(data.rateLimit) ?? rateLimit;
       const commit = data.node?.commits?.nodes?.[0]?.commit;
       const at = commit?.oid ?? data.node?.headRefOid ?? "";
       // The head moved between pages: the caller sees the new one.
-      if (head !== undefined && at !== head) return { head: at, checks };
+      if (head !== undefined && at !== head) return { head: at, checks, requests, rateLimit };
       head = at;
       const contexts = commit?.statusCheckRollup?.contexts;
       for (const node of contexts?.nodes ?? []) {
@@ -516,9 +541,16 @@ export class GitHubPulls {
       }
       const next = contexts?.pageInfo;
       if (!next?.hasNextPage || !next.endCursor) break;
+      if (rateLimit !== undefined && rateLimit.remaining <= 0) {
+        throw new GitHubError(
+          "GitHub's budget is used up while reading a pull request's checks",
+          403,
+          rateLimit.resetAt,
+        );
+      }
       after = next.endCursor;
     }
-    return { head: head ?? "", checks };
+    return { head: head ?? "", checks, requests, rateLimit };
   }
 
   /**
@@ -546,7 +578,7 @@ export class GitHubPulls {
   async poll(ids: readonly string[]): Promise<{ pulls: PullRequest[]; rateLimit?: RateLimit }> {
     const data = await this.app.graphql<{
       nodes?: (PolledNode | null)[];
-      rateLimit?: { limit?: number; remaining?: number; resetAt?: string };
+      rateLimit?: RateLimitNode;
     }>(this.repo, POLL_QUERY, { ids: [...ids] });
     const pulls: PullRequest[] = [];
     for (const node of data.nodes ?? []) {
@@ -572,19 +604,8 @@ export class GitHubPulls {
         ...(node.baseRefOid ? { base_sha: node.baseRefOid } : {}),
       });
     }
-    const limit = data.rateLimit;
-    return {
-      pulls,
-      ...(limit?.limit !== undefined && limit.remaining !== undefined && limit.resetAt
-        ? {
-            rateLimit: {
-              limit: limit.limit,
-              remaining: limit.remaining,
-              resetAt: new Date(limit.resetAt),
-            },
-          }
-        : {}),
-    };
+    const rateLimit = rateLimitOf(data.rateLimit);
+    return { pulls, ...(rateLimit !== undefined ? { rateLimit } : {}) };
   }
 }
 

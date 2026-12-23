@@ -186,7 +186,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `schedule_skipped` | `⏲` | A recurring run was skipped because the previous ticket is open |
 | `auto_done` | `✓` | A ticket was closed without human review (informational; can be reopened) |
 | `accounts_exhausted` | `⏸` | Runs, hand-offs or ready tickets wait because no account of the pool fits until the earliest reset (§7.11) |
-| `elevation` | `⚿` | A ticket's next run asks for permission sets its project doesn't pre-approve, and waits for the person's sign-off (§7.12) |
+| `elevation` | `⚿` | A ticket's next run, or a restart of its run, asks for permission sets its project doesn't pre-approve, and waits for the person's sign-off (§7.12) |
 | `sync_conflict` | `⇋` | A field of the ticket was changed both on the board and on GitHub; it waits for the person's choice (§14.5) |
 | `sync_refused` | `⊘` | A change from GitHub wasn't taken: made by someone not in `people`, or refused by the workflow or the ticket's rules; the issue got the board's value back (§14.5). Also: issues carrying one ticket's hidden line, which match nothing until the person fixes them (§14.3) |
 | `sync_failed` | `⇣` | A project's issue sync fails (an unreachable or refusing GitHub, an invalid sync record) and is being tried again (§14.6) |
@@ -277,12 +277,18 @@ No parent     │ ...
   `node:<name>`, `risk`, `⏲ notBefore` and `⏰ due`, a warning badge while
   the ticket's node can't take it (§7.3), a warning badge without
   acceptance criteria (§5.2), and, under `pr` (§8.5), a pull request badge:
-  its number, `draft`, `ready` or `merged`, and its checks (`✓` passing,
-  `✕` failing, `…` pending), with `conflict` or `blocked` when it can't
-  merge. Clicking the badge opens the pull request in the browser. In a
-  project linked to GitHub's issues (§14), an issue badge, `#<number>`,
-  marked while a field waits on a conflict, opens the issue. Blocked
-  cards are dimmed.
+  its number, `draft`, `ready`, `merged` or `closed`, and, while it is
+  open, its checks (`✓` passing, `✕` failing, `…` pending), with
+  `conflict` or `blocked` when it can't merge. A draft, or one that waits
+  for the board or for the person's decision, isn't `blocked` (§8.5).
+  Where a narrow column in the app has no room for all of it, `conflict` or
+  `blocked` stays and the rest gives way: the state first, then the checks,
+  then the number; the hover line has it all.
+  Clicking the badge opens the pull request in the browser; dropping a card
+  on it doesn't. In a project
+  linked to GitHub's issues (§14), an issue badge, `#<number>`, marked
+  while a field waits on a conflict, opens the issue. Blocked cards are
+  dimmed.
 
 | Glyph | Card state |
 |---|---|
@@ -294,6 +300,9 @@ No parent     │ ...
 | `⏲` | Deferred: `notBefore` is in the future |
 | `✓` | Done |
 | `⊘` | Cancelled (shown only when a workflow puts its cancelled state on the board) |
+
+The board mod shows a card state it doesn't know, from an engine newer than
+it, as a neutral `•`.
 
 A card shows the first that applies (D45): done (a `done` state) or
 cancelled (a `cancelled` state the workflow doesn't hide); blocked (a
@@ -337,12 +346,13 @@ Tabs:
    changes only through a transition (drag the card on the board).
    Under `pr` (§8.5), a **Pull request** line shows its link, draft or
    ready, auto-merge, each required check with its state and link, and its
-   merge state (mergeable, behind, conflict, blocked and why, merged or
-   closed), with when the engine last polled it and a step that is failing
-   (`pr_failed`). In a linked project (§14), an **Issue** line shows the
-   issue's link, when it was last synced, waiting conflicts with Keep
-   board's and Take GitHub's, the relationships with issues outside the
-   repository, the relationships and values left on GitHub (§14.3,
+   merge state (mergeable, behind, conflict, draft, what it waits for,
+   blocked and why, merged or closed), with when the engine last polled
+   it, that the single checks aren't known right now if so, and a step
+   that is failing (`pr_failed`). In a linked project (§14), an **Issue** line
+   shows the issue's link, when it was last synced, waiting conflicts with
+   Keep board's and Take GitHub's, the relationships with issues outside
+   the repository, the relationships and values left on GitHub (§14.3,
    §14.5), and, for a discovered ticket in triage, that it becomes an
    issue once accepted; a label the sync keeps local is marked.
 2. **Dependencies**: a small graph of what this ticket depends on and what
@@ -2173,7 +2183,8 @@ and one whose terminal alone went as its ticket closed records when that was
 (`terminal_cleaned_at`). With an account pool (§7.11), a run records its
 `account`, `model`, `effort` and `tier`; one that hit a usage limit records
 the `limit` (account, reason, reset time), and a hand-off links the two runs
-with `handed_off_to` and `handed_off_from`.
+with `handed_off_to` and `handed_off_from`; one whose hand-off was refused
+records why (`handoff_refused`, §7.12).
 Every run records its `permissions` (§7.12): the granted `sets` (`default`
 or `readonly` first), which were `pre_approved`, the `elevation` the
 person approved (its sets, `approved_at`, how: the `elevation` item or a
@@ -2868,7 +2879,8 @@ Profiles can point to their own template (§12.3).
   other kinds don't count; on a tie in start time, the one with the greater
   id, the same run for the engine, the views and `board run`):
   - **restart**: a run still under way is ended (its terminal killed, the run
-    `cancelled`); a stopped run's agent, which still rests in the worktree,
+    `cancelled`, or `stopped` if the restart is refused only then, §7.12);
+    a stopped run's agent, which still rests in the worktree,
     is killed; then a new run starts for the ticket on the same node, in the
     same worktree, with the profile of the ticket's state. The ticket must
     still be in an `active` state, and doesn't move. The limits (§7.4) must
@@ -3905,7 +3917,27 @@ any other, whoever asked. Any other set the ticket asks for is an
   starts without the person, and the person's own **restart** (§7.8),
   which counts as the sign-off (the views' confirmation names the sets it
   grants again; `board run restart` prints them). Both keep only the
-  elevated sets the ticket still asks for.
+  elevated sets the ticket still asks for. A set the ticket was given
+  since that needs sign-off isn't covered by either: a hand-off waits with
+  an `elevation` item until the person approved or refused it, and a
+  restart answers 409 `needs_sign_off`, naming the set, and ends nothing.
+  The inbox asks for that set too: while the views offer Restart on the
+  ticket's latest implementation run (§7.8) and it would be refused so, the
+  ticket has an `elevation` item, next to the run's `agent_stopped` item if
+  it has one, whether the run is under way or over, also with
+  `agent: never` and whatever its node lacks, as a restart asks for neither.
+  Approve then starts nothing by itself: the person restarts the run, and
+  the new one gets the set. A run under way goes on without it.
+- A restart of a ticket that asks for a set the config doesn't define
+  answers 409 `unknown_permission_set`, naming it, and ends nothing:
+  nobody can approve such a set, so the person removes it from the ticket
+  or defines it.
+- A restart checks all this before it ends a run under way, and again once
+  the agent is killed. If the ticket or the config changed in between so
+  that the restart is refused after all, it answers with the same error,
+  saying that the run has stopped, starts nothing, and leaves the run
+  `stopped`, not `cancelled`: its `agent_stopped` item, and the `elevation`
+  item for a set asked for meanwhile, are in the inbox.
 - A grant never outlives the sandbox. If the project runs unsandboxed
   (above: the run's profile, or any other profile that runs the project's
   code, has an effective `sandbox` of `"none"`, §7.9, §7.11; changed since
@@ -3913,7 +3945,7 @@ any other, whoever asked. Any other set the ticket asks for is an
   would start, the engine refuses
   to start it and never drops the sets silently: a restart answers 409
   `needs_sandbox` and ends nothing; a hand-off doesn't start, its stopped
-  run gets its `agent_stopped` item (§7.8), the grant lapses, and the
+  run records why (`handoff_refused`) and gets its `agent_stopped` item (§7.8), the grant lapses, and the
   `elevation` item comes back offering only Refuse (below); the run after
   an Approve doesn't start either, its grant lapsing the same way. Refuse
   then removes the sets; after a refused hand-off the stopped run is still
@@ -3938,7 +3970,9 @@ run's work is in the worktree, to continue). Refuse leaves the stopped run
 to the person as any stopped run: its `agent_stopped` item appears, to
 restart (without the sets), take over or cancel (§7.8). A request for sets
 the run already has, or only pre-approved ones, is answered at once and
-doesn't end the run when all are granted to it; one for a pre-approved set
+doesn't end the run when all are granted to it; one from a run that has
+submitted, has ended or is still starting is a 409 (`already_submitted`,
+`run_over`, `run_starting`); one for a pre-approved set
 it lacks ends the run the same way and a new run starts with it without
 sign-off. A planning, review or chat run can't ask (403 `run_token_refused`).
 
@@ -4338,20 +4372,43 @@ instead of taking webhooks:
   or `cancelled` whose pull request the last poll saw open, such as one
   dragged to `done` by hand or one whose closing failed) in one request
   per repository (GitHub's GraphQL API): its state, draft or ready, merged,
-  mergeability and merge state, auto-merge, head commit, and the required
-  checks with their conclusions. A pull request the engine just changed is
-  read again 10 s later as well.
+  mergeability and merge state, auto-merge, head commit, and the rollup of
+  its checks. A pull request the engine just changed is read again 10 s
+  later as well.
+- **The checks one by one** (name, whether the base branch's rules require
+  it, conclusion, link) take further requests: one per open pull request
+  with checks, and one more for every further 100 checks. They are read
+  at each poll, whatever the rollup says: it stays the same when a check
+  finishes beside a failed one, runs again or is added. What was read
+  belongs to the head and the poll it was read at: once the head moves, the
+  views show no checks and no merge state until they are read again, and
+  after a poll that couldn't read the single checks (the rate limit below,
+  an error), they say so instead of showing an earlier poll's. What the
+  engine does to a pull request while a poll reads the single checks (an
+  approval, a push, a merge, a close) is newer than that poll's answer and
+  stays; the next poll reads it again.
 - **Rate limit:** each answer says how much of the forge's budget is left.
   Under 10 % of it, the engine spreads the rest evenly until the budget's
   reset, polling less often; when it is used up, or the forge asks it to
   wait (GitHub's secondary limits, `Retry-After`), it sends nothing until
-  then. Writes (pushes aside, which don't count) wait the same way and go
-  before reads; a push refused over a branch update the engine has yet to
-  look up waits too, and goes on after it. `/v1/health` lists a forge that
-  is waiting, with until when (`problems.forges`, §13.3).
+  then. This holds for the reads of single checks too: each answer's
+  budget counts, the first refusal or an empty budget ends the poll's
+  reads, and under 10 % only failing checks, which a fix request needs, are
+  read one by one. Writes (pushes aside, which don't count) wait the same
+  way and go before reads; a push refused over a branch update the engine
+  has yet to look up waits too, and goes on after it. `/v1/health` lists a
+  forge that is waiting, with until when (`problems.forges`, §13.3).
 - A poll that fails (an unreachable forge, an error) is tried at the next
   interval, and a forge that has failed for 10 minutes is listed in
   `/v1/health` with the error. A failed poll moves nothing.
+- **Blocked, or waiting:** GitHub's merge state `BLOCKED` only says that a
+  rule isn't met yet, and most drafts have it. The views say `blocked` for
+  required checks that fail or are pending, and, once the ticket is in a
+  state that integrates, for something the board can't do. A draft is shown
+  as a draft; before human review a ready pull request waits for the
+  ticket's work and review, and in human review for the person's decision,
+  whose Approve posts the approval when the board has the person's token
+  (otherwise a required approval is given on the forge).
 - What the poll sees is the ticket's `pr` that the views show (§3.1, §3.4,
   §13.3); each change reaches the change feed as a change of the ticket's
   project.
@@ -5008,11 +5065,11 @@ cause is resolved:
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
-| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
+| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12); never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a project or ticket (`project: null`), giving the earliest reset (`until`) and what waits (`waiting`: each one's project, ticket and title, run kind, whether it waits for a hand-off and of which run, its reset and since when) | Something waits for an account |
-| `elevation` | A ticket that would be ready, or whose rework run would start, but for permission sets that need sign-off; or a run that ended asking for more (§7.12) | The ticket still asks for a set that needs sign-off and isn't approved for its next run, and it isn't `agent: never` |
+| `elevation` | A ticket that would be ready, or whose rework run would start, but for permission sets that need sign-off; a run that ended asking for more; or a ticket in an `active` state whose latest implementation run the person could restart (§7.8) but for a set asked for since (§7.12) | The ticket still asks for a set that needs sign-off and isn't approved for its next run, and it isn't `agent: never` (which doesn't matter for a restart) |
 | `sync_conflict` | A field of a linked ticket changed on both sides, waiting (§14.5) | A field of the ticket still waits |
 
 The other kinds come from events the files can't show afterwards: a
@@ -5783,7 +5840,7 @@ them as the person would (§14).
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
-| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox` (§7.12) |
+| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox`, and one whose ticket asks for another set that needs sign-off a 409 `needs_sign_off`, or for one the config doesn't define a 409 `unknown_permission_set` (§7.12) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
@@ -5793,8 +5850,8 @@ them as the person would (§14).
 | `GET /v1/accounts` | The account pool in order: each account's provider, kind, harness, family, mark (until when, why, which run) and running runs, without its `env` values (§7.11) |
 | `POST /v1/accounts/:name/clear` | Human token only: clear an account's usage-limit mark (§7.11) |
 | `GET /v1/permissions` | Human token only: the permission sets, `default` and `readonly` included, each with what it adds and the projects that pre-approve it (§7.12) |
-| `POST /v1/tickets/:key/permissions/approve` / `refuse` | Human token only: sign off the ticket's elevation for its next run, or refuse it, `{ "sets": [...] }` (default: every set that needs sign-off); a set the ticket doesn't ask for is refused with 400 `not_requested`, an approval on a project that runs unsandboxed (§7.12) with 409 `needs_sandbox`, and one of a `git_push` set for a project with an HTTPS `repo` with 409 `needs_ssh_remote` (§7.12) |
-| `POST /v1/tickets/:key/permissions/request` | Run token of the ticket's implementation run: `{ "sets": [...], "reason": "…" }`; adds the sets to the ticket's requests (never grants or removes one; the only way a run token changes its own ticket's `permissions`, §5.2) and, unless every set is already granted to the run, ends it (§7.12) |
+| `POST /v1/tickets/:key/permissions/approve` / `refuse` | Human token only: sign off the ticket's elevation for its next run, or refuse it, `{ "sets": [...] }` (default: the sets its `elevation` item asks for, or, without one, every set that needs sign-off); a set the ticket doesn't ask for is refused with 400 `not_requested`, an approval on a project that runs unsandboxed (§7.12) with 409 `needs_sandbox`, and one of a `git_push` set for a project with an HTTPS `repo` with 409 `needs_ssh_remote` (§7.12) |
+| `POST /v1/tickets/:key/permissions/request` | Run token of the ticket's implementation run: `{ "sets": [...], "reason": "…" }`; adds the sets to the ticket's requests (never grants or removes one; the only way a run token changes its own ticket's `permissions`, §5.2) and, unless every set is already granted to the run, ends it (§7.12); 409 `already_submitted`, `run_over` or `run_starting` when the run can't ask any more, or yet |
 | `GET /v1/projects/:slug/schedules` / `POST`; `GET` / `PATCH` / `DELETE /v1/projects/:slug/schedules/:id` | Schedules |
 | `GET /v1/projects/:slug/sync` | Human token only: the project's issue sync status (§14) |
 | `POST /v1/projects/:slug/sync/link` / `unlink` / `now` | Human token only: link the project to a GitHub repository's issues, unlink it, sync it now (§14.1) |
@@ -6249,15 +6306,18 @@ Read responses (D45), all JSON objects:
   without the body. `status` and `type` take one or more values (commas or
   repeated); `q` matches words in the key, title, labels and body, ignoring
   case. An unknown `type` is a 400 `invalid_query`.
-- `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria, dependencies,
-  dependents, children, reviews, decisions, fixes, pr }`; `reviews` are its review
-  rounds (§5.4), `decisions` the person's decisions and `fixes` the fix
-  requests (§5.4), oldest first. `pr` is the ticket's pull request as the
-  engine last saw it (§8.5), or `null`: `{ forge, repo, number, url, state
-  (draft, ready, merged or closed), auto_merge, head, checks: [{ name,
-  required, state (pending, passing or failing), url }], merge (mergeable,
-  behind, conflict, blocked or unknown), blocked_reason, polled_at, error
-  }`, `error` being the step that fails (`pr_failed`) or `null`. A key whose file can't be loaded is a 404 whose
+- `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria,
+  dependencies, dependents, children, reviews, decisions, fixes, pr }`;
+  `reviews` are its review rounds (§5.4), `decisions` the person's decisions
+  and `fixes` the fix requests (§5.4), oldest first. `pr` is the ticket's
+  pull request as the engine last saw it (§8.5), or `null`: `{ forge, repo,
+  number, url, state (draft, ready, merged or closed), auto_merge, head,
+  checks: [{ name, required, state (pending, passing or failing), url }],
+  merge (mergeable, behind, conflict, draft, waiting, blocked or unknown),
+  blocked_reason (why it is blocked, or what it waits for), polled_at, error
+  }`, `checks` being `null` when the last poll didn't read them, the head
+  has moved since, or it is no longer open, and `error` the step that fails
+  (`pr_failed`) or `null`. A key whose file can't be loaded is a 404 whose
   details list the file's problems.
 - `/v1/tickets/:key/transitions`: `{ ticket, status, transitions }`, every
   other state in workflow order, allowed or with the reasons of §6.2.

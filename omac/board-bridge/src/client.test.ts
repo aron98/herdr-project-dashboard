@@ -28,6 +28,7 @@ function sandbox(respond: (call: Call) => Response, files: Record<string, string
       env: {
         OMAC_BOARD_BRIDGE_BASE: "http://127.0.0.1:5000/board-bridge/",
         OMAC_FACADE_TOKEN: "f",
+        BOARD_TICKET: "DASH-1",
       },
       out: (t) => out.push(t),
       err: (t) => err.push(t),
@@ -83,6 +84,19 @@ test("board review submit and draft submit send the file's JSON", async () => {
   expect(s.err.join("\n")).toContain("can't read missing.json");
 });
 
+test("board permissions request asks for the run's own ticket (§7.12)", async () => {
+  const s = sandbox(() => Response.json({ granted: false, requested: ["mail"] }));
+  expect(await s.board("permissions", "request", "mail", "--reason", "Mail the notes")).toBe(0);
+  expect(s.calls.map((c) => [c.method, c.url, c.body])).toEqual([
+    [
+      "POST",
+      `${BASE}/v1/tickets/DASH-1/permissions/request`,
+      { sets: ["mail"], reason: "Mail the notes" },
+    ],
+  ]);
+  expect(s.out[0]).toContain("This run is over: stop here.");
+});
+
 test("board ticket new finds the project from the ticket it was discovered from", async () => {
   const s = sandbox(
     (call) =>
@@ -115,6 +129,10 @@ test("board ticket new finds the project from the ticket it was discovered from"
       "2",
       "--depends-on",
       "DASH-1",
+      "--permission",
+      "registries",
+      "--reason",
+      "It installs packages",
     ),
   ).toBe(0);
   expect(s.calls.map((c) => [c.method, c.url])).toEqual([
@@ -129,6 +147,7 @@ test("board ticket new finds the project from the ticket it was discovered from"
     labels: ["docs", "ux"],
     priority: 2,
     depends_on: ["DASH-1"],
+    permissions: [{ set: "registries", reason: "It installs packages" }],
   });
   expect(s.out).toEqual(["Created DASH-9 (triage): Typo"]);
   // With the project given, it goes straight there.
@@ -208,6 +227,11 @@ test("other commands and bad arguments are usage errors that call nothing", asyn
     ["ticket", "new", "--discovered-from", "DASH-1"],
     ["ticket", "new", "--discovered-from", "DASH-1", "--title", "x", "--status", "done"],
     ["ticket", "new", "--discovered-from", "DASH-1", "--title", "x", "--priority", "high"],
+    ["ticket", "new", "--discovered-from", "DASH-1", "--title", "x", "--reason", "y"],
+    ["permissions"],
+    ["permissions", "approve", "DASH-1"],
+    ["permissions", "request", "mail"],
+    ["permissions", "request", "--reason", "x"],
   ]) {
     expect({ argv, code: await s.board(...argv) }).toEqual({ argv, code: 2 });
   }

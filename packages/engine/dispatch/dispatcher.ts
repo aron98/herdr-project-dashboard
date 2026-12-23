@@ -18,6 +18,7 @@ import type { Store } from "../store/store.ts";
 import { AccountsExhaustedError, type PendingWait, type Unroutable } from "./accounts.ts";
 import { restartRun } from "./actions.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
+import { dropRefusedGrants, SignOffError } from "./elevation.ts";
 import { pendingHandoffs, startHandoff } from "./handoff.ts";
 import { integrateOptions } from "./integrate.ts";
 import { planDispatch, raiseNodeUnreachable } from "./placement.ts";
@@ -241,6 +242,8 @@ export class Dispatcher {
         }
         // A review stored without its move (the engine stopped between the two).
         this.settle(current);
+        // A grant never outlives the sandbox (§7.12).
+        await dropRefusedGrants(store, current);
         // Hand-offs after a usage limit come before anything new (§7.11).
         await this.startHandoffs(current, reachability, waits, results);
       }
@@ -393,7 +396,8 @@ export class Dispatcher {
         continue;
       }
       // Cancelled, taken over or moved on while another hand-off started.
-      if ("dropped" in outcome) continue;
+      // One refused for its sets has its agent_stopped item (§7.12).
+      if ("dropped" in outcome || "refused" in outcome) continue;
       if ("waits" in outcome) {
         waits.push({
           project: project.slug,
@@ -457,7 +461,8 @@ export class Dispatcher {
 
   /**
    * Starts a planned run; `undefined` when no account fits it any more
-   * (§7.11). The marks and the time are read again at the start, so an
+   * (§7.11), or when its ticket asks for a set that needs sign-off since
+   * (§7.12). The marks and the time are read again at the start, so an
    * account marked since the plan leaves the ticket ready (or the review or
    * rework waiting), as if the plan had passed over it, rather than being an
    * engine error. Nothing is recorded or ended for it: the start routes
@@ -470,7 +475,9 @@ export class Dispatcher {
     try {
       return await start();
     } catch (error) {
-      if (error instanceof AccountsExhaustedError) return undefined;
+      if (error instanceof AccountsExhaustedError || error instanceof SignOffError) {
+        return undefined;
+      }
       throw error;
     }
   }

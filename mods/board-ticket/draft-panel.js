@@ -1,7 +1,9 @@
 /**
  * The draft view (spec §9.1): a planning run's breakdown as a tree with a
  * checkbox per proposed ticket. Clicking a ticket opens its title,
- * dependencies and body for editing under it. Accept creates the checked
+ * dependencies and body for editing under it. The permission sets a ticket
+ * asks for (§7.12) show under its line, each with Drop: Accept grants none.
+ * Accept creates the checked
  * tickets (sending the edited tree when anything changed); Discard, after
  * asking, deletes the draft. The engine's problems with an accept are shown
  * on the tickets they concern.
@@ -26,15 +28,20 @@ import {
   draftFieldText,
   draftPath,
   draftProblems,
+  draftProblemsAfterDrop,
   draftProblemsAfterEdit,
   draftRows,
+  draftSets,
   draftViewAffects,
   draftViewState,
+  dropDraftSet,
   isChecked,
+  PERMISSIONS_PATH,
   setAllChecked,
   setDraftField,
   toggleChecked,
 } from "./draft.js";
+import { requestedSet } from "./sets.js";
 
 /** @typedef {import("./draft.js").DraftField} DraftField */
 /** @typedef {import("./lib/contract.js").Draft} Draft */
@@ -67,6 +74,10 @@ export class DraftPanel {
     this.handle = host.handle;
     /** @type {import("./lib/board-client.js").Resource<{ draft: Draft }>} */
     this.draft = client.resource(draftPath(id), { affects: draftViewAffects(id) });
+    /** @type {import("./lib/board-client.js").Resource<any>} What each set adds. */
+    this.sets = client.resource(PERMISSIONS_PATH, {
+      affects: (c) => c.kind === "settings" || c.kind === "project",
+    });
     /** @type {DraftTicket[] | null} The tree as the person edits it. */
     this.tickets = null;
     /** @type {Date | null} The load the tree was taken from. */
@@ -180,6 +191,20 @@ export class DraftPanel {
   toggle(ref, cx) {
     if (this.tickets === null || this.busy) return;
     this.tickets = toggleChecked(this.tickets, ref);
+    this.changed();
+    cx.notify();
+  }
+
+  /**
+   * Drops a permission set a proposed ticket asks for.
+   *
+   * @param {string} ref
+   * @param {string} set
+   */
+  dropSet(ref, set, cx) {
+    if (this.tickets === null || this.busy) return;
+    this.tickets = dropDraftSet(this.tickets, ref, set);
+    this.problems = draftProblemsAfterDrop(this.problems, ref);
     this.changed();
     cx.notify();
   }
@@ -429,6 +454,13 @@ export class DraftPanel {
     const open = ref === this.selected;
     const problems = this.problems.get(ref) ?? [];
     const deps = dependencyNames(tickets, ticket);
+    const stored = this.stored();
+    const sets = draftSets(
+      ticket.permissions,
+      this.sets.data?.sets,
+      stored?.project ?? "",
+      stored?.run ?? "",
+    );
     return v_flex()
       .id(`draft-${ref}`)
       .pl(depth * INDENT)
@@ -490,6 +522,22 @@ export class DraftPanel {
       )
       .when(problems.length > 0 && !open, (el) =>
         el.child(div().pl(32).text_size(SMALL).text_color(t.blocked).child(problems.join("; "))),
+      )
+      .when(sets.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .pl(32)
+            .pr(6)
+            .children(
+              sets.map((set) =>
+                requestedSet(t, `draft-set-${ref}-${set.set}`, set, {
+                  button: button(t, `draft-drop-${ref}-${set.set}`, "Drop", (_e, cx) =>
+                    this.dropSet(ref, set.set, cx),
+                  ),
+                }),
+              ),
+            ),
+        ),
       )
       .when(open, (el) => el.child(this.editor(t, ref, problems)));
   }

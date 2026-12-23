@@ -4,14 +4,16 @@
  * what it depends on. Clicking a line opens its title, dependencies and
  * markdown body for editing under it. A parent's box doesn't change its
  * children's; Check all and Uncheck all set every box, and Revert goes back
- * to the stored draft. Accept (or ⌘Enter / Ctrl+Enter) creates the checked
- * tickets, sending the edited tree when anything changed; the engine's
+ * to the stored draft. The permission sets a ticket asks for (§7.12) show
+ * under its line, each with Drop: Accept grants none. Accept (or ⌘Enter /
+ * Ctrl+Enter) creates the checked tickets, sending the edited tree when anything changed; the engine's
  * problems show on the tickets they concern. Discard asks on the page
  * first. A draft accepted or discarded elsewhere reads as gone.
  *
  * The tree's rules are the draft view's (`packages/core/ticket-dialog`,
  * which the ticket mod gets too), imported rather than copied.
  */
+import type { PermissionSetView } from "@herdr-board/core";
 import {
   acceptBody,
   acceptedText,
@@ -26,6 +28,8 @@ import {
   draftFieldText,
   draftProblems,
   draftRows,
+  draftSets,
+  dropDraftSet,
   setAllChecked,
   setDraftField,
   toggleChecked,
@@ -33,6 +37,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { send } from "./api.ts";
 import { useCrumbFacts } from "./breadcrumb.tsx";
+import { SetDetails, SetState } from "./elevation.tsx";
 import { LeaveConfirm, useLeaveGuard } from "./leave.tsx";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
@@ -50,6 +55,12 @@ type Outcome = { kind: "accepted"; text: string; keys: string[] } | { kind: "dis
 export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
   const resource = useResource<{ draft: Draft }>(draftApiPath(id), revision, onSessionEnded);
   const stored = resource.data?.draft ?? null;
+  // What each asked-for set adds, and which the project pre-approves (§7.12).
+  const listed = useResource<{ sets: PermissionSetView[] }>(
+    "/v1/permissions",
+    revision,
+    onSessionEnded,
+  );
   useCrumbFacts(stored?.project);
   const [edited, setEdited] = useState<DraftTicket[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -228,6 +239,7 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
           const deps = dependencyNames(tickets, ticket);
           const own = problems.get(row.ref) ?? [];
           const isOpen = open === row.ref;
+          const sets = draftSets(ticket.permissions, listed.data?.sets, stored.project, stored.run);
           return (
             <li
               key={row.ref}
@@ -258,6 +270,22 @@ export function DraftPage({ id, revision, onSessionEnded }: DraftPageProps) {
                   {problem}
                 </p>
               ))}
+              {sets.length > 0 && (
+                <ul class="sets" aria-label={`Permission sets ${ticket.title} asks for`}>
+                  {sets.map((set) => (
+                    <SetDetails key={set.set} set={set}>
+                      <SetState set={set} />
+                      <button
+                        type="button"
+                        aria-label={`Drop ${set.set}`}
+                        onClick={() => change(dropDraftSet(tickets, row.ref, set.set))}
+                      >
+                        Drop
+                      </button>
+                    </SetDetails>
+                  ))}
+                </ul>
+              )}
               {isOpen && (
                 <DraftEditor
                   ticket={ticket}

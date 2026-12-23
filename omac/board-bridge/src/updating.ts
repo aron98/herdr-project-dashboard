@@ -20,8 +20,10 @@ export interface UpdatingTimes {
 /**
  * The errors of `fetch` that only come up before anything is sent: a refused
  * connection, and a host name that isn't found. After any other (a reset, a
- * timeout) the other side may have taken the request. The `board` CLI has the
- * same list (`packages/cli/client.ts`).
+ * timeout) the other side may have taken the request. So may it after an
+ * unreachable network or host (`ENETUNREACH`, `EHOSTUNREACH`), which the
+ * system also reports on a connection that was open already. The `board` CLI
+ * has the same list (`packages/cli/client.ts`).
  */
 const NOT_SENT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "EAI_AGAIN"]);
 

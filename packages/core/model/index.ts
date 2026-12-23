@@ -5,6 +5,7 @@ export * from "./common.ts";
 export * from "./config.ts";
 export * from "./contract-mismatch.ts";
 export * from "./draft.ts";
+export * from "./grants.ts";
 export * from "./harness.ts";
 export * from "./inbox.ts";
 export * from "./latest-run.ts";

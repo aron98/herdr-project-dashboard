@@ -1,7 +1,7 @@
 /**
  * The `board` commands inside the sandbox (spec §7.9): `submit`,
- * `review submit`, `ticket new`, `draft submit` and `ticket show`, with the
- * same arguments as the `board` CLI (§13.4). They call the sidecar through
+ * `review submit`, `ticket new`, `draft submit`, `ticket show` and
+ * `permissions request`, with the same arguments as the `board` CLI (§13.4). They call the sidecar through
  * omac's facade (`OMAC_BOARD_BRIDGE_BASE`, `OMAC_FACADE_TOKEN`), never the
  * engine, and hold no board token: the sidecar adds the run's.
  */
@@ -23,11 +23,15 @@ Commands:
   ticket new [<project>] --discovered-from <KEY> --title <text> [fields]
                                               Report a problem found on the way
   ticket show <KEY>                           Read a ticket
+  permissions request <set>… --reason "<why>"
+                                              Ask for permission sets for your
+                                              ticket; ends an implementation run
 
 Fields for ticket new:
   --type <epic|story|task|bug>   --body <text> | --body-file <path>
   --parent <KEY>   --depends-on <KEY,…>   --label <label,…>
   --priority <1-4>   --risk <low|medium|high>
+  --permission <set,…>   --reason <why it needs them>
 
 Only these commands work in the sandbox; the engine gets them through the
 board-bridge omac skill.`;
@@ -229,6 +233,9 @@ export async function runClient(argv: readonly string[], context: ClientContext)
     if (command === "draft" && sub === "submit") return await draftSubmit(args, context, print);
     if (command === "ticket" && sub === "new") return await ticketNew(args, context, print);
     if (command === "ticket" && sub === "show") return await ticketShow(args, context, print);
+    if (command === "permissions" && sub === "request") {
+      return await permissionsRequest(args, context, print);
+    }
     throw usage(`board ${rest.slice(0, 2).join(" ")} isn't available in the sandbox`);
   } catch (error) {
     if (!(error instanceof ClientError)) throw error;
@@ -312,6 +319,8 @@ const TICKET_NEW_FLAGS = {
   label: "list",
   priority: "string",
   risk: "string",
+  permission: "list",
+  reason: "string",
 } as const;
 
 async function ticketNew(argv: readonly string[], context: ClientContext, print: Print) {
@@ -353,6 +362,14 @@ async function ticketNew(argv: readonly string[], context: ClientContext, print:
   if (dependsOn !== undefined) fields.depends_on = dependsOn;
   const labels = args.lists.get("label");
   if (labels !== undefined) fields.labels = labels;
+  const sets = args.lists.get("permission");
+  const reason = args.flags.get("reason");
+  if (reason !== undefined && sets === undefined) {
+    throw usage("--reason says why the ticket needs its --permission sets; give them");
+  }
+  if (sets !== undefined) {
+    fields.permissions = sets.map((set) => (reason === undefined ? set : { set, reason }));
+  }
   const priority = args.flags.get("priority");
   if (priority !== undefined) {
     if (!/^[0-9]+$/.test(priority)) throw usage(`--priority must be a number: ${priority}`);
@@ -373,6 +390,28 @@ async function ticketNew(argv: readonly string[], context: ClientContext, print:
     answer.duplicate
       ? `${answer.ticket.key} has the same title; added as a comment to it: ${answer.ticket.title}`
       : `Created ${answer.ticket.key} (${answer.ticket.status}): ${answer.ticket.title}`,
+  ]);
+  return 0;
+}
+
+async function permissionsRequest(argv: readonly string[], context: ClientContext, print: Print) {
+  const args = parseArgs(argv, { reason: "string" });
+  const sets = args.positionals;
+  if (sets.length === 0) throw usage("missing the permission set");
+  const reason = args.flags.get("reason");
+  if (reason === undefined || reason.trim() === "") throw usage("--reason is required");
+  const key = context.env.BOARD_TICKET;
+  if (key === undefined || key === "") {
+    throw new ClientError("BOARD_TICKET isn't set: only a ticket's implementation run asks");
+  }
+  const answer = await BridgeClient.fromEnv(context).call<{
+    granted: boolean;
+    requested: string[];
+  }>("POST", `/v1/tickets/${encodeURIComponent(key)}/permissions/request`, { sets, reason });
+  print(answer, [
+    answer.granted
+      ? `This run has ${sets.join(", ")} already: go on.`
+      : `Asked for ${answer.requested.join(", ")} for ${key}. This run is over: stop here. A new run continues your work once the ticket's sets are approved.`,
   ]);
   return 0;
 }

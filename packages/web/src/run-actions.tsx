@@ -1,7 +1,8 @@
 /**
  * Restart, Take over and Cancel run (§7.8) on a run, for the Home page's
  * inbox and the Ticket page's Runs tab. Which actions apply, the question
- * asked before Take over and Cancel run, and what the engine's answer or
+ * asked before Take over, Cancel run and a restart that approves permission
+ * sets again (§7.12), and what the engine's answer or
  * refusal says come from `@herdr-board/core/run-actions`, as in the mods.
  */
 import {
@@ -25,6 +26,8 @@ export interface RunActionsProps {
   /** The ticket's key, or what names a planning run. */
   subject: string;
   actions: readonly RunAction[];
+  /** The permission sets a restart approves again; it then asks first (§7.12). */
+  restartSets?: readonly string[] | undefined;
   /** What happened, or why not; the caller shows it, since the item may go. */
   onMessage: (message: RunActionMessage) => void;
   /** Reload after an action, whether it worked or not. */
@@ -37,6 +40,7 @@ export function RunActions({
   run,
   subject,
   actions,
+  restartSets = [],
   onMessage,
   reload,
   onSessionEnded,
@@ -54,7 +58,7 @@ export function RunActions({
 
   const act = async (action: RunAction, confirmed = false) => {
     if (acting !== null) return;
-    if (asksFirst(action) && !confirmed) {
+    if (asksFirst(action, restartSets) && !confirmed) {
       setAsking(action);
       return;
     }
@@ -72,10 +76,10 @@ export function RunActions({
   };
 
   if (asking !== null) {
-    const question = runActionQuestion(asking, subject);
+    const question = runActionQuestion(asking, subject, restartSets);
     return (
       <div class="run-actions">
-        <RunConfirm
+        <Confirm
           label={RUN_ACTION_LABELS[asking]}
           question={question}
           keep={() => {
@@ -109,10 +113,10 @@ export function RunActions({
 }
 
 /**
- * The question before Take over or Cancel run. Keeping the run has the
- * focus, so Enter keeps it, and so does Esc.
+ * The question before an action. The answer that changes nothing has the
+ * focus, so Enter picks it, and so does Esc.
  */
-function RunConfirm({
+export function Confirm({
   label,
   question,
   keep,

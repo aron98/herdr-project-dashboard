@@ -11,6 +11,7 @@ import {
   draftPath,
   draftProblems,
   draftRows,
+  dropDraftSet,
   isChecked,
   parseRefs,
   problemTicket,
@@ -113,6 +114,21 @@ describe("the checkbox tree", () => {
     expect(draftEdited(TREE, edited)).toBe(true);
     expect(acceptBody(TREE, edited)).toEqual({ tickets: edited });
   });
+});
+
+test("a permission set dropped is gone from its ticket only (§7.12)", () => {
+  const asks = [
+    { set: "mail", reason: "to send" },
+    { set: "push", reason: "to release" },
+  ];
+  const tree: DraftTicket[] = [
+    { ref: "a", type: "task", title: "A", body: "", permissions: asks },
+    { ref: "b", type: "task", title: "B", body: "", permissions: asks },
+  ];
+  const one = dropDraftSet(tree, "a", "mail");
+  expect(one.map((t) => t.permissions?.map((p) => p.set))).toEqual([["push"], ["mail", "push"]]);
+  expect(draftEdited(tree, one)).toBe(true);
+  expect(dropDraftSet(one, "a", "push")[0]).not.toHaveProperty("permissions");
 });
 
 describe("accept's answer and problems", () => {

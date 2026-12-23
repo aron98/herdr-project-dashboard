@@ -1,14 +1,14 @@
 /**
  * Settings (§3.4): the engine's status (`/v1/health`), the global settings
  * of `config.toml` (§12.5: the engine's own, `[review]`, `[inbox.weights]`,
- * the nodes and the agent profiles), the nodes' reachability
+ * the nodes, the agent profiles and the permission sets), the nodes' reachability
  * (`/v1/nodes`), and signing out. The status and the settings follow the
  * change feed; the nodes are checked when the page opens, with **Check
  * again** and after a save, since each `GET /v1/nodes` asks herdr-core
  * afresh for reachability (§13.3). The form is built from
  * `GET /v1/settings/schema`.
  */
-import type { Health, SettingInfo } from "@herdr-board/core";
+import type { Health, PermissionSetView, SettingInfo } from "@herdr-board/core";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { useResource } from "./resource.ts";
 import { healthView, type NodesAnswer, nodeRows, when } from "./settings.ts";
@@ -20,7 +20,7 @@ import {
   type SettingsEditor,
   useSettingsEditor,
 } from "./settings-editor.tsx";
-import { fieldGroups, nodeFields, profileFields } from "./settings-form.ts";
+import { fieldGroups, nodeFields, permissionFields, profileFields } from "./settings-form.ts";
 import { NamedTables } from "./settings-sections.tsx";
 
 export interface SettingsPageProps {
@@ -50,6 +50,12 @@ export function SettingsPage({ revision, now, onSessionEnded, signOut }: Setting
   const schema = useResource<{ settings: SettingInfo[] }>(
     "/v1/settings/schema",
     revision > 0 ? 1 : 0,
+    onSessionEnded,
+  );
+  // Which projects pre-approve each set, for the confirmation of a change to it.
+  const sets = useResource<{ sets: PermissionSetView[] }>(
+    "/v1/permissions",
+    revision,
     onSessionEnded,
   );
   const fields = schema.data?.settings ?? null;
@@ -88,8 +94,27 @@ export function SettingsPage({ revision, now, onSessionEnded, signOut }: Setting
           />
         </Section>
       )}
+      {editor.data && fields && (
+        <Section id="permissions" title="Permissions">
+          <p class="muted">
+            What a ticket can ask for beyond its run's sandbox. A set needs your sign-off for each
+            run, unless the ticket's project pre-approves it in its own settings; every
+            implementation run gets the set named default.
+          </p>
+          <NamedTables
+            editor={editor}
+            section="permissions"
+            noun="permission set"
+            fields={permissionFields(fields)}
+            fresh={{}}
+          />
+        </Section>
+      )}
       <SignOut signOut={signOut} />
-      <SaveBar editor={editor} />
+      <SaveBar
+        editor={editor}
+        approvedBy={(set) => sets.data?.sets.find((s) => s.name === set)?.approved_by ?? []}
+      />
     </div>
   );
 }

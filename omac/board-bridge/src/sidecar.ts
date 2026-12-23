@@ -5,7 +5,7 @@
  * - exchanges the run's one-time code (`BOARD_BRIDGE_CODE`) for the run token
  *   at `POST /v1/runs/:id/bridge`, before it answers anything, so the code is
  *   spent before the agent could see it;
- * - forwards the five operations of `routes.ts` to the engine with the run
+ * - forwards the six operations of `routes.ts` to the engine with the run
  *   token, and refuses everything else with a 403 `bridge_refused`;
  * - never puts the token into an answer or a log line;
  * - names its own contract on everything it sends the engine (§4.6).
@@ -185,7 +185,7 @@ export interface BridgeOptions {
   log?: (line: string) => void;
 }
 
-/** Answers the facade's requests: the health check and the five operations. */
+/** Answers the facade's requests: the health check and the six operations. */
 export class Bridge {
   private readonly fetcher: typeof fetch;
   private readonly log: (line: string) => void;

@@ -8,12 +8,24 @@
 import { nativeAddress } from "./lib/board-agent.js";
 import { ticketTab } from "./lib/board-toasts.js";
 import { DISMISSIBLE_INBOX_KINDS } from "./lib/contract.js";
-import { inboxRunActions } from "./lib/run-actions.js";
+import { elevationActions, inboxRunActions } from "./lib/run-actions.js";
 
 /** @typedef {import("./lib/contract.js").InboxItem} InboxItem */
 /** @typedef {import("./lib/contract.js").InboxKind} InboxKind */
 /** @typedef {import("./lib/contract.js").StateCategory} StateCategory */
 /** @typedef {import("./lib/run-actions.js").RunAction} RunAction */
+/** @typedef {import("./lib/run-actions.js").ElevationAction} ElevationAction */
+/** @typedef {import("./lib/run-actions.js").ElevationView} ElevationView */
+/**
+ * An item with its permission sets (§7.12), as `GET /v1/inbox` sends it: an
+ * `elevation` item's to sign off, and those a restart of an `agent_stopped`
+ * item's run approves again.
+ *
+ * @typedef {import("./lib/board-toasts.js").InboxEntry & {
+ *   elevation?: ElevationView;
+ *   restart_sets?: string[];
+ * }} InboxEntry
+ */
 
 /** The glyph of each kind (§3.1). */
 export const GLYPHS = Object.freeze(
@@ -37,6 +49,7 @@ export const GLYPHS = Object.freeze(
     update_failed: "↯",
     update_done: "↥",
     accounts_exhausted: "⏸",
+    elevation: "⚿",
   }),
 );
 
@@ -62,6 +75,7 @@ const WHY = Object.freeze(
     update_failed: "an update failed",
     update_done: "updated",
     accounts_exhausted: "runs wait for an account of the pool",
+    elevation: "asks for permission sets that need your sign-off",
   }),
 );
 
@@ -284,6 +298,36 @@ export const RUN_ACTION_KEYS = Object.freeze(
 /** The key that does an action, for its button's hint. */
 export function runActionKey(/** @type {RunAction} */ action) {
   return Object.entries(RUN_ACTION_KEYS).find(([, a]) => a === action)?.[0] ?? "";
+}
+
+/**
+ * The keys of an `elevation` item's sign-off (§7.12). `x` dismisses other
+ * items; an elevation can't be dismissed.
+ */
+export const ELEVATION_KEYS = Object.freeze(
+  /** @type {Record<string, ElevationAction>} */ ({
+    a: "approve",
+    x: "refuse",
+  }),
+);
+
+/**
+ * The sign-off a key asks for on an item, if the item offers it
+ * (`elevationActions`), else null.
+ *
+ * @param {{ elevation?: ElevationView | undefined }} item
+ * @param {string} key
+ * @returns {ElevationAction | null}
+ */
+export function elevationForKey(item, key) {
+  const action = ELEVATION_KEYS[key];
+  if (action === undefined || item.elevation === undefined) return null;
+  return elevationActions(item.elevation).includes(action) ? action : null;
+}
+
+/** The key that does a sign-off, for its button's hint. */
+export function elevationKey(/** @type {ElevationAction} */ action) {
+  return Object.entries(ELEVATION_KEYS).find(([, a]) => a === action)?.[0] ?? "";
 }
 
 /**

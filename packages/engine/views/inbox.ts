@@ -4,14 +4,17 @@
  */
 import {
   deriveInbox,
+  type ElevationView,
   type InboxFile,
   type InboxInput,
   type InboxItem,
   type InboxProject,
   type InboxUpdate,
   pruneInbox,
+  requestableSets,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
+import { openElevations, setsOfRestart, ticketElevation } from "./elevation.ts";
 import { effectiveSettings, inboxWeightSettings } from "./settings.ts";
 
 /** The core's inbox input for every loaded project. */
@@ -33,6 +36,8 @@ export function inboxInput(
       runs: runs.filter((r) => r.project === project.slug),
       reviews: store.reviews(project.slug),
       drafts: store.drafts(project.slug),
+      elevations: openElevations(store, project, now),
+      permissionSets: requestableSets(store.global),
       maxRounds: settings.maxRounds,
       dueWarning: settings.dueWarning,
     };
@@ -53,6 +58,10 @@ export function inboxInput(
 export type InboxEntry = InboxItem & {
   /** The ticket's title; for a draft, its prompt's first line; otherwise `null`. */
   title: string | null;
+  /** For an `elevation` item: the sets to sign off, with what each adds (§7.12). */
+  elevation?: ElevationView;
+  /** For an `agent_stopped` item: the sets a restart of its run grants again (§7.12). */
+  restart_sets?: string[];
 };
 
 /**
@@ -67,9 +76,29 @@ export function inboxItems(
   return deriveInbox(inboxInput(store, now, updates));
 }
 
-/** {@link inboxItems} with titles, for the API. */
-export function inboxEntries(items: readonly InboxItem[], store: Store): InboxEntry[] {
-  return items.map((item) => ({ ...item, title: titleOf(item, store) }));
+/** {@link inboxItems} with titles and permission sets, for the API. */
+export function inboxEntries(items: readonly InboxItem[], store: Store, now: Date): InboxEntry[] {
+  return items.map((item) => ({
+    ...item,
+    title: titleOf(item, store),
+    ...permissionFacts(item, store, now),
+  }));
+}
+
+function permissionFacts(
+  item: InboxItem,
+  store: Store,
+  now: Date,
+): Pick<InboxEntry, "elevation" | "restart_sets"> {
+  if (item.kind !== "elevation" && item.kind !== "agent_stopped") return {};
+  if (item.project === null) return {};
+  const project = store.project(item.project);
+  const ticket = item.ticket === null ? undefined : store.ticket(item.project, item.ticket);
+  if (!project || !ticket) return {};
+  if (item.kind === "elevation") return { elevation: ticketElevation(store, project, ticket, now) };
+  const run = item.run == null ? undefined : store.run(item.run);
+  const sets = run ? setsOfRestart(store, project, ticket, run) : [];
+  return sets.length > 0 ? { restart_sets: sets } : {};
 }
 
 function titleOf(item: InboxItem, store: Store): string | null {

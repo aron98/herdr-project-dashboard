@@ -17,6 +17,8 @@
  * which the ticket mod gets too), imported rather than copied, so the
  * dialog and the page agree.
  */
+
+import type { FixRequest, TicketPr } from "@herdr-board/core";
 import {
   buildPatch,
   type CHOICE_FIELDS,
@@ -35,6 +37,7 @@ import {
   type Field,
   fieldText,
   findingPlace,
+  fixLines,
   type GraphNode,
   historyPath,
   historyText,
@@ -43,10 +46,13 @@ import {
   NODE_GLYPHS,
   pendingEdits,
   problemsAfterEdit,
+  pullRequestView,
   type Review,
   type ReviewRound,
   type Run,
+  restartedSets,
   reviewRounds,
+  runSetsText,
   runsNewestFirst,
   runTabOffer,
   runText,
@@ -55,13 +61,16 @@ import {
   TAB_NAMES,
   TABS,
   type Ticket,
+  type TicketPermissionsView,
   ticketPath as ticketApiPath,
 } from "@herdr-board/core/ticket-dialog";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { type ApiFailure, send } from "./api.ts";
 import { useCrumbFacts } from "./breadcrumb.tsx";
 import { CANCEL_QUESTION, type DecidedTicket } from "./decision.ts";
+import { TicketSets } from "./elevation.tsx";
 import { LeaveConfirm, type Leaving, useLeaveGuard } from "./leave.tsx";
+import { safeHref } from "./markdown.ts";
 import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
 import { agentPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
@@ -90,6 +99,12 @@ export interface TicketDetail {
   decisions?: Decision[];
   /** Why its run waits for a node (§7.3); `null` when nothing holds it back. */
   node_warning?: string | null;
+  /** The permission sets it asks for (§7.12). */
+  permissions?: TicketPermissionsView;
+  /** Its pull request under `pr` (§8.5), or `null`. */
+  pr?: TicketPr | null;
+  /** The fix requests from its pull request (§8.5), oldest first. */
+  fixes?: FixRequest[];
 }
 
 type Edits = Partial<Record<Field, string>>;
@@ -230,6 +245,7 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
             ticketKey={ticketKey}
             active={workflow.data === null ? null : category === "active"}
             workflowProblem={workflow.data === null ? (workflow.error?.message ?? null) : null}
+            permissions={data.permissions}
             answer={runs.data}
             error={runs.error}
             reload={() => Promise.all([runs.reload(), detail.reload()]).then(() => {})}
@@ -445,6 +461,7 @@ function ChoiceField({ form, field }: { form: Form; field: (typeof CHOICE_FIELDS
 
 function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
   const [editingBody, setEditingBody] = useState(false);
+  const sets = detail.permissions;
   const bodyEdited = "body" in form.pending;
   const bodyProblems = form.problems?.get("body") ?? [];
   return (
@@ -459,6 +476,7 @@ function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
             <span class="hint">changes only through a transition, on the board</span>
           </div>
         </div>
+        <PullRequestField detail={detail} />
         <TextField form={form} field="parent" placeholder="a key, such as DASH-3" />
         <TextField form={form} field="labels" placeholder="comma-separated" />
         <ChoiceField form={form} field="priority" />
@@ -466,6 +484,15 @@ function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
         <ChoiceField form={form} field="agent" />
         <TextField form={form} field="not_before" placeholder="YYYY-MM-DD" />
         <TextField form={form} field="due" placeholder="YYYY-MM-DD" />
+        {sets !== undefined && (sets.requests.length > 0 || sets.available.length > 0) && (
+          <FieldRow form={form} field="permissions">
+            <TicketSets
+              view={sets}
+              text={form.text("permissions")}
+              onText={(text) => form.edit("permissions", text)}
+            />
+          </FieldRow>
+        )}
       </div>
       <div class={`body-field${bodyEdited ? " edited" : ""}`}>
         <div class="body-head">
@@ -490,6 +517,62 @@ function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
             {problem}
           </p>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A check's name, linked to its details when the forge gave an address the
+ * page may link to: whichever app reports the check sets it.
+ */
+function CheckName({ check }: { check: { name: string; url: string | null } }) {
+  const href = check.url === null ? null : safeHref(check.url);
+  if (href === null) return <>{check.name}</>;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {check.name}
+    </a>
+  );
+}
+
+/**
+ * The Pull request line (§3.1, under `pr`): its link, draft or ready and
+ * auto-merge, its merge state (and why it is blocked), each required check
+ * with its state and link, when it was last polled, and a step that fails.
+ */
+function PullRequestField({ detail }: { detail: TicketDetail }) {
+  const pr = pullRequestView(detail);
+  if (pr === null) return null;
+  return (
+    <div class="field" data-testid="pull-request">
+      <span class="label">Pull request</span>
+      <div class="field-input pull-request">
+        <span>
+          <a href={pr.url} target="_blank" rel="noopener noreferrer" class="readonly">
+            {pr.label}
+          </a>{" "}
+          <span>{pr.summary}</span> <span class="hint">{pr.polled}</span>
+        </span>
+        {pr.merge !== "" && <span class={`pr-merge tone-${pr.mergeTone}`}>{pr.merge}</span>}
+        {pr.checks.length > 0 && (
+          <ul class="pr-checks">
+            {pr.checks.map((c, i) => (
+              <li key={i} class={`tone-${c.tone}`}>
+                <span class="glyph" aria-hidden="true">
+                  {c.glyph}
+                </span>{" "}
+                <CheckName check={c} /> <span class="hint">{c.state}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {pr.others !== "" && <span class="hint">{pr.others}</span>}
+        {pr.error !== null && (
+          <span class="field-problem" role="alert">
+            ⚠ {pr.error}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -589,6 +672,7 @@ function ReviewTab({
 }) {
   const rounds = reviewRounds(detail);
   const decisions = decisionLines(detail);
+  const fixes = fixLines(detail);
   const [latest, ...earlier] = rounds;
   return (
     <div class="review">
@@ -628,6 +712,30 @@ function ReviewTab({
                 <span class="when">{d.when}</span>
                 <span class="what">{d.what}</span>
                 {d.comment !== "" && <Markdown source={d.comment} class="comment" />}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {fixes.length > 0 && (
+        <div class="decisions fixes" data-testid="fixes">
+          <h2>Fix requests from the pull request</h2>
+          <ul>
+            {fixes.map((f) => (
+              <li key={f.number}>
+                <span class="when">{f.when}</span>
+                <span class="what">{f.what}</span>
+                <span class="hint">at {f.head.slice(0, 7)}</span>
+                {f.checks.length > 0 && (
+                  <span class="comment">
+                    {f.checks.map((c, i) => (
+                      <span key={i}>
+                        {i > 0 && ", "}
+                        <CheckName check={c} /> ({c.conclusion})
+                      </span>
+                    ))}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -849,6 +957,7 @@ function RunsTab({
   ticketKey,
   active,
   workflowProblem,
+  permissions,
   answer,
   error,
   reload,
@@ -859,6 +968,8 @@ function RunsTab({
   active: boolean | null;
   /** Why the workflow couldn't be loaded, if it couldn't. */
   workflowProblem: string | null;
+  /** The ticket's sets: a restart approves the run's elevated ones again (§7.12). */
+  permissions: TicketPermissionsView | undefined;
   answer: { runs: Run[] } | null;
   error: ApiFailure | null;
   reload: () => Promise<void>;
@@ -885,6 +996,7 @@ function RunsTab({
         {runs.map((run) => {
           const line = runText(run);
           const offer = runTabOffer(run, latest, active, workflowProblem);
+          const sets = runSetsText(run);
           return (
             <li key={run.id} class={`run state-${run.state}`}>
               <span class="glyph" aria-hidden="true">
@@ -894,6 +1006,7 @@ function RunsTab({
               <span class="state">{line.state}</span>
               <span class="when muted">{line.when}</span>
               {line.note !== "" && <span class="note muted">{line.note}</span>}
+              {sets !== "" && <span class="run-sets muted">{sets}</span>}
               {reachable(run) && (
                 <a class="go" href={agentPath(run.id)}>
                   Go to agent
@@ -913,6 +1026,7 @@ function RunsTab({
                   run={run.id}
                   subject={ticketKey}
                   actions={offer.actions}
+                  restartSets={restartedSets(run, permissions?.requests ?? [])}
                   onMessage={setActed}
                   reload={reload}
                   onSessionEnded={onSessionEnded}

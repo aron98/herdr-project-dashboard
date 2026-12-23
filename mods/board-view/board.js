@@ -29,6 +29,7 @@ export const GLYPHS = /** @type {const} */ ({
   working: "●",
   blocked: "⛔",
   review: "◐",
+  merging: "⧗",
   deferred: "⏲",
   done: "✓",
   cancelled: "⊘",
@@ -43,10 +44,25 @@ export const GLYPH_COLOURS = /** @type {const} */ ({
   working: "working",
   blocked: "blocked",
   review: "accent",
+  merging: "muted",
   deferred: "dim",
   done: "done",
   cancelled: "dim",
 });
+
+/**
+ * A card's glyph and its colour. An engine newer than this mod may send a
+ * state it doesn't know (§4.6): a neutral dot, as the app takes no
+ * `undefined` for an element's text.
+ *
+ * @param {string} state
+ * @returns {{ text: string; colour: string }}
+ */
+export function cardGlyph(state) {
+  if (!Object.hasOwn(GLYPHS, state)) return { text: "•", colour: "muted" };
+  const known = /** @type {keyof typeof GLYPHS} */ (state);
+  return { text: GLYPHS[known], colour: GLYPH_COLOURS[known] };
+}
 
 // ── Badges ────────────────────────────────────────────────────────────────────
 
@@ -101,6 +117,63 @@ export function badges(card, now) {
     result.push({ text: "⚠", colour: "blocked", tip: "no acceptance criteria" });
   }
   return result;
+}
+
+/** A check rollup's glyph (§3.1 Level 2): `✓` passing, `✕` failing, `…` pending. */
+export const CHECK_GLYPHS = /** @type {const} */ ({ passing: "✓", failing: "✕", pending: "…" });
+
+/**
+ * @typedef {Badge & { url: string }} PrBadge
+ */
+
+/**
+ * What keeps an open pull request from merging, in the badge's word.
+ *
+ * @param {NonNullable<Card["pr"]>} pr
+ */
+function obstacle(pr) {
+  if (pr.state !== "draft" && pr.state !== "ready") return null;
+  return pr.merge === "conflict" || pr.merge === "blocked" ? pr.merge : null;
+}
+
+/**
+ * A card's pull request badge (§3.1 Level 2, under `pr`): its number,
+ * `draft`, `ready` or `merged` (or `closed`), its checks (`✓`, `✕`, `…`)
+ * while open, and `conflict` or `blocked` when it can't merge. Clicking it
+ * opens the pull request. `null` without one.
+ *
+ * @param {Card} card
+ * @returns {PrBadge | null}
+ */
+export function prBadge(card) {
+  const pr = card.pr;
+  if (pr == null) return null;
+  const open = pr.state === "draft" || pr.state === "ready";
+  const parts = [`#${pr.number}`, pr.state];
+  const tips = [`pull request #${pr.number}: ${pr.state}`];
+  if (open && pr.checks !== null) {
+    parts.push(CHECK_GLYPHS[pr.checks]);
+    tips.push(`checks ${pr.checks}`);
+  }
+  const stuck = obstacle(pr);
+  if (stuck !== null) {
+    parts.push(stuck);
+    tips.push(stuck === "conflict" ? "a conflict with its base branch" : "blocked");
+  }
+  const colour =
+    pr.state === "merged"
+      ? "accent"
+      : pr.state === "closed"
+        ? "dim"
+        : stuck !== null || pr.checks === "failing"
+          ? "blocked"
+          : "muted";
+  return {
+    text: parts.join(" "),
+    colour,
+    tip: `${tips.join(", ")} (click to open)`,
+    url: pr.url,
+  };
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -334,7 +407,20 @@ export const SIZES = /** @type {const} */ ({
   collapsedColumn: 52,
   /** Space around a card inside its cell. */
   gap: 3,
+  /** The lines between lanes and between columns, and around a card and its badge. */
+  line: 1,
+  /** Space inside a card, left and right. */
+  cardPadding: 6,
+  /** The pull request badge's height. */
+  prBadge: 18,
+  /** Space inside the pull request badge, left and right. */
+  prBadgePadding: 4,
+  /** The least a card keeps for its glyph and key beside the badge. */
+  cardStart: 76,
 });
+
+/** The text size of a card's badges. */
+export const BADGE_TEXT = 10.5;
 
 /**
  * The app's zoom from `settings()`; 1 when it is missing or not a positive
@@ -461,6 +547,82 @@ export function hitTest(rows, geo, x, y) {
   return { kind: "card", card: cell.card, row };
 }
 
+/**
+ * How wide a text of the badges' size is at most, in a monospaced font.
+ *
+ * @param {string} text
+ */
+const badgeTextWidth = (text) => Math.ceil(text.length * BADGE_TEXT * 0.64);
+
+/**
+ * How wide a card's pull request badge is drawn. Rows can't carry handlers,
+ * so the pointer is matched against the badge's place, which must be known
+ * without measuring: the badge is as wide as this says, whatever the font.
+ * The estimate is wide enough for a monospaced font; on a narrow card the
+ * badge's text is truncated.
+ *
+ * @param {string} text
+ * @param {ColumnBox} box The card's column.
+ */
+export function prBadgeWidth(text, box) {
+  const inner = box.width - SIZES.line - 2 * SIZES.gap - 2 * SIZES.line - 2 * SIZES.cardPadding;
+  const wanted = badgeTextWidth(text) + 16;
+  return Math.max(0, Math.min(wanted, inner - SIZES.cardStart));
+}
+
+/**
+ * A card's pull request badge as it is drawn in its column, and where the
+ * pointer finds it: `conflict` or `blocked` is never cut off. Where the whole
+ * text has no room, the state goes first, then the checks, then the number;
+ * the hover line has them all.
+ *
+ * @param {Card} card
+ * @param {ColumnBox} box The card's column.
+ * @returns {(PrBadge & { width: number }) | null}
+ */
+export function prBadgeIn(card, box) {
+  const badge = prBadge(card);
+  if (badge === null || card.pr == null) return null;
+  const { number, checks } = card.pr;
+  const stuck = obstacle(card.pr);
+  const texts = [badge.text];
+  if (stuck !== null) {
+    if (checks !== null) texts.push(`#${number} ${CHECK_GLYPHS[checks]} ${stuck}`);
+    texts.push(`#${number} ${stuck}`, stuck);
+  }
+  const fits = (/** @type {string} */ text) =>
+    badgeTextWidth(text) <= prBadgeWidth(text, box) - 2 * (SIZES.prBadgePadding + SIZES.line);
+  const text = texts.find(fits) ?? /** @type {string} */ (texts.at(-1));
+  return { ...badge, text, width: prBadgeWidth(text, box) };
+}
+
+/**
+ * The card whose pull request badge is at `x`, `y` in the list's content
+ * (scroll offsets added), with the address it opens; null anywhere else.
+ * The badge is at the card's right end, in the middle of its height.
+ *
+ * @param {Row[]} rows
+ * @param {Geometry} geo
+ * @param {number} x
+ * @param {number} y
+ * @returns {{ key: string; url: string } | null}
+ */
+export function prBadgeAt(rows, geo, x, y) {
+  const hit = hitTest(rows, geo, x, y);
+  if (hit?.kind !== "card") return null;
+  const box = geo.columns.find((b) => x >= b.x && x < b.x + b.width);
+  const pr = box === undefined ? null : prBadgeIn(hit.card, box);
+  if (pr === null || box === undefined) return null;
+  // The cell's right line, then the card's margin, line and padding.
+  const right = box.x + box.width - SIZES.line - SIZES.gap - SIZES.line - SIZES.cardPadding;
+  // A lane's first row has a line on top, which its card gives up in height.
+  const above = hit.row.line === 0 ? SIZES.line : 0;
+  const top = above + (SIZES.row - above - SIZES.prBadge) / 2;
+  const inRow = y % SIZES.row;
+  const on = x >= right - pr.width && x < right && inRow >= top && inRow < top + SIZES.prBadge;
+  return on ? { key: hit.card.key, url: pr.url } : null;
+}
+
 // ── Hovering ──────────────────────────────────────────────────────────────────
 
 /**
@@ -510,6 +672,8 @@ export function describeCard(model, key, now) {
   const dependents = model.dependents.get(key) ?? [];
   if (dependents.length > 0) parts.push(`needed by ${dependents.join(", ")}`);
   for (const badge of badges(card, now)) parts.push(badge.tip);
+  const pr = prBadge(card);
+  if (pr !== null) parts.push(pr.tip);
   return parts.join("  ·  ");
 }
 

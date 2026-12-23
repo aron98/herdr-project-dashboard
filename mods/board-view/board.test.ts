@@ -14,6 +14,7 @@ import {
   buildRows,
   type Card,
   CardNotices,
+  cardGlyph,
   cardNoticesKey,
   collapsedChange,
   collapsedKey,
@@ -27,6 +28,7 @@ import {
   layout,
   NO_PARENT,
   parseFilter,
+  prBadge,
   progressText,
   projectFromProps,
   readCollapsed,
@@ -59,6 +61,7 @@ function card(key: string, overrides: Partial<Card> = {}): Card {
     no_criteria: false,
     run: null,
     node_warning: null,
+    pr: null,
     ...overrides,
   };
 }
@@ -317,10 +320,19 @@ describe("cards", () => {
       working: "●",
       blocked: "⛔",
       review: "◐",
+      merging: "⧗",
       deferred: "⏲",
       done: "✓",
       cancelled: "⊘",
     });
+  });
+
+  test("a card state this mod doesn't know is a neutral dot (§4.6)", () => {
+    expect(cardGlyph("merging")).toEqual({ text: "⧗", colour: "muted" });
+    expect(cardGlyph("blocked")).toEqual({ text: "⛔", colour: "blocked" });
+    for (const state of ["paused", "constructor"]) {
+      expect(cardGlyph(state)).toEqual({ text: "•", colour: "muted" });
+    }
   });
 
   test("badges: node, risk, not before, due and missing criteria", () => {
@@ -369,6 +381,55 @@ describe("cards", () => {
     expect(badges({ ...due, overdue: true }, NOW).map((b) => [b.text, b.colour, b.tip])).toEqual([
       ["⏰ 1 Dec", "blocked", "overdue since 1 Dec"],
     ]);
+  });
+
+  test("the pull request badge: number, state, checks, conflict or blocked; a link (§3.1)", () => {
+    const url = "https://github.com/example/dash/pull/4";
+    const pr = (fields: Partial<NonNullable<Card["pr"]>>) =>
+      prBadge(
+        card("D-1", {
+          pr: { number: 4, url, state: "ready", checks: null, merge: "unknown", ...fields },
+        }),
+      );
+    expect(prBadge(card("D-1"))).toBeNull();
+    expect(pr({ state: "draft" })).toEqual({
+      text: "#4 draft",
+      colour: "muted",
+      tip: "pull request #4: draft (click to open)",
+      url,
+    });
+    // A draft, and one waiting for the board or the person, isn't blocked.
+    expect(pr({ state: "draft", checks: "passing", merge: "draft" })).toMatchObject({
+      text: "#4 draft ✓",
+      colour: "muted",
+    });
+    expect(pr({ checks: "passing", merge: "waiting" })).toMatchObject({
+      text: "#4 ready ✓",
+      colour: "muted",
+      tip: "pull request #4: ready, checks passing (click to open)",
+    });
+    expect(pr({ checks: "passing", merge: "mergeable" })).toMatchObject({
+      text: "#4 ready ✓",
+      colour: "muted",
+    });
+    expect(pr({ checks: "pending", merge: "blocked" })).toMatchObject({
+      text: "#4 ready … blocked",
+      colour: "blocked",
+      tip: "pull request #4: ready, checks pending, blocked (click to open)",
+    });
+    expect(pr({ checks: "failing" })).toMatchObject({ text: "#4 ready ✕", colour: "blocked" });
+    expect(pr({ checks: "passing", merge: "conflict" })).toMatchObject({
+      text: "#4 ready ✓ conflict",
+      colour: "blocked",
+    });
+    expect(pr({ state: "merged", checks: "passing", merge: "conflict" })).toMatchObject({
+      text: "#4 merged",
+      colour: "accent",
+    });
+    expect(pr({ state: "closed", checks: "failing" })).toMatchObject({
+      text: "#4 closed",
+      colour: "dim",
+    });
   });
 
   test("short dates", () => {

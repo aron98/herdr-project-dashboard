@@ -1,6 +1,6 @@
 /**
  * The board-bridge sidecar (§7.9): it exchanges the one-time code for the run
- * token, forwards only the five operations with it, refuses everything else,
+ * token, forwards only the six operations with it, refuses everything else,
  * and the token never reaches the sandbox.
  */
 import { afterEach, expect, test } from "bun:test";
@@ -201,7 +201,7 @@ test("a refusal after a try whose connection broke says the code may be spent", 
   ).rejects.toThrow(/may have spent the code/);
 });
 
-test("the five operations are forwarded with the run token, and only their body", async () => {
+test("the six operations are forwarded with the run token, and only their body", async () => {
   const e = engine();
   const b = bridge(e.fetcher);
   const cases: [string, string, unknown][] = [
@@ -210,6 +210,7 @@ test("the five operations are forwarded with the run token, and only their body"
     ["POST", "/v1/projects/dash/tickets", { title: "Found", discovered_from: "DASH-42" }],
     ["POST", "/v1/drafts", { tickets: [] }],
     ["GET", "/v1/tickets/DASH-42", undefined],
+    ["POST", "/v1/tickets/DASH-42/permissions/request", { sets: ["mail"], reason: "Mail" }],
   ];
   for (const [method, path, body] of cases) {
     const response = await b.handle(
@@ -242,6 +243,8 @@ test("any other operation is refused and never reaches the engine", async () => 
     ["PATCH", "/v1/tickets/DASH-42", { status: "done" }],
     ["POST", "/v1/tickets/DASH-42/transition", { to: "done" }],
     ["POST", "/v1/tickets/DASH-42/decision", { decision: "approve" }],
+    ["POST", "/v1/tickets/DASH-42/permissions/approve", {}],
+    ["POST", "/v1/tickets/DASH-42/permissions/refuse", {}],
     ["DELETE", "/v1/tickets/DASH-42"],
     ["GET", "/v1/tickets/DASH-42/runs"],
     ["POST", "/v1/runs/r_0123456789ab/bridge", { code: "x" }],

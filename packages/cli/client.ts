@@ -98,8 +98,10 @@ class UnreachableError extends CliError {}
 /**
  * The errors of `fetch` that only come up before anything is sent: a refused
  * connection, and a host name that isn't found. After any other (a reset, a
- * timeout) the engine may have taken the request. board-bridge has the same
- * list (`omac/board-bridge/src/updating.ts`).
+ * timeout) the engine may have taken the request. So may it after an
+ * unreachable network or host (`ENETUNREACH`, `EHOSTUNREACH`), which the
+ * system also reports on a connection that was open already. board-bridge has
+ * the same list (`omac/board-bridge/src/updating.ts`).
  */
 const NOT_SENT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "EAI_AGAIN"]);
 

@@ -5,7 +5,7 @@ Herdr app mods (gpui-kit JavaScript): `board-pulse`, `board-inbox`,
 implementation plan, §2.
 
 `board-settings` (spec §3.1, Settings view; §12.5) edits the engine's, the
-nodes', the agent profiles' and each project's settings through
+nodes', the agent profiles', the permission sets' and each project's settings through
 `/v1/settings` and `/v1/projects/:slug`. Its forms come from the engine's
 schema (`GET /v1/settings/schema`); `settings.js` holds its rules (the
 draft and its merge patch, where a value comes from, the engine's answers,
@@ -35,14 +35,16 @@ Mods can't import from outside their folder at run time, so every mod folder
   `startBoardClient(client, cx, followInboxToasts(client))`; the ids already
   seen are shared between mods, so each toast goes out once.
 
-- `lib/run-actions.js` (only `board-inbox`): restart, take over and cancel
+- `lib/run-actions.js` (`board-inbox`; `board-settings` for the wording of a
+  permission set's confirmation): restart, take over and cancel
   on a run (§7.8) from `packages/core/run-actions`: which actions an item
   offers, the question asked first, and what the engine's answer or refusal
   says. The ticket dialog gets the same rules in `lib/ticket-dialog.js`.
 - `lib/ticket-dialog.js` (only `board-ticket`): the ticket dialog's and the
   draft view's rules from `packages/core/ticket-dialog` (the form and the
   change an edit makes, the engine's problems, the dependency graph, review
-  rounds and decisions, runs and their actions, history, the draft tree and Accept), which the
+  rounds and decisions, the pull request and its fix requests, runs and their
+  actions, history, the draft tree and Accept), which the
   web board's Ticket and Draft pages share. `ticket.js` and `draft.js`
   re-export them next to what is about the app only (props, Esc, the Diff
   command, the live reload's filters).
@@ -73,6 +75,17 @@ export default class Pulse extends View {
   }
 }
 ```
+
+## Rows of virtual lists
+
+The app throws when a row of a virtual list (`v_virtual_list`,
+`h_virtual_list`, `uniform_list`, `list`) registers a handler, and
+`herdr-app check` doesn't notice, as it never draws the rows. Put the handler
+on the list (`on_item_click`) or on an element around it that works out what
+is under the pointer, as `board-view` does for cards and their badges.
+`virtual-lists.test.ts` draws the rows with a stand-in for the app
+(`fake-app.ts`) and fails on such a handler; a mod that starts to use a
+lazy list needs its drawings there.
 
 ## Installing
 

@@ -18,6 +18,8 @@ export const ENTERED_FILE = "entered.json";
 export const PRS_FILE = "prs.json";
 /** Accounts marked unavailable after a usage limit (§7.11). */
 export const ACCOUNTS_FILE = "accounts.json";
+/** The elevations the person approved, until their run starts (§7.12). */
+export const GRANTS_FILE = "grants.json";
 /** What the scheduler last did for each schedule (§10). */
 export const SCHEDULE_RUNS_FILE = "schedules.json";
 /** The line `.gitignore` must contain so `runtime/` is never committed. */
@@ -81,6 +83,9 @@ export class DataFolder {
   }
   get accounts(): string {
     return join(this.root, RUNTIME_DIR, ACCOUNTS_FILE);
+  }
+  get grants(): string {
+    return join(this.root, RUNTIME_DIR, GRANTS_FILE);
   }
   get scheduleRuns(): string {
     return join(this.root, RUNTIME_DIR, SCHEDULE_RUNS_FILE);
