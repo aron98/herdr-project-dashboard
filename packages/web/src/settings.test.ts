@@ -96,6 +96,10 @@ describe("healthView", () => {
     expect(updates({ available: "0.14.0", failed: ["0.14.0"] })).toBe(
       "The update to 0.14.0 failed (channel stable)",
     );
+    // An engine that can't switch never tried: an old mark says nothing.
+    expect(updates({ available: "0.14.0", failed: ["0.14.0"], can_switch: false })).toBe(
+      "0.14.0 is available (channel stable)",
+    );
     expect(updates({ available: "0.14.0", state: "ready" })).toBe(
       "0.14.0 is downloaded and verified (channel stable)",
     );

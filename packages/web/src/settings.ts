@@ -61,7 +61,8 @@ export function updateText(update: NonNullable<Health["update"]>, now: Date): st
   const { available, last } = update;
   const channel = `channel ${update.channel}`;
   if (update.state === "switching") return `Switching to a new version (${channel})`;
-  if (available !== null && update.failed.includes(available)) {
+  // An engine that can't switch never tried: an old mark says nothing here.
+  if (available !== null && update.can_switch && update.failed.includes(available)) {
     return `The update to ${available} failed (${channel})`;
   }
   if (available !== null && update.state === "blocked") {
