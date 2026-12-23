@@ -327,7 +327,9 @@ test("a project that shares a node with another's unsandboxed agents is marked, 
   await open({ global: { permissions: { extra: { network: ["registry.example.com"] } } } });
   const mark = "shares self with site: implementer (implementation) runs there without a sandbox";
   expect(store.permissionMarks(store.project("dash") as Project)).toEqual([mark]);
-  expect(store.permissionWarnings().map((w) => w.message)).toContain(`project dash ${mark}`);
+  expect(store.permissionWarnings().map((w) => w.message)).toContainEqual(
+    expect.stringContaining("node self is shared by dash"),
+  );
   expect(store.permissionMarks(store.project("site") as Project)).toEqual([
     expect.stringContaining("runs unsandboxed: implementer (implementation)"),
   ]);

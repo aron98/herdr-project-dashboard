@@ -7,6 +7,7 @@
  */
 import type { SettingInfo } from "@herdr-board/core";
 import { isSettingsTable } from "@herdr-board/core/settings-editor";
+import { ElevationNotes } from "./elevation.tsx";
 import { useResource } from "./resource.ts";
 import { Field, RestartNotices, SaveBar, Section, useSettingsEditor } from "./settings-editor.tsx";
 import { fieldGroups, nodeFields, profileFields, type SettingsAnswer } from "./settings-form.ts";
@@ -57,6 +58,7 @@ export function ProjectSettingsPage({
             from <code>config.toml</code> or the built-in default.
           </p>
           <RestartNotices pending={data.restart_pending} />
+          <ElevationNotes refusal={null} marks={data.marks ?? []} />
           {fieldGroups(fields, "project").map((group) => (
             <Section key={group.id} id={group.id} title={group.title}>
               <div class="fields">

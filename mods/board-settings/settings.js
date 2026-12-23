@@ -339,6 +339,7 @@ export function diffPaths(a, b, prefix = "") {
  * @property {Record<string, unknown>} [effective]
  * @property {Record<string, string>} [sources]
  * @property {RestartPending[]} [restart_pending]
+ * @property {string[]} [marks] What weakens the sandbox of a project's runs (§7.12).
  */
 
 /** @typedef {{ setting: string; running: unknown; file: unknown }} RestartPending */

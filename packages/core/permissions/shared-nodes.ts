@@ -5,7 +5,7 @@
  */
 import { CONFIG_DEFAULTS, type GlobalConfig, type ProjectConfig } from "../model/config.ts";
 import type { Workflow } from "../model/workflow.ts";
-import { type CodeProfile, unsandboxedProfiles } from "./index.ts";
+import { type CodeProfile, profileRoles, unsandboxedProfiles } from "./index.ts";
 
 /** A project as far as sharing a node goes. */
 export interface NodeUser extends Pick<ProjectConfig, "agents" | "default_node" | "nodes"> {
@@ -39,28 +39,62 @@ export function projectNodes(
   return [...new Set(nodes.map(nameOf))];
 }
 
+/** A project's nodes and its profiles without a sandbox: worked out once for many comparisons. */
+export interface NodeUse {
+  slug: string;
+  nodes: readonly string[];
+  unsandboxed: readonly CodeProfile[];
+}
+
+export function nodeUse(
+  project: NodeUser,
+  global: Pick<GlobalConfig, "agents" | "default_node"> | undefined,
+  nameOf?: (node: string) => string,
+): NodeUse {
+  return {
+    slug: project.slug,
+    nodes: projectNodes(project, global, nameOf),
+    unsandboxed: unsandboxedProfiles(project, global),
+  };
+}
+
 /**
  * The unsandboxed profiles of other projects on the nodes of `project`, once
  * for each node, project and profile; none for the project's own, which make
  * it run unsandboxed itself.
  */
-export function sharedNodes(
-  project: NodeUser,
-  projects: readonly NodeUser[],
-  global: Pick<GlobalConfig, "agents" | "default_node"> | undefined,
-  nameOf?: (node: string) => string,
-): SharedNode[] {
-  const own = projectNodes(project, global, nameOf);
-  return projects
-    .filter((other) => other.slug !== project.slug)
-    .flatMap((other) => {
-      const profiles = unsandboxedProfiles(other, global);
-      if (profiles.length === 0) return [];
-      const theirs = new Set(projectNodes(other, global, nameOf));
-      return own
-        .filter((node) => theirs.has(node))
-        .flatMap((node) => profiles.map((p) => ({ node, project: other.slug, ...p })));
-    });
+export function sharedNodes(project: NodeUse, projects: readonly NodeUse[]): SharedNode[] {
+  return projects.flatMap((other) =>
+    other.slug === project.slug || other.unsandboxed.length === 0
+      ? []
+      : project.nodes
+          .filter((node) => other.nodes.includes(node))
+          .flatMap((node) => other.unsandboxed.map((p) => ({ node, project: other.slug, ...p }))),
+  );
+}
+
+/**
+ * The same for the config as a whole, one warning for each node: which
+ * projects run agents without a sandbox there, and which others that
+ * concerns. `concerned` leaves out projects with nothing to lose by it.
+ */
+export function sharedNodeWarnings(
+  projects: readonly NodeUse[],
+  concerned: (project: NodeUse) => boolean = () => true,
+): string[] {
+  const nodes = [...new Set(projects.flatMap((p) => p.nodes))];
+  return nodes.flatMap((node) => {
+    const there = projects.filter((p) => p.nodes.includes(node));
+    const without = there.filter((p) => p.unsandboxed.length > 0);
+    const affected = there.filter(
+      (p) => concerned(p) && without.some((other) => other.slug !== p.slug),
+    );
+    if (affected.length === 0) return [];
+    const who = without.map((p) => `${p.slug}: ${profileRoles(p.unsandboxed)}`).join("; ");
+    return [
+      `node ${node} is shared by ${affected.map((p) => p.slug).join(", ")} with agents of other projects that run there without a sandbox and can undo what a sandbox holds (${who})`,
+    ];
+  });
 }
 
 /** "shares gpu-box with site: implementer (implementation) runs there without a sandbox". */

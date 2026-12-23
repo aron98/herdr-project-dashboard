@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import type { AgentProfile } from "../model/config.ts";
-import { type NodeUser, projectNodes, sharedNodeMark, sharedNodes } from "./shared-nodes.ts";
+import {
+  sharedNodes as compare,
+  type NodeUser,
+  nodeUse,
+  projectNodes,
+  sharedNodeMark,
+  sharedNodeWarnings,
+} from "./shared-nodes.ts";
 
 const omac: AgentProfile = { argv: ["claude"], sandbox: "omac", task: "send" };
 const none: AgentProfile = { argv: ["claude"], sandbox: "none" };
@@ -12,6 +19,17 @@ const user = (slug: string, more: Partial<NodeUser> = {}): NodeUser => ({
   agents: sandboxed,
   ...more,
 });
+
+const sharedNodes = (
+  project: NodeUser,
+  projects: NodeUser[],
+  global: undefined,
+  nameOf?: (node: string) => string,
+) =>
+  compare(
+    nodeUse(project, global, nameOf),
+    projects.map((p) => nodeUse(p, global, nameOf)),
+  );
 
 test("a project's nodes: its default, those with a clone and those with a worktree, once each", () => {
   const project = user("dash", {
@@ -51,4 +69,14 @@ test("no node in common, or no unsandboxed profile: nothing to say", () => {
   const nameOf = (node: string) => (node === "self" ? "homelab" : node);
   const local = { ...site, default_node: "self" };
   expect(sharedNodes(dash, [dash, local], undefined, nameOf)).toHaveLength(1);
+});
+
+test("the config's warnings name each shared node once, however many projects are on it", () => {
+  const site = user("site", { agents: { ...sandboxed, implementer: none } });
+  const uses = [user("dash"), site, user("shop")].map((p) => nodeUse(p, undefined));
+  expect(sharedNodeWarnings(uses)).toEqual([
+    "node self is shared by dash, shop with agents of other projects that run there without a sandbox and can undo what a sandbox holds (site: implementer (implementation))",
+  ]);
+  expect(sharedNodeWarnings(uses, () => false)).toEqual([]);
+  expect(sharedNodeWarnings(uses.slice(1, 2))).toEqual([]);
 });

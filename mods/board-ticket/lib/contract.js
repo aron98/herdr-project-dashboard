@@ -829,6 +829,9 @@
  * @property {string | null} terminal
  * @property {string | null} worktree
  * @property {string | null} branch
+ * @property {string} [sandbox_profile]
+ * @property {string} [scratch]
+ * @property {string} [clone]
  * @property {RunState} state
  * @property {string} [summary]
  * @property {DateTime} [submitted_at]
@@ -1191,6 +1194,7 @@ export const BLOCKING_SEVERITIES = deepFreeze([
   "blocker",
   "major"
 ]);
+export const BOARD_BRIDGE_SKILL = "board-bridge";
 export const BOARD_CONFIG_DIR = "~/.config/herdr-board";
 export const BOARD_CONTRACT = 2;
 export const BOARD_HOME_DIR = "~/.herdr-board";
@@ -1661,6 +1665,18 @@ export const FIX_REASONS = deepFreeze([
 export const GITHUB_ORG_PROJECT = /^https:\/\/github\.com\/orgs\/([A-Za-z0-9-]+)\/projects\/([1-9][0-9]*)\/?$/;
 export const GIT_CONFIG_FILE = "~/.gitconfig";
 export const GIT_CREDENTIALS_FILE = "~/.git-credentials";
+export const GIT_OVERRIDES = deepFreeze([
+  "core.hooksPath=/dev/null",
+  "core.fsmonitor=false",
+  "core.pager=cat",
+  "core.editor=false",
+  "sequence.editor=false",
+  "core.askPass=",
+  "protocol.ext.allow=never",
+  "submodule.recurse=false",
+  "fetch.recurseSubmodules=false",
+  "diff.ignoreSubmodules=all"
+]);
 export const GUARDS = deepFreeze([
   "deps_done",
   "not_before_passed",
@@ -1786,6 +1802,15 @@ export const OMAC_HOME_ENV = deepFreeze({
   "claude": "CLAUDE_CONFIG_DIR",
   "opencode": null
 });
+export const OVERRIDDEN_GIT_KEYS = deepFreeze([
+  "core.hookspath",
+  "core.fsmonitor",
+  "core.pager",
+  "core.editor",
+  "sequence.editor",
+  "core.askpass",
+  "core.sshcommand"
+]);
 export const PACKAGE_NAME = "@herdr-board/core";
 export const PARENT_TYPES = deepFreeze({
   "epic": [],
@@ -1856,6 +1881,35 @@ export const PULSE_STATE_COLOURS = deepFreeze({
 });
 export const RATE_LIMIT_MS = 900000;
 export const READONLY_PERMISSION_SET = "readonly";
+export const REFUSED_GIT_KEYS = deepFreeze([
+  "include\\.path",
+  "includeif\\..*",
+  "merge\\..*\\.driver",
+  "filter\\..*\\.(clean|smudge|process)",
+  "diff\\..*\\.(textconv|command)",
+  "diff\\.external",
+  "core\\.gitproxy",
+  "core\\.alternaterefscommand",
+  "credential\\.helper",
+  "credential\\..*\\.helper",
+  "gpg\\.program",
+  "gpg\\..*\\.(program|defaultkeycommand)",
+  "remote\\..*\\.(uploadpack|receivepack|vcs)",
+  "uploadpack\\.packobjectshook",
+  "gc\\.recentobjectshook",
+  "hook\\..*\\.command",
+  "alias\\..*",
+  "url\\.ext::.*",
+  "interactive\\.difffilter",
+  "trailer\\..*\\.(command|cmd)",
+  "tar\\..*\\.command",
+  "(mergetool|difftool|guitool|man|browser)\\..*\\.(cmd|path)",
+  "web\\.browser",
+  "instaweb\\.(browser|httpd)",
+  "imap\\.tunnel",
+  "sendemail\\.(.*\\.)?(smtpserver|sendmailcmd|tocmd|cccmd|headercmd)"
+]);
+export const REFUSED_GIT_KEYS_ERE = "^(include\\.path|includeif\\..*|merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process)|diff\\..*\\.(textconv|command)|diff\\.external|core\\.gitproxy|core\\.alternaterefscommand|credential\\.helper|credential\\..*\\.helper|gpg\\.program|gpg\\..*\\.(program|defaultkeycommand)|remote\\..*\\.(uploadpack|receivepack|vcs)|uploadpack\\.packobjectshook|gc\\.recentobjectshook|hook\\..*\\.command|alias\\..*|url\\.ext::.*|interactive\\.difffilter|trailer\\..*\\.(command|cmd)|tar\\..*\\.command|(mergetool|difftool|guitool|man|browser)\\..*\\.(cmd|path)|web\\.browser|instaweb\\.(browser|httpd)|imap\\.tunnel|sendemail\\.(.*\\.)?(smtpserver|sendmailcmd|tocmd|cccmd|headercmd))$";
 export const REQUEST_FILE = ".board/request.md";
 export const REQUEST_STATES = deepFreeze({
   "pre_approved": "pre-approved",
