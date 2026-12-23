@@ -42,6 +42,7 @@ import {
   serialiseSchedule,
   serialiseTicket,
   serialiseWorkflowFile,
+  settledGrant,
   type Ticket,
   type TicketKey,
   type Workflow,
@@ -51,6 +52,7 @@ import { AccountMarks } from "./accounts.ts";
 import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
 import { type Author, History } from "./commits.ts";
+import { Grants } from "./grants.ts";
 import { enteredTimes, type StatusChange, statusHistory } from "./history.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
 import {
@@ -255,6 +257,11 @@ export class Store {
    * §7.11), and what waits for an account.
    */
   accounts!: AccountMarks;
+  /**
+   * The elevations the person approved, until their run starts
+   * (`runtime/grants.json`, §7.12). A change of a ticket settles its grant.
+   */
+  grants!: Grants;
   private watcher: FolderWatcher | undefined;
   /** Watches `runtime/` for a hand fix of an invalid `inbox.json`. */
   private runtimeWatcher: FolderWatcher | undefined;
@@ -411,6 +418,15 @@ export class Store {
         // The accounts_exhausted item changed (§11).
         () => opened.changes.record({ kind: "inbox" }),
       );
+      store.grants = await Grants.load(folder.grants, (project, key) =>
+        opened.changes.record({ kind: "ticket", project, key }),
+      );
+      store.changes.onRecord = (change) => {
+        if (change.kind === "ticket") opened.settleGrant(change.project, change.key);
+        else if (change.kind === "project") opened.settleGrants(change.project);
+      };
+      // Tickets may have changed while the engine was stopped.
+      store.settleGrants();
       for (const p of problems) store.addProblem(p);
       for (const loaded of projects.values()) store.learn(loaded.texts);
       if (manualBeforeOpen.length > 0) {
@@ -446,6 +462,7 @@ export class Store {
     try {
       await this.watcher?.close();
       await this.runtimeWatcher?.close();
+      await this.grants?.written();
       await this.history.close();
     } finally {
       this.lock.release();
@@ -465,6 +482,27 @@ export class Store {
   /** The global config (§12.1) in use: the one the store was opened with, or the last applied. */
   get global(): GlobalConfig | undefined {
     return this.loadOptions.global;
+  }
+
+  /**
+   * Drops what lapsed from a ticket's grant (§7.12, `settledGrant`). A
+   * ticket that can't be loaded keeps its grant.
+   */
+  private settleGrant(slug: string, key: string): void {
+    const grant = this.grants?.get(slug, key);
+    const project = this.project(slug);
+    const ticket = grant && project && this.ticket(slug, key);
+    if (!grant || !project || !ticket) return;
+    const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
+    const settled = settledGrant(grant, ticket, category);
+    if (settled !== grant) void this.grants.set(slug, key, settled);
+  }
+
+  /** {@link settleGrant} for every grant, or those of one project. */
+  private settleGrants(slug?: string): void {
+    for (const { project, ticket } of this.grants.all()) {
+      if (slug === undefined || project === slug) this.settleGrant(project, ticket);
+    }
   }
 
   /**
@@ -591,6 +629,8 @@ export class Store {
     if (accounts !== undefined) {
       all.push({ path: this.rel(this.folder.accounts), message: accounts });
     }
+    const grants = this.grants?.problem();
+    if (grants !== undefined) all.push({ path: this.rel(this.folder.grants), message: grants });
     if (this.enteredError !== undefined) {
       all.push({
         path: this.rel(this.folder.entered),

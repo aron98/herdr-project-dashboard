@@ -12,6 +12,7 @@ import {
   addAccount,
   addNode,
   addProfile,
+  addSet,
   afterSave,
   buildPatch,
   builtinBelow,
@@ -66,6 +67,7 @@ import {
   type SettingInfo,
   type SettingsEditor,
   type SettingsView,
+  setNames,
   setPath,
   setSetting,
   settingLine,
@@ -313,6 +315,26 @@ describe("the draft and its patch", () => {
       agents: { coder: { argv: ["codex"], task: "argv", sandbox: "omac" } },
       nodes: { "gpu-box": { roles: ["worker"], max_agents: 4 } },
     });
+  });
+
+  test("permission sets: added, a field cleared as null, removed; one unit on a conflict", () => {
+    const mail = { network: ["mail.example.com"], git_push: true };
+    let editor = createEditor("global", view({ permissions: { mail } }));
+    expect(setNames(editor)).toEqual(["mail"]);
+    expect(addSet(editor, "mail")).toMatchObject({ ok: false });
+    expect(addSet(editor, "Not an id")).toMatchObject({ ok: false });
+    const added = addSet(editor, "gpu");
+    if (!added.ok) throw new Error(added.message);
+    expect(buildPatch(added.editor)).toEqual({ permissions: { gpu: {} } });
+    editor = editField(editor, "permissions.mail.git_push", undefined);
+    expect(buildPatch(editor)).toEqual({ permissions: { mail: { git_push: null } } });
+    // The last field cleared leaves the set, which only Remove takes out.
+    editor = editField(editor, "permissions.mail.network", undefined);
+    expect(setNames(editor)).toEqual(["mail"]);
+    const moved = rebase(editor, view({ permissions: { mail: { ...mail, skills: ["mail"] } } }));
+    expect(moved.conflicts.map((c) => c.setting)).toEqual(["permissions.mail"]);
+    editor = setSetting(editor, "permissions.mail", undefined);
+    expect(buildPatch(editor)).toEqual({ permissions: null });
   });
 
   test("a project's clones are merged field by field", () => {
@@ -1003,6 +1025,39 @@ describe("each setting can be edited through the engine", () => {
     editor = setSetting(followFile(editor, "global", saved), "agents.fixer", undefined);
     ({ saved } = await save(editor));
     expect(getPath(saved.settings, "agents.fixer")).toBeUndefined();
+  });
+
+  test("permission sets: added and pre-approved after confirmation, which says what they add", async () => {
+    const added = addSet(createEditor("global", await globalView()), "crates");
+    if (!added.ok) throw new Error(added.message);
+    let editor = editField(added.editor, "permissions.crates.network", ["crates.io"]);
+    editor = editField(editor, "permissions.crates.git_push", true);
+    const refusal = await save(editor).then(
+      () => null,
+      (error) => readRefusal(error),
+    );
+    expect(refusal).toEqual({ kind: "confirm", settings: ["permissions.crates"] });
+    expect(
+      confirmText("permissions.crates", getPath(editor.draft, "permissions.crates"), ["dash"]),
+    ).toContain("network: crates.io; pushes to the project's remote. Pre-approved by: dash");
+    await save(editor, SETTINGS_PATH, ["permissions.crates"]);
+
+    // One field cleared leaves the others.
+    editor = editField(
+      createEditor("global", await globalView()),
+      "permissions.crates.git_push",
+      undefined,
+    );
+    const { saved } = await save(editor, SETTINGS_PATH, ["permissions.crates"]);
+    expect(getPath(saved.settings, "permissions.crates")).toEqual({ network: ["crates.io"] });
+    expect(addSet(createEditor("global", saved), "crates").ok).toBe(false);
+
+    const project = (await client.get(projectPath("dash"))) as SettingsView;
+    const approving = editField(createEditor("project", project), "permissions.approved", [
+      "crates",
+    ]);
+    expect(confirmText("permissions.approved", ["crates"])).toContain("agents included");
+    await save(approving, projectPath("dash"), ["permissions.approved"]);
   });
 
   test("allow_public_bind needs confirmation and then waits for a restart", async () => {

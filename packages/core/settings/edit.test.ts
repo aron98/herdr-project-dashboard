@@ -29,6 +29,8 @@ describe("editUnit", () => {
     expect(editUnit("project", "agents.implementer.sandbox")).toBe("agents.implementer");
     expect(editUnit("global", "nodes.gpu-box.max_agents")).toBe("nodes.gpu-box");
     expect(editUnit("project", "nodes.gpu-box.clone")).toBe("nodes.gpu-box.clone");
+    expect(editUnit("global", "permissions.mail.network")).toBe("permissions.mail");
+    expect(editUnit("project", "permissions.approved")).toBe("permissions.approved");
     expect(editUnit("global", "review.human")).toBe("review.human");
   });
 });
@@ -90,6 +92,21 @@ describe("setEdit and editsPatch", () => {
     edits = setEdit("project", own, {}, at, ["codex"], inherited);
     expect(editedUnits(edits)).toEqual(["agents.reviewer"]);
     expect(setEdit("project", own, edits, at, ["claude"], inherited)).toEqual({});
+  });
+
+  test("a permission set clears the fields taken out, and is removed whole", () => {
+    const own = { permissions: { mail: { network: ["mail.example.com"], git_push: true } } };
+    let edits = setEdit("global", own, {}, "permissions.mail.git_push", undefined);
+    edits = setEdit("global", own, edits, "permissions.mail.skills", ["mail"]);
+    expect(editsPatch(edits)).toEqual({
+      permissions: {
+        mail: { network: ["mail.example.com"], skills: ["mail"], git_push: null },
+      },
+    });
+    edits = setEdit("global", own, edits, "permissions.mail", undefined);
+    expect(editsPatch(edits)).toEqual({ permissions: { mail: null } });
+    edits = setEdit("global", {}, {}, "permissions.empty", {});
+    expect(editsPatch(edits)).toEqual({ permissions: { empty: {} } });
   });
 
   test("a profile or node removed is null", () => {

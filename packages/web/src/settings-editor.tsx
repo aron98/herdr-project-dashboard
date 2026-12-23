@@ -586,7 +586,14 @@ function Changes({ changes }: { changes: SettingsWriteAnswer["changes"] }) {
 }
 
 /** The bar at the bottom: the edits, Discard and Review, a refusal, and the question on leaving. */
-export function SaveBar({ editor }: { editor: SettingsEditor }) {
+export function SaveBar({
+  editor,
+  approvedBy = () => [],
+}: {
+  editor: SettingsEditor;
+  /** The projects that pre-approve a permission set, for its confirmation. */
+  approvedBy?: (set: string) => readonly string[];
+}) {
   const count = editor.edited.length;
   const leaving = useLeaveGuard(count > 0, (target) => target.pathname === location.pathname);
   return (
@@ -636,7 +643,7 @@ export function SaveBar({ editor }: { editor: SettingsEditor }) {
           )}
         </div>
       )}
-      {editor.sheet && <ReviewSheet editor={editor} />}
+      {editor.sheet && <ReviewSheet editor={editor} approvedBy={approvedBy} />}
     </>
   );
 }
@@ -668,7 +675,13 @@ function ConflictView({ editor }: { editor: SettingsEditor }) {
 }
 
 /** The change before it is saved: a sheet, full screen on phones (§3.4). */
-function ReviewSheet({ editor }: { editor: SettingsEditor }) {
+function ReviewSheet({
+  editor,
+  approvedBy,
+}: {
+  editor: SettingsEditor;
+  approvedBy: (set: string) => readonly string[];
+}) {
   const sheet = editor.sheet;
   const first = useRef<HTMLButtonElement>(null);
   // The first button takes the focus when the sheet opens, and again when it
@@ -693,7 +706,13 @@ function ReviewSheet({ editor }: { editor: SettingsEditor }) {
             <h2 id="sheet-title">Confirm</h2>
             <ul class="confirmations">
               {sheet.settings.map((s) => (
-                <li key={s}>{confirmationText(s)}</li>
+                <li key={s}>
+                  {confirmationText(
+                    s,
+                    editor.value(s),
+                    approvedBy(s.replace(/^permissions\./, "")),
+                  )}
+                </li>
               ))}
             </ul>
             <div class="actions">

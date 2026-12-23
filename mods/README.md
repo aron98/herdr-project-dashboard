@@ -5,7 +5,7 @@ Herdr app mods (gpui-kit JavaScript): `board-pulse`, `board-inbox`,
 implementation plan, §2.
 
 `board-settings` (spec §3.1, Settings view; §12.5) edits the engine's, the
-nodes', the agent profiles' and each project's settings through
+nodes', the agent profiles', the permission sets' and each project's settings through
 `/v1/settings` and `/v1/projects/:slug`. Its forms come from the engine's
 schema (`GET /v1/settings/schema`); `settings.js` holds its rules (the
 draft and its merge patch, where a value comes from, the engine's answers,
@@ -35,7 +35,8 @@ Mods can't import from outside their folder at run time, so every mod folder
   `startBoardClient(client, cx, followInboxToasts(client))`; the ids already
   seen are shared between mods, so each toast goes out once.
 
-- `lib/run-actions.js` (only `board-inbox`): restart, take over and cancel
+- `lib/run-actions.js` (`board-inbox`; `board-settings` for the wording of a
+  permission set's confirmation): restart, take over and cancel
   on a run (§7.8) from `packages/core/run-actions`: which actions an item
   offers, the question asked first, and what the engine's answer or refusal
   says. The ticket dialog gets the same rules in `lib/ticket-dialog.js`.

@@ -1,6 +1,6 @@
 /**
  * The parts of the settings pages that hold named tables (§12.5): the agent
- * profiles (global and a project's), the nodes and accounts of
+ * profiles (global and a project's), the nodes, accounts and permission sets of
  * `config.toml`, and a project's clones. A profile or node is written as a whole; each of its
  * settings is a field of its own.
  */
@@ -11,7 +11,7 @@ import { useEffect, useState } from "preact/hooks";
 import { addedNames, Field, type SettingsEditor } from "./settings-editor.tsx";
 import { pathFor, sourceText } from "./settings-form.ts";
 
-/** A profile, node or account name, as config.toml takes one (an id). */
+/** A profile's, node's, account's or permission set's name, as config.toml takes one (an id). */
 const NAME = /^[a-z0-9][a-z0-9_-]*$/;
 
 function tableOf(value: unknown): Record<string, unknown> {
@@ -19,7 +19,7 @@ function tableOf(value: unknown): Record<string, unknown> {
 }
 
 /**
- * The tables of a section (`agents`, `nodes`) in use, each with its fields,
+ * The tables of a section (`agents`, `nodes`, `accounts`, `permissions`) in use, each with its fields,
  * where it comes from, Remove, and Add.
  */
 export function NamedTables({
@@ -33,8 +33,8 @@ export function NamedTables({
   onRemove,
 }: {
   editor: SettingsEditor;
-  section: "agents" | "nodes" | "accounts";
-  /** "profile", "node" or "account". */
+  section: "agents" | "nodes" | "accounts" | "permissions";
+  /** "profile", "node", "account" or "permission set". */
   noun: string;
   fields: SettingInfo[];
   /** A new table's first value. */

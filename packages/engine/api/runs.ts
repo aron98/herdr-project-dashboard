@@ -223,5 +223,9 @@ const ACTION_STATUS: Record<string, number> = {
   not_cancellable: 409,
   not_latest: 409,
   no_target: 409,
+  needs_sign_off: 409,
+  unknown_permission_set: 409,
+  needs_sandbox: 409,
+  needs_ssh_remote: 409,
   node_unavailable: 503,
 };

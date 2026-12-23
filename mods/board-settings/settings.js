@@ -10,11 +10,12 @@
  * under `bun test`.
  *
  * Settings are named by their dotted path (`nodes.gpu-box.max_agents`), as
- * the API names them. Node and profile names are ids, so they hold no dot.
+ * the API names them. Node, profile and set names are ids, so they hold no dot.
  */
 
 import { poolOrderWith, poolOrderWithout } from "./lib/account-views.js";
 import { BUILTIN_AGENT_PROFILES, BUILTIN_PROFILES, TIERS } from "./lib/contract.js";
+import { approvedConfirmation, setConfirmation } from "./lib/run-actions.js";
 
 export { ACCOUNTS_PATH, accountRows, clearAccountPath } from "./lib/account-views.js";
 
@@ -22,7 +23,7 @@ export { ACCOUNTS_PATH, accountRows, clearAccountPath } from "./lib/account-view
  * One entry of `GET /v1/settings/schema` (§13.3).
  *
  * @typedef {object} SettingInfo
- * @property {string} setting Its dotted path, `<name>` for a node or profile.
+ * @property {string} setting Its dotted path, `<name>` for a node, profile or permission set.
  * @property {"global" | "project" | "both"} file
  * @property {string} type
  * @property {readonly string[]} [values]
@@ -41,6 +42,7 @@ export const SCHEMA_PATH = "/v1/settings/schema";
 export const NODES_PATH = "/v1/nodes";
 export const NODES_CHECK_PATH = "/v1/nodes/check";
 export const HEALTH_PATH = "/v1/health";
+export const PERMISSIONS_PATH = "/v1/permissions";
 export const PROJECTS_PATH = "/v1/projects";
 /** @param {string} slug */
 export const projectPath = (slug) => `/v1/projects/${encodeURIComponent(slug)}`;
@@ -48,7 +50,7 @@ export const projectPath = (slug) => `/v1/projects/${encodeURIComponent(slug)}`;
 // ── Pages ─────────────────────────────────────────────────────────────────────
 
 /**
- * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "project"; slug: string }} Page
+ * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "permissions" } | { kind: "project"; slug: string }} Page
  */
 
 /** The pages in the side list before the projects. */
@@ -57,6 +59,7 @@ export const GLOBAL_PAGES = /** @type {const} */ ([
   { kind: "nodes", title: "Nodes" },
   { kind: "profiles", title: "Agent profiles" },
   { kind: "accounts", title: "Accounts" },
+  { kind: "permissions", title: "Permissions" },
 ]);
 
 /**
@@ -73,7 +76,9 @@ export function pageFromProps(p) {
     return { kind: "project", slug: project.trim() };
   }
   const page = props?.page;
-  if (page === "nodes" || page === "profiles" || page === "accounts") return { kind: page };
+  if (page === "nodes" || page === "profiles" || page === "accounts" || page === "permissions") {
+    return { kind: page };
+  }
   return { kind: "engine" };
 }
 
@@ -246,8 +251,8 @@ export function getPath(root, path) {
 
 /**
  * Sets a value in a copy of `root` (`undefined` removes it). Tables left
- * empty by a removal go too, except a node or profile of its own, which is
- * a setting in itself.
+ * empty by a removal go too, except a node, profile or permission set of its
+ * own, which is a setting in itself.
  *
  * @param {Record<string, unknown>} root
  * @param {string} path
@@ -255,7 +260,7 @@ export function getPath(root, path) {
  * @param {readonly string[]} [named] The tables whose entries are settings in themselves.
  * @returns {Record<string, unknown>}
  */
-export function setPath(root, path, value, named = ["agents", "nodes"]) {
+export function setPath(root, path, value, named = ["agents", "nodes", "permissions"]) {
   const result = copy(root) ?? {};
   const parts = path.split(".");
   /** @type {Record<string, any>[]} */
@@ -373,6 +378,15 @@ function wholeTables(/** @type {"global" | "project"} */ file) {
 }
 
 /**
+ * The tables whose entries are settings in themselves: those, and
+ * `config.toml`'s permission sets, which a patch merges field by field but
+ * the person confirms as one (§12.5).
+ */
+function namedTables(/** @type {"global" | "project"} */ file) {
+  return file === "global" ? ["agents", "nodes", "permissions"] : ["agents"];
+}
+
+/**
  * The JSON merge patch from the file's settings to the draft (§13.3): `null`
  * for what the draft removes, and a changed profile (or node of
  * `config.toml`) as a whole table.
@@ -460,7 +474,7 @@ export function writeBody(editor, options = {}) {
  * @returns {SettingsEditor}
  */
 export function setSetting(editor, path, value) {
-  return { ...editor, draft: setPath(editor.draft, path, value, wholeTables(editor.file)) };
+  return { ...editor, draft: setPath(editor.draft, path, value, namedTables(editor.file)) };
 }
 
 /** @param {SettingsEditor} editor */
@@ -579,12 +593,13 @@ export function plainFields(schema, file) {
 }
 
 /**
- * The fields of one node, profile or account: the schema's `nodes.<name>.*`,
- * `agents.<name>.*` or `accounts.<name>.*` of that file, `<name>` filled in.
+ * The fields of one node, profile, account or permission set: the schema's
+ * `nodes.<name>.*`, `agents.<name>.*`, `accounts.<name>.*` or
+ * `permissions.<name>.*` of that file, `<name>` filled in.
  *
  * @param {readonly SettingInfo[]} schema
  * @param {"global" | "project"} file
- * @param {"nodes" | "agents" | "accounts" | `tiers.${string}`} table
+ * @param {"nodes" | "agents" | "accounts" | "permissions" | `tiers.${string}`} table
  * @param {string} name
  * @returns {Field[]}
  */
@@ -658,7 +673,7 @@ export function removeNode(editor, name) {
   return setSetting(declareNodes(editor), `nodes.${name}`, undefined);
 }
 
-/** A node's or profile's name. */
+/** A node's, profile's or permission set's name. */
 const ID = /^[a-z0-9][a-z0-9_-]*$/;
 
 /**
@@ -740,6 +755,35 @@ export function addProfile(editor, name, global) {
     ok: true,
     editor: setSetting(editor, `agents.${id}`, { argv: ["claude"], task: "argv" }),
   };
+}
+
+/**
+ * The permission sets `config.toml`'s draft defines (§7.12).
+ *
+ * @param {SettingsEditor} editor The global editor.
+ * @returns {string[]}
+ */
+export function setNames(editor) {
+  const own = editor.draft.permissions;
+  return isTable(own) ? Object.keys(/** @type {object} */ (own)).sort() : [];
+}
+
+/**
+ * Adds a permission set to `config.toml`'s draft, adding nothing yet.
+ *
+ * @param {SettingsEditor} editor
+ * @param {string} name
+ * @returns {{ ok: true; editor: SettingsEditor } | { ok: false; message: string }}
+ */
+export function addSet(editor, name) {
+  const id = name.trim();
+  if (!ID.test(id)) {
+    return { ok: false, message: "a permission set's name is an id: a-z, 0-9, - and _" };
+  }
+  if (setNames(editor).includes(id)) {
+    return { ok: false, message: `there is a permission set ${id} already` };
+  }
+  return { ok: true, editor: setSetting(editor, `permissions.${id}`, {}) };
 }
 
 /**
@@ -1003,8 +1047,14 @@ export function otherProblems(problems, shown) {
  * Why the person must confirm an elevated setting (§12.5).
  *
  * @param {string} setting
+ * @param {unknown} [value] The setting's value as edited.
+ * @param {readonly string[]} [approvedBy] The projects that pre-approve a permission set.
  */
-export function confirmText(setting) {
+export function confirmText(setting, value, approvedBy = []) {
+  if (setting === "permissions.approved") return approvedConfirmation(value);
+  if (setting.startsWith("permissions.")) {
+    return setConfirmation(setting.slice("permissions.".length), value, approvedBy);
+  }
   if (setting === "allow_public_bind") {
     return "A public bind exposes the engine beyond the private network: anyone who can reach this machine can reach the engine (it still needs the token).";
   }
@@ -1054,7 +1104,7 @@ export function changeLine(change) {
  */
 export function rebase(editor, view) {
   const theirs = view.settings ?? {};
-  const named = wholeTables(editor.file);
+  const named = namedTables(editor.file);
   const mine = settingUnits(editedPaths(editor), named);
   const changed = new Set(settingUnits(diffPaths(editor.base.settings ?? {}, theirs), named));
   let draft = copy(theirs) ?? {};
@@ -1109,7 +1159,7 @@ export function keepMine(editor) {
  */
 export function takeTheirs(editor) {
   let draft = editor.draft;
-  const named = wholeTables(editor.file);
+  const named = namedTables(editor.file);
   for (const c of editor.conflicts) {
     draft = setPath(draft, c.setting, getPath(editor.base.settings, c.setting), named);
   }

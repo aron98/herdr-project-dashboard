@@ -3,6 +3,7 @@ import type { Ticket } from "../model/ticket.ts";
 import {
   buildPatch,
   CHOICES,
+  changeSet,
   changesField,
   choiceLabel,
   commitOf,
@@ -24,6 +25,7 @@ import {
   runsNewestFirst,
   runText,
   saveProblems,
+  setsChange,
   shortTime,
   TAB_NAMES,
   TABS,
@@ -239,6 +241,46 @@ describe("an edit", () => {
       new Set(["details", "dependencies"]),
     );
     expect(markedTabs({}, new Map([["due", ["not a date"]]]))).toEqual(new Set(["details"]));
+  });
+});
+
+describe("the permission sets (§7.12)", () => {
+  const ticket: Ticket = { ...TICKET, permissions: [{ set: "mail", by: "agent:r_1" }, "push"] };
+
+  test("an edit is the change: added, removed, and taken back", () => {
+    let text = changeSet("", "gpu", true, false);
+    text = changeSet(text, "mail", false, true);
+    expect(text).toBe("+gpu -mail");
+    expect(setsChange(text)).toEqual({ add: ["gpu"], remove: ["mail"] });
+    expect(buildPatch(ticket, { permissions: text })).toEqual({
+      permissions_add: ["gpu"],
+      permissions_remove: ["mail"],
+    });
+    expect(changesField(ticket, "permissions", text)).toBe(true);
+    text = changeSet(text, "mail", true, true);
+    text = changeSet(text, "gpu", false, false);
+    expect(text).toBe("");
+    expect(changesField(ticket, "permissions", text)).toBe(false);
+  });
+
+  test("a set asked for meanwhile isn't touched; a change already made is dropped", () => {
+    const edits = { permissions: "+gpu -mail" };
+    const later: Ticket = { ...ticket, permissions: ["push", "gpu", "docs"] };
+    expect(buildPatch(later, edits)).toEqual({});
+    expect(pendingEdits(later, edits)).toEqual({});
+    expect(pendingEdits(ticket, edits)).toEqual(edits);
+  });
+
+  test("the engine's problems show under the sets, naming the one", () => {
+    const sent = buildPatch(ticket, { permissions: "+nope" });
+    const error = Object.assign(new Error("the ticket is invalid"), {
+      status: 400,
+      code: "invalid_ticket",
+      details: { problems: [{ field: "permissions_add.0", message: "unknown permission set" }] },
+    });
+    const problems = saveProblems(error, sent);
+    expect(problems.fields.get("permissions")).toEqual(['"nope": unknown permission set']);
+    expect([...markedTabs({}, problems.fields)]).toEqual(["details"]);
   });
 });
 

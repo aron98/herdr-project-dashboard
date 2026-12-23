@@ -8,9 +8,16 @@ test("the skill's patterns are the core's", () => {
   expect(PROJECT_SLUG.source).toBe(ID_PATTERN.source);
 });
 
-test("there are exactly the five operations", () => {
+test("there are exactly the six operations", () => {
   expect(new Set(ROUTES.map((r) => r.operation))).toEqual(
-    new Set(["submit", "review_submit", "ticket_new", "draft_submit", "ticket_show"]),
+    new Set([
+      "submit",
+      "review_submit",
+      "ticket_new",
+      "draft_submit",
+      "ticket_show",
+      "permissions_request",
+    ]),
   );
 });
 
@@ -24,6 +31,9 @@ test("each operation matches its method and path", () => {
   expect(matchRoute("POST", "/v1/projects/dash/tickets")?.operation).toBe("ticket_new");
   expect(matchRoute("POST", "/v1/drafts")?.operation).toBe("draft_submit");
   expect(matchRoute("GET", "/v1/tickets/DASH-42")?.operation).toBe("ticket_show");
+  expect(matchRoute("POST", "/v1/tickets/DASH-42/permissions/request")?.operation).toBe(
+    "permissions_request",
+  );
 });
 
 test("anything else matches nothing", () => {
@@ -35,6 +45,10 @@ test("anything else matches nothing", () => {
     ["POST", "/v1/tickets/DASH-42/transition"],
     ["POST", "/v1/tickets/DASH-42/decision"],
     ["GET", "/v1/tickets/DASH-42/runs"],
+    // The person's sign-off (§7.12): never through the bridge.
+    ["POST", "/v1/tickets/DASH-42/permissions/approve"],
+    ["POST", "/v1/tickets/DASH-42/permissions/refuse"],
+    ["GET", "/v1/permissions"],
     ["POST", "/v1/runs/r_1/bridge"],
     ["POST", "/v1/runs/r_1/cancel"],
     ["GET", "/v1/runs/r_1/attach"],

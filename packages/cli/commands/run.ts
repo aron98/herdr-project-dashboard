@@ -19,7 +19,9 @@ import type { CliContext } from "../context.ts";
 export const RUN_USAGE = `Usage: board run restart | cancel | take-over <run id or KEY>
 
   restart     End the run if it is under way, and start a new one for its
-              ticket on the same node, in the same worktree
+              ticket on the same node, in the same worktree. It approves
+              the permission sets you had approved for the run again, and
+              prints them
   take-over   End the run; the ticket goes back to where agents pick it up,
               set to agent: never
   cancel      End the run, or mark a stopped one cancelled; the ticket stays
