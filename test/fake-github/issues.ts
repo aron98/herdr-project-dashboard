@@ -28,6 +28,8 @@ export interface FakeIssueEvent {
   closer?: string;
   /** For `project_status`: the project's node id. */
   project?: string;
+  /** The value it set: a rename's title, a closing's reason, the Status field's option. */
+  value?: string | null;
   at: string;
 }
 
@@ -285,12 +287,14 @@ export class FakeIssues {
       item.values[field] = option;
       item.written[field] = { writer: actor, at };
     }
-    if (project.fields.find((f) => f.id === field)?.name !== "Status") return;
+    const f = project.fields.find((x) => x.id === field);
+    if (f?.name !== "Status") return;
     // GitHub's timeline has the Status field's changes only (§14.5).
     this.byNode(item.content)?.events.push({
       kind: "project_status",
       actor,
       project: project.id,
+      value: f?.options.find((o) => o.id === option)?.name ?? "",
       at,
     });
   }
@@ -310,7 +314,7 @@ export class FakeIssues {
       issue.events.push({ ...e, actor, at });
     if (change.title !== undefined && change.title !== issue.title) {
       issue.title = change.title;
-      event({ kind: "renamed" });
+      event({ kind: "renamed", value: change.title });
     }
     if (change.body !== undefined && change.body !== issue.body) {
       issue.body = change.body;
@@ -336,6 +340,7 @@ export class FakeIssues {
         change.state === "open" ? "reopened" : (change.state_reason ?? "completed");
       event({
         kind: change.state === "open" ? "reopened" : "closed",
+        value: issue.state_reason,
         ...(change.closer ? { closer: change.closer } : {}),
       });
     }
@@ -411,10 +416,15 @@ export class FakeIssues {
     return comment;
   }
 
-  /** Someone edits a comment. */
-  editComment(repo: FakeIssueRepo, id: number, editor: string | null, body: string): FakeComment {
+  commentOf(repo: FakeIssueRepo, id: number): FakeComment {
     const comment = repo.comments?.find((c) => c.id === id);
     if (!comment) throw new FakeError(404, "Not Found");
+    return comment;
+  }
+
+  /** Someone edits a comment. */
+  editComment(repo: FakeIssueRepo, id: number, editor: string | null, body: string): FakeComment {
+    const comment = this.commentOf(repo, id);
     comment.body = body;
     comment.updated_at = this.stamp();
     comment.edits.push({ editor, at: comment.updated_at });
@@ -533,7 +543,7 @@ export class FakeIssues {
     const at = this.stamp();
     if (typeof body.title === "string" && body.title !== issue.title) {
       issue.title = body.title;
-      issue.events.push({ kind: "renamed", actor: this.appLogin(), at });
+      issue.events.push({ kind: "renamed", actor: this.appLogin(), value: body.title, at });
     }
     if (typeof body.body === "string" && body.body !== issue.body) {
       issue.body = body.body;
@@ -542,7 +552,6 @@ export class FakeIssues {
     if (body.state === "open" || body.state === "closed") {
       if (body.state !== issue.state) {
         const kind = body.state === "open" ? ("reopened" as const) : ("closed" as const);
-        issue.events.push({ kind, actor: this.appLogin(), at });
         issue.state = body.state;
         issue.state_reason =
           body.state === "open"
@@ -550,6 +559,7 @@ export class FakeIssues {
             : body.state_reason === "not_planned"
               ? "not_planned"
               : "completed";
+        issue.events.push({ kind, actor: this.appLogin(), value: issue.state_reason, at });
       } else if (body.state === "closed" && body.state_reason === "not_planned") {
         issue.state_reason = "not_planned";
       }
@@ -573,15 +583,34 @@ export class FakeIssues {
     return this.rest(repo, issue);
   }
 
+  /** `POST /repos/:o/:r/issues/:n/labels` `{ labels }`: the others stay. */
+  addLabels(repo: FakeIssueRepo, number: number, body: Record<string, unknown>): unknown {
+    const issue = this.get(repo, number);
+    if (issue.gone !== undefined) throw new FakeError(410, "This issue was deleted");
+    const has = new Set(issue.labels.map((l) => l.toLowerCase()));
+    const added = this.labelsOf(body.labels).filter((l) => !has.has(l.toLowerCase()));
+    this.edit(repo, number, this.appLogin(), { addLabels: added });
+    return issue.labels.map((name) => ({ name }));
+  }
+
+  /** `DELETE /repos/:o/:r/issues/:n/labels/:name`: 404 when it isn't on the issue. */
+  removeLabel(repo: FakeIssueRepo, number: number, name: string): unknown {
+    const issue = this.get(repo, number);
+    const label = issue.labels.find((l) => l.toLowerCase() === name.toLowerCase());
+    if (label === undefined) throw new FakeError(404, "Label does not exist");
+    this.edit(repo, number, this.appLogin(), { removeLabels: [label] });
+    return issue.labels.map((l) => ({ name: l }));
+  }
+
   /** `POST /repos/:o/:r/issues/:n/sub_issues` `{ sub_issue_id, replace_parent }`. */
   addSubIssue(repo: FakeIssueRepo, number: number, body: Record<string, unknown>): unknown {
     const parent = this.get(repo, number);
     const child = repo.issues.find((i) => i.id === body.sub_issue_id);
     if (!child) throw new FakeError(422, "Validation Failed: sub_issue_id");
-    if (child.parent !== null && child.parent !== parent.number && body.replace_parent !== true) {
+    if (child.parent === parent.number || (child.parent !== null && body.replace_parent !== true)) {
       throw new FakeError(422, "Validation Failed: the issue already has a parent");
     }
-    if (child.parent !== parent.number) this.setParent(repo, child, parent.number, this.appLogin());
+    this.setParent(repo, child, parent.number, this.appLogin());
     return this.rest(repo, parent);
   }
 
@@ -597,7 +626,9 @@ export class FakeIssues {
   addBlockedBy(repo: FakeIssueRepo, number: number, body: Record<string, unknown>): unknown {
     const issue = this.get(repo, number);
     const blocker = repo.issues.find((i) => i.id === body.issue_id);
-    if (!blocker) throw new FakeError(422, "Validation Failed: issue_id");
+    if (!blocker || issue.blocked_by.includes(`${repo.fullName}#${blocker.number}`)) {
+      throw new FakeError(422, "Validation Failed: issue_id");
+    }
     this.block(repo, issue, blocker.number, true, this.appLogin());
     return this.rest(repo, blocker);
   }
@@ -605,7 +636,10 @@ export class FakeIssues {
   /** `DELETE /repos/:o/:r/issues/:n/dependencies/blocked_by/:id`. */
   removeBlockedBy(repo: FakeIssueRepo, number: number, blockerId: number): unknown {
     const blocker = repo.issues.find((i) => i.id === blockerId);
-    if (!blocker) throw new FakeError(404, "Not Found");
+    if (!blocker?.number) throw new FakeError(404, "Not Found");
+    if (!this.get(repo, number).blocked_by.includes(`${repo.fullName}#${blocker.number}`)) {
+      throw new FakeError(404, "Not Found");
+    }
     this.block(repo, this.get(repo, number), blocker.number, false, this.appLogin());
     return this.rest(repo, blocker);
   }
@@ -697,7 +731,7 @@ export class FakeIssues {
         nodes: ids.map((id) => {
           const comment = this.allComments().find((c) => c.node_id === id);
           if (!comment) return null;
-          return { id, userContentEdits: listed([...comment.edits].reverse()) };
+          return { id, userContentEdits: listed(numbered(id, comment.edits).reverse()) };
         }),
       };
     }
@@ -732,6 +766,16 @@ export class FakeIssues {
         },
         rateLimit: { cost: 1 },
       };
+    }
+    if (op === "BoardProjectItemOption") {
+      const project = this.projects.find((p) => p.items.some((i) => i.id === vars.item));
+      if (!project) return { node: null };
+      projectAccess(project.org, false);
+      const name = /fieldValueByName\(name: "([^"]+)"\)/.exec(query)?.[1] ?? "Status";
+      const field = project.fields.find((f) => f.name === name);
+      const value = project.items.find((i) => i.id === vars.item)?.values[field?.id ?? ""];
+      const option = field?.options.find((o) => o.id === value);
+      return { node: { fieldValueByName: option ? { name: option.name } : null } };
     }
     if (op === "BoardOrgProject") {
       projectAccess(String(vars.org), false);
@@ -806,11 +850,18 @@ export class FakeIssues {
       return { number: Number(number), repository: { nameWithOwner: name } };
     };
     const lastEdit = issue.edits.at(-1);
-    const ordered = this.editsOldestFirst ? [...issue.edits] : [...issue.edits].reverse();
+    const all = numbered(issue.node_id, issue.edits);
+    const ordered = this.editsOldestFirst ? all : all.reverse();
     const edits = listed(ordered);
     return {
       number: issue.number,
       id: issue.node_id,
+      title: issue.title,
+      body: issue.body,
+      state: issue.state.toUpperCase(),
+      stateReason: issue.state_reason?.toUpperCase() ?? null,
+      issueType: issue.issue_type ? { name: issue.issue_type } : null,
+      labels: { nodes: issue.labels.map((name) => ({ name })) },
       author: issue.author ? { login: issue.author.replace(/\[bot\]$/, "") } : null,
       updatedAt: issue.updated_at,
       lastEditedAt: lastEdit?.at ?? null,
@@ -830,8 +881,12 @@ export class FakeIssues {
       },
       blockedBy: { nodes: issue.blocked_by.map(ref) },
       timelineItems: {
-        nodes: issue.events.map((e) => ({
+        nodes: issue.events.map((e, i) => ({
           __typename: EVENT_TYPES[e.kind],
+          id: `E_${issue.id}_${i}`,
+          ...(e.kind === "renamed" ? { currentTitle: e.value } : {}),
+          ...(e.kind === "closed" ? { stateReason: e.value?.toUpperCase() } : {}),
+          ...(e.kind === "project_status" ? { status: e.value } : {}),
           actor: e.actor ? { login: bare(e.actor) } : null,
           createdAt: e.at,
           ...(e.label !== undefined ? { label: { name: e.label } } : {}),
@@ -885,11 +940,17 @@ const EVENT_TYPES: Record<FakeIssueEvent["kind"], string> = {
   project_status: "ProjectV2ItemStatusChangedEvent",
 };
 
+/** Edits with their node ids, which stay the same as others are added. */
+function numbered<T>(id: string, edits: readonly T[]): (T & { id: string })[] {
+  return edits.map((e, i) => ({ ...e, id: `UCE_${id}_${i}` }));
+}
+
 /** The first 50 edits, as `userContentEdits(first: 50)` answers them. */
-function listed(edits: readonly { editor: string | null; at: string }[]) {
+function listed(edits: readonly { id: string; editor: string | null; at: string }[]) {
   return {
     totalCount: edits.length,
     nodes: edits.slice(0, 50).map((e) => ({
+      id: e.id,
       editedAt: e.at,
       editor: e.editor ? { login: bare(e.editor) } : null,
     })),

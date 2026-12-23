@@ -421,6 +421,7 @@ export class FakeGitHub {
       body,
       url.searchParams,
     );
+    answer.headers.set("date", this.now().toUTCString());
     if (request.method !== "GET" || !answer.ok) return answer;
     // Conditional requests: a list or an object that didn't change is a 304.
     const content = await answer.text();
@@ -838,6 +839,10 @@ export class FakeGitHub {
       }
       const app = `${this.appSlug}[bot]`;
       const comment = /^\/issues\/comments\/(\d+)$/.exec(rest);
+      if (comment && method === "GET") {
+        const found = this.issues.commentOf(issueRepo, Number(comment[1]));
+        return reply(200, this.issues.restComment(issueRepo, found));
+      }
       if (comment && method === "PATCH") {
         const edited = this.issues.editComment(
           issueRepo,
@@ -875,6 +880,14 @@ export class FakeGitHub {
       const orphan = /^\/issues\/(\d+)\/sub_issue$/.exec(rest);
       if (orphan && method === "DELETE") {
         return reply(200, this.issues.removeSubIssue(issueRepo, Number(orphan[1]), input));
+      }
+      const label = /^\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(rest);
+      if (label && !label[2] && method === "POST") {
+        return reply(200, this.issues.addLabels(issueRepo, Number(label[1]), input));
+      }
+      if (label?.[2] && method === "DELETE") {
+        const name = decodeURIComponent(label[2]);
+        return reply(200, this.issues.removeLabel(issueRepo, Number(label[1]), name));
       }
       const one = /^\/issues\/(\d+)(\/sub_issues|\/dependencies\/blocked_by)?$/.exec(rest);
       if (one) {

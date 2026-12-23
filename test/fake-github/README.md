@@ -49,7 +49,11 @@ For the issue sync (spec §14), `issues.ts` adds:
   `/repos/:owner/:repo/issues[/:n]` (paged with a `Link` header), sub-issues
   and blockers need the Issues permission; what the App writes is by
   `board-app[bot]`, with the label and type events and body edits GitHub
-  records;
+  records. Labels are also added (`POST …/labels`) and taken off
+  (`DELETE …/labels/:name`, 404 for one that isn't on it) one by one. Its
+  times have whole seconds and every answer a `Date`, as on GitHub; a
+  second parent, a blocker that is there already, or taking off one that
+  isn't is refused;
 - **repositories:** `private`, the owner's kind (`ownerType`) and an
   organization's `issueTypes`;
 - **GraphQL:** `POST /graphql` answers the issue adapter's operations by
