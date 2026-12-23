@@ -96,6 +96,7 @@ test.each([
   ["restart", "not_restartable", "it can't be restarted"],
   ["take-over", "cannot_take_over", "it can't be taken over"],
   ["restart", "at_capacity", "there is no room for another agent now"],
+  ["restart", "unknown_permission_set", "a permission set the config doesn't define"],
   ["cancel", "not_latest", "it is no longer the ticket's latest run"],
 ])("a refusal (%s, %s) is shown with its reason and exits with 1", async (action, code, reason) => {
   const t = cli((method, path) =>

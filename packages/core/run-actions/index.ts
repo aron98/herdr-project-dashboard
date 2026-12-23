@@ -181,6 +181,7 @@ export const RUN_ACTION_REFUSALS: Readonly<Record<string, string>> = Object.free
   run_starting: "the run is still starting; try again in a moment",
   no_target: "the workflow has no state to take it back to",
   needs_sign_off: "its ticket asks for a permission set that needs your sign-off first",
+  unknown_permission_set: "its ticket asks for a permission set the config doesn't define",
   needs_sandbox: "its approved permission sets need sandboxed profiles",
   needs_ssh_remote: "its approved permission sets need an SSH remote",
   node_unavailable: "its node can't be reached",
