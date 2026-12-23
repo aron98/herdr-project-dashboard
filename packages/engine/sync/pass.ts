@@ -949,43 +949,45 @@ export class SyncPass {
           continue;
         }
         await this.match(key, read.issue, read.details);
-        const base = this.o.record.tickets[key];
-        if (!base) continue;
-        // Its relationships are still to be written.
-        base.board.parent = null;
-        base.board.depends_on = [];
-        delete base.github.parent;
-        delete base.github.depends_on;
       }
       if ((memory.failures.get(key)?.retryAt ?? 0) > now().getTime()) {
         waiting.push(key);
         continue;
       }
-      await this.finishExport(key);
-      if (memory.failures.has(key)) waiting.push(key);
+      if (!(await this.finishExport(key))) waiting.push(key);
     }
     this.exporting(waiting);
     await this.o.save();
   }
 
-  /** Gives an issue the board made the ticket's values: nothing on it is anyone's choice. */
-  private async finishExport(key: string): Promise<void> {
-    const { record } = this.o;
+  /**
+   * Gives an issue the board made the ticket's values, as nothing on it is
+   * anyone's choice; `false` when it is to be tried again.
+   */
+  private async finishExport(key: string): Promise<boolean> {
+    const { record, memory } = this.o;
     const base = record.tickets[key];
-    if (!base) return;
+    if (!base) return true;
+    // Its relationships are still to be written.
+    base.board.parent = null;
+    base.board.depends_on = [];
+    delete base.github.parent;
+    delete base.github.depends_on;
     const fields = SYNCED_FIELDS.filter((f) => base.left.includes(f) || base.conflicts.includes(f));
     base.left = [];
     base.conflicts = [...fields];
     await this.o.save();
-    if (fields.length === 0) return;
+    if (fields.length === 0) return true;
     const read = (await this.readIssues([base.issue])).get(base.issue);
-    if (!read) return;
+    // Gone, and unlinked by that, or changing just now.
+    if (!read) return record.tickets[key] === undefined;
     for (const field of fields) {
       await this.guarded(key, base.issue, () =>
         syncTicket(this.context, key, read.issue, read.details, { field, take: "board" }),
       );
-      if (this.o.memory.failures.has(key)) return;
+      if (memory.failures.has(key)) return false;
     }
+    return true;
   }
 
   private exporting(keys: readonly string[]): void {
