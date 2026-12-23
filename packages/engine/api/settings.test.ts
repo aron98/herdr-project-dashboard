@@ -1104,6 +1104,36 @@ describe("the account pool (§7.11, §12.5)", () => {
     expect(store?.accounts.marks(now).map((m) => m.account)).toEqual(["company"]);
   });
 
+  test("the mark of an account removed while the engine was stopped goes at the start; a held start leaves it until `writeCopy`", async () => {
+    await start();
+    if (!store) throw new Error("no store");
+    const now = new Date("2026-12-18T12:00:00Z");
+    const marks = () => store?.accounts.marks(now).map((m) => m.account);
+    const running = store.global ?? {};
+    const reopen = async (holdCopy: boolean) => {
+      await settings?.close();
+      if (!store) throw new Error("no store");
+      await store.accounts.mark(mark("gone"), now);
+      const topology = Topology.fromConfig(running);
+      settings = await GlobalSettings.open({
+        configDir,
+        store,
+        topology,
+        running,
+        watch: false,
+        holdCopy,
+      });
+    };
+
+    await reopen(false);
+    expect(marks()).toEqual([]);
+
+    await reopen(true);
+    expect(marks()).toEqual(["gone"]);
+    await settings?.writeCopy();
+    expect(marks()).toEqual([]);
+  });
+
   test("an order that leaves an account out is refused on its field", async () => {
     await start();
     const { version } = await get<GlobalSettingsWrite>("/v1/settings");

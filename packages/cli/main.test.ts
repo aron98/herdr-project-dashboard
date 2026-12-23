@@ -499,7 +499,11 @@ describe("board engine status", () => {
       version: "1.2.3",
       started_at: "2026-12-09T10:00:00Z",
       node_reachability: "pending",
-      problems: { invalid_files: [], unreachable_nodes: [] },
+      problems: {
+        invalid_files: [],
+        unreachable_nodes: [],
+        stopped_parts: [{ part: "scheduler", message: "disk full" }],
+      },
     };
     const answers = (async (url: string) => {
       expect(url).toBe("http://100.64.0.5:7317/v1/health");
@@ -517,6 +521,9 @@ describe("board engine status", () => {
       );
       expect(result.out).not.toContain("board engine start");
       expect(result.out).toContain("Engine: ok at http://100.64.0.5:7317, version 1.2.3");
+      expect(result.out).toContain(
+        "the engine's scheduler didn't start (it keeps trying): disk full",
+      );
       const json = JSON.parse(
         (await board(["--json", "engine", "status"], { fetch: answers, ...options })).out,
       );

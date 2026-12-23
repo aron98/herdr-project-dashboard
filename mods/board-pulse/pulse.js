@@ -233,14 +233,16 @@ export function updateNote(health, now) {
   const update = health?.update;
   if (!update) return null;
   const { available, last } = update;
-  if (available !== null && update.failed.includes(available)) {
+  if (update.state === "switching") return { text: "Engine updating…", failed: false };
+  // One that can't switch never tried: an old mark says nothing here (§4.6).
+  if (available !== null && update.can_switch && update.failed.includes(available)) {
     return { text: `Update to ${available} failed`, failed: true };
   }
   if (available !== null && update.state === "blocked") {
     return { text: `Update ${available} waits for workers' board`, failed: false };
   }
   if (available !== null) return { text: `Update ${available} available`, failed: false };
-  if (last?.result === "rolled_back" && update.failed.includes(last.to)) {
+  if (last?.result === "rolled_back" && update.can_switch && update.failed.includes(last.to)) {
     return { text: `Update to ${last.to} failed`, failed: true };
   }
   if (last?.result === "updated" && now.getTime() - Date.parse(last.at) < UPDATED_NOTE_MS) {

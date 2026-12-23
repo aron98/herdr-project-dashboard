@@ -94,7 +94,7 @@ function fakeRuntime(failOn?: string): FakeRuntime {
   return new FakeRuntime({ topology }).onExec((_node, argv) => {
     const line = argv.join(" ");
     if (failOn && line.includes(failOn)) return { code: 128, stderr: "fatal: bad revision" };
-    if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+    if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
     // `board/<KEY>` is at 9e8d7b6; a commit given by name is itself.
     const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
     if (commit !== undefined) {

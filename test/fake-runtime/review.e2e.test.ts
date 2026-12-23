@@ -109,7 +109,7 @@ async function setup(review: unknown) {
     runtime: (topology: Topology) => {
       runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
         const line = argv.join(" ");
-        if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+        if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
         if (argv[0] === "test") return { code: 0 };
         // `board/<KEY>` is at 9e8d7b6 when the submission reads it; the
         // implementer commits a1b2c3d right after, while its turn goes on.

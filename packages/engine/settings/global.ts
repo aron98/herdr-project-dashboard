@@ -112,6 +112,8 @@ export interface GlobalSettingsOptions {
    * names (default 1000): editing it raises no event in the config folder.
    */
   linkPoll?: number;
+  /** Leave the data folder (its copy of `config.toml`, the accounts' marks) alone until `writeCopy` (§4.6). */
+  holdCopy?: boolean;
   /** Called when changed settings are in use (`store.global`); mustn't wait for anything. */
   onApplied?: () => void;
   onError?: (error: unknown) => void;
@@ -151,8 +153,7 @@ export class GlobalSettings {
     await removeTempFilesOf(await linkTarget(settings.file));
     settings.text = await readOptional(settings.file);
     settings.config = options.running;
-    await dropRemovedMarks(options.store, options.running);
-    await options.store.writeConfigCopy(settings.text, "manual");
+    if (!options.holdCopy) await settings.writeCopy();
     if (options.watch ?? true) {
       settings.watcher = new FolderWatcher({
         dir: options.configDir,
@@ -173,6 +174,15 @@ export class GlobalSettings {
       settings.poller.unref?.();
     }
     return settings;
+  }
+
+  /**
+   * Keeps the copy of `config.toml` as it was found at the start, and drops
+   * the marks of accounts removed while the engine was stopped.
+   */
+  async writeCopy(): Promise<void> {
+    await dropRemovedMarks(this.options.store, this.config);
+    await this.options.store.writeConfigCopy(this.text, "manual");
   }
 
   async close(): Promise<void> {
@@ -357,10 +367,10 @@ export class GlobalSettings {
     const { store, topology, nodes } = this.options;
     const applied = this.withRunning(config);
     store.setGlobal(applied);
-    await dropRemovedMarks(store, applied);
     this.options.onApplied?.();
     const checking = topology.replace(applied);
     if (nodes && checking.length > 0) nodes.recheck(checking).catch(this.onError);
+    await dropRemovedMarks(store, applied);
     await store.writeConfigCopy(this.text, author);
     store.changes.record({ kind: "settings" });
     return checking;

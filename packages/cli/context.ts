@@ -30,6 +30,9 @@ export interface CliContext {
   runtime?: (topology: Topology) => NodeRuntime;
   /** `fetch`; tests may replace it. */
   fetch?: typeof fetch;
+  /** How long, and how often, a request is tried while the engine updates, in ms (default 10 min, 2 s). */
+  updatingRetryMs?: number;
+  updatingPollMs?: number;
   /** How long `board engine start` waits for the engine to answer, in ms (default 20 s). */
   startTimeoutMs?: number;
   /** How often it asks, in ms (default 250). */

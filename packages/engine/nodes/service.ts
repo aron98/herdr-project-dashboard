@@ -22,7 +22,13 @@ import {
 } from "@herdr-board/core";
 import { ENGINE_CONTRACT, type EngineContract } from "../api/contract.ts";
 import { type NodeRuntime, RuntimeError, type TerminalInfo } from "../runtime/types.ts";
-import { OMAC_SCRIPT, omacFacts, parseFacts } from "../sandbox/omac.ts";
+import {
+  BRIDGE_SCRIPT,
+  bridgeContract,
+  OMAC_SCRIPT,
+  omacFacts,
+  parseFacts,
+} from "../sandbox/omac.ts";
 import type { NodeSpec, Topology } from "./topology.ts";
 
 /** The label every run terminal carries (§7.6). */
@@ -67,6 +73,14 @@ export interface NodeReadiness {
   utc_offset?: string;
 }
 
+/** The contracts the clients of agent runs on a node speak (§4.6). */
+export interface NodeContracts {
+  /** `board`'s; `null` when it isn't there or doesn't run. */
+  board: number | null;
+  /** The installed `board-bridge`'s; `null` when none is. */
+  bridge: number | null;
+}
+
 export interface NodeView extends NodeReachability, NodeReadiness {
   roles: NodeRole[];
   /** The machine in `hc machine ls` on the control node; `null` for the control node. */
@@ -105,6 +119,8 @@ export interface NodesServiceOptions {
    * when it ends, so the change feed can name it (`nodes`, §13.1).
    */
   onChecking?: () => void;
+  /** Called after every check that answered; an update may wait for it (§4.6). */
+  onChecked?: () => void;
   /**
    * Whether a `sandbox = "omac"` profile can run on the node (§7.9): the
    * check then also looks for what omac runs need there, and lists what's
@@ -149,6 +165,12 @@ export class NodesService {
   private timer: ReturnType<typeof setInterval> | undefined;
   /** The last readiness check of each node, by name; a node not ready is checked every time. */
   private readonly readiness = new Map<string, { at: number; result: NodeReadiness }>();
+  /**
+   * The contracts of each node's clients as last read. Kept when the node
+   * becomes unreachable: its runs go on with the clients it has (§4.6).
+   */
+  private readonly contracts = new Map<string, NodeContracts>();
+  private readonly onChecked: () => void;
   private readonly readyTtlMs: number;
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
@@ -169,6 +191,7 @@ export class NodesService {
     this.onError = options.onError ?? ((error) => console.error("node check:", error));
     this.agentCheck = options.agentCheck;
     this.onChecking = options.onChecking ?? (() => {});
+    this.onChecked = options.onChecked ?? (() => {});
     this.omac = options.omac ?? (() => false);
     this.accountPaths = options.accountPaths ?? (() => []);
   }
@@ -180,6 +203,11 @@ export class NodesService {
   utcOffset(node: string): number | undefined {
     const offset = this.readiness.get(node)?.result.utc_offset;
     return offset ? parseUtcOffset(offset) : undefined;
+  }
+
+  /** The contracts of a node's clients as last read; `undefined` before a check has (§4.6). */
+  contractsOf(node: string): NodeContracts | undefined {
+    return this.contracts.get(node);
   }
 
   /**
@@ -279,6 +307,7 @@ export class NodesService {
         this.landed = generation;
         this.last = result;
       }
+      this.onChecked();
       return this.last ?? result;
     });
     this.inflight = run.finally(() => {
@@ -396,6 +425,7 @@ export class NodesService {
       now: this.now,
       omac: this.omac(spec),
       accountPaths: this.accountPaths(),
+      onContracts: (contracts) => this.contracts.set(spec.name, contracts),
       ...(this.agentCheck ? { agentCheck: this.agentCheck } : {}),
     });
     this.readiness.set(spec.name, { at: now, result });
@@ -520,11 +550,13 @@ export async function checkReadiness(
     accountPaths?: readonly AccountPath[];
     /** The engine's version and contract range; this build's by default. */
     contract?: EngineContract;
+    /** Told the contracts of the clients found there, when the check ran. */
+    onContracts?: (contracts: NodeContracts) => void;
   } = {},
 ): Promise<NodeReadiness> {
   const engine = options.contract ?? ENGINE_CONTRACT;
   const paths = options.accountPaths ?? [];
-  const script = `${READINESS_SCRIPT}${accountPathsScript(paths)}${options.omac ? OMAC_SCRIPT : ""}`;
+  const script = `${READINESS_SCRIPT}${accountPathsScript(paths)}${options.omac ? OMAC_SCRIPT : BRIDGE_SCRIPT}`;
   const argv = ["sh", "-c", script, READINESS_CHECK];
   const agents = options.agentCheck?.agents.filter((a) => a !== "") ?? [];
   if (spec.gitAuthor) argv.push("skip-git");
@@ -585,6 +617,7 @@ export async function checkReadiness(
   const line = facts.get("board_version") || null;
   const parsed = line === null ? undefined : parseVersionLine(line);
   const version = line === null ? null : versionOfOutput(line);
+  options.onContracts?.({ board: parsed?.contract ?? null, bridge: bridgeContract(facts) });
   const warnings: string[] = [];
   const skew = parsed === undefined ? undefined : contractSkew(parsed.contract, engine);
   if (parsed !== undefined && skew !== undefined) {
