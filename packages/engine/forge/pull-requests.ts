@@ -571,6 +571,14 @@ export interface PullRequestFollowerOptions {
   onError?: (error: unknown) => void;
 }
 
+/** A pull request the polls read, with its ticket and record as they were before the poll. */
+interface Followed {
+  project: Project;
+  ticket: Ticket;
+  record: PrRecord;
+  repo: GitHubRepo;
+}
+
 /** A step of the lifecycle that the follower does for a ticket. */
 type Step =
   | "push"
@@ -1444,9 +1452,9 @@ export class PullRequestFollower {
    * `done` and `cancelled`, and of those whose pull request the last poll
    * saw open.
    */
-  followed(): { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo }[] {
+  followed(): Followed[] {
     const { store } = this.options;
-    const result: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo }[] = [];
+    const result: Followed[] = [];
     for (const { project: slug, ticket: key, record } of store.prs.all()) {
       if (record.id === undefined || record.number === undefined) continue;
       const project = store.project(slug);
@@ -1467,7 +1475,7 @@ export class PullRequestFollower {
   private async poll(): Promise<void> {
     // Writes go before reads (§8.5): the pass under way ends first.
     await this.running?.catch(() => {});
-    const byRepo = new Map<string, ReturnType<PullRequestFollower["followed"]>>();
+    const byRepo = new Map<string, Followed[]>();
     for (const entry of this.followed()) {
       const name = repoName(entry.repo).toLowerCase();
       byRepo.set(name, [...(byRepo.get(name) ?? []), entry]);
@@ -1496,10 +1504,23 @@ export class PullRequestFollower {
       status.nextAt = undefined;
       status.requests = 1;
       this.budget(repo, answer.rateLimit);
-      for (const pull of answer.pulls) {
+      const seen = answer.pulls.flatMap((pull) => {
         const entry = entries.find((e) => e.record.id === pull.id);
-        if (entry !== undefined) await this.seen(entry, pull);
+        return entry === undefined ? [] : [{ entry, pull }];
+      });
+      const polledAt = this.now();
+      const open = seen.filter(({ pull }) => pull.state === "open");
+      // Each is recorded before anything else is sent: what the engine does to
+      // one while the poll goes on is newer than this answer, and stays.
+      for (const { entry, pull } of open) await this.recordSeen(entry, pull, polledAt);
+      // A merge or a close needs no checks and shows as news only once: its
+      // ticket follows at once, before the others' reads can fail or stop.
+      for (const { entry, pull } of seen) {
+        if (pull.state === "open") continue;
+        await this.recordSeen(entry, pull, polledAt);
+        await this.seen(entry, pull, polledAt);
       }
+      for (const { entry, pull } of open) await this.seen(entry, pull, polledAt);
     }
   }
 
@@ -1520,22 +1541,19 @@ export class PullRequestFollower {
     }
   }
 
-  /** What a poll saw of a pull request reaches its record and its ticket. */
-  private async seen(
-    entry: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo },
-    pull: PullRequest,
-  ): Promise<void> {
-    const { store, runtime } = this.options;
+  /**
+   * The poll's answer about a pull request reaches its record. Its single
+   * checks are read afterwards ({@link recordChecks}): until then the record
+   * keeps the ones of the poll before with that one's `polled_at`, unless
+   * the head moved.
+   */
+  private async recordSeen(entry: Followed, pull: PullRequest, now: Date): Promise<void> {
     const { project, ticket, record, repo } = entry;
-    const slug = project.slug;
-    const key = ticket.key;
-    const now = this.now();
     const merged = pull.state === "merged" && record.state !== "merged";
-    const closed = pull.state === "closed" && record.state !== "closed";
-    const checks = pull.state === "open" ? await this.readChecks(repo, pull) : undefined;
+    const open = pull.state === "open";
     // A merge is recorded with the ticket's move still to follow, so a move
     // that fails is tried again rather than lost (step 0 of a pass).
-    await store.prs.update(slug, key, (r) =>
+    await this.options.store.prs.update(project.slug, ticket.key, (r) =>
       r === undefined
         ? r
         : {
@@ -1544,17 +1562,45 @@ export class PullRequestFollower {
             mergeable: pull.mergeable,
             merge_state: pull.merge_state,
             checks: pull.checks ?? null,
-            // Not read now: the ones of an earlier poll would pass for this one's.
-            check_runs: checks?.map(checkRun),
+            check_runs: open && r.polled_head === pull.head ? r.check_runs : undefined,
             polled_head: pull.head,
             // The time the engine saw it, when the forge gives none.
             merged_at: pull.state === "merged" ? (pull.merged_at ?? now.toISOString()) : null,
             closed_at: pull.state === "closed" ? (pull.closed_at ?? now.toISOString()) : null,
-            ...(pull.state !== "open" ? { merge_when_ready: false } : {}),
+            ...(open ? {} : { merge_when_ready: false, polled_at: now.toISOString() }),
             ...(merged ? { move_pending: true } : {}),
-            polled_at: now.toISOString(),
           },
     );
+  }
+
+  /**
+   * The single checks a poll read (`undefined`: it couldn't, and the ones of
+   * an earlier poll would pass for this one's), unless the engine moved the
+   * head meanwhile: they belong to the polled one.
+   */
+  private async recordChecks(
+    slug: string,
+    key: string,
+    pull: PullRequest,
+    checks: PullCheck[] | undefined,
+    now: Date,
+  ): Promise<void> {
+    await this.options.store.prs.update(slug, key, (r) =>
+      r === undefined || r.head !== pull.head
+        ? r
+        : { ...r, check_runs: checks?.map(checkRun), polled_at: now.toISOString() },
+    );
+  }
+
+  /** What a poll saw of a pull request, once recorded, reaches its ticket. */
+  private async seen(entry: Followed, pull: PullRequest, polledAt: Date): Promise<void> {
+    const { store, runtime } = this.options;
+    const now = this.now();
+    const { project, ticket, record, repo } = entry;
+    const slug = project.slug;
+    const key = ticket.key;
+    const merged = pull.state === "merged" && record.state !== "merged";
+    const closed = pull.state === "closed" && record.state !== "closed";
     if (pull.state === "open") {
       try {
         await this.settleUpdate(slug, key, repo, pull);
@@ -1566,6 +1612,18 @@ export class PullRequestFollower {
           this.onError(error);
         }
       }
+    }
+    const checks = pull.state === "open" ? await this.readChecks(repo, pull) : undefined;
+    if (pull.state === "open") await this.recordChecks(slug, key, pull, checks, polledAt);
+    // The person or the engine acted on it since the poll's answer, which says
+    // nothing about what is there now: the next poll does.
+    const present = store.prs.get(slug, key);
+    if (pull.state !== "merged" && present?.state !== pull.state) return;
+    if (
+      pull.state === "open" &&
+      (present?.head !== pull.head || store.ticket(slug, key)?.status !== ticket.status)
+    ) {
+      return;
     }
     const state = project.workflow.states.find((s) => s.id === ticket.status);
     const category = state?.category;
@@ -1693,7 +1751,7 @@ export class PullRequestFollower {
    * ticket was handled (nothing else to do for it in this poll).
    */
   private async followBlocked(
-    entry: { project: Project; ticket: Ticket; record: PrRecord; repo: GitHubRepo },
+    entry: Followed,
     pull: PullRequest,
     checks: PullCheck[] | undefined,
     integrates: boolean,

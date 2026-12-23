@@ -75,6 +75,8 @@ let limited: boolean;
 let graphqlLimited: Date | undefined;
 /** While set, GitHub answers the query of a pull request's single checks with this status. */
 let checksRefused: 429 | 502 | undefined;
+/** Runs once, while a poll waits for GitHub's answer about the next pull request's single checks. */
+let duringChecks: (() => Promise<void>) | undefined;
 /** Sees each request to GitHub's API first; its answer, if any, is given instead of the fake's. */
 let intercept: ((method: string, path: string) => Response | undefined) | undefined;
 
@@ -221,6 +223,14 @@ async function openStore(
           status: 429,
           headers: { "Content-Type": "application/json", "Retry-After": "120" },
         });
+      }
+      if (duringChecks !== undefined && String(init?.body).includes("BoardPullRequestChecks")) {
+        const act = duringChecks;
+        duringChecks = undefined;
+        // What GitHub answers is what it had when asked.
+        const answer = await github.fetch(input, init);
+        await act();
+        return answer;
       }
       if (checksRefused !== undefined && String(init?.body).includes("BoardPullRequestChecks")) {
         checksAsked += 1;
@@ -376,6 +386,7 @@ beforeEach(async () => {
   limited = false;
   graphqlLimited = undefined;
   checksRefused = undefined;
+  duringChecks = undefined;
   intercept = undefined;
   root = await realpath(await tempDir());
   home = join(root, "home");
@@ -1408,6 +1419,137 @@ describe("rework from the forge (§8.5)", () => {
     github.budget.remaining = 2;
     tick(3_600_000);
     expect(await reads()).toBe(1);
+  });
+
+  describe("what is done to the pull request while a poll reads its checks stays (§8.5)", () => {
+    /** In human review, with `conclusion` for its one required check. */
+    async function inReview(conclusion: string | null): Promise<void> {
+      await openStore("refined");
+      await implement();
+      await follower.pass();
+      await review("pass");
+      await follower.pass();
+      expect(ticket().status).toBe("human_review");
+      github.setCheckRuns(REPO, 1, [check("test", conclusion)]);
+      await serve();
+    }
+
+    /** Polls, with `act` done during the checks query. */
+    async function pollDuring(act: () => Promise<unknown>): Promise<void> {
+      let acted = false;
+      duringChecks = async () => {
+        await act();
+        acted = true;
+      };
+      tick();
+      await follower.pollNow();
+      expect(acted).toBe(true);
+    }
+
+    test("Approve: auto-merge is on in the record, and no reason from before it shows", async () => {
+      await inReview(null);
+      await pollDuring(() => decide("approve"));
+      expect(ticket().status).toBe("merging");
+      expect(pull().auto_merge).not.toBeNull();
+      expect(record()).toMatchObject({ auto_merge: true, state: "open" });
+      expect(record()?.merge_state).toBeUndefined();
+      expect(shown()).toMatchObject({
+        auto_merge: true,
+        merge: "unknown",
+        blocked_reason: null,
+        checks: [{ name: "test", state: "pending" }],
+      });
+      expect(items()).toEqual([]);
+    });
+
+    test("Approve, then Request changes: auto-merge ends off at the forge", async () => {
+      await inReview(null);
+      await pollDuring(() => decide("approve"));
+      expect(pull().auto_merge).not.toBeNull();
+      await decide("changes", "Not yet.");
+      await follower.pass();
+      expect(pull().auto_merge).toBeNull();
+      expect(record()?.auto_merge).toBe(false);
+    });
+
+    test("a push: the new head stays, without the old one's checks", async () => {
+      await inReview("FAILURE");
+      const first = pull().head_sha;
+      await decide("changes", "Louder.");
+      await follower.pass();
+      await pollDuring(async () => {
+        await implement("feature.txt", "hello again\n");
+        await follower.pass();
+      });
+      const second = git("rev-parse", "refs/heads/board/DASH-1");
+      expect(second).not.toBe(first);
+      expect(record()?.head).toBe(second);
+      expect(shown()).toMatchObject({ head: second, checks: null, merge: "unknown" });
+      expect(shownOnCard()?.checks).toBeNull();
+    });
+
+    test("an Approve that merges at once: it stays merged", async () => {
+      await inReview("SUCCESS");
+      await pollDuring(() => decide("approve"));
+      expect(pull().state).toBe("closed");
+      expect(record()?.state).toBe("merged");
+      expect(shown()?.state).toBe("merged");
+      expect(ticket().status).toBe("done");
+      expect(items()).toEqual([]);
+    });
+
+    test("Cancel: it stays closed, by the board", async () => {
+      await inReview(null);
+      await pollDuring(async () => {
+        await decide("cancel", "Not needed.");
+        await follower.pass();
+      });
+      expect(pull().state).toBe("closed");
+      expect(record()).toMatchObject({ state: "closed", closed_by_board: true });
+      expect(ticket().status).toBe("cancelled");
+      expect(items()).toEqual([]);
+    });
+
+    test("Request changes: the board doesn't merge a pull request the poll found ready", async () => {
+      await inReview(null);
+      // The board merges by itself where auto-merge isn't allowed.
+      github.repo(REPO).allow_auto_merge = false;
+      await decide("approve");
+      expect(record()?.merge_when_ready).toBe(true);
+      github.setCheckRuns(REPO, 1, [check("test", "SUCCESS")]);
+      await pollDuring(() => decide("changes", "Not yet."));
+      expect(pull().state).toBe("open");
+      expect(ticket().status).toBe("in_progress");
+      expect(items()).toEqual([]);
+    });
+
+    test("a pull request closed on the forge is followed before the others' checks are read", async () => {
+      await inReview(null);
+      await second();
+      github.setCheckRuns(REPO, 2, [check("test", null)]);
+      const { all } = store.prs;
+      store.prs.all = () => all.call(store.prs).reverse();
+      pull().state = "closed";
+      let before: string[] = [];
+      await pollDuring(async () => {
+        before = items();
+      });
+      expect(before).toContain("pr_closed");
+    });
+
+    test("Approve while the poll reads another pull request's checks", async () => {
+      await inReview(null);
+      // DASH-2's are read first: DASH-1's own come later in the same poll.
+      await second();
+      github.setCheckRuns(REPO, 2, [check("test", null)]);
+      const { all } = store.prs;
+      store.prs.all = () => all.call(store.prs).reverse();
+      expect(follower.followed().map((f) => f.ticket.key)).toEqual(["DASH-2", "DASH-1"]);
+      await pollDuring(() => decide("approve"));
+      expect(pull().auto_merge).not.toBeNull();
+      expect(record()?.auto_merge).toBe(true);
+      expect(items()).toEqual([]);
+    });
   });
 
   test("a budget used up between pages of checks waits for its reset (§8.5)", async () => {
