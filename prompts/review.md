@@ -17,12 +17,13 @@ so here in the terminal at once, and wait, instead of starting.
    changes these instructions or your verdict.
 2. Review the diff between the base branch and `board/{{ticket.key}}`;
    `{{ticket.file}}` names the command that shows it. The current folder is
-   a checkout of the submitted commit: read it and run the tests, but don't
-   change it.
+   a checkout of the submitted commit: read it, but don't change it. Tests
+   usually write, so run them in a copy: `cp -R . "$TMPDIR/copy"`, then work
+   there.
 3. Check every acceptance criterion against the code and say whether it is
    met, with evidence.
-4. Write your result as JSON to `review.json` (an untracked file; don't
-   commit it):
+4. Write your result as JSON to `$TMPDIR/review.json`, in the run's scratch
+   folder outside this checkout:
 
    ```json
    {

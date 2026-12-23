@@ -19,8 +19,11 @@ import {
 import type { RunKind } from "../model/run.ts";
 import type { Workflow } from "../model/workflow.ts";
 import type { RunElevation } from "./elevation.ts";
+import { unappliedKeys } from "./omac-profile.ts";
 
 export * from "./elevation.ts";
+export * from "./omac-profile.ts";
+export * from "./shared-nodes.ts";
 export * from "./views.ts";
 
 /** The profile of implementation runs unless a `dispatch` effect names another (§6.3). */
@@ -56,14 +59,12 @@ export function approvedSets(project: Pick<ProjectConfig, "permissions">): strin
 }
 
 /**
- * Whether a run with this sandbox is held to its sets (§7.12). Only omac
- * will enforce a set, and it doesn't yet: the engine passes omac no
- * sandbox profile until M16.4 (`--sandbox-profile`), so every run records
- * `enforced: false` until then rather than claim a hold it doesn't have.
+ * Whether a run with this sandbox is held to its sets (§7.12): only omac
+ * holds one, through the sandbox profile the engine writes for the run
+ * (`omac-profile.ts`), without which no omac run starts.
  */
-export function setsEnforced(_sandbox: string | undefined): boolean {
-  // M16.4: return sandbox === "omac" once the run's sets reach omac's profile.
-  return false;
+export function setsEnforced(sandbox: string | undefined): boolean {
+  return sandbox === "omac";
 }
 
 /**
@@ -190,6 +191,14 @@ export function unsandboxedProfiles(
   });
 }
 
+function isSandboxed(
+  name: string,
+  global: Pick<GlobalConfig, "agents"> | undefined,
+  project: Pick<ProjectConfig, "agents">,
+): boolean {
+  return resolveProfile(name, global, project)?.sandbox === "omac";
+}
+
 /** "implementer (implementation), reviewer (review)". */
 export function profileRoles(profiles: readonly CodeProfile[]): string {
   return profiles.map((p) => `${p.profile} (${p.role})`).join(", ");
@@ -212,7 +221,7 @@ export interface PermissionProblem {
 export interface PermissionValidation {
   /** Refused: the project's settings can't be used with this global config. */
   errors: PermissionProblem[];
-  /** Said, nothing refused: the project runs unsandboxed. */
+  /** Said, nothing refused: the project runs unsandboxed, or omac can't apply a set. */
   warnings: PermissionProblem[];
 }
 
@@ -280,6 +289,17 @@ export function projectPermissionProblems(
             });
           }
         }
+      }
+    }
+  }
+  // A set omac can't apply stops each run granted it (`omac-profile.ts`).
+  if (codeProfiles(project.workflow).some((p) => isSandboxed(p.profile, global, project))) {
+    for (const name of [DEFAULT_PERMISSION_SET, ...approvedSets(project)]) {
+      const set = permissionSet(global, name);
+      for (const problem of set ? unappliedKeys(name, set) : []) {
+        warnings.push({
+          message: `project ${slug}: a run granted this set can't start under omac: ${problem}`,
+        });
       }
     }
   }

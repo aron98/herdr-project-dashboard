@@ -37,8 +37,8 @@ If `board` on your `PATH` fails to reach the engine, use this one instead.
 | Command | What it does |
 |---|---|
 | `board submit <KEY> --summary "<one line>"` | Finish an implementation run: the ticket moves on to review |
-| `board review submit <KEY> --file review.json` | Submit a review (the JSON your task shows) |
-| `board draft submit --file draft.json` | Submit a planning run's draft |
+| `board review submit <KEY> --file "$TMPDIR/review.json"` | Submit a review (the JSON your task shows) |
+| `board draft submit --file "$TMPDIR/draft.json"` | Submit a planning run's draft |
 | `board ticket new [<project>] --discovered-from <KEY> --title <text> [--type <task\|bug\|…>] [--body <text> \| --body-file <path>] [--label <a,b>] [--priority <1-4>] [--risk <low\|medium\|high>] [--permission <set,…> --reason "<why>"]` | Report a problem you found that is outside your ticket; it goes to triage |
 | `board ticket show <KEY>` | Read a ticket |
 | `board permissions request <set>… --reason "<why>"` | In an implementation run: ask for permission sets for your ticket. Commit first: unless you have them already, it ends your run, and a new run continues once they are approved |

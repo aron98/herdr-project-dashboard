@@ -25,7 +25,7 @@ for its run's kind. They are embedded in the engine
 | `{{pr.fix}}` | The pull request's latest fix request (spec §8.5): the failing required checks with their output and logs, or the rebase onto `origin/<base_branch>` to make, as a section with its own heading; only while it is newer than the latest review and decision, empty otherwise |
 | `{{permissions}}` | The run's permission sets (spec §7.12) with what each adds, what it can't do and, for an implementation run, how to ask for more, as a section with its own heading |
 | `{{elevation}}` | For a run that continues one which ended to ask for more permission sets: which it was granted, and that the earlier run's work is in the worktree, as a section with its own heading; empty otherwise |
-| `{{board.submit}}` | The exact submit command: `board submit <KEY> --summary "<one line>"`, `board review submit <KEY> --file review.json` or `board draft submit --file draft.json` |
+| `{{board.submit}}` | The exact submit command: `board submit <KEY> --summary "<one line>"`, `board review submit <KEY> --file "$TMPDIR/review.json"` or `board draft submit --file "$TMPDIR/draft.json"` |
 
 Spaces inside the braces are allowed (`{{ ticket.key }}`). An unknown
 placeholder is an error when the template is loaded. Values are put in once:

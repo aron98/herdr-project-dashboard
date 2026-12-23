@@ -36,6 +36,7 @@ import {
   newCredential,
   newRunId,
   nodeAliases,
+  prepareRunFiles,
   promptPermissions,
   routedEnv,
   runEnv,
@@ -215,12 +216,23 @@ export async function startPlanRun(
       worktreeRoot: store.global?.worktree_root,
       request: requestFile(prompt),
     });
-    run = await store.updateRun(run.id, (current) => ({ ...current, worktree: checkout.worktree }));
+    run = await store.updateRun(run.id, (current) => ({
+      ...current,
+      worktree: checkout.worktree,
+      clone: checkout.clone,
+    }));
+    run = await due(prepareRunFiles(options, run, profile, checkout));
     await due(grantBridgeCode(store, run, credential, now()));
-    run = await launch(options, run, node.name, runCommand(profile, task, checkout.worktree), {
-      cwd: checkout.worktree,
-      env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
-    });
+    run = await launch(
+      options,
+      run,
+      node.name,
+      runCommand(profile, task, checkout.worktree, run.sandbox_profile),
+      {
+        cwd: checkout.worktree,
+        env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
+      },
+    );
     const delivered = deliver(options, run, profile, task, run.terminal as string);
     return { started: true, run, delivered };
   } catch (error) {

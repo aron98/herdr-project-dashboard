@@ -16,6 +16,7 @@ import { WriteGate } from "../api/gate.ts";
 import { Router } from "../api/router.ts";
 import { createHandler } from "../api/server.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
+import { plainGit } from "../dispatch/git.ts";
 import { BRIDGE_CODE_TTL_MS } from "../dispatch/start.ts";
 import { checkReadiness, NodesService, READINESS_CHECK } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
@@ -60,6 +61,7 @@ describe("runCommand (§7.9, §12.1)", () => {
         },
         "Do it",
         "/wt/DASH-1",
+        "board-r_1",
       ),
     ).toEqual([
       "omac-herdr",
@@ -71,10 +73,26 @@ describe("runCommand (§7.9, §12.1)", () => {
       "claude-opus-5-5",
       "--effort",
       "max",
+      "--sandbox-profile",
+      "board-r_1",
     ]);
     expect(
-      runCommand({ argv: ["opencode"], task: "send", sandbox: "omac" }, "Do it", "/w"),
-    ).toEqual(["omac-herdr", "start", "opencode", "--workdir", "/w"]);
+      runCommand({ argv: ["opencode"], task: "send", sandbox: "omac" }, "Do it", "/w", "board-r_1"),
+    ).toEqual([
+      "omac-herdr",
+      "start",
+      "opencode",
+      "--workdir",
+      "/w",
+      "--sandbox-profile",
+      "board-r_1",
+    ]);
+  });
+
+  test("an omac run without the profile of its sets is never started", () => {
+    expect(() =>
+      runCommand({ argv: ["claude"], task: "send", sandbox: "omac" }, "Do it", "/w"),
+    ).toThrow("needs the sandbox profile of its permission sets");
   });
 
   test("refuses an omac profile whose argv isn't a harness", () => {
@@ -92,7 +110,9 @@ describe("the omac check (§7.9)", () => {
     const check = (bridge: string) =>
       omacFacts(
         "gpu-box",
-        parseFacts(`omac_herdr_version=0.5.0\nboard_bridge=yes\nboard_bridge_version=${bridge}\n`),
+        parseFacts(
+          `omac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\nboard_bridge_version=${bridge}\n`,
+        ),
         engine,
       )?.problems;
     expect(check("0.13.0 contract 2")).toEqual([]);
@@ -107,22 +127,29 @@ describe("the omac check (§7.9)", () => {
     expect(check("0.20.0 contract 4")?.[0]).toContain("omac/board-bridge/install/install.sh");
     // This build's engine serves the bridge of this checkout, and one from before.
     expect(
-      facts("omac_herdr_version=0.5.0\nboard_bridge=yes\nboard_bridge_version=")?.problems,
+      facts(
+        "omac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\nboard_bridge_version=",
+      )?.problems,
     ).toEqual([]);
   });
 
   test("nothing missing with omac-herdr 0.5.0 and a registered board-bridge", () => {
     expect(
       facts(
-        "omac_herdr_path=/h/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nboard_bridge=yes\n",
+        "omac_herdr_path=/h/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n",
       ),
     ).toEqual({
       problems: [],
       omacHerdrVersion: "0.5.0",
     });
-    expect(facts("omac_herdr_version=0.10.1\nboard_bridge=yes")?.problems).toEqual([]);
+    expect(
+      facts("omac_herdr_version=0.10.1\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")
+        ?.problems,
+    ).toEqual([]);
     // A wrapper without a readable version, whose start takes --model and --effort.
-    expect(facts("omac_herdr_options=yes\nboard_bridge=yes")?.problems).toEqual([]);
+    expect(
+      facts("omac_herdr_options=yes\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")?.problems,
+    ).toEqual([]);
   });
 
   test("names what is missing, and how to fix it", () => {
@@ -132,14 +159,16 @@ describe("the omac check (§7.9)", () => {
       ),
       expect.stringContaining("omac register board-bridge"),
     ]);
-    expect(facts("omac_herdr_version=0.4.1\nboard_bridge=yes")?.problems).toEqual([
+    expect(
+      facts("omac_herdr_version=0.4.1\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")?.problems,
+    ).toEqual([
       expect.stringContaining(
         "omac-herdr on gpu-box is version 0.4.1; omac runs need 0.5.0 or newer",
       ),
     ]);
-    expect(facts("omac_herdr_options=no\nboard_bridge=yes")?.problems).toEqual([
-      expect.stringContaining("omac-herdr on gpu-box is too old"),
-    ]);
+    expect(
+      facts("omac_herdr_options=no\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")?.problems,
+    ).toEqual([expect.stringContaining("omac-herdr on gpu-box is too old")]);
     expect(facts("board_version=1.0.0")).toBeUndefined();
   });
 
@@ -157,14 +186,15 @@ describe("the omac check (§7.9)", () => {
     expect(compareVersions("0.5.0-1", "0.5.0-alpha")).toBeLessThan(0);
     expect(compareVersions("0.5.1-rc1", "0.5.0")).toBeGreaterThan(0);
     expect(compareVersions("0.5.0+build.7", "0.5.0")).toBe(0);
-    expect(facts("omac_herdr_version=0.5.0-rc1\nboard_bridge=yes")?.problems).toEqual([
-      expect.stringContaining("is version 0.5.0-rc1; omac runs need 0.5.0 or newer"),
-    ]);
+    expect(
+      facts("omac_herdr_version=0.5.0-rc1\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")
+        ?.problems,
+    ).toEqual([expect.stringContaining("is version 0.5.0-rc1; omac runs need 0.5.0 or newer")]);
   });
 
   test("requireOmac runs the check on the node and throws what is missing", async () => {
     const runtime = new FakeRuntime({ topology: Topology.fromConfig(gpuBox) }).onExec(
-      omacAnswers("omac_herdr_version=0.4.1\nboard_bridge=no\n"),
+      omacAnswers("omac_herdr_version=0.4.1\nomac_herdr_sandbox_profile=yes\nboard_bridge=no\n"),
     );
     await expect(requireOmac(runtime, "gpu-box")).rejects.toThrow(
       /the omac sandbox isn't ready on gpu-box: omac-herdr on gpu-box is version 0.4\.1.*board-bridge omac skill isn't installed/,
@@ -306,13 +336,19 @@ echo started > "${"$"}{HOME}/started"; exit 1
     );
   });
 
-  test("a readable version wins: start isn't asked at all", async () => {
+  test("a readable version wins over the options; the help still says whether start takes a sandbox profile", async () => {
     const root = join(home, "checkout");
     await mkdir(root);
     await writeFile(join(root, "herdr-plugin.toml"), 'name = "omac-herdr"\nversion = "0.5.2"\n');
-    const facts = await check(`ROOT="${root}"\n${recording("")}`);
-    expect(facts.get("omac_herdr_version")).toBe("0.5.2");
-    expect(await Bun.file(join(home, "called")).exists()).toBe(false);
+    const old = await check(`ROOT="${root}"\n${recording("[--model M]")}`);
+    expect(old.get("omac_herdr_version")).toBe("0.5.2");
+    expect(old.get("omac_herdr_sandbox_profile")).toBe("no");
+    expect(omacFacts("gpu-box", new Map([...old, ["board_bridge", "yes"]]))?.problems).toEqual([
+      expect.stringContaining("has no start --sandbox-profile"),
+    ]);
+    expect(await Bun.file(join(home, "started")).exists()).toBe(false);
+    const facts = await check(`ROOT="${root}"\n${recording("[--sandbox-profile NAME]")}`);
+    expect(facts.get("omac_herdr_sandbox_profile")).toBe("yes");
   });
 });
 
@@ -330,7 +366,7 @@ function omacAnswers(facts: string, rest: ExecHandler = () => ({})): ExecHandler
 
 /** What checkout asks of git on the node. */
 const gitAnswers: ExecHandler = (_node, argv) => {
-  const line = argv.join(" ");
+  const line = plainGit(argv).join(" ");
   if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
   if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
   if (line.includes("rev-parse --verify")) return { code: 1 };
@@ -339,7 +375,7 @@ const gitAnswers: ExecHandler = (_node, argv) => {
 };
 
 const READY =
-  "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nboard_bridge=yes\n";
+  "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n";
 
 describe("omac runs (§7.6, §7.9)", () => {
   let dir: string;
@@ -413,6 +449,8 @@ describe("omac runs (§7.6, §7.9)", () => {
       "claude-opus-5-5",
       "--effort",
       "high",
+      "--sandbox-profile",
+      `board-${result?.run.id}`,
     ]);
     expect(start?.options.cwd).toBe(worktree);
     expect(start?.options.labels).toMatchObject({
@@ -476,7 +514,7 @@ describe("omac runs (§7.6, §7.9)", () => {
 
   /** What a review checkout asks of git besides an implementation checkout's. */
   const reviewGitAnswers: ExecHandler = (node, argv, options) => {
-    const line = argv.join(" ");
+    const line = plainGit(argv).join(" ");
     const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
     if (commit !== undefined) {
       return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };
@@ -519,7 +557,7 @@ describe("omac runs (§7.6, §7.9)", () => {
       let clock = NOW.getTime();
       // A slow first clone: 10 minutes pass during the checkout.
       const slowCheckout: ExecHandler = (node, argv, options) => {
-        if (argv.join(" ").includes("worktree add")) clock += 2 * BRIDGE_CODE_TTL_MS;
+        if (plainGit(argv).join(" ").includes("worktree add")) clock += 2 * BRIDGE_CODE_TTL_MS;
         return reviewGitAnswers(node, argv, options);
       };
       let startedAt = 0;
@@ -565,7 +603,7 @@ describe("omac runs (§7.6, §7.9)", () => {
     const topology = Topology.fromConfig({});
     let clock = NOW.getTime();
     const slowCheckout: ExecHandler = (node, argv, options) => {
-      if (argv.join(" ").includes("worktree add")) clock += 2 * BRIDGE_CODE_TTL_MS;
+      if (plainGit(argv).join(" ").includes("worktree add")) clock += 2 * BRIDGE_CODE_TTL_MS;
       return gitAnswers(node, argv, options);
     };
     const runtime = new FakeRuntime({ topology })
@@ -661,12 +699,12 @@ describe("omac runs (§7.6, §7.9)", () => {
     ],
     [
       "omac-herdr is older than 0.5.0",
-      "omac_herdr_version=0.4.1\nboard_bridge=yes\n",
+      "omac_herdr_version=0.4.1\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n",
       "is version 0.4.1; omac runs need 0.5.0 or newer",
     ],
     [
       "board-bridge isn't installed",
-      "omac_herdr_version=0.5.0\nboard_bridge=no\n",
+      "omac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=no\n",
       "the board-bridge omac skill isn't installed on gpu-box",
     ],
   ])("a run is refused with a clear message when %s", async (_, facts, message) => {
@@ -679,9 +717,9 @@ describe("omac runs (§7.6, §7.9)", () => {
     expect(result?.run.error).toContain(message);
     expect(runtime.callsOf("start")).toEqual([]);
     // Nothing was checked out for a run that can't start.
-    expect(runtime.callsOf("exec").some((c) => c.argv.join(" ").includes("worktree add"))).toBe(
-      false,
-    );
+    expect(
+      runtime.callsOf("exec").some((c) => plainGit(c.argv).join(" ").includes("worktree add")),
+    ).toBe(false);
   });
 
   test("a sandbox = none run keeps its run token and passes Claude Code's flags", async () => {

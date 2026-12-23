@@ -14,6 +14,7 @@ import {
   latestFixRequest,
   latestImplementationRun,
   latestReview,
+  omacProfileName,
   type Project,
   type PromptContext,
   pendingFix,
@@ -35,6 +36,7 @@ import { RUN_LABEL } from "../nodes/service.ts";
 import { gitAuthorEnv, type NodeSpec, type Topology } from "../nodes/topology.ts";
 import type { NodeRuntime, TerminalInfo } from "../runtime/types.ts";
 import { requireOmac, runCommand } from "../sandbox/omac.ts";
+import { makeScratch, writeOmacProfile } from "../sandbox/run-files.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
 import {
@@ -49,6 +51,7 @@ import {
 import { killAgent } from "./actions.ts";
 import { briefFor } from "./brief.ts";
 import { prepareCheckout } from "./checkout.ts";
+import { knownBranch } from "./clone-checks.ts";
 import { SignOffError, type TakenElevation, takeElevation } from "./elevation.ts";
 import type { DispatchCandidate } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
@@ -131,10 +134,11 @@ export async function grantBridgeCode(
 /**
  * The environment of a run's terminal (§7.6), with the node's git identity
  * when the config gives it one. An omac run gets `BOARD_BRIDGE_CODE` instead
- * of `BOARD_TOKEN`, so the token never enters the sandbox (§7.9).
+ * of `BOARD_TOKEN`, so the token never enters the sandbox (§7.9). A review
+ * or planning run's `TMPDIR` is its scratch folder (§7.12).
  */
 export function runEnv(
-  run: Pick<Run, "id" | "ticket">,
+  run: Pick<Run, "id" | "ticket" | "scratch">,
   credential: string | RunCredential,
   engineUrl: string,
   node?: Pick<NodeSpec, "gitAuthor">,
@@ -147,6 +151,11 @@ export function runEnv(
         : { BOARD_BRIDGE_CODE: credential.bridgeCode };
   return {
     ...(node ? gitAuthorEnv(node) : {}),
+    // A commit starts no gc, which a sandboxed run couldn't finish (§7.12).
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "gc.auto",
+    GIT_CONFIG_VALUE_0: "0",
+    ...(run.scratch !== undefined ? { TMPDIR: run.scratch } : {}),
     BOARD_URL: engineUrl,
     ...secret,
     BOARD_TICKET: run.ticket ?? "",
@@ -164,6 +173,34 @@ export async function checkSandbox(
   node: string,
 ): Promise<void> {
   if (profile.sandbox === "omac") await requireOmac(runtime, node);
+}
+
+/**
+ * What a run needs on its node once its worktree is there (§7.12): a
+ * scratch folder for a review or planning run, whatever its sandbox, and for
+ * an omac run the sandbox profile of its granted sets. Each is on the run's
+ * record, so it goes when the run ends. Throws when a set can't be applied.
+ */
+export async function prepareRunFiles(
+  options: Pick<StartRunOptions, "store" | "runtime">,
+  run: Run,
+  profile: ResolvedProfile,
+  checkout: { worktree: string; clone: string },
+): Promise<Run> {
+  const { store, runtime } = options;
+  let prepared = run;
+  if (run.kind !== "implement") {
+    const scratch = await makeScratch(runtime, run);
+    prepared = await store.updateRun(run.id, (current) => ({ ...current, scratch }));
+  }
+  if (profile.sandbox !== "omac") return prepared;
+  // On the record first, so a file written as the engine stops is removed too.
+  prepared = await store.updateRun(run.id, (current) => ({
+    ...current,
+    sandbox_profile: omacProfileName(run.id),
+  }));
+  await writeOmacProfile(runtime, store, prepared, profile, checkout);
+  return prepared;
 }
 
 /** The profile of the `dispatch` effect of a state (§6.3), if it has one. */
@@ -482,21 +519,30 @@ export async function startRun(
       worktreeRoot: store.global?.worktree_root,
       brief: briefFor(store, project, moved, handoff && handoffNote(handoff)),
       fresh: startsAfresh(store, project.slug, moved.key),
+      known: knownBranch(earlierOnNode(store, run)),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,
       worktree: checkout.worktree,
+      clone: checkout.clone,
       branch: checkout.branch,
       ...(checkout.expectedHead !== undefined ? { expected_head: checkout.expectedHead } : {}),
       ...(checkout.diverged ? { diverged: true as const } : {}),
     }));
 
     // 4. The terminal; an omac run's bridge code is spendable from here (§7.9).
+    run = await due(prepareRunFiles(options, run, profile, checkout));
     await due(grantBridgeCode(store, run, credential, now()));
-    run = await launch(options, run, node.name, runCommand(profile, task, checkout.worktree), {
-      cwd: checkout.worktree,
-      env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
-    });
+    run = await launch(
+      options,
+      run,
+      node.name,
+      runCommand(profile, task, checkout.worktree, run.sandbox_profile),
+      {
+        cwd: checkout.worktree,
+        env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
+      },
+    );
 
     // 5. The task.
     const delivered = deliver(options, run, profile, task, run.terminal as string);
@@ -504,6 +550,22 @@ export async function startRun(
   } catch (error) {
     return endStart(options, run, error);
   }
+}
+
+/** The ticket's implementation run before `run` that had its branch on the same node. */
+function earlierOnNode(store: Store, run: Run): Run | undefined {
+  return latestImplementationRun(
+    store
+      .runs()
+      .filter(
+        (r) =>
+          r.project === run.project &&
+          r.ticket === run.ticket &&
+          r.node === run.node &&
+          r.id !== run.id &&
+          r.branch !== null,
+      ),
+  );
 }
 
 /**

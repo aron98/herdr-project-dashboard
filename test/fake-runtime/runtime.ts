@@ -40,6 +40,7 @@ import {
   type TerminalInfo,
   type TerminalStatus,
 } from "../../packages/engine/runtime/types.ts";
+import { PROFILE_FACTS, SCRATCH } from "../../packages/engine/sandbox/run-files.ts";
 
 /** One call the engine made, with its arguments as passed. */
 export type FakeCall =
@@ -69,8 +70,9 @@ export interface FakeProgram {
 
 /**
  * Answers `exec`; a partial result is completed with a successful, empty
- * one. The node readiness check's (§4.3) is completed as a ready worker
- * answers it, unless the handler gives `stdout`.
+ * one. The engine's own checks (the node readiness check of §4.3, what a
+ * run's sandbox needs, §7.12) are completed as a ready worker answers them,
+ * unless the handler gives `stdout`.
  */
 export type ExecHandler = (
   node: string,
@@ -87,6 +89,28 @@ export interface FakeRuntimeOptions {
   coreId?: string;
   /** The first `seq`; herdr-core's counter is rarely at zero. */
   seq?: number;
+}
+
+/**
+ * What a node answers the engine's own checks when the handler says nothing
+ * of them: a ready worker (§4.3), a scratch folder made, and for an omac run
+ * (§7.12) the paths its sandbox profile needs, with `board-bridge` as the
+ * one registered skill and every folder of its sets there.
+ */
+function answered(argv: readonly string[]): string {
+  if (argv[3] === READINESS_CHECK) return `board_version=${ENGINE_VERSION}\n`;
+  if (argv[3] === SCRATCH) return `/tmp/${argv[4]}\n`;
+  if (argv[4] !== PROFILE_FACTS) return "";
+  const [worktree = "", clone = "", , ...paths] = argv.slice(5);
+  return [
+    "home=/home/dev",
+    `worktree=${worktree}`,
+    `git=${clone}/.git`,
+    `admin=${clone}/.git/worktrees/${worktree.split("/").at(-1)}`,
+    `skills=${btoa(JSON.stringify({ version: 1, registered: [{ name: "board-bridge" }] }))}`,
+    ...paths.map((path, i) => `path=${i} d ${path.replace(/^~/, "/home/dev")}`),
+    "end=yes\n",
+  ].join("\n");
 }
 
 /** The status that counts turns: each time a program leaves it, its turn goes up. */
@@ -403,11 +427,10 @@ export class FakeRuntime implements NodeRuntime {
     if (argv.length === 0) throw new RuntimeError("invalid_params", "exec needs a program");
     this.reach(node);
     const result = await this.execHandler(node, argv, options);
-    const ready = argv[3] === READINESS_CHECK ? `board_version=${ENGINE_VERSION}\n` : "";
     return {
       code: 0,
       signal: null,
-      stdout: ready,
+      stdout: answered(argv),
       stderr: "",
       timedOut: false,
       truncated: false,
