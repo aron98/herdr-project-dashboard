@@ -41,6 +41,7 @@ import {
   type GraphNode,
   historyPath,
   historyText,
+  type ListedRun,
   latestImplementationRun,
   markedTabs,
   NODE_GLYPHS,
@@ -116,7 +117,7 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
   const shown: TicketTab = tab ?? "details";
   const detail = useResource<TicketDetail>(ticketApiPath(ticketKey), revision, onSessionEnded);
   useCrumbFacts(detail.data?.project);
-  const runs = useResource<{ runs: Run[] }>(
+  const runs = useResource<{ runs: ListedRun[] }>(
     shown === "runs" ? `${ticketApiPath(ticketKey)}/runs` : null,
     revision,
     onSessionEnded,
@@ -950,7 +951,7 @@ function RunsTab({
   active: boolean | null;
   /** Why the workflow couldn't be loaded, if it couldn't. */
   workflowProblem: string | null;
-  answer: { runs: Run[] } | null;
+  answer: { runs: ListedRun[] } | null;
   error: ApiFailure | null;
   reload: () => Promise<void>;
   onSessionEnded: () => void;
@@ -974,7 +975,7 @@ function RunsTab({
       <RunActionNote message={acted} />
       <ul class="runs" data-testid="runs">
         {runs.map((run) => {
-          const line = runText(run);
+          const line = runText(run, runs);
           const offer = runTabOffer(run, latest, active, workflowProblem);
           return (
             <li key={run.id} class={`run state-${run.state}`}>
@@ -984,6 +985,16 @@ function RunsTab({
               <span class="what">{line.what}</span>
               <span class="state">{line.state}</span>
               <span class="when muted">{line.when}</span>
+              {line.account !== "" && (
+                <span class="note" data-testid="run-account">
+                  {line.account}
+                </span>
+              )}
+              {line.handoffs.map((text) => (
+                <span key={text} class="note muted" data-testid="run-handoff">
+                  {text}
+                </span>
+              ))}
               {line.note !== "" && <span class="note muted">{line.note}</span>}
               {reachable(run) && (
                 <a class="go" href={agentPath(run.id)}>

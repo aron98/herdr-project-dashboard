@@ -1,7 +1,7 @@
 /**
  * The parts of the settings pages that hold named tables (§12.5): the agent
- * profiles (global and a project's), the nodes of `config.toml`, and a
- * project's clones. A profile or node is written as a whole; each of its
+ * profiles (global and a project's), the nodes and accounts of
+ * `config.toml`, and a project's clones. A profile or node is written as a whole; each of its
  * settings is a field of its own.
  */
 import type { SettingInfo } from "@herdr-board/core";
@@ -11,7 +11,7 @@ import { useEffect, useState } from "preact/hooks";
 import { addedNames, Field, type SettingsEditor } from "./settings-editor.tsx";
 import { pathFor, sourceText } from "./settings-form.ts";
 
-/** A profile or node name, as config.toml takes one (an id). */
+/** A profile, node or account name, as config.toml takes one (an id). */
 const NAME = /^[a-z0-9][a-z0-9_-]*$/;
 
 function tableOf(value: unknown): Record<string, unknown> {
@@ -28,14 +28,23 @@ export function NamedTables({
   noun,
   fields,
   fresh,
+  order,
+  onAdd,
+  onRemove,
 }: {
   editor: SettingsEditor;
-  section: "agents" | "nodes";
-  /** "profile" or "node". */
+  section: "agents" | "nodes" | "accounts";
+  /** "profile", "node" or "account". */
   noun: string;
   fields: SettingInfo[];
   /** A new table's first value. */
   fresh: Record<string, unknown>;
+  /** The order to list them in, the others after it; by name without one. */
+  order?: readonly string[];
+  /** Called with a name as it is added, or a removed one is kept after all. */
+  onAdd?: (name: string) => void;
+  /** Called with a name as it is taken out. */
+  onRemove?: (name: string) => void;
 }) {
   const data = editor.data;
   const [name, setName] = useState("");
@@ -46,7 +55,13 @@ export function NamedTables({
   const removedNames = Object.keys(editor.edits)
     .filter((unit) => unit.startsWith(`${section}.`) && editor.edits[unit]?.value === undefined)
     .map((unit) => unit.slice(section.length + 1));
-  const all = [...new Set([...names, ...removedNames])].sort();
+  const place = (n: string) => {
+    const at = order?.indexOf(n) ?? -1;
+    return at === -1 ? Number.POSITIVE_INFINITY : at;
+  };
+  const all = [...new Set([...names, ...removedNames])]
+    .sort()
+    .sort((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)));
   const add = (event: Event) => {
     event.preventDefault();
     const wanted = name.trim();
@@ -59,6 +74,7 @@ export function NamedTables({
       return;
     }
     editor.set(`${section}.${wanted}`, structuredClone(fresh));
+    onAdd?.(wanted);
     setName("");
     setProblem(null);
   };
@@ -73,7 +89,7 @@ export function NamedTables({
           const added = edit !== undefined && own === undefined && !removed;
           // A profile the file doesn't set, copied whole by an edit (§12.5).
           const copied = added && Object.hasOwn(inUse, n);
-          const source = data.sources[unit] ?? (section === "nodes" ? "global" : undefined);
+          const source = data.sources[unit] ?? (section === "agents" ? undefined : "global");
           const here = editor.file === "global" ? "config.toml" : "project.toml";
           return (
             <li
@@ -97,7 +113,14 @@ export function NamedTables({
                 {removed ? (
                   <p class="muted">
                     Saving removes it from {here}.{" "}
-                    <button type="button" class="link" onClick={() => editor.set(unit, own)}>
+                    <button
+                      type="button"
+                      class="link"
+                      onClick={() => {
+                        editor.set(unit, own);
+                        onAdd?.(n);
+                      }}
+                    >
                       Keep it
                     </button>
                   </p>
@@ -123,7 +146,10 @@ export function NamedTables({
                       <button
                         type="button"
                         class="danger"
-                        onClick={() => editor.set(unit, undefined)}
+                        onClick={() => {
+                          editor.set(unit, undefined);
+                          onRemove?.(n);
+                        }}
                       >
                         Remove {noun} {n}
                       </button>

@@ -1,9 +1,16 @@
 /**
  * Home (§3.4): the pulse rows (§3.1 Level 0) above the inbox (§3.1 Level 1).
- * The start page on phones. `?project=` filters the inbox to one project, as
+ * With an account pool, the accounts marked after a usage limit stand above
+ * the rows (§7.11). The start page on phones. `?project=` filters the inbox to one project, as
  * the pulse drawer's `⚑` does.
  */
-import type { Pulse } from "@herdr-board/core";
+import type { AccountsView, Pulse } from "@herdr-board/core";
+import {
+  ACCOUNTS_PATH,
+  earliestReset,
+  markedAccounts,
+  waitLines,
+} from "@herdr-board/core/account-views";
 import { inboxRunActions } from "@herdr-board/core/run-actions";
 import { useState } from "preact/hooks";
 import { ApiFailure, post } from "./api.ts";
@@ -21,7 +28,8 @@ import {
 } from "./inbox.ts";
 import { askForNotifications, notificationPermission } from "./notify.ts";
 import { rowView, STATE_LABELS } from "./pulse.ts";
-import { boardPath, homePath } from "./routes.ts";
+import { useResource } from "./resource.ts";
+import { ACCOUNTS_SECTION_PATH, boardPath, homePath, ticketPath } from "./routes.ts";
 import { type RunActionMessage, RunActionNote, RunActions } from "./run-actions.tsx";
 
 export interface HomeProps {
@@ -32,13 +40,25 @@ export interface HomeProps {
   /** The project the inbox is filtered to. */
   project: string | null;
   now: Date;
+  /** Goes up with every change of the feed; 0 until its hello. */
+  revision: number;
   /** Reload after a change made here. */
   reload: () => void;
   /** The session expired: back to sign-in. */
   onSessionEnded: () => void;
 }
 
-export function Home({ pulse, inbox, error, project, now, reload, onSessionEnded }: HomeProps) {
+export function Home({
+  pulse,
+  inbox,
+  error,
+  project,
+  now,
+  revision,
+  reload,
+  onSessionEnded,
+}: HomeProps) {
+  const accounts = useResource<AccountsView>(ACCOUNTS_PATH, revision, onSessionEnded);
   return (
     <div class="home">
       {error && (
@@ -46,7 +66,7 @@ export function Home({ pulse, inbox, error, project, now, reload, onSessionEnded
           {error}
         </p>
       )}
-      <PulseRows pulse={pulse} now={now} />
+      <PulseRows pulse={pulse} accounts={accounts.data} now={now} />
       <InboxList
         items={inbox}
         project={project}
@@ -59,10 +79,27 @@ export function Home({ pulse, inbox, error, project, now, reload, onSessionEnded
   );
 }
 
-function PulseRows({ pulse, now }: { pulse: Pulse | null; now: Date }) {
+function PulseRows({
+  pulse,
+  accounts,
+  now,
+}: {
+  pulse: Pulse | null;
+  accounts: AccountsView | null;
+  now: Date;
+}) {
+  const marked = markedAccounts(accounts, now);
   return (
     <section class="pulse" aria-labelledby="pulse-heading">
       <h1 id="pulse-heading">Projects</h1>
+      {marked.length > 0 && (
+        <a class="pulse-accounts" href={ACCOUNTS_SECTION_PATH} data-testid="pulse-accounts">
+          <strong>Accounts</strong>
+          {marked.map((account) => (
+            <span key={account.name}>{account.text}</span>
+          ))}
+        </a>
+      )}
       {pulse === null && <p class="muted">Loading…</p>}
       {pulse !== null && pulse.rows.length === 0 && (
         <p class="muted">
@@ -182,7 +219,7 @@ function InboxList({ items, project, now, reload, onSessionEnded }: InboxListPro
                   {subject(item)}
                 </a>
                 <span class="title">{item.title ?? ""}</span>
-                <span class="why">{why(item)}</span>
+                <span class="why">{why(item, now)}</span>
                 <span class="age">{age(item.since, now)}</span>
                 <span class="actions">
                   <a href={openPath(item)}>Open</a>
@@ -193,6 +230,15 @@ function InboxList({ items, project, now, reload, onSessionEnded }: InboxListPro
                     </button>
                   )}
                 </span>
+                {item.kind === "accounts_exhausted" && (
+                  <Waiting
+                    item={item}
+                    now={now}
+                    onMessage={setActed}
+                    reload={reload}
+                    onSessionEnded={onSessionEnded}
+                  />
+                )}
                 {runActions.length > 0 && typeof item.run === "string" && (
                   <RunActions
                     run={item.run}
@@ -209,6 +255,56 @@ function InboxList({ items, project, now, reload, onSessionEnded }: InboxListPro
         </ul>
       )}
     </section>
+  );
+}
+
+/**
+ * What an `accounts_exhausted` item lists (§3.1): the earliest reset and
+ * each thing that waits, opening its ticket; a planning run, which has no
+ * ticket, offers Cancel run here.
+ */
+function Waiting({
+  item,
+  now,
+  onMessage,
+  reload,
+  onSessionEnded,
+}: {
+  item: InboxEntry;
+  now: Date;
+  onMessage: (message: RunActionMessage) => void;
+  reload: () => void;
+  onSessionEnded: () => void;
+}) {
+  return (
+    <div class="waiting" data-testid="accounts-waiting">
+      <p class="muted">{earliestReset(item, now)}</p>
+      <ul>
+        {waitLines(item, now).map((line) => (
+          <li key={line.id}>
+            {line.ticket === null ? (
+              <span class="subject">{line.subject}</span>
+            ) : (
+              <a class="subject" href={ticketPath(line.ticket, line.tab)}>
+                {line.subject}
+              </a>
+            )}
+            {line.title !== "" && <span>{line.title}</span>}
+            <span class="muted">{line.text}</span>
+            {line.cancel !== null && (
+              <RunActions
+                run={line.cancel}
+                subject={line.subject}
+                actions={["cancel"]}
+                onMessage={onMessage}
+                reload={reload}
+                onSessionEnded={onSessionEnded}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

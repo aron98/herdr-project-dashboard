@@ -63,8 +63,8 @@ function inFile(info: SettingInfo, file: SettingsFile): boolean {
 }
 
 /**
- * The plain settings of a file, by section: everything but the profiles and
- * the nodes, which have sections of their own. Sections keep the schema's
+ * The plain settings of a file, by section: everything but the profiles,
+ * the nodes and the account pool, which have sections of their own. Sections keep the schema's
  * order.
  */
 export function fieldGroups(schema: readonly SettingInfo[], file: SettingsFile): FieldGroup[] {
@@ -72,6 +72,8 @@ export function fieldGroups(schema: readonly SettingInfo[], file: SettingsFile):
   const groups = new Map<string, FieldGroup>();
   for (const info of schema) {
     if (!inFile(info, file) || info.setting.includes("<name>")) continue;
+    // The pool's order stands with the accounts (§3.1, Accounts).
+    if (info.setting.startsWith("pool.")) continue;
     const dot = info.setting.indexOf(".");
     const id = dot === -1 ? "" : info.setting.slice(0, dot);
     let group = groups.get(id);
@@ -96,7 +98,17 @@ export function nodeFields(schema: readonly SettingInfo[], file: SettingsFile): 
   return schema.filter((info) => inFile(info, file) && /^nodes\.<name>\.[^.]+$/.test(info.setting));
 }
 
-/** A schema entry's path for one node or profile. */
+/** The settings of each account (`accounts.<name>.…`, §7.11). */
+export function accountFields(schema: readonly SettingInfo[]): SettingInfo[] {
+  return schema.filter((info) => /^accounts\.<name>\.[^.]+$/.test(info.setting));
+}
+
+/** The settings of each tier's entry for a provider (`tiers.<tier>.<name>.…`, §7.11). */
+export function tierFields(schema: readonly SettingInfo[], tier: string): SettingInfo[] {
+  return schema.filter((info) => info.setting.startsWith(`tiers.${tier}.<name>.`));
+}
+
+/** A schema entry's path for one node, profile, account or provider. */
 export function pathFor(info: SettingInfo, name: string): string {
   return info.setting.replace("<name>", name);
 }
@@ -125,7 +137,9 @@ export function sourceOf(
   if (Object.hasOwn(sources, path)) return sources[path];
   const parts = path.split(".");
   if (parts[0] === "agents" && parts.length > 2) return sources[`agents.${parts[1]}`];
-  return undefined;
+  // A table that is one setting (an account's `env`): its parts have the sources.
+  const part = Object.keys(sources).find((p) => p.startsWith(`${path}.`));
+  return part === undefined ? undefined : sources[part];
 }
 
 /** What a refused write means for the page (§13.3). */
