@@ -281,6 +281,9 @@ No parent     │ ...
   open, its checks (`✓` passing, `✕` failing, `…` pending), with
   `conflict` or `blocked` when it can't merge. A draft, or one that waits
   for the board or for the person's decision, isn't `blocked` (§8.5).
+  Where a narrow column in the app has no room for all of it, `conflict` or
+  `blocked` stays and the rest gives way: the state first, then the checks,
+  then the number; the hover line has it all.
   Clicking the badge opens the pull request in the browser; dropping a card
   on it doesn't. In a project
   linked to GitHub's issues (§14), an issue badge, `#<number>`, marked
@@ -297,6 +300,9 @@ No parent     │ ...
 | `⏲` | Deferred: `notBefore` is in the future |
 | `✓` | Done |
 | `⊘` | Cancelled (shown only when a workflow puts its cancelled state on the board) |
+
+The board mod shows a card state it doesn't know, from an engine newer than
+it, as a neutral `•`.
 
 A card shows the first that applies (D45): done (a `done` state) or
 cancelled (a `cancelled` state the workflow doesn't hide); blocked (a
@@ -4284,7 +4290,10 @@ instead of taking webhooks:
   belongs to the head and the poll it was read at: once the head moves, the
   views show no checks and no merge state until they are read again, and
   after a poll that couldn't read the single checks (the rate limit below,
-  an error), they say so instead of showing an earlier poll's.
+  an error), they say so instead of showing an earlier poll's. What the
+  engine does to a pull request while a poll reads the single checks (an
+  approval, a push, a merge, a close) is newer than that poll's answer and
+  stays; the next poll reads it again.
 - **Rate limit:** each answer says how much of the forge's budget is left.
   Under 10 % of it, the engine spreads the rest evenly until the budget's
   reset, polling less often; when it is used up, or the forge asks it to
