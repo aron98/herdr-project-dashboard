@@ -8,6 +8,9 @@
  *
  * - a folder under `filesystem.allow` is writable whole; a path under
  *   `filesystem.read` inside it stays read-only on Linux, not on macOS;
+ * - a named profile replaces omac's `default` one, whose reads (the person's
+ *   git config, the toolchains in the home folder, the skills) it must list
+ *   itself; omac adds only the system's folders and the harness's own;
  * - a path that isn't there is skipped without a word, a link is followed,
  *   and `$NAME` is expanded;
  * - `network.allow_domain` takes hosts without a port and opens every port
@@ -58,6 +61,22 @@ const ALLOWED_VARS = [
   "GIT_COMMITTER_*",
   "BOARD_RUN",
   "BOARD_TICKET",
+];
+
+/**
+ * The toolchains in the node user's home folder that omac's own `default`
+ * profile makes readable, so a run can use what is installed there: programs
+ * and packages, no settings or credentials.
+ */
+const TOOLCHAIN_FOLDERS = [
+  "~/.nvm",
+  "~/.bun/bin",
+  "~/.cargo/bin",
+  "~/.rustup",
+  "~/go/bin",
+  "~/.local/share/pnpm",
+  "~/Library/pnpm",
+  "~/.local/share/uv/python",
 ];
 
 /** The hosts of the model providers an OpenCode model names (`provider/model`). */
@@ -141,10 +160,14 @@ export interface OmacNodeFacts {
   admin: string;
   /** The run's scratch folder, for a review or planning run. */
   scratch?: string | undefined;
-  /** Each `read` and `write` entry of the granted sets; left out when it isn't there. */
+  /** The folder with the git config the engine wrote for the run (`GIT_CONFIG_GLOBAL`). */
+  gitConfig: string;
+  /** Each of {@link pathsToFind}; left out when it isn't there. */
   paths: ReadonlyMap<string, NodePath>;
   /** The names of the skills registered with omac there, for any harness. */
   skills: readonly string[];
+  /** The folders of the granted ones of those skills, which the run reads and runs. */
+  skillFolders: readonly string[];
 }
 
 export interface OmacProfileRequest {
@@ -168,16 +191,35 @@ export type OmacProfileResult =
   | { ok: true; profile: OmacProfile }
   | { ok: false; problems: string[] };
 
-/** The entries of `read` and `write` of the granted sets, whose paths the engine looks up on the node. */
-export function grantedPaths(
-  sets: readonly string[],
-  global: Pick<GlobalConfig, "permissions"> | undefined,
-): string[] {
-  const found = grantedSets(sets, global).flatMap(([, set]) => [
+/** The settings that say which folders are closed. */
+type ClosedSettings = Pick<OmacProfileRequest, "global" | "defaults" | "clones">;
+
+/**
+ * The paths the engine looks up on the node, links followed: the `read` and
+ * `write` entries of the granted sets, the closed folders those are held
+ * against, and the toolchains.
+ */
+export function pathsToFind(sets: readonly string[], settings: ClosedSettings): string[] {
+  const entries = grantedSets(sets, settings.global).flatMap(([, set]) => [
     ...(set?.read ?? []),
     ...(set?.write ?? []),
   ]);
-  return [...new Set(found)];
+  return [
+    ...new Set([
+      ...entries,
+      ...closedAsWritten(settings, "write").map((c) => c.path),
+      ...TOOLCHAIN_FOLDERS,
+    ]),
+  ];
+}
+
+/** The skills a run with these sets gets: `board-bridge` and those its sets name. */
+export function grantedSkills(
+  sets: readonly string[],
+  global: Pick<GlobalConfig, "permissions"> | undefined,
+): string[] {
+  const named = grantedSets(sets, global).flatMap(([, set]) => set?.skills ?? []);
+  return [...new Set([BOARD_BRIDGE_SKILL, ...named])];
 }
 
 /** The granted sets as configured; `readonly` is always the built-in one, `default` may be. */
@@ -198,18 +240,31 @@ function grantedSets(
   ]);
 }
 
-/** The closed folders on the node itself, for an entry whose links were followed. */
-function closedOnNode(request: OmacProfileRequest, kind: "read" | "write"): ClosedPath[] {
-  const { node, global, defaults } = request;
-  // A home folder outside the usual places isn't read as `~` by its form.
-  const inHome = (path: string) => (path.startsWith("~/") ? `${node.home}/${path.slice(2)}` : path);
-  const closed = [
+/** The closed folders as the config and the spec name them. */
+function closedAsWritten(settings: ClosedSettings, kind: "read" | "write"): ClosedPath[] {
+  const { global, defaults, clones = [] } = settings;
+  return [
     ...closedPaths({ ...global, defaults }),
-    ...(request.clones ?? []).flatMap((c) => closedClone(c.clone, c.project, kind)),
+    ...clones.flatMap((c) => closedClone(c.clone, c.project, kind)),
     ...(kind === "write" ? closedToWrite() : []),
   ];
+}
+
+/**
+ * The closed folders on the node itself, for an entry whose links were
+ * followed: each by its name and, when that is or lies behind a link, by
+ * where it leads.
+ */
+function closedOnNode(request: OmacProfileRequest, kind: "read" | "write"): ClosedPath[] {
+  const { node } = request;
+  // A home folder outside the usual places isn't read as `~` by its form.
+  const inHome = (path: string) => (path.startsWith("~/") ? `${node.home}/${path.slice(2)}` : path);
   return [
-    ...closed.map((c) => ({ ...c, path: c.path === "~" ? node.home : inHome(c.path) })),
+    ...closedAsWritten(request, kind).flatMap((c) => {
+      const named = c.path === "~" ? node.home : inHome(c.path);
+      const real = node.paths.get(c.path)?.real ?? named;
+      return [...new Set([named, real])].map((path) => ({ ...c, path }));
+    }),
     { path: node.git, what: "the clone's git folder", inside: true },
     { path: node.worktree, what: "the run's worktree", inside: kind === "write" },
   ];
@@ -229,14 +284,29 @@ export function omacProfile(request: OmacProfileRequest): OmacProfileResult {
   if (readonly && request.sets.length > 1) {
     problems.push("a read-only run gets no other set");
   }
-  const own = [node.worktree, node.git, node.admin, ...(node.scratch ? [node.scratch] : [])];
+  const own = [
+    node.worktree,
+    node.git,
+    node.admin,
+    node.gitConfig,
+    ...node.skillFolders,
+    ...(node.scratch ? [node.scratch] : []),
+  ];
   for (const path of own) {
     if (!path.startsWith("/") || /[$\n]/.test(path)) {
       problems.push(`omac can't be given the path ${path}: it would expand the $ in it`);
     }
   }
 
-  const read = [node.git];
+  const read = [node.git, node.gitConfig, ...node.skillFolders];
+  for (const folder of TOOLCHAIN_FOLDERS) {
+    const found = node.paths.get(folder);
+    // One that leads somewhere closed, or that omac would misread, is left out.
+    if (found?.directory !== true || /[$\n]/.test(found.real)) continue;
+    if (closedPathReason(found.real, closedOnNode(request, "read")) === undefined) {
+      read.push(found.real);
+    }
+  }
   const allow: string[] = [];
   if (readonly) {
     read.push(node.worktree);
@@ -261,7 +331,7 @@ export function omacProfile(request: OmacProfileRequest): OmacProfileResult {
   const hosts = new Set<string>();
   const provider = providerHosts(request.harness, request.model);
   for (const host of provider ?? []) hosts.add(host);
-  const skills = new Set([BOARD_BRIDGE_SKILL]);
+  const skills = new Set(grantedSkills(request.sets, request.global));
   for (const [name, set] of grantedSets(request.sets, request.global)) {
     if (set === undefined) {
       problems.push(`${name}: the config no longer defines this set`);
@@ -292,7 +362,6 @@ export function omacProfile(request: OmacProfileRequest): OmacProfileResult {
       }
     }
     for (const host of set.network ?? []) if (!host.includes(":")) hosts.add(host.toLowerCase());
-    for (const skill of set.skills ?? []) skills.add(skill);
   }
   if (provider === undefined && (hosts.size === 0 || readonly)) {
     problems.push(

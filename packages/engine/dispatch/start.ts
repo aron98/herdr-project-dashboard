@@ -135,10 +135,11 @@ export async function grantBridgeCode(
  * The environment of a run's terminal (§7.6), with the node's git identity
  * when the config gives it one. An omac run gets `BOARD_BRIDGE_CODE` instead
  * of `BOARD_TOKEN`, so the token never enters the sandbox (§7.9). A review
- * or planning run's `TMPDIR` is its scratch folder (§7.12).
+ * or planning run's `TMPDIR` is its scratch folder, and an omac run's global
+ * git config the one the engine wrote for it (§7.12).
  */
 export function runEnv(
-  run: Pick<Run, "id" | "ticket" | "scratch">,
+  run: Pick<Run, "id" | "ticket" | "scratch" | "git_config">,
   credential: string | RunCredential,
   engineUrl: string,
   node?: Pick<NodeSpec, "gitAuthor">,
@@ -155,6 +156,7 @@ export function runEnv(
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "gc.auto",
     GIT_CONFIG_VALUE_0: "0",
+    ...(run.git_config !== undefined ? { GIT_CONFIG_GLOBAL: run.git_config } : {}),
     ...(run.scratch !== undefined ? { TMPDIR: run.scratch } : {}),
     BOARD_URL: engineUrl,
     ...secret,
@@ -178,7 +180,7 @@ export async function checkSandbox(
 /**
  * What a run needs on its node once its worktree is there (§7.12): a
  * scratch folder for a review or planning run, whatever its sandbox, and for
- * an omac run the sandbox profile of its granted sets. Each is on the run's
+ * an omac run its git config and the sandbox profile of its granted sets. Each is on the run's
  * record, so it goes when the run ends. Throws when a set can't be applied.
  */
 export async function prepareRunFiles(
@@ -199,8 +201,8 @@ export async function prepareRunFiles(
     ...current,
     sandbox_profile: omacProfileName(run.id),
   }));
-  await writeOmacProfile(runtime, store, prepared, profile, checkout);
-  return prepared;
+  const gitConfig = await writeOmacProfile(runtime, store, prepared, profile, checkout);
+  return store.updateRun(run.id, (current) => ({ ...current, git_config: gitConfig }));
 }
 
 /** The profile of the `dispatch` effect of a state (§6.3), if it has one. */

@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { GlobalConfig } from "../model/config.ts";
 import {
-  grantedPaths,
   type OmacNodeFacts,
   type OmacProfile,
   type OmacProfileRequest,
   omacProfile,
+  pathsToFind,
   providerHosts,
   unappliedKeys,
 } from "./omac-profile.ts";
@@ -27,11 +27,13 @@ const node = (more: Partial<OmacNodeFacts> = {}): OmacNodeFacts => ({
   worktree: "/home/dev/.herdr-board/worktrees/dash/DASH-1",
   git: "/home/dev/.herdr-board/clones/dash/.git",
   admin: "/home/dev/.herdr-board/clones/dash/.git/worktrees/DASH-1",
+  gitConfig: "/home/dev/.herdr-board/runs/board-r_1",
   paths: new Map([
     ["~/data/list.txt", { real: "/home/dev/data/list.txt", directory: false }],
     ["~/.cache/pkg", { real: "/home/dev/.cache/pkg", directory: true }],
   ]),
   skills: ["board-bridge"],
+  skillFolders: ["/home/dev/.agents/skills/board-bridge"],
   ...more,
 });
 
@@ -60,13 +62,15 @@ function problems(sets: string[], more?: Partial<OmacProfileRequest>): string {
 
 describe("a run's omac profile (§7.12)", () => {
   test("default: its worktree and what a commit needs, its model's hosts, nothing else", () => {
-    const { git, admin, worktree } = node();
+    const { git, gitConfig, admin, worktree } = node();
     expect(profile(["default"])).toEqual({
       meta: { name: "board-r_1" },
       workdir: { access: "none" },
       filesystem: {
         read: [
           git,
+          gitConfig,
+          "/home/dev/.agents/skills/board-bridge",
           `${worktree}/.git`,
           `${admin}/commondir`,
           `${admin}/gitdir`,
@@ -108,19 +112,26 @@ describe("a run's omac profile (§7.12)", () => {
       ...base.network.allow_domain,
       "registry.example.com",
     ]);
-    expect(grantedPaths(["default", "registries"], { permissions })).toEqual([
-      "~/data/list.txt",
-      "~/.cache/pkg",
-    ]);
+    const { global, defaults } = request([]);
+    const clones = [{ project: "site", clone: "/srv/site" }];
+    const found = pathsToFind(["default", "registries"], { global, defaults, clones });
+    expect(found.slice(0, 2)).toEqual(["~/data/list.txt", "~/.cache/pkg"]);
+    // The closed folders too, since they can be links themselves.
+    expect(found).toEqual(
+      expect.arrayContaining(["~", "~/.ssh", "~/.herdr-board/worktrees", "~/.zshrc", "/srv/site"]),
+    );
   });
 
   test("readonly: only the scratch folder is writable, and [permissions.default] adds nothing", () => {
-    const { git, worktree } = node();
+    const { git, gitConfig, worktree } = node();
     const global = {
       permissions: { ...permissions, default: { network: ["extra.example.com"], write: ["~/x"] } },
     };
     const made = profile(["readonly"], { global, node: node({ scratch: "/tmp/board-r_1" }) });
-    expect(made.filesystem).toEqual({ read: [git, worktree], allow: ["/tmp/board-r_1"] });
+    expect(made.filesystem).toEqual({
+      read: [git, gitConfig, "/home/dev/.agents/skills/board-bridge", worktree],
+      allow: ["/tmp/board-r_1"],
+    });
     expect(made.network.allow_domain).not.toContain("extra.example.com");
     expect(problems(["readonly", "registries"])).toContain("gets no other set");
   });
@@ -191,6 +202,40 @@ describe("a run's omac profile (§7.12)", () => {
     expect(
       problems(sets, { ...at("/srv/site"), clones: [{ project: "site", clone: "/srv/site" }] }),
     ).toContain("write ~/.cache/pkg leads to");
+  });
+
+  test("a closed folder that is a link is closed where it leads, too", () => {
+    const at = (closed: string, to: string, entry: string) => ({
+      global: { permissions, worktree_root: "~/wt" },
+      node: node({
+        paths: new Map([
+          ["~/data/list.txt", { real: "/home/dev/data/list.txt", directory: false }],
+          ["~/.cache/pkg", { real: entry, directory: true }],
+          [closed, { real: to, directory: true }],
+        ]),
+      }),
+    });
+    const sets = ["default", "registries"];
+    const refused = "write ~/.cache/pkg leads to";
+    expect(problems(sets, at("~/wt", "/data/wt", "/data/wt/dash/B"))).toContain(refused);
+    expect(problems(sets, at("~/.ssh", "/data/dotfiles/ssh", "/data/dotfiles"))).toContain(refused);
+    expect(problems(sets, at("~/.zshrc", "/data/dotfiles/zshrc", "/data/dotfiles"))).toContain(
+      refused,
+    );
+    expect(profile(sets, at("~/wt", "/data/wt", "/data/pkg")).filesystem.allow).toContain(
+      "/data/pkg",
+    );
+  });
+
+  test("the toolchains in the home folder are readable for every run, unless one leads to a closed folder", () => {
+    const paths = new Map([
+      ["~/.bun/bin", { real: "/home/dev/.bun/bin", directory: true }],
+      ["~/.cargo/bin", { real: "/home/dev/.ssh", directory: true }],
+    ]);
+    const { read, allow } = profile(["readonly"], { node: node({ paths }) }).filesystem;
+    expect(read).toContain("/home/dev/.bun/bin");
+    expect(read).not.toContain("/home/dev/.ssh");
+    expect(allow).toEqual([]);
   });
 
   test("the node's skills are exactly the granted ones", () => {

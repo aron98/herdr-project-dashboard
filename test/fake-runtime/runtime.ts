@@ -101,12 +101,13 @@ function answered(argv: readonly string[]): string {
   if (argv[3] === READINESS_CHECK) return `board_version=${ENGINE_VERSION}\n`;
   if (argv[3] === SCRATCH) return `/tmp/${argv[4]}\n`;
   if (argv[4] !== PROFILE_FACTS) return "";
-  const [worktree = "", clone = "", , ...paths] = argv.slice(5);
+  const [worktree = "", clone = "", , name = "", ...paths] = argv.slice(5);
   return [
     "home=/home/dev",
     `worktree=${worktree}`,
     `git=${clone}/.git`,
     `admin=${clone}/.git/worktrees/${worktree.split("/").at(-1)}`,
+    `git_config=/home/dev/.herdr-board/runs/${name}`,
     `skills=${btoa(JSON.stringify({ version: 1, registered: [{ name: "board-bridge" }] }))}`,
     ...paths.map((path, i) => `path=${i} d ${path.replace(/^~/, "/home/dev")}`),
     "end=yes\n",

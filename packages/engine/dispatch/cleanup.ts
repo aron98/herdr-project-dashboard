@@ -205,7 +205,7 @@ export function cleanupWorktrees(
 }
 
 /**
- * Removes the sandbox profile and scratch folder of the project's ended runs
+ * Removes the sandbox profile, git config and scratch folder of the project's ended runs
  * from reachable nodes (§7.12), and takes them off their records. An
  * unreachable node and a failure are handled as in {@link cleanupWorktrees}.
  */
@@ -228,7 +228,10 @@ export function cleanupRunFiles(
     failure: (run) => `removing what run ${run.id} left on ${run.node} failed`,
     async clean(run) {
       await removeRunFiles(runtime, run);
-      return store.updateRun(run.id, ({ sandbox_profile: _, scratch: __, ...rest }) => rest);
+      return store.updateRun(
+        run.id,
+        ({ sandbox_profile: _, scratch: __, git_config: ___, ...rest }) => rest,
+      );
     },
   });
 }

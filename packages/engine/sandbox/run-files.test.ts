@@ -6,15 +6,25 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, realpath, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentProfile, GlobalConfig, OmacProfile, Project, Run } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
+import { submitRun } from "../dispatch/submit.ts";
 import { NodesService, READINESS_CHECK } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
-import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
+import { removeDir } from "../store/test-support.test-helpers.ts";
 import { OMAC_CHECK } from "./omac.ts";
 import { parseProfileFacts } from "./run-files.ts";
 
@@ -31,12 +41,15 @@ let store: Store;
 let runtime: FakeRuntime;
 let ready: string;
 let errors: unknown[];
+let tmp: string;
+let moreEnv: Record<string, string>;
 let dispatcher: Dispatcher;
 
-const env = () => ({
+const env = (): Record<string, string> => ({
   PATH: process.env.PATH ?? "",
   HOME: home,
-  TMPDIR: join(root, "tmp"),
+  TMPDIR: tmp,
+  ...moreEnv,
   GIT_AUTHOR_NAME: "Dev",
   GIT_AUTHOR_EMAIL: "dev@example.com",
   GIT_COMMITTER_NAME: "Dev",
@@ -73,8 +86,11 @@ const register = (...names: string[]) =>
   );
 
 beforeEach(async () => {
-  root = await realpath(await tempDir());
+  // Not in the user's own temporary folder: on macOS its path is too long for a scratch folder.
+  root = await realpath(await mkdtemp("/tmp/run-files-"));
   home = join(root, "home");
+  tmp = join(root, "tmp");
+  moreEnv = {};
   ready = READY;
   errors = [];
   await mkdir(omacDir(), { recursive: true });
@@ -233,6 +249,203 @@ describe("a run's sandbox matches its granted set", () => {
   });
 });
 
+/**
+ * Runs `argv` in a run's worktree with what the run itself gets: the
+ * environment its terminal was started with, as far as its sandbox profile
+ * lets it through, and nothing of the engine's git identity.
+ */
+async function asRun(run: Run, argv: string[]) {
+  const start = runtime.callsOf("start").find((c) => c.options.env?.BOARD_RUN === run.id);
+  const passes = (await profileOf(run)).environment.allow_vars;
+  const own = Object.entries({ TMPDIR: join(root, "tmp"), ...start?.options.env }).filter(
+    ([key]) =>
+      key === "TMPDIR" ||
+      passes.some((v) => (v.endsWith("*") ? key.startsWith(v.slice(0, -1)) : key === v)),
+  );
+  const proc = Bun.spawn(argv, {
+    cwd: run.worktree as string,
+    env: { PATH: process.env.PATH ?? "", HOME: home, LC_ALL: "C", ...Object.fromEntries(own) },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { stdout, stderr, code };
+}
+
+describe("a run's git reads a config of its own", () => {
+  const TOKEN = "s3cret-token";
+
+  /** The person's git config: an identity from an included file, a token, an ignore list. */
+  async function personsConfig() {
+    await writeFile(join(home, "me.inc"), "[user]\n\tname = Pat Doe\n\temail = pat@example.com\n");
+    await writeFile(
+      join(home, ".gitconfig"),
+      `[include]\n\tpath = me.inc\n[http "https://git.example.com"]\n\textraHeader = "Authorization: ${TOKEN}"\n` +
+        "[core]\n\texcludesFile = ~/.ignored\n\tpager = less\n[commit]\n\tgpgSign = true\n",
+    );
+    await writeFile(join(home, ".ignored"), "*.junk\n");
+  }
+
+  /** Git fails on any of the person's files it opens, as it does on macOS when omac denies them. */
+  async function closePersonsConfig() {
+    await mkdir(join(home, ".config/git"), { recursive: true });
+    for (const file of [".gitconfig", ".config/git/config"]) {
+      await writeFile(join(home, file), "[not a config");
+    }
+  }
+
+  test("status, diff, add and commit work without the person's own, as the person", async () => {
+    await personsConfig();
+    await open();
+    const run = await started();
+    await closePersonsConfig();
+    expect((await sh(["git", "config", "--global", "user.name"])).code).not.toBe(0);
+
+    const worktree = run.worktree as string;
+    await writeFile(join(worktree, "a.txt"), "two\n");
+    await writeFile(join(worktree, "b.junk"), "");
+    const status = await asRun(run, ["git", "status", "--short"]);
+    expect(status).toEqual({ stdout: " M a.txt\n", stderr: "", code: 0 });
+    expect((await asRun(run, ["git", "diff"])).stdout).toContain("+two");
+    expect(await asRun(run, ["git", "add", "-A"])).toMatchObject({ code: 0, stderr: "" });
+    expect(await asRun(run, ["git", "commit", "-q", "-m", "Second"])).toMatchObject({ code: 0 });
+    const log = await asRun(run, ["git", "log", "-1", "--format=%an <%ae>|%cn <%ce>", "--stat"]);
+    expect(log.stdout).toContain("Pat Doe <pat@example.com>|Pat Doe <pat@example.com>");
+    expect(log.stdout).not.toContain("b.junk");
+  });
+
+  test("it is outside what a run may write, holds no token, and goes with the run", async () => {
+    await personsConfig();
+    await open();
+    const run = await started();
+    const folder = join(home, `.herdr-board/runs/board-${run.id}`);
+    expect(run.git_config).toBe(join(folder, "gitconfig"));
+    const { read, allow } = (await profileOf(run)).filesystem;
+    expect(read).toContain(folder);
+    expect(allow.filter((path) => `${folder}/`.startsWith(`${path}/`))).toEqual([]);
+    expect([...read, ...allow]).not.toContain(join(home, ".gitconfig"));
+    const text = await readFile(run.git_config as string, "utf8");
+    expect(text).not.toContain(TOKEN);
+    expect(text.toLowerCase()).not.toMatch(/extraheader|gpgsign|pager|include/);
+    await end(run);
+    await dispatcher.pass();
+    expect(existsSync(folder)).toBe(false);
+    expect(store.run(run.id)?.git_config).toBeUndefined();
+  });
+
+  test("a clone's own excludesFile, which a run may have set, isn't copied", async () => {
+    await open();
+    const first = await started();
+    await writeFile(join(home, "private"), TOKEN);
+    await git("-C", first.clone as string, "config", "core.excludesFile", join(home, "private"));
+    await end(first);
+    const again = await dispatcher.restart(store.run(first.id) as Run);
+    const run = store.run(again.run.id) as Run;
+    expect(await readFile(join(run.git_config as string, "../ignore"), "utf8")).toBe("");
+  });
+});
+
+test("a review run gets its own read-only profile, git config and scratch folder", async () => {
+  await writeFile(join(home, ".gitconfig"), "[user]\n\tname = Pat\n\temail = pat@example.com\n");
+  await open();
+  const implementer = await started();
+  const worktree = implementer.worktree as string;
+  await writeFile(join(worktree, "a.txt"), "two\n");
+  await git("-C", worktree, "commit", "-qam", "Second");
+  await submitRun(store, runtime, implementer, "DASH-1", "Done", NOW);
+  await store.updateRun(implementer.id, (r) => ({
+    ...r,
+    state: "submitted",
+    ended_at: NOW.toISOString(),
+  }));
+  await dispatcher.pass();
+  const run = store.runs().find((r) => r.kind === "review") as Run;
+  expect(run).toMatchObject({
+    permissions: { sets: ["readonly"], enforced: true },
+    sandbox_profile: `board-${run.id}`,
+    scratch: join(root, "tmp", `board-${run.id}`),
+  });
+  const start = runtime.callsOf("start").at(-1);
+  expect(start?.argv.slice(-2)).toEqual(["--sandbox-profile", `board-${run.id}`]);
+  expect(start?.options.env).toMatchObject({
+    TMPDIR: run.scratch as string,
+    GIT_CONFIG_GLOBAL: run.git_config as string,
+  });
+  const profile = await profileOf(run);
+  expect(profile.filesystem.allow).toEqual([run.scratch as string]);
+  expect(profile.filesystem.read).toEqual(
+    expect.arrayContaining([run.worktree as string, join(run.clone as string, ".git")]),
+  );
+  expect(profile.network.allow_domain).toEqual(["api.anthropic.com", "platform.claude.com"]);
+
+  // It reads the change, with the person's own git config closed to it.
+  await writeFile(join(home, ".gitconfig"), "[not a config");
+  expect(await asRun(run, ["git", "status", "--short"])).toMatchObject({ code: 0, stderr: "" });
+  const diff = await asRun(run, ["git", "diff", "origin/main...HEAD"]);
+  expect(diff.stdout).toContain("+two");
+  await writeFile(join(home, ".gitconfig"), "");
+
+  await end(run);
+  await dispatcher.pass();
+  expect(existsSync(run.scratch as string)).toBe(false);
+  expect(existsSync(join(omacDir(), `sandbox-profiles/board-${run.id}.json`))).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+describe("what omac needs of the paths", () => {
+  test("the scratch folder leaves room for omac's socket under it on macOS", async () => {
+    const long = join(root, "a".repeat(60));
+    await mkdir(long);
+    tmp = long;
+    await open({ status: "backlog" });
+    const result = await dispatcher.plan(store.project("dash") as never, "Add a health page");
+    const scratch = store.run(result.run.id)?.scratch as string;
+    try {
+      expect(`${scratch}/omac/omac-4294967295/bridge.sock`.length).toBeLessThan(104);
+      expect((await stat(scratch)).mode & 0o777).toBe(0o700);
+    } finally {
+      await removeDir(scratch);
+    }
+  });
+
+  test("the profile is where each omac looks for it when XDG_CONFIG_HOME is set", async () => {
+    const xdg = join(root, "xdg");
+    await mkdir(join(xdg, "omac"), { recursive: true });
+    await writeFile(
+      join(xdg, "omac/sidecar.json"),
+      JSON.stringify({ version: 2, registered: [{ name: "board-bridge" }] }),
+    );
+    moreEnv = { XDG_CONFIG_HOME: xdg };
+    await open();
+    const run = await started();
+    const copies = [omacDir(), join(xdg, "omac")].map((dir) =>
+      join(dir, `sandbox-profiles/board-${run.id}.json`),
+    );
+    expect(copies.map((file) => existsSync(file))).toEqual([true, true]);
+    await end(run);
+    await dispatcher.pass();
+    expect(copies.map((file) => existsSync(file))).toEqual([false, false]);
+  });
+
+  test("the run can read the folder a skill in the harness's own links to", async () => {
+    const real = join(home, ".agents/skills/board-bridge");
+    await mkdir(real, { recursive: true });
+    await mkdir(join(home, ".claude/skills"), { recursive: true });
+    const link = join(home, ".claude/skills/board-bridge");
+    await symlink(real, link);
+    await writeFile(
+      join(omacDir(), "sidecar.json"),
+      JSON.stringify({ version: 2, registered: [{ name: "board-bridge", skill_dir: link }] }),
+    );
+    await open();
+    expect((await profileOf(await started())).filesystem.read).toContain(real);
+  });
+});
+
 describe("a set that can't be applied stops the run", () => {
   const withSet = (set: object, more: GlobalConfig = {}) =>
     open({
@@ -251,6 +464,13 @@ describe("a set that can't be applied stops the run", () => {
     await symlink(join(home, ".ssh"), join(home, "keys"));
     await withSet({ read: ["~/keys"] });
     expect(await refused()).toContain("extra: read ~/keys leads to");
+  });
+
+  test("a folder the closed worktree root links to", async () => {
+    await mkdir(join(root, "disk/wt/dash"), { recursive: true });
+    await symlink(join(root, "disk/wt"), join(home, "wt"));
+    await withSet({ write: [join(root, "disk/wt/dash")] }, { worktree_root: "~/wt" });
+    expect(await refused()).toContain("is inside the worktree root");
   });
 
   test("a host with a port, which omac can't hold it to", async () => {
@@ -337,7 +557,7 @@ test("a project that shares a node with another's unsandboxed agents is marked, 
 
 test("the facts of a node cut short are refused", () => {
   const whole =
-    "home=/home/dev\nworktree=/w\ngit=/c/.git\nadmin=/c/.git/worktrees/w\npath=0 d /data\nend=yes\n";
+    "home=/home/dev\nworktree=/w\ngit=/c/.git\nadmin=/c/.git/worktrees/w\ngit_config=/g\npath=0 d /data\nend=yes\n";
   expect(parseProfileFacts(whole, ["/data"]).paths.get("/data")).toEqual({
     real: "/data",
     directory: true,
