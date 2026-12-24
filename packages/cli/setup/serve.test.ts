@@ -1,6 +1,10 @@
 /** What a port of the machine serves, from `tailscale serve status --json` (§4.7). */
 import { describe, expect, test } from "bun:test";
-import { portState, type ServeConfig } from "./serve.ts";
+import { chmod, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { removeDir, tempDir } from "../../engine/store/test-support.test-helpers.ts";
+import { shQuote } from "../commands/engine-install.ts";
+import { portState, replaceFileScript, type ServeConfig } from "./serve.ts";
 
 const NAME = "homelab.tailnet.example";
 const TARGET = "http://127.0.0.1:7317";
@@ -45,4 +49,42 @@ describe("portState", () => {
   test.each(cases)("%s", (_, config, state) => {
     expect(portState(config, NAME, 443, TARGET)).toBe(state as ReturnType<typeof portState>);
   });
+});
+
+describe("replaceFileScript", () => {
+  async function inTemp(test: (dir: string) => Promise<void>): Promise<void> {
+    const dir = await tempDir();
+    try {
+      await test(dir);
+    } finally {
+      await removeDir(dir);
+    }
+  }
+  const run = (script: string) =>
+    Bun.spawnSync(["sh", "-s"], { stdin: new TextEncoder().encode(script) }).exitCode;
+
+  test("replaces the file links lead to, keeping them and its mode", () =>
+    inTemp(async (dir) => {
+      await mkdir(join(dir, "a b"));
+      const target = join(dir, "a b", "it's.toml");
+      await writeFile(target, "old\n");
+      await chmod(target, 0o604);
+      await symlink("a b/it's.toml", join(dir, "relative"));
+      await symlink(join(dir, "relative"), join(dir, "config.toml"));
+      const text = "new = 'a\\n%s $HOME'\n\n";
+      expect(run(replaceFileScript(shQuote(join(dir, "config.toml")), "old\n", text))).toBe(0);
+      expect(await readFile(target, "utf8")).toBe(text);
+      expect((await stat(target)).mode & 0o777).toBe(0o604);
+      expect((await readdir(dir)).sort()).toEqual(["a b", "config.toml", "relative"]);
+      expect(await readdir(join(dir, "a b"))).toEqual(["it's.toml"]);
+    }));
+
+  test("leaves a file that changed as it is", () =>
+    inTemp(async (dir) => {
+      const file = join(dir, "config.toml");
+      await writeFile(file, "changed\n");
+      expect(run(replaceFileScript(shQuote(file), "old\n", "new\n"))).toBe(75);
+      expect(await readFile(file, "utf8")).toBe("changed\n");
+      expect(await readdir(dir)).toEqual(["config.toml"]);
+    }));
 });

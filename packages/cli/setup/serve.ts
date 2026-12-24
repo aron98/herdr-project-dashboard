@@ -133,18 +133,22 @@ async function serve(options: ServeOptions): Promise<string | undefined> {
   const port = current ? Number(current.port || "443") : 443;
   const origin = originOf(name, port);
 
-  const state = portState(await serveConfig(host, program), name, port, target);
-  if (state === "funnel") {
-    throw new CliError(
-      `port ${port} of ${host.name} is on the public internet through Tailscale Funnel, where the board must never be; it is left as it is. Look at it with tailscale funnel status and turn it off, or give the board another port: ${otherPort(name, port, configName)}`,
-    );
-  }
-  if (state === "taken") {
-    throw new CliError(
-      `tailscale serve on ${host.name} serves something else on port ${port} already; it is left as it is. Look at it with tailscale serve status and turn it off, or give the board another port: ${otherPort(name, port, configName)}`,
-    );
-  }
-  if (state === "ours") {
+  /** What the port serves now; throws when that must stay. */
+  const usablePort = async (): Promise<"free" | "ours"> => {
+    const state = portState(await serveConfig(host, program), name, port, target);
+    if (state === "funnel") {
+      throw new CliError(
+        `port ${port} of ${host.name} is on the public internet through Tailscale Funnel, where the board must never be; it is left as it is. Look at it with tailscale funnel status and turn it off, or give the board another port: ${otherPort(name, port, configName)}`,
+      );
+    }
+    if (state === "taken") {
+      throw new CliError(
+        `tailscale serve on ${host.name} serves something else on port ${port} already; it is left as it is. Look at it with tailscale serve status and turn it off, or give the board another port: ${otherPort(name, port, configName)}`,
+      );
+    }
+    return state;
+  };
+  if ((await usablePort()) === "ours") {
     asker.say(`tailscale serve on ${host.name} leads ${origin} to the engine already.`);
   } else {
     const shown = program.includes("/") && !program.endsWith("/tailscale") ? program : "tailscale";
@@ -154,6 +158,8 @@ async function serve(options: ServeOptions): Promise<string | undefined> {
     );
     const byHand = `on ${host.local ? "this machine" : host.name}: ${command}; then run board setup again with --tailscale-serve`;
     if (!(await asker.confirm(`Run it on ${host.name}?`, command, byHand))) return undefined;
+    // The question may have waited long: the port can be in use by now.
+    await usablePort();
     const result = await host.run(
       `${shQuote(program)} serve --bg --https=${port} ${shQuote(target)} </dev/null\n`,
       { step: `Starting tailscale serve on ${host.name}`, timeoutMs: 60_000 },
@@ -177,12 +183,16 @@ async function serve(options: ServeOptions): Promise<string | undefined> {
     return origin;
   }
   const line = `web_url = ${JSON.stringify(origin)}`;
-  const edited = editTomlReport(text, { ...global, web_url: origin });
-  if (edited.rewritten || !parseGlobalConfig(edited.text).ok) {
-    throw new CliError(
-      `can't add it to ${configName} on ${host.name} without rewriting the file; add ${line} at its top by hand`,
-    );
-  }
+  const withWebUrl = (text: string, global: GlobalConfig): string => {
+    const edited = editTomlReport(text, { ...global, web_url: origin });
+    if (edited.rewritten || !parseGlobalConfig(edited.text).ok) {
+      throw new CliError(
+        `can't add it to ${configName} on ${host.name} without rewriting the file; add ${line} at its top by hand`,
+      );
+    }
+    return edited.text;
+  };
+  withWebUrl(text, global);
   asker.say(
     `The engine takes the web board's sign-ins from that address once ${configName} on ${host.name} names it:`,
   );
@@ -190,14 +200,60 @@ async function serve(options: ServeOptions): Promise<string | undefined> {
   if (!(await asker.confirm(`Add it to ${configName} on ${host.name}?`, line, byHand))) {
     return undefined;
   }
-  // Written through the file, so a link and its permissions stay.
-  await host.sh(
-    `set -e\nf=${config}\n(umask 077; printf %s ${shQuote(edited.text)} > "$f.new")\n` +
-      `cat "$f.new" > "$f"\nrm -f "$f.new"\n`,
-    "changing the engine's config",
-  );
+  // The file as it is now: a setting changed since the start is kept.
+  const latest = await host.sh(`cat ${config}\n`, "reading the engine's config");
+  const now = configOf(latest, configName, host);
+  if (now.web_url !== global.web_url || proxyTarget(now, configName, host) !== target) {
+    throw new CliError(
+      `web_url or bind in ${configName} on ${host.name} changed meanwhile; it is left as it is`,
+    );
+  }
+  const written = await host.run(replaceFileScript(config, latest, withWebUrl(latest, now)), {
+    step: `Changing the engine's config on ${host.name}`,
+  });
+  if (written.code === CHANGED_MEANWHILE) {
+    throw new CliError(
+      `${configName} on ${host.name} changed just as it was written; it is left as it is`,
+    );
+  }
+  if (written.code !== 0) {
+    throw new CliError(`changing the engine's config on ${host.name} failed: ${why(written)}`);
+  }
   asker.say(`Added web_url to ${configName}.`);
   return origin;
+}
+
+/** What {@link replaceFileScript} exits with for a file that isn't `before` any more. */
+const CHANGED_MEANWHILE = 75;
+
+/**
+ * Shell lines that replace the text `before` of `file` (a word of a shell
+ * script) with `after`: in one rename, so its readers (the engine watches it)
+ * never see a part. A symbolic link stays, and its target is replaced; the
+ * permissions stay too. The temporary file's name is one the engine removes at
+ * its start, should this be cut short.
+ */
+export function replaceFileScript(file: string, before: string, after: string): string {
+  return `set -e
+f=${file}
+hops=0
+while [ -L "$f" ]; do
+  hops=$((hops + 1))
+  if [ "$hops" -gt 40 ]; then echo "too many levels of symbolic links" >&2; exit 1; fi
+  to=$(readlink "$f")
+  case "$to" in
+    /*) f="$to" ;;
+    *) f="$(dirname "$f")/$to" ;;
+  esac
+done
+new="$(dirname "$f")/.$(basename "$f").$$.board-tmp"
+trap 'rm -f "$new"' EXIT
+mode=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")
+(umask 077; printf %s ${shQuote(after)} > "$new")
+chmod "$mode" "$new"
+printf %s ${shQuote(before)} | cmp -s - "$f" || exit ${CHANGED_MEANWHILE}
+mv -f "$new" "$f"
+`;
 }
 
 function otherPort(name: string, port: number, configName: string): string {
