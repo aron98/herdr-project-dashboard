@@ -33,6 +33,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { CLIENT_CONFIG_DEFAULTS, CONFIG_DEFAULTS, type RestartPending } from "@herdr-board/core";
+import { settingsVersion } from "@herdr-board/engine";
 import { expandHome, loadGlobalConfig, resolveBind } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, engineToken, loadClientConfig, tokenFile } from "../client.ts";
@@ -63,7 +64,14 @@ import {
 } from "../setup/hosts.ts";
 import { configOf, proxyTarget, setUpServe } from "../setup/serve.ts";
 import { type ClearWay, loginWorked, replaceHandMade } from "../setup/services.ts";
-import { engineCommand, initCommand, restartEngineHere } from "./engine.ts";
+import {
+  DEFAULT_START_POLL_MS,
+  DEFAULT_START_TIMEOUT_MS,
+  engineCommand,
+  engineRunsHere,
+  initCommand,
+  restartEngineHere,
+} from "./engine.ts";
 import {
   CONFIG,
   checkNodeName,
@@ -106,7 +114,9 @@ change is shown first and made only if you agree.
           it to an engine that is set up already, run board setup --engine
           <where> --tailscale-serve: it takes the address from the engine's
           config (127.0.0.1 with any port; another address is refused) and
-          changes nothing else that works. To turn it off:
+          changes nothing else that works. Here is refused when the engine
+          that answers here is another machine's, through a tunnel. To turn
+          it off:
           tailscale serve --https=443 off on that machine, remove web_url
           from its config.toml and restart the engine.
           With --reach tailscale instead, the engine itself listens on the
@@ -153,6 +163,11 @@ export async function setupCommand(argv: readonly string[], context: CliContext)
     ));
   const reach = REACHES.find((r) => r === reachAnswer);
   if (!reach) throw new UsageError(`--reach is network, tailscale or tunnel, not ${reachAnswer}`);
+  if (serve && reach !== "tunnel") {
+    throw new UsageError(
+      `--tailscale-serve needs an engine on 127.0.0.1 (--reach tunnel, or leave --reach out), not --reach ${reach}`,
+    );
+  }
   if (!serve && reach === "tunnel" && !args.strings.has("reach")) {
     const answer = await asker.text(
       "Open the web board to your tailnet with tailscale serve? yes or no [no]:",
@@ -167,8 +182,13 @@ export async function setupCommand(argv: readonly string[], context: CliContext)
   // Before anything is changed: what stands in the way of an engine that is
   // set up already is said here.
   const already = serve ? await setUpAlready(where, host, given, context) : undefined;
+  if (already?.runs && args.strings.has("bin")) {
+    throw new UsageError(
+      `--bin isn't used: the engine runs on ${host.name} already (board engine update updates it)`,
+    );
+  }
   const bind = already?.bind ?? (await chooseBind(given, reach, host, here, asker, context));
-  if (serve && !/^(127\.0\.0\.1|localhost):/.test(bind)) {
+  if (serve && !isLoopbackBind(bind)) {
     throw new UsageError(
       `--tailscale-serve needs an engine on 127.0.0.1 (--reach tunnel), not on ${bind}`,
     );
@@ -214,7 +234,8 @@ interface EngineThere {
  * when the machine has none yet. Only looks. Throws for one that can't have
  * it: on another address than 127.0.0.1, serving HTTPS itself, too old, or on
  * another machine and set up from here but not answering (its tunnel and its
- * install are the person's to look at, not to be made again).
+ * install are the person's to look at, not to be made again). Also when `here`
+ * is really another machine, whose engine this one reaches (through a tunnel).
  */
 async function setUpAlready(
   where: string,
@@ -222,29 +243,31 @@ async function setUpAlready(
   given: string | undefined,
   context: CliContext,
 ): Promise<EngineThere | undefined> {
-  const configName = host.local ? join(context.configDir, "config.toml") : `~/${CONFIG}`;
+  const configName = configNameOn(host, context);
   let text: string | undefined;
   let tokenThere = "";
   if (host.local) {
     text = await readOptional(configName);
+    await refuseClientOf(context);
   } else {
     // The token file first (one line, empty without it), then the config.
-    const read = await host.run(
-      `echo "token=$(cat "$HOME/${TOKEN}" 2>/dev/null | head -n 1)"
-if [ -e "$HOME/${CONFIG}" ]; then echo config=yes; cat "$HOME/${CONFIG}"; else echo config=no; fi
-`,
-      { step: `Reading the engine's config on ${host.name}` },
+    const read = await readThere(
+      host,
+      `echo "token=$(cat "$HOME/${TOKEN}" 2>/dev/null | head -n 1)"\n${READ_CONFIG}`,
     );
-    if (read.code !== 0) {
-      throw new CliError(
-        `can't read the engine's config on ${where} over SSH (${why(read)}), so nothing was changed; make this machine log in to ${where} with a key (for example: ssh-copy-id ${where}), then run board setup again`,
-      );
-    }
-    const [token = "", config = "", ...rest] = read.stdout.split("\n");
+    const [token = "", ...rest] = read.split("\n");
     tokenThere = token.slice("token=".length).trim();
-    if (config === "config=yes") text = rest.join("\n");
+    text = configIn(rest.join("\n"));
   }
-  if (text === undefined) return undefined;
+  if (text === undefined) {
+    // A first engine here needs the port: something may have it already.
+    const bind = given ?? CONFIG_DEFAULTS.bind;
+    if (host.local && isLoopbackBind(bind)) {
+      const problem = await webUrlProblem(`http://${bind}`, host, context);
+      if (problem && !problem.down) throw refusal(problem);
+    }
+    return undefined;
+  }
   const global = configOf(text, configName, host);
   const target = proxyTarget(global, configName, host);
   const bind = global.bind ?? CONFIG_DEFAULTS.bind;
@@ -269,7 +292,51 @@ if [ -e "$HOME/${CONFIG}" ]; then echo config=yes; cat "$HOME/${CONFIG}"; else e
   const problem = await webUrlProblem(url, host, context);
   if (!problem) return { bind, url, runs: true };
   if (problem.down && !fromHere) return { bind, url: target, runs: false };
-  throw new CliError(`${problem.message}. Nothing was changed; ${problem.fix}`);
+  throw refusal(problem);
+}
+
+function refusal(problem: WebUrlProblem): CliError {
+  return new CliError(`${problem.message}. Nothing was changed; ${problem.fix}`);
+}
+
+function isLoopbackBind(bind: string): boolean {
+  return /^(127\.0\.0\.1|localhost):/.test(bind);
+}
+
+/**
+ * Refuses `here` on a machine that is the client of an engine on another one
+ * (`client.toml`, as install or move wrote it) and runs none itself: starting
+ * one, or serving the port its tunnel listens on, would be the wrong machine.
+ */
+async function refuseClientOf(context: CliContext): Promise<void> {
+  const client = await readOptional(join(context.configDir, "client.toml"));
+  const node = client === undefined ? undefined : clientNode(client);
+  if (node === undefined || (await engineRunsHere(context))) return;
+  throw new CliError(
+    `the engine runs on ${node}, not on this machine: ${join(context.configDir, "client.toml")} points at it, and no engine runs here. Nothing was changed; run board setup --engine ${node} --tailscale-serve`,
+  );
+}
+
+/** How messages name the engine's config on `host`; on this machine, its path. */
+function configNameOn(host: Host, context: CliContext): string {
+  return host.local ? join(context.configDir, "config.toml") : `~/${CONFIG}`;
+}
+
+/** Shell lines that print the engine's config, or that there is none; {@link configIn} reads them. */
+const READ_CONFIG = `if [ -e "$HOME/${CONFIG}" ]; then echo config=yes; cat "$HOME/${CONFIG}"; else echo config=no; fi
+`;
+
+function configIn(output: string): string | undefined {
+  const yes = "config=yes\n";
+  return output.startsWith(yes) ? output.slice(yes.length) : undefined;
+}
+
+async function readThere(host: Host, script: string): Promise<string> {
+  const read = await host.run(script, { step: `Reading the engine's config on ${host.name}` });
+  if (read.code === 0) return read.stdout;
+  throw new CliError(
+    `can't read the engine's config on ${host.name} over SSH (${why(read)}), so nothing was changed; make this machine log in to ${host.name} with a key (for example: ssh-copy-id ${host.name}), then run board setup again`,
+  );
 }
 
 /** Where `client.toml` says the engine is, else the default. */
@@ -429,11 +496,11 @@ async function addServe(url: string, host: Host, asker: Asker, context: CliConte
     );
     return;
   }
-  const configPath = join(context.configDir, "config.toml");
+  const configName = configNameOn(host, context);
   const webUrl = await setUpServe({
     host,
-    config: host.local ? shQuote(configPath) : `"$HOME/${CONFIG}"`,
-    configName: host.local ? configPath : `~/${CONFIG}`,
+    config: host.local ? shQuote(configName) : `"$HOME/${CONFIG}"`,
+    configName,
     asker,
   });
   if (webUrl !== undefined) await useWebUrl(webUrl, url, host, asker, context);
@@ -466,10 +533,33 @@ interface WebUrlProblem {
   down: boolean;
 }
 
+/** What is read here of `GET /v1/settings`. */
+interface EngineSettings {
+  /** Of its `config.toml`'s text ({@link settingsVersion}). */
+  version: string | null;
+  settings: { web_url?: string };
+  restart_pending: RestartPending[];
+}
+
+async function engineSettings(
+  url: string,
+  context: CliContext,
+): Promise<EngineSettings | undefined> {
+  try {
+    const response = await askEngine(url, "/v1/settings", context);
+    return response.ok ? ((await response.json()) as EngineSettings) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Why the engine at `url` can't be given a `web_url`; `undefined` when it
- * says that it knows the setting. One from before it (its schema lacks it, or
- * it has no schema at all, 404) would refuse its config at its next start.
+ * Why the engine at `url` can't be given a `web_url`; `undefined` when it is
+ * the engine on `host` and says that it knows the setting. One from before it
+ * (its schema lacks it, or it has no schema at all, 404) would refuse its
+ * config at its next start. What answers can be another machine's engine,
+ * through a tunnel: the one on this machine holds its data folder's lock, and
+ * the one on `host` has read the config that is there.
  */
 async function webUrlProblem(
   url: string,
@@ -483,14 +573,26 @@ async function webUrlProblem(
   try {
     response = await askEngine(url, "/v1/settings/schema", context);
   } catch (error) {
-    // One that takes the connection and never answers is running.
-    const down = (error as Error).name !== "TimeoutError";
+    // One that takes the connection and never answers is running. On this
+    // machine, one that ends it can be a tunnel whose engine is down.
+    const { name, code } = error as Error & { code?: string };
+    const down = host.local ? code === "ECONNREFUSED" : name !== "TimeoutError";
     return {
       message: `${engine} doesn't answer at ${url} (${(error as Error).message})`,
       fix: `start it${host.local ? " (board engine start)" : ", or this machine's tunnel to it"}; ${look}`,
       down,
     };
   }
+  const elsewhere: WebUrlProblem = {
+    message: host.local
+      ? `what answers at ${url} isn't an engine on this machine (none here has read ${configNameOn(host, context)} and holds its data folder); an SSH tunnel probably leads there to the engine's machine`
+      : `the engine that answers at ${url} isn't the one on ${host.name}: it doesn't have the settings of ${configNameOn(host, context)} there`,
+    fix: host.local
+      ? "name that machine: board setup --engine <its SSH host> --tailscale-serve"
+      : `see where this machine's tunnel leads (board doctor), ${again}`,
+    down: false,
+  };
+  if (host.local && !(await engineRunsHere(context))) return elsewhere;
   let known: boolean | undefined;
   if (response.status === 404) known = false;
   else if (response.ok) {
@@ -501,7 +603,13 @@ async function webUrlProblem(
       known = schema.settings.some((s) => s.setting === "web_url");
     }
   }
-  if (known === true) return undefined;
+  if (known === true) {
+    const has = await engineSettings(url, context);
+    const text = host.local
+      ? await readOptional(configNameOn(host, context))
+      : configIn(await readThere(host, READ_CONFIG));
+    return has && has.version === settingsVersion(text) ? undefined : elsewhere;
+  }
   if (known === false) {
     return {
       message: `${engine} is too old for tailscale serve: it is from before web_url, and wouldn't start with it in its config`,
@@ -516,7 +624,23 @@ async function webUrlProblem(
   };
 }
 
-/** Offers to restart an engine that runs without the `web_url` its config has. */
+/** What the engine at `url` makes of `webUrl`; `undefined` when it doesn't say. */
+async function webUrlUse(
+  url: string,
+  webUrl: string,
+  context: CliContext,
+): Promise<"used" | "pending" | "missing" | undefined> {
+  const has = await engineSettings(url, context);
+  if (!has) return undefined;
+  const { web_url } = has.settings;
+  if (web_url === undefined || new URL(web_url).origin !== webUrl) return "missing";
+  return has.restart_pending.some((p) => p.setting === "web_url") ? "pending" : "used";
+}
+
+/**
+ * Offers to restart an engine that runs without the `web_url` its config has,
+ * and says where the board is only once the engine uses it.
+ */
 async function useWebUrl(
   webUrl: string,
   engineAt: string,
@@ -524,10 +648,8 @@ async function useWebUrl(
   asker: Asker,
   context: CliContext,
 ): Promise<void> {
-  const settings = await askEngine(engineAt, "/v1/settings", context)
-    .then((r) => (r.ok ? (r.json() as Promise<{ restart_pending: RestartPending[] }>) : undefined))
-    .catch(() => undefined);
-  if (settings?.restart_pending.some((p) => p.setting === "web_url") ?? true) {
+  let use = await webUrlUse(engineAt, webUrl, context);
+  if (use === "pending" || use === undefined) {
     const byHand = host.local
       ? "restart the engine here: hc kill board-engine, then board engine start"
       : `ssh ${host.name} ${START_SCRIPT}`;
@@ -560,6 +682,26 @@ async function useWebUrl(
       },
     );
     if (restarted === undefined) return;
+    // The start script doesn't wait for an engine that is slow to start.
+    const until = Date.now() + (context.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS);
+    for (;;) {
+      use = await webUrlUse(engineAt, webUrl, context);
+      if (use === "used" || use === "missing" || Date.now() >= until) break;
+      await Bun.sleep(context.startPollMs ?? DEFAULT_START_POLL_MS);
+    }
+  }
+  if (use !== "used") {
+    const state = {
+      missing: `doesn't have web_url = ${webUrl} in its settings, though ${configNameOn(host, context)} on ${host.name} names it`,
+      pending: `still runs without web_url = ${webUrl}`,
+      none: "doesn't say whether it uses web_url",
+    }[use ?? "none"];
+    const byHand = `look at the engine with board doctor and board engine status, then run board setup again with --tailscale-serve`;
+    asker.fail(byHand);
+    asker.say(
+      `Failed: the engine at ${engineAt} ${state}, so signing in at ${webUrl} is refused. To do it by hand:\n    ${byHand}`,
+    );
+    return;
   }
   asker.say(
     `The web board is at ${webUrl} for your tailnet; sign in with the human token (~/.config/herdr-board/token).`,

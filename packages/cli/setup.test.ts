@@ -5,8 +5,20 @@
  * (key, restricted line there, unit here), then `board engine install`.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { readFileSync, writeFileSync } from "node:fs";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
+import { settingsVersion } from "@herdr-board/engine";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
@@ -113,6 +125,7 @@ async function setup(
     progress?: Progress;
     /** Answers a script instead of the machine's shell. */
     script?: (input: string) => ExecResult | undefined;
+    startTimeoutMs?: number;
   } = {},
 ) {
   const out: string[] = [];
@@ -126,7 +139,7 @@ async function setup(
     err: (t) => out.push(`err: ${t}`),
     progress: answers.progress ?? new Progress((t) => out.push(`step: ${t}`)),
     runtime: () => runtime,
-    startTimeoutMs: 5_000,
+    startTimeoutMs: answers.startTimeoutMs ?? 5_000,
     startPollMs: 20,
     platform: "linux",
     exec: async (argv, opts = {}) => {
@@ -1094,6 +1107,204 @@ describe("board setup --tailscale-serve", () => {
       expect(await tailscale.calls()).toEqual([]);
     });
 
+    /** An engine set up here on loopback, without `tailscale serve`. */
+    const engineHere = () =>
+      setup(["--engine", "here", "--reach", "network", "--bind", `127.0.0.1:${port}`]);
+
+    describe("what answers here is another machine's engine, through a tunnel", () => {
+      const FROM_INSTALL = "# Written by board engine install --on homelab (spec §4.5, §12.4).\n";
+      let there: Engine | undefined;
+
+      afterEach(async () => {
+        await there?.stop();
+        there = undefined;
+      });
+
+      /** homelab's real engine; its port here stands for this machine's end of the tunnel. */
+      async function engineOnHomelab(): Promise<void> {
+        const dir = join(node, ".config", "herdr-board");
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, "config.toml"), `# homelab\nbind = "127.0.0.1:${port}"\n`);
+        there = await startEngine({
+          update: false,
+          home: node,
+          configDir: dir,
+          runtime: () => new FakeRuntime(),
+          nodeCheckInterval: 3_600_000,
+          store: { commitInterval: 3_600_000, watchDebounce: 20 },
+        });
+        await mkdir(configDir, { recursive: true });
+        await writeFile(join(configDir, "token"), await read(join(dir, "token")));
+      }
+
+      /** Runs setup and expects it to refuse, with nothing asked, run, started or written. */
+      async function refuses(argv: string[], ...messages: string[]): Promise<void> {
+        const files = async () =>
+          Promise.all(["config.toml", "client.toml"].map((f) => read(join(configDir, f))));
+        const before = await files();
+        const starts = runtime.callsOf("start").length;
+        const t = await setup(argv);
+        for (const message of messages) expect(t.out).toContain(message);
+        expect(t.out).toContain("Nothing was changed");
+        expect(t.out).not.toContain("The web board is at");
+        expect(t.code).toBe(1);
+        expect(t.asked).toEqual([]);
+        expect(await tailscale.calls()).toEqual([]);
+        expect(runtime.callsOf("start")).toHaveLength(starts);
+        expect(await files()).toEqual(before);
+      }
+      const clientToml = (header: string) =>
+        writeFile(join(configDir, "client.toml"), `${header}url = "http://127.0.0.1:${port}"\n`);
+      const oldConfig = () =>
+        writeFile(join(configDir, "config.toml"), `bind = "127.0.0.1:${port}"\n`);
+
+      test("client.toml names homelab: refused, with the command for it, tunnel up or down", async () => {
+        await engineOnHomelab();
+        await oldConfig();
+        await clientToml(FROM_INSTALL);
+        const command = "run board setup --engine homelab --tailscale-serve";
+        // Without --engine, `here` is the default.
+        await refuses(["--tailscale-serve"], "the engine runs on homelab", command);
+        await refuses(["--engine", "here", "--tailscale-serve", "--yes"], command);
+        await there?.stop();
+        there = undefined;
+        await refuses(["--tailscale-serve"], command);
+      });
+
+      test("client.toml made by hand: no engine here holds the data folder", async () => {
+        await engineOnHomelab();
+        await oldConfig();
+        await clientToml("");
+        await refuses(
+          ["--tailscale-serve"],
+          "isn't an engine on this machine",
+          "board setup --engine <its SSH host> --tailscale-serve",
+        );
+      });
+
+      test("no config here yet: refused before one is made", async () => {
+        await engineOnHomelab();
+        await refuses(args, "isn't an engine on this machine");
+        expect(await config()).toBe("");
+      });
+
+      test("an engine runs here too, but on another port than its config now names", async () => {
+        const tunnel = port;
+        port = freePort();
+        await engineHere();
+        port = tunnel;
+        await engineOnHomelab();
+        await oldConfig();
+        await refuses(["--tailscale-serve"], "isn't an engine on this machine");
+      });
+
+      test("a tunnel whose engine is down isn't a stopped engine here", async () => {
+        await mkdir(configDir, { recursive: true });
+        await oldConfig();
+        const tunnel = Bun.listen({
+          hostname: "127.0.0.1",
+          port,
+          socket: { open: (socket) => void socket.end(), data: () => {} },
+        });
+        try {
+          await refuses(["--tailscale-serve"], "doesn't answer at");
+        } finally {
+          tunnel.stop(true);
+        }
+      });
+    });
+
+    test("a setting changed while it asks is kept; a link to the config and its mode stay", async () => {
+      await engineHere();
+      const path = join(configDir, "config.toml");
+      const target = join(home, "dotfiles", "board.toml");
+      await mkdir(join(home, "dotfiles"));
+      await writeFile(target, await config());
+      await chmod(target, 0o640);
+      await rm(path);
+      await symlink("../../dotfiles/board.toml", path);
+      const inode = (await stat(target)).ino;
+      const t = await setup(["--tailscale-serve"], {
+        ask: (q) => {
+          if (q.startsWith("Add it to")) {
+            writeFileSync(target, `${readFileSync(target, "utf8")}commit_interval = "45s"\n`);
+          }
+          return true;
+        },
+      });
+      expect(t.out).not.toContain("Failed");
+      expect(t.code).toBe(0);
+      expect(await config()).toContain('commit_interval = "45s"');
+      expect(await config()).toContain(`web_url = "${WEB}"`);
+      expect((await lstat(path)).isSymbolicLink()).toBe(true);
+      expect((await stat(target)).mode & 0o777).toBe(0o640);
+      // Replaced by a rename, not written in place.
+      expect((await stat(target)).ino).not.toBe(inode);
+      expect(await readdir(join(home, "dotfiles"))).toEqual(["board.toml"]);
+    });
+
+    test("bind or web_url changed while it asks: the config is left as it is", async () => {
+      await engineHere();
+      const path = join(configDir, "config.toml");
+      const changed = `web_url = "${WEB}:8443"\n${await config()}`;
+      const t = await setup(["--tailscale-serve"], {
+        ask: (q) => {
+          if (q.startsWith("Add it to")) writeFileSync(path, changed);
+          return true;
+        },
+      });
+      expect(t.code).toBe(1);
+      expect(t.out).toContain("changed meanwhile; it is left as it is");
+      expect(await config()).toBe(changed);
+    });
+
+    test("a port taken while it asks is left alone", async () => {
+      await engineHere();
+      const t = await setup(["--tailscale-serve"], {
+        ask: (q) => {
+          if (q.startsWith("Run it")) {
+            writeFileSync(join(home, ".tailscale", "serve.json"), other(443));
+          }
+          return true;
+        },
+      });
+      expect(t.code).toBe(1);
+      expect(t.out).toContain("serves something else on port 443 already");
+      expect(await tailscale.changes()).toEqual([]);
+    });
+
+    test("an engine the start script started is restarted with its whole command line", async () => {
+      await engineHere();
+      const program = ["env", "BOARD_X=1", ENGINE_TERMINAL_NAME];
+      const start = runtime.start.bind(runtime);
+      const list = runtime.list.bind(runtime);
+      runtime.list = async (...a) => (await list(...a)).map((t) => ({ ...t, argv: program }));
+      runtime.start = (n, argv, o) => start(n, argv[0] === "env" ? argv.slice(2) : argv, o);
+      const started: string[][] = [];
+      const spied = runtime.start;
+      runtime.start = (n, argv, o) => {
+        started.push(argv);
+        return spied(n, argv, o);
+      };
+      const t = await setup(["--tailscale-serve"]);
+      expect(t.out).not.toContain("Failed");
+      expect(started).toEqual([program]);
+    });
+
+    test("an ignored --reach or --bin is refused, not printed", async () => {
+      await engineHere();
+      for (const reach of ["tailscale", "network"]) {
+        const t = await setup(["--reach", reach, "--tailscale-serve"]);
+        expect(t.code).toBe(2);
+        expect(t.out).toContain(`not --reach ${reach}`);
+        expect(t.out).not.toContain("listening on");
+      }
+      const bin = await setup(["--tailscale-serve", "--bin", "board-engine"]);
+      expect(bin.code).toBe(2);
+      expect(bin.out).toContain("--bin isn't used");
+      expect(await tailscale.calls()).toEqual([]);
+    });
+
     test("without --reach, tunnels ask for it", async () => {
       const t = await setup(["--engine", "here", "--bind", `127.0.0.1:${port}`], {
         prompts: ["tunnel", "yes"],
@@ -1142,6 +1353,8 @@ describe("board setup --tailscale-serve", () => {
           const file = /web_url = "([^"]+)"/.exec(await nodeConfig())?.[1] ?? null;
           if ((await read(join(node, "restarts"))) !== "") running = file;
           return Response.json({
+            version: settingsVersion(await nodeConfig()),
+            settings: file === null ? {} : { web_url: file },
             restart_pending: file === running ? [] : [{ setting: "web_url", running, file }],
           });
         }
@@ -1213,7 +1426,7 @@ describe("board setup --tailscale-serve", () => {
         '# Written by board engine install --on homelab (spec §4.5, §12.4).\nurl = "http://100.64.0.5:7317"\n',
       );
       const before = await files();
-      for (const more of [[], ["--yes"], ["--reach", "tailscale"]]) {
+      for (const more of [[], ["--yes"], ["--reach", "tunnel"]]) {
         const t = await setup([...ARGS, ...more], {
           fetch: engineThere(true, "http://100.64.0.5:7317"),
         });
@@ -1305,6 +1518,47 @@ describe("board setup --tailscale-serve", () => {
       expect(old.out).toContain("update the engine on homelab (board engine update)");
       expect(await files()).toEqual(before);
       expect(await tailscale.calls()).toEqual([]);
+    });
+
+    /** `engineThere`, with other `GET /v1/settings` answers. */
+    const withSettings = (change: (view: Record<string, unknown>) => Record<string, unknown>) =>
+      (async (input: string | URL | Request, init?: RequestInit) => {
+        const response = await engineThere()(input, init);
+        if (!String(input).endsWith("/v1/settings")) return response;
+        return Response.json(change((await response.json()) as Record<string, unknown>));
+      }) as typeof fetch;
+
+    test("a tunnel that leads to another engine than homelab's is refused before any change", async () => {
+      const before = await files();
+      const t = await setup([...ARGS, "--yes"], {
+        fetch: withSettings((view) => ({ ...view, version: settingsVersion("# another\n") })),
+      });
+      expect(t.code).toBe(1);
+      expect(t.out).toContain("isn't the one on homelab");
+      expect(t.out).toContain("Nothing was changed");
+      expect(await files()).toEqual(before);
+      expect(await tailscale.calls()).toEqual([]);
+    });
+
+    test("an engine that doesn't take web_url is never said to have the board", async () => {
+      const missing = await setup(ARGS, {
+        fetch: withSettings((view) => ({ ...view, settings: {}, restart_pending: [] })),
+      });
+      expect(missing.code).toBe(1);
+      expect(missing.out).toContain(`doesn't have web_url = ${WEB} in its settings`);
+      expect(missing.out).not.toContain("The web board is at");
+      expect(missing.asked.join()).not.toContain("Restart");
+
+      // Restarted, and still without it.
+      const pending = [{ setting: "web_url", running: null, file: WEB }];
+      const still = await setup(ARGS, {
+        fetch: withSettings((view) => ({ ...view, restart_pending: pending })),
+        startTimeoutMs: 100,
+      });
+      expect(still.code).toBe(1);
+      expect(still.asked.join()).toContain("Restart");
+      expect(still.out).toContain(`still runs without web_url = ${WEB}`);
+      expect(still.out).not.toContain("The web board is at");
     });
 
     test("an engine this machine doesn't reach leaves it to do", async () => {

@@ -69,8 +69,8 @@ move    Moves the engine and its data folder from this machine to an
 update  Installs the newest engine release now; --check only says what
         the engine would do (board engine update --help).`;
 
-const DEFAULT_START_TIMEOUT_MS = 20_000;
-const DEFAULT_START_POLL_MS = 250;
+export const DEFAULT_START_TIMEOUT_MS = 20_000;
+export const DEFAULT_START_POLL_MS = 250;
 
 export async function initCommand(argv: readonly string[], context: CliContext): Promise<number> {
   const args = parseArgs(argv, { "data-dir": "path" });
@@ -144,7 +144,12 @@ async function engineTerminals(runtime: NodeRuntime): Promise<TerminalInfo[]> {
   return [...terminals].sort((a, b) => b.createdMs - a.createdMs);
 }
 
-async function engineStart(args: ParsedArgs, context: CliContext): Promise<number> {
+/** `argv` is the whole command line of an engine to start again, instead of `--bin`. */
+async function engineStart(
+  args: ParsedArgs,
+  context: CliContext,
+  argv?: string[],
+): Promise<number> {
   positionals(args, [], ENGINE_USAGE);
   const global = await loadGlobalConfig(context.configDir);
   // What the engine would refuse at start-up is refused here, before a
@@ -191,7 +196,7 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
         ? resolve(context.cwd, expandHome(given, context.home))
         : given;
   const terminal = await runtime
-    .start("self", [bin], {
+    .start("self", argv ?? [bin], {
       name: ENGINE_TERMINAL_NAME,
       labels: { [ENGINE_LABEL]: "1" },
       cwd: context.home,
@@ -223,8 +228,9 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
 /**
  * Restarts the engine on this machine, for a setting it reads at its start:
  * hangs its terminal up, waits until it has let go of the data folder (it
- * commits what is pending first), and starts the same program again. Agent
- * runs are other terminals and go on.
+ * commits what is pending first), and starts the same command line again (the
+ * start script's sets a variable with `env` first). Agent runs are other
+ * terminals and go on.
  */
 export async function restartEngineHere(context: CliContext): Promise<void> {
   const global = await loadGlobalConfig(context.configDir);
@@ -246,8 +252,8 @@ export async function restartEngineHere(context: CliContext): Promise<void> {
     if (Date.now() >= until) throw new CliError("the engine was told to stop, but still runs");
     await Bun.sleep(context.startPollMs ?? DEFAULT_START_POLL_MS);
   }
-  const bin = live[0]?.argv[0];
-  await engineStart(parseArgs(bin ? ["--bin", bin] : [], { bin: "path" }), context);
+  const argv = live[0]?.argv ?? [];
+  await engineStart(parseArgs([], { bin: "path" }), context, argv.length > 0 ? argv : undefined);
 }
 
 /**
@@ -286,6 +292,15 @@ function dataDirOf(
   context: CliContext,
 ): string {
   return expandHome(global.data_dir ?? CONFIG_DEFAULTS.data_dir, context.home);
+}
+
+/**
+ * Whether an engine runs on this machine: one holds the lock of the data
+ * folder its config names. An engine that only answers here, through a tunnel,
+ * doesn't.
+ */
+export async function engineRunsHere(context: CliContext): Promise<boolean> {
+  return lockedHere(dataDirOf(await loadGlobalConfig(context.configDir), context));
 }
 
 /** Whether an engine on this machine certainly holds the data folder's lock; a lock that can't be tried doesn't count. */

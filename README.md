@@ -117,8 +117,10 @@ It needs Tailscale signed in on the engine's machine, and MagicDNS and HTTPS
 certificates turned on for the tailnet (the DNS page of Tailscale's admin
 console). An engine on another address, or one too old for `web_url` (update
 it with `board engine update`), is refused before anything changes; one on
-another machine must be running. If your user there may not change Tailscale's
-settings, run `sudo tailscale set --operator=$USER` there once. A port that
+another machine must be running. `--engine here` (the default) is for the
+engine's own machine: on a computer that only reaches the engine through a
+tunnel it is refused, so name the engine's machine. If your user there may
+not change Tailscale's settings, run `sudo tailscale set --operator=$USER` there once. A port that
 already serves something else is left alone; to use another one, put `web_url
 = "https://<machine>.<tailnet>.ts.net:8443"` at the top of the engine's
 `config.toml` and run the command again.

@@ -1714,19 +1714,31 @@ the tailnet with `tailscale serve` (`--tailscale-serve`, below).
   engine on another address, or one that serves HTTPS itself, is refused). It
   can be added to an engine that is set up already: its address comes from its
   own config, whatever its port on `127.0.0.1` (a different `--bind` is
-  refused), and when this computer reaches it (`client.toml` names that
+  refused, as are a `--reach` other than `tunnel`, and `--bin` for an engine
+  that runs), and when this computer reaches it (`client.toml` names that
   machine, or the engine there has this computer's token), its install, this
   computer's tunnel, the key's line in `authorized_keys` and `client.toml`
   stay as they are. Before anything is asked or changed it refuses, and exits
   with 1: an engine whose config has another address or HTTPS, one that
-  answers but is too old (below), and one on another machine that this
-  computer is set up for but that doesn't answer. An engine here that isn't
-  running is started first. On the engine's machine it asks Tailscale for its
+  answers but is too old (below), one on another machine that this
+  computer is set up for but that doesn't answer, and an engine that answers
+  but isn't the one on the machine named: with `--engine here` (the default),
+  this computer's port can be its tunnel to the engine's machine. An engine
+  is this computer's only when one here holds the data folder's lock (§5.6),
+  and on any machine it must have read the `config.toml` that is there
+  (`version` in `GET /v1/settings`). `here` is also refused, tunnel up or
+  not, when no engine runs here and `client.toml` names the machine it was
+  installed on; the message gives the command with `--engine <that machine>`. An
+  engine here that isn't running is started first. On the engine's machine it asks Tailscale for its
   state and its name, and what it serves; then, each shown and made only with
   a yes, it runs `tailscale serve --bg --https=443 http://127.0.0.1:<port>`,
   adds `web_url` (§13.2) with that name to the engine's config, and restarts
-  the engine if it runs without it. Running it again changes nothing. A
-  `web_url` with that name and another port, set by hand, is kept, and its
+  the engine if it runs without it. It says where the web board is only once
+  the engine's settings have that `web_url` in use, and otherwise fails. The
+  port and the config are read again after each question: a port in use by
+  then is left alone, a setting changed meanwhile is kept, and the config is
+  replaced in one step, keeping its permissions and a symbolic link to it.
+  Running it again changes nothing. A `web_url` with that name and another port, set by hand, is kept, and its
   port is the one served. It stops, changing nothing, saying why and what to
   do, and exits with 1 (the rest of the setup goes on) when Tailscale is
   missing, doesn't answer or isn't signed in; when HTTPS certificates are off
@@ -1969,7 +1981,8 @@ ready is a problem. It changes nothing.
 For `web_url` it sends a sign-in without a token to that address and to the
 engine, and compares the engine ids in the answers (`Board-Engine-Id`,
 §13.2), so nothing that answers there is sent the token. An address that
-doesn't answer is a problem when the engine is on this computer, and a
+doesn't answer is a problem when the engine runs on this computer (it holds
+the data folder's lock here), and a
 warning otherwise, since this computer may not be on the tailnet. One that
 leads to something else, to another engine or to none (502), or from which
 the engine refuses sign-ins (it hasn't restarted with `web_url` yet, or the
