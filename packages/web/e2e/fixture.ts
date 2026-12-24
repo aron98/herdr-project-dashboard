@@ -5,6 +5,9 @@
  */
 export const E2E_PORT = Number(process.env.WEB_E2E_PORT ?? "7399");
 
+/** How many ports in a row one e2e server takes, its engine's first (`serve.ts`). */
+export const SERVER_PORTS = 4;
+
 /** The fixture's port for an engine on `port`. */
 export function fixturePort(port: number): number {
   return port + 1;
