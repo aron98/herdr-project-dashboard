@@ -316,7 +316,7 @@ export function permissionsText(
     "",
     `Nothing more: no network beyond the model provider, the board${hosts}, no writing outside this worktree${folders}${push ? ". You may push the ticket's branch yourself, over SSH only." : ", and no pushing."}`,
     "",
-    "In the clone's git folder only commits on the ticket's branch work: `git config`, `git gc`, a tag or another branch may fail.",
+    "In the clone's git folder only commits on the ticket's branch work: `git config`, `git gc`, a tag or another branch may fail. A commit that works may also print `error: Unable to create '…/packed-refs.lock'`: that is harmless.",
   );
   const others = requestable.filter((set) => !granted.some((g) => g.name === set.name));
   if (others.length > 0) {

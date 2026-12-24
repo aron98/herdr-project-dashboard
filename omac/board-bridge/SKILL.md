@@ -80,9 +80,13 @@ curl -sS -X POST -H "X-Omac-Facade-Token: $OMAC_FACADE_TOKEN" \
 
 ```sh
 cd omac/board-bridge && install/install.sh   # builds bin/board-bridge with Bun
-# copy the folder to a skills root such as ~/.agents/skills/board-bridge, then
+# copy the folder to the harness's own skills folder, ~/.claude/skills/board-bridge
+# or ~/.config/opencode/skills/board-bridge, then
 omac register board-bridge
 ```
+
+Not to `~/.agents/skills`: OpenCode 2.1 and newer loads no skills from there
+in a run's sandbox, which opens this skill's folder but not `~/.agents`.
 
 The board engine starts sandboxed runs with `omac-herdr start` and puts
 `BOARD_URL`, `BOARD_RUN` and a one-time `BOARD_BRIDGE_CODE` in the run's

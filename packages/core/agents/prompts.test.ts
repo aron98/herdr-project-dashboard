@@ -360,6 +360,8 @@ describe("permissionsText and elevationText (§7.12, §12.3)", () => {
     expect(text).toContain("- `registries`: Packages; network: npm.example");
     expect(text).toContain("the board and the hosts above");
     expect(text).toContain("and no pushing.");
+    // Git prints it for every commit in the sandbox (§7.12).
+    expect(text).toContain("packed-refs.lock'`: that is harmless");
     expect(text).toContain("- `mail`\n");
     expect(text).toContain('board permissions request <set> --reason "<why>"');
   });
