@@ -2,3 +2,4 @@
 
 export * from "./limits.ts";
 export * from "./router.ts";
+export * from "./views.ts";

@@ -61,7 +61,8 @@ export function updateText(update: NonNullable<Health["update"]>, now: Date): st
   const { available, last } = update;
   const channel = `channel ${update.channel}`;
   if (update.state === "switching") return `Switching to a new version (${channel})`;
-  if (available !== null && update.failed.includes(available)) {
+  // An engine that can't switch never tried: an old mark says nothing here.
+  if (available !== null && update.can_switch && update.failed.includes(available)) {
     return `The update to ${available} failed (${channel})`;
   }
   if (available !== null && update.state === "blocked") {
@@ -92,6 +93,9 @@ export function healthView(health: Health, now: Date): HealthView {
       return `${file.path}${where ? ` (${where})` : ""}: ${file.message}`;
     }),
     ...health.problems.unreachable_nodes.map((node) => `Node ${node.node}: ${node.message}`),
+    ...(health.problems.stopped_parts ?? []).map(
+      ({ part, message }) => `The engine's ${part} didn't start (it keeps trying): ${message}`,
+    ),
   ];
   const count = problems.length;
   return {

@@ -106,7 +106,7 @@ describe("a restart of an elevated run", () => {
     expect(again).toEqual(["mail"]);
     expect(asksFirst("restart", again)).toBe(true);
     expect(asksFirst("restart", [])).toBe(false);
-    expect(runActionQuestion("restart", "DASH-1", again).text).toContain("mail");
+    expect(runActionQuestion("restart", "DASH-1", true, again).text).toContain("mail");
   });
 
   test("a run's line names its sets, how each came and that they aren't enforced", () => {

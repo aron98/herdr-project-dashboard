@@ -1054,3 +1054,102 @@ describe("permission sets (§7.12, §12.5)", () => {
     expect(refused.error.code).toBe("run_token_refused");
   });
 });
+
+describe("the account pool (§7.11, §12.5)", () => {
+  const account = { provider: "anthropic", kind: "subscription", harness: "claude" };
+  const tier = { anthropic: { model: "claude-sonnet-5-5" } };
+  const mark = (name: string) => ({
+    account: name,
+    until: "2999-01-01T00:00:00.000Z",
+    reason: "session" as const,
+    at: "2026-12-18T12:00:00.000Z",
+  });
+
+  test("accounts, [pool] and [tiers] are edited; a removed account's mark goes, others' stay", async () => {
+    await start();
+    let { version } = await get<GlobalSettingsWrite>("/v1/settings");
+    const added = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: {
+        accounts: {
+          company: { ...account, env: { CLAUDE_CONFIG_DIR: "~/.claude-company", OTHER: "1" } },
+          personal: account,
+        },
+        pool: { order: ["company", "personal"] },
+        tiers: { light: tier, standard: tier, strong: tier },
+      },
+      version,
+    });
+    version = added.version;
+    expect(store?.global?.pool?.order).toEqual(["company", "personal"]);
+    expect(added.changes.map((c) => c.takes_effect)).not.toContain("restart");
+
+    const now = new Date("2026-12-18T12:00:00Z");
+    await store?.accounts.mark(mark("company"), now);
+    await store?.accounts.mark(mark("personal"), now);
+
+    // One variable of env goes, the other stays.
+    ({ version } = await patch<GlobalSettingsWrite>("/v1/settings", {
+      patch: { accounts: { company: { env: { OTHER: null } } } },
+      version,
+    }));
+    expect(store?.global?.accounts?.company?.env).toEqual({
+      CLAUDE_CONFIG_DIR: "~/.claude-company",
+    });
+    expect(store?.accounts.marks(now).map((m) => m.account)).toEqual(["company", "personal"]);
+
+    await patch("/v1/settings", {
+      patch: { accounts: { personal: null }, pool: { order: ["company"] } },
+      version,
+    });
+    expect(store?.accounts.marks(now).map((m) => m.account)).toEqual(["company"]);
+  });
+
+  test("the mark of an account removed while the engine was stopped goes at the start; a held start leaves it until `writeCopy`", async () => {
+    await start();
+    if (!store) throw new Error("no store");
+    const now = new Date("2026-12-18T12:00:00Z");
+    const marks = () => store?.accounts.marks(now).map((m) => m.account);
+    const running = store.global ?? {};
+    const reopen = async (holdCopy: boolean) => {
+      await settings?.close();
+      if (!store) throw new Error("no store");
+      await store.accounts.mark(mark("gone"), now);
+      const topology = Topology.fromConfig(running);
+      settings = await GlobalSettings.open({
+        configDir,
+        store,
+        topology,
+        running,
+        watch: false,
+        holdCopy,
+      });
+    };
+
+    await reopen(false);
+    expect(marks()).toEqual([]);
+
+    await reopen(true);
+    expect(marks()).toEqual(["gone"]);
+    await settings?.writeCopy();
+    expect(marks()).toEqual([]);
+  });
+
+  test("an order that leaves an account out is refused on its field", async () => {
+    await start();
+    const { version } = await get<GlobalSettingsWrite>("/v1/settings");
+    const refused = await patch<{ error: { details: { problems: { field: string }[] } } }>(
+      "/v1/settings",
+      {
+        patch: {
+          accounts: { company: account, personal: account },
+          pool: { order: ["company"] },
+          tiers: { light: tier, standard: tier, strong: tier },
+        },
+        version,
+      },
+      400,
+    );
+    expect(JSON.stringify(refused)).toContain("pool.order");
+    expect(await configText()).toBe(CONFIG);
+  });
+});

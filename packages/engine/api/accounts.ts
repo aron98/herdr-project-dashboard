@@ -7,6 +7,8 @@
 import {
   type Account,
   type AccountMarkRecord,
+  type AccountsView,
+  type AccountView,
   accountFamily,
   accountPool,
   DEFAULT_ACCOUNT_LIMITS,
@@ -16,28 +18,6 @@ import type { Store } from "../store/store.ts";
 import { ApiError, json } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
-
-/** One account as the API shows it: no `env` values (§7.11). */
-export interface AccountView {
-  name: string;
-  provider: string;
-  kind: Account["kind"];
-  harness: Account["harness"];
-  family: string;
-  models: string[] | null;
-  limits: string[];
-  use_extra_usage: boolean;
-  /** Its usage-limit mark, while it holds; `null` when the account is available. */
-  mark: Omit<AccountMarkRecord, "account"> | null;
-  /** The ids of its runs under way. */
-  running: string[];
-}
-
-export interface AccountsView {
-  accounts: AccountView[];
-  /** What is wrong with `runtime/accounts.json`, if anything (§7.11). */
-  problem: string | null;
-}
 
 /** The account pool in order, with marks and running runs (§13.3). */
 export function accountsView(store: Store, now: Date): AccountsView {

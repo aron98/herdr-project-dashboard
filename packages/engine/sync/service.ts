@@ -237,6 +237,7 @@ export class SyncService {
    * by a settings `PATCH` or a hand edit (§12.5).
    */
   async start(): Promise<void> {
+    this.stopped = false;
     this.unsubscribe ??= this.options.store.changes.subscribe((change) => {
       if (change.kind === "project" && "project" in change) {
         const slug = String(change.project);

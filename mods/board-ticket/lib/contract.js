@@ -442,7 +442,7 @@
  * @property {DateTime} started_at
  * @property {"unknown" | "checked"} node_reachability
  * @property {DateTime | null} nodes_checked_at
- * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode>; forges?: Array<ForgeProblem> }} problems
+ * @property {{ invalid_files: Array<InvalidFile>; unreachable_nodes: Array<UnreachableNode>; forges?: Array<ForgeProblem>; stopped_parts?: Array<StoppedPart> }} problems
  * @property {Array<RestartPending>} [restart_pending]
  */
 
@@ -853,6 +853,7 @@
  * @property {string} [handoff_refused]
  * @property {"" | string} [expected_head]
  * @property {true} [diverged]
+ * @property {number} [bridge_contract]
  * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at
@@ -987,6 +988,12 @@
  * @typedef {object} StateEntry
  * @property {Id} status
  * @property {DateTime} at
+ */
+
+/**
+ * @typedef {object} StoppedPart
+ * @property {string} part
+ * @property {string} message
  */
 
 /**
@@ -1160,6 +1167,7 @@
  * @property {"stable" | "off"} channel
  * @property {boolean} can_switch
  * @property {"idle" | "checking" | "downloading" | "ready" | "blocked" | "switching"} state
+ * @property {boolean} [changes_held]
  * @property {string | null} available
  * @property {string | null} previous
  * @property {Array<string>} failed
@@ -1195,6 +1203,7 @@ function deepFreeze(value) {
 
 export const ACCEPTANCE_CRITERIA_HEADING = "## Acceptance criteria";
 export const ACCOUNTS_EXHAUSTED_ITEM = "accounts_exhausted";
+export const ACCOUNTS_PATH = "/v1/accounts";
 export const ACCOUNTS_SUBJECT = "accounts";
 export const ACCOUNT_KINDS = deepFreeze([
   "subscription",
@@ -2112,6 +2121,19 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "review.model_family",
+    "file": "both",
+    "type": "enum",
+    "values": [
+      "any",
+      "different"
+    ],
+    "default": "any",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "agents.<name>",
     "file": "both",
     "type": "profile",
@@ -2252,6 +2274,160 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "nodes.<name>.git_author",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "accounts.<name>",
+    "file": "global",
+    "type": "account",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "accounts.<name>.provider",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "accounts.<name>.kind",
+    "file": "global",
+    "type": "enum",
+    "values": [
+      "subscription",
+      "api"
+    ],
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "accounts.<name>.harness",
+    "file": "global",
+    "type": "enum",
+    "values": [
+      "claude",
+      "opencode"
+    ],
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "accounts.<name>.family",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "accounts.<name>.models",
+    "file": "global",
+    "type": "string[]",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "accounts.<name>.limits",
+    "file": "global",
+    "type": "string[]",
+    "default": [
+      "5h"
+    ],
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "accounts.<name>.use_extra_usage",
+    "file": "global",
+    "type": "boolean",
+    "default": false,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "accounts.<name>.env",
+    "file": "global",
+    "type": "env",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "pool.order",
+    "file": "global",
+    "type": "string[]",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "tiers.light.<name>.model",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "tiers.light.<name>.effort",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "tiers.standard.<name>.model",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "tiers.standard.<name>.effort",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "tiers.strong.<name>.model",
+    "file": "global",
+    "type": "string",
+    "default": null,
+    "takes_effect": "new_runs",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "tiers.strong.<name>.effort",
     "file": "global",
     "type": "string",
     "default": null,

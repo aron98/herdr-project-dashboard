@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Pulse, PulseRow, UpdateHealth } from "@herdr-board/core";
 import type { ClientState } from "../shared/board-client.js";
 import {
+  accountsAffects,
   BADGE_UNKNOWN,
   BOARD_MOD,
   badgeText,
@@ -11,6 +12,7 @@ import {
   formatNextRun,
   INBOX_MOD,
   inboxOverlay,
+  openAccountsCommand,
   openBoardCommand,
   rowView,
   rowViews,
@@ -166,6 +168,11 @@ test("the Inbox row names the engine's update state (§4.6)", () => {
   expect(note(undefined)).toBeNull();
   expect(note({})).toBeNull();
   expect(note({ available: "0.14.0" })).toBe("Update 0.14.0 available");
+  expect(note({ available: "0.14.0", state: "switching" })).toBe("Engine updating…");
+  // An engine that can't switch never tried: old marks say nothing.
+  const old = { can_switch: false, failed: ["0.14.0"] };
+  expect(note({ ...old, available: "0.14.0" })).toBe("Update 0.14.0 available");
+  expect(note({ ...old, last: last("rolled_back", 1) })).toBeNull();
   expect(note({ available: "0.14.0", state: "blocked" })).toBe(
     "Update 0.14.0 waits for workers' board",
   );
@@ -183,6 +190,18 @@ test("edgeSide mirrors rows on the right edge (spike S5)", () => {
   expect(edgeSide({ edge: "left", vertical: true })).toBe("left");
   expect(edgeSide({ edge: "top", vertical: false })).toBe("none");
   expect(edgeSide(null)).toBe("right");
+});
+
+test("the Accounts row opens the settings' Accounts page and follows marks and settings (§3.1)", () => {
+  expect(openAccountsCommand()).toEqual({
+    name: "tab.new",
+    args: { mod: "board-settings", props: { page: "accounts" } },
+  });
+  const kinds = ["accounts", "settings", "ticket", "inbox"] as const;
+  expect(kinds.filter((kind) => accountsAffects({ kind } as never))).toEqual([
+    "accounts",
+    "settings",
+  ]);
 });
 
 test("clicks open the project's board, or the inbox", () => {

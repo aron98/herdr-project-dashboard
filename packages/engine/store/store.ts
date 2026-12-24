@@ -962,14 +962,15 @@ export class Store {
    * whether the run exists or still holds a code (§13.2). A code works once,
    * also when two exchanges race. `check` runs once the code is found good
    * and unexpired, and before it is spent; whatever it throws refuses the exchange and
-   * leaves the code as it was (the sidecar's contract, §4.6).
+   * leaves the code as it was. What it returns is the sidecar's contract
+   * (§4.6), which is kept on the run.
    */
   async exchangeBridgeCode(
     id: string,
     code: string,
     now: Date,
     token: string,
-    check?: () => void,
+    check?: () => number | undefined,
   ): Promise<Run> {
     this.check();
     return this.serial(async () => {
@@ -991,12 +992,21 @@ export class Store {
         await this.putRun(run, undefined);
         throw new BridgeCodeRefusedError();
       }
-      check?.();
+      const contract = check?.();
       // Spent from here on, whatever comes next.
       this.bridgeCodes.delete(id);
-      await this.putRun(run, token);
-      return run;
+      const connected = contract === undefined ? run : { ...run, bridge_contract: contract };
+      await this.putRun(connected, token);
+      return connected;
     });
+  }
+
+  /** Whether an omac run still has a bridge code to spend: its sidecar is starting (§7.9). */
+  awaitsBridge(now: Date): boolean {
+    for (const code of this.bridgeCodes.values()) {
+      if (now.getTime() <= Date.parse(code.expiresAt)) return true;
+    }
+    return false;
   }
 
   /**

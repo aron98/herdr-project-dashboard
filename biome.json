@@ -12,6 +12,7 @@
       "!**/*.md",
       "!.github/rulesets",
       "!mods/**/contract.js",
+      "!mods/**/lib/account-views.*",
       "!mods/**/lib/run-actions.*",
       "!mods/**/lib/ticket-dialog.*",
       "!mods/**/lib/workflow-editor.*"

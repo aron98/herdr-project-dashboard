@@ -25,6 +25,8 @@ export interface RunActionsProps {
   run: string;
   /** The ticket's key, or what names a planning run. */
   subject: string;
+  /** Whether the run has a ticket; a planning run has none. */
+  hasTicket: boolean;
   actions: readonly RunAction[];
   /** The permission sets a restart approves again; it then asks first (§7.12). */
   restartSets?: readonly string[] | undefined;
@@ -39,6 +41,7 @@ export interface RunActionsProps {
 export function RunActions({
   run,
   subject,
+  hasTicket,
   actions,
   restartSets = [],
   onMessage,
@@ -76,7 +79,7 @@ export function RunActions({
   };
 
   if (asking !== null) {
-    const question = runActionQuestion(asking, subject, restartSets);
+    const question = runActionQuestion(asking, subject, hasTicket, restartSets);
     return (
       <div class="run-actions">
         <Confirm

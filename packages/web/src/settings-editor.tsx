@@ -485,13 +485,15 @@ function TextInput({
     setText(next);
     onChange(inputValue(type, next));
   };
-  if (type.endsWith("[]")) {
+  if (type.endsWith("[]") || type === "env") {
     return (
       <textarea
         id={id}
         rows={Math.max(2, text.split("\n").length)}
         value={text}
-        placeholder={placeholder.replaceAll(", ", "\n")}
+        placeholder={
+          type === "env" ? "NAME=value, one per line" : placeholder.replaceAll(", ", "\n")
+        }
         onInput={(event) => update(event.currentTarget.value)}
       />
     );

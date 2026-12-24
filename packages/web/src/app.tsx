@@ -477,6 +477,7 @@ function Board({
                 error={overview.error}
                 project={route.project}
                 now={now}
+                revision={revision}
                 reload={overview.reload}
                 onSessionEnded={onSessionEnded}
               />

@@ -44,6 +44,30 @@ describe("the web board's notices and the mods' toasts agree", () => {
     }
   });
 
+  test("on when the pool's accounts are back: today, this week, later (§7.11)", () => {
+    const hour = 60 * 60_000;
+    for (const ahead of [0, 1, 30, 72, 24 * 5, 24 * 20]) {
+      const until = new Date(Date.now() + ahead * hour).toISOString();
+      const wait = { project: "dash", run_kind: "implement", handoff: false, until } as const;
+      const item: InboxEntry = {
+        id: "accounts_exhausted",
+        kind: "accounts_exhausted",
+        project: null,
+        ticket: null,
+        title: null,
+        rank: 1,
+        since: BASE.since,
+        // As the engine words it (`packages/core/inbox`).
+        reason: `1 run waits for an account until ${until}`,
+        until,
+        waiting: [{ ...wait, ticket: "DASH-1", title: "One", run: null, since: BASE.since }],
+      };
+      const notice = noticeFor(item);
+      expect(notice.title).not.toContain(until);
+      expect(notice.title).toBe(mod.toastFor(item as Parameters<typeof mod.toastFor>[0]).title);
+    }
+  });
+
   test("on the ticket tab an item opens on", () => {
     for (const kind of INBOX_KINDS) expect(ticketTab(kind)).toBe(mod.ticketTab(kind));
   });

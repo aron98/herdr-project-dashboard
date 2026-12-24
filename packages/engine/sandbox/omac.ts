@@ -64,6 +64,25 @@ export function runCommand(
 }
 
 /**
+ * Looks for the `board-bridge` registered with omac and the contract it
+ * speaks: `board_bridge=yes|no`, and its `--version` line. Part of
+ * {@link OMAC_SCRIPT}, and on its own of the check of nodes where no omac
+ * profile runs: an update waits for every installed bridge (§4.6).
+ */
+export const BRIDGE_SCRIPT = `store="\${XDG_CONFIG_HOME:-$HOME/.config}/omac/skills-v2/board-bridge"
+found=no
+bv=""
+for b in "$store"/*/bin/board-bridge; do
+  if [ -x "$b" ]; then
+    found=yes
+    bv=$("$b" --version 2>/dev/null </dev/null | head -n 1)
+  fi
+done
+printf 'board_bridge=%s\\n' "$found"
+if [ "$found" = yes ]; then printf 'board_bridge_version=%s\\n' "$bv"; fi
+`;
+
+/**
  * Looks for what omac runs need, with the environment herdr-core runs
  * programs with there, and prints one `key=value` line per finding:
  *
@@ -97,18 +116,18 @@ export const OMAC_SCRIPT = `if o=$(command -v ${OMAC_HERDR} 2>/dev/null); then
 else
   echo omac_herdr=missing
 fi
-store="\${XDG_CONFIG_HOME:-$HOME/.config}/omac/skills-v2/board-bridge"
-found=no
-bv=""
-for b in "$store"/*/bin/board-bridge; do
-  if [ -x "$b" ]; then
-    found=yes
-    bv=$("$b" --version 2>/dev/null </dev/null | head -n 1)
-  fi
-done
-printf 'board_bridge=%s\\n' "$found"
-if [ "$found" = yes ]; then printf 'board_bridge_version=%s\\n' "$bv"; fi
-`;
+${BRIDGE_SCRIPT}`;
+
+/** A bridge's `--version` line; one from before the contract prints none and speaks 1 (§4.6). */
+function parseBridgeVersion(line: string): { version: string; contract: number } {
+  return parseVersionLine(line) ?? { version: "", contract: 1 };
+}
+
+/** The contract of the `board-bridge` a check found; `null` when none is installed. */
+export function bridgeContract(facts: ReadonlyMap<string, string>): number | null {
+  if (facts.get("board_bridge") !== "yes") return null;
+  return parseBridgeVersion(facts.get("board_bridge_version") ?? "").contract;
+}
 
 /** What the omac check found on a node. */
 export interface OmacFacts {
@@ -149,9 +168,8 @@ export function omacFacts(
       `the board-bridge omac skill isn't installed on ${node}; build it there with omac/board-bridge/install/install.sh and run omac register board-bridge (§7.9)`,
     );
   } else {
-    // A bridge from before the contract prints no version: it speaks 1 (§4.6).
     const line = facts.get("board_bridge_version") ?? "";
-    const bridge = parseVersionLine(line) ?? { version: "", contract: 1, min_contract: 1 };
+    const bridge = parseBridgeVersion(line);
     const skew = contractSkew(bridge.contract, engine);
     if (skew !== undefined) {
       const named = /\scontract\s/.test(` ${line} `) ? ` ${bridge.version}` : "";

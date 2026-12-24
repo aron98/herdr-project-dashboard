@@ -189,11 +189,11 @@ test("a refusal after a try that couldn't connect doesn't say the code may be sp
   await expect(refusal).rejects.not.toThrow(/may have spent/);
 });
 
-test("a refusal after an aborted try says the code may be spent", async () => {
+test("a refusal after a try whose connection broke says the code may be spent", async () => {
   let n = 0;
   const abortedFirst = (async () => {
     n++;
-    if (n === 1) throw new DOMException("The operation was aborted.", "AbortError");
+    if (n === 1) throw Object.assign(new TypeError("reset"), { code: "ECONNRESET" });
     return Response.json({ error: { message: "spent" } }, { status: 403 });
   }) as unknown as typeof fetch;
   await expect(
@@ -337,6 +337,22 @@ test("an engine that can't be reached is a 502", async () => {
   }) as unknown as typeof fetch;
   const response = await bridge(down).handle(request("GET", "/v1/tickets/DASH-42"));
   expect(response.status).toBe(502);
+});
+
+test("a change that got no answer is told apart from one the engine never took", async () => {
+  const code = async (method: string, path: string, error: string) => {
+    const failing = (async () => {
+      throw Object.assign(new TypeError(error), { code: error });
+    }) as unknown as typeof fetch;
+    const body = method === "POST" ? { summary: "x" } : undefined;
+    const response = await bridge(failing).handle(request(method, path, body));
+    expect(response.status).toBe(502);
+    return ((await response.json()) as { error: { code: string } }).error.code;
+  };
+  const submit = "/v1/tickets/DASH-42/submit";
+  expect(await code("POST", submit, "ECONNRESET")).toBe("engine_no_answer");
+  expect(await code("POST", submit, "ECONNREFUSED")).toBe("engine_unreachable");
+  expect(await code("GET", "/v1/tickets/DASH-42", "ECONNRESET")).toBe("engine_unreachable");
 });
 
 // End to end: a real sidecar on 127.0.0.1, a stand-in engine, and the
@@ -495,4 +511,29 @@ test("end to end: a refused code still starts the sidecar, which says why", asyn
   });
   expect(code).toBe(1);
   expect(err.join("\n")).toContain("refused the bridge code (403: spent) (bridge_unavailable)");
+});
+
+test("exchangeCode waits out an engine update: the refusal didn't spend the code (§4.6)", async () => {
+  let calls = 0;
+  const updating = () => refused.clone() as Response;
+  const refused = Response.json({ error: { code: "updating", message: "" } }, { status: 503 });
+  const answers: (Response | Error)[] = [
+    updating(),
+    // Gone for longer than the usual tries.
+    ...Array.from({ length: 5 }, () => new TypeError("connection refused")),
+    updating(),
+    Response.json({ token: TOKEN }),
+  ];
+  const fetcher = (async () => {
+    const answer = answers[calls++];
+    if (answer instanceof Response) return answer;
+    throw answer;
+  }) as unknown as typeof fetch;
+  const options = { fetch: fetcher, delayMs: 0, updating: { retryMs: 1000, pollMs: 1 } };
+  expect(await exchangeCode(ENGINE, "r_1", "c", options)).toBe(TOKEN);
+  expect(calls).toBe(8);
+  const always = (async () => updating()) as unknown as typeof fetch;
+  await expect(
+    exchangeCode(ENGINE, "r_1", "c", { fetch: always, updating: { retryMs: 10, pollMs: 1 } }),
+  ).rejects.toThrow("503");
 });
