@@ -54,7 +54,7 @@ function scripted(node: Node): FakeRuntime {
   return new FakeRuntime({ topology }).onExec((_name, argv) => {
     const line = argv.join(" ");
     if (node.fail && line.includes(node.fail.argv)) return node.fail.result;
-    if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: HOME };
+    if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: HOME };
     if (argv[0] === "test") return { code: node.cloned ? 0 : 1 };
     if (line.includes("worktree list")) return { stdout: node.worktrees };
     if (line.includes("rev-parse --verify")) return { code: node.branch ? 0 : 1 };
@@ -319,7 +319,7 @@ describe("prepareReviewCheckout (§8.2) with the fake runtime", () => {
   test("a fetch, the branch's head, the merge base, then a detached worktree of its own", async () => {
     const runtime = new FakeRuntime({ topology }).onExec((_name, argv) => {
       const line = argv.join(" ");
-      if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: HOME };
+      if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: HOME };
       if (line.includes("rev-parse")) return { stdout: "9e8d7b6\n" };
       if (line.includes("merge-base")) return { stdout: "3f2c1a0\n" };
       return {};

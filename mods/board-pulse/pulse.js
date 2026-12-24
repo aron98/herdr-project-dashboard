@@ -6,6 +6,8 @@
  */
 import { PULSE_STATE_COLOURS } from "./lib/contract.js";
 
+export { ACCOUNTS_PATH, markedAccounts } from "./lib/account-views.js";
+
 /** @typedef {import("./lib/contract.js").Pulse} Pulse */
 /** @typedef {import("./lib/contract.js").PulseRow} PulseRow */
 /** @typedef {import("./lib/contract.js").PulseState} PulseState */
@@ -14,6 +16,8 @@ import { PULSE_STATE_COLOURS } from "./lib/contract.js";
 export const BOARD_MOD = "board-view";
 /** The inbox mod, opened as a dialog; `props: {project}` filters it (§3.1). */
 export const INBOX_MOD = "board-inbox";
+/** The settings mod, opened as a tab; `props: {page}` picks its page (§3.1). */
+export const SETTINGS_MOD = "board-settings";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -147,6 +151,21 @@ export function openBoardCommand(project) {
   return { name: "tab.new", args: { mod: BOARD_MOD, props: { project } } };
 }
 
+/** The command the Accounts row runs (§3.1): the settings view's Accounts page, as a tab. */
+export function openAccountsCommand() {
+  return { name: "tab.new", args: { mod: SETTINGS_MOD, props: { page: "accounts" } } };
+}
+
+/**
+ * Which changes reload the accounts: a mark set or cleared, and the pool's
+ * settings.
+ *
+ * @param {import("./lib/contract.js").Change} change
+ */
+export function accountsAffects(change) {
+  return change.kind === "accounts" || change.kind === "settings";
+}
+
 /**
  * The overlay that shows the inbox, filtered to a project if one is given.
  *
@@ -214,14 +233,16 @@ export function updateNote(health, now) {
   const update = health?.update;
   if (!update) return null;
   const { available, last } = update;
-  if (available !== null && update.failed.includes(available)) {
+  if (update.state === "switching") return { text: "Engine updating…", failed: false };
+  // One that can't switch never tried: an old mark says nothing here (§4.6).
+  if (available !== null && update.can_switch && update.failed.includes(available)) {
     return { text: `Update to ${available} failed`, failed: true };
   }
   if (available !== null && update.state === "blocked") {
     return { text: `Update ${available} waits for workers' board`, failed: false };
   }
   if (available !== null) return { text: `Update ${available} available`, failed: false };
-  if (last?.result === "rolled_back" && update.failed.includes(last.to)) {
+  if (last?.result === "rolled_back" && update.can_switch && update.failed.includes(last.to)) {
     return { text: `Update to ${last.to} failed`, failed: true };
   }
   if (last?.result === "updated" && now.getTime() - Date.parse(last.at) < UPDATED_NOTE_MS) {

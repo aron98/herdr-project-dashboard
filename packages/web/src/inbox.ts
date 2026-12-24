@@ -5,7 +5,9 @@
  * its schemas stay out of the page.
  */
 import type { ElevationView, InboxItem, InboxKind } from "@herdr-board/core";
+import { exhaustedReason } from "@herdr-board/core/account-views";
 import {
+  ACCOUNTS_SECTION_PATH,
   agentPath,
   draftPath,
   homePath,
@@ -113,9 +115,15 @@ export function tone(kind: InboxKind): "blocked" | "needs" | "info" {
   return isDismissible(kind) ? "info" : "needs";
 }
 
-/** The line's "why it is here": the engine's reason, else the kind's. */
-export function why(item: Pick<InboxItem, "kind" | "reason">): string {
-  return item.reason ?? WHY[item.kind] ?? item.kind;
+/**
+ * The line's "why it is here": the engine's reason, else the kind's; the
+ * pool's item gives its reset in local time (§7.11).
+ */
+export function why(
+  item: Pick<InboxItem, "kind" | "reason" | "until" | "waiting">,
+  now: Date = new Date(),
+): string {
+  return exhaustedReason(item, now) ?? item.reason ?? WHY[item.kind] ?? item.kind;
 }
 
 /** A short age: `now`, `5m`, `3h`, `2d`, `6w`. */
@@ -175,7 +183,7 @@ export function openPath(item: InboxItem): string {
   if (item.ticket !== null) return ticketPath(item.ticket, ticketTab(item.kind));
   if (item.draft != null) return draftPath(item.draft);
   // The pool's item: the Settings page's Accounts section (§3.1).
-  if (item.kind === "accounts_exhausted") return `${SETTINGS_PATH}#accounts`;
+  if (item.kind === "accounts_exhausted") return ACCOUNTS_SECTION_PATH;
   if (item.project === null) return SETTINGS_PATH;
   return homePath(item.project);
 }
@@ -209,7 +217,7 @@ export function noticeFor(item: InboxEntry): Notice {
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
-    accounts_exhausted: `No account of the pool is free: ${item.reason ?? "runs wait"}`,
+    accounts_exhausted: `No account of the pool is free: ${exhaustedReason(item, new Date()) ?? item.reason ?? "runs wait"}`,
     pr_blocked: `${who}: its pull request can't merge`,
     update_failed:
       item.version != null

@@ -199,11 +199,17 @@ test("paths and questions", () => {
   expect(asksFirst("restart")).toBe(false);
   expect(asksFirst("take-over")).toBe(true);
   expect(asksFirst("cancel")).toBe(true);
-  expect(runActionQuestion("take-over", "DASH-4")).toMatchObject({
+  expect(runActionQuestion("take-over", "DASH-4", true)).toMatchObject({
     keep: "Keep the agent",
     act: "Take over",
   });
-  expect(runActionQuestion("cancel", "DASH-4").text).toContain("Cancel the run of DASH-4?");
+  expect(runActionQuestion("cancel", "DASH-4", true).text).toBe(
+    "Cancel the run of DASH-4? Its agent is ended and the run is cancelled; the ticket stays where it is.",
+  );
+  // A planning run has no ticket.
+  expect(runActionQuestion("cancel", "dash planning", false).text).toBe(
+    "Cancel the run of dash planning? Its agent is ended and the run is cancelled.",
+  );
 });
 
 describe("runActionDone", () => {
@@ -245,5 +251,27 @@ describe("runActionFailed", () => {
     expect(runActionFailed("take-over", "DASH-4", new Error("offline")).text).toBe(
       "Couldn't take over DASH-4. offline.",
     );
+  });
+});
+
+describe("runTabOffer: a review run whose hand-off waits (§7.11)", () => {
+  const waiting = {
+    id: "r_review",
+    kind: "review",
+    state: "stopped",
+    terminal: null,
+    handoff_wait: { until: null },
+  } as const;
+  const latest = { id: "r_1" };
+
+  test("offers Cancel run, whatever the ticket's state or while the workflow loads", () => {
+    for (const active of [true, false, null]) {
+      expect(runTabOffer(waiting, latest, active).actions).toEqual(["cancel"]);
+    }
+  });
+
+  test("a stopped review run that doesn't wait offers nothing", () => {
+    const { handoff_wait: _, ...over } = waiting;
+    expect(runTabOffer(over, latest, true).actions).toEqual([]);
   });
 });

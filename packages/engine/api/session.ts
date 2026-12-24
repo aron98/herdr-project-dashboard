@@ -85,6 +85,11 @@ export class HumanAuth {
     return auth;
   }
 
+  /** The human token as it is now, for the engine's own health check (§4.6). */
+  get current(): string {
+    return this.token;
+  }
+
   /** Whether `presented` is the human token (in constant time). */
   isHumanToken(presented: string): boolean {
     return tokensEqual(presented, this.token);

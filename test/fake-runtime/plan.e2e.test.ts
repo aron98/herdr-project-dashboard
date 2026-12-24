@@ -89,7 +89,7 @@ test("a prompt becomes an accepted epic with stories, tasks and dependencies", a
     bind: "127.0.0.1:0",
     runtime: (topology: Topology) => {
       const runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
-        if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+        if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
         return {};
       });
       runtime.program("fake-planner", {

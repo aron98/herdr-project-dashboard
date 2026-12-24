@@ -167,7 +167,10 @@ export default class BoardTicket extends View {
       affects: ticketDetailAffects(() => this.detail?.data),
     });
     this.history = this.client.resource(this.historyWanted(), { affects: sameProject });
-    this.runs = this.client.resource(this.runsWanted(), { affects: sameProject });
+    // What waits for an account comes with an inbox change, which names no project (§7.11).
+    this.runs = this.client.resource(this.runsWanted(), {
+      affects: (change) => change.kind === "inbox" || sameProject(change),
+    });
     /** The ticket's project's workflow: whether its state takes a decision (§8.4). */
     this.workflow = this.client.resource(null, {
       affects: (change) => change.kind === "project" && sameProject(change),
@@ -210,9 +213,9 @@ export default class BoardTicket extends View {
     this.deciding = null;
     /** Whether the decision box is asking before Cancel is sent. */
     this.confirmingCancel = false;
-    /** @type {import("./ticket.js").RunAction | null} The run action that asks first. */
+    /** @type {{ run: string; action: import("./ticket.js").RunAction } | null} The run action that asks first. */
     this.runConfirming = null;
-    /** @type {import("./ticket.js").RunAction | null} The run action under way. */
+    /** @type {{ run: string; action: import("./ticket.js").RunAction } | null} The run action under way. */
     this.runActing = null;
 
     const draft = draftFromProps(p);
@@ -1490,7 +1493,7 @@ export default class BoardTicket extends View {
       .gap(6)
       .children(
         runs.map((r) => {
-          const text = runText(r);
+          const text = runText(r, runs);
           const sets = runSetsText(r);
           const offer = runTabOffer(r, latest, active, workflowProblem);
           const route = goToAgent(r, app);
@@ -1529,6 +1532,14 @@ export default class BoardTicket extends View {
                   ),
                 ),
             )
+            .when(text.account !== "", (el) =>
+              el.child(div().pl(28).text_size(SMALL).child(text.account)),
+            )
+            .children(
+              text.handoffs.map((line) =>
+                div().pl(28).text_size(SMALL).text_color(t.muted).child(line),
+              ),
+            )
             .when(text.note !== "", (el) =>
               el.child(
                 div()
@@ -1558,7 +1569,8 @@ export default class BoardTicket extends View {
 
   /**
    * Restart, Take over and Cancel run on the latest implementation run
-   * (§7.8), or the question before one that asks first.
+   * (§7.8), Cancel run on a review run whose hand-off waits (§7.11), or the
+   * question before one that asks first.
    *
    * @param {any} t
    * @param {import("./ticket.js").Run} r
@@ -1566,9 +1578,11 @@ export default class BoardTicket extends View {
    */
   runActions(t, r, actions) {
     const row = h_flex().pl(28).pt(2).gap(8).items_center();
-    const asking = this.runConfirming;
+    // Two runs may offer Cancel run: the latest, and a review run whose hand-off waits.
+    const asking = this.runConfirming?.run === r.id ? this.runConfirming.action : null;
+    const acting = this.runActing?.run === r.id ? this.runActing.action : null;
     if (asking !== null && actions.includes(asking)) {
-      const question = runActionQuestion(asking, this.key ?? r.id, this.restartSets(r));
+      const question = runActionQuestion(asking, this.key ?? r.id, true, this.restartSets(r));
       return row
         .p(8)
         .rounded(6)
@@ -1585,7 +1599,7 @@ export default class BoardTicket extends View {
           button(
             t,
             `confirm-${asking}-${r.id}`,
-            this.runActing === asking ? "Sending…" : question.act,
+            acting === asking ? "Sending…" : question.act,
             (_e, cx) => this.runAction(r, asking, cx, true),
             true,
           ),
@@ -1598,7 +1612,7 @@ export default class BoardTicket extends View {
           button(
             t,
             `${action}-${r.id}`,
-            this.runActing === action ? "Sending…" : RUN_ACTION_LABELS[action],
+            acting === action ? "Sending…" : RUN_ACTION_LABELS[action],
             (_e, cx) => this.runAction(r, action, cx),
           ),
         ),
@@ -1623,11 +1637,11 @@ export default class BoardTicket extends View {
     const key = this.key;
     if (key === null || this.runActing !== null) return;
     if (asksFirst(action, this.restartSets(r)) && !confirmed) {
-      this.runConfirming = action;
+      this.runConfirming = { run: r.id, action };
       cx.notify();
       return;
     }
-    this.runActing = action;
+    this.runActing = { run: r.id, action };
     this.message = null;
     cx.notify();
     cx.spawn(async (cx) => {

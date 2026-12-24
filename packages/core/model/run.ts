@@ -109,6 +109,12 @@ export const RunSchema = z
     expected_head: z.union([z.literal(""), z.string().regex(/^[0-9a-f]{4,64}$/)]).optional(),
     /** Set when the remote branch had diverged from the run's at its preparation (§8.5). */
     diverged: z.literal(true).optional(),
+    /**
+     * The contract the run's `board-bridge` sidecar sent when it exchanged
+     * its code (§4.6, §7.9): it keeps it as long as the run lasts, so an
+     * update whose engine wouldn't serve it waits for the run to end.
+     */
+    bridge_contract: z.int().positive().optional(),
     /** Why the run failed before or while starting (§7.5, §7.6), for the person. */
     error: z.string().optional(),
     started_at: DateTimeSchema,
@@ -159,3 +165,17 @@ export const RunSchema = z
     }
   });
 export type Run = z.infer<typeof RunSchema>;
+
+/**
+ * A run as `GET /v1/tickets/:key/runs` lists it (§13.3): with
+ * `handoff_wait` while it stopped at a usage limit and its hand-off waits
+ * (§7.11).
+ */
+export type ListedRun = Run & {
+  /**
+   * `until`: when an account that fits is available again; `null` when the
+   * hand-off isn't waiting for an account (it starts with the dispatcher's
+   * next pass, or something else holds it back, such as its node).
+   */
+  handoff_wait?: { until: string | null } | undefined;
+};

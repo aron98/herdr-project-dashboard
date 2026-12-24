@@ -1,9 +1,8 @@
 /** `GET /v1/accounts` and `POST /v1/accounts/:name/clear` (§7.11, §13.3). */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { GlobalConfigSchema } from "@herdr-board/core";
+import { type AccountsView, GlobalConfigSchema } from "@herdr-board/core";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
-import type { AccountsView } from "./accounts.ts";
 import { DEFAULT_FEED_OPTIONS } from "./events.ts";
 import { apiRouter, createHandler } from "./server.ts";
 

@@ -8,8 +8,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type GlobalConfig, GlobalConfigSchema, type Run } from "@herdr-board/core";
+import { type GlobalConfig, GlobalConfigSchema, type ListedRun, type Run } from "@herdr-board/core";
 import { type ExecHandler, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
+import { Router } from "../api/router.ts";
+import { runRoutes } from "../api/runs.ts";
+import { type ApiContext, createHandler } from "../api/server.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
@@ -105,7 +108,7 @@ async function open(
 /** Answers what checkout asks of the node. */
 const answers: ExecHandler = (_node, argv) => {
   const line = argv.join(" ");
-  if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+  if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
   const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
   if (commit !== undefined) {
     return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };
@@ -171,6 +174,22 @@ async function rests(e: Engine, run: Run, text: string): Promise<void> {
   await e.tracker.idle();
 }
 
+/** The ticket's runs as `GET /v1/tickets/:key/runs` lists them. */
+async function listedRuns(key: string): Promise<ListedRun[]> {
+  const router = new Router();
+  runRoutes(router, { store, now: () => clock } as unknown as ApiContext);
+  const response = await createHandler(
+    router,
+    "test-token-0123456789",
+  )(
+    new Request(`${URL}/v1/tickets/${key}/runs`, {
+      headers: { Authorization: "Bearer test-token-0123456789" },
+    }),
+  );
+  expect(response.status).toBe(200);
+  return ((await response.json()) as { runs: ListedRun[] }).runs;
+}
+
 /** The text written into the worktree's `.board/ticket.md` by the last checkout of `run`. */
 function briefOf(e: Engine): string {
   const writes = e.runtime
@@ -202,6 +221,8 @@ describe("a run that hits a usage limit (§7.11)", () => {
     ]);
     // No agent_stopped: its hand-off stands for it.
     expect(inboxItems(store, clock)).toEqual([]);
+    // Not waiting for an account: the next pass starts it.
+    expect(await listedRuns("DASH-1")).toMatchObject([{ handoff_wait: { until: null } }]);
     expect(pendingHandoffs(store, store.project("dash") as never).map((r) => r.id)).toEqual([
       old.id,
     ]);
@@ -601,6 +622,11 @@ describe("when every account is out (§7.11)", () => {
     expect(await e.dispatcher.pass()).toEqual([]);
     expect(store.accounts.waiting().map((w) => w.run)).toEqual([first?.run.id as string]);
 
+    // The ticket's runs say it waits, and until when (§13.3).
+    expect(await listedRuns("DASH-1")).toMatchObject([
+      { id: first?.run.id as string, handoff_wait: { until: "2026-12-18T15:00:00.000Z" } },
+    ]);
+
     // Cancel run drops the waiting hand-off.
     const cancelled = await cancelRun(
       { store, runtime: e.runtime, now: () => clock },
@@ -610,6 +636,7 @@ describe("when every account is out (§7.11)", () => {
     expect(pendingHandoffs(store, store.project("dash") as never)).toEqual([]);
     await e.dispatcher.pass();
     expect(store.accounts.waiting()).toEqual([]);
+    expect((await listedRuns("DASH-1"))[0]).not.toHaveProperty("handoff_wait");
 
     // Clearing the mark makes the account available again.
     expect(await store.accounts.clear("company", clock)).toBe(true);

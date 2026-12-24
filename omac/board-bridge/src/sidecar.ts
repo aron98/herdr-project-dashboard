@@ -11,6 +11,7 @@
  * - names its own contract on everything it sends the engine (§4.6).
  */
 import { matchRoute } from "./routes.ts";
+import { MAY_BE_DONE, neverSent, type UpdatingTimes, UpdatingWait } from "./updating.ts";
 import { BRIDGE_CONTRACT, BRIDGE_VERSION, CONTRACT_HEADER } from "./version.ts";
 
 /** The largest request body the sidecar forwards (a review or a draft is far smaller). */
@@ -69,12 +70,16 @@ export interface ExchangeOptions {
    * keep the sidecar from serving, so the agent gets `bridge_unavailable`.
    */
   timeoutMs?: number;
+  /** How long an engine that is updating is waited for (`updating.ts`). */
+  updating?: UpdatingTimes;
 }
 
 /**
  * Exchanges the one-time code for the run token (`POST /v1/runs/:id/bridge`,
  * §13.3). Only a request that got no answer is tried again: one the engine
- * answered may have spent the code. A try that timed out may have reached
+ * answered may have spent the code. An engine that is updating refuses it
+ * before it looks at the code (a 503 `updating`, §4.6), so it is tried until
+ * the update is over. A try that timed out may have reached
  * the engine, so a refusal after it says the code may be spent already.
  */
 export async function exchangeCode(
@@ -88,13 +93,14 @@ export async function exchangeCode(
   const url = `${engineUrl}/v1/runs/${encodeURIComponent(runId)}/bridge`;
   let response: Response | undefined;
   let lastError: unknown;
-  // A try that timed out or was aborted may have reached the engine and
-  // spent the code; one that couldn't connect (refused, no route) can't have.
+  // A try that got no answer (a timeout, a reset) may have reached the engine
+  // and spent the code; one that couldn't connect can't have.
   let unanswered: unknown;
-  for (let i = 0; i < attempts && response === undefined; i++) {
-    if (i > 0) await Bun.sleep(options.delayMs ?? 1000);
+  const updating = new UpdatingWait(options.updating);
+  let body: ExchangeAnswer | null = null;
+  for (let failed = 0; ; ) {
     try {
-      response = await fetcher(url, {
+      const answer = await fetcher(url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -103,19 +109,24 @@ export async function exchangeCode(
         body: JSON.stringify({ code }),
         signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
       });
+      body = (await answer.json().catch(() => null)) as ExchangeAnswer | null;
+      if (answer.status === 503 && body?.error?.code === "updating") {
+        if (await updating.again("updating")) continue;
+      }
+      response = answer;
+      break;
     } catch (error) {
       lastError = error;
-      if (gotNoAnswer(error)) unanswered = error;
+      if (!neverSent(error)) unanswered = error;
     }
+    if (await updating.again("unreachable")) continue;
+    if (++failed >= attempts) break;
+    await Bun.sleep(options.delayMs ?? 1000);
   }
   if (response === undefined) {
     const reason = lastError instanceof Error ? lastError.message : String(lastError);
     throw new BridgeError(`can't reach the board engine at ${engineUrl}: ${reason}`);
   }
-  const body = (await response.json().catch(() => null)) as {
-    token?: unknown;
-    error?: { code?: unknown; message?: unknown; details?: Record<string, unknown> };
-  } | null;
   if (response.status === 409 && body?.error?.code === "contract_mismatch") {
     throw new BridgeError(contractProblem(body.error.details ?? {}));
   }
@@ -135,6 +146,11 @@ export async function exchangeCode(
   return body.token;
 }
 
+interface ExchangeAnswer {
+  token?: unknown;
+  error?: { code?: unknown; message?: unknown; details?: Record<string, unknown> };
+}
+
 /**
  * Why the engine refused the bridge's contract (§4.6): which side is older,
  * and how to rebuild the bridge.
@@ -151,11 +167,6 @@ function contractProblem(details: Record<string, unknown>): string {
     `for the board engine ${version} (contract ${range}); rebuild the skill from a checkout ` +
     "that matches the engine (omac/board-bridge/install/install.sh)"
   );
-}
-
-/** Whether a failed try timed out or was aborted, after it may have reached the engine. */
-function gotNoAnswer(error: unknown): boolean {
-  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
 }
 
 /** An error answer in the engine's format (§13.3). */
@@ -245,19 +256,29 @@ export class Bridge {
     };
     if (body !== undefined) headers["content-type"] = "application/json";
     let response: Response;
+    let answer: string;
     try {
       response = await this.fetcher(`${this.options.engineUrl}${path}`, {
         method,
         headers,
         ...(body !== undefined ? { body } : {}),
       });
+      answer = await response.text();
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      if (method !== "GET" && !neverSent(error)) {
+        // Another code: the in-sandbox board mustn't send this one again.
+        return errorResponse(
+          502,
+          "engine_no_answer",
+          `the connection to the board engine broke before it answered: ${reason}; ${MAY_BE_DONE}`,
+        );
+      }
       return errorResponse(502, "engine_unreachable", `can't reach the board engine: ${reason}`);
     }
     // Only the status and the body go back; the engine never echoes the token,
     // and should it ever, the sandbox still doesn't get it.
-    const text = (await response.text()).replaceAll(token, "[run token]");
+    const text = answer.replaceAll(token, "[run token]");
     return new Response(text, {
       status: response.status,
       headers: {

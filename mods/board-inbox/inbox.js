@@ -5,6 +5,7 @@
  * Herdr, so it runs under `bun test`; `main.js` draws it.
  */
 
+import { earliestReset, exhaustedReason, waitLines } from "./lib/account-views.js";
 import { nativeAddress } from "./lib/board-agent.js";
 import { ticketTab } from "./lib/board-toasts.js";
 import { DISMISSIBLE_INBOX_KINDS } from "./lib/contract.js";
@@ -149,6 +150,19 @@ export function updateDetails(item) {
 }
 
 /**
+ * What an `accounts_exhausted` item shows under its line when selected
+ * (§3.1): the earliest reset, and what waits, each ticket to open and a
+ * planning run to cancel. Null for any other item.
+ *
+ * @param {{ kind: InboxKind; until?: string | undefined; waiting?: InboxItem["waiting"] | undefined }} item
+ * @param {Date} now
+ */
+export function accountWaits(item, now) {
+  if (item.kind !== "accounts_exhausted") return null;
+  return { reset: earliestReset(item, now) ?? "", lines: waitLines(item, now) };
+}
+
+/**
  * How urgent a kind looks: `blocked` (something is stuck), `needs` (waits on
  * the person) or `info`. The view uses the theme's `blocked`, `done` and
  * `muted` colours for them, as the pulse does for its rows.
@@ -170,12 +184,14 @@ export function tone(kind) {
 }
 
 /**
- * The line's "why it is here": the engine's reason, else the kind's.
+ * The line's "why it is here": the engine's reason, else the kind's; the
+ * pool's item gives its reset in local time (§7.11).
  *
- * @param {{ kind: InboxKind; reason?: string | undefined }} item
+ * @param {{ kind: InboxKind; reason?: string | undefined; until?: string | undefined; waiting?: InboxItem["waiting"] | undefined }} item
+ * @param {Date} [now]
  */
-export function why(item) {
-  return item.reason ?? WHY[item.kind] ?? item.kind;
+export function why(item, now = new Date()) {
+  return exhaustedReason(item, now) ?? item.reason ?? WHY[item.kind] ?? item.kind;
 }
 
 /**
@@ -276,18 +292,22 @@ export function duplicateTicketTab(spaces, panes, ticket, mod) {
 /**
  * The run action still asking first, if any: a question is about the
  * selected item, so it is dropped once the selection moves to another item
- * (a click or a key) or the item leaves the inbox (a reload), else it would
- * hide and keep swallowing keys.
+ * (a click or a key) or the item leaves the inbox (a reload), or the pool's
+ * item no longer lists the run (§7.11), else it would hide and keep
+ * swallowing keys.
  *
- * @template {{ item: string }} Q
+ * @template {{ item: string; run?: string }} Q
  * @param {Q | null} confirming
- * @param {readonly { id: string }[]} items The inbox's items, as shown.
+ * @param {readonly { id: string; waiting?: readonly { run: string | null }[] | undefined }[]} items The inbox's items, as shown.
  * @param {number} selected The selected line.
  * @returns {Q | null}
  */
 export function pendingQuestion(confirming, items, selected) {
   if (confirming === null) return null;
-  return items[selected]?.id === confirming.item ? confirming : null;
+  const item = items[selected];
+  if (item?.id !== confirming.item) return null;
+  if (item.waiting && !item.waiting.some((w) => w.run === confirming.run)) return null;
+  return confirming;
 }
 
 /** The keys of the run actions on the selected line (§7.8). */

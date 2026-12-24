@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { SETTINGS } from "@herdr-board/core";
 import { ApiFailure } from "./api.ts";
 import {
+  accountFields,
   confirmationText,
   fieldGroups,
   nodeFields,
@@ -9,6 +10,7 @@ import {
   profileFields,
   sourceOf,
   sourceText,
+  tierFields,
   writeRefusal,
 } from "./settings-form.ts";
 
@@ -45,6 +47,14 @@ describe("the forms from the schema", () => {
     expect(nodeFields(SETTINGS, "project").map((f) => f.setting)).toEqual(["nodes.<name>.clone"]);
   });
 
+  test("the account pool's stand in the Accounts section (§7.11)", () => {
+    expect(accountFields(SETTINGS).map((f) => f.setting)).toContain("accounts.<name>.env");
+    expect(tierFields(SETTINGS, "light").map((f) => f.setting)).toEqual([
+      "tiers.light.<name>.model",
+      "tiers.light.<name>.effort",
+    ]);
+  });
+
   test("a setting the engine gains shows up in its own section", () => {
     const groups = fieldGroups(
       [
@@ -70,6 +80,8 @@ test("where a value comes from; a profile's parts from the profile", () => {
   expect(sourceOf(sources, "max_agents")).toBe("global");
   expect(sourceOf(sources, "agents.reviewer.argv")).toBe("builtin");
   expect(sourceOf(sources, "review.human")).toBeUndefined();
+  // An account's env is one setting; its variables have the sources.
+  expect(sourceOf({ "accounts.company.env.A": "global" }, "accounts.company.env")).toBe("global");
   expect(sourceText("project")).toBe("project.toml");
   expect(sourceText(undefined)).toBe("built-in");
 });

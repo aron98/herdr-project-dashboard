@@ -76,6 +76,8 @@ interface Engine {
   /** Seconds the engine's clock is ahead of this machine's. */
   skew?: number;
   nodes?: NodeView[];
+  /** Parts of the engine that didn't start. */
+  stopped?: { part: string; message: string }[];
   /** The engine's check of the board's GitHub App; no such route when left out. */
   forges?: { level: string; message: string }[];
 }
@@ -106,7 +108,9 @@ async function doctor(
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
     const date = new Date(Date.now() + (engine.skew ?? 0) * 1000).toUTCString();
     if (url.endsWith("/v1/health")) {
-      return new Response(engine.status ? "{}" : JSON.stringify(health(engine.version)), {
+      const body = health(engine.version);
+      if (engine.stopped) Object.assign(body.problems, { stopped_parts: engine.stopped });
+      return new Response(engine.status ? "{}" : JSON.stringify(body), {
         status: engine.status ?? 200,
         headers: { date },
       });
@@ -160,6 +164,12 @@ describe("board doctor", () => {
       "0 node(s) with problems, 0 warning(s).",
     ]);
     expect(t.code).toBe(0);
+  });
+
+  test("a part of the engine that didn't start is a problem", async () => {
+    const t = await doctor({ stopped: [{ part: "scheduler", message: "disk full" }] });
+    expect(t.out).toContain("✗ the engine's scheduler didn't start (it keeps trying): disk full");
+    expect(t.code).toBe(1);
   });
 
   test("each readiness problem of the real setup is one line, saying what to fix", async () => {

@@ -183,6 +183,9 @@ async function doctor(
   for (const file of health.problems.invalid_files) {
     add("warning", `${file.path}: ${file.message}`);
   }
+  for (const { part, message } of health.problems.stopped_parts ?? []) {
+    add("problem", `the engine's ${part} didn't start (it keeps trying): ${message}`);
+  }
   const date = Date.parse(response.headers.get("date") ?? "");
   if (Number.isFinite(date)) {
     const skew = Math.round((date - Date.now()) / 1000);

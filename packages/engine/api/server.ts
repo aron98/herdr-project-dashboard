@@ -28,6 +28,7 @@ import {
 } from "../store/store.ts";
 import type { SyncService } from "../sync/service.ts";
 import type { UpdateService } from "../update/service.ts";
+import type { EngineParts } from "../update/work.ts";
 import { accountRoutes } from "./accounts.ts";
 import {
   type AttachLogger,
@@ -69,6 +70,7 @@ import {
   WS_CLOSE_POLICY,
 } from "./events.ts";
 import { forgeRoutes } from "./forges.ts";
+import { WriteGate } from "./gate.ts";
 import { healthRoutes } from "./health.ts";
 import { nodesRoutes } from "./nodes.ts";
 import { permissionRoutes } from "./permissions.ts";
@@ -154,6 +156,8 @@ export interface ServerOptions {
   idleTimeoutS?: number;
   /** The update check (§4.6). */
   updater?: UpdateService | undefined;
+  /** See {@link ApiContext}. */
+  parts?: Pick<EngineParts, "problems">;
   /**
    * Where attach sessions are logged (§7.10); by default
    * `runtime/attach.jsonl` in the data folder, and standard error.
@@ -168,6 +172,8 @@ export interface ServerOptions {
   sessionCheckMs?: number;
   /** The engine's version and contract range (§4.6); this build's by default. Tests change it. */
   contract?: EngineContract;
+  /** Holds changing requests back during a switch or a probation (§4.6). */
+  gate?: WriteGate;
 }
 
 /** How often open sockets are checked for an expired web session: every minute. */
@@ -244,6 +250,10 @@ export interface ApiContext {
   sync?: SyncService | undefined;
   /** The update check (§4.6): `/v1/engine/update`, `/v1/health` and the update items. */
   updater?: UpdateService | undefined;
+  /** Holds changing requests back (§4.6); `/v1/health` says whether it does. */
+  gate?: WriteGate | undefined;
+  /** The engine's parts that act by themselves: those that didn't start (§4.6), for `/v1/health`. */
+  parts?: Pick<EngineParts, "problems"> | undefined;
 }
 
 /** Forges that wait or fail (§8.5), as `/v1/health` lists them. */
@@ -293,7 +303,9 @@ export function humanAuth(token: string | HumanAuth): HumanAuth {
  * credential, a request whose `Board-Contract` the engine doesn't serve is
  * refused before anything else (§4.6), except `GET /v1/health` and
  * `/v1/engine/update`; a bridge exchange, after its code is checked and
- * before it is spent.
+ * before it is spent. While `gate` is closed (§4.6, Switching), changing
+ * requests are a 503 `updating`, but for `/v1/engine/update` and signing in
+ * and out, which change nothing in the data folder.
  */
 export function createHandler(
   router: Router,
@@ -303,6 +315,7 @@ export function createHandler(
   web?: WebHandler,
   bridge?: BridgeExchange,
   contract: EngineContract = ENGINE_CONTRACT,
+  gate: WriteGate = new WriteGate(),
   webUrl?: URL,
 ): (request: Request, keepOpen?: () => void) => Promise<Response> {
   const auth = humanAuth(humanToken);
@@ -330,15 +343,29 @@ export function createHandler(
       // An omac run's sidecar carries the run's one-time code in its body (§7.9, §13.2).
       const bridgeRun = bridge ? bridgeRunId(request.method, url.pathname) : undefined;
       if (bridge && bridgeRun !== undefined) {
-        return await answerBridge(request, bridgeRun, bridge, () =>
-          checkRequestContract(request, contract),
-        );
+        const leave = gate.enter();
+        try {
+          return await answerBridge(request, bridgeRun, bridge, () =>
+            checkRequestContract(request, contract),
+          );
+        } finally {
+          leave();
+        }
       }
       const caller = authenticate(request, url, auth, runOf);
       if (!isContractExempt(request.method, url.pathname)) checkRequestContract(request, contract);
       const { handler, params, runToken } = matchRoute(own, router, request.method, url.pathname);
       if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
-      return await handler({ request, url, params, caller, keepOpen });
+      const gated =
+        isChanging(request.method) &&
+        url.pathname !== SESSION_PATH &&
+        !isContractExempt(request.method, url.pathname);
+      const leave = gated ? gate.enter() : undefined;
+      try {
+        return await handler({ request, url, params, caller, keepOpen });
+      } finally {
+        leave?.();
+      }
     } catch (error) {
       const known = storeError(error);
       if (known) return errorResponse(known);
@@ -535,6 +562,8 @@ export function startServer(options: ServerOptions): EngineServer {
     pullRequests: options.pullRequests,
     sync: options.sync,
     updater: options.updater,
+    parts: options.parts,
+    gate: options.gate,
   });
   const handle = createHandler(
     router,
@@ -544,6 +573,7 @@ export function startServer(options: ServerOptions): EngineServer {
     options.web ? webHandler(options.web, options.contract?.version) : undefined,
     bridgeExchange(options.store, options.now ?? (() => new Date())),
     options.contract,
+    options.gate,
     webUrl,
   );
   const open = new Set<ServerWebSocket<SocketData>>();

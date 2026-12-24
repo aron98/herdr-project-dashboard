@@ -36,10 +36,18 @@ export interface Bundle {
   module: string;
 }
 
+const RUN_ACTIONS: Bundle = { name: "run-actions", module: "@herdr-board/core/run-actions" };
+
+const ACCOUNT_VIEWS: Bundle = {
+  name: "account-views",
+  module: "@herdr-board/core/account-views",
+};
+
 /** The bundles each mod gets, by mod folder name. */
 export const MOD_BUNDLES: Readonly<Record<string, readonly Bundle[]>> = {
-  "board-inbox": [{ name: "run-actions", module: "@herdr-board/core/run-actions" }],
-  "board-settings": [{ name: "run-actions", module: "@herdr-board/core/run-actions" }],
+  "board-inbox": [RUN_ACTIONS, ACCOUNT_VIEWS],
+  "board-pulse": [ACCOUNT_VIEWS],
+  "board-settings": [RUN_ACTIONS, ACCOUNT_VIEWS],
   "board-ticket": [{ name: "ticket-dialog", module: "@herdr-board/core/ticket-dialog" }],
   "board-workflow": [{ name: "workflow-editor", module: "@herdr-board/core/workflow-editor" }],
 };

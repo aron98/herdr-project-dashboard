@@ -5,9 +5,9 @@
  * understands, one step at a time, with a commit before and after each step,
  * and refuses a data folder of a newer format than it understands.
  */
-import { copyFile, readdir, readFile, rename, rm, rmdir } from "node:fs/promises";
+import { readdir, readFile, rename, rm, rmdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
-import { writeFileAtomic } from "./atomic.ts";
+import { copyFileWhole, writeFileAtomic } from "./atomic.ts";
 import { commitMessage, ticketOfPath } from "./commits.ts";
 import { commitStaged, git, stageAll } from "./git.ts";
 import { isNotFound } from "./keys.ts";
@@ -93,15 +93,21 @@ export class DataFormatError extends Error {
   }
 }
 
+/** How the subject of every commit made before a step begins; a rollback looks for it (`rollback.ts`). */
+export const BEFORE_STEP_PREFIX = "Before data format step ";
+
+/** How the subject of every step's own commit begins. */
+export const STEP_PREFIX = "Data format step ";
+
 /** The subject of the commit made before a step; {@link newerFormatError} looks for it. */
 export function beforeStepSubject(from: number): string {
-  return `Before data format step ${from} to ${from + 1}`;
+  return `${BEFORE_STEP_PREFIX}${from} to ${from + 1}`;
 }
 
 function stepCommitSubject(step: Migration, before: boolean): string {
   return before
     ? `${beforeStepSubject(step.from)}: ${step.name}`
-    : `Data format step ${step.from} to ${step.from + 1}: ${step.name}`;
+    : `${STEP_PREFIX}${step.from} to ${step.from + 1}: ${step.name}`;
 }
 
 /**
@@ -190,7 +196,7 @@ export async function migrateDataFolder(
           const name = relative(folder.root, copy).split(sep).join("/");
           if (kept.includes(name)) return;
           try {
-            await copyFile(source, copy);
+            await copyFileWhole(source, copy);
           } catch (error) {
             if (isNotFound(error)) return;
             throw error;

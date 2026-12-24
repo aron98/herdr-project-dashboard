@@ -118,7 +118,7 @@ async function openStore(): Promise<void> {
   store = await Store.open({ dataDir: dir, global: GLOBAL, watch: false });
   runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
     const line = argv.join(" ");
-    if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+    if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
     const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
     if (commit !== undefined) {
       return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };

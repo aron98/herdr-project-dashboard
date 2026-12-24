@@ -118,7 +118,7 @@ export function toastFor(item) {
     review_exhausted: `${who}: the review rounds ran out`,
     due: `${who}: ${item.reason ?? "due soon"}`,
     pr_closed: `${who}: its pull request was closed without merging`,
-    accounts_exhausted: `No account of the pool is free: ${item.reason ?? "runs wait"}`,
+    accounts_exhausted: `No account of the pool is free: ${poolReason(item)}`,
     pr_blocked: `${who}: its pull request can't merge`,
     update_failed:
       item.version != null
@@ -137,6 +137,28 @@ export function toastFor(item) {
   else if (item.project === null && item.kind !== "accounts_exhausted" && item.reason !== undefined)
     toast.body = item.reason;
   return toast;
+}
+
+/**
+ * The pool's reason with its reset in local time (the engine gives it as an
+ * ISO time), as `resetText` of `packages/core/accounts/views.ts` writes it;
+ * `packages/web/toasts-parity.test.ts` keeps the two in step.
+ *
+ * @param {InboxEntry} item
+ */
+function poolReason(item) {
+  const reason = item.reason ?? "runs wait";
+  const until = new Date(item.until ?? "");
+  if (item.until === undefined || Number.isNaN(until.getTime())) return reason;
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  const time = `${pad(until.getHours())}:${pad(until.getMinutes())}`;
+  const ahead = until.getTime() - Date.now();
+  // `Fri Dec 25 2026`
+  const [weekday, month] = until.toDateString().split(" ");
+  let when = `${until.getDate()} ${month} ${time}`;
+  if (until.toDateString() === new Date().toDateString()) when = time;
+  else if (ahead > 0 && ahead < 6 * 24 * 60 * 60_000) when = `${weekday} ${time}`;
+  return reason.replace(item.until, when);
 }
 
 /** How long a seen id is kept after its item is gone (ms). */

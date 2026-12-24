@@ -60,7 +60,7 @@ const answers: ExecHandler = (_node, argv) => {
         "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nboard_bridge=yes\n",
     };
   }
-  if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+  if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
   const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
   if (commit !== undefined) {
     return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };

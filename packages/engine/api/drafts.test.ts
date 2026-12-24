@@ -52,7 +52,7 @@ const TICKET_7 = (deps = "") =>
 /** The node's git, through `exec`: a home folder, and `fail` failing. */
 function git(fail?: string) {
   return (_node: string, argv: string[]) => {
-    if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+    if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
     if (fail && argv.includes(fail)) return { code: 1, stderr: "no route" };
     return {};
   };
