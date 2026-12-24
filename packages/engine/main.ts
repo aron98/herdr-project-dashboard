@@ -550,6 +550,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         await switcher?.stop();
         await updater?.stop();
         await parts.stop();
+        // What the run tracker wrote after the sync had stopped (§14.4).
+        await sync.records.settled();
         started.stop();
         await watched.close();
         await server.stop();

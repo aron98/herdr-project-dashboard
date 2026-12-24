@@ -397,6 +397,32 @@ describe("comments (§14.4)", () => {
     expect((await h.settled()).writes).toEqual([]);
   });
 
+  test("stopped and started again, as when a switch is undone, it goes on and knows who wrote what", async () => {
+    await h.setUp(ONE);
+    await h.link();
+    await h.sync.start();
+    await h.sync.pass("dash");
+    await h.sync.stop();
+    // Runs are still followed meanwhile: this entry isn't the person's.
+    await h.store.updateTicket(
+      "dash",
+      "DASH-1",
+      (t) => ({ ...t, body: `## Comments\n\n${entry("2026-12-16T11:00:00Z", "The board's.")}` }),
+      "system",
+    );
+    await h.sync.start();
+    h.edit("DASH-1", { title: "Renamed" });
+    await h.pass();
+    expect(h.ticket("DASH-1").title).toBe("Renamed");
+    expect(h.comments()).toEqual([]);
+    // Its own passes are planned again too.
+    expect((await h.status()).next_poll).not.toBeNull();
+    const at = "2026-12-16T12:00:00Z";
+    await h.patch("DASH-1", { body: `## Comments\n\n${entry(at, "Mine.")}` });
+    await h.pass();
+    expect(h.comments()).toHaveLength(1);
+  });
+
   test("an entry added by hand while the engine is stopped is the person's", async () => {
     await h.setUp(ONE);
     await h.link();

@@ -238,6 +238,18 @@ export class SyncService {
    */
   async start(): Promise<void> {
     this.stopped = false;
+    for (const job of this.jobs.values()) {
+      if (!job.cancelled) continue;
+      // Stopped before, as for a switch that was undone (§4.6): on as after a restart.
+      job.cancelled = false;
+      job.memory = new PassMemory();
+      delete job.timer;
+      delete job.passTimer;
+      delete job.passAt;
+      delete job.nextPoll;
+    }
+    // Entries noted while it was stopped are in the records before they are read.
+    await this.records.settled();
     this.unsubscribe ??= this.options.store.changes.subscribe((change) => {
       if (change.kind === "project" && "project" in change) {
         const slug = String(change.project);
@@ -295,6 +307,11 @@ export class SyncService {
     }
   }
 
+  /**
+   * Stops its own work; {@link start} goes on with it. Who writes a ticket's
+   * comments is still noted: runs are followed during a switch (§4.6), and
+   * their entries mustn't pass for the person's (§14.4).
+   */
   async stop(): Promise<void> {
     this.stopped = true;
     this.scheduling = false;
@@ -310,8 +327,6 @@ export class SyncService {
       [...this.jobs.values()].flatMap((j) => [j.running?.catch(() => {}), j.passes]),
     );
     await this.records.settled();
-    this.options.store.onTicketWritten = undefined;
-    this.options.store.ticketSync = undefined;
   }
 
   /** Repositories whose sync waits for the rate limit or has failed for 10 minutes (§14.6). */
