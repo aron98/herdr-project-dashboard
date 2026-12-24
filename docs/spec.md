@@ -2773,7 +2773,8 @@ sequenceDiagram
   `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` from it,
   and so does the squash commit of an integration there (§8.5); without
   one, git uses the node's own identity, which the node check requires
-  (§4.3).
+  (§4.3); an `omac` run reads it from a git config the engine writes for it
+  (`GIT_CONFIG_GLOBAL`, §7.12), since the node user's own stays closed.
 - **Profile:** the run uses the profile of the `dispatch` effect of the state
   the ticket moves to (`implementer` in the default workflow, and when the
   state names none).
@@ -3588,7 +3589,9 @@ Names are lower case letters, digits and `-`. Two names are built in:
 - **`default`**, which every implementation run gets: read and write in
   its worktree only (its `.git` file read-only), and in the clone's git
   folder only what a commit on its branch needs (below); read the rest of
-  that git folder and the harness's own files (as omac gives them);
+  that git folder, the harness's own files (as omac gives them), the run's
+  own git config, its skills' folders and the toolchains in the home folder
+  (Enforcement, below);
   network only to the harness's model provider (as omac allows the harness)
   and the board bridge (§7.9); `board-bridge` as its only skill; no secrets
   and no push. The person may change it with `[permissions.default]` (an
@@ -3629,7 +3632,9 @@ lets a run write only:
 Everything else in it is read-only: `config`, `hooks/`, `info/`,
 `packed-refs` (a commit writes a loose ref, never `packed-refs`) and every
 other ref. A git command in the sandbox that needs more (`git config`,
-`git gc`, a new branch, a tag) fails, and `{{permissions}}` says so. omac
+`git gc`, a new branch, a tag) fails, and `{{permissions}}` says so. A
+commit that works may still print that it couldn't create
+`packed-refs.lock`, which `{{permissions}}` calls harmless. omac
 allows creating files only per folder, not per name (Q8), so the folders
 `refs/heads/board/` and `logs/refs/heads/board/` are writable instead, which
 lets a run move another ticket's local branch: before the engine uses a
@@ -3661,8 +3666,7 @@ they include. It refuses to run the command, and fails the step with an
   `gpg.*.program`, `remote.*.uploadpack` and `remote.*.receivepack`,
   `uploadpack.packObjectsHook`, `alias.*` and `url.*.insteadOf` naming an
   `ext::` address. The list lives in the core and is tested against the
-  documentation of every git version the node check accepts.
-
+  documentation of every git version the node check accepts;
 - a `credential.helper` or `credential.<url>.helper` in the clone's own
   files: a fetch or push with the node's own credentials needs the helpers
   of the node user's global config, so not every command can drop them all;
@@ -4002,18 +4006,54 @@ for a node that can take it before the person is asked; `default`'s
   asking (a prompt nobody watches would only stall the run, and sign-off
   happens before the run, here), `skills` and `secrets` as omac's, and for `git_push` the remote's host on its SSH port and the node's SSH agent.
   What omac has no exact rule for stops the run (below).
-  It starts `omac-herdr start … --sandbox-profile board-<run id>`, an option of omac-herdr that selects omac's sandbox profile for that start
-(Q8: neither omac nor omac-herdr has it yet), and removes the profile file
-and the scratch folder when the run ends (from a node that can't be reached,
-once it can). The account's
+  It starts `omac-herdr start … --sandbox-profile board-<run id>`, an option
+  of omac-herdr that selects omac's sandbox profile for that start (Q8:
+  neither omac nor omac-herdr has it yet, and M16.4 waits for both), and
+  removes the profile file, the run's git config and the scratch folder when
+  the run ends (from a node that can't be reached, once it can). The account's
   config-home variable (§7.11) still reaches the harness as omac follows it. The node check and
   validation (§4.3, §7.9) require an omac-herdr with that option, and that
   each `skills` entry is registered with omac on the node.
+- **What every omac run reads besides.** A profile of its own replaces
+  omac's `default` one, so the engine's names what a run needs of what that
+  one opens, all of it read-only:
+  - **A git config of its own.** The node user's global git config
+    (`~/.gitconfig`, `~/.config/git/`) stays closed, because it can hold
+    tokens (`http.<url>.extraHeader`, a `url.<base>.insteadOf` with a
+    password). On macOS git fails outright on a config it may not open, so
+    the engine writes one for the run, `~/.herdr-board/runs/board-<run
+    id>/gitconfig`, and points `GIT_CONFIG_GLOBAL` at it: git then opens
+    neither of the person's files. It holds the identity (`user.*`,
+    `author.*` and `committer.*` names and emails), the line-ending settings
+    (`core.autocrlf`, `core.eol`, `core.safecrlf`), `core.quotePath`,
+    git-lfs's filter, and a copy of the person's ignore list
+    (`core.excludesFile`, else `~/.config/git/ignore`), with their includes
+    followed. Nothing else is copied: no credential helper, header, URL
+    rewrite, hook, alias or commit signing, so a run's commits aren't
+    signed. The values come from the node user's global config only, never
+    from the clone's, where a run could name a file for the engine to copy.
+    No set can open that folder, so no run can write it.
+  - **Its skills' folders**, `board-bridge`'s and the granted ones', links
+    followed: a harness's skill is often a link into `~/.agents/skills`.
+  - **The toolchains in the home folder** that omac's own `default` profile
+    opens, those that are there: `~/.nvm`, `~/.bun/bin`, `~/.cargo/bin`,
+    `~/.rustup`, `~/go/bin`, `~/.local/share/pnpm`, `~/Library/pnpm` and
+    `~/.local/share/uv/python`. They hold programs, not credentials;
+    without them a review run, which no set can give more, couldn't run a
+    project's tests on a node whose tools are installed there. One that
+    links to a closed folder is left out.
+- **The scratch folder's path** is at most 70 characters: on macOS omac puts
+  a socket under `$TMPDIR`, whose path may have 103, and doesn't start when it
+  is longer. Where the node's own temporary folder would make it longer, as
+  macOS's does, the scratch folder is made in `/tmp`, for the node user
+  alone.
 - **What can't be applied stops the run.** A run never gets more than its
   sets, nor less protection than they say: when omac can't hold it to
   exactly those, it fails before its agent starts, with an `error` naming
   each set and entry. omac-herdr without `--sandbox-profile` on the node
-  does so for every omac run. With omac 0.16 (Q8) so do, in a granted set:
+  does so for every omac run, which is why M16.4 is merged only once omac and
+  omac-herdr have the option, or when the person decides otherwise (Q8).
+  With omac 0.16 (Q8) so do, in a granted set:
   - `git_push`: omac can open a port only to every host. The board pushes
     branches itself (§8.5), so no run needs it for its own ticket;
   - `secrets`, and a `network` entry with a port (table above);
@@ -4021,7 +4061,8 @@ once it can). The account's
   - a `read` or `write` path that isn't there (omac would skip it without a
     word), has a `$` in it (omac would expand it), or is a link to a folder
     a set can't open (below its real path, the rules of "What a set's
-    folders open" apply again on the node);
+    folders open" apply again on the node, against the closed folders' own
+    real paths too, such as a worktree root that is itself a link);
   - a skill that isn't registered with omac on the node.
 
   So does a skill that **is** registered there but not granted, omac-herdr's
@@ -7142,4 +7183,4 @@ label). No other tracker is supported (§1.2).
 | Q5 | Should review runs count against a node's `max_agents`? | Yes |
 | Q6 | Can a laptop's core reach a worker through the control node's core? | **Answered** (spike S6): relaying covers read, send and attach on known addresses only, so the native path uses `ProxyJump`, which works fully, Herdr app included, given key login to the control node. |
 | Q7 | On GitHub the board's App opens the pull requests, so it is their author, and GitHub lets no author approve or request changes on its own pull request. Who posts the board's approvals and change requests? | **Answered** (2026-12-11): the proposal. The App opens the pull requests; the agent's reviews are the App's comment reviews, whose first line is the verdict; the person's decisions are posted as the person with an optional token of theirs (`person_token_file`), and as the App's comment reviews without one, an approval a branch rule asks for then being given on GitHub (§8.5). Opening pull requests with the person's token instead was turned down, so they keep coming from the App (D118) |
-| Q8 | How does omac-herdr choose omac's sandbox profile for one start? | **Checked in M16.4 (#204), upstream part open:** omac-herdr has no such option (its `--profile` picks its own profile: helper limits and `auto_approve`), and neither has `omac start`, which always uses the person's configured sandbox profile. Both need one: `omac-herdr start --sandbox-profile <name>`, passed on to omac. The engine passes it and refuses an omac run on a node whose omac-herdr doesn't list it, so **no omac run starts until both have it** (§7.12). Checked with omac 0.16 on Linux: its filtered network with the prompt off denies every other host, on every port of the ones it allows, and an empty list allows all; it can't allow creating one named file; it can deny a path inside a folder it allows on Linux (on macOS not, by its source; not run there); it can't allow creating files without replacing them. §7.12 has the engine's fallback for each: checking the branch's head, checking the worktree's files before each command, and hashing the base tree, each a check before use whose race with the clone's other live runs is an accepted risk |
+| Q8 | How does omac-herdr choose omac's sandbox profile for one start? | **Checked in M16.4 (#204), upstream part open:** omac-herdr has no such option (its `--profile` picks its own profile: helper limits and `auto_approve`), and neither has `omac start`, which always uses the person's configured sandbox profile. Both need one: `omac-herdr start --sandbox-profile <name>`, passed on to omac. The engine passes it and refuses an omac run on a node whose omac-herdr doesn't list it, so no omac run starts until both have it (§7.12). **omac itself can't choose a sandbox profile per start, so M16.4 waits for that upstream:** its work is built and reviewed, and is merged only once omac and omac-herdr both have the option, or when the person decides otherwise. Checked with omac 0.16 on Linux: its filtered network with the prompt off denies every other host, on every port of the ones it allows, and an empty list allows all; it can't allow creating one named file; it can deny a path inside a folder it allows on Linux (on macOS not, by its source; not run there); it can't allow creating files without replacing them. §7.12 has the engine's fallback for each: checking the branch's head, checking the worktree's files before each command, and hashing the base tree, each a check before use whose race with the clone's other live runs is an accepted risk |
