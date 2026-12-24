@@ -50,6 +50,7 @@ import {
   type ServiceFile,
   scanServicesScript,
 } from "../setup/services.ts";
+import { engineRunsHere } from "./engine.ts";
 import { clientNode } from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
 
@@ -197,7 +198,9 @@ async function doctor(
     }
   }
 
-  await checkWebUrl(url, token, remote, fetcher, add);
+  // Without a node's name in client.toml it may still be a tunnel's end.
+  const here = remote === undefined && (await engineRunsHere(context).catch(() => false));
+  await checkWebUrl(url, token, here ? "here" : remote, fetcher, add);
 
   // 3. The nodes, which the engine checks now, readiness included (D111):
   // not as its last periodic check found them.
@@ -282,18 +285,19 @@ async function signInProbe(
 /**
  * The web board's outside address (`web_url`, §13.2), when the engine has
  * one: it answers, leads to this engine and not another, and the engine takes
- * sign-ins from it.
+ * sign-ins from it. `where` is the engine's machine: `here`, its SSH host, or
+ * `undefined` for another one whose name isn't known.
  */
 async function checkWebUrl(
   url: string,
   token: string,
-  remote: string | undefined,
+  where: string | undefined,
   fetcher: typeof fetch,
   add: (level: Level, message: string) => void,
 ): Promise<void> {
   let webUrl: string;
   let pending: boolean;
-  let here: Awaited<ReturnType<typeof signInProbe>>;
+  let engine: Awaited<ReturnType<typeof signInProbe>>;
   try {
     const response = await fetcher(`${url}/v1/settings`, {
       headers: { authorization: `Bearer ${token}` },
@@ -307,26 +311,27 @@ async function checkWebUrl(
     if (view.settings.web_url === undefined) return;
     webUrl = new URL(view.settings.web_url).origin;
     pending = view.restart_pending.some((p) => p.setting === "web_url");
-    here = await signInProbe(url, fetcher);
+    engine = await signInProbe(url, fetcher);
   } catch (error) {
     add("warning", `can't check the web board's address (web_url): ${(error as Error).message}`);
     return;
   }
-  const machine = remote ?? "this machine";
-  const again = `board setup --engine ${remote ?? "here"} --tailscale-serve`;
+  const here = where === "here";
+  const machine = here ? "this machine" : (where ?? "the engine's machine");
+  const again = `board setup --engine ${where ?? "<its SSH host>"} --tailscale-serve`;
   const look = `see tailscale serve status on ${machine}, and set it up again: ${again}`;
-  let there: typeof here;
+  let there: typeof engine;
   try {
     there = await signInProbe(webUrl, fetcher);
   } catch (error) {
     // From another machine, it may be this one that is off the tailnet.
     add(
-      remote ? "warning" : "problem",
-      `the web board's address ${webUrl} (web_url) doesn't answer (${(error as Error).message}); ${remote ? "is this machine on the tailnet? If it is, " : ""}${look}`,
+      here ? "problem" : "warning",
+      `the web board's address ${webUrl} (web_url) doesn't answer (${(error as Error).message}); ${here ? "" : "is this machine on the tailnet? If it is, "}${look}`,
     );
     return;
   }
-  if (there.engine === null || there.engine !== here.engine) {
+  if (there.engine === null || there.engine !== engine.engine) {
     const what =
       there.engine !== null
         ? "leads to another engine"

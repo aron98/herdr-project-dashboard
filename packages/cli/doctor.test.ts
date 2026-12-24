@@ -7,9 +7,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BOARD_CONTRACT, BOARD_MIN_CONTRACT } from "@herdr-board/core";
 import {
+  acquireEngineLock,
+  DataFolder,
   ENGINE_VERSION,
   type EngineServer,
   NodesService,
@@ -692,11 +694,24 @@ describe("board doctor, the web board's outside address (web_url)", () => {
     expect(await check(answer(400), { webUrl: null })).toEqual({ code: 0, lines: [], outside: [] });
   });
 
+  /** Holds the data folder's lock, as an engine on this machine does. */
+  async function engineRunsHere<T>(run: () => Promise<T>): Promise<T> {
+    const path = new DataFolder(join(home, "data")).lock;
+    await writeFile(join(configDir, "config.toml"), `data_dir = "${join(home, "data")}"\n`);
+    await mkdir(dirname(path), { recursive: true });
+    const lock = acquireEngineLock(path);
+    try {
+      return await run();
+    } finally {
+      lock.release();
+    }
+  }
+
   test("doesn't answer: a problem on the engine's machine, a warning on one that may be off the tailnet", async () => {
     const down = () => {
       throw new Error("Unable to connect");
     };
-    const here = await check(down);
+    const here = await engineRunsHere(() => check(down));
     expect(here.lines).toEqual([
       `✗ the web board's address ${WEB} (web_url) doesn't answer (Unable to connect); see tailscale serve status on this machine, and set it up again: board setup --engine here --tailscale-serve`,
     ]);
@@ -706,6 +721,11 @@ describe("board doctor, the web board's outside address (web_url)", () => {
     expect(there.lines[0]).toContain("is this machine on the tailnet?");
     expect(there.lines[0]).toContain("board setup --engine homelab --tailscale-serve");
     expect(there.code).toBe(0);
+    // Reached through a tunnel, with a client.toml that doesn't say where it runs.
+    await rm(join(configDir, "client.toml"));
+    const unnamed = await check(down);
+    expect(unnamed.lines[0]).toStartWith("! ");
+    expect(unnamed.lines[0]).toContain("board setup --engine <its SSH host> --tailscale-serve");
   });
 
   test.each([
