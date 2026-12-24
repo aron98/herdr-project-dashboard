@@ -5,6 +5,7 @@
  * the facts (tickets, runs, reachability) and does the I/O.
  */
 import { humanCommentText, prFixText } from "../agents/prompts.ts";
+import { awaitsAcceptance } from "../discovery/index.ts";
 import { dispatchOrder } from "../graph/index.ts";
 import { isRunInProgress } from "../metrics/index.ts";
 import { SELF_NODE } from "../model/config.ts";
@@ -43,7 +44,8 @@ export type Readiness =
  * Whether `ticket` is ready for an implementation run (§7.1): a leaf ticket,
  * with a transition to an `active` state that allows the `agent` actor and
  * whose guards hold (except `capacity`), not `agent: never`, without an
- * unfinished run, and with every set it asks for pre-approved or granted. `tickets` are all of the project's tickets, `runs` at least
+ * unfinished run, not an outsider's issue the person hasn't accepted (§14.5),
+ * and with every set it asks for pre-approved or granted. `tickets` are all of the project's tickets, `runs` at least
  * the ticket's.
  */
 export function readiness(
@@ -78,6 +80,12 @@ function readinessIn(ticket: Ticket, index: TicketIndex, context: ReadinessConte
   if (index.parents.has(ticket.key)) return { ready: false, reason: "it has child tickets" };
   if (ticket.agent === "never") return { ready: false, reason: "it is set to agent: never" };
   if (index.busy.has(ticket.key)) return { ready: false, reason: "it has an unfinished run" };
+  if (awaitsAcceptance(ticket, context.workflow)) {
+    return {
+      ready: false,
+      reason: "someone outside [sync] people wrote it on GitHub: move it on to accept it",
+    };
+  }
   const sets = context.permissionWait?.(ticket);
   if (sets !== undefined) return { ready: false, reason: sets };
   const statusOf = (key: string) => index.byKey.get(key)?.status;

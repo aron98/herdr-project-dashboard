@@ -118,6 +118,11 @@ const ticketFrontMatterObject = z.looseObject({
   discovered_from: TicketKeySchema.nullish(),
   /** The permission sets its runs ask for, with who asked (§5.2, §7.12). */
   permissions: PermissionRequestsSchema.optional(),
+  /**
+   * Made of an issue whose text someone outside `[sync] people` wrote: set by
+   * the issue sync. Until the person accepts it, no run reads its body (§14.7).
+   */
+  from_outside: z.boolean().optional(),
   created: DateTimeSchema,
   updated: DateTimeSchema,
 });

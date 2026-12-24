@@ -4,6 +4,7 @@
  * any answer to its token, in its prompt or in a file it is given.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import { githubCommentMark, type Run, withGitHubComment } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
@@ -12,6 +13,7 @@ import { Topology } from "../nodes/topology.ts";
 import { OUTSIDER, PERSON, RUN_TOKEN, SyncHarness } from "../sync/harness.test-helpers.ts";
 import { ApiError, json } from "./errors.ts";
 import { Router } from "./router.ts";
+import { forRun } from "./run-answer.ts";
 import { createHandler } from "./server.ts";
 
 const topology = Topology.fromConfig({});
@@ -40,7 +42,7 @@ let runtime: FakeRuntime;
 beforeEach(async () => {
   runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
     const line = argv.join(" ");
-    if (argv[0] === "sh" && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+    if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
     const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
     if (commit) return { stdout: `${commit.startsWith("refs/") ? "9e8d7b6" : commit}\n` };
     if (line.includes("rev-parse --verify")) return { code: 1 };
@@ -87,6 +89,18 @@ async function linked(states: Record<string, string>): Promise<void> {
   expect(JSON.stringify(h.inbox("sync_refused"))).toContain("Evil body");
 }
 
+const REQUEST = "Outside request";
+
+/** An outsider's issue, in triage as the ticket this answers; the person does read its body. */
+async function outsidersIssue(body = "Evil.\n\n## Acceptance criteria\n\n- [ ] Evil too\n") {
+  const { number } = h.opened({ title: REQUEST, body, author: OUTSIDER });
+  await h.pass();
+  const key = h.ticketOf(number)?.key as string;
+  expect(h.ticket(key)).toMatchObject({ status: "triage", from_outside: true });
+  expect(JSON.stringify(await h.ok("GET", `/v1/tickets/${key}`))).toContain("Evil too");
+  return key;
+}
+
 interface Case {
   as: Run;
   path: string;
@@ -114,6 +128,8 @@ const CASES: Record<string, Case[]> = {
     { as: run("implement", "DASH-1"), path: "/v1/tickets/DASH-1", status: 200, has: "Mine." },
     { as: run("review", "DASH-3"), path: "/v1/tickets/DASH-3", status: 200, has: "Mine." },
     { as: run("implement", "DASH-1"), path: "/v1/tickets/DASH-2", status: 403, has: "error" },
+    // An outsider's issue in triage, by a run it somehow has.
+    { as: run("implement", "DASH-4"), path: "/v1/tickets/DASH-4", status: 200, has: REQUEST },
   ],
   "POST /v1/projects/:slug/tickets": [
     {
@@ -122,6 +138,13 @@ const CASES: Record<string, Case[]> = {
       body: { ...DISCOVERED, title: "Board DASH-2" },
       status: 200,
       has: '"duplicate":true',
+    },
+    {
+      as: run("implement", "DASH-1"),
+      path: "/v1/projects/dash/tickets",
+      body: { ...DISCOVERED, title: REQUEST, body: "Seen it too." },
+      status: 200,
+      has: '"key":"DASH-4"',
     },
     {
       as: run("implement", "DASH-1"),
@@ -200,6 +223,7 @@ const CASES: Record<string, Case[]> = {
 
 test("no route answers a run with what someone outside people wrote, or a value left on GitHub", async () => {
   await linked({ "DASH-1": "in_progress", "DASH-2": "todo", "DASH-3": "agent_review" });
+  expect(await outsidersIssue()).toBe("DASH-4");
   for (const r of [run("implement", "DASH-1"), run("review", "DASH-3"), run("plan", null)]) {
     await h.store.writeRun(r);
   }
@@ -207,7 +231,7 @@ test("no route answers a run with what someone outside people wrote, or a value 
   expect(routes.sort()).toEqual(Object.keys(CASES).sort());
   for (const [route, cases] of Object.entries(CASES)) {
     for (const { as, path, body, status, has } of cases) {
-      h.run = h.store.run(as.id);
+      h.run = as.ticket === "DASH-4" ? as : h.store.run(as.id);
       const response = await h.call(route.split(" ")[0] as string, path, body, RUN_TOKEN);
       const text = await response.text();
       expect([path, response.status, text]).toEqual([path, status, expect.stringContaining(has)]);
@@ -215,6 +239,110 @@ test("no route answers a run with what someone outside people wrote, or a value 
       expect(text).not.toContain('"sync"');
     }
   }
+});
+
+describe("the body of an issue from outside, until the person accepts its ticket", () => {
+  /** What a run that discovers `title` again is answered of the ticket that has it. */
+  async function discovered(title: string) {
+    h.run = run("implement", "DASH-1");
+    const path = "/v1/projects/dash/tickets";
+    const response = await h.call("POST", path, { ...DISCOVERED, title }, RUN_TOKEN);
+    expect(response.status).toBe(200);
+    return (await response.json()) as {
+      duplicate: boolean;
+      ticket: { key: string; body: string };
+      criteria: { text: string }[] | null;
+    };
+  }
+
+  test("a run reads it once the ticket is accepted", async () => {
+    await linked({ "DASH-1": "in_progress" });
+    const key = await outsidersIssue();
+    expect(await discovered(REQUEST)).toMatchObject({
+      duplicate: true,
+      ticket: { key, body: "" },
+      criteria: null,
+    });
+    await h.move(key, "todo");
+    const accepted = await discovered(REQUEST);
+    expect(accepted.ticket.body).toContain("Evil.");
+    expect(accepted.criteria?.map((c) => c.text)).toEqual(["Evil too"]);
+  });
+
+  test("one of the person's own is read, unless someone outside edited it", async () => {
+    await linked({ "DASH-1": "in_progress" });
+    h.opened({ title: "Mine alone", body: "My words.", author: PERSON });
+    const edits = [{ editor: OUTSIDER }, { editor: PERSON }];
+    h.opened({ title: "Touched", body: "Evil words.", author: PERSON, edits });
+    await h.pass();
+    expect((await discovered("Mine alone")).ticket.body).toContain("My words.");
+    expect((await discovered("Touched")).ticket.body).toBe("");
+  });
+
+  test("one there before the link, also after the project is unlinked or the issue is gone", async () => {
+    await h.setUp({ "DASH-1": [{ type: "task", title: "Work", status: "in_progress" }] });
+    const old = h.opened({ title: REQUEST, body: "Evil.", author: OUTSIDER });
+    const other = h.opened({ title: "Another", body: "Evil.", author: OUTSIDER });
+    await h.link();
+    expect((await discovered(REQUEST)).ticket.body).toBe("");
+    const gone = h.ticketOf(other.number)?.key as string;
+    other.gone = true;
+    h.tick(3700);
+    await h.pass();
+    expect(h.ticket(gone).external ?? null).toBeNull();
+    expect((await discovered("Another")).ticket.body).toBe("");
+    expect(h.ticketOf(old.number)?.status).toBe("triage");
+    await h.ok("POST", "/v1/projects/dash/sync/unlink");
+    expect((await discovered(REQUEST)).ticket.body).toBe("");
+  });
+
+  test("one imported before tickets said so gets its mark at the first poll", async () => {
+    await linked({ "DASH-1": "in_progress" });
+    const key = await outsidersIssue();
+    await h.sync.stop();
+    await h.store.close();
+    const file = Bun.file(h.ticketPath(key));
+    await file.write((await file.text()).replace("from_outside: true\n", ""));
+    const record = await h.record();
+    for (const base of Object.values(record.tickets)) delete base.seen;
+    await Bun.write(join(h.dir, "data/runtime/sync/dash.json"), JSON.stringify(record));
+    await h.open();
+    expect(h.ticket(key).from_outside).toBeUndefined();
+    await h.sync.start();
+    await h.pass();
+    expect(h.ticket(key).from_outside).toBe(true);
+    // The board's own ticket, whose issue the App made, isn't theirs.
+    expect(h.ticket("DASH-1").from_outside).toBeUndefined();
+    expect((await discovered(REQUEST)).ticket.body).toBe("");
+  });
+
+  test("lists and views that name the ticket by its key only", () => {
+    const awaits = (key: string) =>
+      key === "DASH-9" ? true : key === "DASH-8" ? false : undefined;
+    const mark = { from_outside: true };
+    expect(
+      forRun(
+        {
+          tickets: [
+            { key: "DASH-9", title: "T", body: "Evil" },
+            { key: "DASH-8", body: "Accepted", ...mark },
+            { key: "DASH-7", body: "Evil", ...mark },
+            { key: "DASH-6", body: "Text" },
+          ],
+          current: { ticket: { key: "DASH-9", body: "Evil" }, criteria: [{ text: "Evil" }] },
+        },
+        awaits,
+      ),
+    ).toEqual({
+      tickets: [
+        { key: "DASH-9", title: "T", body: "" },
+        { key: "DASH-8", body: "Accepted", ...mark },
+        { key: "DASH-7", body: "", ...mark },
+        { key: "DASH-6", body: "Text" },
+      ],
+      current: { ticket: { key: "DASH-9", body: "" }, criteria: null },
+    });
+  });
 });
 
 describe("a route that knows nothing of it", () => {
@@ -321,6 +449,9 @@ test("no prompt and no file given to a run has it: a first run, a rework, a revi
     }),
     "agent:r_old",
   );
+  // In triage, and one that blocks a ticket a run works on.
+  const blocker = await outsidersIssue();
+  await h.patch("DASH-2", { depends_on: [blocker] });
   const dispatcher = new Dispatcher({
     store: h.store,
     runtime,
@@ -346,5 +477,6 @@ test("no prompt and no file given to a run has it: a first run, a rework, a revi
   for (const key of ["DASH-1", "DASH-2", "DASH-3"]) expect(given).toContain(`# ${key}: Board`);
   expect(given).toContain("Mine.");
   expect(given).toContain("Off by one");
+  expect(given).toContain(`${blocker}: ${REQUEST} (triage)`);
   expect(given).not.toMatch(EVIL);
 });

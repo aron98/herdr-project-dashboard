@@ -5,6 +5,7 @@
  * duplicates, and one run may discover at most `max_discovered_per_run`.
  */
 import { CONFIG_DEFAULTS } from "../model/config.ts";
+import type { Ticket } from "../model/ticket.ts";
 import type { Workflow } from "../model/workflow.ts";
 
 /**
@@ -66,6 +67,18 @@ export function discoveryState(workflow: Pick<Workflow, "states">): string | und
   const todo = workflow.states.filter((s) => s.category === "todo");
   const notifying = todo.find((s) => (s.on_enter ?? []).some((e) => e.effect === "notify"));
   return (notifying ?? todo[0])?.id;
+}
+
+/**
+ * Whether a ticket was made of an issue someone outside `[sync] people` wrote
+ * and the person hasn't accepted it: it is still in triage. Until then no
+ * agent runs it or reads its body (§14.5, §14.7).
+ */
+export function awaitsAcceptance(
+  ticket: Pick<Ticket, "status" | "from_outside">,
+  workflow: Pick<Workflow, "states">,
+): boolean {
+  return ticket.from_outside === true && ticket.status === discoveryState(workflow);
 }
 
 /** What {@link discoveredByRun} needs of a run. */

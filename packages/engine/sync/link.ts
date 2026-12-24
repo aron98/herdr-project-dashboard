@@ -19,6 +19,7 @@
  */
 import {
   type BoardBase,
+  bodyFromOutside,
   categoryOf,
   DEFAULT_PRIORITY,
   discoveryState,
@@ -114,6 +115,8 @@ export interface LinkPlan {
   relations: ResolvedRelations;
   /** What each imported issue gives its ticket. */
   taken: Map<number, TakenFields>;
+  /** Those of them whose body someone outside `people` had a hand in (§14.7). */
+  fromOutside: Set<number>;
   left: LeftValue[];
   outside: Map<number, string[]>;
 }
@@ -296,6 +299,7 @@ export async function planLink(
 
   // What each issue gives its ticket, and the relationships (§14.3).
   const taken = new Map<number, TakenFields>();
+  const fromOutside = new Set(fromLink.filter((n) => bodyFromOutside(details.get(n), ours)));
   for (const n of fromLink) {
     const d = details.get(n);
     taken.set(
@@ -366,6 +370,7 @@ export async function planLink(
     relations,
     taken,
     left,
+    fromOutside,
     outside,
   };
 }
@@ -559,6 +564,7 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
           ...(fields.priority !== DEFAULT_PRIORITY ? { priority: fields.priority } : {}),
           ...(fields.risk ? { risk: fields.risk } : {}),
           external: externalOf(target.repo, issue),
+          ...(plan.fromOutside.has(n) ? { from_outside: true } : {}),
           created: at,
           updated: at,
           body: fields.body,

@@ -5,6 +5,7 @@
  * writes nothing, and one cut short is made again from the record.
  */
 import {
+  bodyFromOutside,
   type CommentEntry,
   commentEntries,
   deletedComment,
@@ -231,6 +232,12 @@ export class SyncPass {
     for (const n of again) {
       const key = this.keyOf.get(n);
       if (key !== undefined) this.queue.add(key);
+    }
+    if (poll) {
+      // Linked before bases told what was read: who wrote the issue isn't known yet (§14.7).
+      for (const [key, base] of Object.entries(record.tickets)) {
+        if (!base.seen) this.queue.add(key);
+      }
     }
 
     await this.syncQueue();
@@ -761,6 +768,7 @@ export class SyncPass {
           ...(taken.priority !== 3 ? { priority: taken.priority } : {}),
           ...(taken.risk ? { risk: taken.risk } : {}),
           external: externalOf(target.repo, issue),
+          ...(bodyFromOutside(details, this.ours) ? { from_outside: true } : {}),
           created: at,
           updated: at,
           body: taken.body,

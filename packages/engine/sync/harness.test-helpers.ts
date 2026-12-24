@@ -14,6 +14,7 @@ import { appKeyPair, FakeGitHub, type FakeIssue } from "../../../test/fake-githu
 import type { FakeComment, IssueEdit, IssueSeed } from "../../../test/fake-github/issues.ts";
 import { DEFAULT_FEED_OPTIONS } from "../api/events.ts";
 import type { Router } from "../api/router.ts";
+import { acceptanceIn } from "../api/run-answer.ts";
 import { type ApiContext, apiRouter, createHandler } from "../api/server.ts";
 import { GitHubAppService } from "../forge/github/credentials.ts";
 import { Store } from "../store/store.ts";
@@ -148,6 +149,11 @@ export class SyncHarness {
       TOKEN,
       () => {},
       (token) => (token === RUN_TOKEN ? this.run : undefined),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      acceptanceIn(this.store),
     );
   }
 

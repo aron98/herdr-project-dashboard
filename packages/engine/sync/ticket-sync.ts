@@ -6,6 +6,7 @@
  */
 import {
   type BoardBase,
+  bodyFromOutside,
   type ChangedBy,
   changedBy,
   comparableBody,
@@ -188,6 +189,14 @@ async function syncFields(
   let ticket = store.ticket(slug, key);
   const base = record.tickets[key];
   if (!ticket || !base) return;
+  if (!base.seen && !context.isApp(details.author) && !ticket.from_outside) {
+    // Imported before tickets said whose text they are (§14.7).
+    const ours = (login: Login) => context.isApp(login) || context.isPerson(login);
+    if (bodyFromOutside(details, ours)) {
+      const mark = (current: Ticket) => ({ ...current, from_outside: true });
+      ticket = await store.updateTicket(slug, key, mark, "system");
+    }
+  }
   const exportOnly = context.sync.direction === "export";
   const workflow = project.workflow;
   const mine = issueValuesOf(ticket, workflow, target);

@@ -76,7 +76,7 @@ import { nodesRoutes } from "./nodes.ts";
 import { permissionRoutes } from "./permissions.ts";
 import { readRoutes } from "./read.ts";
 import { type Caller, type Match, Router } from "./router.ts";
-import { answerForRun } from "./run-answer.ts";
+import { type AwaitsAcceptance, acceptanceIn, answerForRun } from "./run-answer.ts";
 import { runRoutes } from "./runs.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import {
@@ -287,8 +287,9 @@ export function humanAuth(token: string | HumanAuth): HumanAuth {
  * directly; {@link startServer} uses it. A request carries the human token,
  * the web board's session cookie or, when `runOf` is given, a run token
  * (§13.2), which may only use the routes marked for it, for its own ticket
- * and project, and is answered through {@link answerForRun}. A request with the cookie that changes something must come
- * from the engine's own origin. Paths outside `/v1` go to `web`, the web
+ * and project, and is answered through {@link answerForRun}, which asks
+ * `awaits` which tickets the person hasn't accepted. A request with the cookie
+ * that changes something must come from the engine's own origin. Paths outside `/v1` go to `web`, the web
  * board, which needs no token (§3.4); without it they are 404. After its
  * credential, a request whose `Board-Contract` the engine doesn't serve is
  * refused before anything else (§4.6), except `GET /v1/health` and
@@ -306,6 +307,7 @@ export function createHandler(
   bridge?: BridgeExchange,
   contract: EngineContract = ENGINE_CONTRACT,
   gate: WriteGate = new WriteGate(),
+  awaits?: AwaitsAcceptance,
 ): (request: Request, keepOpen?: () => void) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
@@ -347,7 +349,7 @@ export function createHandler(
       const leave = gated ? gate.enter() : undefined;
       try {
         const response = await handler({ request, url, params, caller, keepOpen });
-        return byRun ? await answerForRun(response) : response;
+        return byRun ? await answerForRun(response, awaits) : response;
       } finally {
         leave?.();
       }
@@ -355,7 +357,7 @@ export function createHandler(
       const known = storeError(error);
       if (!known && !(error instanceof ApiError)) onError(error, request);
       const response = errorResponse(known ?? error);
-      if (byRun) return answerForRun(response);
+      if (byRun) return answerForRun(response, awaits);
       return isWeb ? withSecurityHeaders(response) : response;
     }
   };
@@ -559,6 +561,7 @@ export function startServer(options: ServerOptions): EngineServer {
     bridgeExchange(options.store, options.now ?? (() => new Date())),
     options.contract,
     options.gate,
+    acceptanceIn(options.store),
   );
   const open = new Set<ServerWebSocket<SocketData>>();
   const sockets = webSockets(

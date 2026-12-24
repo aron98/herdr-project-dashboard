@@ -2037,6 +2037,7 @@ permissions:           # optional: permission sets its runs ask for (§7.12)
   - { set: registries, by: human }
   - { set: mail, by: "agent:R-118", reason: "Mail the release notes" }
 external: { adapter: github, repo: aron98/herdr-project-dashboard, number: 123, url: "https://github.com/aron98/herdr-project-dashboard/issues/123" }  # set by the issue sync (§14)
+from_outside: true     # set by the issue sync: someone not in `[sync] people` wrote the issue (§14.7)
 created: 2026-11-29T16:40:00Z
 updated: 2026-11-29T17:02:11Z
 ---
@@ -2080,6 +2081,10 @@ Rules:
 - `external` is set and removed by the issue sync (§14); the API doesn't
   change it. A hand edit is taken (it links the ticket to another issue of
   the linked repository) when it names an issue no other ticket names.
+- `from_outside` is set by the issue sync on a ticket it makes of an issue
+  whose body an account outside `[sync] people` wrote or edited (§14.7);
+  the API doesn't change it. It stays when the project is unlinked or the
+  issue is gone, and only counts while the ticket is in triage (§14.5).
 - The section `## Acceptance criteria` is what the reviewer checks against
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
@@ -2569,6 +2574,8 @@ A ticket is **ready** for an implementation run when all of these hold:
    checks this again as the run moves the ticket: a set asked for since the
    run was planned that isn't pre-approved cancels the start, and the
    ticket waits for it, so no run starts without a set its ticket asks for.
+6. It isn't an issue from outside `[sync] people` that is still in triage
+   (`from_outside`, §14.7), whatever the workflow lets agents do there.
 
 The dispatcher runs whenever something relevant changes (a ticket, a run, a
 schedule) and at least every 30 seconds.
@@ -5794,7 +5801,10 @@ them as the person would (§14).
   from outside (§14.4), every `sync` (a ticket's, with the values left or
   waiting on GitHub, and a project's settings), the `sync_conflict` and
   `sync_refused` inbox items, and the reason of a `triage` item, which names
-  the labels the board took off the issue.
+  the labels the board took off the issue. Of a ticket `from_outside` that
+  is still in triage (§14.7) it leaves the body empty and the acceptance
+  criteria out (`criteria: null`), wherever the answer has the ticket, such
+  as the open ticket a discovered one duplicates (§9.2).
 - **Web sessions:** the web board's sign-in page posts the human token to
   `POST /v1/session` (`{"token": "…"}`), which must come from the engine's
   own origin. The engine answers with a session cookie (`HttpOnly`,
@@ -7081,7 +7091,13 @@ who wrote each (§14.4), and the project's poll cursor, in
   local (§14.4, §14.5).
 - **Text from GitHub is untrusted:** anyone can open an issue or comment
   on a public repository. Imported issues start in triage, so an issue's
-  body reaches an agent only after the person has read and accepted it.
+  body reaches an agent only after the person has read and accepted it: a
+  ticket made of an issue whose body an account not in `people` wrote or
+  edited is marked `from_outside` (§5.2), and while it is in triage no run
+  starts on it, whatever transitions the workflow gives agents, and every
+  answer to a run token leaves its body and acceptance criteria out
+  (§13.2). Its key, title and state are shown, as a dependency's are in
+  `.board/ticket.md` (§7.5).
   Edits of synced fields by accounts not in `people`, the body's included
   (by its `userContentEdits`) and the project field's under `status =
   "project"` (write access to the organization's project isn't enough),

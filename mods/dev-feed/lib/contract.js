@@ -1048,6 +1048,7 @@
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
  * @property {PermissionRequests} [permissions]
+ * @property {boolean} [from_outside]
  * @property {DateTime} created
  * @property {DateTime} updated
  * @property {string} body
@@ -1092,6 +1093,7 @@
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
  * @property {PermissionRequests} [permissions]
+ * @property {boolean} [from_outside]
  * @property {DateTime} created
  * @property {DateTime} updated
  */
@@ -3075,6 +3077,7 @@ export const TICKET_FRONT_MATTER_ORDER = deepFreeze({
     "discovered_from",
     "permissions",
     "external",
+    "from_outside",
     "created",
     "updated"
   ]

@@ -77,6 +77,22 @@ describe("readiness (§7.1)", () => {
     expect(readiness(t, [t], [], context)).toMatchObject({ ready: false });
   });
 
+  test("an outsider's issue isn't ready until it is accepted, whatever the workflow allows", () => {
+    // No triage state: agents start work straight from the first todo state.
+    const states = DEFAULT_WORKFLOW.states.filter((s) => s.id !== "triage");
+    const start = { from: "todo", to: "in_progress", actor: ["agent" as const] };
+    const workflow = { ...DEFAULT_WORKFLOW, states, transitions: [start] };
+    const t = ticket("DASH-1", { status: "todo" });
+    expect(readiness(t, [t], [], { ...context, workflow })).toMatchObject({ ready: true });
+    const theirs = { ...t, from_outside: true };
+    expect(readiness(theirs, [theirs], [], { ...context, workflow })).toEqual({
+      ready: false,
+      reason: "someone outside [sync] people wrote it on GitHub: move it on to accept it",
+    });
+    const accepted = ticket("DASH-1", { from_outside: true });
+    expect(readiness(accepted, [accepted], [], context)).toMatchObject({ ready: true });
+  });
+
   test("an unfinished run blocks; a finished one doesn't", () => {
     const t = ticket("DASH-1");
     expect(readiness(t, [t], [run()], context)).toEqual({
