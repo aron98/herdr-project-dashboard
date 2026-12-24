@@ -831,6 +831,7 @@
  * @property {string | null} branch
  * @property {string} [sandbox_profile]
  * @property {string} [scratch]
+ * @property {string} [git_config]
  * @property {string} [clone]
  * @property {RunState} state
  * @property {string} [summary]
