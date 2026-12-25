@@ -1,7 +1,7 @@
 /**
  * How a project integrates in effect (§8.5): `[integrate] mode` as set, and
  * as it works now. A `pr` project works as `none` when its `repo` isn't on a
- * supported forge, or its forge
+ * supported forge (GitHub, or a Bitbucket of `[bitbucket.*]`), or its forge
  * has no credentials configured (no `[github]` App), and says why. And what the guards need to know of a ticket's pull
  * request (`integrated`, `pr_merged`, `pr_closed`, `pr_fix_needed`,
  * `pr_fix_exhausted`, §6.3).
@@ -22,6 +22,7 @@ import {
   type Ticket,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
+import { parseBitbucketRepo } from "./bitbucket/remote.ts";
 import { projectGitHubRepo } from "./github/remote.ts";
 
 /** `GET /v1/projects/:slug`'s `integration` (§8.5, §13.3). */
@@ -75,10 +76,12 @@ function hostOf(repo: string): string {
 /** How the project integrates now (§8.5). */
 export function integrationOf(
   project: Pick<Project, "integrate" | "repo">,
-  global: Pick<GlobalConfig, "github"> | undefined,
+  global: Pick<GlobalConfig, "github" | "bitbucket"> | undefined,
 ): Integration {
   const mode = integrateMode(project);
   if (mode !== "pr") return { mode, effective: mode, problem: null };
+  // Its token is on a node: one that is missing there fails the steps (§8.6).
+  if (parseBitbucketRepo(project.repo, global)) return { mode, effective: "pr", problem: null };
   if (projectGitHubRepo(project) === undefined) {
     return {
       mode,

@@ -92,6 +92,13 @@
  */
 
 /**
+ * @typedef {object} BitbucketConfig
+ * @property {string} url
+ * @property {string} [ssh_host]
+ * @property {string} token_file
+ */
+
+/**
  * @typedef {object} Board
  * @property {Id} project
  * @property {Array<Column>} columns
@@ -407,6 +414,7 @@
  * @property {Partial<Record<Id, AgentProfile>>} [agents]
  * @property {Partial<Record<Id, Node>>} [nodes]
  * @property {GitHubConfig} [github]
+ * @property {Partial<Record<Id, BitbucketConfig>>} [bitbucket]
  * @property {{ weights?: Partial<Record<InboxKind, number>> }} [inbox]
  * @property {PermissionSets} [permissions]
  * @property {Partial<Record<Id, Account>>} [accounts]
