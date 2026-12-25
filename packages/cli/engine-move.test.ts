@@ -710,6 +710,38 @@ describe("[update] is the node's own (§4.5, §4.6)", () => {
   });
 });
 
+describe("web_url is the node's own (§4.5, §13.2)", () => {
+  test("a move keeps the node's and leaves this machine's behind", async () => {
+    await singleNode();
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"\nbind = "127.0.0.1:${port}"\nweb_url = "https://laptop.tailnet.example"\nmax_agents = 5\n`,
+    );
+    await mkdir(node(".config/herdr-board"), { recursive: true });
+    await writeFile(
+      node(".config/herdr-board/config.toml"),
+      'bind = "100.64.0.5:7317"\nweb_url = "https://homelab.tailnet.example"\n',
+    );
+    const result = await move();
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    const text = await readFile(node(".config/herdr-board/config.toml"), "utf8");
+    expect(parseGlobalConfig(text)).toEqual({
+      ok: true,
+      value: {
+        bind: "100.64.0.5:7317",
+        web_url: "https://homelab.tailnet.example",
+        max_agents: 5,
+      },
+    });
+  });
+
+  test("isn't carried to a node without one", () => {
+    const web_url = "https://laptop.tailnet.example";
+    expect(planNodeConfig({ web_url }, { bind: "100.64.0.5:7317" })).toEqual({ action: "same" });
+  });
+});
+
 describe("absolutePaths", () => {
   test("finds carried settings that name absolute paths, not the node's own", () => {
     expect(

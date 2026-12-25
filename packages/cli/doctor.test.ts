@@ -7,9 +7,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BOARD_CONTRACT, BOARD_MIN_CONTRACT } from "@herdr-board/core";
 import {
+  acquireEngineLock,
+  DataFolder,
   ENGINE_VERSION,
   type EngineServer,
   NodesService,
@@ -620,5 +622,152 @@ describe("board doctor against the engine", () => {
     const result = await board(["doctor", "--help"]);
     expect(result).toMatchObject({ code: 0 });
     expect(result.out).toContain("Usage: board doctor");
+  });
+});
+
+describe("board doctor, the web board's outside address (web_url)", () => {
+  const URL_HERE = "http://127.0.0.1:7317";
+  const WEB = "https://homelab.tailnet.example";
+  const answer = (status: number, engine?: string) => () =>
+    new Response("{}", { status, headers: engine ? { "Board-Engine-Id": engine } : {} });
+
+  /** Doctor's lines about `web_url`, and its exit code; `web` is what the address does. */
+  async function check(
+    web: () => Response,
+    options: {
+      webUrl?: string | null;
+      pending?: boolean;
+      remote?: boolean;
+      bind?: string;
+      bindNow?: string;
+    } = {},
+  ) {
+    if (options.remote) {
+      await writeFile(
+        join(configDir, "client.toml"),
+        `# Written by board engine install --on homelab (spec §4.5, §12.4).\nurl = "${URL_HERE}"\n`,
+      );
+    }
+    const webUrl = options.webUrl === undefined ? WEB : options.webUrl;
+    const out: string[] = [];
+    const outside: string[] = [];
+    const code = await main(["doctor"], {
+      home,
+      configDir,
+      env: {},
+      out: (t) => out.push(t),
+      err: (t) => out.push(`err: ${t}`),
+      platform: "linux",
+      exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (!url.startsWith(URL_HERE)) {
+          // Whatever answers there is never sent the token.
+          expect(JSON.stringify([...new Headers(init?.headers)]) + init?.body).not.toContain(
+            "secret",
+          );
+          expect(new Headers(init?.headers).get("origin")).toBe(WEB);
+          outside.push(`${init?.method} ${url}`);
+          return web();
+        }
+        if (url.endsWith("/v1/health")) return Response.json(health());
+        if (url.endsWith("/v1/settings")) {
+          return Response.json({
+            settings: {
+              ...(webUrl === null ? {} : { web_url: webUrl }),
+              ...(options.bind === undefined ? {} : { bind: options.bind }),
+            },
+            restart_pending: [
+              ...(options.pending ? [{ setting: "web_url", running: null, file: WEB }] : []),
+              ...(options.bindNow
+                ? [{ setting: "bind", running: options.bindNow, file: options.bind }]
+                : []),
+            ],
+          });
+        }
+        if (url.endsWith("/v1/session")) return answer(400, "id-1")();
+        if (url.endsWith("/v1/nodes/check")) {
+          return Response.json({ checked_at: "", running_agents_error: null, nodes: [] });
+        }
+        return new Response("{}", { status: 404 });
+      }) as typeof fetch,
+    });
+    return { code, lines: out.filter((l) => l.includes("web")), outside };
+  }
+
+  test("answers and leads to this engine: ✓", async () => {
+    const t = await check(answer(400, "id-1"));
+    expect(t.lines).toEqual([`✓ the web board answers at ${WEB}`]);
+    expect(t.outside).toEqual([`POST ${WEB}/v1/session`]);
+    expect(t.code).toBe(0);
+  });
+
+  test("without web_url nothing is asked or said", async () => {
+    expect(await check(answer(400), { webUrl: null })).toEqual({ code: 0, lines: [], outside: [] });
+  });
+
+  /** Holds the data folder's lock, as an engine on this machine does. */
+  async function engineRunsHere<T>(run: () => Promise<T>): Promise<T> {
+    const path = new DataFolder(join(home, "data")).lock;
+    await writeFile(join(configDir, "config.toml"), `data_dir = "${join(home, "data")}"\n`);
+    await mkdir(dirname(path), { recursive: true });
+    const lock = acquireEngineLock(path);
+    try {
+      return await run();
+    } finally {
+      lock.release();
+    }
+  }
+
+  test("doesn't answer: a problem on the engine's machine, a warning on one that may be off the tailnet", async () => {
+    const down = () => {
+      throw new Error("Unable to connect");
+    };
+    const here = await engineRunsHere(() => check(down));
+    expect(here.lines).toEqual([
+      `✗ the web board's address ${WEB} (web_url) doesn't answer (Unable to connect); see tailscale serve status on this machine, and set it up again: board setup --engine here --tailscale-serve`,
+    ]);
+    expect(here.code).toBe(1);
+    const there = await check(down, { remote: true });
+    expect(there.lines[0]).toStartWith("! ");
+    expect(there.lines[0]).toContain("is this machine on the tailnet?");
+    expect(there.lines[0]).toContain("board setup --engine homelab --tailscale-serve");
+    expect(there.code).toBe(0);
+    // Reached through a tunnel, with a client.toml that doesn't say where it runs.
+    await rm(join(configDir, "client.toml"));
+    const unnamed = await check(down);
+    expect(unnamed.lines[0]).toStartWith("! ");
+    expect(unnamed.lines[0]).toContain("board setup --engine <its SSH host> --tailscale-serve");
+  });
+
+  test("reaches no engine because of its bind: says which bind to have, as setup does", async () => {
+    const localhost = await check(answer(502), { bind: "localhost:7400", remote: true });
+    expect(localhost.lines).toEqual([
+      `✗ the web board's address ${WEB} (web_url) answers, but reaches no engine (502); the engine's bind is localhost:7400, and tailscale serve reaches it on 127.0.0.1 only: set bind = "127.0.0.1:7400" in config.toml on homelab, restart the engine, then: board setup --engine homelab --tailscale-serve`,
+    ]);
+    const changed = await check(answer(502), {
+      bind: "127.0.0.1:7400",
+      bindNow: "localhost:7400",
+      remote: true,
+    });
+    expect(changed.lines[0]).toContain(
+      'the engine still runs without bind = "127.0.0.1:7400": restart it',
+    );
+    // Where localhost is 127.0.0.1, it works.
+    expect((await check(answer(400, "id-1"), { bind: "localhost:7400" })).code).toBe(0);
+  });
+
+  test.each([
+    [answer(502), {}, "answers, but reaches no engine (502)"],
+    [answer(200), {}, "leads to something that isn't this engine (it answered 200)"],
+    [answer(400, "id-2"), {}, "leads to another engine"],
+    [answer(403, "id-1"), { pending: true }, "the engine doesn't use web_url"],
+    [answer(403, "id-1"), {}, "signing in there is refused: the proxy"],
+  ])("leads elsewhere, or isn't in use: a problem (%#)", async (web, options, message) => {
+    const t = await check(web, options);
+    expect(t.lines).toHaveLength(1);
+    expect(t.lines[0]).toStartWith("✗ ");
+    expect(t.lines[0]).toContain(message);
+    expect(t.code).toBe(1);
   });
 });

@@ -473,6 +473,11 @@ export class Store {
     return this.folder.root;
   }
 
+  /** This engine's id: random at each start, and in `runtime/engine.lock`. */
+  get engineId(): string {
+    return this.lock.id;
+  }
+
   /**
    * What the start-up check of the data format did (§4.6): the format the
    * folder was at and is at now, and the commit before the first step if one ran.

@@ -402,6 +402,8 @@ chosen; invalid edits can't be saved.
   tunnels with restricted keys, the control node's side) and `board doctor`.
 - Bind rules and encryption (§13.1): private addresses only, HTTPS with
   `tls_cert`/`tls_key`, plain HTTP only on loopback and Tailscale addresses.
+- `tailscale serve` in front of the web board (§4.7, §13.2): `web_url`,
+  `board setup --tailscale-serve` and its check in `board doctor`.
 - Mods and CLI read `client.toml`; a clear error in the pulse when the engine
   is unreachable.
 

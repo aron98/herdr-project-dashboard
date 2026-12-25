@@ -395,6 +395,7 @@
  * @property {string} [tls_cert]
  * @property {string} [tls_key]
  * @property {string} [public_url]
+ * @property {string} [web_url]
  * @property {Id} [default_node]
  * @property {Duration} [commit_interval]
  * @property {string} [worktree_root]
@@ -1972,6 +1973,16 @@ export const SETTINGS = deepFreeze([
     "default": null,
     "takes_effect": "new_runs",
     "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "web_url",
+    "file": "global",
+    "type": "url",
+    "default": null,
+    "takes_effect": "restart",
+    "editable": false,
+    "why_not": "the address and certificate the views reach the engine with: a wrong value would lock the views out; it needs a restart, and the key file holds a secret",
     "elevated": false
   },
   {

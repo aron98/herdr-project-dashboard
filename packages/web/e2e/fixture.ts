@@ -5,10 +5,23 @@
  */
 export const E2E_PORT = Number(process.env.WEB_E2E_PORT ?? "7399");
 
+/** How many ports in a row one e2e server takes, its engine's first (`serve.ts`). */
+export const SERVER_PORTS = 4;
+
 /** The fixture's port for an engine on `port`. */
 export function fixturePort(port: number): number {
   return port + 1;
 }
+
+/**
+ * The port of the HTTPS proxy in front of the engine on `port`, and the
+ * engine's `web_url` (§13.2): the web board as `tailscale serve` shows it.
+ */
+export function proxyPort(port: number): number {
+  return port + 3;
+}
+
+export const PROXY_URL = `https://localhost:${proxyPort(E2E_PORT)}`;
 
 export const FIXTURE_URL = `http://127.0.0.1:${fixturePort(E2E_PORT)}`;
 
