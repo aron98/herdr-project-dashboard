@@ -500,10 +500,15 @@ test("the folder of the board's branches stays when git packs them under a run",
   await open();
   const run = await started();
   const clone = run.clone as string;
-  await git("-C", clone, "pack-refs", "--all", "--prune");
-  await git("-C", clone, "gc", "-q");
-  expect(existsSync(join(clone, ".git/refs/heads/board"))).toBe(true);
-  expect(existsSync(join(clone, ".git/logs/refs/heads/board"))).toBe(true);
+  // gc alone can make the folder again after it packed the branches, so each step is looked at.
+  for (const pack of [
+    ["pack-refs", "--all", "--prune"],
+    ["gc", "-q"],
+  ]) {
+    await git("-C", clone, ...pack);
+    expect(existsSync(join(clone, ".git/refs/heads/board"))).toBe(true);
+    expect(existsSync(join(clone, ".git/logs/refs/heads/board"))).toBe(true);
+  }
   // git takes nothing in it for a branch, nor for damage.
   expect(await git("-C", clone, "for-each-ref", "--format=%(refname)", "refs/heads/board")).toBe(
     "refs/heads/board/DASH-1",
