@@ -5,10 +5,11 @@
  * there; `scp` copies into it.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ENGINE_VERSION } from "@herdr-board/engine";
+import { copyFile, fakeProgram } from "../../test/fake-program.ts";
 import { runningCompiled, type SetupResult } from "./commands/nodes-setup.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
@@ -36,7 +37,7 @@ beforeEach(async () => {
   await mkdir(join(nodeHome, ".fake"), { recursive: true });
   await mkdir(home, { recursive: true });
   await mkdir(fakeBin);
-  await writeFile(join(fakeBin, "uname"), FAKE_UNAME, { mode: 0o755 });
+  await fakeProgram(join(fakeBin, "uname"), FAKE_UNAME);
   await setNode({ os: "Linux", arch: "aarch64" });
   localBinOnPath = true;
 });
@@ -61,8 +62,7 @@ async function gitIdentity(): Promise<void> {
 /** A pretend board binary that reports `version`. */
 async function boardBinary(version: string, extra = ""): Promise<string> {
   const path = join(root, `board-${version}`);
-  await writeFile(path, `#!/bin/sh\n${extra}echo ${version}\n`);
-  await chmod(path, 0o755);
+  await fakeProgram(path, `#!/bin/sh\n${extra}echo ${version}\n`);
   return path;
 }
 
@@ -87,7 +87,7 @@ function cli(
     if (argv[0] === "scp") {
       const [from, to] = argv.slice(-2) as [string, string];
       expect(to.startsWith("gpu-box:")).toBe(true);
-      await Bun.write(node(to.slice(to.indexOf(":") + 1)), Bun.file(from));
+      await copyFile(from, node(to.slice(to.indexOf(":") + 1)));
       return { code: 0, stdout: "", stderr: "" };
     }
     expect(argv).toEqual([

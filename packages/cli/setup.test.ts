@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
+import { fakeProgram } from "../../test/fake-program.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import { ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
@@ -50,8 +51,7 @@ beforeEach(async () => {
     ["ssh", SSH],
     ["systemctl", '#!/bin/sh\necho "$*" >> "$HOME/.systemctl-log"\n'],
   ] as const) {
-    await writeFile(join(fakeBin, name), text);
-    await chmod(join(fakeBin, name), 0o755);
+    await fakeProgram(join(fakeBin, name), text);
   }
   runtime = new FakeRuntime();
   runtime.program(ENGINE_TERMINAL_NAME, {
@@ -318,7 +318,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
   });
 
   test("a first login that fails writes no unit, leaves the tunnel and the install to do, and exits 1", async () => {
-    await writeFile(
+    await fakeProgram(
       join(fakeBin, "ssh"),
       '#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: connect to host homelab port 22: Connection timed out" >&2\nexit 255\n',
     );
@@ -343,8 +343,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     await writeFile(join(node, ".ssh"), "not a folder\n");
     // An rm -f that succeeds on a path under a file, as GNU rm does (BSD rm
     // fails): the write must fail on its own, not by its last command.
-    await writeFile(join(fakeBin, "rm"), '#!/bin/sh\n/bin/rm "$@" 2>/dev/null\nexit 0\n');
-    await chmod(join(fakeBin, "rm"), 0o755);
+    await fakeProgram(join(fakeBin, "rm"), '#!/bin/sh\n/bin/rm "$@" 2>/dev/null\nexit 0\n');
     const t = await setup(["--engine", "homelab", "--reach", "tunnel"]);
     expect(t.code).toBe(1);
     expect(t.out).toContain("Failed: changing ~/.ssh/authorized_keys on homelab:");
@@ -377,7 +376,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
   });
 
   test("a tunnel service that fails to start is said with why, left to do, and the install isn't offered", async () => {
-    await writeFile(
+    await fakeProgram(
       join(fakeBin, "systemctl"),
       '#!/bin/sh\necho "Failed to connect to bus: No medium found" >&2\nexit 1\n',
     );
@@ -412,7 +411,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
       uname: 'if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi',
     };
     for (const [name, text] of Object.entries(fakes)) {
-      await writeFile(join(fakeBin, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+      await fakeProgram(join(fakeBin, name), `#!/bin/sh\n${text}\n`);
     }
     const asking = await setup(args);
     expect(asking.asked.at(-1)).toContain("update channel stable");
@@ -503,7 +502,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     const handMade = join(units, "homelab-tunnel.service");
     const text = "[Service]\nExecStart=/usr/bin/autossh -M 0 -N -L 7317:127.0.0.1:7317 homelab\n";
     await writeFile(handMade, text);
-    await writeFile(
+    await fakeProgram(
       join(fakeBin, "ssh"),
       `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: Could not resolve hostname homelab" >&2\nexit 255\n`,
     );
@@ -521,7 +520,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
   });
 
   test("without any hand-made tunnel, a failing first login writes no service either, and leaves the tunnel to do", async () => {
-    await writeFile(
+    await fakeProgram(
       join(fakeBin, "ssh"),
       `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: connect to host homelab port 22: Connection timed out" >&2\nexit 255\n`,
     );
@@ -658,7 +657,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     const text = "[Service]\nExecStart=/usr/bin/autossh -M 0 -N -L 7317:127.0.0.1:7317 homelab\n";
     await writeFile(handMade, text);
     await writeFile(join(home, ".systemctl-log"), "");
-    await writeFile(
+    await fakeProgram(
       join(fakeBin, "ssh"),
       `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: Could not resolve hostname homelab" >&2\nexit 255\n`,
     );
@@ -711,7 +710,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     const text =
       "[Service]\nExecStart=/usr/bin/autossh -M 0 -N -R 20001:127.0.0.1:22 -L 7317:127.0.0.1:7317 homelab\n";
     await writeFile(handMade, text);
-    await writeFile(
+    await fakeProgram(
       join(fakeBin, "ssh"),
       `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: Could not resolve hostname control-alias" >&2\nexit 255\n`,
     );
@@ -728,7 +727,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(await read(join(home, ".systemctl-log"))).not.toContain("disable");
 
     // Its route works: offered, and replaced with a yes.
-    await writeFile(join(fakeBin, "ssh"), `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\nexit 1\n`);
+    await fakeProgram(join(fakeBin, "ssh"), `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\nexit 1\n`);
     const yes = await setup(["--engine", "homelab", "--reach", "tunnel"], {
       ask: (q) => !q.startsWith("Install"),
     });
@@ -747,7 +746,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     await writeFile(path, old);
 
     // Its login fails: left as it is, and left to do.
-    await writeFile(
+    await fakeProgram(
       join(fakeBin, "ssh"),
       `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\necho "ssh: Could not resolve hostname homelab" >&2\nexit 255\n`,
     );
@@ -760,7 +759,7 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(await read(path)).toBe(old);
 
     // A no: kept as it is, and left to do.
-    await writeFile(join(fakeBin, "ssh"), `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\n`);
+    await fakeProgram(join(fakeBin, "ssh"), `#!/bin/sh\necho "$*" >> "$HOME/.ssh-log"\n`);
     const no = await setup(["--engine", "homelab", "--reach", "tunnel"], {
       ask: (q) => !q.startsWith("Install") && !q.startsWith("Update"),
     });
