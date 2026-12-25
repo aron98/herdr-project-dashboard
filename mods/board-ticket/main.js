@@ -846,43 +846,41 @@ export default class BoardTicket extends View {
 
   // ── Details ────────────────────────────────────────────────────────────────
 
+  /** A new ticket has no status yet: the engine chooses it (§13.3). */
   details(t, detail) {
     const ticket = detail.ticket;
     const creating = this.creating;
-    return (
-      v_flex()
-        .gap(8)
-        .when(creating !== null && !creating.fixed, (el) =>
-          el.child(
-            this.row(
-              t,
-              "Project",
-              projectChips(t, this.projects, creating?.project ?? null, (slug, cx) => {
-                if (this.creating !== null) this.creating.project = slug;
-                this.message = null;
-                cx.notify();
-              }),
-            ),
+    return v_flex()
+      .gap(8)
+      .when(creating !== null && !creating.fixed, (el) =>
+        el.child(
+          this.row(
+            t,
+            "Project",
+            projectChips(t, this.projects, creating?.project ?? null, (slug, cx) => {
+              if (this.creating !== null) this.creating.project = slug;
+              this.message = null;
+              cx.notify();
+            }),
           ),
-        )
-        .child(this.inputRow(t, "title"))
-        .child(this.choiceRow(t, ticket, "type"))
-        // The engine chooses a new ticket's state (§13.3).
-        .when(creating === null, (el) =>
-          el
-            .child(this.row(t, "Status", div().text_color(t.muted).child(ticket.status)))
-            .children(this.pullRequestRow(t, detail)),
-        )
-        .child(this.inputRow(t, "parent"))
-        .child(this.inputRow(t, "labels"))
-        .child(this.choiceRow(t, ticket, "priority"))
-        .child(this.choiceRow(t, ticket, "risk"))
-        .child(this.choiceRow(t, ticket, "agent"))
-        .child(this.inputRow(t, "not_before"))
-        .child(this.inputRow(t, "due"))
-        .when(this.hasSets(detail), (el) => el.child(this.setsRow(t, detail.permissions)))
-        .child(this.bodySection(t, ticket))
-    );
+        ),
+      )
+      .child(this.inputRow(t, "title"))
+      .child(this.choiceRow(t, ticket, "type"))
+      .when(creating === null, (el) =>
+        el
+          .child(this.row(t, "Status", div().text_color(t.muted).child(ticket.status)))
+          .children(this.pullRequestRow(t, detail)),
+      )
+      .child(this.inputRow(t, "parent"))
+      .child(this.inputRow(t, "labels"))
+      .child(this.choiceRow(t, ticket, "priority"))
+      .child(this.choiceRow(t, ticket, "risk"))
+      .child(this.choiceRow(t, ticket, "agent"))
+      .child(this.inputRow(t, "not_before"))
+      .child(this.inputRow(t, "due"))
+      .when(this.hasSets(detail), (el) => el.child(this.setsRow(t, detail.permissions)))
+      .child(this.bodySection(t, ticket));
   }
 
   /**

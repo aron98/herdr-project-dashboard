@@ -965,66 +965,64 @@ export default class SettingsViewMod extends View {
     ];
   }
 
+  /** Revert and Review… are for the settings files: the New project page has its own Create. */
   toolbar(t) {
     const status = this.client.state.status;
     const key = editorKey(this.page);
     const editor = this.editors[key];
     const dirty = editor !== undefined && isDirty(editor);
     const state = this.fileState(key);
-    return (
-      h_flex()
-        .h(TOOLBAR_H)
-        .flex_none()
-        .px(10)
-        .gap(8)
-        .items_center()
-        .bg(t.chrome)
-        .border_b(1)
-        .border_color(t.border)
-        .child(
+    return h_flex()
+      .h(TOOLBAR_H)
+      .flex_none()
+      .px(10)
+      .gap(8)
+      .items_center()
+      .bg(t.chrome)
+      .border_b(1)
+      .border_color(t.border)
+      .child(
+        div()
+          .font_semibold()
+          .child(`Settings · ${pageTitle(this.page, this.projects.data)}`),
+      )
+      .when(this.unsaved(), (el) =>
+        el.child(div().text_color(t.muted).text_size(SMALL).child("• unsaved")),
+      )
+      .when(this.notice !== null, (el) =>
+        el.child(
           div()
-            .font_semibold()
-            .child(`Settings · ${pageTitle(this.page, this.projects.data)}`),
-        )
-        .when(this.unsaved(), (el) =>
-          el.child(div().text_color(t.muted).text_size(SMALL).child("• unsaved")),
-        )
-        .when(this.notice !== null, (el) =>
-          el.child(
-            div()
-              .text_size(SMALL)
-              .text_color(this.notice?.error ? t.blocked : t.muted)
-              .truncate()
-              .child(this.notice?.text ?? ""),
+            .text_size(SMALL)
+            .text_color(this.notice?.error ? t.blocked : t.muted)
+            .truncate()
+            .child(this.notice?.text ?? ""),
+        ),
+      )
+      .child(div().flex_1())
+      .when(status !== "live", (el) =>
+        el.child(
+          div()
+            .text_color(t.muted)
+            .text_size(SMALL)
+            .child(STATUS_TEXT[status] ?? status),
+        ),
+      )
+      .when(this.page.kind !== "new-project", (el) =>
+        el
+          .child(
+            button(t, "revert", "Revert", (_e, cx) => this.revert(cx), {
+              disabled: !dirty || state.saving,
+            }),
+          )
+          .child(
+            button(t, "review", "Review…", (_e, cx) => this.review(cx), {
+              primary: true,
+              disabled: !dirty || state.saving,
+              tooltip: "Review the changes before saving (⌘S)",
+            }),
           ),
-        )
-        .child(div().flex_1())
-        .when(status !== "live", (el) =>
-          el.child(
-            div()
-              .text_color(t.muted)
-              .text_size(SMALL)
-              .child(STATUS_TEXT[status] ?? status),
-          ),
-        )
-        // The New project page has its own Create.
-        .when(this.page.kind !== "new-project", (el) =>
-          el
-            .child(
-              button(t, "revert", "Revert", (_e, cx) => this.revert(cx), {
-                disabled: !dirty || state.saving,
-              }),
-            )
-            .child(
-              button(t, "review", "Review…", (_e, cx) => this.review(cx), {
-                primary: true,
-                disabled: !dirty || state.saving,
-                tooltip: "Review the changes before saving (⌘S)",
-              }),
-            ),
-        )
-        .child(button(t, "close", "Close", (_e, cx) => this.requestClose(cx)))
-    );
+      )
+      .child(button(t, "close", "Close", (_e, cx) => this.requestClose(cx)));
   }
 
   sideList(t) {
