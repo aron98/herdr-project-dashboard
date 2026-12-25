@@ -6768,7 +6768,9 @@ least to the state. The first import of a repository's existing issues
   nothing in it changes the ticket's own sections or acceptance criteria.
   A comment edited on GitHub replaces its entry's text. The comments an
   issue has when it is linked come in too; the sync record lists the issue
-  until they all have, so a pass cut short doesn't lose them.
+  until they all have, so a pass cut short doesn't lose them. An entry is
+  marked as from outside only by what GitHub says of the comment: when it
+  doesn't say who edited it, the pass fails (§14.6).
 - **Comments from outside `people`** (§14.5): a comment written by an
   account not in `[sync] people`, or edited by one (the comment's
   `userContentEdits`, as for the body, §14.5), is kept on the ticket, but
@@ -6970,7 +6972,10 @@ who wrote each (§14.4), and the project's poll cursor, in
   that answers 404 or 410, or says the issue now lives in another
   repository (a transfer's redirect), and from a **sweep** every hour that
   reads every linked issue number of the project (100 to a GraphQL
-  request). Then the ticket stays, its `external` is removed, and
+  request). One such answer isn't enough: the issue counts as gone only when
+  GitHub's REST and GraphQL APIs both say so. While they disagree, that is a
+  failure of its ticket (§14.6), and nothing is unlinked, closed or
+  forgotten. Then the ticket stays, its `external` is removed, and
   a `sync_unlinked` notice says so. The ticket is exported again only if
   the person asks (`board sync now --export <KEY>`). The same holds for a
   ticket whose `external` the person takes off by hand. A repository that
@@ -7011,7 +7016,9 @@ who wrote each (§14.4), and the project's poll cursor, in
   lists returned, less a minute: it moves only when something changed, so
   an unchanged repository's REST requests stay the same and get `304 Not
   Modified`, and a change made during a poll isn't missed; reading one
-  twice does nothing, since it matches the base. The project's items need
+  twice does nothing, since it matches the base. It moves only as far as the
+  poll before also read, so each change is read by two polls, and one that a
+  list wrongly left out once is still found. The project's items need
   no cursor: each one's field value is compared with the base's, so an
   item is taken as changed (and its issue read) only while the two differ,
   which also finds one taken out of the project.
@@ -7054,6 +7061,20 @@ who wrote each (§14.4), and the project's poll cursor, in
   written; adding an issue to a project it is in changes nothing. An issue
   made whose export couldn't be finished (GitHub refuses to close it, say)
   stays in the record as being exported until it is, and no other is made.
+- **"I don't know" is never an answer:** the sync changes, marks or makes
+  nothing because GitHub failed to say something. An answer that can't be
+  read, lacks what was asked for or is empty where it can't be is a failure
+  like a 5xx, shown and tried again. So is not knowing who the App is
+  (`GET /app`): no link, pass or export runs without it, since the App's own
+  writes would count as an outsider's, and a failed answer isn't kept.
+  A list whose gaps mean "not there, so make it" (a repository's issues, an
+  issue's comments) is checked against the newest 100 GitHub's other API
+  gives, read again once, and else fails. An organization that seems to have
+  no issue types is asked twice.
+- **An import cut short:** until a new issue's own writes are done (its
+  hidden line, what is taken off it, its relationships), the sync record
+  keeps the issue as it was read, so the next try, also after a restart,
+  finishes them and takes nothing of the issue for a change of its ticket.
 - **The first import,** when linking: the repository's issues (not pull
   requests), in number order. `--import open` (the default) takes open
   issues, `all` closed ones too (*completed* into the first `done` state,
