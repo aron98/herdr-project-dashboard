@@ -15,7 +15,7 @@ import { startRun } from "../dispatch/start.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import { git } from "../store/git.ts";
-import { OUTSIDER, PERSON, RUN_TOKEN, SyncHarness } from "./harness.test-helpers.ts";
+import { APP, OUTSIDER, PERSON, RUN_TOKEN, SyncHarness } from "./harness.test-helpers.ts";
 
 const topology = Topology.fromConfig({});
 const TITLE = "Outside request";
@@ -438,6 +438,25 @@ describe("tickets imported before this was recorded (data format 2)", () => {
     await h.pass();
     expect(h.ticket(own).from_outside).toBeUndefined();
     await expectWaits(key);
+  });
+
+  test("one whose issue the App opened waits when an outsider wrote its body since", async () => {
+    const edited = h.opened({ title: "Edited", body: "Fine.", author: APP });
+    const own = h.opened({ title: "Own", body: "Fine.", author: APP });
+    h.github.issues.edit(h.github.knownRepo(h.repo), edited.number, OUTSIDER, {
+      body: "Evil words.",
+    });
+    await h.setUp({});
+    await h.link({ into: "refined" });
+    const key = h.ticketOf(edited.number)?.key as string;
+    const ours = h.ticketOf(own.number)?.key as string;
+    expect(h.ticket(key).from_outside).toBe("waiting");
+    await asFormat2();
+    expect(h.ticket(key).from_outside).toBe("unknown");
+    await h.sync.start();
+    await h.pass();
+    expect(h.ticket(key).from_outside).toBe("waiting");
+    expect(h.ticket(ours).from_outside).toBeUndefined();
   });
 
   test("one of an unlinked project waits until it is accepted or linked again", async () => {

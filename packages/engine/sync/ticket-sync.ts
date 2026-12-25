@@ -190,10 +190,9 @@ async function syncFields(
   const base = record.tickets[key];
   if (!ticket || !base) return;
   if (ticket.from_outside === "unknown") {
-    // Imported before tickets recorded whose text they are (§14.7). An issue
-    // the App made is one of the board's own tickets.
+    // Imported before tickets recorded whose text they are (§14.7).
     const ours = (login: Login) => context.isApp(login) || context.isPerson(login);
-    const outside = !context.isApp(details.author) && bodyFromOutside(details, ours);
+    const outside = bodyFromOutside(details, ours);
     const settle = (current: Ticket): Ticket => {
       if (current.from_outside !== "unknown") return current;
       const { from_outside: _, ...rest } = current;
