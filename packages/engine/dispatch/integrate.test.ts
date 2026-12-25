@@ -670,7 +670,7 @@ describe("entering an integrate state", () => {
     expect(await log(checkout.clone)).toEqual(["DASH-1: Ticket DASH-1", "Initial commit"]);
     const said = inboxItems(store, NOW).filter((i) => i.kind === "pr_merged");
     expect(said.map((i) => i.ticket)).toEqual(["DASH-1"]);
-    expect(said[0]?.reason).toContain("its branch was merged after its review");
+    expect(said[0]?.reason).toContain("its work is in the base");
     expect(said[0]?.reason).toContain("moved to In progress meanwhile");
   });
 

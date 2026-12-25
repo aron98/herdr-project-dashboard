@@ -694,7 +694,7 @@ async function noteMergedAnyway(
   const status = store.ticket(project.slug, key)?.status;
   const state = project.workflow.states.find((s) => s.id === status);
   if (status === undefined || state?.category === "done") return;
-  const reason = `its branch was merged after its review, but the ticket was moved to ${state?.name ?? status} meanwhile and stays there: its work is in the base`;
+  const reason = `its review is done and its work is in the base, but the ticket was moved to ${state?.name ?? status} meanwhile and stays there`;
   await raisePrNotice(
     store,
     "pr_merged",

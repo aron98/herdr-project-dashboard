@@ -65,7 +65,7 @@ const WHY = Object.freeze(
     pr_closed: "its pull request was closed without merging",
     pr_blocked: "its pull request can't merge",
     pr_failed: "a step on its pull request failed",
-    pr_merged: "its pull request was merged, but the ticket is cancelled",
+    pr_merged: "its work was merged, but the ticket stays where it is",
     review_exhausted: "the review rounds ran out",
     triage: "discovered by an agent",
     draft: "a breakdown is ready to accept",
