@@ -20,7 +20,7 @@ import {
   SETTINGS_PATH,
   writeBody,
 } from "../../../mods/board-settings/settings.js";
-import { E2E_PORT } from "./fixture.ts";
+import { E2E_PORT, SERVER_PORTS } from "./fixture.ts";
 import {
   AUTH,
   createProject,
@@ -358,8 +358,8 @@ test("without a pool the section says so and offers Add account", async ({ page 
 const poolTest = test.extend<{ engineUrl: string }>({
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixtures used from the pattern.
   engineUrl: async ({}, use, info) => {
-    // Each worker has its own three ports (`serve.ts`), clear of the shared engine's.
-    const port = E2E_PORT + 10 + 3 * info.parallelIndex;
+    // Each worker has its own ports (`serve.ts`), clear of the shared engine's.
+    const port = E2E_PORT + 10 + SERVER_PORTS * info.parallelIndex;
     const url = `http://127.0.0.1:${port}`;
     const engine = spawn("bun", [fileURLToPath(new URL("serve.ts", import.meta.url)), `${port}`], {
       stdio: ["ignore", "ignore", "inherit"],

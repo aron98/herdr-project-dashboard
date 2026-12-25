@@ -90,6 +90,7 @@ export const SETTINGS: readonly SettingInfo[] = [
   entry("tls_cert", "global", "path", "", "restart", { why_not: WHY_ADDRESS }),
   entry("tls_key", "global", "path", "", "restart", { why_not: WHY_ADDRESS }),
   entry("public_url", "global", "url", null, "new_runs"),
+  entry("web_url", "global", "url", null, "restart", { why_not: WHY_ADDRESS }),
   entry("default_node", "both", "node", CONFIG_DEFAULTS.default_node, "now"),
   entry("max_agents", "both", "integer", CONFIG_DEFAULTS.max_agents, "now"),
   entry("max_reviewers", "both", "integer", CONFIG_DEFAULTS.max_reviewers, "now"),

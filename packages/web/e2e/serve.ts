@@ -18,6 +18,9 @@
  * seed through another test-only server, two ports up (`seed.ts`),
  * which writes them into the store as the engine would.
  *
+ * Three ports up, an HTTPS proxy with a throwaway certificate stands in for
+ * `tailscale serve`; its address is the engine's `web_url` (§13.2).
+ *
  *   bun packages/web/e2e/serve.ts <port>
  */
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -27,10 +30,12 @@ import { parseGlobalConfig } from "@herdr-board/core";
 import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runtime.ts";
 // By path: the engine depends on this package, so this package can't depend
 // on the engine without a cycle in the workspace's node_modules.
+import { httpsProxy } from "../../engine/api/https-proxy.test-helpers.ts";
+import { selfSignedCertificate } from "../../engine/api/tls.test-helpers.ts";
 import { NodesService, Store, startServer, Topology } from "../../engine/index.ts";
 import { GlobalSettings } from "../../engine/settings/global.ts";
 import { buildWebBundle } from "../bundle.ts";
-import { type FixtureRun, type FixtureTerminal, fixturePort } from "./fixture.ts";
+import { type FixtureRun, type FixtureTerminal, fixturePort, proxyPort } from "./fixture.ts";
 import { seedHandler } from "./seed.ts";
 import { E2E_TOKEN, seedPort } from "./token.ts";
 
@@ -81,9 +86,15 @@ const server = startServer({
   nodes,
   humanToken: E2E_TOKEN,
   bind: `127.0.0.1:${port}`,
+  webUrl: `https://localhost:${proxyPort(port)}`,
   web: await buildWebBundle(),
   runtime,
 });
+const proxy = await httpsProxy(
+  await selfSignedCertificate(configDir),
+  () => server.port,
+  proxyPort(port),
+);
 const seeder = Bun.serve({
   hostname: "127.0.0.1",
   port: seedPort(port),
@@ -160,6 +171,7 @@ async function shutdown(): Promise<void> {
   nodes.stop();
   await settings.close();
   fixture.stop(true);
+  proxy.stop();
   await seeder.stop();
   await server.stop();
   await store.close();
