@@ -517,7 +517,14 @@ own (`cron`, `timezone`, `spawn_into` from the workflow's states, `enabled`,
 `skip_if_open`), with the next run times the engine computes. **Save**
 sends it; the engine's problems (`invalid_schedule`) show under the fields.
 **Delete** asks first, and says the tickets it created stay. Unsaved edits
-behave as in the ticket dialog.
+behave as in the ticket dialog, and are asked about before another schedule
+or a new one opens.
+
+Every write names the version it is based on (§13.3). A change made
+elsewhere to a field nobody is editing is followed; one to an edited field
+is shown with both values, and Save waits for **Keep mine** or **Take
+theirs**. Opened from the palette ("Board: schedules"), without a project,
+the view asks for the project first.
 
 #### Settings view
 
@@ -698,7 +705,8 @@ large screen; the web shows the same graph to look at.
   it. The first message of
   every later connection reloads the page too. One part doesn't
   follow the feed: the Settings page's Nodes section loads on open and on
-  **Check again**, since each `GET /v1/nodes` asks herdr-core afresh for
+  **Check now**, which checks every node (`POST /v1/nodes/check`) and reads
+  the list again, since each `GET /v1/nodes` asks herdr-core afresh for
   reachability (§13.3) and the feed carries no reachability changes.
 - **Moving cards:** by dragging on large screens. On phones, the card's menu
   offers **Move to…** with only the allowed target states
@@ -6178,12 +6186,17 @@ with the author `human`:
   changing endpoint (403 `run_token_refused`).
 - Schedules (§5.5): `GET /v1/projects/:slug/schedules` answers
   `{ schedules }` and `GET /v1/projects/:slug/schedules/:id` answers
-  `{ schedule }`, each with the file's fields, its `body` and `next_run`
-  (the next cron time, `null` while disabled). `POST
+  `{ schedule }`, each with the file's fields, its `body`, `next_run`
+  (the next cron time, `null` while disabled) and `version`, which changes
+  with the file's fields and body. `POST
   /v1/projects/:slug/schedules` takes the fields and the template's `body`
   and answers `201 { schedule }`; `PATCH /v1/projects/:slug/schedules/:id`
   takes a JSON merge patch and answers `{ schedule }`; the `id` can't
-  change. A schedule that breaks §5.5 (a field, a template that sets `key`,
+  change. `PATCH` and `DELETE` take `?version=`, the version the change is
+  based on: when the schedule has another by now, nothing is written, and
+  the answer is a 409 `schedule_conflict` with `details` `{ schedule,
+  version }`, the version it has. The views always send it; without it (the
+  CLI) the write applies to the schedule as it is. A schedule that breaks §5.5 (a field, a template that sets `key`,
   `status`, `created`, `updated`, `schedule` or `discovered_from`, a `cron`
   the engine can't parse in its time zone, a `spawn_into` that isn't a state
   of the project's workflow) is a 400 `invalid_schedule` with
@@ -6626,6 +6639,8 @@ them as exceptions:
 |---|---|
 | `board init`, `board engine start`, `board engine install`, `board engine move` | They make, start or move the engine; the views need a running engine to talk to, and these work on machines over SSH. |
 | `board nodes setup`, `board nodes connect` | They work over SSH on a worker, or on the client's own SSH configuration; the views reach only the engine. A node's problems in the views name the command to run (§4.3). |
+| `board setup`, `board nodes add`, `board nodes check` | The guided setup (§4.7) of the machines themselves: over SSH, or on the machine the command runs on. The views' **Add node** writes only the node's settings, and **Check now** shows what a node lacks. |
+| `board engine update` | It installs a new engine in place of the one the views talk to. The inbox's `update_available` item names the command (§4.6). |
 | `board token rotate` | A web session can't rotate the token (§13.2), and a mod would have to write the client's token file. |
 | `board mods install`, `board mods uninstall` | They change the Herdr app's own files on the client's machine. |
 | `board workflow validate --file` | It checks a local file that the engine hasn't seen. |
