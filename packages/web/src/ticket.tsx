@@ -262,18 +262,27 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
 
 // ── The form ─────────────────────────────────────────────────────────────────
 
-interface Form {
-  ticket: Ticket | null;
-  edits: Edits;
+/** What the fields need of a form: the Ticket page's, or a new ticket's (`new-ticket.tsx`). */
+export interface FieldForm {
   /** The edits that still differ from the ticket: text that stands for the same value is no edit. */
   pending: Edits;
   problems: Map<string, string[]> | null;
-  message: Message;
-  saving: boolean;
-  dirty: boolean;
   /** The field's text: the edit, else the ticket's (so it follows changes made elsewhere). */
   text: (field: Field) => string;
   edit: (field: Field, text: string) => void;
+}
+
+/** A field's text in a form over `ticket`. */
+export function formText(ticket: Ticket | null, edits: Edits, field: Field): string {
+  return edits[field] ?? (ticket === null ? "" : fieldText(ticket, field));
+}
+
+interface Form extends FieldForm {
+  ticket: Ticket | null;
+  edits: Edits;
+  message: Message;
+  saving: boolean;
+  dirty: boolean;
   save: () => void;
   revert: () => void;
 }
@@ -339,7 +348,7 @@ function useForm(ticket: Ticket | null, reload: () => Promise<void>): Form {
     message,
     saving,
     dirty,
-    text: (field) => edits[field] ?? (ticket === null ? "" : fieldText(ticket, field)),
+    text: (field) => formText(ticket, edits, field),
     edit: (field, text) => {
       setEdits((current) => ({ ...current, [field]: text }));
       setProblems((current) => problemsAfterEdit(current, field));
@@ -393,7 +402,7 @@ function FieldRow({
   field,
   children,
 }: {
-  form: Form;
+  form: FieldForm;
   field: Field;
   children: preact.ComponentChildren;
 }) {
@@ -414,12 +423,12 @@ function FieldRow({
   );
 }
 
-function TextField({
+export function TextField({
   form,
   field,
   placeholder,
 }: {
-  form: Form;
+  form: FieldForm;
   field: Field;
   placeholder?: string;
 }) {
@@ -437,7 +446,7 @@ function TextField({
   );
 }
 
-function ChoiceField({ form, field }: { form: Form; field: (typeof CHOICE_FIELDS)[number] }) {
+function ChoiceField({ form, field }: { form: FieldForm; field: (typeof CHOICE_FIELDS)[number] }) {
   const value = form.text(field);
   const options: readonly string[] = CHOICES[field];
   return (
@@ -461,8 +470,34 @@ function ChoiceField({ form, field }: { form: Form; field: (typeof CHOICE_FIELDS
 // ── Details ──────────────────────────────────────────────────────────────────
 
 function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
-  const [editingBody, setEditingBody] = useState(false);
-  const sets = detail.permissions;
+  return (
+    <TicketFields form={form} sets={detail.permissions}>
+      <div class="field">
+        <span class="label">Status</span>
+        <div class="field-input">
+          <span class="readonly">{detail.ticket.status}</span>
+          <span class="hint">changes only through a transition, on the board</span>
+        </div>
+      </div>
+      <PullRequestField detail={detail} />
+    </TicketFields>
+  );
+}
+
+/** The editable fields and the body; `children` stand after the type. */
+export function TicketFields({
+  form,
+  sets,
+  startEditing = false,
+  children,
+}: {
+  form: FieldForm;
+  sets: TicketPermissionsView | undefined;
+  /** Whether the body starts as text to edit rather than drawn. */
+  startEditing?: boolean;
+  children?: preact.ComponentChildren;
+}) {
+  const [editingBody, setEditingBody] = useState(startEditing);
   const bodyEdited = "body" in form.pending;
   const bodyProblems = form.problems?.get("body") ?? [];
   return (
@@ -470,14 +505,7 @@ function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
       <div class="fields">
         <TextField form={form} field="title" />
         <ChoiceField form={form} field="type" />
-        <div class="field">
-          <span class="label">Status</span>
-          <div class="field-input">
-            <span class="readonly">{detail.ticket.status}</span>
-            <span class="hint">changes only through a transition, on the board</span>
-          </div>
-        </div>
-        <PullRequestField detail={detail} />
+        {children}
         <TextField form={form} field="parent" placeholder="a key, such as DASH-3" />
         <TextField form={form} field="labels" placeholder="comma-separated" />
         <ChoiceField form={form} field="priority" />

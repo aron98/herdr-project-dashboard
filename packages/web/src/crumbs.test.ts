@@ -46,6 +46,22 @@ describe("crumbsFor", () => {
     ]);
   });
 
+  test("schedules, a new ticket and a new project", () => {
+    const board = ["Home -> /", "dash -> /projects/dash"];
+    expect(parts(crumbsFor(route("/projects/dash/schedules")))).toEqual([...board, "Schedules"]);
+    expect(parts(crumbsFor(route("/projects/dash/schedules?id=new")))).toEqual([
+      ...board,
+      "Schedules -> /projects/dash/schedules",
+      "New schedule",
+    ]);
+    expect(parts(crumbsFor(route("/projects/dash/tickets/new")))).toEqual([...board, "New ticket"]);
+    expect(parts(crumbsFor(route("/new-project")))).toEqual(["Home -> /", "New project"]);
+    // The switcher keeps the page, but not a schedule the other project may not have.
+    expect(switchTo(route("/projects/dash/schedules?id=weekly"), "other")).toBe(
+      "/projects/other/schedules",
+    );
+  });
+
   test("a ticket: Home › Project › Ticket, and its tab past Details", () => {
     expect(parts(crumbsFor(route("/tickets/DASH-1"), { project: "dash" }))).toEqual([
       "Home -> /",

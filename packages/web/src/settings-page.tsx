@@ -4,14 +4,15 @@
  * the nodes, the agent profiles, the account pool and the permission sets),
  * the nodes' reachability (`/v1/nodes`), the accounts' usage-limit marks
  * (`/v1/accounts`, §7.11), and signing out. The status and the settings follow the
- * change feed; the nodes are checked when the page opens, with **Check
- * again** and after a save, since each `GET /v1/nodes` asks herdr-core
- * afresh for reachability (§13.3). The form is built from
+ * change feed; the nodes are read when the page opens and after a save,
+ * since each `GET /v1/nodes` asks herdr-core afresh for reachability, and
+ * **Check now** checks each of them, readiness included (§13.3). The form is built from
  * `GET /v1/settings/schema`.
  */
 import type { Health, PermissionSetView, SettingInfo } from "@herdr-board/core";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { AccountsSection } from "./accounts.tsx";
+import { post } from "./api.ts";
 import { useResource } from "./resource.ts";
 import { healthView, type NodesAnswer, nodeRows, when } from "./settings.ts";
 import {
@@ -252,6 +253,20 @@ function Nodes({
     seen.current = revision;
     if (pending) setCheck((n) => n + 1);
   }, [revision, pending]);
+  const [checking, setChecking] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const checkNow = async () => {
+    setChecking(true);
+    setProblem(null);
+    try {
+      await post("/v1/nodes/check");
+    } catch (failure) {
+      setProblem(failure instanceof Error ? failure.message : String(failure));
+    }
+    // The list then reads what the check found, or, signed out, says so.
+    setCheck((n) => n + 1);
+    setChecking(false);
+  };
   const rows = data === null ? null : nodeRows(data);
   return (
     <section aria-labelledby="nodes-heading" data-testid="nodes">
@@ -264,6 +279,11 @@ function Nodes({
             {error.message}
           </p>
         )
+      )}
+      {problem && (
+        <p role="alert" class="problem">
+          Not checked: {problem}
+        </p>
       )}
       {rows === null && !error && <p class="muted">Checking…</p>}
       {data !== null && rows !== null && (
@@ -301,8 +321,8 @@ function Nodes({
         </>
       )}
       {error?.status !== 404 && (
-        <button type="button" onClick={() => setCheck((n) => n + 1)}>
-          Check again
+        <button type="button" disabled={checking} onClick={checkNow}>
+          {checking ? "Checking…" : "Check now"}
         </button>
       )}
     </section>

@@ -28,9 +28,12 @@ import { browserFeed, type FeedState } from "./feed.ts";
 import { Home } from "./home.tsx";
 import { type InboxEntry, NewItems, type Notice, noticeFor, titleWithCount } from "./inbox.ts";
 import { leaveTo } from "./leave.tsx";
+import { NewProjectPage } from "./new-project.tsx";
+import { NewTicketPage } from "./new-ticket.tsx";
 import { showBrowserNotification } from "./notify.ts";
 import { ProjectSettingsPage } from "./project-settings.tsx";
 import { parseRoute, type Route, SETTINGS_PATH } from "./routes.ts";
+import { SchedulesPage } from "./schedules.tsx";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
 import { SettingsPage } from "./settings-page.tsx";
 import { TicketPage } from "./ticket.tsx";
@@ -500,6 +503,29 @@ function Board({
                 key={route.project}
                 project={route.project}
                 revision={revision}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "schedules" ? (
+              <SchedulesPage
+                key={route.project}
+                project={route.project}
+                id={route.id}
+                revision={revision}
+                navigate={navigate}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "new-ticket" ? (
+              <NewTicketPage
+                key={route.project}
+                project={route.project}
+                revision={revision}
+                navigate={navigate}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "new-project" ? (
+              <NewProjectPage
+                revision={revision}
+                navigate={navigate}
                 onSessionEnded={onSessionEnded}
               />
             ) : route.page === "settings" ? (
