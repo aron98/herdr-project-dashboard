@@ -283,6 +283,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
  * command; `flags.test.ts` checks that none is missing.
  */
 export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set([
+  "--tailscale-serve",
   "--yes",
   "--ask-again",
   "--no-check",

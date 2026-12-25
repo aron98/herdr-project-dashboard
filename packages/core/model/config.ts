@@ -287,6 +287,19 @@ export type UpdateConfig = z.infer<typeof UpdateConfigSchema>;
 
 // ── Global config: ~/.config/herdr-board/config.toml (§12.1) ──────────────────
 
+const WEB_URL_RULE =
+  'must be an HTTPS origin, "https://<host>" or "https://<host>:<port>", without a path';
+
+/** Whether `value` is `https://<host>[:<port>]` and nothing more (a lone final `/` is allowed). */
+function isHttpsOrigin(value: string): boolean {
+  if (!/^https:\/\/[^/?#@\s\\]+\/?$/i.test(value)) return false;
+  try {
+    return new URL(value).hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
 export const GlobalConfigSchema = z
   .strictObject({
     data_dir: z.string().min(1).optional(),
@@ -307,6 +320,11 @@ export const GlobalConfigSchema = z
      * workers can reach.
      */
     public_url: z.url({ protocol: /^https?$/ }).optional(),
+    /**
+     * The web board's outside address (§13.2): the HTTPS origin a proxy on
+     * the engine's machine (`tailscale serve`) answers at.
+     */
+    web_url: z.string().refine(isHttpsOrigin, { message: WEB_URL_RULE }).optional(),
     default_node: IdSchema.optional(),
     commit_interval: DurationSchema.optional(),
     worktree_root: z.string().min(1).optional(),

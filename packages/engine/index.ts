@@ -10,6 +10,7 @@ export * from "./forge/github/index.ts";
 export * from "./nodes/index.ts";
 export * from "./runtime/index.ts";
 export * from "./schedule/index.ts";
+export { settingsVersion } from "./settings/patch.ts";
 export * from "./store/index.ts";
 export * from "./sync/index.ts";
 export * from "./update/index.ts";

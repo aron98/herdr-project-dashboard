@@ -1093,7 +1093,7 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    `workflow.toml`, byte for byte, when the node has none. The global
    `config.toml`'s settings go too (agent profiles, `[review]`, limits,
    `stop_grace`, `due_warning`, `[inbox.weights]`, `[nodes.*]` …): only
-   `data_dir`, `bind`, `public_url`, `allow_public_bind`, `tls_cert`,
+   `data_dir`, `bind`, `public_url`, `web_url`, `allow_public_bind`, `tls_cert`,
    `tls_key` and `[update]` (§4.6) are the node's own. A node config with
    nothing else (as `install` writes it) is rewritten with the local
    settings and the node's own, the old file kept as
@@ -1678,7 +1678,8 @@ always-on machine) and how workers and this computer reach it: the same
 (the engine listens on the machine's Tailscale address, from `tailscale ip
 -4` there), or **tunnels** (the engine listens on `127.0.0.1`; every other
 machine keeps an SSH tunnel to it). `--engine`, `--reach` and `--bind` answer
-without asking.
+without asking. With tunnels it also asks whether to open the web board to
+the tailnet with `tailscale serve` (`--tailscale-serve`, below).
 - Here: it creates the global config with `bind` (a config with another
   `bind` is refused, naming both), runs `board init` and `board engine
   start`, and writes `client.toml` with the engine's URL when it isn't the
@@ -1705,6 +1706,67 @@ without asking.
   new machine's update channel (§4.6); with `--yes` it isn't asked, and is
   `off`. An install that
   fails is left to do, and the command exits with 1.
+- **`--tailscale-serve`** puts [`tailscale serve`](https://tailscale.com/kb/1312/serve)
+  in front of an engine on `127.0.0.1`, here or on another machine, so any
+  device on the tailnet opens the web board at
+  `https://<machine>.<tailnet>.ts.net`; the engine's `bind` and the workers'
+  tunnels stay as they are (`--reach` is `tunnel` when it isn't given; an
+  engine on another address, or one that serves HTTPS itself, is refused). It
+  can be added to an engine that is set up already: its address comes from its
+  own config, whatever its port on `127.0.0.1` (`localhost` is refused, naming
+  `127.0.0.1:<port>`: an engine there may listen on `::1` only, as it does on
+  macOS; a different `--bind` is refused, as are a `--reach` other than `tunnel`, and `--bin` for an engine
+  that runs), and when this computer reaches it (`client.toml` names that
+  machine, or the engine there has this computer's token), its install, this
+  computer's tunnel, the key's line in `authorized_keys` and `client.toml`
+  stay as they are. Before anything is asked or changed it refuses, and exits
+  with 1: an engine whose config has another address or HTTPS, one that
+  answers but is too old (below), one here that runs but doesn't answer at the
+  address in its config (`bind` changed since it started) or couldn't start
+  again for `web_url` (settings it would refuse, or a `client.toml` that
+  `install` or `move` pointed at another machine), one on another machine that this
+  computer is set up for but that doesn't answer, or that has to restart for
+  `web_url` but has no `~/.local/bin/board-engine-start` (§4.5; the message
+  gives the command to run on that machine instead), a machine whose answer
+  can't be read (what its login shell prints is ignored), and an engine that answers
+  but isn't the one on the machine named: with `--engine here` (the default),
+  this computer's port can be its tunnel to the engine's machine. An engine
+  is this computer's only when one here holds the data folder's lock (§5.6).
+  On any machine, its `Board-Engine-Id` (§13.2) must be the one in
+  `runtime/engine.lock` of the data folder there, which is random at each
+  start, and it must have read the `config.toml` that is there (`version` in
+  `GET /v1/settings`). The same engine must answer at the exact address
+  `tailscale serve` is given, asked on its own machine (on another one over
+  SSH with `curl`, which must be installed there). `here` is also refused, tunnel up or
+  not, when no engine runs here and `client.toml` names the machine it was
+  installed on; the message gives the command with `--engine <that machine>`. An
+  engine here that isn't running is started first. On the engine's machine it asks Tailscale for its
+  state and its name, and what it serves; then, each shown and made only with
+  a yes, it runs `tailscale serve --bg --https=443 http://127.0.0.1:<port>`,
+  adds `web_url` (§13.2) with that name to the engine's config, and restarts
+  the engine if it runs without it. It says where the web board is only once
+  the engine's settings have that `web_url` in use, and otherwise fails. The
+  port and the config are read again after each question: a port in use by
+  then is left alone, a setting changed meanwhile is kept, and the config is
+  replaced in one step, keeping its permissions and a symbolic link to it.
+  Running it again changes nothing. A `web_url` with that name and another port, set by hand, is kept, and its
+  port is the one served. It stops, changing nothing, saying why and what to
+  do, and exits with 1 (the rest of the setup goes on) when Tailscale is
+  missing, doesn't answer or isn't signed in; when HTTPS certificates are off
+  for the tailnet; when the port serves something else already, or anything
+  through Tailscale Funnel (the existing serve settings are kept); when
+  `web_url` names another machine; or when the engine is too old. `web_url` is
+  written only once the running engine's settings schema (`GET
+  /v1/settings/schema`) lists it: an engine from before it, whose schema lacks
+  it or which has none (404), would refuse its config and not start again.
+  Only a failed connection counts as an engine that isn't running. A
+  `tailscale serve` that fails, or ends without serving, sets no `web_url`;
+  when it serves and `web_url` then can't be set, the message says both. An
+  engine here that runs outside herdr-core can't be restarted by setup: the
+  restart is left to do, and the command exits with 1. It
+  never uses Tailscale Funnel, which would put the board on the public
+  internet. To turn it off: `tailscale serve --https=443 off` on the
+  engine's machine, remove `web_url` from its config and restart the engine.
 
 **`board nodes add <name> (--ssh <target> | --tunnel)`** adds a worker. The
 worker is the machine `--ssh` names (as SSH reaches it from here and from the
@@ -1916,7 +1978,8 @@ restarts it), each tunnel service made by hand that forwards one of the
 board's own ports (below), the token, whether
 the engine answers (if not: where it runs, and that the tunnel or the
 engine is the thing to look at), its version against this `board`'s, this
-computer's clock against the engine's (its `Date` header), and every node,
+computer's clock against the engine's (its `Date` header), the web board's
+outside address when the engine has one (`web_url`, §13.2; below), and every node,
 which the engine checks now for it (`POST /v1/nodes/check`, readiness
 included, not the last periodic check's): unreachable (herdr-core's reason),
 not ready (each problem), each warning (the workers' agents, their clocks,
@@ -1928,6 +1991,18 @@ line counts the nodes with problems, the App's problems (when the engine
 checks it) and the warnings of both; with `--json` it prints the findings
 and the engine's answer about the nodes. A node that is unreachable or not
 ready is a problem. It changes nothing.
+
+For `web_url` it sends a sign-in without a token to that address and to the
+engine, and compares the engine ids in the answers (`Board-Engine-Id`,
+§13.2), so nothing that answers there is sent the token. An address that
+doesn't answer is a problem when the engine runs on this computer (it holds
+the data folder's lock here), and a
+warning otherwise, since this computer may not be on the tailnet. One that
+leads to something else, to another engine or to none (502), or from which
+the engine refuses sign-ins (it hasn't restarted with `web_url` yet, or the
+proxy changes `Host`) is a problem. Each names the command that sets it up
+again, and first the `bind` to set when the engine's isn't on `127.0.0.1`
+(`localhost` isn't either), or the restart it needs to read a changed one.
 
 A tunnel service's process runs while ssh still connects (up to its 20 s
 `ConnectTimeout`, longer behind a proxy), and one that keeps failing runs for
@@ -2307,6 +2382,8 @@ Update all direct dependencies to their latest minor versions…
   `runtime/engine.lock` at start-up and refuses to start if another engine
   holds it. The lock is an operating-system file lock (`flock`), so it ends
   with the process however it ends: a crashed engine leaves no stale lock.
+  The file says who took it last (process, machine, time) and that engine's
+  random id, the `Board-Engine-Id` it answers with (§13.2).
 - Writes are atomic (write to a temporary file in the same folder, flush it,
   then rename). The engine removes temporary files an interrupted write left
   behind when it starts.
@@ -5175,6 +5252,7 @@ allow_public_bind = false       # allow a public bind address (§13.1)
 tls_cert = ""                   # HTTPS certificate and key (§13.1); empty = plain HTTP
 tls_key = ""
 # public_url = "https://homelab.tailnet.example:7317"  # the engine's URL for agents (BOARD_URL, §7.6); default: the bind address
+# web_url = "https://homelab.tailnet.example"  # the web board's outside address, behind an HTTPS proxy such as tailscale serve (§13.2)
 default_node = "self"           # "self" = the control node itself
 max_agents = 3
 max_reviewers = 2
@@ -5605,7 +5683,7 @@ the views are another way to write them (D102).
 | A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1), with the same checks: a `PATCH` that fails one is refused with its error, and after a hand edit that fails one the sync waits (`failing`) and imports nothing; a changed `repo` is refused (`sync_relink`), and after a hand edit of it the sync waits (`failing`, with `sync_relink`) until it is set back or `[sync]` removed. |
 | `[update]` (§4.6) | At once: the next check comes one new `interval` after the last scheduled one, or now when that has passed (the first check after a start stays a minute after it); `channel` and `source` are used from the next check on. |
 | `allow_public_bind` | At the next start of the engine. |
-| `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
+| `bind`, `tls_cert`, `tls_key`, `web_url`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
 | A project's `slug` and `key_prefix` | Never: they can't change (below). |
 
 A hand edit of `config.toml` ("Edits by hand", above) follows the same
@@ -5650,7 +5728,7 @@ why:
 | Setting | Why |
 |---|---|
 | `data_dir`, `worktree_root` | Paths the engine's data and the tickets' worktrees are under; changing one would leave them behind, and the engine doesn't move them (`board engine move` moves a whole setup, §4.5). |
-| `bind`, `tls_cert`, `tls_key` | The address and certificate the views reach the engine with: a wrong value would lock the views out of the engine they'd need to fix it. They need a restart, and the key file holds a secret. `board engine start` checks them before it starts the engine (§4.5). |
+| `bind`, `tls_cert`, `tls_key`, `web_url` | The address and certificate the views reach the engine with: a wrong value would lock the views out of the engine they'd need to fix it. They need a restart, and the key file holds a secret. `board engine start` checks them before it starts the engine (§4.5). |
 | A project's `slug` and `key_prefix` | The `slug` is the project's folder name (§5.1), and the `key_prefix` begins every ticket's key and file name; changing either would orphan the tickets and every reference to them. Set once, with the project (New project, `POST /v1/projects`). |
 | The human token, `sessions.json`, `client.toml` | Secrets, and the client's own settings on its own machine (§12.4, §13.2); never sent over the API. `board token rotate` replaces the token. |
 | Prompt template files (§12.3) | The views set a profile's `prompt` (`builtin:<name>` or a path, validated by §12.3), not the template's text. |
@@ -5710,7 +5788,9 @@ them as the person would (§14).
   set, or a file that can't be read or used, stops the engine. Plain HTTP on a non-loopback address is
   allowed only on Tailscale addresses (`100.64.0.0/10`), whose traffic
   WireGuard already encrypts. Otherwise the engine refuses to start. An SSH
-  tunnel to `127.0.0.1` is always possible.
+  tunnel to `127.0.0.1` is always possible, and so is an HTTPS proxy on the
+  engine's machine in front of it, such as `tailscale serve` (`web_url`,
+  §13.2).
 - **Change feed**, two forms with the same content:
   - `GET /v1/events?since=<cursor>` is a long poll. It returns at once if there
     are changes after `cursor`, otherwise after **20 s** with no changes. Each
@@ -5819,6 +5899,23 @@ them as the person would (§14).
   session's WebSockets and clears the cookie (and the name it had before it
   ended in the port, `board_session` or `__Host-board_session`); a session that expires has its WebSockets closed
   within a minute (close code 1008).
+- **The web board's outside address:** `web_url` (§12.1) is the HTTPS origin
+  at which a proxy on the engine's machine, such as `tailscale serve`
+  (§4.7), passes requests on to the engine. The browser then speaks HTTPS
+  while the engine sees plain HTTP. A request whose `Host` is `web_url`'s
+  counts as sent to that origin: sign-in, changing requests and WebSocket
+  upgrades are accepted from it, and the cookie is the HTTPS one (`Secure`,
+  `__Host-board_session_<port>`). The engine's own origin keeps working at
+  its own address, and every other origin is refused at both. Only `Host` is
+  read, which a page can't choose: `X-Forwarded-*`, `Forwarded` and
+  Tailscale's identity headers are ignored, so the person still signs in with
+  the human token. `web_url` is `https://<host>` or `https://<host>:<port>`;
+  anything else (plain HTTP, a path) stops the engine. It isn't `public_url`,
+  the address agents get: a worker behind a tunnel isn't on the tailnet.
+  Every answer of `POST /v1/session` carries `Board-Engine-Id`, a random id
+  the engine makes at each start, with which `board doctor` tells whether an
+  address leads to this engine (§4.7). `runtime/engine.lock` has it too, with
+  which `board setup` tells whose engine answers.
 - **Rotating the token:** `board token rotate` calls `POST /v1/token/rotate`
   (the human token as a bearer token only), so it works from any machine
   that reaches the engine. The engine writes a new human token to its token
@@ -7064,9 +7161,11 @@ label). No other tracker is supported (§1.2).
 | Something on the chat's node types into its terminal as if it were the person | Only a program running as the node user can reach `hc` there (a sandboxed agent can't, §7.9): the person, or an unsandboxed agent, which already voids the node's guarantees (§7.12). The chat can't tell such text from the engine's; it can at most get answers and drafts the person reads, since its token reads its project, replies in its chat and submits drafts, nothing more (§9.3) |
 | Token leaks | `0600` token file; run tokens are short-lived and revoked when the run ends; tokens are never written to tickets or logs |
 | Corrupted state | Single writer with a lock; atomic writes; git history |
-| Cross-site requests against the web board | Session cookie is `SameSite=Strict`; changing requests and WebSocket upgrades must come from the engine's own origin (§13.2) |
+| Cross-site requests against the web board | Session cookie is `SameSite=Strict`; changing requests and WebSocket upgrades must come from the engine's own origin, or from `web_url` for requests sent to it (§13.2) |
+| A proxy in front of the engine, or a client pretending to be one, claims another origin or person | Only `Host` is compared, with the one address the config names; `X-Forwarded-*` and Tailscale's identity headers are ignored, and signing in takes the human token (§13.2) |
+| The web board is opened to more people than meant through `tailscale serve` | Everyone the tailnet lets reach the machine can open the sign-in page, and nothing more without the human token; narrow it with the tailnet's access rules. `board setup` never uses Tailscale Funnel, and refuses a port that Funnel has put on the public internet (§4.7) |
 | Script injection through ticket text in the web board | Markdown is rendered without raw HTML; a strict Content-Security-Policy allows only the board's own scripts and styles. Hostile text can't stall or blank the page either: at most 100 000 characters are read as markdown and nesting stops at 16 levels, a text that fails to draw is shown as written, and a page that fails says so while the others work (§3.4) |
-| Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback (§13.1) |
+| Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback, also behind `tailscale serve` (§13.1, §13.2) |
 | A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
 | The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, reach a worker only for the engine's own `git push`, are never put in an agent's environment or terminal, and are revoked when the push ends. Only an `omac` sandbox keeps them out of an agent's reach: an unsandboxed agent under the same OS user can read the `git push` process's environment while it runs, and so push to branches and tags no rule protects; `board doctor` warns about a base branch without such a rule (§8.6) |
