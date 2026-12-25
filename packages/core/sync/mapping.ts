@@ -313,14 +313,15 @@ export function hiddenLineTrusted(
 /**
  * Whether someone other than the App or `people` had a hand in an issue's
  * body as far as GitHub tells (§14.7): its author, or any editor. An issue
- * without details counts as theirs.
+ * without details counts as theirs, and so does one with more edits than were
+ * read (`editsSince` isn't `""`).
  */
 export function bodyFromOutside(
   details:
     | {
         author: string | null;
         lastEditor: string | null | undefined;
-        history: { edits: readonly { editor: string | null }[] };
+        history: { edits: readonly { editor: string | null }[]; editsSince: string | null };
       }
     | undefined,
   ours: (login: string | null) => boolean,
@@ -330,7 +331,8 @@ export function bodyFromOutside(
   return (
     !ours(author) ||
     (lastEditor !== undefined && !ours(lastEditor)) ||
-    history.edits.some((e) => !ours(e.editor))
+    history.edits.some((e) => !ours(e.editor)) ||
+    history.editsSince !== ""
   );
 }
 

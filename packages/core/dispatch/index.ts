@@ -5,7 +5,7 @@
  * the facts (tickets, runs, reachability) and does the I/O.
  */
 import { humanCommentText, prFixText } from "../agents/prompts.ts";
-import { awaitsAcceptance } from "../discovery/index.ts";
+import { ACCEPTANCE_WAIT, awaitsAcceptance } from "../discovery/index.ts";
 import { dispatchOrder } from "../graph/index.ts";
 import { isRunInProgress } from "../metrics/index.ts";
 import { SELF_NODE } from "../model/config.ts";
@@ -44,7 +44,7 @@ export type Readiness =
  * Whether `ticket` is ready for an implementation run (§7.1): a leaf ticket,
  * with a transition to an `active` state that allows the `agent` actor and
  * whose guards hold (except `capacity`), not `agent: never`, without an
- * unfinished run, not an outsider's issue the person hasn't accepted (§14.5),
+ * unfinished run, not an outsider's issue the person hasn't accepted (§14.7),
  * and with every set it asks for pre-approved or granted. `tickets` are all of the project's tickets, `runs` at least
  * the ticket's.
  */
@@ -80,12 +80,7 @@ function readinessIn(ticket: Ticket, index: TicketIndex, context: ReadinessConte
   if (index.parents.has(ticket.key)) return { ready: false, reason: "it has child tickets" };
   if (ticket.agent === "never") return { ready: false, reason: "it is set to agent: never" };
   if (index.busy.has(ticket.key)) return { ready: false, reason: "it has an unfinished run" };
-  if (awaitsAcceptance(ticket, context.workflow)) {
-    return {
-      ready: false,
-      reason: "someone outside [sync] people wrote it on GitHub: move it on to accept it",
-    };
-  }
+  if (awaitsAcceptance(ticket)) return { ready: false, reason: ACCEPTANCE_WAIT };
   const sets = context.permissionWait?.(ticket);
   if (sets !== undefined) return { ready: false, reason: sets };
   const statusOf = (key: string) => index.byKey.get(key)?.status;
@@ -289,7 +284,8 @@ export interface TicketBriefInput {
  * The `.board/ticket.md` an agent reads (§7.5): the ticket, its
  * dependencies' titles, the latest review's findings, if any, the
  * person's requested changes (§8.4), quoted, and the pull request's fix
- * request (§8.5).
+ * request (§8.5). No run starts on a ticket that waits for the person's
+ * acceptance (§14.7); a brief of one leaves its text out all the same.
  */
 export function ticketBrief(input: TicketBriefInput): string {
   const { ticket, project, branch, dependencies, review, diff } = input;
@@ -307,7 +303,9 @@ export function ticketBrief(input: TicketBriefInput): string {
   const parts = [
     `# ${ticket.key}: ${ticket.title}`,
     facts.join("\n"),
-    withoutOutsideComments(ticket.body).trim(),
+    awaitsAcceptance(ticket)
+      ? "The person hasn't accepted this ticket's text yet."
+      : withoutOutsideComments(ticket.body).trim(),
   ];
   if (dependencies.length > 0) {
     parts.push(

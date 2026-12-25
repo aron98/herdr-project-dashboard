@@ -12,6 +12,9 @@
  * and discovered tickets (or their comments) as the run.
  */
 import {
+  accepted,
+  acceptedByMove,
+  awaitsAcceptance,
   DecisionRequestSchema,
   decisionMove,
   discoveredByRun,
@@ -305,6 +308,29 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     return json({ ...detail(store, project.slug, ticket), ...warned });
   });
 
+  // The person's word that agents may read an outsider's issue (§14.7), for a
+  // ticket that is already where they want it.
+  router.post("/v1/tickets/:key/accept", async ({ params }) => {
+    const project = ticketProjectOr404(store, params.key);
+    const ticket = await store.updateTicket(
+      project.slug,
+      params.key as string,
+      (current) => {
+        if (!awaitsAcceptance(current)) {
+          throw new ApiError(
+            409,
+            "nothing_to_accept",
+            `${current.key} doesn't wait for your acceptance`,
+            { ticket: current.key },
+          );
+        }
+        return { ...accepted(current), updated: now().toISOString() };
+      },
+      "human",
+    );
+    return json(detail(store, project.slug, ticket));
+  });
+
   router.post("/v1/tickets/:key/decision", async ({ params, request }) => {
     const project = ticketProjectOr404(store, params.key);
     const parsed = DecisionRequestSchema.safeParse(await readObject(request));
@@ -378,14 +404,17 @@ export function writeRoutes(router: Router, context: ApiContext): void {
         project.slug,
         key,
         (current) =>
-          integrated === undefined
-            ? decided(current)
-            : afterIntegration(
-                current,
-                integrated.from,
-                () => ({ ...current, status: integrated.to, updated: at.toISOString() }),
-                decided,
-              ),
+          acceptedByMove(
+            integrated === undefined
+              ? decided(current)
+              : afterIntegration(
+                  current,
+                  integrated.from,
+                  () => ({ ...current, status: integrated.to, updated: at.toISOString() }),
+                  decided,
+                ),
+            projectOr404(store, project.slug).workflow,
+          ),
         (number, current, next) => ({
           ticket: current.key,
           number,

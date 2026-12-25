@@ -60,6 +60,16 @@ export const ExternalRefSchema = z.looseObject({
 });
 export type ExternalRef = z.infer<typeof ExternalRefSchema>;
 
+/**
+ * What a ticket made of an outsider's issue records (§5.2, §14.7): it is
+ * `waiting` for the person, or they `accepted` it. `unknown` is a ticket
+ * imported before this was recorded: it waits too, until the sync has read
+ * whose text it is.
+ */
+export const FROM_OUTSIDE = ["waiting", "accepted", "unknown"] as const;
+export const FromOutsideSchema = z.enum(FROM_OUTSIDE);
+export type FromOutside = z.infer<typeof FromOutsideSchema>;
+
 /** Which ticket types may be the parent of each type (§5.2). */
 export const PARENT_TYPES: Readonly<Record<TicketType, readonly TicketType[]>> = {
   epic: [],
@@ -119,10 +129,11 @@ const ticketFrontMatterObject = z.looseObject({
   /** The permission sets its runs ask for, with who asked (§5.2, §7.12). */
   permissions: PermissionRequestsSchema.optional(),
   /**
-   * Made of an issue whose text someone outside `[sync] people` wrote: set by
-   * the issue sync. Until the person accepts it, no run reads its body (§14.7).
+   * Made of an issue whose text someone outside `[sync] people` wrote, and
+   * whether the person has accepted it: until then no run reads its body
+   * (§14.7).
    */
-  from_outside: z.boolean().optional(),
+  from_outside: FromOutsideSchema.optional(),
   created: DateTimeSchema,
   updated: DateTimeSchema,
 });

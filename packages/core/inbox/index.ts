@@ -37,6 +37,7 @@
  * review kinds) or `created` (for `triage`) stands in.
  */
 
+import { ACCEPTANCE_WAIT, awaitsAcceptance } from "../discovery/index.ts";
 import { unblockCounts } from "../graph/index.ts";
 import { durationMs } from "../model/common.ts";
 import type { Draft } from "../model/draft.ts";
@@ -64,7 +65,7 @@ import { setList } from "../permissions/views.ts";
 
 /** The ticket fields the inbox reads; a full `Ticket` fits. */
 export type InboxTicket = Pick<Ticket, "key" | "status" | "created" | "updated"> &
-  Partial<Pick<Ticket, "depends_on" | "due" | "permissions" | "agent">> & {
+  Partial<Pick<Ticket, "depends_on" | "due" | "permissions" | "agent" | "from_outside">> & {
     /**
      * When the ticket entered its current state, from its history. When left
      * out, `updated` stands in: any later change then counts as leaving the
@@ -384,6 +385,23 @@ function projectCandidates(
           ticket.entered_at ?? ticket.created,
         );
       }
+    }
+    // An outsider's issue waits for the person in whatever state it is (§14.7).
+    if (
+      awaitsAcceptance(ticket) &&
+      !(state && notifies(state)) &&
+      state?.category !== "done" &&
+      state?.category !== "cancelled"
+    ) {
+      add(
+        {
+          id: itemId("triage", project.slug, ticket.key),
+          kind: "triage",
+          ticket: ticket.key,
+          reason: ACCEPTANCE_WAIT,
+        },
+        ticket.entered_at ?? ticket.created,
+      );
     }
     const waiting = ticket.sync?.conflicts ?? [];
     if (ticket.sync && waiting.length > 0) {

@@ -84,13 +84,19 @@ describe("readiness (§7.1)", () => {
     const workflow = { ...DEFAULT_WORKFLOW, states, transitions: [start] };
     const t = ticket("DASH-1", { status: "todo" });
     expect(readiness(t, [t], [], { ...context, workflow })).toMatchObject({ ready: true });
-    const theirs = { ...t, from_outside: true };
-    expect(readiness(theirs, [theirs], [], { ...context, workflow })).toEqual({
-      ready: false,
-      reason: "someone outside [sync] people wrote it on GitHub: move it on to accept it",
-    });
-    const accepted = ticket("DASH-1", { from_outside: true });
-    expect(readiness(accepted, [accepted], [], context)).toMatchObject({ ready: true });
+    for (const from_outside of ["waiting", "unknown"] as const) {
+      const theirs = { ...t, from_outside };
+      expect(readiness(theirs, [theirs], [], { ...context, workflow })).toEqual({
+        ready: false,
+        reason:
+          "someone outside [sync] people wrote it on GitHub: read it, then move it or accept it",
+      });
+      // Nor from the state agents start from in the default workflow.
+      const refined = ticket("DASH-1", { from_outside });
+      expect(readiness(refined, [refined], [], context)).toMatchObject({ ready: false });
+    }
+    const done = ticket("DASH-1", { from_outside: "accepted" });
+    expect(readiness(done, [done], [], context)).toMatchObject({ ready: true });
   });
 
   test("an unfinished run blocks; a finished one doesn't", () => {

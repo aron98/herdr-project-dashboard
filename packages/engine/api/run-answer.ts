@@ -22,7 +22,7 @@ export function acceptanceIn(store: Store): AwaitsAcceptance {
   return (key) => {
     const project = store.projectOfKey(key);
     const ticket = project && store.ticket(project.slug, key);
-    return project && ticket ? awaitsAcceptance(ticket, project.workflow) : undefined;
+    return ticket ? awaitsAcceptance(ticket) : undefined;
   };
 }
 
@@ -74,7 +74,7 @@ export function forRun(value: unknown, awaits?: AwaitsAcceptance): unknown {
  */
 function isUnaccepted(value: Record<string, unknown>, awaits?: AwaitsAcceptance): boolean {
   const known = typeof value.key === "string" ? awaits?.(value.key) : undefined;
-  return known ?? value.from_outside === true;
+  return known ?? awaitsAcceptance(value);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

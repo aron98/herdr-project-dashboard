@@ -2037,7 +2037,7 @@ permissions:           # optional: permission sets its runs ask for (§7.12)
   - { set: registries, by: human }
   - { set: mail, by: "agent:R-118", reason: "Mail the release notes" }
 external: { adapter: github, repo: aron98/herdr-project-dashboard, number: 123, url: "https://github.com/aron98/herdr-project-dashboard/issues/123" }  # set by the issue sync (§14)
-from_outside: true     # set by the issue sync: someone not in `[sync] people` wrote the issue (§14.7)
+from_outside: waiting  # set by the issue sync: someone not in `[sync] people` wrote the issue; the person accepts it (§14.7)
 created: 2026-11-29T16:40:00Z
 updated: 2026-11-29T17:02:11Z
 ---
@@ -2081,10 +2081,14 @@ Rules:
 - `external` is set and removed by the issue sync (§14); the API doesn't
   change it. A hand edit is taken (it links the ticket to another issue of
   the linked repository) when it names an issue no other ticket names.
-- `from_outside` is set by the issue sync on a ticket it makes of an issue
-  whose body an account outside `[sync] people` wrote or edited (§14.7);
-  the API doesn't change it. It stays when the project is unlinked or the
-  issue is gone, and only counts while the ticket is in triage (§14.5).
+- `from_outside` is on a ticket the issue sync makes of an issue whose body
+  an account outside `[sync] people` wrote or edited, and records whether
+  the person has accepted it (§14.7): `waiting`, then `accepted`. A ticket
+  imported before this was recorded is `unknown` (§14.7), which waits as
+  `waiting` does until the sync has read its issue. No field of a `POST` or
+  `PATCH` changes it; the ticket's state says nothing of it, and it stays
+  when the workflow changes, the project is unlinked or the issue is gone.
+  A hand edit of it is the person's word and is taken.
 - The section `## Acceptance criteria` is what the reviewer checks against
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
@@ -2574,8 +2578,10 @@ A ticket is **ready** for an implementation run when all of these hold:
    checks this again as the run moves the ticket: a set asked for since the
    run was planned that isn't pre-approved cancels the start, and the
    ticket waits for it, so no run starts without a set its ticket asks for.
-6. It isn't an issue from outside `[sync] people` that is still in triage
-   (`from_outside`, §14.7), whatever the workflow lets agents do there.
+6. It doesn't wait for the person to accept an outsider's text
+   (`from_outside`, §14.7), whatever its state is and the workflow lets
+   agents do there. This holds for every run of a ticket: a review, a
+   rework run, a restart (a 409 `not_restartable`) and a hand-off wait too.
 
 The dispatcher runs whenever something relevant changes (a ticket, a run, a
 schedule) and at least every 30 seconds.
@@ -5071,7 +5077,7 @@ cause is resolved:
 |---|---|---|
 | `human_review` | A ticket in a `review` state whose `on_enter` has `notify` (D32) | The ticket stays in that state, unless an `integration_failed`, `pr_closed` or `pr_blocked` item explains it |
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
-| `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
+| `triage` | A ticket in any other state whose `on_enter` has `notify` (D32), or that waits for the person to accept an outsider's text (`from_outside`, §14.7), in any state that isn't `done` or `cancelled` | The ticket stays in that state, or waits |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
 | `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12); never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
@@ -5801,9 +5807,9 @@ them as the person would (§14).
   from outside (§14.4), every `sync` (a ticket's, with the values left or
   waiting on GitHub, and a project's settings), the `sync_conflict` and
   `sync_refused` inbox items, and the reason of a `triage` item, which names
-  the labels the board took off the issue. Of a ticket `from_outside` that
-  is still in triage (§14.7) it leaves the body empty and the acceptance
-  criteria out (`criteria: null`), wherever the answer has the ticket, such
+  the labels the board took off the issue. Of a ticket that waits for the
+  person to accept an outsider's text (`from_outside`, §14.7) it leaves the
+  body empty and the acceptance criteria out (`criteria: null`), wherever the answer has the ticket, such
   as the open ticket a discovered one duplicates (§9.2).
 - **Web sessions:** the web board's sign-in page posts the human token to
   `POST /v1/session` (`{"token": "…"}`), which must come from the engine's
@@ -5851,6 +5857,7 @@ them as the person would (§14).
 | `POST /v1/projects/:slug/tickets` | Create a ticket |
 | `GET /v1/tickets/:key` / `PATCH` | Read / update fields and body; the read says why its run waits for a node (`node_warning`, §7.3) |
 | `POST /v1/tickets/:key/transition` | `{ "to": "refined" }`; validated against actor and guards |
+| `POST /v1/tickets/:key/accept` | Human token only: accept the outsider's text of a ticket that waits for it, leaving the ticket where it is (§14.7) |
 | `GET /v1/tickets/:key/transitions` | Which transitions are allowed now, and why not for the others (used while dragging) |
 | `GET /v1/tickets/:key/history` | The ticket's state changes, with who made them and when (the ticket dialog's History) |
 | `POST /v1/tickets/:key/submit` | Run token: implementation finished |
@@ -6044,6 +6051,11 @@ with the author `human`:
   without a node runtime it is a 503 `unavailable`. A branch that
   integrated with something to tell the person (`push_base`, §8.5) adds
   `warnings`, `[{ message }]`, to the answer; so does a decision.
+- `POST /v1/tickets/:key/accept` takes no fields, records that the person
+  accepts the ticket's text (`from_outside: accepted`, §14.7) and answers as
+  `GET /v1/tickets/:key`. A ticket that doesn't wait for it is a 409
+  `nothing_to_accept`. The person's transition and decision accept it too,
+  unless they cancel the ticket.
 - `POST /v1/tickets/:key/decision` (human token) takes `{ decision,
   comment? }` (§8.4), moves the ticket with the actor `human`, stores the
   decision (§5.4) and answers as `GET /v1/tickets/:key` with the stored
@@ -6256,7 +6268,7 @@ the cause.
   "version": "0.13.1",
   "contract": 1,
   "min_contract": 1,
-  "data_format": 2,
+  "data_format": 3,
   "update": {
     "channel": "stable",
     "can_switch": true,
@@ -6407,7 +6419,7 @@ back (a `board` of another version); `board_version` is what
 ### 13.4 CLI
 
 `board` mirrors the API: `board init`, `board project add`, `board ticket new
-| show | list | edit | move`, `board submit`, `board review submit`,
+| show | list | edit | move | accept`, `board submit`, `board review submit`,
 `board draft submit | show | accept | discard`, `board plan`,
 `board chat [list | end | rename | delete | reply]`,
 `board schedule list | show | new |
@@ -6429,7 +6441,9 @@ unknown option is refused with exit code 2 and the usage.
 `board ticket show <KEY>` prints a ticket; `--runs` adds its runs
 (`GET /v1/tickets/:key/runs`) and `--history` its state changes
 (`GET /v1/tickets/:key/history`), and with `--json` they come as `runs`
-and `history` next to the ticket's own fields. `board inbox [--project
+and `history` next to the ticket's own fields. `board ticket accept <KEY>`
+accepts an outsider's issue where it is (§14.7); `show` says when a ticket
+waits for that. `board inbox [--project
 <slug>]` lists the inbox, or one project's items (`GET
 /v1/inbox?project=`), each with its kind, ticket (else its project's draft or
 planning run, or `board-engine` for an update item, §4.6), title (else the
@@ -6925,8 +6939,9 @@ who wrote each (§14.4), and the project's poll cursor, in
   state (the first `todo` state whose `on_enter` has `notify`, else the
   first `todo` state, §9.2), whoever opened them and whatever their
   `status:` label or project field says, with a `triage` item (§11). The
-  person accepts one by moving it on; until then no agent runs it. An
-  issue's other values are taken only as far as `people` set them: its
+  person accepts one by moving it on; until then no agent runs it, and
+  what an outsider wrote waits for the person's own acceptance in any state
+  (§14.7). An issue's other values are taken only as far as `people` set them: its
   issue type and its labels, the `type:`, `priority:` and `risk:` labels
   included, come from the issue only when their timeline event's actor is
   a login in `people` (or the App). From anyone else (an outsider, or an
@@ -6940,7 +6955,9 @@ who wrote each (§14.4), and the project's poll cursor, in
 - **New tickets on the board** become new issues, and the ticket gets its
   `external`, except while a ticket discovered by a run (§9.2) is in its
   triage state: **an agent's ticket doesn't become a public issue until the
-  person accepts it**, by moving it out of triage. A ticket from an
+  person accepts it**, by moving it out of triage. Nor does a ticket with an
+  outsider's text whose own issue is gone, until the person accepts it
+  (§14.7): the App would post that text as the board's. A ticket from an
   accepted draft (§9.1) is the person's. A closed ticket that has never
   been on GitHub isn't exported unless `[sync] export_closed = true`.
 - **A deleted ticket** (its file removed, §5.6): its issue is closed as
@@ -7042,8 +7059,11 @@ who wrote each (§14.4), and the project's poll cursor, in
   issues, `all` closed ones too (*completed* into the first `done` state,
   *not planned* into the first `cancelled` state), `none` none. Open issues
   go into the `todo` state `--into` names (default: triage, as new issues
-  do); never into another category, so no agent starts on an imported
-  ticket before the person moves it. Each issue's values are taken as a
+  do); never into another category. A workflow may let agents start from
+  that state (`refined` in the default one), so the state itself holds back
+  no run: an issue only `people` wrote may start there at once, and one an
+  outsider wrote waits in any of them until the person accepts it (§14.7).
+  Each issue's values are taken as a
   new issue's are (§14.5), so labels an outsider set aren't. An issue is
   matched to a ticket only by the ticket's `external` or the issue's
   hidden line when that is trusted, never by title; duplicates match
@@ -7090,15 +7110,41 @@ who wrote each (§14.4), and the project's poll cursor, in
   change of state; its comments and its discovered tickets in triage stay
   local (§14.4, §14.5).
 - **Text from GitHub is untrusted:** anyone can open an issue or comment
-  on a public repository. Imported issues start in triage, so an issue's
-  body reaches an agent only after the person has read and accepted it: a
-  ticket made of an issue whose body an account not in `people` wrote or
-  edited is marked `from_outside` (§5.2), and while it is in triage no run
-  starts on it, whatever transitions the workflow gives agents, and every
-  answer to a run token leaves its body and acceptance criteria out
-  (§13.2). Its key, title and state are shown, as a dependency's are in
-  `.board/ticket.md` (§7.5).
-  Edits of synced fields by accounts not in `people`, the body's included
+  on a public repository, so an outsider's text reaches an agent only after
+  the person has read and accepted it. A ticket made of an issue whose body
+  an account not in `people` wrote or edited (or may have: a deleted
+  account, or more edits than the engine reads, 50) is marked
+  `from_outside: waiting` (§5.2) as it is made, whichever state it goes
+  into (`--into`, §14.6). While it waits, no run of any kind starts on it
+  (§7.1), whatever transitions the workflow gives agents, and no answer to
+  a run token (§13.2), prompt or file of a run has its body or acceptance
+  criteria. Its key, title and state are shown, as a dependency's are in
+  `.board/ticket.md` (§7.5). A `triage` item (§11) asks the person,
+  whatever state it is in.
+- **Only the person accepts it,** on the board: by moving it (a transition,
+  or a decision in review) to any state but a `cancelled` one, or, when it
+  is already where they want it, with `POST /v1/tickets/:key/accept`
+  (`board ticket accept <KEY>`, §13.3). That is recorded on the ticket
+  (`from_outside: accepted`) and never worked out from its state. Nothing
+  else accepts it: a move by a run, the engine, the sync (one a login in
+  `people` made on GitHub included), an import, a take over (§7.8), a
+  workflow change (§6.4) or a hand edit of `status`, nor an edit of its
+  fields. The record stays through workflow changes, unlinking and linking
+  again, the loss of its issue, and restarts.
+- **Later edits:** an accepted ticket stays accepted. What an outsider
+  writes into its issue afterwards isn't taken but put back (§14.5), so
+  agents go on reading the text the person accepted, with the changes the
+  board and `people` made since.
+- **Tickets imported before this was recorded** wait too, whatever state
+  they are in, since nothing says who moved them there. A data folder step
+  (§4.6, to format 3) marks each ticket with an `external`, except those
+  whose issue the project's link made, `from_outside: unknown` before
+  anything else of the engine starts. The first poll reads their issues: it
+  makes each `waiting`, or takes the mark off when only `people` and the App
+  wrote the body. In a project that is no longer linked a ticket stays
+  `unknown` until the person accepts it or links again. A run already under
+  way on such a ticket goes on; its next one waits.
+- **Edits from outside:** edits of synced fields by accounts not in `people`, the body's included
   (by its `userContentEdits`) and the project field's under `status =
   "project"` (write access to the organization's project isn't enough),
   aren't taken (§14.5); a new issue keeps only the labels and type a

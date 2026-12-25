@@ -57,6 +57,7 @@ import {
 import type { Store } from "../store/store.ts";
 import {
   type FullSyncConfig,
+  heldFromExport,
   LinkCancelled,
   type LinkProgress,
   type LinkSettings,
@@ -124,7 +125,7 @@ export interface TicketSync {
   left: { field: string; github: unknown }[];
   /** Relationships waiting for the other ticket's issue (§14.5). */
   pending: string[];
-  /** A discovered ticket waits in triage before it is exported (§14.5). */
+  /** It waits to be accepted before it is exported (§14.5). */
   held: boolean;
   /** Its `## Comments` entries that stay on the board: a run's, or older than the link (§14.4). */
   local_comments: number;
@@ -431,10 +432,7 @@ export class SyncService {
     const repo = fullSync(project).repo;
     const number = linkedNumber(ticket, repo);
     const base: TicketBase | undefined = this.cache.get(slug)?.tickets[key];
-    const held =
-      number === undefined &&
-      ticket.discovered_from != null &&
-      ticket.status === discoveryState(project.workflow);
+    const held = number === undefined && heldFromExport(ticket, project);
     const github = (base?.github ?? {}) as Record<string, unknown>;
     return {
       issue:

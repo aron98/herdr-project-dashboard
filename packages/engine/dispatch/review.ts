@@ -7,7 +7,9 @@
  * and stores as `reviews/<KEY>/round-<n>.json` (§5.4).
  */
 import {
+  ACCEPTANCE_WAIT,
   type AccountMark,
+  awaitsAcceptance,
   checkReviewSubmission,
   chooseNode,
   completeReview,
@@ -272,6 +274,7 @@ export function planReview(
   }
   const reviews = store.reviews(project.slug);
   for (const ticket of store.tickets(project.slug)) {
+    if (awaitsAcceptance(ticket)) continue;
     const since = reviewSince(store, project, ticket);
     const needed = reviewNeeded(ticket, project.workflow, runs, since);
     if (!needed) continue;
@@ -504,6 +507,13 @@ export async function submitReview(
   const ticket = project && store.ticket(project.slug, key);
   if (!project || !ticket) {
     throw new SubmitError("not_submittable", `${key} can't be found`, { ticket: key });
+  }
+  // The check's answer names the criteria, which no run reads yet (§14.7).
+  if (awaitsAcceptance(ticket)) {
+    throw new SubmitError("not_in_review", `${key} can't be reviewed now: ${ACCEPTANCE_WAIT}`, {
+      ticket: key,
+      status: ticket.status,
+    });
   }
   const expected = (extractAcceptanceCriteria(ticket.body) ?? []).map((c) => c.text);
   const checked = checkReviewSubmission(body, key, expected);

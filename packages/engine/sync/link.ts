@@ -18,6 +18,7 @@
  * never agreed.
  */
 import {
+  awaitsAcceptance,
   type BoardBase,
   bodyFromOutside,
   categoryOf,
@@ -395,13 +396,23 @@ export function wouldOf(plan: LinkPlan): LinkWould {
 }
 
 /**
- * Whether a ticket is exported (§14.5): not a discovered ticket still in its
- * triage state, and not a closed one unless `export_closed`.
+ * Whether a ticket has to be accepted before it becomes an issue (§14.5): one
+ * a run discovered, while it is in its triage state, and one with an
+ * outsider's text (its own issue is gone), which the App would post as its own.
+ */
+export function heldFromExport(ticket: Ticket, project: Project): boolean {
+  return (
+    awaitsAcceptance(ticket) ||
+    (ticket.discovered_from != null && ticket.status === discoveryState(project.workflow))
+  );
+}
+
+/**
+ * Whether a ticket is exported (§14.5): not one held until it is accepted,
+ * and not a closed one unless `export_closed`.
  */
 export function exportable(ticket: Ticket, project: Project, sync: FullSyncConfig): boolean {
-  if (ticket.discovered_from != null && ticket.status === discoveryState(project.workflow)) {
-    return false;
-  }
+  if (heldFromExport(ticket, project)) return false;
   const category = categoryOf(project.workflow, ticket.status);
   if ((category === "done" || category === "cancelled") && !sync.export_closed) return false;
   return true;
@@ -564,7 +575,7 @@ export async function runLink(options: LinkJobOptions): Promise<SyncRecord> {
           ...(fields.priority !== DEFAULT_PRIORITY ? { priority: fields.priority } : {}),
           ...(fields.risk ? { risk: fields.risk } : {}),
           external: externalOf(target.repo, issue),
-          ...(plan.fromOutside.has(n) ? { from_outside: true } : {}),
+          ...(plan.fromOutside.has(n) ? { from_outside: "waiting" } : {}),
           created: at,
           updated: at,
           body: fields.body,

@@ -5,6 +5,7 @@
  */
 import {
   AGENT_POLICIES,
+  FROM_OUTSIDE,
   RISKS,
   type Schedule,
   TICKET_TYPES,
@@ -243,6 +244,7 @@ export function ticket(r: Random): Ticket {
   if (r.bool(0.2)) fields.schedule = id(r);
   if (r.bool(0.2)) fields.discovered_from = otherKey(r, k);
   if (r.bool(0.3)) fields.permissions = permissionRequests(r);
+  if (r.bool(0.2)) fields.from_outside = r.pick(FROM_OUTSIDE);
   return { ...shuffle(r, fields), body: body(r) } as Ticket;
 }
 

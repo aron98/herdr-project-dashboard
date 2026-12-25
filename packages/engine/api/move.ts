@@ -3,7 +3,7 @@
  * the CLI or from GitHub (§14.3): checked by the workflow, and into a state
  * with an `integrate` effect only once the branch has integrated (§8.5).
  */
-import { canTransition, type Project, type Ticket } from "@herdr-board/core";
+import { acceptedByMove, canTransition, type Project, type Ticket } from "@herdr-board/core";
 import {
   hasEffect,
   integrateOptions,
@@ -33,7 +33,8 @@ export interface Warned {
 /**
  * Moves a ticket to `to` as the person, written by `author`; throws a 409
  * `transition_rejected` with the reasons, or `integration_failed`. Resolves
- * with the ticket and the integration's warning, if any.
+ * with the ticket and the integration's warning, if any. The person's own move
+ * on the board (`author` is `human`) accepts an outsider's issue (§14.7).
  */
 export async function personMove(
   context: MoveContext,
@@ -95,15 +96,19 @@ export async function personMove(
     const moved = await store.updateTicket(
       slug,
       key,
-      (current) =>
-        integrated === undefined
-          ? checked(current)
-          : afterIntegration(
-              current,
-              integrated,
-              () => ({ ...current, status: to, updated: at.toISOString() }),
-              checked,
-            ),
+      (current) => {
+        const next =
+          integrated === undefined
+            ? checked(current)
+            : afterIntegration(
+                current,
+                integrated,
+                () => ({ ...current, status: to, updated: at.toISOString() }),
+                checked,
+              );
+        // A move that comes from GitHub doesn't accept an outsider's issue (§14.7).
+        return author === "human" ? acceptedByMove(next, project().workflow) : next;
+      },
       author,
     );
     // Under merge and none a ticket passes through a state that

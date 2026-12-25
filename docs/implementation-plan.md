@@ -587,8 +587,10 @@ while the tickets stay local and the engine their owner (spec §14, D116).
 - Views: the Issue sync section of the project's settings in the web board
   and the settings view (link with a dry run, status, Sync now, Unlink),
   the issue badge on cards, the ticket's Issue line with Keep board's and
-  Take GitHub's, the `sync_conflict` item's actions, and the parity test's
-  rows for `board sync` (M15.4).
+  Take GitHub's, the `sync_conflict` item's actions, Accept on a ticket
+  that waits for the person to accept an outsider's text (spec §14.7), and
+  the parity test's rows for `board sync` and `board ticket accept`
+  (M15.4).
 - End to end on a real scratch repository (M15.5).
 
 **Done when:** (a) a project linked to a GitHub repository with existing

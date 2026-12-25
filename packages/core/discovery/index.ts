@@ -71,14 +71,30 @@ export function discoveryState(workflow: Pick<Workflow, "states">): string | und
 
 /**
  * Whether a ticket was made of an issue someone outside `[sync] people` wrote
- * and the person hasn't accepted it: it is still in triage. Until then no
- * agent runs it or reads its body (§14.5, §14.7).
+ * and the person hasn't accepted it. Until then no agent runs it or reads its
+ * body (§14.7). It goes by what the ticket records, never by its state, which
+ * `--into`, the sync and a workflow change set too.
  */
-export function awaitsAcceptance(
-  ticket: Pick<Ticket, "status" | "from_outside">,
-  workflow: Pick<Workflow, "states">,
-): boolean {
-  return ticket.from_outside === true && ticket.status === discoveryState(workflow);
+export function awaitsAcceptance(ticket: { from_outside?: unknown }): boolean {
+  return ticket.from_outside === "waiting" || ticket.from_outside === "unknown";
+}
+
+/** Why a ticket that {@link awaitsAcceptance} has no run. */
+export const ACCEPTANCE_WAIT =
+  "someone outside [sync] people wrote it on GitHub: read it, then move it or accept it";
+
+/** `ticket` with the person's acceptance recorded, if it waited for it. */
+export function accepted(ticket: Ticket): Ticket {
+  return awaitsAcceptance(ticket) ? { ...ticket, from_outside: "accepted" } : ticket;
+}
+
+/**
+ * `moved`, a ticket the person themselves just moved on the board: that
+ * accepts it (§14.7), unless they cancelled it.
+ */
+export function acceptedByMove(moved: Ticket, workflow: Pick<Workflow, "states">): Ticket {
+  const category = workflow.states.find((s) => s.id === moved.status)?.category;
+  return category === "cancelled" ? moved : accepted(moved);
 }
 
 /** What {@link discoveredByRun} needs of a run. */

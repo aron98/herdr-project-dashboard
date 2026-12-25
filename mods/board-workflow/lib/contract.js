@@ -356,6 +356,10 @@
  */
 
 /**
+ * @typedef {"waiting" | "accepted" | "unknown"} FromOutside
+ */
+
+/**
  * @typedef {object} GitHubConfig
  * @property {number} app_id
  * @property {string} private_key_file
@@ -1048,7 +1052,7 @@
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
  * @property {PermissionRequests} [permissions]
- * @property {boolean} [from_outside]
+ * @property {FromOutside} [from_outside]
  * @property {DateTime} created
  * @property {DateTime} updated
  * @property {string} body
@@ -1093,7 +1097,7 @@
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
  * @property {PermissionRequests} [permissions]
- * @property {boolean} [from_outside]
+ * @property {FromOutside} [from_outside]
  * @property {DateTime} created
  * @property {DateTime} updated
  */
@@ -1204,6 +1208,7 @@ function deepFreeze(value) {
 }
 
 export const ACCEPTANCE_CRITERIA_HEADING = "## Acceptance criteria";
+export const ACCEPTANCE_WAIT = "someone outside [sync] people wrote it on GitHub: read it, then move it or accept it";
 export const ACCOUNTS_EXHAUSTED_ITEM = "accounts_exhausted";
 export const ACCOUNTS_PATH = "/v1/accounts";
 export const ACCOUNTS_SUBJECT = "accounts";
@@ -1702,6 +1707,11 @@ export const FINISHED_RUN_STATES = deepFreeze([
 export const FIX_REASONS = deepFreeze([
   "checks",
   "conflict"
+]);
+export const FROM_OUTSIDE = deepFreeze([
+  "waiting",
+  "accepted",
+  "unknown"
 ]);
 export const GITHUB_ORG_PROJECT = /^https:\/\/github\.com\/orgs\/([A-Za-z0-9-]+)\/projects\/([1-9][0-9]*)\/?$/;
 export const GIT_CONFIG_FILE = "~/.gitconfig";

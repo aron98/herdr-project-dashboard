@@ -189,13 +189,17 @@ async function syncFields(
   let ticket = store.ticket(slug, key);
   const base = record.tickets[key];
   if (!ticket || !base) return;
-  if (!base.seen && !context.isApp(details.author) && !ticket.from_outside) {
-    // Imported before tickets said whose text they are (§14.7).
+  if (ticket.from_outside === "unknown") {
+    // Imported before tickets recorded whose text they are (§14.7). An issue
+    // the App made is one of the board's own tickets.
     const ours = (login: Login) => context.isApp(login) || context.isPerson(login);
-    if (bodyFromOutside(details, ours)) {
-      const mark = (current: Ticket) => ({ ...current, from_outside: true });
-      ticket = await store.updateTicket(slug, key, mark, "system");
-    }
+    const outside = !context.isApp(details.author) && bodyFromOutside(details, ours);
+    const settle = (current: Ticket): Ticket => {
+      if (current.from_outside !== "unknown") return current;
+      const { from_outside: _, ...rest } = current;
+      return outside ? { ...current, from_outside: "waiting" } : (rest as Ticket);
+    };
+    ticket = await store.updateTicket(slug, key, settle, "system");
   }
   const exportOnly = context.sync.direction === "export";
   const workflow = project.workflow;

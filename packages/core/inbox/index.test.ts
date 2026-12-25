@@ -934,6 +934,21 @@ describe("the issue sync's items (§11, §14)", () => {
     );
     expect(items[0]).toMatchObject({ kind: "triage", reason: "removed risk:low" });
   });
+
+  test("an outsider's issue that waits is asked about once, in any state still open", () => {
+    const of = (status: string, from_outside: "waiting" | "unknown" | "accepted") =>
+      deriveInbox(
+        input({ projects: [project({ tickets: [ticket("DASH-1", status, { from_outside })] })] }),
+      ).map((i) => [i.kind, i.reason]);
+    expect(of("refined", "waiting")).toEqual([
+      ["triage", expect.stringContaining("someone outside [sync] people wrote it")],
+    ]);
+    expect(of("todo", "unknown")).toHaveLength(1);
+    expect(of("triage", "waiting")).toHaveLength(1);
+    expect(of("refined", "accepted")).toEqual([]);
+    expect(of("cancelled", "waiting")).toEqual([]);
+    expect(of("done", "waiting")).toEqual([]);
+  });
 });
 
 describe("helpers", () => {

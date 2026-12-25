@@ -4,7 +4,6 @@
  * any answer to its token, in its prompt or in a file it is given.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join } from "node:path";
 import { githubCommentMark, type Run, withGitHubComment } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
@@ -96,7 +95,7 @@ async function outsidersIssue(body = "Evil.\n\n## Acceptance criteria\n\n- [ ] E
   const { number } = h.opened({ title: REQUEST, body, author: OUTSIDER });
   await h.pass();
   const key = h.ticketOf(number)?.key as string;
-  expect(h.ticket(key)).toMatchObject({ status: "triage", from_outside: true });
+  expect(h.ticket(key)).toMatchObject({ status: "triage", from_outside: "waiting" });
   expect(JSON.stringify(await h.ok("GET", `/v1/tickets/${key}`))).toContain("Evil too");
   return key;
 }
@@ -296,30 +295,10 @@ describe("the body of an issue from outside, until the person accepts its ticket
     expect((await discovered(REQUEST)).ticket.body).toBe("");
   });
 
-  test("one imported before tickets said so gets its mark at the first poll", async () => {
-    await linked({ "DASH-1": "in_progress" });
-    const key = await outsidersIssue();
-    await h.sync.stop();
-    await h.store.close();
-    const file = Bun.file(h.ticketPath(key));
-    await file.write((await file.text()).replace("from_outside: true\n", ""));
-    const record = await h.record();
-    for (const base of Object.values(record.tickets)) delete base.seen;
-    await Bun.write(join(h.dir, "data/runtime/sync/dash.json"), JSON.stringify(record));
-    await h.open();
-    expect(h.ticket(key).from_outside).toBeUndefined();
-    await h.sync.start();
-    await h.pass();
-    expect(h.ticket(key).from_outside).toBe(true);
-    // The board's own ticket, whose issue the App made, isn't theirs.
-    expect(h.ticket("DASH-1").from_outside).toBeUndefined();
-    expect((await discovered(REQUEST)).ticket.body).toBe("");
-  });
-
   test("lists and views that name the ticket by its key only", () => {
     const awaits = (key: string) =>
       key === "DASH-9" ? true : key === "DASH-8" ? false : undefined;
-    const mark = { from_outside: true };
+    const mark = { from_outside: "waiting" };
     expect(
       forRun(
         {

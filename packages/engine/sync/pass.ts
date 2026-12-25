@@ -234,9 +234,9 @@ export class SyncPass {
       if (key !== undefined) this.queue.add(key);
     }
     if (poll) {
-      // Linked before bases told what was read: who wrote the issue isn't known yet (§14.7).
-      for (const [key, base] of Object.entries(record.tickets)) {
-        if (!base.seen) this.queue.add(key);
+      // Imported before tickets recorded it: whose text they are is read now (§14.7).
+      for (const key of Object.keys(record.tickets)) {
+        if (this.o.store.ticket(this.slug, key)?.from_outside === "unknown") this.queue.add(key);
       }
     }
 
@@ -768,7 +768,7 @@ export class SyncPass {
           ...(taken.priority !== 3 ? { priority: taken.priority } : {}),
           ...(taken.risk ? { risk: taken.risk } : {}),
           external: externalOf(target.repo, issue),
-          ...(bodyFromOutside(details, this.ours) ? { from_outside: true } : {}),
+          ...(bodyFromOutside(details, this.ours) ? { from_outside: "waiting" } : {}),
           created: at,
           updated: at,
           body: taken.body,
