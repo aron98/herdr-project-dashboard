@@ -17,6 +17,7 @@ import {
   pathsToFind,
   type ResolvedProfile,
   type Run,
+  type SkillFolder,
 } from "@herdr-board/core";
 import { guardedScript } from "../dispatch/git.ts";
 import type { ExecResult, NodeRuntime } from "../runtime/types.ts";
@@ -52,15 +53,44 @@ at=$base/$1
 mkdir -m 700 "$base/$1" && printf '%s\\n' "$base/$1"
 `;
 
-/** Prints each argument that is there as `path=<index> <d|f> <real path>`, then `end=yes`. */
-const FIND_SCRIPT = `i=0
+/**
+ * Prints of each argument, by its index, `path=<index> <d|f> <real path>`
+ * when it is there, `place=<index> <path>`, the path with its parent's links
+ * followed, and `link=<index> <path>` for each link on the way; then
+ * `end=yes`. A path with a line break in it, which could pass for a line of
+ * its own, counts as not there.
+ *
+ * `walk <path> <index>` follows the links one by one, as the system does, and
+ * sets `at` to where they lead.
+ */
+const FIND_SCRIPT = `nl='
+'
+walk() {
+  at="" rest=$1 n=0
+  while [ -n "$rest" ]; do
+    c=\${rest%%/*}
+    case "$rest" in */*) rest=\${rest#*/} ;; *) rest="" ;; esac
+    case "$c" in "" | .) continue ;; ..) at=\${at%/*}; continue ;; *"$nl"*) return 1 ;; esac
+    if [ ! -L "$at/$c" ]; then at=$at/$c; continue; fi
+    n=$((n + 1))
+    [ $n -le 40 ] && to=$(readlink "$at/$c") && [ -n "$to" ] || return 1
+    [ -z "$2" ] || printf 'link=%s %s\\n' "$2" "$at/$c"
+    case "$to" in /*) at="" ;; esac
+    rest=$to\${rest:+/$rest}
+  done
+  [ -n "$at" ] || at=/
+}
+i=0
 for p in "$@"; do
   case "$p" in "~") p=$HOME ;; "~/"*) p=$HOME/\${p#"~/"} ;; esac
-  if [ -d "$p" ]; then
-    printf 'path=%s d %s\\n' $i "$(real "$p")"
-  elif [ -e "$p" ]; then
-    r=$(realpath -- "$p" 2>/dev/null || readlink -f -- "$p") && printf 'path=%s f %s\\n' $i "$r"
-  fi
+  case "$p" in
+    /*)
+      if walk "$p" $i && [ -e "$at" ]; then
+        if [ -d "$at" ]; then d=d; else d=f; fi
+        printf 'path=%s %s %s\\n' $i $d "$at"
+        walk "$(dirname "$p")" "" && printf 'place=%s %s/%s\\n' $i "\${at%/}" "$(basename "$p")"
+      fi ;;
+  esac
   i=$((i + 1))
 done
 echo end=yes
@@ -94,9 +124,15 @@ const COPIED_GIT_KEYS = [
  * and isn't readable in the sandbox, where git on macOS then fails outright.
  * Only the person's own config counts, not the clone's: a run could have
  * written the clone's, to have a file of its choosing copied as the ignore
- * list. The ignore list is copied, so `git add` skips the same files.
+ * list. So the values are read with their scopes and apart by NUL, which no
+ * value can hold; one with a line break (\\001 here) is left out. The ignore
+ * list is copied, so `git add` skips the same files, unless its path is
+ * relative, which git would look up in the worktree.
  */
-const GIT_CONFIG_SCRIPT = `global() { board_git config --includes --show-scope "$@" 2>/dev/null | grep '^global' | tail -n 1 | cut -f 2-; }
+const GIT_CONFIG_SCRIPT = `global() {
+  board_git config --includes --show-scope -z "$@" 2>/dev/null | LC_ALL=C tr '\\000\\n' '\\n\\001' |
+    LC_ALL=C awk 'NR % 2 { scope = $0; next } scope == "global" { value = $0 } END { if (!index(value, "\\001")) print value }'
+}
 write_git_config() {
   rm -rf "$1" && mkdir -p -m 700 "$1" && config=$(real "$1") && : >"$config/gitconfig" || return 1
   for k in ${COPIED_GIT_KEYS.join(" ")}; do
@@ -105,6 +141,7 @@ write_git_config() {
   done
   x=$(global --type=path --get-all core.excludesfile)
   [ -n "$x" ] || x=\${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore
+  case "$x" in /*) ;; *) x=/dev/null ;; esac
   if [ -f "$x" ]; then cat "$x"; fi >"$config/ignore" || return 1
   git config --file "$config/gitconfig" core.excludesFile "$config/ignore" &&
     git config --file "$config/gitconfig" core.attributesFile /dev/null
@@ -116,20 +153,30 @@ write_git_config() {
  * `$5` the profile's name, then the paths to find. Writes the run's git
  * config and, for a run that commits, makes the files and folders the profile
  * keeps read-only or opens, since omac skips a path that isn't there: a run
- * could create a missing `config.worktree` itself. Prints `key=value` lines,
- * the paths as {@link FIND_SCRIPT} does and omac's skill registries in base64.
+ * could create a missing `config.worktree` itself. git removes the empty
+ * folder of `board/` once it has packed the branches in it, and a run
+ * under way couldn't make it again, so an empty `.keep` folder, which git
+ * doesn't take for a branch, stays in it and in its logs. Prints `key=value` lines,
+ * the paths as {@link FIND_SCRIPT} does and omac's skill registries in
+ * base64: the person's as `skills`, one in the worktree as `worktree_skills`.
  */
 const FACTS_SCRIPT = `${GIT_CONFIG_SCRIPT}board_guard "$2" "$3"
+[ ! -L "$2" ] || refuse "the worktree $2 is a link, which the board didn't make: remove it"
 [ "$bg_git" != "$bg_common" ] || { echo "$2 is not a worktree" >&2; exit 1; }
 if [ "$4" = rw ]; then
-  mkdir -p "$bg_common/objects/info" "$bg_common/refs/heads/board" "$bg_common/logs/refs/heads/board" || exit 1
-  [ -e "$bg_git/config.worktree" ] || : >"$bg_git/config.worktree" || exit 1
+  mkdir -p "$bg_common/objects/info" "$bg_common/refs/heads/board/.keep" "$bg_common/logs/refs/heads/board/.keep" || exit 1
+  [ -e "$bg_git/config.worktree" ] || (set -C && : >"$bg_git/config.worktree") || exit 1
 fi
 write_git_config "${GIT_CONFIGS_DIR}/$5" || { echo "the run's git config can't be written in ${GIT_CONFIGS_DIR}/$5" >&2; exit 1; }
 printf 'home=%s\\nworktree=%s\\ngit=%s\\nadmin=%s\\ngit_config=%s\\n' "$(real "$HOME")" "$bg_dir" "$bg_common" "$bg_git" "$config"
-for f in "\${XDG_CONFIG_HOME:-$HOME/.config}/omac/sidecar.json" "$bg_dir/.opencode/sidecar.json"; do
-  if [ -e "$f" ]; then printf 'skills=%s\\n' "$(base64 <"$f" | tr -d '\\n')"; fi
-done
+f="\${XDG_CONFIG_HOME:-$HOME/.config}/omac/sidecar.json"
+if [ -e "$f" ]; then printf 'skills=%s\\n' "$(base64 <"$f" | tr -d '\\n')"; fi
+f="$bg_dir/.opencode/sidecar.json"
+if [ -f "$f" ]; then
+  printf 'worktree_skills=%s\\n' "$(base64 <"$f" | tr -d '\\n')"
+elif [ -e "$f" ] || [ -L "$f" ]; then
+  echo worktree_skills=
+fi
 shift 5
 ${FIND_SCRIPT}`;
 
@@ -201,7 +248,7 @@ function registeredSkills(encoded: string): RegisteredSkill[] {
   if (!Array.isArray(entries)) throw new Error("registered isn't a list");
   return entries.map((entry: { name?: unknown; skill_dir?: unknown }) => {
     if (typeof entry?.name !== "string") throw new Error("a skill has no name");
-    // One that isn't absolute is in the worktree, which the run reads anyway.
+    // One that isn't absolute is in the worktree a run is in, which it reads anyway.
     const folder = entry.skill_dir;
     return typeof folder === "string" && folder.startsWith("/")
       ? { name: entry.name, folder }
@@ -209,13 +256,40 @@ function registeredSkills(encoded: string): RegisteredSkill[] {
   });
 }
 
-/** Reads a `path=` line of {@link FIND_SCRIPT} into `paths`. */
-function readPath(value: string, entries: readonly string[], paths: Map<string, NodePath>): void {
-  const found = /^(\d+) ([df]) (\/.*)$/.exec(value);
-  const entry = entries[Number(found?.[1])];
-  if (found && entry !== undefined) {
-    paths.set(entry, { real: found[3] as string, directory: found[2] === "d" });
+/** Whether the worktree's own registry, which a run can write, holds anything but an empty list. */
+function hasSkills(encoded: string): boolean {
+  try {
+    return registeredSkills(encoded).length > 0;
+  } catch {
+    return true;
   }
+}
+
+/** Reads what {@link FIND_SCRIPT} printed of `entries`; other lines are left alone. */
+function readPaths(output: string, entries: readonly string[]): Map<string, NodePath> {
+  const paths = new Map<string, NodePath>();
+  const places = new Map<string, string>();
+  const links = new Map<string, string[]>();
+  for (const line of output.split("\n")) {
+    const found = /^(?:path=(\d+) ([df])|(place|link)=(\d+)) (\/.*)$/.exec(line);
+    const entry = entries[Number(found?.[1] ?? found?.[4])];
+    const path = found?.[5];
+    if (entry === undefined || path === undefined) continue;
+    if (found?.[3] === "place") places.set(entry, path);
+    else if (found?.[3] === "link") links.set(entry, [...(links.get(entry) ?? []), path]);
+    else paths.set(entry, { real: path, directory: found?.[2] === "d" });
+  }
+  for (const [entry, found] of paths) {
+    const place = places.get(entry);
+    if (place !== undefined) found.place = place;
+    if (links.has(entry)) found.links = links.get(entry);
+  }
+  return paths;
+}
+
+/** Throws when the output of {@link FIND_SCRIPT} was cut short: a link could be missing. */
+function requireEnd(output: string): void {
+  if (!output.split("\n").includes("end=yes")) throw new Error("the check didn't finish");
 }
 
 /** What the engine found on the node, with every registered skill. */
@@ -226,7 +300,6 @@ type ProfileFacts = Omit<OmacNodeFacts, "scratch" | "skills" | "skillFolders"> &
 /** Reads what {@link FACTS_SCRIPT} printed; throws when anything of it is missing. */
 export function parseProfileFacts(output: string, entries: readonly string[]): ProfileFacts {
   const values = new Map<string, string>();
-  const paths = new Map<string, NodePath>();
   const skills: RegisteredSkill[] = [];
   for (const line of output.split("\n")) {
     const at = line.indexOf("=");
@@ -238,8 +311,6 @@ export function parseProfileFacts(output: string, entries: readonly string[]): P
       } catch (error) {
         throw new Error(`omac's list of registered skills can't be read: ${String(error)}`);
       }
-    } else if (key === "path") {
-      readPath(value, entries, paths);
     } else {
       values.set(key, value);
     }
@@ -249,21 +320,22 @@ export function parseProfileFacts(output: string, entries: readonly string[]): P
     if (value === undefined || !value.startsWith("/")) throw new Error(`no ${key} was found`);
     return value;
   };
-  // Without its last line the output was cut short, by a line break in a path, say.
-  if (values.get("end") !== "yes") throw new Error("the check didn't finish");
+  requireEnd(output);
+  const own = values.get("worktree_skills");
   return {
     home: of("home"),
     worktree: of("worktree"),
     git: of("git"),
     admin: of("admin"),
     gitConfig: of("git_config"),
-    paths,
+    paths: readPaths(output, entries),
     skills,
+    worktreeSkills: own !== undefined && hasSkills(own),
   };
 }
 
 /**
- * Where the skills' own folders are, links followed: a folder in the
+ * Where the folders of `skills` are, links followed: a folder in the
  * harness's skills is often a link to one outside it (`~/.agents/skills`),
  * which the run could then not read.
  */
@@ -271,7 +343,7 @@ async function skillFolders(
   runtime: NodeRuntime,
   node: string,
   skills: readonly RegisteredSkill[],
-): Promise<string[]> {
+): Promise<SkillFolder[]> {
   const folders = [...new Set(skills.flatMap((s) => (s.folder === undefined ? [] : [s.folder])))];
   if (folders.length === 0) return [];
   const output = await must(
@@ -281,11 +353,11 @@ async function skillFolders(
       timeoutSeconds: 30,
     }),
   );
-  const paths = new Map<string, NodePath>();
-  for (const line of output.split("\n")) {
-    if (line.startsWith("path=")) readPath(line.slice("path=".length), folders, paths);
-  }
-  return [...new Set([...paths.values()].filter((p) => p.directory).map((p) => p.real))];
+  requireEnd(output);
+  const paths = readPaths(output, folders);
+  return skills.flatMap(({ name: skill, folder: path }) =>
+    path === undefined ? [] : [{ skill, path, found: paths.get(path) }],
+  );
 }
 
 /** Why a run's sets can't be applied: its start fails with it (§7.12). */

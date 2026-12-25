@@ -2701,7 +2701,9 @@ through the node runtime (`hc exec --on <node>`):
    titles and the latest review findings, if any; in a linked project,
    without the comments from outside `[sync] people`, §14.4). This file is never
    committed: the engine adds it to the worktree's `info/exclude` (which git
-   shares between the clone's worktrees).
+   shares between the clone's worktrees). It is never written through a link
+   the repository or a run put there, which could lead anywhere on the node:
+   a linked `.board/ticket.md` is replaced, a linked `.board` fails the step.
 
 Agents never set up their own checkout. Every git command here, as every
 one the engine runs on a clone, runs with the clone's hooks and the config
@@ -3644,7 +3646,10 @@ an `error` naming the branch if it isn't. It knows a branch from the head
 it recorded for it in the clone (`refs/board/heads/<KEY>`, which no run can
 write), from the heads its runs recorded (taken in or submitted), and from
 the ticket's own worktree, whose `HEAD` reflog only that ticket's runs can
-write: commits a run made without submitting them are taken over so. `config`, `hooks/` and `info/`
+write: commits a run made without submitting them are taken over so. git
+removes the empty `refs/heads/board/` once it has packed the branches in it
+(`git gc`), and a run under way couldn't make it again, so the engine keeps an
+empty folder `.keep` in both, which git takes for nothing. `config`, `hooks/` and `info/`
 stay read-only either way.
 
 **Git commands the engine runs.** Before every git command on a project's
@@ -3709,8 +3714,12 @@ which key to move to their global config. The engine also gives the git
 folder and work tree itself (`--git-dir`, `--work-tree`), and before
 every command on a worktree it checks that the worktree's `.git` file and
 its `worktrees/<id>/commondir` and `gitdir` hold what the engine wrote
-when it created the worktree, and that `objects/info/` holds no
-`alternates` or `http-alternates`; if not, it fails the step with an
+when it created the worktree, that `objects/info/` holds no
+`alternates` or `http-alternates`, and that no link is where a run may write
+and git makes none: `objects`, `objects/info`, `refs/heads/board` and
+`logs/refs/heads/board` themselves, and anything in the last two or in the
+worktree's `worktrees/<id>/`. Through one, git would write a reflog into
+another file, or the next run be given another folder. If not, it fails the step with an
 `error` naming the file. On macOS, where omac can't deny a path inside a folder it allows (Q8), this
 check is what protects these files; on Linux it is a second layer behind the
 sandbox. As for the data folder (§5.1),
@@ -3721,11 +3730,13 @@ Both this check and the hash check of objects (below) are checks before
 use: they hold only if nothing writes between the check and the command.
 While the engine prepares a worktree or merges, other runs on the same
 clone are live, each with `objects/` writable, and so able to replace an object
-in that window or, on macOS, to add `objects/info/alternates` (Q8). The engine doesn't stop or wait for them (a ticket's run can last
+in that window or, on macOS, to add `objects/info/alternates` or to put a
+link in place of a folder it may write, just before omac opens that folder for
+the run being started (Q8). The engine doesn't stop or wait for them (a ticket's run can last
 hours, so waiting would hold every other ticket of the project), and it
 accepts this race as a risk (§15): a run must land its change inside the
 window of that one command, and a change that stays (an `alternates`
-file, a replaced object) is found by the engine's next check.
+file, a replaced object, a link) is found by the engine's next check.
 
 **Without a sandbox there is no protection here.** With
 `sandbox = "none"` the agent runs as the node user (§12.5, §15). It can
@@ -4031,17 +4042,46 @@ for a node that can take it before the person is asked; `default`'s
     followed. Nothing else is copied: no credential helper, header, URL
     rewrite, hook, alias or commit signing, so a run's commits aren't
     signed. The values come from the node user's global config only, never
-    from the clone's, where a run could name a file for the engine to copy.
+    from the clone's, where a run could name a file for the engine to copy;
+    git gives them with their scope, apart by NUL, so no value can pass for
+    another. A value with a line break and a relative `core.excludesFile`
+    (which git looks up in the worktree) aren't copied.
     No set can open that folder, so no run can write it.
   - **Its skills' folders**, `board-bridge`'s and the granted ones', links
-    followed: a harness's skill is often a link into `~/.agents/skills`.
+    followed: `~/.agents/skills/<skill>` and `~/.config/agents/skills/<skill>`,
+    and the folder named in the node user's own omac registry
+    (`~/.config/omac/sidecar.json`), held to the closed folders and the
+    rule on links below. A folder in the harness's own
+    (`~/.claude/skills/<skill>`) needs nothing, since omac opens that for the
+    harness; where it is a link, a run may have made it, so it must lead to
+    the skill's folder in one of the first two, or the run doesn't start.
   - **The toolchains in the home folder** that omac's own `default` profile
     opens, those that are there: `~/.nvm`, `~/.bun/bin`, `~/.cargo/bin`,
     `~/.rustup`, `~/go/bin`, `~/.local/share/pnpm`, `~/Library/pnpm` and
     `~/.local/share/uv/python`. They hold programs, not credentials;
     without them a review run, which no set can give more, couldn't run a
     project's tests on a node whose tools are installed there. One that
-    links to a closed folder is left out.
+    links to a closed folder, or through a link a run may have made, is left
+    out.
+- **Nothing a run, a repository or a clone's config can write chooses what a
+  run gets.** Each value of the profile, the run's git config and its
+  environment comes from the board's config and records, from the engine
+  itself, or from files of the node user that no sandboxed run can write.
+  Two things follow:
+  - **Links.** omac opens what a path leads to, and on macOS a run can put a
+    link in place of a folder it may write, or anywhere in one. So the engine
+    follows each path link by link, and the run doesn't start when one of them
+    is where any run can write: at or in a `write` entry of any configured
+    set, in a harness's own folders (an account's config home too), in the
+    worktree root, a project's clone, `~/.herdr-board` or macOS's
+    `/var/folders`. The `error` names the link. A `write` entry that is itself
+    a link is refused for the same reason: name the folder it leads to. The
+    person's links elsewhere, such as a `~/.cache` on another disk, are
+    followed.
+  - **The worktree's own omac registry** (`.opencode/sidecar.json`), which omac
+    prefers to the person's, stops the run unless its list is empty, whether
+    a run wrote it or the repository has it committed. The engine takes
+    no folder and no skill from it.
 - **The scratch folder's path** is at most 70 characters: on macOS omac puts
   a socket under `$TMPDIR`, whose path may have 103, and doesn't start when it
   is longer. Where the node's own temporary folder would make it longer, as
@@ -7145,6 +7185,7 @@ label). No other tracker is supported (§1.2).
 | A forged or tampered release is installed by the self-update | Only releases signed by a key compiled into the binary are installed, checked before the binary is run; any mismatch refuses the release and raises an item, never retrying with a weaker check; only newer versions are installed by themselves; a new version that isn't healthy is rolled back (§4.6) |
 | An agent widens its own permissions: asks for network, secrets or push, directly or through a ticket it discovers or drafts | Runs get only `default` (or `readonly`) and the sets their project pre-approves; anything else waits for the person's sign-off, which names who asked, and holds for one run; accepting a triaged ticket or a draft grants nothing; agents can only ask for sets the person defined, never write the config, a grant or a pre-approval; a run token adds requests (never grants, never removals) to its own ticket only through `POST /v1/tickets/:key/permissions/request`, and sets them only on a ticket it discovers (§5.2); review runs are always read-only, as far as their sandbox holds them (§7.12) |
 | A sandboxed agent makes git run its code outside the sandbox: it writes the clone's hooks or config (`hooks/post-checkout`, `core.fsmonitor`, a `merge` or `filter` driver its commit's `.gitattributes` picks, an `include.path`), or repoints its worktree's `commondir` at a config it wrote, which the engine's or the person's next git command on the clone runs | The sandbox lets a run write only `objects/`, its own branch's ref and reflog and its own `worktrees/<id>/` in the clone's git folder; `config`, `hooks/`, `info/`, the worktree's `.git` file, `commondir`, `gitdir` and `config.worktree` stay read-only. Before every git command on a clone the engine reads its whole config and refuses with an `error` item on any include, driver, filter, textconv, `core.*` program key or other key that runs a program; it runs git with hooks off and `GIT_CONFIG_NOSYSTEM`, and checks that the `.git` file, `commondir`, `gitdir` and `objects/info/` hold what it wrote, which is the boundary on macOS, where omac can't deny a path inside an allowed folder (Q8); keys it overrides on its command line (`core.hooksPath`, pager, editor, askpass, `GIT_SSH_COMMAND`, credential helpers) aren't refused, so a husky `core.hooksPath` keeps working; the node user's global git config is trusted and not checked, since no sandboxed run can write it. Holds only while every agent on the node is sandboxed, every run of the project's code and every other project's agent there alike (the next rows). Accepted risk: on macOS, another live run on the clone can add `objects/info/alternates` between the engine's check and its command; a file that stays is found by the next check (§7.12) |
+| A sandboxed agent chooses what the next run may read or write: it registers a skill in its worktree with the folder `~/.ssh`, or puts a link to the home folder in place of a folder it may write, which omac then follows for the next run | The engine takes no folder from the worktree or the clone's config, and starts no omac run whose worktree registers skills. It follows every path of a profile link by link and refuses one with a link where a run can write, holds skill folders to the closed folders like the entries of sets, and refuses links in the clone's git folder where runs write. Accepted risk: on macOS, another live run can put a link in place of a folder both may write between the engine's check and omac's start, a moment later; one that stays is found by the next check (§7.12) |
 | A sandboxed agent replaces an existing object in the clone's `objects/` (a blob of the base branch, such as a build script), which a later checkout of the base runs when built | omac can't allow only creating files in `objects/` (Q8), so the engine hashes the base commit's tree before preparing a worktree from it or merging into it. Accepted risks: another live run on the clone can replace an object between that hash and the command (the engine doesn't wait for other runs, which can last hours), and when `clone` is the person's own checkout, the person's own checkouts there aren't checked, nor objects reached through an `alternates` file a run added (§7.12, Q8) |
 | An unsandboxed agent (`sandbox = "none"`) makes the engine's git commands, or the person's in their checkout, run its code | Not protected: the agent runs as the node user and can change the clone between the engine's check and its command, or write the node user's git config or `PATH`. The spec says so (§7.12); such a project should use the engine's own clone, and an elevation is refused for it |
 | An unsandboxed agent of another project on the same node (or one the person starts there outside the board) writes a sandboxed project's clone, worktrees, the person's checkout used as its `clone`, the node user's global git config or the `PATH`, or reads the environment of the engine's `git push` there | Not protected: a project's sandbox holds only its own runs, and nodes are shared, so an unsandboxed agent of any project voids the sandbox's guarantees for every project on its node. The engine refuses nothing for it (a project is judged by its own profiles); config validation warns, and the project's settings, the ticket's Details and the `elevation` item name the node, the other project and its unsandboxed profile. To keep the guarantees, every project on the node uses sandboxed profiles, or the others use another node (§7.12) |

@@ -44,6 +44,7 @@ let errors: unknown[];
 let tmp: string;
 let moreEnv: Record<string, string>;
 let dispatcher: Dispatcher;
+let clock: Date;
 
 const env = (): Record<string, string> => ({
   PATH: process.env.PATH ?? "",
@@ -91,6 +92,7 @@ beforeEach(async () => {
   home = join(root, "home");
   tmp = join(root, "tmp");
   moreEnv = {};
+  clock = NOW;
   ready = READY;
   errors = [];
   await mkdir(omacDir(), { recursive: true });
@@ -142,7 +144,7 @@ async function open(
     nodes: new NodesService(topology, runtime, { now: () => NOW }),
     configDir: join(root, "config"),
     engineUrl: "http://127.0.0.1:7317",
-    now: () => NOW,
+    now: () => clock,
     onError: (error) => errors.push(error),
     delivery: { timeoutMs: 200 },
   });
@@ -168,7 +170,7 @@ async function refused(): Promise<string> {
 }
 
 const end = (run: Run) =>
-  store.updateRun(run.id, (r) => ({ ...r, state: "cancelled", ended_at: NOW.toISOString() }));
+  store.updateRun(run.id, (r) => ({ ...r, state: "cancelled", ended_at: clock.toISOString() }));
 
 describe("a run's sandbox matches its granted set", () => {
   test("default: a profile of its own, passed to omac-herdr, gone when the run ends", async () => {
@@ -347,6 +349,168 @@ describe("a run's git reads a config of its own", () => {
     const run = store.run(again.run.id) as Run;
     expect(await readFile(join(run.git_config as string, "../ignore"), "utf8")).toBe("");
   });
+
+  test("nor is one hidden behind a line break in a value of the clone's", async () => {
+    await open();
+    const first = await started();
+    await writeFile(join(home, "private"), TOKEN);
+    const clone = first.clone as string;
+    const file = join(home, "private");
+    await git("-C", clone, "config", "core.excludesFile", `x\nglobal\t${file}\nglobal\n${file}`);
+    await git("-C", clone, "config", "user.name", "x\nglobal\tMallory");
+    await end(first);
+    const again = await dispatcher.restart(store.run(first.id) as Run);
+    const run = store.run(again.run.id) as Run;
+    expect(await readFile(join(run.git_config as string, "../ignore"), "utf8")).toBe("");
+    expect(await readFile(run.git_config as string, "utf8")).not.toContain("Mallory");
+  });
+
+  test("a relative excludesFile, which git would look up in the worktree, isn't copied", async () => {
+    await writeFile(join(home, ".gitconfig"), "[core]\n\texcludesFile = package.json\n");
+    await open();
+    const run = await started();
+    expect(await readFile(join(run.git_config as string, "../ignore"), "utf8")).toBe("");
+  });
+});
+
+/** Restarts an ended run; the new one, or why it didn't start. */
+async function next(run: Run): Promise<{ run: Run; error: string }> {
+  await end(run);
+  clock = new Date(clock.getTime() + 60_000);
+  const again = await dispatcher.restart(store.run(run.id) as Run);
+  const now = store.run(again.run.id) as Run;
+  return { run: now, error: now.error ?? "" };
+}
+
+describe("a run can't choose what the next one gets", () => {
+  const registry = () =>
+    JSON.stringify({
+      version: 2,
+      registered: [
+        { name: "board-bridge", skill_dir: join(home, ".ssh") },
+        { name: "board-bridge", skill_dir: home },
+      ],
+    });
+  const starts = () => runtime.callsOf("start").length;
+
+  test("by registering a skill in its worktree", async () => {
+    await mkdir(join(home, ".ssh"));
+    await open();
+    const first = await started();
+    const file = join(first.worktree as string, ".opencode/sidecar.json");
+    await mkdir(join(file, ".."));
+    await writeFile(file, registry());
+    const second = await next(first);
+    expect(second.error).toContain("the worktree registers skills with omac itself");
+    expect(starts()).toBe(1);
+    // A link, whatever it leads to, is no better; an empty list is nothing.
+    await sh(["rm", file]);
+    await symlink(join(home, "nowhere"), file);
+    const third = await next(second.run);
+    expect(third.error).toContain("the worktree registers skills");
+    await sh(["rm", file]);
+    await writeFile(file, '{"version":1,"registered":[]}');
+    const fourth = await next(third.run);
+    expect(fourth.error).toBe("");
+    expect((await profileOf(fourth.run)).filesystem.read).not.toContain(join(home, ".ssh"));
+  });
+
+  test("by committing such a registry, for its review", async () => {
+    await mkdir(join(home, ".ssh"));
+    await open();
+    const run = await started();
+    const worktree = run.worktree as string;
+    await mkdir(join(worktree, ".opencode"));
+    await writeFile(join(worktree, ".opencode/sidecar.json"), registry());
+    await git("-C", worktree, "add", ".");
+    await git("-C", worktree, "commit", "-qm", "Second");
+    await submitRun(store, runtime, run, "DASH-1", "Done", NOW);
+    await store.updateRun(run.id, (r) => ({
+      ...r,
+      state: "submitted",
+      ended_at: NOW.toISOString(),
+    }));
+    await dispatcher.pass();
+    const review = store.runs().find((r) => r.kind === "review") as Run;
+    expect(review.error).toContain("the worktree registers skills with omac itself");
+    expect(starts()).toBe(1);
+  });
+
+  test("by turning the skill's folder in the agents' own into a link", async () => {
+    const own = join(home, ".claude/skills/board-bridge");
+    await mkdir(own, { recursive: true });
+    await mkdir(join(home, "documents"));
+    await writeFile(
+      join(omacDir(), "sidecar.json"),
+      JSON.stringify({ version: 2, registered: [{ name: "board-bridge", skill_dir: own }] }),
+    );
+    await open();
+    const first = await started();
+    await sh(["rmdir", own]);
+    await symlink(join(home, "documents"), own);
+    expect((await next(first)).error).toContain(`${own} is a link in a place runs can write`);
+    expect(starts()).toBe(1);
+  });
+
+  test("by turning a folder it was granted into a link", async () => {
+    const cache = join(home, ".cache/pkg");
+    await mkdir(cache, { recursive: true });
+    await mkdir(join(home, "documents"));
+    const permissions = { registries: { write: ["~/.cache/pkg"] } };
+    await open({ asks: ["registries"], approved: ["registries"], global: { permissions } });
+    const first = await started();
+    await sh(["rmdir", cache]);
+    await symlink(join(home, "documents"), cache);
+    expect((await next(first)).error).toContain(`${cache} is a link in a place runs can write`);
+    expect(starts()).toBe(1);
+  });
+
+  test("with a line break in a name, which could pass for a finding of its own", async () => {
+    const cache = join(home, ".cache/pkg");
+    const odd = join(home, `odd\npath=0 d ${home}/documents\nplace=0 /srv/x`);
+    await mkdir(odd, { recursive: true });
+    await mkdir(join(home, ".cache"));
+    await symlink(odd, cache);
+    const permissions = { registries: { read: ["~/.cache/pkg"] } };
+    await open({ asks: ["registries"], approved: ["registries"], global: { permissions } });
+    expect(await refused()).toContain("read ~/.cache/pkg isn't there");
+  });
+
+  test("by turning a folder of the clone's git folder into a link", async () => {
+    await open();
+    let run = await started();
+    await mkdir(join(home, "documents"));
+    const common = join(run.clone as string, ".git");
+    for (const name of ["objects/info", "logs/refs/heads/board"]) {
+      const folder = join(common, name);
+      await sh(["mv", folder, `${folder}.old`]);
+      await symlink(join(home, "documents"), folder);
+      const second = await next(run);
+      expect(second.error).toContain(`${folder} is a link`);
+      await sh(["rm", folder]);
+      await sh(["mv", `${folder}.old`, folder]);
+      run = second.run;
+    }
+    expect(starts()).toBe(1);
+  });
+});
+
+test("the folder of the board's branches stays when git packs them under a run", async () => {
+  await writeFile(join(home, ".gitconfig"), "[user]\n\tname = Pat\n\temail = pat@example.com\n");
+  await open();
+  const run = await started();
+  const clone = run.clone as string;
+  await git("-C", clone, "pack-refs", "--all", "--prune");
+  await git("-C", clone, "gc", "-q");
+  expect(existsSync(join(clone, ".git/refs/heads/board"))).toBe(true);
+  expect(existsSync(join(clone, ".git/logs/refs/heads/board"))).toBe(true);
+  // git takes nothing in it for a branch, nor for damage.
+  expect(await git("-C", clone, "for-each-ref", "--format=%(refname)", "refs/heads/board")).toBe(
+    "refs/heads/board/DASH-1",
+  );
+  expect(await sh(["git", "-C", clone, "fsck"])).toMatchObject({ code: 0, stderr: "" });
+  await writeFile(join(run.worktree as string, "a.txt"), "two\n");
+  expect(await asRun(run, ["git", "commit", "-qam", "Second"])).toMatchObject({ code: 0 });
 });
 
 test("a review run gets its own read-only profile, git config and scratch folder", async () => {

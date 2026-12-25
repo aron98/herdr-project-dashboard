@@ -31,9 +31,14 @@ const node = (more: Partial<OmacNodeFacts> = {}): OmacNodeFacts => ({
   paths: new Map([
     ["~/data/list.txt", { real: "/home/dev/data/list.txt", directory: false }],
     ["~/.cache/pkg", { real: "/home/dev/.cache/pkg", directory: true }],
+    [
+      "~/.agents/skills/board-bridge",
+      { real: "/home/dev/.agents/skills/board-bridge", directory: true },
+    ],
   ]),
   skills: ["board-bridge"],
-  skillFolders: ["/home/dev/.agents/skills/board-bridge"],
+  skillFolders: [],
+  worktreeSkills: false,
   ...more,
 });
 
@@ -229,13 +234,106 @@ describe("a run's omac profile (§7.12)", () => {
 
   test("the toolchains in the home folder are readable for every run, unless one leads to a closed folder", () => {
     const paths = new Map([
+      ["~/go/bin", { real: "/data/go", directory: true, links: ["/home/dev/.claude/go"] }],
       ["~/.bun/bin", { real: "/home/dev/.bun/bin", directory: true }],
       ["~/.cargo/bin", { real: "/home/dev/.ssh", directory: true }],
     ]);
     const { read, allow } = profile(["readonly"], { node: node({ paths }) }).filesystem;
     expect(read).toContain("/home/dev/.bun/bin");
     expect(read).not.toContain("/home/dev/.ssh");
+    expect(read).not.toContain("/data/go");
     expect(allow).toEqual([]);
+  });
+
+  describe("a link counts only where no run can have made it", () => {
+    const pkg = (found: object, more: Partial<OmacProfileRequest> = {}) => ({
+      ...more,
+      node: node({
+        paths: new Map([
+          ["~/data/list.txt", { real: "/home/dev/data/list.txt", directory: false }],
+          ["~/.cache/pkg", { real: "/home/dev/docs", directory: true, ...found }],
+          ["~/.cache", { real: "/data/cache", directory: true }],
+        ]),
+      }),
+    });
+    const sets = ["default", "registries"];
+
+    test("a set's own writable folder that became a link stops the run", () => {
+      const planted = { links: ["/home/dev/.cache/pkg"] };
+      expect(problems(sets, pkg(planted))).toContain("so a run may have made it");
+      // Behind a link of the person's: the folder is known by its place.
+      const moved = { place: "/data/cache/pkg", links: ["/home/dev/.cache", "/data/cache/pkg"] };
+      expect(problems(sets, pkg(moved))).toContain("/data/cache/pkg is a link in a place runs can");
+      // The person's own link above it is theirs.
+      const above = { place: "/data/cache/pkg", links: ["/home/dev/.cache"] };
+      expect(profile(sets, pkg(above)).filesystem.allow).toContain("/home/dev/docs");
+    });
+
+    test("so does one inside another set's folder, an agent's own or a worktree", () => {
+      const other = { permissions: { ...permissions, cache: { write: ["~/.cache"] } } };
+      const inside = { links: ["/data/cache/pkg"] };
+      expect(problems(sets, pkg(inside, { global: other }))).toContain("the set cache's ~/.cache");
+      const accounts = {
+        work: { provider: "a", kind: "subscription", harness: "claude" },
+      } as const;
+      const env = { CLAUDE_CONFIG_DIR: "~/.claude-work" };
+      const global = { permissions, accounts: { work: { ...accounts.work, env } } };
+      for (const link of [
+        "/home/dev/.claude/x",
+        "/home/dev/.config/opencode/x",
+        "/home/dev/.claude-work/x",
+        "/home/dev/.herdr-board/worktrees/dash/DASH-2/x",
+        "/private/var/folders/ab/x",
+      ]) {
+        expect(problems(sets, pkg({ links: [link] }, { global }))).toContain(`${link} is a link`);
+      }
+    });
+  });
+
+  describe("the folders of the granted skills", () => {
+    const own = "/home/dev/.claude/skills/board-bridge";
+    const registered = (real: string, links: string[] = [], paths = new Map()) => ({
+      node: node({
+        paths,
+        skillFolders: [
+          { skill: "board-bridge", path: own, found: { real, directory: true, links } },
+        ],
+      }),
+    });
+    const reads = (more: Partial<OmacProfileRequest>) =>
+      profile(["default"], more).filesystem.read.slice(2, 3);
+
+    test("one outside the agents' own is opened, one in there is omac's to open", () => {
+      expect(reads(registered("/opt/skills/board-bridge"))).toEqual(["/opt/skills/board-bridge"]);
+      expect(profile(["default"], registered(own)).filesystem.read).not.toContain(own);
+    });
+
+    test("a link in the agents' own leads only to the skill's folder in ~/.agents/skills", () => {
+      const { paths } = node();
+      const real = "/home/dev/.agents/skills/board-bridge";
+      expect(reads(registered(real, [own], new Map(paths)))).toEqual([real]);
+      expect(problems(["default"], registered("/home/dev/docs", [own]))).toContain(
+        "so a run may have made it",
+      );
+    });
+
+    test("none is a closed folder, or holds one", () => {
+      for (const real of ["/home/dev", "/home/dev/.ssh", "/home/dev/.config/herdr-board"]) {
+        expect(problems(["default"], registered(real))).toContain("which no set may open");
+      }
+      const base = new Map([
+        ["~/.agents/skills/board-bridge", { real: "/home/dev/.ssh", directory: true }],
+      ]);
+      expect(profile(["default"], { node: node({ paths: base }) }).filesystem.read).not.toContain(
+        "/home/dev/.ssh",
+      );
+    });
+
+    test("skills the worktree registers stop the run", () => {
+      expect(problems(["default"], { node: node({ worktreeSkills: true }) })).toContain(
+        "the worktree registers skills",
+      );
+    });
   });
 
   test("the node's skills are exactly the granted ones", () => {
