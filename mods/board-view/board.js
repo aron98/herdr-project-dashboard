@@ -706,6 +706,18 @@ export function projectFromProps(props) {
 }
 
 /**
+ * What the view shows (§3.1): the board, or the project's schedules
+ * (`{ "view": "schedules" }`).
+ *
+ * @param {unknown} props
+ * @returns {"board" | "schedules"}
+ */
+export function viewFromProps(props) {
+  const view = /** @type {{ view?: unknown } | null | undefined} */ (props)?.view;
+  return view === "schedules" ? "schedules" : "board";
+}
+
+/**
  * The shared value (`shared()`) with a project's collapsed lanes. Shared
  * between every board view of the project, whatever its props (a view's
  * `localStorage` is shared only with views of the same props), and kept
