@@ -12,9 +12,11 @@ import {
   type Schedule,
   ScheduleSchema,
   type ScheduleView,
+  serialiseSchedule,
 } from "@herdr-board/core";
 import { cronProblem, hostTimeZone, nextCronTime, scheduleTimeZone } from "../schedule/cron.ts";
-import type { Store, WriteProblem } from "../store/store.ts";
+import { settingsVersion } from "../settings/patch.ts";
+import { type Store, StoreConflictError, type WriteProblem } from "../store/store.ts";
 import { badRequest, json, notFound, readJson } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
@@ -28,7 +30,11 @@ export function scheduleRoutes(router: Router, context: ApiContext): void {
     const enabled = schedule.enabled ?? DEFAULT_SCHEDULE_ENABLED;
     const next =
       enabled && nextCronTime(schedule.cron, scheduleTimeZone(schedule, timeZone()), now());
-    return { ...schedule, next_run: next ? next.toISOString() : null };
+    return {
+      ...schedule,
+      next_run: next ? next.toISOString() : null,
+      version: scheduleVersion(schedule),
+    };
   };
   /** Lets the scheduler see a change at once, so a new or edited schedule starts from now. */
   const settle = async () => {
@@ -61,9 +67,10 @@ export function scheduleRoutes(router: Router, context: ApiContext): void {
     return json({ schedule: view(created) }, 201);
   });
 
-  router.patch("/v1/projects/:slug/schedules/:id", async ({ params, request }) => {
+  router.patch("/v1/projects/:slug/schedules/:id", async ({ params, request, url }) => {
     const p = projectOr404(store, params.slug);
     const id = params.id as string;
+    const version = url.searchParams.get("version");
     const patch = await readObject(request);
     if ("id" in patch && patch.id !== id) {
       throw invalid("a schedule's id can't change", [
@@ -73,27 +80,45 @@ export function scheduleRoutes(router: Router, context: ApiContext): void {
     const updated = await store.updateSchedule(
       p.slug,
       id,
-      (current) =>
-        checkSchedule(
+      (current) => {
+        checkVersion(current, version);
+        return checkSchedule(
           projectOr404(store, p.slug),
           mergePatch(current, patch),
           timeZone(),
           store.global,
           current,
-        ),
+        );
+      },
       "human",
     );
     await settle();
     return json({ schedule: view(updated) });
   });
 
-  router.delete("/v1/projects/:slug/schedules/:id", async ({ params }) => {
+  router.delete("/v1/projects/:slug/schedules/:id", async ({ params, url }) => {
     const p = projectOr404(store, params.slug);
     const id = params.id as string;
-    await store.deleteSchedule(p.slug, id, "human");
+    const version = url.searchParams.get("version");
+    await store.deleteSchedule(p.slug, id, "human", (current) => checkVersion(current, version));
     await settle();
     return json({ id, deleted: true });
   });
+}
+
+/** A schedule's version: a hash of its file's fields and body, whatever the file's layout. */
+function scheduleVersion(schedule: Schedule): string {
+  return settingsVersion(serialiseSchedule(schedule)) as string;
+}
+
+/** Refuses a write based on another version than the schedule's; `null` when none was given. */
+function checkVersion(current: Schedule, version: string | null): void {
+  if (version === null || version === scheduleVersion(current)) return;
+  throw new StoreConflictError(
+    "schedule_conflict",
+    `schedule ${current.id} changed since it was read; read it again first`,
+    { schedule: current.id, version: scheduleVersion(current) },
+  );
 }
 
 /**

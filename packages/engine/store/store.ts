@@ -1695,9 +1695,15 @@ export class Store {
   /**
    * Deletes a schedule's file, even one that is invalid on disk. Tickets it
    * created stay. Throws {@link UnknownScheduleError} if there is neither a
-   * loaded schedule nor a file.
+   * loaded schedule nor a file. `check` gets the loaded schedule and may
+   * throw to refuse.
    */
-  async deleteSchedule(slug: string, id: string, author: Author): Promise<void> {
+  async deleteSchedule(
+    slug: string,
+    id: string,
+    author: Author,
+    check?: (current: Schedule) => void,
+  ): Promise<void> {
     this.check();
     this.get(slug);
     checkScheduleId(id);
@@ -1708,6 +1714,8 @@ export class Store {
       if (!project.schedules.has(id) && !(await exists(path))) {
         throw new UnknownScheduleError(slug, id);
       }
+      const current = project.schedules.get(id);
+      if (current) check?.(current);
       await rm(path, { force: true });
       this.known.delete(path);
       this.found.delete(this.rel(path));
