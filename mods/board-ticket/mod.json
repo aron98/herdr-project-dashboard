@@ -1,5 +1,21 @@
 {
   "place": "none",
   "title": "Board ticket",
-  "focusable": true
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Board: new ticket",
+      "command": "tab.new",
+      "args": { "name": "New ticket", "mod": "board-ticket", "props": { "new": true } },
+      "group": "Board",
+      "words": "create add task story bug"
+    },
+    {
+      "title": "Board: new from prompt",
+      "command": "tab.new",
+      "args": { "name": "New from prompt", "mod": "board-ticket", "props": { "plan": true } },
+      "group": "Board",
+      "words": "plan planning breakdown tickets"
+    }
+  ]
 }
