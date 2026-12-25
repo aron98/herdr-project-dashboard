@@ -60,8 +60,11 @@ describe("replaceFileScript", () => {
       await removeDir(dir);
     }
   }
-  const run = (script: string) =>
-    Bun.spawnSync(["sh", "-s"], { stdin: new TextEncoder().encode(script) }).exitCode;
+  const run = (script: string, path = process.env.PATH) =>
+    Bun.spawnSync(["/bin/sh", "-s"], {
+      stdin: new TextEncoder().encode(script),
+      env: { ...process.env, PATH: path },
+    }).exitCode;
 
   test("replaces the file links lead to, keeping them and its mode", () =>
     inTemp(async (dir) => {
@@ -79,12 +82,26 @@ describe("replaceFileScript", () => {
       expect(await readdir(join(dir, "a b"))).toEqual(["it's.toml"]);
     }));
 
-  test("leaves a file that changed as it is", () =>
+  test.each(["changed\n", "old", "old\n\n"])("leaves a file that changed as it is: %j", (text) =>
     inTemp(async (dir) => {
       const file = join(dir, "config.toml");
-      await writeFile(file, "changed\n");
+      await writeFile(file, text);
       expect(run(replaceFileScript(shQuote(file), "old\n", "new\n"))).toBe(75);
-      expect(await readFile(file, "utf8")).toBe("changed\n");
+      expect(await readFile(file, "utf8")).toBe(text);
       expect(await readdir(dir)).toEqual(["config.toml"]);
+    }),
+  );
+
+  test("needs no cmp", () =>
+    inTemp(async (dir) => {
+      const bin = join(dir, "bin");
+      await mkdir(bin);
+      for (const name of ["basename", "cat", "chmod", "dirname", "mv", "readlink", "rm", "stat"]) {
+        await symlink(Bun.which(name) as string, join(bin, name));
+      }
+      const file = join(dir, "config.toml");
+      await writeFile(file, "old\n");
+      expect(run(replaceFileScript(shQuote(file), "old\n", "new\n"), bin)).toBe(0);
+      expect(await readFile(file, "utf8")).toBe("new\n");
     }));
 });

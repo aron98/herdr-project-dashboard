@@ -17,7 +17,7 @@ import {
 import { CliError } from "../client.ts";
 import { shQuote, why } from "../commands/engine-install.ts";
 import type { Asker } from "./ask.ts";
-import type { Host } from "./hosts.ts";
+import { ask, askText, type Host } from "./hosts.ts";
 
 /** The part of `tailscale status --json` (Go's `ipnstate.Status`) used here. */
 interface TailscaleStatus {
@@ -135,7 +135,7 @@ async function serve(
   onServed: (served: Served) => void,
 ): Promise<string | undefined> {
   const { host, config, configName, asker } = options;
-  const text = await host.sh(`cat ${config}\n`, "reading the engine's config");
+  const text = await askText(host, `cat ${config}\n`, "reading the engine's config");
   const global = configOf(text, configName, host);
   const target = proxyTarget(global, configName, host);
   const { program, name } = await tailnetName(host);
@@ -221,7 +221,7 @@ async function serve(
     return undefined;
   }
   // The file as it is now: a setting changed since the start is kept.
-  const latest = await host.sh(`cat ${config}\n`, "reading the engine's config");
+  const latest = await askText(host, `cat ${config}\n`, "reading the engine's config");
   const now = configOf(latest, configName, host);
   if (now.web_url !== global.web_url || proxyTarget(now, configName, host) !== target) {
     throw new CliError(
@@ -251,7 +251,8 @@ const CHANGED_MEANWHILE = 75;
  * script) with `after`: in one rename, so its readers (the engine watches it)
  * never see a part. A symbolic link stays, and its target is replaced; the
  * permissions stay too. The temporary file's name is one the engine removes at
- * its start, should this be cut short.
+ * its start, should this be cut short. The shell compares the texts itself (the
+ * `x` keeps their last line ends), for a machine without `cmp`.
  */
 export function replaceFileScript(file: string, before: string, after: string): string {
   return `set -e
@@ -271,7 +272,8 @@ trap 'rm -f "$new"' EXIT
 mode=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")
 (umask 077; printf %s ${shQuote(after)} > "$new")
 chmod "$mode" "$new"
-printf %s ${shQuote(before)} | cmp -s - "$f" || exit ${CHANGED_MEANWHILE}
+now=$(cat "$f" && echo x)
+[ "$now" = ${shQuote(`${before}x`)} ] || exit ${CHANGED_MEANWHILE}
 mv -f "$new" "$f"
 `;
 }
@@ -328,7 +330,7 @@ export function proxyTarget(global: GlobalConfig, configName: string, host: Host
 
 /** The machine's name on the tailnet, once Tailscale runs there and can serve HTTPS. */
 async function tailnetName(host: Host): Promise<{ program: string; name: string }> {
-  const looked = await host.run(LOOK, {
+  const looked = await ask(host, LOOK, {
     step: `Asking Tailscale on ${host.name} for its state`,
     mayFail: true,
   });
@@ -363,7 +365,8 @@ async function tailnetName(host: Host): Promise<{ program: string; name: string 
 }
 
 async function serveConfig(host: Host, program: string): Promise<ServeConfig | null> {
-  const out = await host.sh(
+  const out = await askText(
+    host,
     `${shQuote(program)} serve status --json </dev/null\n`,
     "reading what tailscale serve serves",
   );

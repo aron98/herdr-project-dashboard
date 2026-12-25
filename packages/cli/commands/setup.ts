@@ -65,6 +65,8 @@ import {
   tunnelServicePath,
 } from "../setup/files.ts";
 import {
+  ask,
+  askText,
   facts,
   type Host,
   LocalHost,
@@ -266,7 +268,10 @@ async function setUpAlready(
     // The token file first (one line, empty without it), then the config.
     const read = await readThere(
       host,
-      `echo "token=$(cat "$HOME/${TOKEN}" 2>/dev/null | head -n 1)"\n${READ_CONFIG}`,
+      `token=
+if [ -e "$HOME/${TOKEN}" ]; then token=$(head -n 1 "$HOME/${TOKEN}") || exit 1; fi
+echo "token=$token"
+${READ_CONFIG}`,
     );
     const [token = "", ...rest] = read.split("\n");
     tokenThere = token.slice("token=".length).trim();
@@ -357,7 +362,7 @@ function configIn(output: string): string | undefined {
 }
 
 async function readThere(host: Host, script: string): Promise<string> {
-  const read = await host.run(script, { step: `Reading the engine's config on ${host.name}` });
+  const read = await ask(host, script, { step: `Reading the engine's config on ${host.name}` });
   if (read.code === 0) return read.stdout;
   throw new CliError(
     `can't read the engine's config on ${host.name} over SSH (${why(read)}), so nothing was changed; make this machine log in to ${host.name} with a key (for example: ssh-copy-id ${host.name}), then run board setup again`,
@@ -631,10 +636,22 @@ async function engineIdOn(
   }
   // From the home folder, where the engine starts there.
   const { lock } = new DataFolder(expandHome(dataDir, "."));
-  const read = await host.run(`cd "$HOME" && cat -- ${shQuote(lock)} 2>/dev/null || true\n`, {
-    step: `Looking for the engine that runs on ${host.name}`,
-  });
-  return parseLockHolder(read.stdout)?.id;
+  const read = await askText(
+    host,
+    `cd "$HOME" && cat -- ${shQuote(lock)} 2>/dev/null || true\n`,
+    "looking for the engine that runs",
+  );
+  return parseLockHolder(read)?.id;
+}
+
+/** Whether the engine on another machine can be restarted from here: by the script install wrote. */
+async function hasStartScript(host: Host): Promise<boolean> {
+  const answer = await askText(
+    host,
+    `if [ -r "$HOME/${START_SCRIPT}" ]; then echo yes; else echo no; fi\n`,
+    "looking for the engine's start script",
+  );
+  return answer.trim() === "yes";
 }
 
 /**
@@ -731,6 +748,17 @@ async function webUrlProblem(
     if (id === undefined || id !== (await engineIdOn(host, global, context))) return elsewhere;
     // Here, `url` is the target.
     if (host.local) return undefined;
+    const restartable = await hasStartScript(host);
+    const inUse =
+      has?.settings.web_url !== undefined &&
+      !has.restart_pending.some((p) => p.setting === "web_url");
+    if (!restartable && !inUse) {
+      return {
+        message: `${engine} has to start again to read web_url, and this machine can't restart it: ~/${START_SCRIPT}, which board engine install writes, isn't there`,
+        fix: `run this on ${host.name} itself: board setup --engine here --tailscale-serve`,
+        down: false,
+      };
+    }
     const there = await engineIdThere(host, target);
     if ("id" in there && there.id === id) return undefined;
     const reason = "id" in there ? "another engine answers there" : there.why;
@@ -743,7 +771,7 @@ async function webUrlProblem(
     }
     return {
       message: `${engine} doesn't answer at ${target} there, where tailscale serve looks for it (${reason})`,
-      fix: `if bind changed in ${configName} there since the engine started, restart it (ssh ${host.name} ${START_SCRIPT}), ${again}`,
+      fix: `if bind changed in ${configName} there since the engine started, restart it (${restartable ? `ssh ${host.name} ${START_SCRIPT}` : "the way it was started"}), ${again}`,
       down: false,
     };
   }

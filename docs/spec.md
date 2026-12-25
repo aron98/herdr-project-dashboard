@@ -1725,7 +1725,10 @@ the tailnet with `tailscale serve` (`--tailscale-serve`, below).
   address in its config (`bind` changed since it started) or couldn't start
   again for `web_url` (settings it would refuse, or a `client.toml` that
   `install` or `move` pointed at another machine), one on another machine that this
-  computer is set up for but that doesn't answer, and an engine that answers
+  computer is set up for but that doesn't answer, or that has to restart for
+  `web_url` but has no `~/.local/bin/board-engine-start` (§4.5; the message
+  gives the command to run on that machine instead), a machine whose answer
+  can't be read (what its login shell prints is ignored), and an engine that answers
   but isn't the one on the machine named: with `--engine here` (the default),
   this computer's port can be its tunnel to the engine's machine. An engine
   is this computer's only when one here holds the data folder's lock (§5.6).

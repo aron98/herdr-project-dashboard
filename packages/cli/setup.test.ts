@@ -1061,7 +1061,11 @@ describe("board setup --tailscale-serve", () => {
       const missing = await setup(args, {
         script: (input) =>
           input.includes("command -v tailscale")
-            ? { code: 0, stdout: "\n", stderr: "" }
+            ? {
+                code: 0,
+                stdout: "board-setup-answer-begins\n\n\nboard-setup-answer-ends\n",
+                stderr: "",
+              }
             : undefined,
       });
       expect(missing.code).toBe(1);
@@ -1620,6 +1624,69 @@ cat "$HOME/.tailscale/curl" 2>/dev/null || { echo "curl: (7) Failed to connect" 
         [configPath]: after[configPath] as string,
         [restarts]: "restarted\n",
       });
+    });
+
+    test("what the login shell there prints is no part of an answer", async () => {
+      await setUpOn(9000);
+      const before = await files();
+      const t = await setup([...ARGS, "--yes"], {
+        fetch: engineThere(true, "http://127.0.0.1:9000"),
+        script: (input) => {
+          // Every script is homelab's: this machine runs none, as its tunnel stays.
+          const ran = runIn(node, input);
+          return { ...ran, stdout: `Welcome to homelab\nconfig=no\n${ran.stdout}Goodbye\n` };
+        },
+      });
+      expect(t.out).not.toContain("Failed");
+      expect(t.code).toBe(0);
+      expect(await tailscale.changes()).toEqual([SERVE(9000)]);
+      const after = await files();
+      const configPath = join(node, ".config", "herdr-board", "config.toml");
+      expect(after[configPath]?.replace(`web_url = "${WEB}"\n`, "")).toBe(
+        before[configPath] as string,
+      );
+      // The tunnel, its key and client.toml stay.
+      expect({ ...after, [configPath]: "" }).toEqual({
+        ...before,
+        [configPath]: "",
+        [join(node, "restarts")]: "restarted\n",
+      });
+    });
+
+    test("an answer without the script's own output changes nothing", async () => {
+      await setUpOn(9000);
+      const before = await files();
+      const t = await setup([...ARGS, "--yes"], {
+        fetch: engineThere(true, "http://127.0.0.1:9000"),
+        script: () => ({ code: 0, stdout: "Welcome to homelab\n", stderr: "" }),
+      });
+      expect(t.code).toBe(1);
+      expect(t.out).toContain("can't read what homelab answered");
+      expect(await files()).toEqual(before);
+      expect(await tailscale.calls()).toEqual([]);
+    });
+
+    test("an engine there without a start script is refused before any change, unless it uses web_url", async () => {
+      await rm(join(node, ".local", "bin", "board-engine-start"));
+      const before = await files();
+      const t = await setup([...ARGS, "--yes"], { fetch: engineThere() });
+      expect(t.code).toBe(1);
+      expect(t.out).toContain("~/.local/bin/board-engine-start");
+      expect(t.out).toContain(
+        "Nothing was changed; run this on homelab itself: board setup --engine here --tailscale-serve",
+      );
+      expect(await files()).toEqual(before);
+      expect(await tailscale.calls()).toEqual([]);
+
+      // Once that was done there, nothing is left to restart.
+      await writeFile(
+        join(node, ".config", "herdr-board", "config.toml"),
+        `web_url = "${WEB}"\n${NODE_CONFIG}`,
+      );
+      running = WEB;
+      const done = await setup([...ARGS, "--yes"], { fetch: engineThere() });
+      expect(done.out).not.toContain("Failed");
+      expect(done.code).toBe(0);
     });
 
     test("an engine on its Tailscale address is refused before anything is asked or changed", async () => {
