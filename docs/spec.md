@@ -178,7 +178,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `pr_closed` | `⊗` | The ticket's pull request was closed without merging; an approved ticket goes back to human review (§8.5) |
 | `pr_blocked` | `⧖` | The ticket's pull request can't merge: fix runs used up, or it waits for something the board can't do, such as an approval a rule asks for (§8.5) |
 | `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5), or waits for a node its forge is reached from (§8.6) |
-| `pr_merged` | `⇲` | The ticket's pull request was merged, but the ticket can't follow it to `done`: it is cancelled, or it entered its state after the merge; it stays where it is (informational, §8.5) |
+| `pr_merged` | `⇲` | The ticket's pull request was merged, but the ticket can't follow it to `done`: it is cancelled, or it entered its state after the merge; or, under `merge`, a review's move merged its branch while the ticket was moved elsewhere. It stays where it is (informational, §8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
 | `draft` | `✎` | A breakdown proposal is ready for acceptance |
@@ -2853,7 +2853,14 @@ sequenceDiagram
   the ticket moves to (`implementer` in the default workflow, and when the
   state names none).
 - **Failures:** if the ticket can no longer move when the run would start
-  (it changed after it was picked), the run is `cancelled`. Once it moved, a
+  (it changed after it was picked), the run is `cancelled`. So is a run
+  whose ticket leaves the state it runs for (or is deleted) while it is
+  starting, of any kind of start (a new ticket, a rework run, a restart, a
+  review run): the engine looks again after every step up to the launch of
+  the agent, so none is started, and one launched in that very moment is
+  killed. A hand-off has its own rule (§7.11). A run cancelled so is marked
+  `dropped` and doesn't count as its round's rework run (§8.3): a ticket
+  moved back gets one. Once the ticket moved, a
   failure of the checkout, the template or `hc run` makes the run `failed`
   with the reason in its `error`; the ticket stays in its `active` state and
   the inbox shows `agent_stopped` (§7.8). So does an `omac` run whose node
@@ -4167,7 +4174,8 @@ and `board permissions` list the sets (§13.3, §13.4).
    its latest submission); one that fails or stops shows as `agent_stopped`
    and isn't started again by itself (D65). A review run that hasn't
    submitted when its ticket leaves the state (the person moved it) is ended
-   as `cancelled`, freeing its slot (D73).
+   as `cancelled`, freeing its slot (D73); one still starting then never
+   launches its agent (§7.6).
 2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
    `board review submit <KEY> --file "$TMPDIR/review.json"`, in the
    scratch folder outside its read-only worktree (§7.12).
@@ -4633,8 +4641,12 @@ changes (§8.4), the review that follows counts as a further round.
   branch has integrated (under `pr`: auto-merge is on, or the pull request
   merged), the move follows if the ticket is still in the state it was
   moved from, even if an edit changed a guard meanwhile (the merge can't be
-  taken back); a ticket moved elsewhere meanwhile stays there, and the
-  person's answer says the branch was integrated.
+  taken back); a ticket moved elsewhere meanwhile stays there, whatever
+  moves it could make from there, and the person's answer (a 409
+  `transition_rejected`) says the branch was integrated. After a review
+  there is no one to answer: under `merge`, unless the ticket is in a
+  `done` state by then, a `pr_merged` item says that its work is in the
+  base (under `pr`, the poll that sees the merge does).
 
 ### 8.6 Forges
 
@@ -5246,7 +5258,7 @@ ticket's run (`agent_stopped`, §7.3), and the ticket's pull request was
 closed (`pr_closed`), can't merge (`pr_blocked`), has a step that fails
 (`pr_failed`, also while it waits for a forge that can't be reached, §8.6)
 or was merged although the ticket can't follow it
-(`pr_merged`, §8.5), or the issue sync refused a change from GitHub (`sync_refused`),
+(`pr_merged`, §8.5; also a branch merged so under `merge`), or the issue sync refused a change from GitHub (`sync_refused`),
 fails (`sync_failed`) or lost a ticket's issue (`sync_unlinked`, §14). For
 these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was

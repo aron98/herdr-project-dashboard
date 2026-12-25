@@ -311,12 +311,13 @@ export function reworkReason(
  * review (`latest`) is a `reject` with rounds left (`maxRounds`); and none
  * of its implementation runs started since then, so each rejected round,
  * each request and each fix request gets one rework run. One that fails
- * or stops isn't started again by itself (§7.8).
+ * or stops isn't started again by itself (§7.8); one the engine dropped
+ * during its start (`dropped`, §7.6) doesn't count.
  */
 export function reworkNeeded(
   ticket: Pick<Ticket, "key" | "status"> & Partial<Pick<Ticket, "agent">>,
   workflow: Pick<Workflow, "states">,
-  runs: readonly Pick<Run, "kind" | "ticket" | "started_at">[],
+  runs: readonly (Pick<Run, "kind" | "ticket" | "started_at"> & Partial<Pick<Run, "dropped">>)[],
   latest: TriggerReview | null | undefined,
   maxRounds: number,
   decision?: TriggerDecision | null,
@@ -328,7 +329,11 @@ export function reworkNeeded(
   if (!reason) return false;
   const since = Date.parse(reason.since);
   return !runs.some(
-    (r) => r.kind === "implement" && r.ticket === ticket.key && !(Date.parse(r.started_at) < since),
+    (r) =>
+      r.kind === "implement" &&
+      r.ticket === ticket.key &&
+      !r.dropped &&
+      !(Date.parse(r.started_at) < since),
   );
 }
 

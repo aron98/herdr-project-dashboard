@@ -63,6 +63,7 @@ The full layout is in the
 | `prompts/` | Built-in prompt templates |
 | `test/fixtures/` | Sample data folders |
 | `test/fake-runtime/` | A fake node runtime (and `hc` binary) for integration tests |
+| `test/fake-program.ts` | Fake programs for tests that run real scripts, without macOS checking each copy |
 | `test/fake-github/` | A fake of GitHub's API for the board's GitHub App |
 | `test/fake-bitbucket/` | A fake of Bitbucket Data Center's API |
 | `test/fake-release/` | A fake release server for the self-update and `board mods install` |
