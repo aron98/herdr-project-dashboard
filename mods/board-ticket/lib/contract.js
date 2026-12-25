@@ -655,6 +655,7 @@
  * @property {string | null} [closed_at]
  * @property {string} [pushed]
  * @property {string} [pushed_run]
+ * @property {string} [replaced]
  * @property {string} [opened_run]
  * @property {string} [refused_run]
  * @property {number} reviews_posted

@@ -4404,6 +4404,19 @@ into `base_branch`, and the engine moves it along with the ticket:
   in a repository that doesn't allow auto-merge, once the forge reports it
   mergeable, at a later poll. A pull request the engine can't find, or a
   forge that refuses the approval or the merge, is a failure (below).
+- **Only the approved submission merges.** While the ticket's latest
+  submission is still to be pushed, Approve takes a ticket whose pull request
+  is open to `merging` without asking the forge for anything: the push comes
+  first, then the approval, then the merge, which the engine makes itself at
+  a later poll. Until the pull request shows the pushed commit, a poll of it
+  merges nothing and starts no rework. A submission whose push was refused
+  can't be approved: a failure that says so. A merge the
+  engine makes at a later poll comes only once every decision of the person's
+  is posted, and takes only a head the engine pushed or that its own branch
+  updates made. With commits someone
+  else pushed since, the ticket waits in `merging` with a `pr_blocked` item:
+  the person merges on the forge, or requests changes, so that the next run
+  takes them in.
 - **`done` means merged.** Under `pr` the ticket waits in `merging`, a
   `review` state without `notify` (so it raises no inbox item), until the
   engine sees the pull request merged; then it takes the system transition
@@ -4734,7 +4747,7 @@ supported.
 - **Which node:** a worker that has every capability the project requires
   (`[placement] requires`, §7.3): the project's default node (§4.3) if it
   does, else the others that do. Of several, the first that is connected
-  makes the call. A project that requires nothing is called for from its
+  makes the call; when it goes away, the next try takes another. A project that requires nothing is called for from its
   default node. The node needs `curl`, and HTTPS access to Bitbucket.
 - **The token stays on the node.** `token_file` is a path on it, holding an
   HTTP access token of the account the board acts as, with write permission
@@ -4760,10 +4773,10 @@ What it does differently:
 | Step | On Bitbucket |
 |---|---|
 | Draft | A draft since 8.17. An older one ignores it: the pull request opens as an ordinary one, and marking it ready does nothing |
-| Agent reviews | Comments: one on the line for each finding in the diff, then one with the body. Bitbucket has no review that is posted as a whole, so each comment ends with a line that names it (`herdr-board: <KEY> review 2`, `herdr-board: <KEY> review 2, finding 1`), and a review that was cut short goes on where it stopped, posting nothing twice |
+| Agent reviews | Comments: one on the line for each finding in the diff, then one with the body. Bitbucket has no review that is posted as a whole, so each comment ends with a line that names it (`herdr-board: <KEY> review 2`, `herdr-board: <KEY> review 2, finding 1`), and a review that was cut short goes on where it stopped, posting nothing twice. Only comments by the token's account count: a copy of such a line in someone else's comment means nothing. Of several nodes, each needs a token of the same account |
 | The person's decisions | Comments by the token's account. It is the pull request's author, whom Bitbucket lets neither approve nor ask for changes, so an approval a merge check asks for is given on Bitbucket |
 | Cancel | The pull request is declined |
-| Auto-merge | Not used: the engine merges at the poll that finds nothing in the way, with the strategy `squash`, `no-ff` (for `merge`) or `rebase-ff-only` (for `rebase`), which the repository must allow. Bitbucket takes a pull request's version for a merge, not a commit; the engine reads both just before and merges only the head it knows, but a commit pushed in the moment between the two requests goes along |
+| Auto-merge | Not used: the engine merges at the poll that finds nothing in the way, with the strategy `squash`, `no-ff` (for `merge`) or Bitbucket's "Rebase, fast-forward" (for `rebase`; found in the repository's settings by its flag, `rebase + merge --ff-only`), which the repository must allow. Bitbucket takes a pull request's version for a merge, not a commit; the engine reads both just before and merges only the head it knows, but a commit pushed in the moment between the two requests goes along |
 | Checks | The build statuses of the head commit. They count as required when the repository asks for a minimum number of successful builds, or a required-builds condition names them for any branch or exactly the base branch. A condition for a branch pattern or the branching model isn't matched by the engine: the ticket waits with a `pr_blocked` item, and no fix run starts |
 | Check logs | The build's description only, with its link |
 | Blocked | What Bitbucket's merge checks say, word for word, in the `pr_blocked` item |
@@ -4784,8 +4797,9 @@ instead of failing:
   others show none. `/v1/health` lists Bitbucket after 10 minutes, as any
   forge (§8.5);
 - **Approve** of a ticket whose pull request is open takes it to `merging` at
-  once: the decision is stored, and the approval and the merge follow when
-  Bitbucket is reached. Without an open pull request there is nothing to
+  once: the decision is stored, and when Bitbucket is reached, a submission
+  that is still to be pushed, the approval and the merge follow, in that
+  order (§8.5 "Merging"). Without an open pull request there is nothing to
   wait for, and Approve fails as on any forge (§8.5).
 
 A request whose answer got lost may have arrived. The engine takes it for

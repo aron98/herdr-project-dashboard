@@ -464,8 +464,26 @@ export async function integratePullRequest(
   }
   const key = ticket.key;
   try {
-    const pulls = await repo.pulls({ fresh: true });
     const record = currentRecord(store, project.slug, key);
+    const run = latestSubmission(store, project.slug, key);
+    if (record?.number !== undefined && run !== undefined && record.pushed_run !== run.id) {
+      // What is approved isn't in the pull request: merging it now would take
+      // the submission before (§8.5).
+      if (record.refused_run === run.id) {
+        return {
+          ok: false,
+          reason: `${key}'s pull request doesn't have its latest submission, whose push was refused (see its pr_failed item)`,
+        };
+      }
+      if (await integrateLater(store, project, key, repo)) {
+        return { ok: true, result: "auto_merge", pullRequest: record.url ?? "" };
+      }
+      return {
+        ok: false,
+        reason: `${key}'s pull request doesn't have its latest submission yet: it isn't pushed`,
+      };
+    }
+    const pulls = await repo.pulls({ fresh: true });
     let pull: PullRequest | undefined;
     if (record?.number !== undefined) pull = await pulls.get(record.number);
     else {
@@ -540,11 +558,12 @@ export async function integratePullRequest(
 }
 
 /**
- * A forge that can't be reached now doesn't hold the ticket (§8.6): with its
- * pull request open, the ticket goes on to the state that integrates, where
- * the follower marks the pull request ready, posts the decision and merges
- * once it can, each when the forge is back. Without an open one there is
- * nothing that could merge: `false`.
+ * A forge that can't be reached now (§8.6), or a submission that is still to
+ * be pushed (§8.5), doesn't hold the ticket: with its pull request open, the
+ * ticket goes on to the state that integrates, where the follower pushes,
+ * marks the pull request ready, posts the decision and then merges, each
+ * once it can. Without an open one there is nothing that could merge:
+ * `false`.
  */
 async function integrateLater(
   store: Store,
@@ -566,6 +585,11 @@ function isOf(record: PrRecord, repo: ForgeRepo): boolean {
     (record.forge ?? "github") === repo.kind &&
     record.repo.toLowerCase() === repo.name.toLowerCase()
   );
+}
+
+/** Whether `head` is the commit the engine pushed, or one its own branch updates made of it. */
+function isOwnHead(record: PrRecord, head: string): boolean {
+  return head === record.pushed || (record.own_heads ?? []).some((o) => o.head === head);
 }
 
 /** Which repository a record is of. */
@@ -688,6 +712,9 @@ interface Blocked {
   /** The failing required checks, for `checks`. */
   checks: PullCheck[];
 }
+
+/** Gets the repository's pull requests when a step first needs them: finding their node may fail. */
+type GetPulls = () => Promise<ForgePulls>;
 
 /** How long a run cancelled while starting is watched for its terminal, to end its agent. */
 const END_ON_START_MS = 15 * 60_000;
@@ -872,14 +899,16 @@ export class PullRequestFollower {
 
   /**
    * Runs a step; a failure is recorded with a `pr_failed` item and tried
-   * again later, and stops the ticket's later steps for this pass.
+   * again later, and stops the ticket's later steps for this pass. `work`
+   * gets the forge's pull requests from its argument, so that one out of
+   * reach is this step's wait, and a step that needs nothing asks for nothing.
    */
   private async step(
     project: Project,
     ticket: Ticket,
     step: Step,
     repo: ForgeRepo,
-    work: () => Promise<void>,
+    work: (pulls: GetPulls) => Promise<void>,
   ): Promise<boolean> {
     const id = `${project.slug}/${ticket.key}`;
     if (!this.due(id, step)) return false;
@@ -889,8 +918,12 @@ export class PullRequestFollower {
     const held = this.held.get(`${id}:${step}`);
     if (held !== undefined && this.now().getTime() < held) return false;
     this.held.delete(`${id}:${step}`);
+    let forge: Promise<ForgePulls> | undefined;
     try {
-      await work();
+      await work(() => {
+        forge ??= repo.pulls();
+        return forge;
+      });
     } catch (error) {
       if (error instanceof ForgeError && error.waitUntil !== undefined) {
         // The forge asks for a wait: not a failure, the step goes on after it.
@@ -923,7 +956,8 @@ export class PullRequestFollower {
       return false;
     }
     if (step === "push") this.pushWaits.delete(id);
-    else if (step !== "merged") this.repoStatus(repo).unreachable = false;
+    // One that didn't ask the forge says nothing about whether it can be reached.
+    else if (forge !== undefined) this.repoStatus(repo).unreachable = false;
     await this.succeeded(project, ticket, step);
     return true;
   }
@@ -1090,8 +1124,8 @@ export class PullRequestFollower {
       !closed
     ) {
       if (
-        !(await this.step(project, ticket, "open", repo, () =>
-          this.open(project, ticket, repo, run),
+        !(await this.step(project, ticket, "open", repo, (pulls) =>
+          this.open(project, ticket, repo, run, pulls),
         ))
       ) {
         return;
@@ -1100,7 +1134,6 @@ export class PullRequestFollower {
 
     const current = store.prs.get(slug, key);
     if (current?.number === undefined || current.id === undefined) return;
-    const pulls = await repo.pulls();
     const number = current.number;
     const open = current.state === "open";
 
@@ -1118,7 +1151,8 @@ export class PullRequestFollower {
       );
     }
     if (open && reviews.length > 0) {
-      const ok = await this.step(project, ticket, "review", repo, async () => {
+      const ok = await this.step(project, ticket, "review", repo, async (forge) => {
+        const pulls = await forge();
         const diff = await pulls.diffLines(number);
         for (const review of reviews) {
           await this.postReview(pulls, number, review, diff, current);
@@ -1144,8 +1178,8 @@ export class PullRequestFollower {
       latestState?.category === "review" &&
       (notifies || integrates)
     ) {
-      const ok = await this.step(project, ticket, "ready", repo, async () => {
-        await pulls.markReady(current.id as string);
+      const ok = await this.step(project, ticket, "ready", repo, async (pulls) => {
+        await (await pulls()).markReady(current.id as string);
         await store.prs.update(slug, key, (r) =>
           // What the poll saw of the draft doesn't hold for a ready one.
           r === undefined ? r : { ...r, draft: false, merge_state: undefined },
@@ -1157,8 +1191,8 @@ export class PullRequestFollower {
 
     // 5. Auto-merge off once the ticket has left the state that integrates.
     if (open && (current.auto_merge || current.merge_when_ready) && !integrates) {
-      const ok = await this.step(project, ticket, "auto_merge", repo, async () => {
-        if (current.auto_merge) await pulls.disableAutoMerge(current.id as string);
+      const ok = await this.step(project, ticket, "auto_merge", repo, async (pulls) => {
+        if (current.auto_merge) await (await pulls()).disableAutoMerge(current.id as string);
         await store.prs.update(slug, key, (r) =>
           r === undefined ? r : { ...r, auto_merge: false, merge_when_ready: false },
         );
@@ -1173,7 +1207,7 @@ export class PullRequestFollower {
       .filter((d) => d.ticket === key && d.number > current.decisions_posted)
       .sort((a, b) => a.number - b.number);
     if (decisions.length > 0) {
-      const ok = await this.step(project, ticket, "decision", repo, async () => {
+      const ok = await this.step(project, ticket, "decision", repo, async (pulls) => {
         for (const decision of decisions) {
           await this.postDecision(pulls, slug, key, decision, repo);
         }
@@ -1184,7 +1218,8 @@ export class PullRequestFollower {
     // 7. Closed with the ticket cancelled other than by Cancel.
     const after = store.prs.get(slug, key);
     if (cancelled && after?.state === "open" && after.number !== undefined) {
-      await this.step(project, ticket, "close", repo, async () => {
+      await this.step(project, ticket, "close", repo, async (forge) => {
+        const pulls = await forge();
         await pulls.comment(
           number,
           `The ticket ${key} was moved to ${state?.name ?? ticket.status} in the board, so its pull request is closed.`,
@@ -1197,7 +1232,7 @@ export class PullRequestFollower {
 
   /** Posts a decision of the person's (§8.5) and records it posted. */
   private async postDecision(
-    pulls: ForgePulls,
+    forge: GetPulls,
     slug: string,
     key: string,
     decision: Decision,
@@ -1222,6 +1257,7 @@ export class PullRequestFollower {
       await markPosted({ approval_posted: false });
       return;
     }
+    const pulls = await forge();
     const token = await repo.personToken();
     const name = decisionKey(key, decision);
     const commit = record.head ?? record.pushed ?? "";
@@ -1261,6 +1297,15 @@ export class PullRequestFollower {
             merged_at: closed.merged_at,
             auto_merge: false,
             closed_by_board: true,
+            // Merged before it could be closed: the ticket has yet to follow (step 0).
+            ...(closed.state === "merged"
+              ? {
+                  closed_at: null,
+                  merged_at: closed.merged_at ?? this.now().toISOString(),
+                  closed_by_board: false,
+                  move_pending: true,
+                }
+              : {}),
           },
     );
     this.changed();
@@ -1319,6 +1364,7 @@ export class PullRequestFollower {
         refspec: `${sha}:refs/heads/${branch}`,
         lease: { ref: `refs/heads/${branch}`, expected: head },
       });
+    let replaced = expected;
     let pushed = await pushOver(expected);
     // One own update after the other: each is a head made from the last.
     for (
@@ -1333,6 +1379,7 @@ export class PullRequestFollower {
         return;
       }
       if (head === undefined) break;
+      replaced = head;
       pushed = await pushOver(head);
     }
     if (!pushed.ok && pushed.refused) {
@@ -1373,9 +1420,10 @@ export class PullRequestFollower {
             decisions_posted: stale ? maxDecision : 0,
             pushed: sha,
             pushed_run: run.id,
+            replaced,
           }
         : // It replaced the heads of the engine's own updates.
-          { ...r, pushed: sha, pushed_run: run.id, update: null, own_heads: [] },
+          { ...r, pushed: sha, pushed_run: run.id, replaced, update: null, own_heads: [] },
     );
   }
 
@@ -1473,11 +1521,17 @@ export class PullRequestFollower {
    * updates it (title and body), reopening it if it was closed; a new one is
    * opened when the forge can't reopen it (§8.5).
    */
-  private async open(project: Project, ticket: Ticket, repo: ForgeRepo, run: Run): Promise<void> {
+  private async open(
+    project: Project,
+    ticket: Ticket,
+    repo: ForgeRepo,
+    run: Run,
+    forge: GetPulls,
+  ): Promise<void> {
     const { store } = this.options;
     const slug = project.slug;
     const key = ticket.key;
-    const pulls = await repo.pulls();
+    const pulls = await forge();
     const record = store.prs.get(slug, key);
     const title = prTitle(ticket);
     const body = prBody(ticket, run.summary);
@@ -1786,6 +1840,9 @@ export class PullRequestFollower {
       }
       return;
     }
+    // What was read is of an earlier submission: nothing follows from it, not
+    // a fix and above all not a merge (§8.5).
+    if (integrates && this.outdated(slug, key, pull)) return;
     // Rework from the forge (§8.5).
     if (pull.state === "open" && (await this.followBlocked(entry, pull, checks, integrates)))
       return;
@@ -1798,8 +1855,13 @@ export class PullRequestFollower {
       pull.mergeable === "MERGEABLE" &&
       pull.merge_state === "CLEAN"
     ) {
-      const ok = await this.step(project, ticket, "merge", repo, async () => {
-        const pulls = await repo.pulls();
+      // The person's decision goes on the pull request first: once it is
+      // merged, nothing is posted any more. A later poll merges.
+      if (this.decisionPending(slug, key, current)) return;
+      // Someone's commits, which followBlocked has said.
+      if (!isOwnHead(current, pull.head)) return;
+      const ok = await this.step(project, ticket, "merge", repo, async (forge) => {
+        const pulls = await forge();
         await pulls.merge(pull, mergeMethod(project));
         await store.prs.update(slug, key, (r) =>
           r === undefined
@@ -1820,6 +1882,50 @@ export class PullRequestFollower {
         );
       }
     }
+  }
+
+  /**
+   * Whether a poll's answer is of the pull request without the ticket's
+   * latest submission: that is still to be pushed (or was refused), or the
+   * forge still shows the head its push replaced.
+   */
+  private outdated(slug: string, key: string, pull: PullRequest): boolean {
+    const { store } = this.options;
+    const run = latestSubmission(store, slug, key);
+    if (run === undefined) return false;
+    const record = store.prs.get(slug, key);
+    return (
+      record?.pushed_run !== run.id ||
+      (pull.head !== record.pushed && pull.head === record.replaced)
+    );
+  }
+
+  /**
+   * Whether the board would merge the pull request now if its head weren't
+   * someone else's: nobody reviewed or approved that one on the board. Not
+   * while the head may be an update of the engine's own whose outcome isn't
+   * known yet.
+   */
+  private heldByOthers(slug: string, key: string, pull: PullRequest): boolean {
+    const record = this.options.store.prs.get(slug, key);
+    return (
+      record?.merge_when_ready === true &&
+      pull.merge_state === "CLEAN" &&
+      record.update == null &&
+      !isOwnHead(record, pull.head)
+    );
+  }
+
+  /** Whether a decision of the person's is still to be posted on the pull request. */
+  private decisionPending(slug: string, key: string, record: PrRecord): boolean {
+    return this.options.store
+      .decisions(slug)
+      .some(
+        (d) =>
+          d.ticket === key &&
+          d.number > record.decisions_posted &&
+          !(d.decision === "approve" && record.approval_posted),
+      );
   }
 
   /**
@@ -1923,8 +2029,8 @@ export class PullRequestFollower {
         await this.refreshExhausted(project, ticket, pull, blocked);
         return false;
       }
-      await this.step(project, ticket, "fix", repo, () =>
-        this.takeFix(project, key, repo, pull, blocked),
+      await this.step(project, ticket, "fix", repo, (pulls) =>
+        this.takeFix(project, key, pulls, pull, blocked),
       );
       return true;
     }
@@ -1948,6 +2054,16 @@ export class PullRequestFollower {
           : `its pull request waits for something the board can't do, such as an approval or another rule of ${pull.base ?? "the base branch"}: ${pull.url}`,
         this.now(),
       );
+    } else if (integrates && this.heldByOthers(slug, key, pull)) {
+      await raisePrNotice(
+        store,
+        "pr_blocked",
+        slug,
+        key,
+        ticket.status,
+        `its pull request has commits the board didn't push (its head is ${pull.head}), so the board doesn't merge it: merge it on ${repo.label}, or request changes, so that the next run takes them in: ${pull.url}`,
+        this.now(),
+      );
     } else {
       await dropPrNotice(store, "pr_blocked", slug, key);
     }
@@ -1960,8 +2076,8 @@ export class PullRequestFollower {
       const landing =
         asked != null && this.now().getTime() - Date.parse(asked.asked_at) < UPDATE_AGAIN_MS;
       if (!unsettled && !landing) {
-        await this.step(project, ticket, "update", repo, () =>
-          this.updateBranch(slug, ticket, repo, pull),
+        await this.step(project, ticket, "update", repo, (pulls) =>
+          this.updateBranch(slug, ticket, pulls, pull),
         );
       }
     }
@@ -1977,14 +2093,14 @@ export class PullRequestFollower {
   private async updateBranch(
     slug: string,
     ticket: Ticket,
-    repo: ForgeRepo,
+    forge: GetPulls,
     pull: PullRequest,
   ): Promise<void> {
     const { store } = this.options;
     const key = ticket.key;
     // The ticket left the state while the poll was under way.
     if (store.ticket(slug, key)?.status !== ticket.status) return;
-    const pulls = await repo.pulls();
+    const pulls = await forge();
     const before = store.prs.get(slug, key)?.update ?? null;
     const update = {
       from: pull.head,
@@ -2019,7 +2135,7 @@ export class PullRequestFollower {
   private async takeFix(
     project: Project,
     key: string,
-    repo: ForgeRepo,
+    forge: GetPulls,
     pull: PullRequest,
     blocked: Blocked,
   ): Promise<void> {
@@ -2052,7 +2168,7 @@ export class PullRequestFollower {
         return;
       }
       // The person is asked either way: no merge before they are (§8.5).
-      await this.autoMergeOff(slug, key, repo, pull);
+      await this.autoMergeOff(slug, key, forge, pull);
       if (exhausted) {
         const after = await followIntegration(store, slug, key, now, runtime, this.onStarting);
         await raisePrNotice(
@@ -2066,7 +2182,7 @@ export class PullRequestFollower {
         );
         return;
       }
-      const pulls = await repo.pulls();
+      const pulls = await forge();
       // A fix run takes it up: an earlier item's reason is being dealt with.
       await dropPrNotice(store, "pr_blocked", slug, key);
       const checks: FixCheck[] = [];
@@ -2111,13 +2227,13 @@ export class PullRequestFollower {
   private async autoMergeOff(
     slug: string,
     key: string,
-    repo: ForgeRepo,
+    forge: GetPulls,
     pull: PullRequest,
   ): Promise<void> {
     const { store } = this.options;
     const record = store.prs.get(slug, key);
     if (pull.auto_merge || record?.auto_merge) {
-      await (await repo.pulls()).disableAutoMerge(pull.id);
+      await (await forge()).disableAutoMerge(pull.id);
     }
     if (record?.auto_merge || record?.merge_when_ready) {
       await store.prs.update(slug, key, (r) =>

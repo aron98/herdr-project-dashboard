@@ -35,6 +35,8 @@ export const PrRecordSchema = z.looseObject({
   /** The commit the engine pushed last, and the run it was the submission of. */
   pushed: z.string().optional(),
   pushed_run: z.string().optional(),
+  /** The head that push replaced (`""`: none): a forge may still show it for a moment. */
+  replaced: z.string().optional(),
   /** The run whose submission the title and body were written for last. */
   opened_run: z.string().optional(),
   /** A run whose push was refused (commits the board didn't push): not tried again (§8.5). */

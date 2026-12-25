@@ -1523,6 +1523,30 @@ describe("rework from the forge (§8.5)", () => {
       expect(items()).toEqual([]);
     });
 
+    test("Approve before the latest submission is pushed: the one before never merges", async () => {
+      await inReview("SUCCESS");
+      const before = pull().head_sha;
+      await decide("changes", "Louder.");
+      await follower.pass();
+      const run = await implement("feature.txt", "hello again\n");
+      await review("pass");
+      expect(ticket().status).toBe("human_review");
+      expect((await decide("approve")).status).toBe(200);
+      tick();
+      await follower.pollNow();
+      expect(pull()).toMatchObject({ state: "open", head_sha: before, auto_merge: null });
+      expect(ticket().status).toBe("merging");
+      for (let i = 0; i < 2; i += 1) {
+        tick();
+        await follower.pass();
+        github.setCheckRuns(REPO, 1, [check("test", "SUCCESS")]);
+        await follower.pollNow();
+      }
+      expect(record()).toMatchObject({ state: "merged", pushed: run.head?.split("@")[1] });
+      expect(ticket().status).toBe("done");
+      expect(items()).toEqual([]);
+    });
+
     test("a pull request closed on the forge is followed before the others' checks are read", async () => {
       await inReview(null);
       await second();
