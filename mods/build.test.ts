@@ -14,6 +14,7 @@ describe("the committed mods", () => {
     expect(names).toEqual([
       "board-agent.js",
       "board-client.js",
+      "board-form.js",
       "board-io.js",
       "board-toasts.js",
       "contract.js",
