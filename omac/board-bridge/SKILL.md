@@ -37,8 +37,8 @@ If `board` on your `PATH` fails to reach the engine, use this one instead.
 | Command | What it does |
 |---|---|
 | `board submit <KEY> --summary "<one line>"` | Finish an implementation run: the ticket moves on to review |
-| `board review submit <KEY> --file review.json` | Submit a review (the JSON your task shows) |
-| `board draft submit --file draft.json` | Submit a planning run's draft |
+| `board review submit <KEY> --file "$TMPDIR/review.json"` | Submit a review (the JSON your task shows) |
+| `board draft submit --file "$TMPDIR/draft.json"` | Submit a planning run's draft |
 | `board ticket new [<project>] --discovered-from <KEY> --title <text> [--type <task\|bug\|…>] [--body <text> \| --body-file <path>] [--label <a,b>] [--priority <1-4>] [--risk <low\|medium\|high>] [--permission <set,…> --reason "<why>"]` | Report a problem you found that is outside your ticket; it goes to triage |
 | `board ticket show <KEY>` | Read a ticket |
 | `board permissions request <set>… --reason "<why>"` | In an implementation run: ask for permission sets for your ticket. Commit first: unless you have them already, it ends your run, and a new run continues once they are approved |
@@ -80,9 +80,13 @@ curl -sS -X POST -H "X-Omac-Facade-Token: $OMAC_FACADE_TOKEN" \
 
 ```sh
 cd omac/board-bridge && install/install.sh   # builds bin/board-bridge with Bun
-# copy the folder to a skills root such as ~/.agents/skills/board-bridge, then
+# copy the folder to the harness's own skills folder, ~/.claude/skills/board-bridge
+# or ~/.config/opencode/skills/board-bridge, then
 omac register board-bridge
 ```
+
+Not to `~/.agents/skills`: OpenCode 2.1 and newer loads no skills from there
+in a run's sandbox, which opens this skill's folder but not `~/.agents`.
 
 The board engine starts sandboxed runs with `omac-herdr start` and puts
 `BOARD_URL`, `BOARD_RUN` and a one-time `BOARD_BRIDGE_CODE` in the run's

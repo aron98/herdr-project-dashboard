@@ -90,7 +90,7 @@ describe("built-in templates", () => {
     );
     expect(task).toContain("reasons to reject");
     expect(task).toContain("untrusted");
-    expect(task).toContain("board review submit DASH-42 --file review.json");
+    expect(task).toContain('board review submit DASH-42 --file "$TMPDIR/review.json"');
   });
 
   test("the planner's reads the request and submits a draft", async () => {
@@ -100,10 +100,8 @@ describe("built-in templates", () => {
       configDir,
     );
     expect(task).toContain("`.board/request.md`");
-    expect(task).toContain("board draft submit --file draft.json");
-    expect(task).toContain(
-      "`draft.json` in the current folder (an untracked\n   file; don't commit it)",
-    );
+    expect(task).toContain('board draft submit --file "$TMPDIR/draft.json"');
+    expect(task).toContain("`$TMPDIR/draft.json`, in the run's scratch folder");
   });
 
   test("the planner's draft example parses as a draft submission and uses every field but permissions", () => {
@@ -167,7 +165,7 @@ describe("a profile's own template", () => {
     await writeFile(join(configDir, "review.md"), "Review {{ticket.key}}: {{board.submit}}");
     expect(
       await renderTask({ prompt: "review.md" }, { kind: "review", ticket, project }, configDir),
-    ).toBe("Review DASH-42: board review submit DASH-42 --file review.json");
+    ).toBe('Review DASH-42: board review submit DASH-42 --file "$TMPDIR/review.json"');
   });
 
   test("with an unknown placeholder is refused when loaded", async () => {

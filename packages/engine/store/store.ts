@@ -26,6 +26,8 @@ import {
   type InboxNotice,
   isRunInProgress,
   loadWorkflow,
+  type NodeUse,
+  nodeUse,
   type Project,
   type ProjectConfig,
   ProjectConfigSchema,
@@ -43,11 +45,16 @@ import {
   serialiseTicket,
   serialiseWorkflowFile,
   settledGrant,
+  sharedNodeMark,
+  sharedNodes,
+  sharedNodeWarnings,
   type Ticket,
   type TicketKey,
+  unsandboxedMark,
   type Workflow,
   type WorkflowFile,
 } from "@herdr-board/core";
+import { Topology } from "../nodes/topology.ts";
 import { AccountMarks } from "./accounts.ts";
 import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
@@ -556,10 +563,60 @@ export class Store {
     return problems;
   }
 
-  /** The warnings of the projects' permission sets (§7.12): those that run unsandboxed. */
-  permissionWarnings(global: GlobalConfig | undefined = this.loadOptions.global): WriteProblem[] {
-    return this.projects().flatMap(
-      (project) => projectPermissionProblems(project.slug, project, global).warnings,
+  /**
+   * The warnings of the projects' permission sets (§7.12): those that run
+   * unsandboxed, that share a node with unsandboxed agents, or whose sets
+   * omac can't apply. With `changed`, as if that project were so.
+   */
+  permissionWarnings(
+    global: GlobalConfig | undefined = this.loadOptions.global,
+    changed?: Project,
+  ): WriteProblem[] {
+    const projects = this.projects().map((p) => (p.slug === changed?.slug ? changed : p));
+    const uses = this.nodeUses(projects, global);
+    return [
+      ...projects.flatMap((p) => projectPermissionProblems(p.slug, p, global).warnings),
+      ...sharedNodeWarnings(uses, (use) => concernsSharing(use, global)).map((message) => ({
+        message,
+      })),
+    ];
+  }
+
+  /**
+   * What weakens the sandbox of the project's runs, for the views (§7.12):
+   * that it runs unsandboxed, once the config defines any set, and the
+   * unsandboxed agents of other projects on its nodes.
+   */
+  permissionMarks(project: Project): string[] {
+    const projects = this.projects().map((p) => (p.slug === project.slug ? project : p));
+    const uses = this.nodeUses(projects, this.global);
+    const own = uses.find((use) => use.slug === project.slug);
+    if (own === undefined) return [];
+    const sets = Object.keys(this.global?.permissions ?? {}).length > 0;
+    return [
+      ...(sets && own.unsandboxed.length > 0 ? [unsandboxedMark([...own.unsandboxed])] : []),
+      ...(concernsSharing(own, this.global) ? sharedNodes(own, uses).map(sharedNodeMark) : []),
+    ];
+  }
+
+  /** The nodes each project is on, and its profiles without a sandbox. */
+  private nodeUses(projects: readonly Project[], global: GlobalConfig | undefined): NodeUse[] {
+    const worktrees = new Map<string, Set<string>>();
+    for (const run of this.runList) {
+      if (run.worktree === null || run.cleaned_at !== undefined) continue;
+      const nodes = worktrees.get(run.project) ?? new Set();
+      worktrees.set(run.project, nodes.add(run.node));
+    }
+    const topology = Topology.fromConfig(global);
+    const nameOf = (node: string) => {
+      try {
+        return topology.node(node).name;
+      } catch {
+        return node; // A node the config no longer has.
+      }
+    };
+    return projects.map((p) =>
+      nodeUse({ ...p, worktreeNodes: [...(worktrees.get(p.slug) ?? [])] }, global, nameOf),
     );
   }
 
@@ -2680,4 +2737,12 @@ async function exists(path: string): Promise<boolean> {
     if (isNotFound(error)) return false;
     throw error;
   }
+}
+
+/**
+ * Whether sharing a node costs the project anything: not while the config
+ * defines no sets and a profile of its own has no sandbox.
+ */
+function concernsSharing(use: NodeUse, global: GlobalConfig | undefined): boolean {
+  return Object.keys(global?.permissions ?? {}).length > 0 || use.unsandboxed.length === 0;
 }

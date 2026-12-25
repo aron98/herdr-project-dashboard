@@ -11,6 +11,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { main as board } from "../../packages/cli/main.ts";
+import { plainGit } from "../../packages/engine/dispatch/git.ts";
 import { defaultConfigDir, type Engine, startEngine } from "../../packages/engine/main.ts";
 import type { Topology } from "../../packages/engine/nodes/topology.ts";
 import { removeDir, tempDir } from "../../packages/engine/store/test-support.test-helpers.ts";
@@ -108,7 +109,7 @@ async function setup(review: unknown) {
     bind: `127.0.0.1:${port}`,
     runtime: (topology: Topology) => {
       runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
-        const line = argv.join(" ");
+        const line = plainGit(argv).join(" ");
         if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
         if (argv[0] === "test") return { code: 0 };
         // `board/<KEY>` is at 9e8d7b6 when the submission reads it; the
@@ -205,7 +206,7 @@ test("a submission starts a review run in its own worktree, and its review is st
 
   const start = runtime.callsOf("start")[1] as Extract<FakeCall, { op: "start" }>;
   expect(start.argv.slice(0, 3)).toEqual(["fake-reviewer", "--model", "other"]);
-  expect(start.argv.at(-1)).toContain("board review submit DASH-1 --file review.json");
+  expect(start.argv.at(-1)).toContain('board review submit DASH-1 --file "$TMPDIR/review.json"');
   expect(start.options.cwd).toBe(`${WORKTREE}-review`);
   expect(start.options.labels).toMatchObject({ "board.run": run.id, "herdr.tab": "DASH-1" });
   const reviewerToken = start.options.env?.BOARD_TOKEN;
@@ -216,7 +217,7 @@ test("a submission starts a review run in its own worktree, and its review is st
 
   // The worktree is detached at the submitted commit, not at the branch's
   // later head; the brief names the diff, not the summary.
-  const execs = runtime.callsOf("exec").map((c) => c.argv);
+  const execs = runtime.callsOf("exec").map((c) => plainGit(c.argv));
   expect(execs.map((a) => a.join(" "))).toContain(
     "git -C /home/dev/.herdr-board/repos/dash rev-parse --verify 9e8d7b6^{commit}",
   );

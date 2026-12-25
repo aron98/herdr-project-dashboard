@@ -120,9 +120,9 @@ export function submitCommand(kind: RunKind, key: string | null): string {
     case "implement":
       return `board submit ${key} --summary "<one line>"`;
     case "review":
-      return `board review submit ${key} --file review.json`;
+      return `board review submit ${key} --file "$TMPDIR/review.json"`;
     case "plan":
-      return "board draft submit --file draft.json";
+      return 'board draft submit --file "$TMPDIR/draft.json"';
   }
 }
 
@@ -305,7 +305,7 @@ export function permissionsText(
   if (kind !== "implement") {
     lines.push(
       "",
-      "It is read-only: don't change the project's files, don't push, and use no network beyond the model provider and the board.",
+      "It is read-only: don't change the project's files, don't push, and use no network beyond the model provider and the board. The one folder it may write is `$TMPDIR`, which goes when the run ends. To run something that writes (a build, the tests), copy this folder there and run it in the copy.",
     );
     return lines.join("\n");
   }
@@ -315,6 +315,8 @@ export function permissionsText(
   lines.push(
     "",
     `Nothing more: no network beyond the model provider, the board${hosts}, no writing outside this worktree${folders}${push ? ". You may push the ticket's branch yourself, over SSH only." : ", and no pushing."}`,
+    "",
+    "In the clone's git folder only commits on the ticket's branch work: `git config`, `git gc`, a tag or another branch may fail. A commit that works may also print `error: Unable to create '…/packed-refs.lock'`: that is harmless.",
   );
   const others = requestable.filter((set) => !granted.some((g) => g.name === set.name));
   if (others.length > 0) {

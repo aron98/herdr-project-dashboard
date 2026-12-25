@@ -225,6 +225,10 @@ test("a set that can't be approved says why and offers only Refuse", async ({ pa
   await expect(panel).toContainText("runs unsandboxed");
   await expect(panel.locator(".run-actions button")).toHaveText(["Refuse"]);
   await expectNoSidewaysScroll(page);
+  // The project's settings carry the same mark.
+  await page.goto(`/projects/${slug}/settings`);
+  await expect(page.locator(".sets-mark").first()).toContainText("runs unsandboxed");
+  await expectNoSidewaysScroll(page);
 });
 
 test("Details shows and edits the sets a ticket asks for; Runs shows a run's", async ({

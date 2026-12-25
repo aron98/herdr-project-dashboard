@@ -56,6 +56,14 @@ export const RunSchema = z
     terminal: z.string().min(1).nullable(),
     worktree: z.string().min(1).nullable(),
     branch: z.string().min(1).nullable(),
+    /** The omac sandbox profile written for the run on its node, until it is removed again (§7.12). */
+    sandbox_profile: z.string().min(1).optional(),
+    /** A review or planning run's scratch folder on its node, until it is removed again (§7.12). */
+    scratch: z.string().min(1).optional(),
+    /** The git config the engine wrote for an omac run on its node (`GIT_CONFIG_GLOBAL`), until it is removed again (§7.12). */
+    git_config: z.string().min(1).optional(),
+    /** The project's clone on the node that the worktree is of (§7.5, §7.12). */
+    clone: z.string().min(1).optional(),
     state: RunStateSchema,
     /** The one-line summary from `board submit`. */
     summary: z.string().optional(),

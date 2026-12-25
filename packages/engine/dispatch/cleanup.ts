@@ -18,8 +18,11 @@ import {
 } from "@herdr-board/core";
 import { type NodesResponse, RUN_LABEL } from "../nodes/service.ts";
 import { type NodeRuntime, RuntimeError } from "../runtime/types.ts";
+import { removeRunFiles } from "../sandbox/run-files.ts";
 import type { Store } from "../store/store.ts";
-import { nodeCommands } from "./checkout.ts";
+import { type Exec, nodeCommands } from "./checkout.ts";
+import { checkBranchHead, knownBranch } from "./clone-checks.ts";
+import { guardedScript } from "./git.ts";
 import { hasEffect } from "./integrate.ts";
 
 /** The project's `keep_worktrees` in milliseconds. */
@@ -37,11 +40,9 @@ export function cleanupTerminals(project: Pick<Project, "cleanup">): CleanupTerm
  * folder already gone, or one that isn't a linked worktree (its `.git` is a
  * file), is left alone.
  */
-const REMOVE_IF_WORKTREE_SCRIPT = [
-  '[ -f "$1/.git" ] || exit 0',
-  'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) || exit',
-  'git --git-dir="$c" worktree remove --force "$1"',
-].join("\n");
+const REMOVE_IF_WORKTREE_SCRIPT = ['[ -f "$1/.git" ] || exit 0', 'board_remove_worktree "$1"'].join(
+  "\n",
+);
 
 /** The wait after a run's first failed cleaning; it doubles with each failure. */
 export const CLEANUP_RETRY_MS = 60_000;
@@ -189,7 +190,8 @@ export function cleanupWorktrees(
     async clean(run) {
       if (run.worktree !== null) {
         const { must } = nodeCommands(runtime, run.node);
-        await must("worktree", ["sh", "-c", REMOVE_IF_WORKTREE_SCRIPT, "sh", run.worktree]);
+        await recordBranch(must, run);
+        await must("worktree", guardedScript(REMOVE_IF_WORKTREE_SCRIPT, [run.worktree]));
       }
       if (run.terminal !== null && run.terminal_cleaned_at === undefined)
         await removeRunTerminals(runtime, run);
@@ -200,6 +202,48 @@ export function cleanupWorktrees(
       );
     },
   });
+}
+
+/**
+ * Removes the sandbox profile, git config and scratch folder of the project's ended runs
+ * from reachable nodes (§7.12), and takes them off their records. An
+ * unreachable node and a failure are handled as in {@link cleanupWorktrees}.
+ */
+export function cleanupRunFiles(
+  options: CleanupOptions,
+  project: Project,
+  onError: (error: unknown) => void = () => {},
+): Promise<Run[]> {
+  const { store, runtime } = options;
+  const due = store
+    .runs()
+    .filter(
+      (r) =>
+        r.project === project.slug &&
+        !isRunInProgress(r) &&
+        (r.sandbox_profile !== undefined || r.scratch !== undefined),
+    );
+  return cleanEach(options, due, onError, {
+    key: (run) => `${run.id}#files`,
+    failure: (run) => `removing what run ${run.id} left on ${run.node} failed`,
+    async clean(run) {
+      await removeRunFiles(runtime, run);
+      return store.updateRun(
+        run.id,
+        ({ sandbox_profile: _, scratch: __, git_config: ___, ...rest }) => rest,
+      );
+    },
+  });
+}
+
+/**
+ * Records where the run's branch is before its worktree goes, whose reflog
+ * says so until then (§7.12), for a ticket that is opened again. A branch
+ * something else moved isn't recorded: its next run's preparation says so.
+ */
+async function recordBranch(must: Exec, run: Run): Promise<void> {
+  if (run.kind !== "implement" || run.clone === undefined || run.ticket === null) return;
+  await checkBranchHead(must, run.clone, run.ticket, knownBranch(run)).catch(() => undefined);
 }
 
 /** How {@link cleanEach} cleans one run, and names it. */

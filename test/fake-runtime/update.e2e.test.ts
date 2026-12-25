@@ -10,6 +10,7 @@ import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Health, Run } from "../../packages/core/index.ts";
 import { Dispatcher } from "../../packages/engine/dispatch/dispatcher.ts";
+import { plainGit } from "../../packages/engine/dispatch/git.ts";
 import { RunTracker } from "../../packages/engine/dispatch/tracker.ts";
 import { PullRequestFollower } from "../../packages/engine/forge/pull-requests.ts";
 import {
@@ -197,7 +198,7 @@ class Node {
   private makeRuntime(runtime: FakeRuntime): FakeRuntime {
     return runtime
       .onExec((_node, argv) => {
-        const line = argv.join(" ");
+        const line = plainGit(argv).join(" ");
         if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
         if (argv[0] === "test") return { code: 0 };
         if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };

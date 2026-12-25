@@ -29,7 +29,6 @@ import {
   type ProjectConfig,
   ProjectConfigSchema,
   permissionRequests,
-  projectPermissionProblems,
   type Run,
   requestableSets,
   type State,
@@ -212,12 +211,12 @@ export function writeRoutes(router: Router, context: ApiContext): void {
         ...undeclaredNodeWarnings(store.global, patch, config),
         // Only what this write introduces, as for the global settings (§12.5).
         ...newProblems(
-          projectPermissionProblems(
+          store.permissionWarnings(store.global, {
+            ...(result.previous as ProjectConfig),
             slug,
-            { ...(result.previous as ProjectConfig), workflow },
-            store.global,
-          ).warnings,
-          projectPermissionProblems(slug, { ...config, workflow }, store.global).warnings,
+            workflow,
+          }),
+          store.permissionWarnings(store.global, { ...config, slug, workflow }),
         ),
         ...(result.rewritten ? [rewrittenWarning("project.toml")] : []),
       ],

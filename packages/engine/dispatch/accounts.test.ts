@@ -24,6 +24,7 @@ import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { AccountsExhaustedError } from "./accounts.ts";
 import { RunActionError, restartRun } from "./actions.ts";
 import { Dispatcher } from "./dispatcher.ts";
+import { plainGit } from "./git.ts";
 import { planDispatch } from "./placement.ts";
 import { PlanError } from "./plan.ts";
 import { startReworkRun } from "./rework.ts";
@@ -67,7 +68,7 @@ const POOL = GlobalConfigSchema.parse({
 
 const omac: AgentProfile = { argv: ["claude"], sandbox: "omac" };
 const READY =
-  "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nboard_bridge=yes\n";
+  "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n";
 
 let dir: string;
 let configDir: string;
@@ -112,7 +113,7 @@ async function open(tickets: Record<string, string[]>, global: GlobalConfig = PO
 
 /** Answers what checkout (implementation, review and planning) asks of the node, and the omac check. */
 const answers: ExecHandler = (_node, argv) => {
-  const line = argv.join(" ");
+  const line = plainGit(argv).join(" ");
   if (argv[3] === OMAC_CHECK) return { stdout: READY };
   if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
   const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
@@ -389,6 +390,8 @@ describe("implementation runs on the pool (§7.11)", () => {
       "claude-sonnet-5-5",
       "--effort",
       "high",
+      "--sandbox-profile",
+      `board-${result?.run.id}`,
     ]);
     expect(start?.options.env?.CLAUDE_CONFIG_DIR).toBe("/home/dev/.claude-company");
   });
@@ -413,6 +416,8 @@ describe("implementation runs on the pool (§7.11)", () => {
       "openai/gpt-standard",
       "--effort",
       "medium",
+      "--sandbox-profile",
+      `board-${result?.run.id}`,
     ]);
     expect(start?.options.env?.CLAUDE_CONFIG_DIR).toBeUndefined();
   });

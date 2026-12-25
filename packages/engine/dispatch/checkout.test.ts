@@ -4,7 +4,7 @@
  * what they do to a real clone.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFile, realpath } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GlobalConfig } from "@herdr-board/core";
 import { type FakeCall, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
@@ -23,6 +23,7 @@ import {
   removePlanWorktree,
   worktreeOfBranch,
 } from "./checkout.ts";
+import { plainGit } from "./git.ts";
 
 const GLOBAL: GlobalConfig = {
   nodes: { self: { roles: ["control", "worker"] }, "gpu-box": { roles: ["worker"] } },
@@ -51,7 +52,8 @@ interface Node {
 }
 
 function scripted(node: Node): FakeRuntime {
-  return new FakeRuntime({ topology }).onExec((_name, argv) => {
+  return new FakeRuntime({ topology }).onExec((_name, called) => {
+    const argv = plainGit(called);
     const line = argv.join(" ");
     if (node.fail && line.includes(node.fail.argv)) return node.fail.result;
     if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: HOME };
@@ -68,7 +70,10 @@ function execs(runtime: FakeRuntime): string[][] {
     .map((c) => {
       expect(c.node).toBe("gpu-box");
       // Shell scripts: show only their arguments.
-      return c.argv[0] === "sh" && c.argv.length > 3 ? ["sh", ...c.argv.slice(4)] : c.argv;
+      const argv = plainGit(c.argv);
+      return argv[0] === "sh" && argv.length > 3 && argv[1] === "-c"
+        ? ["sh", ...argv.slice(4)]
+        : argv;
     });
 }
 
@@ -93,6 +98,17 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
       ["git", "-C", "/home/dev/src/dash", "fetch", "--prune", "origin"],
       ["git", "-C", "/home/dev/src/dash", "worktree", "prune"],
       ["git", "-C", "/home/dev/src/dash", "worktree", "list", "--porcelain"],
+      // Its branch isn't moved behind the board's back, and the base is what its name says (§7.12).
+      [
+        "sh",
+        "/home/dev/src/dash",
+        "board/DASH-1",
+        "refs/board/heads/DASH-1",
+        "",
+        "/home/dev/.herdr-board/worktrees",
+        "/home/dev/.herdr-board/worktrees/dash/DASH-1",
+        "",
+      ],
       [
         "git",
         "-C",
@@ -102,6 +118,7 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
         "--quiet",
         "refs/heads/board/DASH-1",
       ],
+      ["sh", "/home/dev/src/dash", "origin/main"],
       [
         "git",
         "-C",
@@ -124,7 +141,20 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
         "--quiet",
         "refs/remotes/origin/board/DASH-1^{commit}",
       ],
-      ["sh", "/home/dev/.herdr-board/worktrees/dash/DASH-1", "/.board/ticket.md"],
+      [
+        "git",
+        "-C",
+        "/home/dev/src/dash",
+        "update-ref",
+        "refs/board/heads/DASH-1",
+        "refs/heads/board/DASH-1",
+      ],
+      [
+        "sh",
+        "/home/dev/.herdr-board/worktrees/dash/DASH-1",
+        "/.board/ticket.md",
+        "/home/dev/src/dash",
+      ],
       [
         "sh",
         "/home/dev/.herdr-board/worktrees/dash/DASH-1",
@@ -132,7 +162,7 @@ describe("prepareCheckout (§7.5) with the fake runtime", () => {
         "# DASH-1: Add a health check\n",
       ],
     ]);
-    const clone = runtime.callsOf("exec").find((c) => c.argv[1] === "clone");
+    const clone = runtime.callsOf("exec").find((c) => plainGit(c.argv)[1] === "clone");
     expect(clone).toMatchObject({ options: { timeoutSeconds: 600 } });
   });
 
@@ -317,7 +347,8 @@ describe("prepareReviewCheckout (§8.2) with the fake runtime", () => {
   };
 
   test("a fetch, the branch's head, the merge base, then a detached worktree of its own", async () => {
-    const runtime = new FakeRuntime({ topology }).onExec((_name, argv) => {
+    const runtime = new FakeRuntime({ topology }).onExec((_name, called) => {
+      const argv = plainGit(called);
       const line = argv.join(" ");
       if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: HOME };
       if (line.includes("rev-parse")) return { stdout: "9e8d7b6\n" };
@@ -350,7 +381,7 @@ describe("prepareReviewCheckout (§8.2) with the fake runtime", () => {
       ["git", "-C", "/home/dev/src/dash", "worktree", "remove", "--force", wt],
       ["git", "-C", "/home/dev/src/dash", "worktree", "prune"],
       ["git", "-C", "/home/dev/src/dash", "worktree", "add", "--detach", wt, "9e8d7b6"],
-      ["sh", wt, "/.board/ticket.md"],
+      ["sh", wt, "/.board/ticket.md", "/home/dev/src/dash"],
       ["sh", wt, ".board/ticket.md", "# DASH-1\n3f2c1a0..9e8d7b6\n"],
     ]);
   });
@@ -362,10 +393,10 @@ describe("prepareReviewCheckout (§8.2) with the fake runtime", () => {
     expect(error).toMatchObject({ step: "clone", unreachable: false });
     expect(execs(noClone).some((argv) => argv.includes("clone"))).toBe(false);
 
-    const noBranch = new FakeRuntime({ topology }).onExec((_name, argv) =>
-      argv.join(" ").includes("rev-parse")
+    const noBranch = new FakeRuntime({ topology }).onExec((_name, called) =>
+      plainGit(called).join(" ").includes("rev-parse")
         ? { code: 128, stderr: "fatal: Needed a single revision" }
-        : argv[0] === "sh"
+        : called[2]?.includes("$HOME") && called.length === 3
           ? { stdout: HOME }
           : {},
     );
@@ -420,6 +451,35 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
   });
   afterEach(async () => {
     await removeDir(root);
+  });
+
+  test("the brief is never written through a link in the worktree", async () => {
+    const runtime = new FakeRuntime({ topology }).onExec((_node, argv, options) =>
+      sh(argv, options.cwd),
+    );
+    const local: CheckoutRequest = {
+      ...request,
+      project: { slug: "dash", repo: origin, base_branch: "main", nodes: {} },
+    };
+    const { worktree } = await prepareCheckout(runtime, local);
+    const brief = join(worktree, ".board/ticket.md");
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "ticket.md"), "theirs");
+
+    // The file: replaced, not followed.
+    await must(["rm", brief]);
+    await symlink(join(outside, "ticket.md"), brief);
+    await prepareCheckout(runtime, local);
+    expect((await lstat(brief)).isFile()).toBe(true);
+    expect(await readFile(brief, "utf8")).toBe(request.brief);
+
+    // Its folder: the step fails.
+    await must(["mv", join(worktree, ".board"), join(root, "old")]);
+    await symlink(outside, join(worktree, ".board"));
+    await expect(prepareCheckout(runtime, local)).rejects.toThrow(".board is a link");
+    expect(await readFile(join(outside, "ticket.md"), "utf8")).toBe("theirs");
+    expect(await readdir(outside)).toEqual(["ticket.md"]);
   });
 
   test("clone, worktree, brief; .board/ticket.md isn't seen by git; a second run reuses it", async () => {

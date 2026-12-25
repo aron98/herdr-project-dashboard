@@ -15,11 +15,13 @@ import { runRoutes } from "../api/runs.ts";
 import { type ApiContext, createHandler } from "../api/server.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
+import { REMOVE_FILES } from "../sandbox/run-files.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { cancelRun, RunActionError, restartRun, takeOver } from "./actions.ts";
 import { Dispatcher } from "./dispatcher.ts";
+import { plainGit } from "./git.ts";
 import { checkLimit, pendingHandoffs } from "./handoff.ts";
 import { PLANNER_PROFILE } from "./plan.ts";
 import { RunTracker } from "./tracker.ts";
@@ -107,7 +109,7 @@ async function open(
 
 /** Answers what checkout asks of the node. */
 const answers: ExecHandler = (_node, argv) => {
-  const line = argv.join(" ");
+  const line = plainGit(argv).join(" ");
   if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
   const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
   if (commit !== undefined) {
@@ -754,6 +756,8 @@ describe("a hand-off the person drops while the dispatcher starts hand-offs (§7
         const before = e.runtime.callsOf("start").length;
         let calls = 0;
         e.runtime.onExec(async (...call) => {
+          // The old run's files go after the start, which is over by then.
+          if (call[1][3] === REMOVE_FILES) return answers(...call);
           if (calls++ === at) await cancelRun(actions(e), store.run(old.id) as Run);
           return answers(...call);
         });

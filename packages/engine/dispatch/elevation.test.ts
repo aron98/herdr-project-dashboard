@@ -21,6 +21,7 @@ import { ticketDetail } from "../views/tickets.ts";
 import { RunActionError } from "./actions.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import { approveSets, ElevationError, refuseSets, requestSets } from "./elevation.ts";
+import { plainGit } from "./git.ts";
 import type { StartRunResult } from "./start.ts";
 
 const NOW = new Date("2026-12-18T12:00:00Z");
@@ -37,7 +38,7 @@ const topology = Topology.fromConfig({
 const omac: AgentProfile = { argv: ["claude"], sandbox: "omac" };
 const SETS: GlobalConfig["permissions"] = {
   registries: { description: "Package registries", network: ["registry.npmjs.org"] },
-  mail: { description: "Send mail", skills: ["mail"] },
+  mail: { description: "Send mail", network: ["mail.example.com"] },
   gpu: { description: "The GPU", requires: ["gpu"] },
   push: { description: "Push", git_push: true },
 };
@@ -53,11 +54,11 @@ let store: Store;
 let runtime: FakeRuntime;
 
 const answers: ExecHandler = (_node, argv) => {
-  const line = argv.join(" ");
+  const line = plainGit(argv).join(" ");
   if (argv[3] === OMAC_CHECK) {
     return {
       stdout:
-        "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nboard_bridge=yes\n",
+        "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n",
     };
   }
   if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
@@ -197,7 +198,7 @@ describe("a ticket that asks for more waits (§7.1, §7.12)", () => {
           reason: "Mail the notes",
           state: "needs_sign_off",
           description: "Send mail",
-          skills: ["mail"],
+          network: ["mail.example.com"],
         },
         { set: "registries", by: "human", network: ["registry.npmjs.org"] },
       ],
@@ -241,7 +242,7 @@ describe("Approve grants the next run only", () => {
     expect(store.run(result?.run.id as string)?.permissions).toEqual({
       sets: ["default", "mail"],
       pre_approved: [],
-      enforced: false,
+      enforced: true,
       elevation: {
         sets: ["mail"],
         approved_at: NOW.toISOString(),

@@ -23,6 +23,7 @@ import {
 import { projectGitHubRepo, repoName } from "../forge/github/remote.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import { type Exec, NETWORK_TIMEOUT, redactUrl, worktreeOfBranch } from "./checkout.ts";
+import { execGuarded } from "./git.ts";
 
 /** The clone whose base branch moves, on its node. */
 export interface BaseClone {
@@ -131,7 +132,8 @@ export async function pushBase(
       return `push_base pushes to ${repoName(repo)} as the board's GitHub App, which isn't set up ([github], §12.1)`;
     }
     if (!state.ok) return state.problem;
-    const exec: NodeExec = (argv, execOptions) => options.runtime.exec(node, argv, execOptions);
+    const exec: NodeExec = (argv, execOptions) =>
+      execGuarded(options.runtime, node, argv, execOptions);
     pushed = await pushWithAppToken(state.app, exec, { repo, clone: target.clone, refspec, lease });
     if (pushed.ok && (await originIsRepo(exec, target.clone, repo))) {
       // That push went to the HTTPS address, not to `origin`: show it there too.

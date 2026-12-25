@@ -139,8 +139,10 @@ board.submit=board submit DASH-42 --summary "<one line>"`);
 
 test("submitCommand gives the exact command per run kind", () => {
   expect(submitCommand("implement", "DASH-1")).toBe('board submit DASH-1 --summary "<one line>"');
-  expect(submitCommand("review", "DASH-1")).toBe("board review submit DASH-1 --file review.json");
-  expect(submitCommand("plan", null)).toBe("board draft submit --file draft.json");
+  expect(submitCommand("review", "DASH-1")).toBe(
+    'board review submit DASH-1 --file "$TMPDIR/review.json"',
+  );
+  expect(submitCommand("plan", null)).toBe('board draft submit --file "$TMPDIR/draft.json"');
 });
 
 describe("reviewFindingsText", () => {
@@ -219,7 +221,7 @@ describe("promptValues", () => {
     expect(planned["ticket.key"]).toBe("");
     expect(planned["ticket.title"]).toBe("");
     expect(planned["ticket.file"]).toBe(REQUEST_FILE);
-    expect(planned["board.submit"]).toBe("board draft submit --file draft.json");
+    expect(planned["board.submit"]).toBe('board draft submit --file "$TMPDIR/draft.json"');
   });
 });
 
@@ -358,6 +360,8 @@ describe("permissionsText and elevationText (§7.12, §12.3)", () => {
     expect(text).toContain("- `registries`: Packages; network: npm.example");
     expect(text).toContain("the board and the hosts above");
     expect(text).toContain("and no pushing.");
+    // Git prints it for every commit in the sandbox (§7.12).
+    expect(text).toContain("packed-refs.lock'`: that is harmless");
     expect(text).toContain("- `mail`\n");
     expect(text).toContain('board permissions request <set> --reason "<why>"');
   });

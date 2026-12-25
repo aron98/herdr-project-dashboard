@@ -70,9 +70,8 @@ describe("granted sets (§7.12)", () => {
     });
   });
 
-  test("no sandbox enforces a set until M16.4 passes omac the run's sandbox profile", () => {
-    // M16.4: omac runs record enforced: true once `--sandbox-profile` carries the sets.
-    expect(setsEnforced("omac")).toBe(false);
+  test("only omac holds a run to its sets", () => {
+    expect(setsEnforced("omac")).toBe(true);
     expect(setsEnforced("none")).toBe(false);
     expect(setsEnforced(undefined)).toBe(false);
   });
