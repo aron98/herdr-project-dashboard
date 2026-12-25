@@ -6,8 +6,7 @@
  * sub-issues, blockers and project fields (§14.5, §14.6).
  */
 import type { IssueProvenance, IssueSnapshot } from "@herdr-board/core";
-import type { GitHubApp, Page } from "./app.ts";
-import { GitHubError } from "./app.ts";
+import { type GitHubApp, GitHubError, type Page, unreadable } from "./app.ts";
 import type { WritePacer } from "./limits.ts";
 import { type GitHubRepo, repoName } from "./remote.ts";
 
@@ -252,58 +251,135 @@ export class GitHubIssues {
       has_issues?: boolean;
       owner?: { login?: string; type?: string };
     }>(this.repo, "GET", this.path());
-    const ownerType = repo.owner?.type === "Organization" ? "Organization" : "User";
+    // Taken as they are until the next look: a guess would be written to the issues.
+    if (typeof repo?.full_name !== "string" || typeof repo.owner?.type !== "string") {
+      throw unreadable(`what ${this.name} is`);
+    }
+    const ownerType = repo.owner.type === "Organization" ? "Organization" : "User";
     let issueTypes: string[] = [];
     if (ownerType === "Organization") {
-      const data = await this.app.graphql<{
-        repository: { issueTypes: { nodes: { name: string }[] } | null } | null;
-      }>(
-        this.repo,
-        `query BoardIssueTypes($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) { issueTypes(first: 50) { nodes { name } } }
-}`,
-        { owner: this.repo.owner, name: this.repo.name },
-      );
-      issueTypes = (data.repository?.issueTypes?.nodes ?? []).map((n) => n.name);
+      issueTypes = await this.issueTypes();
+      // Without types, `type:` labels take their place on every issue: ask twice.
+      if (issueTypes.length === 0) issueTypes = await this.issueTypes();
     }
     return {
       // Only a repository GitHub says is private counts as one: the public one's
       // confirmation (§14.1) never fails open.
       private: repo.private === true,
-      owner: repo.owner?.login ?? this.repo.owner,
+      owner: repo.owner.login ?? this.repo.owner,
       ownerType,
       issueTypes,
-      fullName: repo.full_name ?? this.name,
+      fullName: repo.full_name,
       hasIssues: repo.has_issues !== false,
     };
   }
 
-  /** The repository's issues, not pull requests, in number order (§14.6). */
-  async list(state: "open" | "all"): Promise<RestIssue[]> {
-    const issues: RestIssue[] = [];
-    let path: string | undefined = this.path(
-      `/issues?state=${state}&sort=created&direction=asc&per_page=100`,
+  /** The issue types of an organization's repository, none if it has none. */
+  private async issueTypes(): Promise<string[]> {
+    const data = await this.app.graphql<{
+      repository: { issueTypes?: { nodes: { name: string }[] } | null } | null;
+    }>(
+      this.repo,
+      `query BoardIssueTypes($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { issueTypes(first: 50) { nodes { name } } }
+}`,
+      { owner: this.repo.owner, name: this.repo.name },
     );
-    while (path !== undefined) {
-      const page: { body: RestIssue[]; next: string | undefined } = await this.app.requestPage<
-        RestIssue[]
-      >(this.repo, path);
-      issues.push(...page.body.filter((i) => i.pull_request === undefined));
-      path = page.next;
+    // `null` for an organization without any.
+    const types = data.repository?.issueTypes;
+    if (types === undefined || (types !== null && !Array.isArray(types.nodes))) {
+      throw unreadable(`${this.name}'s issue types`);
     }
-    return issues.sort((a, b) => a.number - b.number);
+    return (types?.nodes ?? []).map((n) => n.name);
+  }
+
+  /**
+   * All the repository's issues, not pull requests, open and closed, in
+   * number order (§14.6). What isn't in it is taken as not there (an issue is
+   * made again, §14.6), so GitHub's other API is asked for the newest ones: a
+   * list that lacks one of them isn't whole, and throws.
+   */
+  async list(): Promise<RestIssue[]> {
+    return this.whole(
+      "issues",
+      async () => {
+        const path = this.path("/issues?state=all&sort=created&direction=asc&per_page=100");
+        const { items } = await this.pages<RestIssue>(path);
+        return (items ?? [])
+          .filter((i) => i.pull_request === undefined)
+          .sort((a, b) => a.number - b.number);
+      },
+      (issue) => issue.number,
+      async () => {
+        const data = await this.app.graphql<{
+          repository: { issues?: { nodes: ({ number: number } | null)[] } } | null;
+        }>(
+          this.repo,
+          `query BoardNewestIssues($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    issues(last: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { number } }
+  }
+}`,
+          { owner: this.repo.owner, name: this.repo.name },
+        );
+        return data.repository?.issues?.nodes?.flatMap((n) => (n ? [n.number] : []));
+      },
+    );
+  }
+
+  /**
+   * A list that has everything GitHub's other API names. It is read once more
+   * when it doesn't: something may have been added between the two.
+   */
+  private async whole<T>(
+    what: string,
+    read: () => Promise<T[]>,
+    idOf: (item: T) => number,
+    newest: () => Promise<number[] | undefined>,
+  ): Promise<T[]> {
+    for (let attempt = 1; ; attempt++) {
+      const items = await read();
+      const ids = await newest();
+      if (ids === undefined) throw unreadable(`${this.name}'s newest ${what}`);
+      const listed = new Set(items.map(idOf));
+      if (ids.every((id) => listed.has(id))) return items;
+      if (attempt === 2) {
+        throw new GitHubError(`GitHub's list of ${this.name}'s ${what} isn't whole`, 0);
+      }
+    }
+  }
+
+  /**
+   * The pages of a list; `items` is `undefined` when nothing changed since
+   * `etag`. A page GitHub linked to that has nothing in it isn't the list's end.
+   */
+  private async pages<T>(first: string, etag?: string): Promise<Changes<T>> {
+    let page: Page<T[] | undefined> = await this.app.requestPage<T[]>(this.repo, first, etag);
+    if (page.body === undefined) return { items: undefined, etag };
+    const whole = page.next === undefined ? page.etag : undefined;
+    const items: T[] = [];
+    for (let path = first; ; ) {
+      if (!Array.isArray(page.body)) throw unreadable(`a list (GET ${path})`);
+      if (page.body.length === 0 && path !== first) {
+        throw new GitHubError(`GitHub's list broke off (GET ${path})`, 0);
+      }
+      items.push(...page.body);
+      if (page.next === undefined) return { items, etag: whole };
+      path = page.next;
+      page = await this.app.requestPage<T[]>(this.repo, path);
+    }
   }
 
   async get(number: number): Promise<RestIssue> {
-    const page = await this.app.requestPage<RestIssue>(this.repo, this.path(`/issues/${number}`));
-    return { ...page.body, read_at: page.date };
+    const path = this.path(`/issues/${number}`);
+    const page = await this.app.requestPage<RestIssue>(this.repo, path);
+    return { ...issueOf(page.body, "GET", path), read_at: page.date };
   }
 
   async create(write: IssueWrite & { title: string; labels?: string[] }): Promise<RestIssue> {
     const path = this.path("/issues");
     const made = await this.write<RestIssue>("POST", path, clean(write), { create: true });
-    if (typeof made.number !== "number") throw noAnswer(path);
-    return made;
+    return issueOf(made, "POST", path);
   }
 
   /**
@@ -320,7 +396,12 @@ export class GitHubIssues {
     const fresh = await this.get(number);
     const write = clean(make(fresh) ?? {});
     if (Object.keys(write).length === 0) return fresh;
-    return this.app.request<RestIssue>(this.repo, "PATCH", this.path(`/issues/${number}`), write);
+    const path = this.path(`/issues/${number}`);
+    return issueOf(
+      await this.app.request<RestIssue>(this.repo, "PATCH", path, write),
+      "PATCH",
+      path,
+    );
   }
 
   /** Puts labels on an issue; the others stay. */
@@ -373,9 +454,13 @@ export class GitHubIssues {
 
   // ── Changes since a cursor (§14.6) ─────────────────────────────────────────
 
-  /** The issues, not pull requests, updated since `since`. */
+  /**
+   * The issues, not pull requests, updated since `since`, latest first: a
+   * change made while the pages are read moves an item to the front, so none is
+   * skipped; the next poll sees it.
+   */
   async changed(since: string, etag?: string): Promise<Changes<RestIssue>> {
-    const changes = await this.since<RestIssue>(
+    const changes = await this.pages<RestIssue>(
       this.path(`/issues?state=all&${query(since)}`),
       etag,
     );
@@ -384,47 +469,54 @@ export class GitHubIssues {
 
   /** The issues' comments updated since `since`; all of them without it. */
   async changedComments(since: string | undefined, etag?: string): Promise<Changes<RestComment>> {
-    return this.since<RestComment>(this.path(`/issues/comments?${query(since)}`), etag);
+    return this.pages<RestComment>(this.path(`/issues/comments?${query(since)}`), etag);
   }
 
   /**
-   * A list, latest update first: a change made while its pages are read
-   * moves an item to the front, so none is skipped; the next poll sees it.
+   * One issue's comments, oldest first. One that isn't in them is posted
+   * again (§14.4), so the newest ones are checked as {@link list}'s are.
    */
-  private async since<T>(first: string, etag: string | undefined): Promise<Changes<T>> {
-    const items: T[] = [];
-    let page: Page<T[] | undefined> = await this.app.requestPage<T[]>(this.repo, first, etag);
-    if (page.body === undefined) return { items: undefined, etag };
-    const whole = page.next === undefined ? page.etag : undefined;
-    items.push(...page.body);
-    while (page.next !== undefined) {
-      page = await this.app.requestPage<T[]>(this.repo, page.next);
-      items.push(...(page.body ?? []));
-    }
-    return { items, etag: whole };
-  }
-
-  /** One issue's comments, oldest first. */
   async commentsOf(number: number): Promise<RestComment[]> {
-    const comments: RestComment[] = [];
-    let path: string | undefined = this.path(`/issues/${number}/comments?per_page=100`);
-    while (path !== undefined) {
-      const page: Page<RestComment[]> = await this.app.requestPage<RestComment[]>(this.repo, path);
-      comments.push(...page.body);
-      path = page.next;
-    }
-    return comments;
+    return this.whole(
+      `comments on #${number}`,
+      async () => {
+        const path = this.path(`/issues/${number}/comments?per_page=100`);
+        return (await this.pages<RestComment>(path)).items ?? [];
+      },
+      (comment) => comment.id,
+      async () => {
+        const data = await this.app.graphql<{
+          repository: {
+            issue?: { comments?: { nodes: ({ url: string } | null)[] } } | null;
+          } | null;
+        }>(
+          this.repo,
+          `query BoardNewestComments($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) { comments(last: 100) { nodes { url } } }
+  }
+}`,
+          { owner: this.repo.owner, name: this.repo.name, number },
+          undefined,
+          { missing: true },
+        );
+        // `…/issues/1#issuecomment-<id>`: the REST API's id.
+        return data.repository?.issue?.comments?.nodes?.flatMap((n) =>
+          n ? [Number(/issuecomment-(\d+)$/.exec(n.url)?.[1])] : [],
+        );
+      },
+    );
   }
 
   async postComment(number: number, body: string): Promise<RestComment> {
     const path = this.path(`/issues/${number}/comments`);
     const made = await this.write<RestComment>("POST", path, { body }, { create: true });
-    if (typeof made.id !== "number") throw noAnswer(path);
-    return made;
+    return commentOf(made, "POST", path);
   }
 
   async comment(id: number): Promise<RestComment> {
-    return this.app.request<RestComment>(this.repo, "GET", this.path(`/issues/comments/${id}`));
+    const path = this.path(`/issues/comments/${id}`);
+    return commentOf(await this.app.request<RestComment>(this.repo, "GET", path), "GET", path);
   }
 
   async updateComment(id: number, body: string, before?: BeforeWrite): Promise<RestComment> {
@@ -437,32 +529,41 @@ export class GitHubIssues {
   }
 
   /**
-   * The edits of these comments (their node ids), oldest first, by id
-   * (§14.4). One too far back to be listed counts as made by nobody known.
+   * The edits of these comments (their node ids), oldest first, by the id
+   * asked for (§14.4). One too far back to be listed counts as made by nobody
+   * known; a comment GitHub doesn't tell of, deleted or not, isn't in it.
    */
   async commentEdits(ids: readonly string[]): Promise<Map<string, IssueHistory["edits"]>> {
     const found = new Map<string, IssueHistory["edits"]>();
     for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50);
       const data = await this.app.graphql<{
-        nodes: ({ id?: string; userContentEdits?: RawEdits | null } | null)[];
+        nodes?: ({ lastEditedAt?: string | null; userContentEdits?: RawEdits | null } | null)[];
       }>(
         this.repo,
         `query BoardCommentEdits($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on IssueComment {
       id
+      lastEditedAt
       userContentEdits(first: ${EDITS_READ}) { totalCount nodes { id editedAt editor { login } } }
     }
   }
 }`,
-        { ids: ids.slice(i, i + 50) },
+        { ids: chunk },
         undefined,
         { missing: true },
       );
-      for (const node of data.nodes) {
-        if (!node?.id) continue;
+      // One for each id, in their order.
+      if (data.nodes?.length !== chunk.length) throw unreadable("who edited the comments");
+      for (const [n, id] of chunk.entries()) {
+        const node = data.nodes[n];
+        if (!node) continue;
+        if (node.lastEditedAt === undefined || (node.lastEditedAt && !node.userContentEdits)) {
+          throw unreadable("who edited a comment");
+        }
         const { edits, cut } = editsOf(node.userContentEdits);
-        found.set(node.id, [...(cut ? [{ id: "", editor: null, at: "" }] : []), ...edits]);
+        found.set(id, [...(cut ? [{ id: "", editor: null, at: "" }] : []), ...edits]);
       }
     }
     return found;
@@ -470,7 +571,8 @@ export class GitHubIssues {
 
   /**
    * Which of these issues are still in the repository (§14.5), 100 to a
-   * request: not those deleted or transferred.
+   * request: not those deleted or transferred. Throws when GitHub doesn't
+   * say of one.
    */
   async present(numbers: readonly number[], fullName: string): Promise<Set<number>> {
     const present = new Set<number>();
@@ -496,6 +598,8 @@ ${fields}
       if (!data.repository) throw new GitHubError(`GitHub doesn't show ${this.name}`, 403);
       for (const n of chunk) {
         const found = data.repository[`i${n}`];
+        // `null` is GitHub's word that it isn't there; nothing at all isn't.
+        if (found === undefined) throw unreadable(`whether #${n} is still there`);
         if (
           found?.number === n &&
           found.repository.nameWithOwner.toLowerCase() === fullName.toLowerCase()
@@ -550,6 +654,7 @@ ${fields}
         { project: project.id, after },
       );
       if (!data.node) throw new GitHubError("the board's App can't read the project's items", 404);
+      if (!Array.isArray(data.node.items?.nodes)) throw unreadable("the project's items");
       cost += data.rateLimit?.cost ?? 1;
       for (const item of data.node.items.nodes) {
         const { number, repository } = item.content ?? {};
@@ -568,7 +673,8 @@ ${fields}
 
   /**
    * Who set what on these issues, their relationships and the value of the
-   * project field `field` (§14.5), 50 to a request.
+   * project field `field` (§14.5), 50 to a request. An issue GitHub says it
+   * doesn't find isn't in it.
    */
   async details(numbers: readonly number[], field = "Status"): Promise<Map<number, IssueDetails>> {
     const found = new Map<number, IssueDetails>();
@@ -634,6 +740,7 @@ fragment BoardIssue on Issue {
       );
       for (const n of chunk) {
         const raw = data.repository?.[`i${n}`];
+        if (raw === undefined) throw unreadable(`who changed #${n}`);
         if (raw) found.set(n, detailsOf(raw, this.name));
       }
     }
@@ -674,6 +781,7 @@ fragment BoardIssue on Issue {
     if (!project) {
       throw new GitHubError(`the board's App can't read project ${number} of ${org}`, 404);
     }
+    if (!project.id || !Array.isArray(project.fields?.nodes)) throw unreadable("the project");
     const fields = project.fields.nodes
       .filter((f) => typeof f.id === "string" && typeof f.name === "string" && f.options)
       .map((f) => ({ id: f.id as string, name: f.name as string, options: f.options ?? [] }));
@@ -700,11 +808,12 @@ fragment BoardIssue on Issue {
 }`,
       { project: project.id, content: issueNodeId },
     );
-    const item = added.addProjectV2ItemById.item.id;
+    const item = added.addProjectV2ItemById?.item?.id;
+    if (!item) throw unreadable("the issue's item in the project");
     await this.options.pacer?.turn(false, this.options.cancelled);
     if (check) {
       const read = await this.app.graphql<{
-        node: { fieldValueByName: { name?: string } | null } | null;
+        node: { fieldValueByName?: { name?: string } | null } | null;
       }>(
         this.repo,
         `query BoardProjectItemOption($item: ID!) {
@@ -718,7 +827,9 @@ fragment BoardIssue on Issue {
 }`,
         { item },
       );
-      check(read.node?.fieldValueByName?.name ?? null);
+      const value = read.node?.fieldValueByName;
+      if (value === undefined) throw unreadable("the item's option in the project");
+      check(value?.name ?? null);
     }
     if (optionId === null) {
       await this.app.graphql(
@@ -906,6 +1017,19 @@ function editsOf(raw: RawEdits | null | undefined): {
 }
 
 function detailsOf(raw: RawDetails, repo: string): IssueDetails {
+  // Without one of these a change would seem to be nobody's, or a relationship gone.
+  if (
+    !raw.timelineItems?.nodes ||
+    !raw.subIssues?.nodes ||
+    !raw.blockedBy?.nodes ||
+    !raw.projectItems?.nodes ||
+    raw.parent === undefined ||
+    raw.author === undefined ||
+    raw.lastEditedAt === undefined ||
+    (raw.lastEditedAt !== null && !raw.userContentEdits?.nodes)
+  ) {
+    throw unreadable(`all of #${raw.number}`);
+  }
   const labelActors: Record<string, Login> = {};
   const unlabeled: Record<string, Login> = {};
   const parentAdded: Record<number, Login> = {};
@@ -924,7 +1048,7 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
   const put = (map: Record<number, Login>, ref: RawRef | null | undefined, actor: Login) => {
     if (ref?.repository.nameWithOwner.toLowerCase() === repo.toLowerCase()) map[ref.number] = actor;
   };
-  for (const event of raw.timelineItems?.nodes ?? []) {
+  for (const event of raw.timelineItems.nodes) {
     const actor = event.actor?.login ?? null;
     const at = event.createdAt ?? "";
     const change = <T>(value: T): IssueEvent<T> => ({ id: event.id, actor, at, value });
@@ -994,7 +1118,7 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
     nodes: [...(raw.userContentEdits?.nodes ?? []), ...(raw.otherEndEdits?.nodes ?? [])],
   }).edits.at(-1);
   const ref = (r: RawRef): IssueRef => ({ repo: r.repository.nameWithOwner, number: r.number });
-  const items = raw.projectItems?.nodes ?? [];
+  const items = raw.projectItems.nodes;
   return {
     number: raw.number,
     nodeId: raw.id,
@@ -1003,8 +1127,8 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
     labelActors,
     issueTypeActor,
     parent: raw.parent ? ref(raw.parent) : null,
-    subIssues: (raw.subIssues?.nodes ?? []).map(ref),
-    blockedBy: (raw.blockedBy?.nodes ?? []).map(ref),
+    subIssues: raw.subIssues.nodes.map(ref),
+    blockedBy: raw.blockedBy.nodes.map(ref),
     projectStatus: Object.fromEntries(
       items.map((n) => [n.project.id, n.fieldValueByName?.name ?? null]),
     ),
@@ -1052,9 +1176,25 @@ function detailsOf(raw: RawDetails, repo: string): IssueDetails {
   };
 }
 
-/** A create's answer that doesn't say what was made: whether it was isn't known. */
-function noAnswer(path: string): GitHubError {
-  return new GitHubError(`GitHub's answer to POST ${path} can't be read`, 0);
+/** An answer that has an issue; what it says is known only then. */
+function issueOf(answer: RestIssue, method: string, path: string): RestIssue {
+  const read =
+    typeof answer?.number === "number" &&
+    typeof answer.id === "number" &&
+    typeof answer.title === "string" &&
+    typeof answer.html_url === "string" &&
+    typeof answer.updated_at === "string" &&
+    Array.isArray(answer.labels);
+  if (!read) throw new GitHubError(`GitHub's answer to ${method} ${path} can't be read`, 0);
+  return answer;
+}
+
+/** An answer that has a comment. */
+function commentOf(answer: RestComment, method: string, path: string): RestComment {
+  if (typeof answer?.id !== "number" || typeof answer.node_id !== "string") {
+    throw new GitHubError(`GitHub's answer to ${method} ${path} can't be read`, 0);
+  }
+  return answer;
 }
 
 function clean(write: object): Record<string, unknown> {

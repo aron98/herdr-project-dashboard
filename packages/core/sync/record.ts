@@ -119,10 +119,34 @@ export const TicketBaseSchema = z.strictObject({
   writing: z.strictObject({ events: SeenMarkSchema, edits: SeenMarkSchema }).optional(),
   /** Its sub-issues when last read: a new one without a ticket is imported (§14.3). */
   sub_issues: z.array(z.int().positive()).optional(),
+  /**
+   * Its issue became a ticket, but the writes that end that aren't done (§14.6):
+   * the hidden line, what is taken off a new issue, its relationships. `read`
+   * is the issue as it was taken in, until its fields are written; `old` for
+   * one from before the link, whose values and relationships stay.
+   */
+  importing: z
+    .strictObject({
+      old: z.boolean(),
+      read: z
+        .strictObject({
+          updated_at: DateTimeSchema,
+          /** Its labels, each with who set it. */
+          labels: z.record(z.string(), z.string().nullable()),
+          type: z.string().nullable(),
+          type_by: z.string().nullable(),
+          option: z.string().nullable(),
+        })
+        .optional(),
+    })
+    .optional(),
   /** What the board took off a new issue: labels and an issue type nobody in `people` set (§14.5). */
   removed: z.array(z.string()).optional(),
 });
 export type TicketBase = z.infer<typeof TicketBaseSchema>;
+
+/** A new issue as its import read it ({@link TicketBaseSchema} `importing`). */
+export type ImportedRead = NonNullable<NonNullable<TicketBase["importing"]>["read"]>;
 
 /** Issues the sync refused to match: they carry one ticket's hidden line (§14.3). */
 export const RefusedMatchSchema = z.strictObject({
@@ -157,6 +181,11 @@ export const SeenEntrySchema = z.strictObject({
   post: z.boolean().optional(),
   /** A hash of the comment's text on GitHub, while it isn't the entry's (§14.4). */
   was: z.string().optional(),
+  /**
+   * The comment's edits, by id, when an update of it was begun: still there
+   * after one cut short, so what it wrote over is still told of (§14.4).
+   */
+  writing: z.array(z.string()).optional(),
 });
 export type SeenEntry = z.infer<typeof SeenEntrySchema>;
 

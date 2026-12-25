@@ -33,6 +33,8 @@ export const APP = "board-app[bot]";
 
 export type Tickets = Record<string, [Record<string, unknown>, string?]>;
 
+type Tamper = ((answer: Response) => Response | Promise<Response>) | undefined;
+
 export class SyncHarness {
   clock = new Date("2026-12-16T10:00:00Z");
   store!: Store;
@@ -40,8 +42,10 @@ export class SyncHarness {
   app!: GitHubAppService;
   readonly github: FakeGitHub;
   repo = "octo/dash";
-  /** Answers a request in GitHub's place, for its failures. */
-  intercept: ((method: string, path: string) => Response | undefined) | undefined;
+  /** Answers a request in GitHub's place, for its failures; `op` is GraphQL's operation. */
+  intercept: ((method: string, path: string, op?: string) => Response | undefined) | undefined;
+  /** Changes GitHub's answer to a request it has acted on, or loses it by throwing. */
+  answered: ((method: string, path: string, op: string | undefined) => Tamper) | undefined;
   /** Requests GitHub acts on, but whose answer never comes. */
   loseAnswer: ((method: string, path: string) => boolean) | undefined;
   /** The machine's settings, and what else the API gets; set before {@link setUp}. */
@@ -116,8 +120,15 @@ export class SyncHarness {
       apiUrl: this.github.url,
       fetch: (async (input: string | URL | Request, init?: RequestInit) => {
         const request = input instanceof Request ? input : new Request(String(input), init);
-        const answer = this.intercept?.(request.method, new URL(request.url).pathname);
+        const { pathname } = new URL(request.url);
+        const op =
+          pathname === "/graphql"
+            ? /(?:query|mutation) (\w+)/.exec(await request.clone().text())?.[1]
+            : undefined;
+        const answer = this.intercept?.(request.method, pathname, op);
         if (answer) return answer;
+        const tamper = this.answered?.(request.method, pathname, op);
+        if (tamper) return tamper(await this.github.fetch(request));
         const lost = this.loseAnswer?.(request.method, new URL(request.url).pathname);
         const real = await this.github.fetch(request);
         if (lost && this.lostAs === "502") return Response.json({}, { status: 502 });
@@ -210,13 +221,18 @@ export class SyncHarness {
       confirm: ["sync.people", "sync.repo"],
       ...body,
     });
+    await this.linked();
+    await this.pass();
+  }
+
+  /** Waits until the link is over; its failure fails the test. */
+  async linked(): Promise<void> {
     for (let i = 0; i < 1000; i++) {
       const s = await this.status();
       if (s.state === "failing") throw new Error(s.error);
       if (s.state !== "linking") break;
       await Bun.sleep(2);
     }
-    await this.pass();
   }
 
   tick(seconds = 90): void {

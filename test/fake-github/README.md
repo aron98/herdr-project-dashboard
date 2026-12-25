@@ -57,8 +57,8 @@ For the issue sync (spec §14), `issues.ts` adds:
 - **repositories:** `private`, the owner's kind (`ownerType`) and an
   organization's `issueTypes`;
 - **GraphQL:** `POST /graphql` answers the issue adapter's operations by
-  name (issue types, issue details with who set what, organizations'
-  projects and their `Status` field), with errors in `errors` as GitHub
+  name (issue types, issue details with who set what, the newest issues and
+  comments, organizations' projects and their `Status` field), with errors in `errors` as GitHub
   does; `issues.project(org, number, field, options)` makes a project.
 - **what people do on GitHub:** `issues.edit(repo, number, login, { … })`
   changes an issue as `login` with the timeline events and body edits GitHub

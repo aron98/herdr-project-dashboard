@@ -725,13 +725,33 @@ export class FakeIssues {
       }
       return { repository: out };
     }
+    if (op === "BoardNewestIssues") {
+      const repo = repoOf(String(vars.owner), String(vars.name));
+      const found = repo.issues.filter((i) => i.gone === undefined && !i.pull_request);
+      return {
+        repository: { issues: { nodes: found.slice(-100).map(({ number }) => ({ number })) } },
+      };
+    }
+    if (op === "BoardNewestComments") {
+      const repo = repoOf(String(vars.owner), String(vars.name));
+      const issue = repo.issues.find((i) => i.number === vars.number && i.gone === undefined);
+      const found = (repo.comments ?? []).filter((c) => c.issue === vars.number).slice(-100);
+      const url = `https://github.com/${repo.fullName}/issues/${vars.number}`;
+      const nodes = found.map((c) => ({ url: `${url}#issuecomment-${c.id}` }));
+      return { repository: { issue: issue ? { comments: { nodes } } : null } };
+    }
     if (op === "BoardCommentEdits") {
       const ids = (vars.ids ?? []) as string[];
       return {
         nodes: ids.map((id) => {
           const comment = this.allComments().find((c) => c.node_id === id);
           if (!comment) return null;
-          return { id, userContentEdits: listed(numbered(id, comment.edits).reverse()) };
+          const lastEditedAt = comment.edits.at(-1)?.at ?? null;
+          return {
+            id,
+            lastEditedAt,
+            userContentEdits: listed(numbered(id, comment.edits).reverse()),
+          };
         }),
       };
     }

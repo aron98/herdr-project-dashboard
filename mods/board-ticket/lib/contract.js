@@ -962,6 +962,7 @@
  * @property {number} [github]
  * @property {boolean} [post]
  * @property {string} [was]
+ * @property {Array<string>} [writing]
  */
 
 /**
@@ -1076,6 +1077,7 @@
  * @property {{ events: SeenMark; edits: SeenMark }} [seen]
  * @property {{ events: SeenMark; edits: SeenMark }} [writing]
  * @property {Array<number>} [sub_issues]
+ * @property {{ old: boolean; read?: { updated_at: DateTime; labels: Record<string, string | null>; type: string | null; type_by: string | null; option: string | null } }} [importing]
  * @property {Array<string>} [removed]
  */
 

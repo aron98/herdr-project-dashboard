@@ -543,6 +543,8 @@ describe("the rate limits and failures (§14.6)", () => {
   test("an unchanged repository answers 304, and the cursor stays", async () => {
     await h.setUp(ONE);
     await h.link();
+    // The cursor moves once two polls have read what is new.
+    await h.pass();
     await h.pass();
     const { cursor } = await h.record();
     const before = h.github.notModified;

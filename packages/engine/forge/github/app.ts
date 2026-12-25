@@ -124,6 +124,14 @@ export class GitHubError extends Error {
   }
 }
 
+/**
+ * A successful answer that doesn't say what was asked for: cut off, empty or
+ * without its values. Status 0, as without an answer: nothing is known.
+ */
+export function unreadable(what: string): GitHubError {
+  return new GitHubError(`GitHub's answer doesn't say ${what}`, 0);
+}
+
 /** The App's installation on a repository's owner. */
 export interface Installation {
   id: number;
@@ -222,7 +230,9 @@ export class GitHubApp {
   /** The App itself (`GET /app`): whether GitHub takes its ID and key. */
   async describe(): Promise<{ name: string; slug: string }> {
     const body = await this.answer(await this.call("GET", "/app", this.jwt()), "reading the App");
-    return { name: String(body.name ?? ""), slug: String(body.slug ?? "") };
+    // The slug tells the board's own writes from other people's (§14.5).
+    if (typeof body?.slug !== "string" || body.slug === "") throw unreadable("which App it is");
+    return { name: String(body.name ?? ""), slug: body.slug };
   }
 
   /**
@@ -271,8 +281,11 @@ export class GitHubApp {
       response,
       `looking up the App's installation on ${repoName(repo)}`,
     );
+    if (typeof body?.id !== "number" || typeof body.permissions !== "object") {
+      throw unreadable(`how the App is installed on ${repoName(repo)}`);
+    }
     return {
-      id: Number(body.id),
+      id: body.id,
       account: String((body.account as { login?: unknown } | undefined)?.login ?? repo.owner),
       permissions: (body.permissions ?? {}) as Permissions,
     };
@@ -364,8 +377,9 @@ export class GitHubApp {
       );
     }
     const answer = await this.answer(response, `getting a token for ${repoName(repo)}`);
+    if (typeof answer?.token !== "string") throw unreadable("the App's token");
     return {
-      token: String(answer.token),
+      token: answer.token,
       expiresAt: new Date(String(answer.expires_at)),
       permissions: (answer.permissions ?? {}) as Permissions,
     };
@@ -374,7 +388,8 @@ export class GitHubApp {
   /**
    * An API call on `repo` with the engine's own token (§8.6). Answers the
    * JSON body; a status other than 2xx throws a {@link GitHubError} with
-   * GitHub's message.
+   * GitHub's message, and so does a GET whose answer isn't JSON. A write's
+   * status says that it was made.
    */
   async request<T = unknown>(
     repo: GitHubRepo,
@@ -387,7 +402,7 @@ export class GitHubApp {
     return this.counted(
       repo,
       response,
-      async () => (await this.answer(response, `${method} ${path}`)) as T,
+      async () => (await this.answer(response, `${method} ${path}`, method === "GET")) as T,
     );
   }
 
@@ -422,8 +437,8 @@ export class GitHubApp {
    * A GraphQL call on `repo`'s installation (`POST /graphql`), with the
    * engine's own token or `token`. Answers `data`; errors throw a
    * {@link GitHubError} with GitHub's messages (404 for `NOT_FOUND`, 403 for
-   * `FORBIDDEN`, otherwise 422). With `missing`, what GitHub doesn't find is
-   * `null` in `data` instead of an error.
+   * `FORBIDDEN`, otherwise 422; 0 for an answer without `data`). With
+   * `missing`, what GitHub doesn't find is `null` in `data` instead of an error.
    */
   async graphql<T = Record<string, unknown>>(
     repo: GitHubRepo,
@@ -445,13 +460,13 @@ export class GitHubApp {
   }
 
   private async graphqlAnswer<T>(response: Response, missing: boolean): Promise<T> {
-    const body = (await this.answer(response, "POST /graphql")) as {
+    const body = (await this.answer(response, "POST /graphql", true)) as {
       data?: (T & { rateLimit?: { resetAt?: string } }) | null;
       errors?: { message?: string; type?: string }[];
     };
-    const found = missing && body.data != null;
+    const found = missing && body?.data != null;
     if (found && (body.errors ?? []).every((e) => e.type === "NOT_FOUND")) return body.data as T;
-    if (body.errors !== undefined && body.errors.length > 0) {
+    if (body?.errors !== undefined && body.errors.length > 0) {
       const message = body.errors.map((e) => e.message ?? e.type ?? "error").join("; ");
       if (body.errors.some((e) => e.type === "RATE_LIMITED")) {
         // GitHub answers a spent GraphQL budget with 200 and this error: the
@@ -469,7 +484,8 @@ export class GitHubApp {
           : 422;
       throw new GitHubError(`GitHub answered: ${message}`, status);
     }
-    return (body.data ?? {}) as T;
+    if (body?.data == null) throw unreadable("anything (POST /graphql)");
+    return body.data;
   }
 
   /**
@@ -506,7 +522,7 @@ export class GitHubApp {
     const body = await this.counted(
       repo,
       response,
-      async () => (await this.answer(response, `GET ${path}`)) as T,
+      async () => (await this.answer(response, `GET ${path}`, true)) as T,
     );
     return {
       body,
@@ -544,20 +560,30 @@ export class GitHubApp {
     }
   }
 
-  /** The body of a successful answer; a plain error for any other. */
-  private async answer(response: Response, doing: string): Promise<Record<string, unknown>> {
+  /**
+   * The body of a successful answer; a plain error for any other, and, with
+   * `read`, for one that isn't JSON: then nothing was learnt.
+   */
+  private async answer(
+    response: Response,
+    doing: string,
+    read = false,
+  ): Promise<Record<string, unknown>> {
     const text = await response.text().catch((error: unknown) => {
       const why = error instanceof Error ? error.message : String(error);
       throw new GitHubError(`GitHub's answer broke off while ${doing} (${why})`, 0);
     });
     let body: Record<string, unknown> = {};
     try {
-      body = text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
+      body = text === "" && !read ? {} : (JSON.parse(text) as Record<string, unknown>);
     } catch {
+      if (response.ok && read) {
+        throw new GitHubError(`GitHub's answer can't be read while ${doing}`, 0);
+      }
       // Not JSON: the status says enough.
     }
     if (response.ok) return body;
-    const said = typeof body.message === "string" ? body.message : text.slice(0, 200);
+    const said = typeof body?.message === "string" ? body.message : text.slice(0, 200);
     if (response.status === 401) {
       throw new GitHubError(
         `GitHub refused the board's App while ${doing} (${said}): check [github] app_id and that private_key_file is that App's current key, and that this computer's clock is right`,

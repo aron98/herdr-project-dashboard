@@ -59,7 +59,7 @@ import {
   takenFields,
   withHiddenLine,
 } from "@herdr-board/core";
-import { GitHubError } from "../forge/github/app.ts";
+import { GitHubError, unreadable } from "../forge/github/app.ts";
 import {
   agrees,
   type GitHubIssues,
@@ -144,7 +144,8 @@ export interface LinkTarget extends SyncTarget {
   repo: string;
   /** The repository's name as GitHub has it now: another one after a rename. */
   fullName?: string;
-  appSlug: string | undefined;
+  /** The board's App: without it, its own writes would count as an outsider's. */
+  appSlug: string;
   /** Under `status = "project"`: the project and its `Status` field. */
   project?: OrgProject;
 }
@@ -192,7 +193,7 @@ export async function planLink(
   resumed: ReadonlySet<number> = new Set(),
 ): Promise<LinkPlan> {
   const ours = oursMatcher(settings.sync.people, target.appSlug);
-  const listed = await issues.list("all");
+  const listed = await issues.list();
   const byNumber = new Map(listed.map((i) => [i.number, i]));
   const tickets = store.tickets(project.slug);
   const details = new Map<number, IssueDetails>();
@@ -209,6 +210,9 @@ export async function planLink(
       }
       if (d) details.set(n, d);
     }
+    // Nothing is taken as an outsider's, or as unrelated, for want of an answer.
+    const unknown = missing.find((n) => !details.has(n));
+    if (unknown !== undefined) throw unreadable(`who wrote #${unknown}`);
   };
 
   // Matching: `external`, then trusted hidden lines (§14.3).

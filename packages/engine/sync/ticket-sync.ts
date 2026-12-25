@@ -523,7 +523,7 @@ function conflictBoth(mine: IssueValues, was: IssueValues): boolean {
 }
 
 /** The base's own values for GitHub's side of the synced fields. */
-function definedSides(base: TicketBase): Partial<IssueValues> {
+export function definedSides(base: TicketBase): Partial<IssueValues> {
   const { parent: _, depends_on: __, ...sides } = base.github;
   return Object.fromEntries(
     Object.entries(sides).filter(([, v]) => v !== undefined),
@@ -898,7 +898,10 @@ export async function syncRelations(
     choice: newer ? undefined : chosen,
     exportOnly,
   });
-  if (decision.refused) refusals.push(`sub-issue change ${byName(author)}: put back`);
+  // Told before it is put back: after a write that fails there is nothing left to tell.
+  if (decision.refused) {
+    await context.refused(key, [`sub-issue change ${byName(author)}: put back`]);
+  }
   let wrote = false;
   const write = async (work: () => Promise<void>) => {
     await ifUnchanged(issue.number, work);

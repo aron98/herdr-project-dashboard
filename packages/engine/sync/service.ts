@@ -1176,13 +1176,14 @@ export class SyncService {
     }
     const issues = new GitHubIssues(app, repo);
     const info = await issues.info().catch(unavailable);
-    const described = await app.describe().catch(() => ({ slug: "" }));
+    // Who the App is tells the board's writes from an outsider's: no guess.
+    const described = await app.describe().catch(unavailable);
     const target: LinkTarget = {
       repo: repoName(repo),
       fullName: info.fullName,
       status: sync.status ?? SYNC_DEFAULTS.status,
       issueTypes: info.issueTypes,
-      appSlug: described.slug || undefined,
+      appSlug: described.slug,
     };
     if (sync.status === "project" && sync.project) {
       const match = GITHUB_ORG_PROJECT.exec(sync.project) as RegExpExecArray;
