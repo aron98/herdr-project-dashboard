@@ -28,7 +28,7 @@ import {
   integrationPlan,
   moveTurn,
 } from "./integrate.ts";
-import { settleReviews, submitReview } from "./review.ts";
+import { planReview, settleReviews, submitReview } from "./review.ts";
 
 const NOW = new Date("2026-12-01T12:00:00Z");
 const TOKEN = "test-token-0123456789";
@@ -321,6 +321,45 @@ describe("integrate modes (§8.5) on a temporary clone", () => {
   });
 });
 
+/** Two review states the person can close a ticket from. */
+const WORKFLOW_WITH_SECOND_REVIEW = `
+[[states]]
+id = "todo"
+name = "To do"
+category = "todo"
+[[states]]
+id = "human_review"
+name = "Human review"
+category = "review"
+on_enter = [{ effect = "notify" }]
+[[states]]
+id = "second_review"
+name = "Second review"
+category = "review"
+on_enter = [{ effect = "notify" }]
+[[states]]
+id = "done"
+name = "Done"
+category = "done"
+on_enter = [{ effect = "integrate" }]
+[[transitions]]
+from = "todo"
+to = "human_review"
+actor = ["human"]
+[[transitions]]
+from = "human_review"
+to = "second_review"
+actor = ["human"]
+[[transitions]]
+from = "human_review"
+to = "done"
+actor = ["human"]
+[[transitions]]
+from = "second_review"
+to = "done"
+actor = ["human"]
+`;
+
 describe("entering an integrate state", () => {
   async function serve(runtime: FakeRuntime): Promise<void> {
     server = startServer({
@@ -462,6 +501,35 @@ describe("entering an integrate state", () => {
     expect(ticket().status).toBe("cancelled");
   });
 
+  test("a ticket moved during the merge to a state it could go on from stays there too", async () => {
+    await openStore({ "DASH-1": "human_review" });
+    await implemented();
+    // The person's own move from here to merging would be allowed.
+    let moved = "";
+    await writeFile(join(dataDir, "projects/dash/workflow.toml"), WORKFLOW_WITH_SECOND_REVIEW);
+    await store.close();
+    store = await Store.open({ dataDir, global: GLOBAL, watch: false });
+    await serve(
+      racing(async () => {
+        moved = (
+          await store.updateTicket(
+            "dash",
+            "DASH-1",
+            (t) => ({ ...t, status: "second_review" }),
+            "human",
+          )
+        ).status;
+      }),
+    );
+    const body = await approve(409, "done");
+    expect(moved).toBe("second_review");
+    expect(body).toMatchObject({
+      error: { details: { ticket: "DASH-1", from: "second_review", to: "done" } },
+    });
+    expect((body.error as { message: string }).message).toContain("branch was integrated");
+    expect(ticket().status).toBe("second_review");
+  });
+
   test("another move of the ticket waits until the merge and its move are done", async () => {
     await openStore({ "DASH-1": "human_review" });
     await implemented();
@@ -584,6 +652,28 @@ describe("entering an integrate state", () => {
     expect(await log(checkout.clone)).toEqual(["DASH-1: Ticket DASH-1", "Initial commit"]);
   });
 
+  test("a review's merge whose ticket was moved elsewhere meanwhile is said in the inbox", async () => {
+    await openStore({ "DASH-1": "agent_review" });
+    const checkout = await implemented();
+    const runtime = racing(() =>
+      store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "in_progress" }), "human"),
+    );
+    const result = await submitReview(
+      store,
+      options(runtime),
+      await reviewRun(),
+      "DASH-1",
+      { verdict: "pass", risk: "low", criteria: [], findings: [] },
+      NOW,
+    );
+    expect(result.ticket.status).toBe("in_progress");
+    expect(await log(checkout.clone)).toEqual(["DASH-1: Ticket DASH-1", "Initial commit"]);
+    const said = inboxItems(store, NOW).filter((i) => i.kind === "pr_merged");
+    expect(said.map((i) => i.ticket)).toEqual(["DASH-1"]);
+    expect(said[0]?.reason).toContain("its work is in the base");
+    expect(said[0]?.reason).toContain("moved to In progress meanwhile");
+  });
+
   test("a review that would close a conflicting ticket sends it to human review", async () => {
     await openStore({ "DASH-1": "agent_review" });
     const checkout = await implemented("DASH-1", "README.md", "two\n");
@@ -665,6 +755,18 @@ describe("tickets a stored review left behind (#54 follow-up, §8.2 step 4)", ()
     await dispatcher.pass();
     await dispatcher.settled();
     expect(store.inbox().notices).toHaveLength(1);
+  });
+
+  test("gets no second review run while its move is still to come", async () => {
+    await openStore({ "DASH-1": "agent_review" }, '[integrate]\nmode = "none"\n');
+    const runtime = new FakeRuntime({ topology });
+    const reachability = await new NodesService(topology, runtime, { now: () => NOW }).check();
+    const planned = () => planReview(store, project(), { topology, reachability })?.ticket.key;
+    // Its state is entered and nobody has reviewed it: a run is due.
+    expect(planned()).toBe("DASH-1");
+    // Reviewed since, by a run whose record is gone: only the move is due.
+    await storedPass("2026-12-01T11:30:00Z");
+    expect(planned()).toBeUndefined();
   });
 
   test("a merge for a review left behind doesn't hold up the dispatcher's pass", async () => {

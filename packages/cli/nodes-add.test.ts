@@ -8,10 +8,11 @@
  * as the control node's login through the tunnel does.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join, relative } from "node:path";
 import { parseGlobalConfig } from "@herdr-board/core";
+import { copyFile, fakeProgram } from "../../test/fake-program.ts";
 import { clientAliveScript, hcWhy } from "./commands/nodes-add.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
@@ -93,6 +94,9 @@ case " $* " in
 esac
 `;
 
+/** The control node's host key; the same on every run, as {@link fakeProgram} wants its texts. */
+const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINlWQnIxTXASGP9dWubS6/7JeY65vFWKgbZSiG7AXPnQ";
+
 /**
  * sshd -T: its ClientAliveInterval, 15, or 0 when `~/.sshd-alive-off` exists
  * (Ubuntu's default); nothing when `~/.sshd-unreadable` does.
@@ -132,23 +136,19 @@ beforeEach(async () => {
     await mkdir(dir, { recursive: true });
   }
   await mkdir(join(control, ".config", "herdr-board"), { recursive: true });
-  const script = async (path: string, text: string) => {
-    await writeFile(path, text);
-    await chmod(path, 0o755);
-  };
-  await script(join(fakeBin, "ssh"), SSH(await key()));
-  await script(join(fakeBin, "uname"), UNAME);
-  await script(join(fakeBin, "sshd"), SSHD);
-  await script(join(fakeBin, "systemctl"), LOG("systemctl"));
-  await script(join(fakeBin, "loginctl"), "#!/bin/sh\necho yes\n");
-  await script(join(worker, ".local", "bin", "hc"), HC);
-  await script(join(control, ".local", "bin", "hc"), HC);
-  await script(
+  await fakeProgram(join(fakeBin, "ssh"), SSH(HOST_KEY));
+  await fakeProgram(join(fakeBin, "uname"), UNAME);
+  await fakeProgram(join(fakeBin, "sshd"), SSHD);
+  await fakeProgram(join(fakeBin, "systemctl"), LOG("systemctl"));
+  await fakeProgram(join(fakeBin, "loginctl"), "#!/bin/sh\necho yes\n");
+  await fakeProgram(join(worker, ".local", "bin", "hc"), HC);
+  await fakeProgram(join(control, ".local", "bin", "hc"), HC);
+  await fakeProgram(
     join(control, ".local", "bin", "board-engine-start"),
     '#!/bin/sh\ntouch "$HOME/.restarted"\necho "board-engine listening on http://127.0.0.1:7317"\n',
   );
   boardBin = join(root, "board");
-  await script(boardBin, BOARD);
+  await fakeProgram(boardBin, BOARD);
   // An Ubuntu-like .bashrc that returns early for non-interactive shells.
   await writeFile(
     join(worker, ".bashrc"),
@@ -239,7 +239,7 @@ async function board(
     if (argv[0] === "scp") {
       const [from, to] = argv.slice(-2) as [string, string];
       expect(to.startsWith("gpu-box:")).toBe(true);
-      await Bun.write(join(remote, to.slice("gpu-box:".length)), Bun.file(from));
+      await copyFile(from, join(remote, to.slice("gpu-box:".length)));
       return { code: 0, stdout: "", stderr: "" };
     }
     if (argv.at(-3) === "gpu-box") return runIn(remote, opts.input, true);
@@ -284,16 +284,11 @@ async function board(
 
 const read = (path: string) => readFile(path, "utf8").catch(() => "");
 
-async function script(path: string, text: string) {
-  await writeFile(path, text);
-  await chmod(path, 0o755);
-}
-
 /** gpu-box in a home of its own, with herdr-core and an Ubuntu-like .bashrc. */
 async function ownRemote() {
   remote = join(root, "gpu-box");
   await mkdir(join(remote, ".local", "bin"), { recursive: true });
-  await script(join(remote, ".local", "bin", "hc"), HC);
+  await fakeProgram(join(remote, ".local", "bin", "hc"), HC);
   await writeFile(
     join(remote, ".bashrc"),
     "case $- in *i*) ;; *) return;; esac\nalias ll='ls -l'\n",
@@ -762,8 +757,7 @@ describe("board nodes add --tunnel", () => {
     const config = await read(join(control, ".config", "herdr-board", "config.toml"));
     await writeFile(join(control, ".ssh-fails"), "");
     // The control node retries its login; no need to wait here.
-    await writeFile(join(fakeBin, "sleep"), "#!/bin/sh\n");
-    await chmod(join(fakeBin, "sleep"), 0o755);
+    await fakeProgram(join(fakeBin, "sleep"), "#!/bin/sh\n");
     const t = await add(["gpu-box", "--ssh", "gpu-box", "--tunnel", "--bin", boardBin]);
     expect(t.code).toBe(1);
     expect(t.asked).not.toContain("Replace gpu-box in the control node's herdr-core?");
@@ -1029,10 +1023,9 @@ describe("board nodes add --tunnel", () => {
     await rm(join(control, ".hc-same-core"));
     await add(["build-vm", "--ssh", "gpu-box", "--bin", boardBin]);
     await writeFile(join(control, ".hc-same-core"), "build-vm");
-    await writeFile(join(fakeBin, "sleep"), "#!/bin/sh\n");
-    await chmod(join(fakeBin, "sleep"), 0o755);
+    await fakeProgram(join(fakeBin, "sleep"), "#!/bin/sh\n");
     const hc = join(control, ".local", "bin", "hc");
-    await script(
+    await fakeProgram(
       hc,
       HC.replace(
         'echo "$*" >> "$HOME/.hc-log"\n        case "$5"',
@@ -1111,8 +1104,8 @@ describe("board nodes add --tunnel", () => {
   }, 30_000);
 
   test("on macOS (launchd): board setup keeps the worker's agent and its key line", async () => {
-    await script(join(fakeBin, "uname"), UNAME.replace("echo Linux", "echo Darwin"));
-    await script(join(fakeBin, "launchctl"), LOG("launchctl"));
+    await fakeProgram(join(fakeBin, "uname"), UNAME.replace("echo Linux", "echo Darwin"));
+    await fakeProgram(join(fakeBin, "launchctl"), LOG("launchctl"));
     const fetch = await engineInstalled();
     const setup = () =>
       board(["setup", "--engine", "homelab", "--reach", "tunnel"], () => true, defaultPrompt, {
@@ -1179,7 +1172,7 @@ describe("board nodes add: what the guided setup's hand run found (#255)", () =>
 
   test("a board install that fails is left to do, and the control node's side still comes", async () => {
     const broken = join(root, "board-other-platform");
-    await script(broken, "#!/bin/sh\necho 'cannot execute binary file' >&2\nexit 126\n");
+    await fakeProgram(broken, "#!/bin/sh\necho 'cannot execute binary file' >&2\nexit 126\n");
     const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", broken]);
     expect(t.code).toBe(1);
     const text = t.out.join("\n");
@@ -1192,7 +1185,7 @@ describe("board nodes add: what the guided setup's hand run found (#255)", () =>
 
   test("a board that doesn't run as agents run it is replaced, after a yes", async () => {
     await ownRemote();
-    await script(join(remote, ".local", "bin", "board"), WRAPPER);
+    await fakeProgram(join(remote, ".local", "bin", "board"), WRAPPER);
     const t = await add(["gpu-box", "--ssh", "gpu-box", "--bin", boardBin]);
     expect(t.code).toBe(0);
     const text = t.out.join("\n");
@@ -1215,7 +1208,7 @@ describe("board nodes add: what the guided setup's hand run found (#255)", () =>
     // A folder the .bashrc puts ahead of ~/.local/bin, with a board that doesn't run.
     const broken = join(remote, "tools");
     await mkdir(broken);
-    await script(join(broken, "board"), WRAPPER);
+    await fakeProgram(join(broken, "board"), WRAPPER);
     await writeFile(
       join(remote, ".bashrc"),
       `${PATH_LINE}\nexport PATH="$HOME/tools:$PATH"\ncase $- in *i*) ;; *) return;; esac\n`,
@@ -1232,7 +1225,7 @@ describe("board nodes add: what the guided setup's hand run found (#255)", () =>
   });
 
   test("on this machine, a compiled board copies itself over one that doesn't run", async () => {
-    await script(join(worker, ".local", "bin", "board"), WRAPPER);
+    await fakeProgram(join(worker, ".local", "bin", "board"), WRAPPER);
     const t = await board(["nodes", "add", "gpu-box", "--tunnel"], () => true, defaultPrompt, {
       compiled: true,
       execPath: boardBin,
@@ -1456,7 +1449,7 @@ describe("clientAliveScript", () => {
     await mkdir(join(dir, "sshd_config.d"));
     for (const [path, text] of Object.entries(files)) await writeFile(join(dir, path), text);
     // An sshd that may not answer -T (not root), as on the control node.
-    await script(join(fakeBin, "sshd"), "#!/bin/sh\nexit 1\n");
+    await fakeProgram(join(fakeBin, "sshd"), "#!/bin/sh\nexit 1\n");
     const proc = Bun.spawnSync(["sh", "-s"], {
       stdin: new TextEncoder().encode(clientAliveScript(dir)),
       env: { PATH: `${fakeBin}:/usr/bin:/bin` },

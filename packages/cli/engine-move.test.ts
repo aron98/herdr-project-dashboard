@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { parseGlobalConfig, type Run } from "@herdr-board/core";
 import { git, Store } from "@herdr-board/engine";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
+import { copyFile, fakeProgram } from "../../test/fake-program.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import { ENGINE_LABEL, ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
@@ -71,7 +72,7 @@ beforeEach(async () => {
   await mkdir(nodeHome, { recursive: true });
   await mkdir(fakeBin);
   for (const [name, text] of Object.entries(FAKES)) {
-    await writeFile(join(fakeBin, name), text, { mode: 0o755 });
+    await fakeProgram(join(fakeBin, name), text);
   }
   port = freePort();
   runtime = new FakeRuntime();
@@ -185,7 +186,7 @@ async function exec(
 ): Promise<ExecResult> {
   if (argv[0] === "scp") {
     const [from, to] = argv.slice(-2) as [string, string];
-    await Bun.write(node(to.slice(to.indexOf(":") + 1)), Bun.file(from));
+    await copyFile(from, node(to.slice(to.indexOf(":") + 1)));
     return { code: 0, stdout: "", stderr: "" };
   }
   expect(argv.slice(-3)).toEqual(["homelab", "sh", "-s"]);
@@ -206,7 +207,7 @@ const nodeFetch = (async (url: string, init?: RequestInit) => {
 
 async function engineBinary(version = "1.2.3"): Promise<string> {
   const path = join(root, `board-engine-${version}`);
-  await writeFile(path, `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  await fakeProgram(path, `#!/bin/sh\necho ${version}\n`);
   return path;
 }
 

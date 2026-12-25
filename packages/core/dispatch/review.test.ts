@@ -289,6 +289,14 @@ describe("reworkNeeded (§8.3)", () => {
     expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [review], reject, 3)).toBe(true);
   });
 
+  test("a run dropped during its start isn't the round's rework; one the person cancelled is", () => {
+    const cancelled = { ...impl(REVIEWED), state: "cancelled" as const };
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [cancelled], reject, 3)).toBe(false);
+    const dropped = { ...cancelled, dropped: true as const };
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [dropped], reject, 3)).toBe(true);
+    expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [dropped, cancelled], reject, 3)).toBe(false);
+  });
+
   test("not without rounds left, after a pass, without a review, or outside an active state", () => {
     expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], { ...reject, round: 3 }, 3)).toBe(false);
     expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], { ...reject, verdict: "pass" }, 3)).toBe(

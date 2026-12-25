@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeProgram } from "../../test/fake-program.ts";
 import { writeUpdateState } from "../engine/update/state.ts";
 import { startScript } from "./commands/engine-install.ts";
 
@@ -33,7 +34,7 @@ let home: string;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "board-start-"));
   await mkdir(join(home, ".local/bin"), { recursive: true });
-  await writeFile(join(home, "hc"), FAKE_HC, { mode: 0o755 });
+  await fakeProgram(join(home, "hc"), FAKE_HC);
 });
 afterEach(async () => {
   await rm(home, { recursive: true, force: true });
@@ -45,7 +46,7 @@ const read = (path: string) => readFile(join(home, path), "utf8").catch(() => ""
 
 /** Installs a pretend engine; `start` is what it does when run without arguments. */
 async function engine(version: string, name = "board-engine", start = ""): Promise<void> {
-  await writeFile(
+  await fakeProgram(
     bin(name),
     `#!/bin/sh
 state="$HOME/.local/state/herdr-board/update.json"
@@ -62,7 +63,6 @@ echo "${version} rules=$BOARD_ENGINE_UPDATE_RULES" >> "$HOME/ran"
 ${start}
 echo "board-engine ${version} listening on http://127.0.0.1:7317/"
 `,
-    { mode: 0o755 },
   );
 }
 
@@ -153,7 +153,7 @@ test("--update that herdr-core can't start the new engine for says that it never
     "  run)\n",
     '  run)\n    [ -f "$d/tried" ] || { touch "$d/tried"; exit 1; }\n',
   );
-  await writeFile(join(home, "hc"), hc, { mode: 0o755 });
+  await fakeProgram(join(home, "hc"), hc);
   expect((await run("--update")).code).toBe(0);
   expect(await read("switch-back")).toBe(`0.13.0 back ${ID}\nherdr-core couldn't start it\n`);
   expect(await read("ran")).toBe("0.13.0 rules=1\n");

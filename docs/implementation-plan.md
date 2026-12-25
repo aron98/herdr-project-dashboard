@@ -74,6 +74,7 @@ herdr-project-dashboard/
 ├── test/
 │   ├── fixtures/             sample data folders
 │   ├── fake-runtime/         a fake node runtime (and `hc` binary) for integration tests
+│   ├── fake-program.ts       fake programs for tests that run real scripts
 │   ├── fake-github/          a fake of GitHub's API for the board's GitHub App
 │   └── fake-release/         a fake release server for the self-update
 └── .github/
